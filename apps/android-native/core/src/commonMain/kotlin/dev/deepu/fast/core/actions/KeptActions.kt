@@ -1,7 +1,6 @@
 package dev.deepu.fast.core.actions
 
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.Timestamp
@@ -9,10 +8,11 @@ import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.BlobReader
 import dev.deepu.fast.core.persist.BlobWriter
+import dev.deepu.fast.core.present.ChildAsk
 
 /** One action under way, as user.db holds it until it ends. */
 internal object KeptActions {
-  private const val FORMAT = 1
+  private const val FORMAT = 2
 
   fun encode(state: ActionState): Blob {
     val work = checkNotNull(state.work)
@@ -30,9 +30,8 @@ internal object KeptActions {
       bool(it.pinned)
       nullable(it.snoozedUntilMs) { until -> long(until) }
     }
-    w.long(work.expects.userMessageAt.epochMs)
-    w.nullable(work.expects.request) { string(it) }
-    w.nullable(work.expects.run) { string(it) }
+    w.seen(work.expects.seen)
+    w.nullable(work.expects.stamp) { stamp -> for (at in listOf(stamp.settledAt, stamp.unsettledAt, stamp.snoozedAt, stamp.pinnedAt, stamp.archivedAt)) long(at.epochMs) }
     w.nullable(work.undoes) { string(it.value) }
     return w.toBlob()
   }
@@ -49,12 +48,32 @@ internal object KeptActions {
     if (steps.isEmpty() || steps.size != ids.size) throw BlobFormatException("an action needs one id for each step")
     val at = Timestamp(r.long())
     val reach = r.list { Placement(bool(), bool(), nullable { long() }) }
-    val expects = Expects(reach, Timestamp(r.long()), r.nullable { string() }, r.nullable { string() })
+    val expects = Expects(reach, r.seen(), r.nullable { Stamp(time(), time(), time(), time(), time()) })
     val undoes = r.nullable { string() }?.let(::ActionId)
     r.end()
     val work = Work(steps, ids, at, expects, undoes)
     return ActionState(id, ref, command, title, ActionPhase.Sending, ids.first(), effectsOf(work, null), work, begun = true)
   }
+
+  private fun BlobReader.time() = Timestamp(long())
+
+  private fun BlobWriter.seen(seen: Seen) {
+    long(seen.userMessageAt.epochMs)
+    nullable(seen.run) { string(it) }
+    int(seen.pace.ordinal)
+    long(seen.endedAt.epochMs)
+    bool(seen.failed)
+    nullable(seen.request) { string(it) }
+    bool(seen.needsUser)
+    long(seen.needsUserAt.epochMs)
+    int(seen.guestMessages)
+    nullable(seen.childAsk) { int(it.ordinal) }
+  }
+
+  private fun BlobReader.seen(): Seen =
+    Seen(time(), nullable { string() }, coded(Pace.entries), time(), bool(), nullable { string() }, bool(), time(), int(), nullable { coded(ChildAsk.entries) })
+
+  private fun <T> BlobReader.coded(entries: List<T>): T = int().let { entries.getOrNull(it) ?: throw BlobFormatException("unknown code $it") }
 
   private fun BlobWriter.command(command: ThreadCommand) {
     when (command) {
@@ -97,7 +116,6 @@ internal object KeptActions {
     when (step) {
       is Step.Settle -> {
         int(0)
-        nullable(step.run) { string(it.value) }
         long(step.settledAt.epochMs)
       }
       is Step.Unsettle -> {
@@ -130,7 +148,7 @@ internal object KeptActions {
 
   private fun BlobReader.step(): Step =
     when (val code = int()) {
-      0 -> Step.Settle(nullable { string() }?.let(::RunId), Timestamp(long()))
+      0 -> Step.Settle(Timestamp(long()))
       1 -> Step.Unsettle(nullable { long() }?.let(::Timestamp))
       2 -> Step.Snooze(Timestamp(long()))
       3 -> Step.Wake

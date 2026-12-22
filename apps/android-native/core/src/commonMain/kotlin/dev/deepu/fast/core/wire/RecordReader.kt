@@ -136,15 +136,24 @@ internal object ThreadKeys : KeyTable("thread") {
   val settledOverride = key("settledOverride")
   val lastVisitedAt = key("lastVisitedAt")
   val deletedAt = time("deletedAt")
+  val guestShare = key("guestShare")
 
   init {
     skip(
       "activeOrderAt", "activeOrderKey", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "creationSource", "delegatedFrom",
-      "forkedFrom", "group", "guestShare", "handoff", "historyOrigin", "issues", "lastSnoozeWakeAt", "lastTitleRegeneration",
+      "forkedFrom", "group", "handoff", "historyOrigin", "issues", "lastSnoozeWakeAt", "lastTitleRegeneration",
       "limitRecovery", "linkOrigin", "linkedPullRequest", "movedSubagentBranches", "opens", "pinOrderKey", "pinnedAt", "pullRequests",
       "rollbackFailure", "rollbackRequestId", "rollbackUnrestored", "snoozedAt", "snoozedUntil", "tags", "titleRegeneration",
       "titleRenamed", "toolOverrides", "unsettledAt", "workflowRun",
     )
+  }
+}
+
+internal object GuestShareKeys : KeyTable("guestShare") {
+  val expiresAt = required("expiresAt")
+
+  init {
+    skip("createdAt", "guestName", "host", "id", "messages")
   }
 }
 
@@ -447,6 +456,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var settledOverride: SettledOverride? = null
     var lastVisitedAt = Timestamp.None
     var deletedAt = Timestamp.None
+    var guestLinkUntil = Timestamp.None
     r.readMembers(ThreadKeys) { key ->
       when (key) {
         ThreadKeys.id -> id = id()
@@ -467,6 +477,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         ThreadKeys.settledOverride -> settledOverride = WireTokens.settledOverride.readOrNull(r)
         ThreadKeys.lastVisitedAt -> lastVisitedAt = r.readTimestamp()
         ThreadKeys.deletedAt -> deletedAt = r.readTimestamp()
+        ThreadKeys.guestShare -> guestLinkUntil = guestLinkUntil()
       }
     }
     return ThreadMeta(
@@ -488,7 +499,14 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
       settledOverride = settledOverride,
       lastVisitedAt = lastVisitedAt,
       deletedAt = deletedAt,
+      guestLinkUntil = guestLinkUntil,
     )
+  }
+
+  private fun guestLinkUntil(): Timestamp {
+    var until = Timestamp.None
+    if (!reader.readNull()) reader.readMembers(GuestShareKeys) { until = reader.readTimestamp() }
+    return until
   }
 
   fun modelSelection(): String {

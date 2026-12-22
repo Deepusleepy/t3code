@@ -42,12 +42,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.leadGlyph
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.LocalFastTheme
 import dev.deepu.fast.app.theme.drawGlyph
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.present.ThreadListRow
@@ -59,20 +61,21 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** What swiping a row does: left gives its lead action, right opens the snooze times. */
-class RowSwipes(private val core: T3Core, private val shown: ShownThreads, private val onSnooze: (ThreadRef) -> Unit) {
+/** What swiping a row does: left gives its lead action, right opens the snooze times. The choices are the ones the finger found when it took the row. */
+class RowSwipes(private val core: T3Core, private val shown: ShownThreads, private val onMenu: (ThreadRef, ThreadChoices, MenuStep) -> Unit) {
   fun choices(row: ThreadListRow): ThreadChoices? = if (row.onHost) core.choices(row.ref) else null
 
-  fun hold(holder: Any) = shown.hold(holder)
+  fun hold(holder: RowHolder) = shown.hold(holder)
 
-  fun release(holder: Any, reset: () -> Unit) = shown.release(holder, reset)
+  fun release(holder: RowHolder, reset: () -> Unit) = shown.release(holder, reset)
 
-  fun perform(row: ThreadListRow, command: ThreadCommand) = core.perform(row.ref, command)
+  /** False when the row stays, and then the note says why. */
+  fun perform(row: ThreadListRow, command: ThreadCommand, choices: ThreadChoices): Boolean {
+    val id = core.perform(row.ref, command, choices) ?: return false
+    return core.actions.value.of(id)?.phase !is ActionPhase.Failed
+  }
 
-  fun snooze(row: ThreadListRow) = onSnooze(row.ref)
-
-  /** Asks for a snooze that no host would take, so the note says what is in its way. */
-  fun sayWhyNot(row: ThreadListRow) = core.perform(row.ref, ThreadCommand.Snooze(0))
+  fun ask(row: ThreadListRow, choices: ThreadChoices, step: MenuStep) = onMenu(row.ref, choices, step)
 
   /** Waits, for as long as a gap in the list may stand, until the list has [row] somewhere else. */
   suspend fun moved(row: ThreadListRow) {
@@ -130,7 +133,7 @@ private class RowSlideNode : Modifier.Node(), LayoutModifierNode {
 
 /** One row under a finger. Until a drag starts it only listens. A frame of a drag moves the row and draws what is behind it. */
 private class RowSwipeNode(private var row: ThreadListRow, private var swipes: RowSwipes) :
-  DelegatingNode(), DrawModifierNode, TraversableNode, CompositionLocalConsumerModifierNode {
+  DelegatingNode(), DrawModifierNode, TraversableNode, CompositionLocalConsumerModifierNode, RowHolder {
   override val traverseKey = Key
   var active by mutableStateOf(false)
     private set
@@ -162,7 +165,7 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
 
   override fun onDetach() = letGo()
 
-  private fun letGo() {
+  override fun letGo() {
     settling?.cancel()
     settling = null
     if (active) finish()
@@ -186,44 +189,47 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
     var total = Offset.Zero
     var dragging = false
     var pull = 0f
-    while (true) {
-      val event = awaitPointerEvent()
-      val change = event.changes.firstOrNull { it.id == down.id } ?: break
-      if (leaving) return
-      if (!change.pressed) {
-        if (dragging) {
-          val calledOff = change.isConsumed
-          change.consume()
-          tracker.addPointerInputChange(change)
-          if (calledOff) springBack() else released(pull, tracker.calculateVelocity().x)
+    try {
+      while (true) {
+        val event = awaitPointerEvent()
+        val change = event.changes.firstOrNull { it.id == down.id } ?: return
+        if (leaving || (dragging && !active)) return
+        if (!change.pressed) {
+          if (dragging && !change.isConsumed) {
+            change.consume()
+            tracker.addPointerInputChange(change)
+            dragging = false
+            released(pull, tracker.calculateVelocity().x)
+          }
+          return
         }
-        return
-      }
-      if (!dragging && change.isConsumed) return
-      tracker.addPointerInputChange(change)
-      val moved = change.positionChange()
-      if (!dragging) {
-        total += moved
-        if (total.getDistance() <= slop) continue
-        if (abs(total.x) <= slop || abs(total.x) <= abs(total.y) * SIDEWAYS) {
-          if (abs(total.y) > slop) return
-          continue
+        if (!dragging && change.isConsumed) return
+        tracker.addPointerInputChange(change)
+        val moved = change.positionChange()
+        if (!dragging) {
+          total += moved
+          if (total.getDistance() <= slop) continue
+          if (abs(total.x) <= slop || abs(total.x) <= abs(total.y) * SIDEWAYS) {
+            if (abs(total.y) > slop) return
+            continue
+          }
+          if (!start()) return change.consume()
+          dragging = true
+          pull = offset + total.x - if (total.x > 0f) slop else -slop
+        } else {
+          pull += moved.x
         }
-        if (!start()) return
-        dragging = true
-        pull = offset + total.x - if (total.x > 0f) slop else -slop
-      } else {
-        pull += moved.x
+        change.consume()
+        follow(pull)
       }
-      change.consume()
-      follow(pull)
+    } finally {
+      if (dragging && active) springBack()
     }
-    if (dragging) springBack()
   }
 
   private fun start(): Boolean {
-    settling?.cancel()
     val now = swipes.choices(row) ?: return false
+    settling?.cancel()
     choices = now
     swipes.hold(this)
     active = true
@@ -252,20 +258,18 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
 
   private fun released(pull: Float, velocity: Float) {
     val flung = velocity * pull > 0f && abs(velocity) > FLINGS * currentValueOf(LocalViewConfiguration).minimumFlingVelocity && abs(pull) > reach() * FLUNG_REACH
-    val lead = choices?.lead
-    if (!allows(pull) || !(armed || flung) || lead == null) return springBack()
-    if (pull > 0f) {
-      val blocked = blocked(pull)
+    val known = choices
+    if (known == null || !allows(pull) || !(armed || flung)) return springBack()
+    val step = if (pull > 0f) MenuStep.Snooze else if (known.leadStakes.isNotEmpty()) MenuStep.ConfirmLead else null
+    if (step != null && !blocked(pull)) {
       springBack()
-      if (blocked) swipes.sayWhyNot(row) else swipes.snooze(row)
-      return
+      return swipes.ask(row, known, step)
     }
-    val blocked = blocked(pull)
-    if (swipes.perform(row, lead) == null || blocked) return springBack()
-    leave(velocity)
+    if (swipes.perform(row, if (pull > 0f) ThreadCommand.Snooze(0) else known.lead, known)) leave(velocity) else springBack()
   }
 
   private fun springBack() {
+    if (!isAttached) return letGo()
     val from = offset
     settling = coroutineScope.launch {
       Animatable(from).animateTo(0f, spring(dampingRatio = 1f, stiffness = 700f)) { offset = value }

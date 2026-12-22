@@ -210,13 +210,13 @@ fun ThreadScreen(
 /** What puts a thread away goes back to the list, where the note with its Undo is. The rest stays here. */
 @Composable
 private fun ThreadMenu(core: T3Core, ref: ThreadRef, title: String, onLeave: () -> Unit, onClose: () -> Unit) {
-  val list by core.threads.collectAsState()
+  val choices = remember { core.choices(ref) }
   RowMenu(
     title,
     title,
-    choices = remember(list) { core.choices(ref) },
+    choices = choices,
     onPick = { command ->
-      val id = core.perform(ref, command)
+      val id = core.perform(ref, command, choices)
       onClose()
       if (id != null && command.leavesTheThread && core.actions.value.of(id)?.phase !is ActionPhase.Failed) onLeave()
     },

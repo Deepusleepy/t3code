@@ -55,7 +55,7 @@ fun ActionBar(core: T3Core, modifier: Modifier = Modifier, only: ThreadRef? = nu
   if (phase is ActionPhase.Failed && phase.reason.isOnThePhone) HideAfterReading(core, action.id, hasButton = false)
   Bar(ActionWords.line(action), modifier) {
     if (phase is ActionPhase.Failed && !phase.reason.isOnThePhone) {
-      if (phase.reason != ActionFailure.Unsupported) BarButton("Retry") { core.retryAction(action.id) }
+      if (phase.reason != ActionFailure.Unsupported && phase.reason != ActionFailure.MovedOn) BarButton("Retry") { core.retryAction(action.id) }
       BarButton("Dismiss") { core.dismissAction(action.id) }
     }
     if (phase is ActionPhase.Stopped) BarButton("OK") { core.dismissAction(action.id) }
@@ -72,7 +72,7 @@ private fun ActionState.needsWords(inThread: Boolean): Boolean {
 private val ActionFailure.isOnThePhone: Boolean
   get() =
     when (this) {
-      ActionFailure.Working, ActionFailure.AsksYou, ActionFailure.Unsent, ActionFailure.TimePassed -> true
+      ActionFailure.Working, ActionFailure.AsksYou, ActionFailure.GuestWaits, ActionFailure.SubagentsWorking, ActionFailure.Unsent, ActionFailure.TimePassed -> true
       else -> false
     }
 

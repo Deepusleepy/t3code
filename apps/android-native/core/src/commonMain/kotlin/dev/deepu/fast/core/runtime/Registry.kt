@@ -69,6 +69,7 @@ import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -183,19 +184,17 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   /** Writes in the order it is told, so an action that ends at once never outlives its own row. */
   private inner class Shelf : ActionShelf {
-    private val writes = Channel<suspend (UserStore) -> Unit>(Channel.UNLIMITED)
+    private val writes = Channel<Pair<suspend (UserStore) -> Unit, CompletableDeferred<Boolean>>>(Channel.UNLIMITED)
 
     init {
-      scope.launch { for (write in writes) stores.load()?.storage?.user?.let { guarded { write(it) } } }
+      scope.launch { for ((write, done) in writes) done.complete(stores.load()?.storage?.user?.let { guarded { write(it) } } != null) }
     }
 
-    override fun keep(action: ActionState) {
-      writes.trySend { it.keepThreadAction(action.id.value, action.ref.environmentId, KeptActions.encode(action)) }
-    }
+    override fun keep(action: ActionState) = post { it.keepThreadAction(action.id.value, action.ref.environmentId, KeptActions.encode(action)) }
 
-    override fun drop(id: ActionId) {
-      writes.trySend { it.dropThreadAction(id.value) }
-    }
+    override fun drop(id: ActionId) = post { it.dropThreadAction(id.value) }
+
+    private fun post(write: suspend (UserStore) -> Unit): Deferred<Boolean> = CompletableDeferred<Boolean>().also { writes.trySend(write to it) }
   }
 
   private fun firstPinKey(): String? = engines.mapNotNull { it.hostThreads.firstPinKey() }.minOrNull()
@@ -390,7 +389,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return routes?.activeOrigin ?: routes?.routes?.firstOrNull()?.origin ?: host.origin
   }
 
-  override fun perform(ref: ThreadRef, command: ThreadCommand): ActionId? = threadActions.value.perform(ref, command)
+  override fun perform(ref: ThreadRef, command: ThreadCommand, choices: ThreadChoices?): ActionId? = threadActions.value.perform(ref, command, choices)
 
   override fun undo(id: ActionId): ActionId? = threadActions.value.undo(id)
 

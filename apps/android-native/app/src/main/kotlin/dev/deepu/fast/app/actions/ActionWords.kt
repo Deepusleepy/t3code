@@ -3,6 +3,7 @@ package dev.deepu.fast.app.actions
 import dev.deepu.fast.core.actions.ActionFailure
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ActionState
+import dev.deepu.fast.core.actions.Stake
 import dev.deepu.fast.core.actions.StopOutcome
 import dev.deepu.fast.core.actions.ThreadCommand
 
@@ -46,9 +47,49 @@ object ActionWords {
       null -> null
       ActionFailure.Working -> "Stop it first"
       ActionFailure.AsksYou -> "Answer it first"
+      ActionFailure.GuestWaits -> "Answer its guest first"
+      ActionFailure.SubagentsWorking -> "Its subagents are still working"
       ActionFailure.Unsent -> "Your message has not gone out yet"
       else -> "Not now"
     }
+
+  /** What settling leaves waiting or ends, one sentence each. */
+  fun settling(stakes: Set<Stake>): List<String> =
+    stakes.mapNotNull {
+      when (it) {
+        Stake.Work -> "Its background work stops."
+        Stake.ChildQuestion -> "A question from inside it stays unanswered."
+        Stake.GuestMessage -> "Its guest's message stays unanswered."
+        else -> null
+      }
+    }
+
+  /** What archiving ends for good, one sentence each. */
+  fun archiving(stakes: Set<Stake>): List<String> =
+    stakes.mapNotNull {
+      when (it) {
+        Stake.Work -> "Its background work stops."
+        Stake.Question -> "Its question to you is dropped."
+        Stake.ChildQuestion -> "A question from inside it stays unanswered."
+        Stake.QueuedMessage -> "Its queued message is not sent."
+        Stake.GuestLink -> "Its guest link stops working."
+        else -> null
+      }
+    } + "Undo brings back the thread, not these."
+
+  /** What goes with a thread that is deleted. [stakes] is null for a thread the list does not hold. */
+  fun deleting(stakes: Map<Stake, Int>?): List<String> {
+    if (stakes == null) return listOf("The host deletes it for good.", "Any side chats and subagents go with it.")
+    val inside = listOfNotNull(stakes[Stake.SideChats]?.let { counted(it, "side chat") }, stakes[Stake.Subagents]?.let { counted(it, "subagent") })
+    val alone = stakes.values.sum() - (stakes[Stake.Work] ?: 0) == 1
+    return listOfNotNull(
+      "The host deletes it for good.",
+      if (inside.isEmpty()) null else "Its ${inside.joinToString(" and ")} ${if (alone) "goes" else "go"} with it.",
+      if (Stake.Work in stakes) "Work still running stops." else null,
+    )
+  }
+
+  private fun counted(count: Int, what: String): String = if (count == 1) what else "$count ${what}s"
 
   private fun doing(command: ThreadCommand, title: String?): String {
     val named = quoted(title)
@@ -100,9 +141,12 @@ object ActionWords {
       ActionFailure.Unreadable -> "The host's answer couldn't be read."
       ActionFailure.Working -> "It is still working, so stop it first."
       ActionFailure.AsksYou -> "It is waiting for your answer."
+      ActionFailure.GuestWaits -> "A guest's message is waiting for you."
+      ActionFailure.SubagentsWorking -> "Its subagents are still working."
       ActionFailure.Unsent -> "Your message to it has not gone out yet."
       ActionFailure.TimePassed -> "That time has already passed."
-      ActionFailure.MovedOn -> "It changed on the host before this got there, so it was left as it is."
+      ActionFailure.MovedOn -> "It changed meanwhile."
+      ActionFailure.NotSaved -> "This phone couldn't save it."
     }
 
   private fun stopped(stopped: ActionPhase.Stopped): String =

@@ -6,17 +6,18 @@ import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.outbox.CommandWire
-import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
+import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
-import dev.deepu.fast.core.outbox.Seen
-import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.Reopened
+import dev.deepu.fast.core.outbox.Seen
+import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.CacheEvent
@@ -24,15 +25,15 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.persist.ThreadManifest
 import dev.deepu.fast.core.present.HostThreads
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.ThreadFamily
-import dev.deepu.fast.core.persist.Storage
-import dev.deepu.fast.core.persist.StoredOperation
-import dev.deepu.fast.core.persist.ThreadManifest
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.runtime.Front
@@ -41,8 +42,8 @@ import dev.deepu.fast.core.runtime.Residents
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
-import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -354,6 +355,12 @@ private constructor(
   internal fun leaveUnread(thread: ThreadId) {
     threads.load()?.get(thread)?.leaveUnread()
   }
+
+  /** When the host archived [thread], or null when this session has not heard of it. */
+  internal fun archivedAt(thread: ThreadId): Timestamp? = shellOwner.archivedAt[thread.value]
+
+  /** When the guest link into [thread] ends. Only a thread this device has read says so. */
+  internal fun guestLinkUntil(thread: ThreadId): Timestamp = threads.load()?.get(thread)?.view?.value?.state?.meta?.guestLinkUntil ?: Timestamp.None
 
   /** The local outcome of every message and control of this grant. */
   val receipts: StateFlow<Map<OperationId, Receipt>>

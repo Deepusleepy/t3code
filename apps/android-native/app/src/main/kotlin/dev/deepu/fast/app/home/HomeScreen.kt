@@ -76,6 +76,7 @@ import dev.deepu.fast.app.ui.displayTitle
 import dev.deepu.fast.app.ui.rememberBarShrink
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListModel
@@ -160,8 +161,17 @@ fun HomeScreen(
   LaunchedEffect(shownThreads, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { shownThreads.follow() } }
   val list = shownThreads.model
   var menu by remember { mutableStateOf<OpenMenu?>(null) }
-  val openMenu: (ThreadRef) -> Unit = remember { { ref -> menu = OpenMenu(ref, MenuStep.Choose) } }
-  val swipes = remember(core, shownThreads) { RowSwipes(core, shownThreads) { ref -> menu = OpenMenu(ref, MenuStep.Snooze) } }
+  val openMenu: (ThreadRef) -> Unit = remember(core) { { ref -> menu = OpenMenu(ref, core.choices(ref), MenuStep.Choose) } }
+  val swipes = remember(core, shownThreads) { RowSwipes(core, shownThreads) { ref, choices, step -> menu = OpenMenu(ref, choices, step) } }
+  val act: (ThreadRef, ThreadCommand) -> Boolean =
+    remember(core) {
+      { ref, command ->
+        val choices = core.choices(ref)
+        val asksFirst = choices != null && command == choices.lead && choices.leadBlock == null && choices.leadStakes.isNotEmpty()
+        if (asksFirst) menu = OpenMenu(ref, choices, MenuStep.ConfirmLead)
+        asksFirst || core.perform(ref, command, choices) != null
+      }
+    }
   val shrink = rememberBarShrink()
   val environments by core.environments.collectAsState()
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
@@ -220,7 +230,7 @@ fun HomeScreen(
                     is HomeItem.Thread -> {
                       val row = item.row
                       val menuOnPress = if (row.onHost) openMenu else null
-                      val touch = Modifier.speaks(row, openThread, menuOnPress, core::perform).swipes(row, swipes)
+                      val touch = Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes)
                       if (item.slim) ThreadSlimRow(row, warm, openThread, touch, menuOnPress) else ThreadCardRow(row, warm, openThread, touch, menuOnPress)
                     }
                     is HomeItem.Shelf ->
@@ -267,13 +277,14 @@ fun HomeScreen(
         }
         val opened = menu
         val shown = opened?.let { list.rowOf(it.ref) }
+        if (opened != null && shown == null) LaunchedEffect(opened) { menu = null }
         if (opened != null && shown != null) {
           RowMenu(
             shown.displayTitle(),
             shown.title,
-            choices = remember(opened, list) { core.choices(opened.ref) },
+            choices = opened.choices,
             onPick = { command ->
-              core.perform(opened.ref, command)
+              core.perform(opened.ref, command, opened.choices)
               menu = null
             },
             onClose = { menu = null },
@@ -287,10 +298,10 @@ fun HomeScreen(
 }
 
 @Immutable
-private class OpenMenu(val ref: ThreadRef, val first: MenuStep)
+private class OpenMenu(val ref: ThreadRef, val choices: ThreadChoices?, val first: MenuStep)
 
 /** What a screen reader says of a row, and the ways to do without swiping what a swipe does. */
-private fun Modifier.speaks(row: ThreadListRow, onOpen: (ThreadRef) -> Unit, onMenu: ((ThreadRef) -> Unit)?, perform: (ThreadRef, ThreadCommand) -> Any?): Modifier =
+private fun Modifier.speaks(row: ThreadListRow, onOpen: (ThreadRef) -> Unit, onMenu: ((ThreadRef) -> Unit)?, act: (ThreadRef, ThreadCommand) -> Boolean): Modifier =
   semantics(mergeDescendants = true) {
     role = Role.Button
     onClick {
@@ -308,7 +319,7 @@ private fun Modifier.speaks(row: ThreadListRow, onOpen: (ThreadRef) -> Unit, onM
         ThreadListSection.Snoozed -> ThreadCommand.Wake
         else -> ThreadCommand.Settle
       }
-    fun does(label: String, command: ThreadCommand) = CustomAccessibilityAction(label) { perform(row.ref, command) != null }
+    fun does(label: String, command: ThreadCommand) = CustomAccessibilityAction(label) { act(row.ref, command) }
     customActions = listOf(does(leadLabel(lead), lead), if (row.pinned) does("Unpin", ThreadCommand.Unpin) else does("Pin", ThreadCommand.Pin))
   }
 

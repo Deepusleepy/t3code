@@ -48,9 +48,9 @@ import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 
-enum class MenuStep { Choose, Snooze, Rename, ConfirmDelete }
+enum class MenuStep { Choose, Snooze, Rename, ConfirmLead, ConfirmArchive, ConfirmDelete }
 
-/** Everything a person can do to one thread. [choices] is null for a thread the list does not hold, such as an [archived] one. */
+/** Everything a person can do to one thread, as it was when the menu opened. [choices] is null for a thread the list does not hold, such as an [archived] one. */
 @Composable
 fun RowMenu(
   title: String,
@@ -85,16 +85,25 @@ fun RowMenu(
             if (choices != null) {
               if (choices.pin == ThreadCommand.Pin) MenuButton(Glyphs.Pin, "Pin") { onPick(ThreadCommand.Pin) } else MenuButton(Glyphs.Pin, "Unpin") { onPick(ThreadCommand.Unpin) }
               if (choices.snooze) MenuButton(Glyphs.Clock, "Snooze…", ActionWords.block(choices.snoozeBlock), enabled = choices.snoozeBlock == null) { step = MenuStep.Snooze }
-              MenuButton(leadGlyph(choices.lead), leadLabel(choices.lead), ActionWords.block(choices.leadBlock), enabled = choices.leadBlock == null) { onPick(choices.lead) }
+              val leadAsks = choices.leadBlock == null && choices.leadStakes.isNotEmpty()
+              MenuButton(leadGlyph(choices.lead), leadLabel(choices.lead) + if (leadAsks) "…" else "", ActionWords.block(choices.leadBlock), enabled = choices.leadBlock == null) {
+                if (leadAsks) step = MenuStep.ConfirmLead else onPick(choices.lead)
+              }
               if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { onPick(ThreadCommand.MarkUnread) }
             }
             MenuButton(Glyphs.Pencil, "Rename") { step = MenuStep.Rename }
             if (archived) MenuButton(Glyphs.ArrowBackUp, "Restore to the list") { onPick(ThreadCommand.Unarchive) }
-            if (choices != null) MenuButton(Glyphs.Archive, "Archive", ActionWords.block(choices.archiveBlock), enabled = choices.archiveBlock == null) { onPick(ThreadCommand.Archive) }
+            if (choices != null) {
+              val asks = choices.archiveBlock == null && choices.archiveStakes.isNotEmpty()
+              MenuButton(Glyphs.Archive, if (asks) "Archive…" else "Archive", ActionWords.block(choices.archiveBlock), enabled = choices.archiveBlock == null) {
+                if (asks) step = MenuStep.ConfirmArchive else onPick(ThreadCommand.Archive)
+              }
+            }
             MenuButton(Glyphs.Trash, "Delete…", danger = true) { step = MenuStep.ConfirmDelete }
           }
         MenuStep.Snooze -> {
           val context = LocalContext.current
+          if (choices?.snoozeHides == true) Txt("What it asks of you stays out of sight until then.", theme.type.footnote, colors.foregroundMuted)
           val times = remember { SnoozeTimes(System.currentTimeMillis(), DateFormat.is24HourFormat(context)) }
           Column {
             for (time in times.choices) MenuButton(Glyphs.Clock, time.label, time.wakes) { onPick(ThreadCommand.Snooze(time.untilEpochMs)) }
@@ -123,15 +132,21 @@ fun RowMenu(
             FastButton("Cancel", ButtonTone.Secondary, onClick = onClose)
           }
         }
-        MenuStep.ConfirmDelete -> {
-          Txt("Delete this thread on the host? This can't be undone.", theme.type.footnote, colors.foregroundMuted)
-          Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-            FastButton("Delete", ButtonTone.Danger, onClick = { onPick(ThreadCommand.Delete) })
-            FastButton("Cancel", ButtonTone.Secondary, onClick = onClose)
-          }
-        }
+        MenuStep.ConfirmLead -> if (choices != null) Confirm(ActionWords.settling(choices.leadStakes), leadLabel(choices.lead), ButtonTone.Primary, onClose) { onPick(choices.lead) }
+        MenuStep.ConfirmArchive -> if (choices != null) Confirm(ActionWords.archiving(choices.archiveStakes), "Archive", ButtonTone.Primary, onClose) { onPick(ThreadCommand.Archive) }
+        MenuStep.ConfirmDelete -> Confirm(ActionWords.deleting(choices?.deleteStakes), "Delete", ButtonTone.Danger, onClose) { onPick(ThreadCommand.Delete) }
       }
     }
+  }
+}
+
+@Composable
+private fun Confirm(sentences: List<String>, label: String, tone: ButtonTone, onClose: () -> Unit, onConfirm: () -> Unit) {
+  val theme = Fast.theme
+  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit)) { for (sentence in sentences) Txt(sentence, theme.type.footnote, theme.colors.foregroundMuted) }
+  Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+    FastButton(label, tone, onClick = onConfirm)
+    FastButton("Cancel", ButtonTone.Secondary, onClick = onClose)
   }
 }
 

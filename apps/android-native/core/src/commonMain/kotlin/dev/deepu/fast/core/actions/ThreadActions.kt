@@ -16,6 +16,7 @@ import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.engine.ViewSource
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.wire.ArchivedQuery
 import dev.deepu.fast.core.lane.wire.DeleteThread
 import dev.deepu.fast.core.lane.wire.Dispatched
 import dev.deepu.fast.core.lane.wire.ForceStopOutcome
@@ -24,6 +25,7 @@ import dev.deepu.fast.core.lane.wire.ForceStopped
 import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.lane.wire.RenameThread
 import dev.deepu.fast.core.lane.wire.RetryPreparedRun
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.RowEffect
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.StopControl
@@ -31,6 +33,7 @@ import dev.deepu.fast.core.present.ThreadListPresenter
 import dev.deepu.fast.core.present.over
 import kotlin.jvm.JvmInline
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
@@ -93,6 +96,12 @@ data class ActionState internal constructor(
   internal val work: Work? = null,
   /** Whether [work] may have left this device. */
   internal val begun: Boolean = false,
+  /** Whether this device wrote [work] down, or null when it did not have to. Nothing leaves before that. */
+  internal val kept: Deferred<Boolean>? = null,
+  /** The note whose Undo this device could not write down. */
+  internal val undo: DoneAction? = null,
+  /** The name [work] is written down under. */
+  internal val keptAs: ActionId = id,
 ) {
   val isUnderWay: Boolean
     get() = phase == ActionPhase.Sending || phase == ActionPhase.Waiting
@@ -138,8 +147,14 @@ enum class ActionFailure {
   /** The thread is working, so it has to stop first. The row never moved. */
   Working,
 
-  /** The thread waits for an answer from the user. The row never moved. */
+  /** The thread, or one inside it, waits for an answer from the user. The row never moved. */
   AsksYou,
+
+  /** A guest's message waits for the user. The row never moved. */
+  GuestWaits,
+
+  /** Threads this one started are still working. The row never moved. */
+  SubagentsWorking,
 
   /** A message to the thread has not left this device yet. The row never moved. */
   Unsent,
@@ -147,8 +162,11 @@ enum class ActionFailure {
   /** The snooze would end in the past. */
   TimePassed,
 
-  /** The thread changed on the host before this could go, so it was left as it is there. */
+  /** Something the user had not seen happened to the thread before this could go, so it was left as it is. */
   MovedOn,
+
+  /** This device could not write it down, so nothing left it. */
+  NotSaved,
 }
 
 enum class StopOutcome {
@@ -170,26 +188,53 @@ enum class StopOutcome {
 
 /** The newest thing the user did to a thread, for one line that says so. It is set at the touch when it can be undone, else once the host has it. */
 @ConsistentCopyVisibility
-data class DoneAction internal constructor(val id: ActionId, val ref: ThreadRef, val command: ThreadCommand, val title: String?, internal val before: ThreadSummary?, internal val after: ThreadSummary?) {
+data class DoneAction internal constructor(val id: ActionId, val ref: ThreadRef, val command: ThreadCommand, val title: String?, internal val before: ThreadSummary?, internal val after: ThreadSummary?, internal val seen: Seen? = null, internal val stamp: Stamp? = null) {
   val canUndo: Boolean
     get() = before != null
 }
 
+/** Something that ends with a thread or goes with it, and that Undo does not bring back. */
+enum class Stake {
+  Work,
+  Question,
+  ChildQuestion,
+  QueuedMessage,
+  GuestMessage,
+  GuestLink,
+  SideChats,
+  Subagents,
+}
+
 /**
- * What the user can do with a thread now. [lead] is the one action a swipe gives: Settle, Unsettle or Wake. A block says why
- * the host would refuse; performing it anyway fails at once with that reason and moves nothing.
+ * What the user can do with a thread, as it was when they looked. [lead] is the one action a swipe gives: Settle, Unsettle or
+ * Wake. A block says why the host would refuse; performing it anyway fails at once with that reason and moves nothing. The
+ * stakes of an action are to be named before it happens. [snoozeHides] means a question would stay out of sight until then.
  */
 @ConsistentCopyVisibility
 data class ThreadChoices internal constructor(
   val title: String,
   val lead: ThreadCommand,
   val leadBlock: ActionFailure?,
+  val leadStakes: Set<Stake>,
   val snooze: Boolean,
   val snoozeBlock: ActionFailure?,
+  val snoozeHides: Boolean,
   val pin: ThreadCommand,
   val markUnread: Boolean,
   val archiveBlock: ActionFailure?,
-)
+  val archiveStakes: Set<Stake>,
+  val deleteStakes: Map<Stake, Int>,
+  internal val row: ThreadSummary,
+  internal val seen: Seen,
+) {
+  internal fun block(command: ThreadCommand): ActionFailure? =
+    when (command) {
+      ThreadCommand.Settle -> leadBlock
+      is ThreadCommand.Snooze -> snoozeBlock
+      ThreadCommand.Archive -> archiveBlock
+      else -> null
+    }
+}
 
 /** Thread actions in flight, failed, or with a result to read. A plain success leaves [actions] at once. */
 class ActionsModel internal constructor(val actions: List<ActionState>, internal val pending: List<Pending>, val done: DoneAction? = null) {
@@ -232,11 +277,11 @@ internal interface ArchivedSink {
   fun accepted(thread: ThreadId, effect: RowEffect)
 }
 
-/** Where actions under way are kept until they end, in the order they were made. Neither call waits. */
+/** Where actions under way are kept until they end, in the order they were made. Neither call waits; what they return says whether the write went through. */
 internal interface ActionShelf {
-  fun keep(action: ActionState)
+  fun keep(action: ActionState): Deferred<Boolean>
 
-  fun drop(id: ActionId)
+  fun drop(id: ActionId): Deferred<Boolean>
 }
 
 internal class ActionHost(val port: HostPort, val engine: EnvironmentEngine, val canForceStop: () -> Boolean)
@@ -265,28 +310,57 @@ internal class ThreadActions(
     val host = hostOf(ref.environmentId) ?: return null
     val row = listed(ref, host) ?: return null
     val now = nowMs()
-    val unsent = ref.threadId.value in host.engine.hostThreads.unsent
-    val snoozed = ThreadListPresenter.isSnoozed(row, now, host.engine.hostThreads.childAsks().of(ref.threadId))
+    val ask = askOf(ref, host)
+    val inside = insideOf(ref, host)
+    fun block(step: Step) = obstacle(step, row, ask, inside.delegatedAtWork, isUnsent(ref, host), now)
+    val snoozed = ThreadListPresenter.isSnoozed(row, now, ask)
     val settled = ThreadListPresenter.isSettled(row)
     val lead = if (snoozed) ThreadCommand.Wake else if (settled) ThreadCommand.Unsettle else ThreadCommand.Settle
+    val asks = row.pendingRequest != null || row.backgroundTaskNeedsUser
+    val guest = row.pendingGuestMessageCount > 0
     return ThreadChoices(
       title = row.title,
       lead = lead,
-      leadBlock = if (lead == ThreadCommand.Settle) obstacle(Step.Settle(null), row, unsent, now) else null,
+      leadBlock = if (lead == ThreadCommand.Settle) block(Step.Settle()) else null,
+      leadStakes = if (lead == ThreadCommand.Settle) stakes(Stake.Work to (row.backgroundTaskCount > 0), Stake.ChildQuestion to (ask != null), Stake.GuestMessage to guest) else emptySet(),
       snooze = !settled || snoozed,
-      snoozeBlock = obstacle(Step.Snooze(Timestamp(Long.MAX_VALUE)), row, unsent, now),
+      snoozeBlock = block(Step.Snooze(Timestamp(Long.MAX_VALUE))),
+      snoozeHides = asks,
       pin = if (row.pinnedAt.isPresent) ThreadCommand.Unpin else ThreadCommand.Pin,
       markUnread = canBeUnread(row),
-      archiveBlock = obstacle(Step.Archive, row, unsent, now),
+      archiveBlock = block(Step.Archive),
+      archiveStakes =
+        stakes(
+          Stake.Work to (row.backgroundTaskCount > 0), Stake.Question to (row.pendingRequest != null), Stake.ChildQuestion to (ask != null), Stake.QueuedMessage to (Pace.of(row) == Pace.Queued),
+          Stake.GuestLink to (guest || host.engine.guestLinkUntil(ref.threadId).epochMs > now),
+        ),
+      deleteStakes = deleteStakes(row, inside),
+      row = row,
+      seen = Seen.of(row, ask),
     )
   }
 
-  fun perform(ref: ThreadRef, command: ThreadCommand): ActionId? {
+  private fun stakes(vararg all: Pair<Stake, Boolean>): Set<Stake> = all.mapNotNullTo(LinkedHashSet()) { (stake, there) -> stake.takeIf { there } }
+
+  private fun deleteStakes(row: ThreadSummary, inside: Inside): Map<Stake, Int> = buildMap {
+    if (inside.sideChats > 0) put(Stake.SideChats, inside.sideChats)
+    if (inside.subagents > 0) put(Stake.Subagents, inside.subagents)
+    if (Pace.of(row) != Pace.Rests || row.backgroundTaskCount > 0 || inside.atWork) put(Stake.Work, 1)
+  }
+
+  private fun askOf(ref: ThreadRef, host: ActionHost): ChildAsk? = host.engine.hostThreads.childAsks().of(ref.threadId)
+
+  private fun insideOf(ref: ThreadRef, host: ActionHost): Inside = Inside.of(host.engine.hostThreads.state?.threads, ref.threadId)
+
+  private fun isUnsent(ref: ThreadRef, host: ActionHost): Boolean = ref.threadId.value in host.engine.hostThreads.unsent
+
+  /** [choices] is what the user looked at when they chose. Without it they act on the thread as it is now. */
+  fun perform(ref: ThreadRef, command: ThreadCommand, choices: ThreadChoices? = null): ActionId? {
     val host = hostOf(ref.environmentId) ?: return null
     val live = listed(ref, host)
     val archived = sinks.value.firstNotNullOfOrNull { if (it.env == ref.environmentId) it.summary(ref.threadId) else null }
     val row = if (command == ThreadCommand.Unarchive) archived ?: live else live ?: archived
-    if (command.moves) return move(ref, command, stepsFor(command, row ?: return null) ?: return null, row, host, undoes = null)
+    if (command.moves) return choose(ref, command, choices, row, host)
     val title = row?.title
     val asked =
       when (command) {
@@ -294,33 +368,56 @@ internal class ThreadActions(
         else -> command
       }
     val state = ActionState(ActionId(newId()), ref, asked, title, ActionPhase.Sending, newId(), effectsOf(asked))
-    if (asked is ThreadCommand.ForceStop && !host.canForceStop()) {
-      book.update { ActionsModel(it.actions + state.copy(phase = ActionPhase.Failed(ActionFailure.Unsupported, null)), it.pending, it.done) }
-      return state.id
-    }
+    if (asked is ThreadCommand.ForceStop && !host.canForceStop()) return refuse(state, ActionFailure.Unsupported)
+    if (asked == ThreadCommand.Delete && choices != null && (live == null || choices.seen.isBehind(Seen.of(live, askOf(ref, host))) || choices.deleteStakes != deleteStakes(live, insideOf(ref, host)))) return refuse(state, ActionFailure.MovedOn)
     send(state, host)
     return state.id
+  }
+
+  private fun choose(ref: ThreadRef, command: ThreadCommand, choices: ThreadChoices?, now: ThreadSummary?, host: ActionHost): ActionId? {
+    val row = choices?.row ?: now ?: return null
+    val steps = stepsFor(command, row) ?: return null
+    val at = Timestamp(nowMs())
+    val ask = askOf(ref, host)
+    val expects = Expects.of(row, choices?.seen ?: Seen.of(row, ask), steps, at)
+    val standing = if (now == null) Standing.Overtaken else expects.standing(now, ask, steps, begun = false, at.epochMs)
+    val blocked = choices?.block(command) ?: ActionFailure.MovedOn.takeIf { standing == Standing.Overtaken }
+    if (blocked == null && standing == Standing.AlreadySo) return null
+    return start(ref, command, steps, expects, now ?: row, at, host, blocked)
   }
 
   /** Takes back [id], the newest [DoneAction]. One that never left is simply gone. */
   fun undo(id: ActionId): ActionId? {
     val done = book.value.done?.takeIf { it.id == id && it.canUndo } ?: return null
     val host = hostOf(done.ref.environmentId) ?: return null
-    var called = false
+    var called: ActionState? = null
     book.update { model ->
-      val state = model.of(id)
-      called = state != null && state.isUnderWay && !state.begun
-      if (called) model.without(id).copy(done = null) else model.copy(done = null)
+      called = model.of(id)?.takeIf { it.isUnderWay && !it.begun }
+      (if (called == null) model else model.without(id)).copy(done = null)
     }
-    if (called) {
-      shelf.drop(id)
-      nudge(done.ref.environmentId)
+    called?.let {
+      callOff(it, done, host)
       return null
     }
     val after = done.after!!
-    val steps = stepsBack(done.before!!, after, Timestamp(nowMs()))
+    val at = Timestamp(nowMs())
+    val steps = stepsBack(done.before!!, after, at)
     if (steps.isEmpty()) return null
-    return move(done.ref, ThreadCommand.Undo(done.command), steps, after, host, undoes = id)
+    return start(done.ref, ThreadCommand.Undo(done.command), steps, Expects.of(after, done.seen!!, steps, at).copy(stamp = done.stamp), after, at, host, undoes = id)
+  }
+
+  /** The row is back at once. When this device cannot write that down, the action would still go after a restart, so it stays under way and the Undo says that it failed. */
+  private fun callOff(state: ActionState, done: DoneAction, host: ActionHost) {
+    nudge(state.ref.environmentId)
+    val dropped = shelf.drop(state.keptAs)
+    scope.launch {
+      if (dropped.await() || hostOf(state.ref.environmentId) == null) return@launch
+      val again = state.copy(id = ActionId(newId()))
+      val failed =
+        ActionState(ActionId(newId()), state.ref, ThreadCommand.Undo(state.command), state.title, ActionPhase.Failed(ActionFailure.NotSaved, null), state.commandId, Effects(null, null), undo = done.copy(id = again.id))
+      book.update { ActionsModel(it.actions + again + failed, it.pending + pendingOf(again, cursorOf(host)), it.done) }
+      launchDelivery(again)
+    }
   }
 
   fun retry(id: ActionId) {
@@ -330,13 +427,34 @@ internal class ThreadActions(
     if (state.command is ThreadCommand.ForceStop && !host.canForceStop()) return
     book.update { it.without(id) }
     val work = state.work
-    if (work != null) {
-      val row = listed(state.ref, host)
-      if (state.command is ThreadCommand.Undo) row?.let { move(state.ref, state.command, work.steps, it, host, undoes = null) } else perform(state.ref, state.command)
+    if (state.undo != null) {
+      book.update { it.copy(done = state.undo) }
+      undo(state.undo.id)
+    } else if (work != null) {
+      if (failed.reason.wantsNewCommand) sendAnew(state, work, host) else sendAgain(state, work, host)
+    } else {
+      val commandId = if (failed.reason == ActionFailure.Refused || state.command is ThreadCommand.RetrySetup) newId() else state.commandId
+      send(state.copy(phase = ActionPhase.Sending, commandId = commandId), host, sentBefore = failed.reason == ActionFailure.Unconfirmed || failed.reason == ActionFailure.Unreadable)
+    }
+  }
+
+  /** The host may have it already, so it goes under the ids it had. */
+  private fun sendAgain(state: ActionState, work: Work, host: ActionHost) {
+    val row = listed(state.ref, host)?.takeIf { state.command !is ThreadCommand.Undo && Placement.of(it) == work.expects.reach.first() }
+    begin(state.copy(phase = ActionPhase.Sending), host, row?.let { DoneAction(state.id, state.ref, state.command, state.title, it, work.steps.on(it, work.at), work.expects.seen) })
+  }
+
+  /** The host never applied it, and answers its old ids the same way again. */
+  private fun sendAnew(state: ActionState, work: Work, host: ActionHost) {
+    if (state.command !is ThreadCommand.Undo && state.command != ThreadCommand.Unarchive) {
+      perform(state.ref, state.command)
       return
     }
-    val commandId = if (failed.reason == ActionFailure.Refused || state.command is ThreadCommand.RetrySetup) newId() else state.commandId
-    send(state.copy(phase = ActionPhase.Sending, commandId = commandId), host, sentBefore = failed.reason == ActionFailure.Unconfirmed || failed.reason == ActionFailure.Unreadable)
+    val row = listed(state.ref, host)
+    val expects = if (row == null) work.expects.copy(stamp = null) else Expects.of(row, Seen.of(row, askOf(state.ref, host)), work.steps, work.at)
+    val fresh = work.copy(ids = work.ids.map { newId() }, expects = expects, undoes = null)
+    val id = ActionId(newId())
+    begin(state.copy(id = id, keptAs = id, phase = ActionPhase.Sending, commandId = fresh.ids.first(), work = fresh, begun = false), host, done = null)
   }
 
   fun dismiss(id: ActionId) {
@@ -362,7 +480,7 @@ internal class ThreadActions(
       ActionsModel(actions, model.pending.filter { it.env != env || actions.any { action -> action.id == it.action && action.isUnderWay } }, model.done)
     }
     nudge(env)
-    for (state in book.value.actions) if (state.ref.environmentId == env && state.work != null && state.isUnderWay) scope.launch(jobOf(env)) { deliver(state, state.work) }
+    for (state in book.value.actions) if (state.ref.environmentId == env && state.work != null && state.isUnderWay) launchDelivery(state)
   }
 
   fun open(sink: ArchivedSink) = sinks.update { it + sink }
@@ -384,7 +502,7 @@ internal class ThreadActions(
     val archived = row.archivedAt.isPresent
     val step =
       when (command) {
-        ThreadCommand.Settle -> Step.Settle(row.latestRunId).takeUnless { ThreadListPresenter.isSettled(row) }
+        ThreadCommand.Settle -> Step.Settle().takeUnless { ThreadListPresenter.isSettled(row) }
         ThreadCommand.Unsettle -> Step.Unsettle().takeIf { ThreadListPresenter.isSettled(row) }
         is ThreadCommand.Snooze -> Step.Snooze(Timestamp(command.untilEpochMs))
         ThreadCommand.Wake -> Step.Wake.takeIf { row.snoozedUntil.isPresent }
@@ -398,50 +516,76 @@ internal class ThreadActions(
     return step?.takeUnless { archived }?.let(::listOf)
   }
 
-  private fun move(ref: ThreadRef, command: ThreadCommand, steps: List<Step>, row: ThreadSummary, host: ActionHost, undoes: ActionId?): ActionId {
-    val env = ref.environmentId
-    val now = nowMs()
-    val at = Timestamp(now)
+  private fun start(
+    ref: ThreadRef,
+    command: ThreadCommand,
+    steps: List<Step>,
+    expects: Expects,
+    row: ThreadSummary,
+    at: Timestamp,
+    host: ActionHost,
+    blocked: ActionFailure? = null,
+    undoes: ActionId? = null,
+  ): ActionId {
     val id = ActionId(newId())
-    val work = Work(steps, steps.map { newId() }, at, Expects.of(row, steps, at), undoes)
+    val work = Work(steps, steps.map { newId() }, at, expects, undoes)
     val state = ActionState(id, ref, command, row.title, ActionPhase.Sending, work.ids.first(), effectsOf(work, row), work)
-    val unsent = ref.threadId.value in host.engine.hostThreads.unsent
-    val blocked = if (host.engine.link.value == LinkState.Unauthorized) ActionFailure.NotPermitted else steps.firstNotNullOfOrNull { obstacle(it, row, unsent, now) }
-    if (blocked != null) {
-      book.update { model -> ActionsModel(model.actions.filterNot { it.ref == ref && it.command == command && !it.isUnderWay } + state.copy(phase = ActionPhase.Failed(blocked, null)), model.pending) }
-      return id
-    }
-    val done = if (command is ThreadCommand.Undo) null else DoneAction(id, ref, command, row.title, row, steps.on(row, at))
-    shelf.keep(state)
-    val since = host.engine.shell.value.state?.cursor ?: Seq.None
-    book.update { ActionsModel(it.actions + state, it.pending + pendingOf(state, since), done) }
-    if (Step.MarkUnread in steps) host.engine.leaveUnread(ref.threadId)
-    nudge(env)
-    scope.launch(jobOf(env)) { deliver(state, work) }
+    val refusal =
+      blocked ?: if (host.engine.link.value == LinkState.Unauthorized) ActionFailure.NotPermitted
+      else {
+        val ask = askOf(ref, host)
+        val delegated = Step.Archive in steps && insideOf(ref, host).delegatedAtWork
+        steps.firstNotNullOfOrNull { obstacle(it, row, ask, delegated, isUnsent(ref, host), at.epochMs) }
+      }
+    if (refusal != null) return refuse(state, refusal)
+    begin(state, host, if (command is ThreadCommand.Undo) null else DoneAction(id, ref, command, row.title, row, steps.on(row, at), expects.seen))
     return id
   }
 
+  private fun refuse(state: ActionState, reason: ActionFailure): ActionId {
+    book.update { model -> ActionsModel(model.actions.filterNot { it.ref == state.ref && it.command == state.command && !it.isUnderWay } + state.copy(phase = ActionPhase.Failed(reason, null)), model.pending, model.done?.takeIf { state.work == null }) }
+    return state.id
+  }
+
+  private fun begin(action: ActionState, host: ActionHost, done: DoneAction?) {
+    val state = action.copy(kept = shelf.keep(action))
+    book.update { ActionsModel(it.actions + state, it.pending + pendingOf(state, cursorOf(host)), done) }
+    if (Step.MarkUnread in state.work!!.steps) host.engine.leaveUnread(state.ref.threadId)
+    nudge(state.ref.environmentId)
+    launchDelivery(state)
+  }
+
+  private fun cursorOf(host: ActionHost): Seq = host.engine.shell.value.state?.cursor ?: Seq.None
+
+  private fun launchDelivery(state: ActionState) {
+    scope.launch(jobOf(state.ref.environmentId)) { deliver(state) }
+  }
+
   /** Takes one action to its host, however long that needs. It ends only when the host has it, refuses it, or no longer has the thread the user acted on. */
-  private suspend fun deliver(state: ActionState, work: Work) = coroutineScope {
+  private suspend fun deliver(state: ActionState) = coroutineScope {
     val host = hostOf(state.ref.environmentId) ?: return@coroutineScope
     val patience = launch {
       withTimeoutOrNull(PATIENCE_MS) { host.engine.link.first { it is LinkState.Offline || it == LinkState.Unauthorized } }
       waiting(state)
     }
+    if (state.kept?.await() == false) {
+      patience.cancel()
+      return@coroutineScope ended(state, ActionPhase.Failed(ActionFailure.NotSaved, null))
+    }
     book.first { model -> model.actions.takeWhile { it.id != state.id }.none { it.ref == state.ref && it.work != null && it.isUnderWay } }
     if (book.value.of(state.id) == null) return@coroutineScope patience.cancel()
-    val since = host.engine.shell.value.state?.cursor ?: Seq.None
-    val result = settled(state, work, host)
+    val since = cursorOf(host)
+    val result = settled(state, host)
     patience.cancel()
     when (result) {
-      null -> gone(state)
+      null -> cameToNothing(state)
       is Result.Accepted -> accepted(state, host, result.sequence, since)
       is Result.Ended -> ended(state, result.phase)
     }
   }
 
-  /** How [work] ended on the host, or null when there is nothing left to do or to say. */
-  private suspend fun settled(state: ActionState, work: Work, host: ActionHost): Result? {
+  /** How the work of [state] ended on the host, or null when it changed nothing there. */
+  private suspend fun settled(state: ActionState, host: ActionHost): Result? {
     val id = state.ref.threadId
     var silent = 0
     var tries = 0
@@ -449,13 +593,20 @@ internal class ThreadActions(
       val session = host.port.nextSession(after = null) {}
       val threads = host.engine.shell.first { it.isCurrent }.state!!.threads
       if (host.port.sessions.value !== session) continue
+      val now = book.value.of(state.id) ?: return null
+      val work = now.work!!
       val landed = book.value.pending.mapNotNull { pending -> pending.patch?.takeIf { it.accepted && it.thread == id && pending.env == state.ref.environmentId } }
       val row = landed.over(threads[id.value])
-      if (row != null) {
-        if (Step.Unarchive in work.steps && !row.archivedAt.isPresent && work.steps.size == 1) return Result.Accepted(Seq.None)
-        if (Step.Unarchive !in work.steps && !work.expects.hold(row, work.steps, nowMs())) return Result.Ended(ActionPhase.Failed(ActionFailure.MovedOn, null))
-      }
-      if (!begin(state)) return null
+      if (work.steps.all { it is Step.Snooze && it.until.epochMs <= nowMs() }) return null
+      val standing =
+        when {
+          Step.Unarchive in work.steps -> if (row != null && !row.archivedAt.isPresent) Standing.AlreadySo else if (archivedSince(id, work.expects.stamp, host)) Standing.Overtaken else Standing.Fits
+          row == null -> Standing.Fits
+          else -> work.expects.standing(row, askOf(state.ref, host), work.steps, now.begun, nowMs())
+        }
+      if (standing == Standing.AlreadySo) return null
+      if (standing == Standing.Overtaken) return Result.Ended(ActionPhase.Failed(ActionFailure.MovedOn, null))
+      if (!leaves(state)) return null
       when (val outcome = send(work, host.port, session, id)) {
         is Outcome.Ok -> return Result.Accepted(Seq(outcome.value.sequence))
         is Outcome.Refused -> return if (isSoAlready(outcome.message)) null else Result.Ended(ActionPhase.Failed(ActionFailure.Refused, refusalWords(outcome.message, id)))
@@ -468,6 +619,13 @@ internal class ThreadActions(
     }
   }
 
+  /** Whether [thread] was archived again since the archiving that [stamp] is of. The host is asked only when this session has not heard. */
+  private suspend fun archivedSince(thread: ThreadId, stamp: Stamp?, host: ActionHost): Boolean {
+    val mine = stamp?.archivedAt?.takeIf { it.isPresent } ?: return false
+    val now = host.engine.archivedAt(thread) ?: (host.port.call(archivedShell, ArchivedQuery(compactShell = true, compactIds = true)) as? Outcome.Ok)?.value?.threads?.get(thread.value)?.archivedAt
+    return now != null && now != mine
+  }
+
   private suspend fun send(work: Work, port: HostPort, session: SessionPort, thread: ThreadId): Outcome<Dispatched> {
     var last: Outcome<Dispatched> = Outcome.Offline
     for ((index, step) in work.steps.withIndex()) {
@@ -478,7 +636,7 @@ internal class ThreadActions(
   }
 
   /** False when the user called the action off before anything left. */
-  private fun begin(state: ActionState): Boolean {
+  private fun leaves(state: ActionState): Boolean {
     var goes = false
     book.update { model ->
       goes = model.of(state.id) != null
@@ -496,10 +654,19 @@ internal class ThreadActions(
     nudge(state.ref.environmentId)
   }
 
-  private fun gone(state: ActionState) {
-    shelf.drop(state.id)
-    book.update { it.without(state.id) }
-    nudge(state.ref.environmentId)
+  /** The host had it so without this action, or the user called it off. There is nothing to say and nothing to undo. */
+  private fun cameToNothing(state: ActionState) {
+    val env = state.ref.environmentId
+    val called = book.value.of(state.id) == null
+    var over: List<ActionState> = emptyList()
+    book.update { model ->
+      over = listOf(state) + model.actions.filter { it.work?.undoes == state.id }
+      val rest = over.fold(model) { held, action -> held.without(action.id) }
+      if (rest.done?.id == state.id) rest.copy(done = null) else rest
+    }
+    over.forEach { shelf.drop(it.keptAs) }
+    if (!called) state.effects.archive?.let { effect -> for (sink in sinks.value) if (sink.env == env) sink.accepted(state.ref.threadId, effect) }
+    nudge(env)
   }
 
   private fun send(state: ActionState, host: ActionHost, sentBefore: Boolean = false) {
@@ -523,7 +690,7 @@ internal class ThreadActions(
 
   private fun accepted(state: ActionState, host: ActionHost, sequence: Seq, since: Seq) {
     val env = state.ref.environmentId
-    if (state.work != null) shelf.drop(state.id)
+    if (state.work != null) shelf.drop(state.keptAs)
     val says = state.command is ThreadCommand.Rename || state.command == ThreadCommand.Delete
     book.update { model ->
       ActionsModel(
@@ -540,21 +707,26 @@ internal class ThreadActions(
         val cursor = view.state?.cursor
         cursor == null || cursor >= sequence || cursor < since
       }
-      book.update { model -> ActionsModel(model.actions, model.pending.filter { it.action != state.id }, model.done) }
+      val thread = state.ref.threadId
+      val stamp = if (state.work == null) null else host.engine.archivedAt(thread)?.let(::archivedStamp) ?: host.engine.shell.value.state?.threads?.get(thread.value)?.let(Stamp::of)
+      book.update { model ->
+        val actions = if (stamp == null) model.actions else model.actions.map { if (it.work?.undoes == state.id) it.copy(work = it.work.copy(expects = it.work.expects.copy(stamp = stamp))) else it }
+        ActionsModel(actions, model.pending.filter { it.action != state.id }, if (model.done?.id == state.id) model.done.copy(stamp = stamp) else model.done)
+      }
       nudge(env)
     }
   }
 
   /** The row goes back to what the host has. An action the user already took back ends without a word, and so does its undo. */
   private fun ended(state: ActionState, phase: ActionPhase) {
-    var over: List<ActionId> = emptyList()
+    var over: List<ActionState> = emptyList()
     book.update { model ->
       val undo = model.actions.firstOrNull { it.work?.undoes == state.id }
-      over = listOfNotNull(state.id.takeIf { state.work != null }, undo?.id)
+      over = listOfNotNull(state.takeIf { it.work != null }, undo)
       val rest = if (undo != null) model.without(undo.id).without(state.id) else ActionsModel(model.actions, model.pending.filter { it.action != state.id }, model.done).with(state.id) { it.copy(phase = phase) }
       if (rest.done?.id == state.id) rest.copy(done = null) else rest
     }
-    over.forEach(shelf::drop)
+    over.forEach { shelf.drop(it.keptAs) }
     nudge(state.ref.environmentId)
   }
 
@@ -616,6 +788,16 @@ internal class ThreadActions(
 
     val ShellView.isCurrent: Boolean
       get() = source == ViewSource.Live && freshness == Freshness.Current && state != null
+
+    fun archivedStamp(at: Timestamp): Stamp = Stamp(Timestamp.None, Timestamp.None, Timestamp.None, Timestamp.None, at)
+
+    /** Whether the host has answered the ids of the action for good, or never will take it as it was. */
+    val ActionFailure.wantsNewCommand: Boolean
+      get() =
+        when (this) {
+          ActionFailure.Unconfirmed, ActionFailure.Unreadable, ActionFailure.NotSaved, ActionFailure.NotPermitted, ActionFailure.Offline -> false
+          else -> true
+        }
 
     /** Whether the command is made of [Step]s. */
     val ThreadCommand.moves: Boolean

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RenderNode
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,9 +29,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.LightTheme
+import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListSection
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -227,7 +230,7 @@ class SortThreadsTest {
   fun aFrameOfADragMovesTheRowWithoutDrawingItAgain() {
     val ref = app.pair(TITLE)
     val row = app.core.threads.value.rowOf(ref)!!
-    val swipes = RowSwipes(app.core, ShownThreads(app.core.threads)) {}
+    val swipes = RowSwipes(app.core, ShownThreads(app.core.threads)) { _, _, _ -> }
     var composed = 0
     var measured = 0
     var recorded = 0
@@ -264,6 +267,233 @@ class SortThreadsTest {
     }
     assertEquals(before, costs())
     assertEquals(20, behind - frames)
+  }
+
+  private fun assertTheListGoesOn() {
+    val other = app.refOf(OTHER)
+    assertTrue(app.shows(OTHER))
+    app.world.elsewhere(other.threadId.value, "thread.metadata.update", "title" to "Named on the desktop")
+    app.waitFor("Named on the desktop")
+  }
+
+  @Test
+  fun aRowTakenAgainWhileItSpringsBackAndThenGoneLetsTheListGoOn() {
+    start()
+    val ref = app.refOf(TITLE)
+    compose.mainClock.autoAdvance = false
+    row(TITLE).performTouchInput {
+      drag(-60.dp.toPx())
+      advanceEventTime(500)
+      up()
+    }
+    compose.mainClock.advanceTimeBy(48)
+    app.world.elsewhere(ref.threadId.value, "thread.archive")
+    app.waitForCore { app.core.threads.value.rowOf(ref) == null }
+    assertTrue("the row is still held", app.shows(TITLE))
+    row(TITLE).performTouchInput {
+      drag(-60.dp.toPx())
+      up()
+    }
+    compose.mainClock.autoAdvance = true
+    app.waitFor { !app.shows(TITLE) }
+    assertTheListGoesOn()
+  }
+
+  @Test
+  fun aSidewaysDragOnARowThatIsGoneDoesNotOpenIt() {
+    val ref = app.pair(TITLE)
+    val row = app.core.threads.value.rowOf(ref)!!
+    val swipes = RowSwipes(app.core, ShownThreads(app.core.threads)) { _, _, _ -> }
+    var opened = 0
+    compose.setContent { FastThemeProvider { Spacer(Modifier.testTag("row").fillMaxWidth().height(64.dp).clickable { opened++ }.swipes(row, swipes)) } }
+    compose.onNodeWithTag("row").performClick()
+    assertEquals(1, opened)
+    app.world.elsewhere(ref.threadId.value, "thread.archive")
+    app.waitFor { app.core.choices(ref) == null }
+    compose.onNodeWithTag("row").performTouchInput {
+      drag(-width * 0.3f)
+      up()
+    }
+    compose.waitForIdle()
+    assertEquals(1, opened)
+  }
+
+  @Test
+  fun aTouchAndroidTakesAwayDoesNothingAndLetsTheListGoOn() {
+    start()
+    for (dx in listOf(-0.6f, 0.6f)) {
+      row(TITLE).performTouchInput {
+        drag(width * dx)
+        cancel()
+      }
+      compose.waitForIdle()
+    }
+    assertTrue(app.core.actions.value.actions.isEmpty() && app.core.actions.value.done == null)
+    assertFalse(app.shows("Until I wake it"))
+    assertEquals(emptyList<String>(), app.committed())
+    assertTheListGoesOn()
+  }
+
+  @Test
+  fun leavingTheAppInTheMiddleOfADragDoesNothingAndLetsTheListGoOn() {
+    start()
+    val before = row(TITLE).fetchSemanticsNode().boundsInRoot
+    row(TITLE).performTouchInput { drag(-width * 0.6f) }
+    compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    compose.waitForIdle()
+    row(TITLE).performTouchInput { up() }
+    compose.waitForIdle()
+    assertEquals(emptyList<String>(), app.committed())
+    assertTrue(app.core.actions.value.done == null)
+    assertEquals(before, row(TITLE).fetchSemanticsNode().boundsInRoot)
+    assertTheListGoesOn()
+  }
+
+  @Test
+  fun aSwipeDoesNotPutAwayWhatCameUnderTheFinger() {
+    start()
+    val ref = app.refOf(TITLE)
+    row(TITLE).performTouchInput { drag(-width * 0.6f) }
+    app.world.askQuestions(ref.threadId.value, listOf("req-1" to "Which"))
+    app.waitFor { app.core.threads.value.rowOf(ref)?.status != RowStatus.Idle && app.core.choices(ref)?.leadBlock != null }
+    row(TITLE).performTouchInput { up() }
+    app.waitFor("Couldn't settle “$TITLE”. It changed meanwhile.")
+    assertTrue(app.shows(TITLE))
+    assertFalse(app.shows("Undo") || app.shows("Retry"))
+    assertEquals(emptyList<String>(), app.committed())
+  }
+
+  @Test
+  fun aSnoozeTimePickedAfterAGuestWroteIsDropped() {
+    start()
+    val ref = app.refOf(TITLE)
+    row(TITLE).performTouchInput {
+      drag(width * 0.6f)
+      up()
+    }
+    app.waitFor("Until I wake it")
+    app.world.shareWithGuest(ref.threadId.value, messages = 1)
+    app.waitFor { app.core.choices(ref)?.snoozeBlock != null }
+    row("Tomorrow").performClick()
+    app.waitFor("Couldn't snooze “$TITLE”. It changed meanwhile.")
+    assertTrue(app.shows(TITLE))
+    assertEquals(emptyList<String>(), app.committed())
+  }
+
+  @Test
+  fun settlingAThreadAGuestWaitsInSaysSoFirst() {
+    start()
+    val ref = app.refOf(TITLE)
+    app.world.shareWithGuest(ref.threadId.value, messages = 1)
+    app.waitFor { app.core.choices(ref)?.leadStakes?.isNotEmpty() == true }
+    row(TITLE).performTouchInput {
+      drag(-width * 0.6f)
+      up()
+    }
+    app.waitFor("Its guest's message stays unanswered.")
+    assertEquals(emptyList<String>(), app.committed())
+    row("Settle").performClick()
+    app.waitFor("Settled “$TITLE”")
+    app.waitFor { app.committed() == listOf("thread.settle") }
+  }
+
+  @Test
+  fun archiveAsksOnlyWhenItEndsSomethingAndDeleteNamesWhatGoes() {
+    start()
+    val ref = app.refOf(TITLE)
+    app.world.background(ref.threadId.value, "command")
+    app.world.shareWithGuest(ref.threadId.value, messages = 1)
+    app.world.nest(app.refOf(OTHER).threadId.value, ref.threadId.value, sideChat = true)
+    app.waitFor { app.shows(TITLE) && app.core.choices(ref)?.let { it.archiveStakes.size + it.deleteStakes.size } == 4 }
+    row(TITLE).performTouchInput { longClick() }
+    row("Delete…").performClick()
+    for (line in listOf("The host deletes it for good.", "Its side chat goes with it.", "Work still running stops.")) app.waitFor(line)
+    row("Cancel").performClick()
+    row(TITLE).performTouchInput { longClick() }
+    row("Archive…").performClick()
+    app.waitFor("Its background work stops.")
+    assertTrue(app.shows("Its guest link stops working."))
+    assertTrue(app.shows("Undo brings back the thread, not these."))
+    assertEquals(emptyList<String>(), app.committed())
+    row("Archive").performClick()
+    app.waitFor("Archived “$TITLE”")
+  }
+
+  @Test
+  fun aMenuWhoseThreadIsGoneCloses() {
+    start()
+    val ref = app.refOf(TITLE)
+    row(TITLE).performTouchInput { longClick() }
+    app.waitFor("Delete…")
+    app.world.elsewhere(ref.threadId.value, "thread.archive")
+    app.waitFor { !app.shows("Delete…") && !app.shows(TITLE) }
+    app.world.elsewhere(ref.threadId.value, "thread.unarchive")
+    app.waitFor(TITLE)
+    compose.waitForIdle()
+    assertFalse(app.shows("Delete…"))
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi")
+  fun shotsOfWhatIsSaidFirst() = shootWarnings("light", dark = false)
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi", fontScale = 1.6f)
+  fun shotsOfWhatIsSaidFirstDarkLargeText() = shootWarnings("dark-large", dark = true)
+
+  private fun shootWarnings(look: String, dark: Boolean) {
+    start(dark)
+    val ref = app.refOf(TITLE)
+    fun shot(name: String) {
+      compose.waitForIdle()
+      shots?.let { save(File(it, "$name-$look.png")) }
+    }
+    fun leave() {
+      row("Cancel").performClick()
+      compose.waitForIdle()
+    }
+    fun menu(entry: String) {
+      row(TITLE).performTouchInput { longClick() }
+      app.waitFor("Delete…")
+      row(entry).performClick()
+    }
+    app.world.background(ref.threadId.value, "command")
+    app.world.shareWithGuest(ref.threadId.value, messages = 1)
+    app.world.nest(app.refOf(OTHER).threadId.value, ref.threadId.value, sideChat = true)
+    app.waitFor { app.core.choices(ref)?.let { it.archiveStakes.size + it.deleteStakes.size + it.leadStakes.size } == 6 }
+    row(TITLE).performTouchInput { longClick() }
+    app.waitFor("Delete…")
+    shot("11-menu-asks-first")
+    row("Settle…").performClick()
+    shot("12-settle-says-first")
+    leave()
+    menu("Archive…")
+    shot("13-archive-says-first")
+    leave()
+    menu("Delete…")
+    shot("14-delete-says-what-goes")
+    leave()
+    row(TITLE).performTouchInput {
+      drag(width * 0.6f)
+      up()
+    }
+    app.waitFor("Couldn't snooze “$TITLE”. A guest's message is waiting for you.")
+    shot("15-guest-waits")
+    app.world.shareWithGuest(ref.threadId.value, messages = 0)
+    app.world.askQuestions(ref.threadId.value, listOf("req-1" to "Which"))
+    app.waitFor { app.core.choices(ref)?.let { it.snoozeHides && it.snoozeBlock == null } == true }
+    row(TITLE).performTouchInput {
+      drag(width * 0.6f)
+      up()
+    }
+    app.waitFor("What it asks of you stays out of sight until then.")
+    shot("16-snooze-says-first")
+    app.world.shareWithGuest(ref.threadId.value, messages = 1)
+    app.waitFor { app.core.choices(ref)?.snoozeBlock != null }
+    row("Tomorrow").performClick()
+    app.waitFor("Couldn't snooze “$TITLE”. It changed meanwhile.")
+    shot("17-changed-meanwhile")
   }
 
   @Test fun shots() = shoot("light", dark = false)

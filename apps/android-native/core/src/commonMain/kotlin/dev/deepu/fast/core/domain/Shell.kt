@@ -56,6 +56,8 @@ data class ThreadSummary(
   val backgroundTaskCount: Int,
   val backgroundTaskNeedsUser: Boolean,
   val backgroundTaskNeedsUserAt: Timestamp = Timestamp.None,
+  /** Whether settling would end background work the agent waits for. A dev server or a watcher it left running is not that. */
+  val backgroundTaskHolds: Boolean = false,
   val itemCount: Int,
   val createdAt: Timestamp,
   val updatedAt: Timestamp,

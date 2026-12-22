@@ -18,6 +18,7 @@ import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -64,6 +65,11 @@ class AppRig(private val compose: AndroidComposeTestRule<ActivityScenarioRule<Co
   fun waitFor(text: String) = waitFor { shows(text) }
 
   fun waitFor(condition: () -> Boolean) = compose.waitUntil(WAIT_MS, condition)
+
+  /** Waits on the core alone, so a test that holds the clock of the screen keeps it. */
+  fun waitForCore(condition: () -> Boolean) = runBlocking {
+    withTimeout(WAIT_MS) { while (!condition()) delay(5) }
+  }
 
   /** What the host took, without the visits every opened thread leaves. */
   fun committed(): List<String?> =

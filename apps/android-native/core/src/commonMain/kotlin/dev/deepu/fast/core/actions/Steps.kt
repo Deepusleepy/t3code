@@ -1,7 +1,8 @@
 package dev.deepu.fast.core.actions
 
-import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.SettledOverride
@@ -26,12 +27,13 @@ import dev.deepu.fast.core.lane.wire.UnpinThread
 import dev.deepu.fast.core.lane.wire.UnsettleThread
 import dev.deepu.fast.core.lane.wire.UnsnoozeThread
 import dev.deepu.fast.core.lane.wire.VisitThread
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ThreadListPresenter
 
 /** One command to the host about where a thread stands. The same step says what the host makes of the row, so the list shows it at the touch. */
 internal sealed interface Step {
   /** [settledAt] is absent for now. */
-  data class Settle(val run: RunId?, val settledAt: Timestamp = Timestamp.None) : Step
+  data class Settle(val settledAt: Timestamp = Timestamp.None) : Step
 
   /** [restored] is when the thread had last come back to the list, which orders it there. Null means it comes back now. */
   data class Unsettle(val restored: Timestamp? = null) : Step
@@ -53,6 +55,10 @@ internal sealed interface Step {
   data object Archive : Step
 
   data object Unarchive : Step
+
+  /** Whether the thread is out of sight once this landed. */
+  val putsAway: Boolean
+    get() = this is Settle || this is Snooze || this === Archive
 
   /** [row] as the host makes it when this lands at [at]. */
   fun on(row: ThreadSummary, at: Timestamp): ThreadSummary =
@@ -109,7 +115,7 @@ internal sealed interface Step {
 
   suspend fun send(port: HostPort, session: SessionPort, thread: ThreadId, commandId: String, sentBefore: Boolean): Outcome<Dispatched> =
     when (this) {
-      is Settle -> port.commandOn(session, PlainRpcs.settleThread, SettleThread(commandId, thread, run?.value, settledAt.iso()), sentBefore)
+      is Settle -> port.commandOn(session, PlainRpcs.settleThread, SettleThread(commandId, thread, settledAt = settledAt.iso()), sentBefore)
       is Unsettle -> port.commandOn(session, PlainRpcs.unsettleThread, UnsettleThread(commandId, thread, TriageReason.User, restored?.let { Present(it.iso()) }), sentBefore)
       is Snooze -> port.commandOn(session, PlainRpcs.snoozeThread, SnoozeThread(commandId, thread, isoInstant(until.epochMs)), sentBefore)
       Wake -> port.commandOn(session, PlainRpcs.unsnoozeThread, UnsnoozeThread(commandId, thread, TriageReason.User), sentBefore)
@@ -136,21 +142,82 @@ internal data class Placement(val settled: Boolean, val pinned: Boolean, val sno
   }
 }
 
+/** Whether a thread is at rest, at work, or has a message that waits for its turn. */
+internal enum class Pace {
+  Rests,
+  Works,
+  Queued;
+
+  companion object {
+    fun of(row: ThreadSummary): Pace = if (row.status == RunStatus.Queued) Queued else if (isAtWork(row)) Works else Rests
+  }
+}
+
+/** Everything about a thread that a person would want to know before it goes out of sight. */
+internal data class Seen(
+  val userMessageAt: Timestamp,
+  val run: String?,
+  val pace: Pace,
+  val endedAt: Timestamp,
+  val failed: Boolean,
+  val request: String?,
+  val needsUser: Boolean,
+  val needsUserAt: Timestamp,
+  val guestMessages: Int,
+  val childAsk: ChildAsk?,
+) {
+  /** Whether [now] holds something new. What was answered elsewhere since holds nothing back. */
+  fun isBehind(now: Seen): Boolean =
+    now.userMessageAt != userMessageAt || now.run != run || now.pace != pace || now.endedAt != endedAt || (now.failed && !failed) || (now.request != null && now.request != request) ||
+      (now.needsUser && (!needsUser || now.needsUserAt != needsUserAt)) || now.guestMessages > guestMessages || (now.childAsk != null && now.childAsk != childAsk)
+
+  companion object {
+    fun of(row: ThreadSummary, childAsk: ChildAsk?): Seen =
+      Seen(
+        row.latestUserMessageAt, row.latestRunId?.value, Pace.of(row), row.latestRunCompletedAt, row.status == RunStatus.Failed, row.pendingRequest?.id?.value,
+        row.backgroundTaskNeedsUser, row.backgroundTaskNeedsUserAt, row.pendingGuestMessageCount, childAsk,
+      )
+  }
+}
+
+/** When the host put a thread where it stands. It tells one settling, snooze, pin or archiving from a later one that looks the same. */
+internal data class Stamp(val settledAt: Timestamp, val unsettledAt: Timestamp, val snoozedAt: Timestamp, val pinnedAt: Timestamp, val archivedAt: Timestamp) {
+  companion object {
+    fun of(row: ThreadSummary): Stamp = Stamp(row.settledAt, row.unsettledAt, row.snoozedAt, row.pinnedAt, row.archivedAt)
+  }
+}
+
+/** Whether an action still fits the thread it was made for. */
+internal enum class Standing {
+  Fits,
+
+  /** Someone else already did the same. */
+  AlreadySo,
+
+  /** Something the user has not seen happened since. */
+  Overtaken,
+}
+
 /**
- * What must still hold when an action finally leaves this device. [reach] lists where the thread may stand: as the user saw
- * it, or as any of the steps leaves it, since an earlier try may have landed. The rest is what the user had seen of the work.
+ * The thread as the user saw it when they chose to act, checked before every step on the way to the host. [reach] lists where
+ * it may stand: as it stood then, or as any of the steps leaves it, since an earlier try may have landed. [stamp] is set for
+ * taking back a change the host has, so a later change of the same kind is left alone.
  */
-internal data class Expects(val reach: List<Placement>, val userMessageAt: Timestamp, val request: String?, val run: String?) {
-  fun hold(row: ThreadSummary, steps: List<Step>, nowMs: Long): Boolean {
-    if (reach.none { it.at(nowMs) == Placement.of(row).at(nowMs) }) return false
-    val leaves = steps.any { it is Step.Settle || it === Step.Archive }
-    if (!leaves && steps.none { it is Step.Snooze }) return true
-    return row.latestUserMessageAt == userMessageAt && row.pendingRequest?.id?.value == request && (!leaves || row.latestRunId?.value == run)
+internal data class Expects(val reach: List<Placement>, val seen: Seen, val stamp: Stamp? = null) {
+  fun standing(row: ThreadSummary, childAsk: ChildAsk?, steps: List<Step>, begun: Boolean, nowMs: Long): Standing {
+    val stands = Placement.of(row).at(nowMs)
+    val at = reach.indexOfFirst { it.at(nowMs) == stands }
+    return when {
+      at < 0 || (at == 0 && stamp != null && stamp != Stamp.of(row)) -> Standing.Overtaken
+      at > 0 && !begun -> if (at == reach.lastIndex) Standing.AlreadySo else Standing.Overtaken
+      steps.any(Step::putsAway) && seen.isBehind(Seen.of(row, childAsk)) -> Standing.Overtaken
+      else -> Standing.Fits
+    }
   }
 
   companion object {
-    fun of(row: ThreadSummary, steps: List<Step>, at: Timestamp): Expects =
-      Expects(steps.runningFold(row) { held, step -> step.on(held, at) }.map(Placement::of).distinct(), row.latestUserMessageAt, row.pendingRequest?.id?.value, row.latestRunId?.value)
+    fun of(row: ThreadSummary, seen: Seen, steps: List<Step>, at: Timestamp): Expects =
+      Expects(steps.runningFold(row) { held, step -> step.on(held, at) }.map(Placement::of).distinct(), seen)
   }
 }
 
@@ -165,7 +232,7 @@ internal fun stepsBack(before: ThreadSummary, after: ThreadSummary, at: Timestam
   }
   if (before.archivedAt.isPresent != row.archivedAt.isPresent) take(if (before.archivedAt.isPresent) Step.Archive else Step.Unarchive)
   val stood = Placement.of(before).at(at.epochMs)
-  if (stood.settled != ThreadListPresenter.isSettled(row)) take(if (stood.settled) Step.Settle(before.latestRunId, before.settledAt) else Step.Unsettle(before.unsettledAt))
+  if (stood.settled != ThreadListPresenter.isSettled(row)) take(if (stood.settled) Step.Settle(before.settledAt) else Step.Unsettle(before.unsettledAt))
   if (!stood.pinned && row.pinnedAt.isPresent) take(Step.Unpin)
   if (before.activeOrderKey != null && row.activeOrderKey == null && !stood.settled) take(Step.Place(before.activeOrderKey))
   if (stood.pinned && !row.pinnedAt.isPresent) take(Step.Pin(before.pinOrderKey))
@@ -173,24 +240,52 @@ internal fun stepsBack(before: ThreadSummary, after: ThreadSummary, at: Timestam
   if (before.lastVisitedAt > row.lastVisitedAt) take(Step.Visit(before.lastVisitedAt))
 }
 
-/** Why the host would refuse [step] on [row], as far as this device can tell, or null. */
-internal fun obstacle(step: Step, row: ThreadSummary, unsent: Boolean, nowMs: Long): ActionFailure? {
+/** The threads that live inside one thread, at any depth, as the list knows them. */
+internal class Inside(val sideChats: Int, val subagents: Int, val atWork: Boolean, val delegatedAtWork: Boolean) {
+  companion object {
+    fun of(threads: RecordMap<ThreadSummary>?, thread: ThreadId): Inside {
+      val below = HashMap<String, ArrayList<ThreadSummary>>()
+      threads?.forEach { child ->
+        val parent = child.lineage.parent?.takeIf { !child.lineage.listed && !child.archivedAt.isPresent && !child.deletedAt.isPresent }
+        if (parent != null) below.getOrPut(parent.value, ::ArrayList).add(child)
+      }
+      val found = LinkedHashMap<String, ThreadSummary>()
+      val open = ArrayDeque(listOf(thread.value))
+      while (open.isNotEmpty()) for (child in below[open.removeFirst()].orEmpty()) if (child.id != thread && found.put(child.id.value, child) == null) open += child.id.value
+      val chats = found.values.count { it.lineage.kind == LineageKind.SideChat }
+      val delegated = below[thread.value].orEmpty().any { it.lineage.kind == LineageKind.Subagent && !it.createdByProvider && isAtWork(it) }
+      return Inside(chats, found.size - chats, found.values.any { isAtWork(it) || it.backgroundTaskCount > 0 }, delegated)
+    }
+  }
+}
+
+/** Why the host would refuse [step] on [row], or what [step] would hide from the user, as far as this device can tell, or null. */
+internal fun obstacle(step: Step, row: ThreadSummary, childAsk: ChildAsk?, delegatedAtWork: Boolean, unsent: Boolean, nowMs: Long): ActionFailure? {
   val asks = row.pendingRequest
   return when (step) {
     is Step.Settle ->
       when {
-        asks != null -> ActionFailure.AsksYou
-        isAtWork(row) || row.backgroundTaskCount > 0 -> ActionFailure.Working
+        asks != null || row.backgroundTaskNeedsUser -> ActionFailure.AsksYou
+        isAtWork(row) || row.backgroundTaskHolds -> ActionFailure.Working
         unsent -> ActionFailure.Unsent
         else -> null
       }
     is Step.Snooze ->
       when {
-        asks != null && asks.kind != RequestKind.UserInput -> ActionFailure.AsksYou
+        (asks != null && asks.kind != RequestKind.UserInput) || childAsk != null -> ActionFailure.AsksYou
+        row.pendingGuestMessageCount > 0 -> ActionFailure.GuestWaits
+        row.status == RunStatus.Queued -> ActionFailure.Working
+        unsent -> ActionFailure.Unsent
         step.until.epochMs <= nowMs -> ActionFailure.TimePassed
         else -> null
       }
-    Step.Archive -> if (isAtWork(row)) ActionFailure.Working else if (unsent) ActionFailure.Unsent else null
+    Step.Archive ->
+      when {
+        row.status == RunStatus.Preparing || row.status == RunStatus.Starting || row.status == RunStatus.Running -> ActionFailure.Working
+        delegatedAtWork -> ActionFailure.SubagentsWorking
+        unsent -> ActionFailure.Unsent
+        else -> null
+      }
     else -> null
   }
 }

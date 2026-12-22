@@ -45,13 +45,22 @@ class FakeWorld(
     var sequence = 0L
     var base = 0L
     var updatedAt = BASE_TIME
+    var askedAt = BASE_TIME
     var lastVisitedAt: String? = BASE_TIME
     var activeRun: String? = null
     var reply: Job? = null
     var lastText = ""
     var parent: String? = null
     var byProvider = false
+    var sideChat = false
+    var archivedWith: String? = null
     var place = Place()
+    var guestMessages = 0
+    var guestLinkUntil: String? = null
+    var background: List<JsonObject> = emptyList()
+
+    /** Runs the list never names, such as the host's own compaction of an idle thread. */
+    val unlisted = HashSet<String>()
     var touchedAt: String? = null
 
     val completedAt: String?
@@ -132,6 +141,7 @@ class FakeWorld(
       world.sequence = ++sequence
       world.base = world.sequence
       world.updatedAt = now()
+      world.askedAt = world.updatedAt
       threads[threadId] = world
       launches[commandId] = threadId
       val message = input["initialMessage"] as? JsonObject
@@ -172,6 +182,7 @@ class FakeWorld(
       world.items += userItem("${world.id}-ui-$turn", world.id, run, user, prompt, world.items.size + 1L, at)
       world.items += assistantItem("${world.id}-ai-$turn", world.id, run, assistant, answer, world.items.size + 1L, at, streaming = false)
       world.updatedAt = at
+      world.askedAt = at
       world.lastText = answer
     }
     world.lastVisitedAt = if (world.id in UNREAD) time((turns - 1).toLong() * 60_000) else world.updatedAt
@@ -285,27 +296,51 @@ class FakeWorld(
         }
         "thread.settle", "thread.unsettle", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin", "thread.active.reorder", "thread.mark-unread" -> place(world, command)
         "thread.archive" -> {
-          world.archivedAt = now()
-          shellChanged(world)
+          archive(world, now())
+          for (chat in sideChats(world)) if (chat.archivedAt == null) archive(chat, world.archivedAt!!, with = world.id)
         }
         "thread.unarchive" -> {
-          world.archivedAt = null
-          shellChanged(world)
+          restore(world)
+          for (chat in sideChats(world)) if (chat.archivedWith == world.id) restore(chat)
         }
         "thread.metadata.update" -> {
           world.title = command.string("title") ?: world.title
           shellChanged(world)
         }
         "thread.delete" -> {
-          threads.remove(world.id)
-          world.reply?.cancel()
-          val sequence = ++sequence
-          shellLog += sequence to world.id
-          shellStreams.removeAll { !it.open }
-          for (stream in shellStreams) stream.emit(listOf(threadRemoved(world.id, sequence)))
+          for (gone in inside(world) + world) {
+            threads.remove(gone.id)
+            gone.reply?.cancel()
+            val sequence = ++sequence
+            shellLog += sequence to gone.id
+            shellStreams.removeAll { !it.open }
+            for (stream in shellStreams) stream.emit(listOf(threadRemoved(gone.id, sequence)))
+          }
         }
       }
     }
+  }
+
+  private fun sideChats(world: World): List<World> = threads.values.filter { it.sideChat && it.parent == world.id }
+
+  private fun inside(world: World): List<World> = threads.values.filter { it.parent == world.id }.flatMap { inside(it) + it }
+
+  /** Archiving ends what waits: open requests, queued messages, background work and the guest link. A restore brings none of it back. */
+  private fun archive(world: World, at: String, with: String? = null) {
+    for (request in world.requests.filter { it.string("status") == "pending" }) record(world, "runtime-request.updated", JsonObject(request + mapOf("status" to str("cancelled"), "resolvedAt" to str(at))))
+    for (run in world.runs.filter { it.string("status") == "queued" || it.string("status") == "preparing" }) record(world, "run.updated", JsonObject(run + mapOf("status" to str("cancelled"), "queuePosition" to JsonNull, "completedAt" to str(at))))
+    world.background = emptyList()
+    world.guestMessages = 0
+    world.guestLinkUntil = null
+    world.archivedAt = at
+    world.archivedWith = with
+    shellChanged(world)
+  }
+
+  private fun restore(world: World) {
+    world.archivedAt = null
+    world.archivedWith = null
+    shellChanged(world)
   }
 
   /** Another device does [type] to [threadId], with [fields] as its command carries them. */
@@ -346,22 +381,31 @@ class FakeWorld(
     val id = world.id
     val pending = world.requests.filter { it.string("status") == "pending" }
     val working = world.completedAt == null
+    val queued = world.runs.any { it.string("status") == "queued" }
     return when {
-      type == "thread.archive" -> if (world.archivedAt != null) "Thread $id is already archived." else null
+      type == "thread.archive" ->
+        when {
+          world.archivedAt != null -> "Thread $id is already archived."
+          threads.values.any { it.parent == id && !it.sideChat && !it.byProvider && it.activeRun != null } -> "Thread $id has running delegated tasks. Wait for them or cancel them before archiving."
+          else -> null
+        }
       type == "thread.unarchive" -> if (world.archivedAt == null) "Thread $id is not archived." else null
       type !in PLACES -> null
       world.archivedAt != null -> "Thread $id is archived."
       type == "thread.settle" ->
         when {
+          command.string("expectedLatestRunId").let { it != null && it != world.runs.lastOrNull()?.string("id") } -> "The thread received another run before settlement."
           pending.isNotEmpty() -> "Thread $id is waiting on an approval or question. Answer it before settling."
           working -> "Thread $id is still running. Stop it before settling."
-          command.string("expectedLatestRunId").let { it != null && it != world.runs.lastOrNull()?.string("id") } -> "Thread $id has a newer run."
+          queued -> "Thread $id has a queued message. Send it or remove it from the queue before settling."
+          world.background.any(::holdsCompletion) -> "Thread $id is still running background agents or commands, and settling would end them. Wait for them to finish, or press Stop, then settle."
           else -> null
         }
       type == "thread.snooze" ->
         when {
           !Instant.parse(command.string("snoozedUntil")).isAfter(Instant.parse(time(LIVE_OFFSET_MS + clock * 1_000))) -> "Thread $id snooze wake time ${command.string("snoozedUntil")} is not in the future."
-          pending.any { it.string("kind") != "user_input" } -> "Thread $id is waiting on an approval."
+          pending.any { it.string("kind") != "user_input" } -> "Thread $id has a pending approval and cannot be snoozed."
+          queued -> "Thread $id has a queued run and cannot be snoozed."
           else -> null
         }
       type == "thread.active.reorder" -> if (world.place.pinnedAt != null || world.place.settledOverride == "settled") "Thread $id is not in the active list." else null
@@ -387,6 +431,7 @@ class FakeWorld(
     val turn = world.runs.size + 1
     val at = now()
     val run = "${world.id}-run-$turn"
+    world.askedAt = at
     record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, userMessage, null))
     record(world, "message.updated", message(userMessage, world.id, run, "user", prompt, false, at, images))
     answer(world, turn, run, userMessage, prompt, images, "turn_start", at)
@@ -404,6 +449,7 @@ class FakeWorld(
 
   private fun steer(world: World, run: String, userMessage: String, prompt: String, images: JsonArray, intent: String) {
     val at = now()
+    world.askedAt = at
     record(world, "message.updated", message(userMessage, world.id, run, "user", prompt, false, at, images))
     record(world, "turn-item.updated", userItem("${world.id}-ui-$userMessage", world.id, run, userMessage, prompt, world.items.size + 1L, at, images, intent))
     shellChanged(world)
@@ -458,12 +504,55 @@ class FakeWorld(
       }
   }
 
-  /** Makes [threadId] a subagent of [parent], one its provider runs by itself when [byProvider]. */
-  fun nest(threadId: String, parent: String, byProvider: Boolean = false) =
+  /** Makes [threadId] a subagent of [parent], one its provider runs by itself when [byProvider], or a [sideChat] of it. */
+  fun nest(threadId: String, parent: String, byProvider: Boolean = false, sideChat: Boolean = false) =
     synchronized(this) {
       val world = threads.getValue(threadId)
       world.parent = parent
       world.byProvider = byProvider
+      world.sideChat = sideChat
+      shellChanged(world)
+    }
+
+  /** The host tidies the idle [threadId] in a run of its own, which the list leaves out. */
+  fun compact(threadId: String) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val turn = world.runs.size + 1
+      val run = "${world.id}-run-$turn"
+      val at = now()
+      world.unlisted += run
+      record(world, "run.created", run(run, world.id, turn.toLong(), "completed", at, "${world.id}-um-$turn", at))
+      shellChanged(world)
+    }
+
+  /** A turn starts on [threadId] and stays at work until [complete] or [fail]. */
+  fun work(threadId: String) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      startWaiting(world)
+      shellChanged(world)
+    }
+
+  /** The turn under way on [threadId] fails. */
+  fun fail(threadId: String) = synchronized(this) { end(threads.getValue(threadId), "failed") }
+
+  /** Something [threadId] started keeps going after its turn, such as a dev server. It is over when [kind] is null. */
+  fun background(threadId: String, kind: String?, needsUser: Boolean = false) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val attention = if (needsUser) mapOf("awaited" to JsonPrimitive(true), "needsUserAction" to JsonPrimitive(true), "needsUserActionAt" to str(now())) else emptyMap()
+      world.background = if (kind == null) emptyList() else listOf(JsonObject(mapOf("taskId" to str("task-1"), "kind" to str(kind)) + attention))
+      shellChanged(world)
+    }
+
+  /** [threadId] is open to a guest through a link, and [messages] of theirs wait for the owner. */
+  fun shareWithGuest(threadId: String, messages: Int = 0) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      world.guestLinkUntil = time(LIVE_OFFSET_MS * 2)
+      world.guestMessages = messages
+      record(world, "thread.guest-share-updated", threadOf(world))
       shellChanged(world)
     }
 
@@ -624,8 +713,10 @@ class FakeWorld(
     val run = world.runs.firstOrNull { it.string("id") == world.activeRun } ?: return
     world.reply?.cancel()
     world.reply = null
-    record(world, "run.updated", JsonObject(run + mapOf("status" to str(status), "completedAt" to str(now()))))
+    val done = now()
+    record(world, "run.updated", JsonObject(run + mapOf("status" to str(status), "completedAt" to str(done))))
     world.activeRun = null
+    world.updatedAt = done
     shellChanged(world)
   }
 
@@ -707,7 +798,7 @@ class FakeWorld(
     }
 
   private fun lineage(world: World): JsonObject =
-    obj("parentThreadId" to (world.parent?.let(::str) ?: JsonNull), "relationshipToParent" to if (world.parent == null) JsonNull else str("subagent"), "rootThreadId" to str(world.parent ?: world.id))
+    obj("parentThreadId" to (world.parent?.let(::str) ?: JsonNull), "relationshipToParent" to if (world.parent == null) JsonNull else str(if (world.sideChat) "fork" else "subagent"), "rootThreadId" to str(world.parent ?: world.id), "sideChat" to JsonPrimitive(world.sideChat))
 
   private fun pendingRequest(world: World): JsonElement {
     val pending = world.requests.filter { it.string("status") == "pending" }
@@ -716,7 +807,9 @@ class FakeWorld(
   }
 
   private fun shellThread(world: World): JsonObject {
-    val latest = world.runs.lastOrNull()
+    val latest = world.runs.lastOrNull { it.string("id") !in world.unlisted }
+    val asks = pendingRequest(world)
+    val queued = world.activeRun == null && latest?.string("status") == "queued"
     val preparing = latest?.takeIf { it.string("status") == "preparing" }?.string("id")
     val running = world.activeRun != null || preparing != null
     return obj(
@@ -727,18 +820,18 @@ class FakeWorld(
       "forkedFrom" to JsonNull, "activeProviderThreadId" to JsonNull,
       "latestRunId" to (latest?.get("id") ?: JsonNull),
       "latestRunRequestedAt" to str(world.updatedAt), "latestRunStartedAt" to str(world.updatedAt),
-      "latestRunCompletedAt" to if (running) JsonNull else str(world.updatedAt),
+      "latestRunCompletedAt" to if (running || queued) JsonNull else str(world.updatedAt),
       "latestRunStopRequested" to JsonPrimitive(false), "latestRunBackgroundWake" to JsonPrimitive(false), "latestRunQuiet" to JsonPrimitive(false),
       "activeRunId" to ((world.activeRun ?: preparing)?.let(::str) ?: JsonNull),
       "activityRunStartedAt" to if (running) str(world.updatedAt) else JsonNull,
-      "activityRunStatus" to if (running) str("running") else JsonNull,
+      "activityRunStatus" to if (running) str(if (asks == JsonNull) "running" else "waiting") else JsonNull,
       "blockedOnThreadWait" to JsonPrimitive(false),
-      "status" to str(if (preparing != null) "preparing" else if (running) "running" else if (latest?.string("status") == "failed") "failed" else "idle"),
+      "status" to str(if (preparing != null) "preparing" else if (running) (if (asks == JsonNull) "running" else "waiting") else if (queued) "queued" else if (latest?.string("status") == "failed") "failed" else "idle"),
       "lastError" to JsonNull, "lastErrorClass" to JsonNull, "lastErrorCode" to JsonNull, "usageLimitResetAt" to JsonNull,
-      "pendingRuntimeRequest" to pendingRequest(world), "pendingGuestMessageCount" to JsonPrimitive(0),
+      "pendingRuntimeRequest" to asks, "pendingGuestMessageCount" to JsonPrimitive(world.guestMessages),
       "latestVisibleMessage" to obj("role" to str("assistant"), "text" to str(world.lastText.take(160))),
-      "latestUserMessageAt" to str(world.updatedAt), "latestUserAuthoredMessageAt" to str(world.updatedAt),
-      "hasActionableProposedPlan" to JsonPrimitive(false), "pendingBackgroundTasks" to JsonArray(emptyList()), "providerInstanceHistory" to JsonArray(emptyList()),
+      "latestUserMessageAt" to str(world.askedAt), "latestUserAuthoredMessageAt" to str(world.askedAt),
+      "hasActionableProposedPlan" to JsonPrimitive(false), "pendingBackgroundTasks" to JsonArray(world.background), "providerInstanceHistory" to JsonArray(emptyList()),
       "goal" to JsonNull, "itemCount" to JsonPrimitive(world.items.size), "visibleItemCount" to JsonPrimitive(world.items.size),
       "createdAt" to str(BASE_TIME), "updatedAt" to str(maxOf(world.updatedAt, world.touchedAt ?: world.updatedAt)), "archivedAt" to orNull(world.archivedAt),
       "settledOverride" to orNull(world.place.settledOverride), "settledAt" to orNull(world.place.settledAt), "unsettledAt" to orNull(world.place.unsettledAt),
@@ -770,6 +863,7 @@ class FakeWorld(
       "lineage" to lineage(world),
       "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
       "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
+      "guestShare" to (world.guestLinkUntil?.let { obj("id" to str("share-1"), "host" to str("guest.t3.local"), "createdAt" to str(BASE_TIME), "expiresAt" to str(it), "guestName" to JsonNull, "messages" to EMPTY) } ?: JsonNull),
     )
 
   private fun snapshot(world: World): JsonObject =
@@ -831,6 +925,9 @@ class FakeWorld(
     private fun time(offsetMs: Long): String = Instant.ofEpochMilli(BASE_MS + offsetMs).toString()
 
     private val PLACES = setOf("thread.settle", "thread.unsettle", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin", "thread.active.reorder", "thread.mark-unread")
+
+    /** Commands and monitors are as often a dev server as a wait, so they hold a thread only when the agent awaits them. */
+    private fun holdsCompletion(task: JsonObject): Boolean = (task["awaited"] as? JsonPrimitive)?.booleanOrNull == true || task.string("kind") !in setOf("command", "monitor")
 
     private fun str(value: String) = JsonPrimitive(value)
 
