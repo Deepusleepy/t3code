@@ -52,14 +52,17 @@ interface StreamHandle {
 
 data class SessionLoss(val reason: String)
 
+/** A stream the engine will want from the host, asked for before the host is known so its first answer costs no round trip of its own. */
+class StreamAsk(val tag: String, val payload: String)
+
 /**
  * One winning socket, as much of it as the engine needs. The session behind it owns framing,
  * request ids, acknowledgement windows and pings.
  */
 interface SessionPort {
   /**
-   * What the host is, asked once per socket. Until it completes nothing proves which host this is: streams may be asked for,
-   * and hand over nothing before it. It fails for a host that is not the paired environment.
+   * What the host is, asked once per socket. Until it completes nothing proves which host this is. It fails for a host that is
+   * not the paired environment.
    */
   val info: Deferred<ServerInfo>
 
@@ -72,12 +75,20 @@ interface SessionPort {
   /** When the host was last heard, on the engine's monotonic clock. */
   val heardAtMs: Long
 
-  /** Whether a stream still waits for what the host had when it was asked. */
-  val isLoading: Boolean
+  /** How long the host took to say what it is, the first measure of how fast this network answers. */
+  val firstAnswerMs: Long
+    get() = 0
+
+  /** How much longer than usual an answer may take, for what this session is still carrying. */
+  val extraPatienceMs: Long
+    get() = 0
 
   val commands: CommandPort
 
-  /** Puts the subscribe on the wire before it returns. [payload] is the request's JSON object as text. */
+  /** Puts [ask] on the wire before the host is known. What it brings waits for a [subscribe] with the same tag and payload, or is thrown away. */
+  fun askAhead(ask: StreamAsk) = Unit
+
+  /** Puts the subscribe on the wire before it returns, or takes over the same one asked for ahead. [payload] is the request's JSON object as text. */
   fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle
 
   /**
@@ -108,11 +119,14 @@ enum class ConnectFailureKind {
   Unauthorized;
 
   companion object {
-    /** A tunnel without its host answers with anything, even a 404. Only a protocol mismatch and a rate limit say that asking again soon is no use. */
+    /**
+     * A tunnel without its host answers with any error, even a 404, and may have it back within a second. A protocol mismatch, a
+     * rate limit, and a page or a redirect where a socket belongs, as from a hotel's Wi-Fi or a tunnel's sign-in, stay a while.
+     */
     internal fun of(httpCode: Int?): ConnectFailureKind =
       when (httpCode) {
         401, 403 -> Unauthorized
-        426, 429 -> Declined
+        426, 429, in 200..399 -> Declined
         else -> Unreachable
       }
   }
@@ -126,11 +140,12 @@ fun interface SessionConnector {
   fun networkChanged() = Unit
 
   /**
-   * Opens a socket for the engine's grant. [ackWindow] is how many chunks per acknowledgement the
-   * host last said it supports, or 1 when it never said. [claim] is asked once, when the socket is open and before anything
-   * depends on it; when it answers no, another session was kept and this one is closed. Throws [ConnectFailure].
+   * A session for the engine's grant, once its host proved to be the paired one. [ackWindow] is how many chunks per
+   * acknowledgement the host last said it supports, or 1 when it never said. [opened] is told of every socket that opens on the
+   * way and may ask through it ahead. [claim] is asked once, after the proof and before anything depends on the session; when it
+   * answers no, another session was kept and this one is closed. Throws [ConnectFailure].
    */
-  suspend fun connect(ackWindow: Int, claim: () -> Boolean): SessionPort
+  suspend fun connect(ackWindow: Int, opened: (ask: (StreamAsk) -> Unit) -> Unit, claim: () -> Boolean): SessionPort
 }
 
 /** One HTTP reply the engine cannot use. */

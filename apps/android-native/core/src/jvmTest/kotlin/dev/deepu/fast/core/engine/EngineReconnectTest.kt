@@ -47,18 +47,16 @@ class EngineReconnectTest {
   private fun EngineRig.pings() = host.sent.count { it.tag == "Pong" }
 
   @Test
-  fun aHostThatComesBackIsFoundWithinASecondHoweverLongItWasAway() = runTest {
+  fun aHostThatComesBackIsFoundWithinASecondAndLaterWithinTheWaitItEarned() = runTest {
     val (rig, thread, lease) = opened()
-    for ((round, downMs) in listOf(1_300L, 8_000L, 90_000L, 8 * 3_600_000L).withIndex()) {
+    for ((round, outage) in listOf(1_300L to 1_000L, 8_000L to 1_000L, 45_000L to 1_000L, 90_000L to 5_000L, 8 * 3_600_000L to 15_000L).withIndex()) {
+      val (downMs, withinMs) = outage
       rig.hostDown()
-      val before = rig.host.connections.size
       rig.pass(downMs)
-      val tries = rig.host.connections.size - before
-      assertTrue(tries <= downMs / 1_000 + 2, "$tries tries in $downMs ms")
       thread.happen(lifecycle.event(61L + round))
       rig.host.refuseUpgrades = null
       val back = msUntil(rig) { lease.view.value.freshness == Freshness.Current }
-      assertTrue(back <= 1_020, "current again $back ms after the host was, which had been away for $downMs ms")
+      assertTrue(back <= withinMs + 20, "current again $back ms after the host was, which had been away for $downMs ms")
       assertSameThread(thread.expected(), lease.view.value.live())
       rig.pass(rig.bounds.healthyMs)
     }
@@ -66,21 +64,67 @@ class EngineReconnectTest {
   }
 
   @Test
-  fun aLongOutageWithNoThreadOnScreenIsTriedLessAndATouchFindsTheHostAtOnce() = runTest {
-    val rig = EngineRig(this)
-    rig.start()
-    rig.pass(2_000)
+  fun aHostThatStaysDownIsTriedLessAndLessEvenWithItsThreadOpen() = runTest {
+    val (rig, _, _) = opened()
     rig.hostDown()
-    rig.pass(rig.bounds.longOutageMs + 10_000)
+    fun triesIn(ms: Long): Int {
+      val before = rig.host.connections.size
+      rig.pass(ms)
+      return rig.host.connections.size - before
+    }
+    assertTrue(triesIn(60_000) in 58..62)
+    assertTrue(triesIn(9 * 60_000) in 107..109)
+    assertTrue(triesIn(3_600_000) in 239..241)
+  }
+
+  @Test
+  fun onAMeteredNetworkAHostThatStaysDownIsTriedAtHalfTheCost() = runTest {
+    val (rig, _, _) = opened()
+    rig.metered = true
+    rig.hostDown()
     val before = rig.host.connections.size
-    rig.pass(60_000)
-    assertEquals(12, rig.host.connections.size - before)
-    rig.host.refuseUpgrades = null
-    rig.pass(1_100)
-    assertEquals(before + 12, rig.host.connections.size)
-    rig.engine.touched()
-    rig.pass(10)
-    assertEquals(LinkState.Online, rig.engine.link.value)
+    rig.pass(3_600_000)
+    val inAnHour = rig.host.connections.size - before
+    assertTrue(inAnHour in 178..186, "$inAnHour tries in the first hour")
+    rig.pass(3_600_000)
+    assertTrue(rig.host.connections.size - before - inAnHour in 119..121)
+  }
+
+  @Test
+  fun anOutageIsRememberedWhenTheAppIsLeftAndOpenedAgain() = runTest {
+    val (rig, _, _) = opened()
+    rig.hostDown()
+    rig.pass(700_000)
+    repeat(3) {
+      rig.background()
+      rig.pass(3_600_000)
+      val before = rig.host.connections.size
+      rig.foreground()
+      rig.pass(10)
+      assertEquals(before + 1, rig.host.connections.size, "a return tries at once")
+      rig.pass(60_000)
+      assertTrue(rig.host.connections.size - before in 3..7, "${rig.host.connections.size - before} tries in the first minute back")
+    }
+  }
+
+  @Test
+  fun aTouchFindsAWatchedHostAtOnceAndNeverWakesOneNobodyLooksAt() = runTest {
+    for (watched in listOf(true, false)) {
+      val rig = EngineRig(this)
+      rig.thread(lifecycle, through = 60)
+      rig.start()
+      if (watched) rig.engine.lease(T1)
+      rig.pass(2_000)
+      rig.hostDown()
+      rig.pass(700_000)
+      rig.pass(3_000)
+      val before = rig.host.connections.size
+      rig.host.refuseUpgrades = null
+      rig.engine.touched()
+      rig.pass(10)
+      assertEquals(if (watched) before + 1 else before, rig.host.connections.size)
+      assertEquals(watched, rig.engine.link.value == LinkState.Online)
+    }
   }
 
   @Test
@@ -95,12 +139,23 @@ class EngineReconnectTest {
   }
 
   @Test
-  fun aHostThatAnswersWithANoIsNotAskedEverySecond() = runTest {
-    val rig = EngineRig(this)
-    rig.host.refuseUpgrades = 426
-    rig.start()
-    rig.pass(60_000)
-    assertTrue(rig.host.connections.size in 5..9, "${rig.host.connections.size} tries in a minute")
+  fun aHostThatAnswersWithANoIsNotAskedEverySecondHoweverMuchTheUserScrolls() = runTest {
+    for (answer in listOf(426, 429, 200, 302)) {
+      val rig = EngineRig(this)
+      rig.thread(lifecycle, through = 60)
+      rig.host.refuseUpgrades = answer
+      rig.start()
+      rig.engine.lease(T1)
+      repeat(600) {
+        rig.engine.touched()
+        rig.pass(100)
+      }
+      assertTrue(rig.host.connections.size in 5..9, "$answer: ${rig.host.connections.size} tries in a minute")
+      rig.host.refuseUpgrades = null
+      rig.engine.hurry()
+      rig.pass(10)
+      assertEquals(LinkState.Online, rig.engine.link.value, "an explicit retry goes at once")
+    }
   }
 
   @Test
@@ -202,7 +257,7 @@ class EngineReconnectTest {
     rig.host.refuseUpgrades = 503
     rig.engine.touched()
     val took = msUntil(rig) { lease.view.value.freshness != Freshness.Current }
-    assertTrue(took <= rig.bounds.probeMs + 5, "still called current after $took ms")
+    assertTrue(took <= 1_505, "still called current after $took ms")
   }
 
   @Test

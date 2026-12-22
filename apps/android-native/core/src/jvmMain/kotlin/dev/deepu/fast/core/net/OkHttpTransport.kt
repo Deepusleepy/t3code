@@ -50,8 +50,8 @@ private fun defaultClient(): OkHttpClient.Builder =
 /**
  * Requests that open a session and the socket itself go over [opening]: HTTP/1.1, the only protocol a socket can take over a
  * connection from, and a pool that forgets a connection within seconds, so a socket never starts on one that died unnoticed.
- * A host that is asleep swallows the connect, so an address gets only [QUICK_CONNECT_MS] and the next try knocks again. A host
- * that stays out of reach gets one longer try in every [PATIENT_CYCLE_MS], because the network may just be that slow.
+ * A host that is asleep swallows the connect, so an address gets only [QUICK_CONNECT_MS] and the next try knocks again. The
+ * network may also just be that slow, so the try after a first failure waits longer, and so does one in every [PATIENT_CYCLE_MS].
  */
 class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : HttpTransport, WireSocketFactory {
   private val patientlyOpening =
@@ -71,7 +71,7 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
   private fun openingTo(address: HttpUrl): OkHttpClient {
     val since = unreachedSinceNs[address.hostAndPort] ?: return opening
     val inCycleMs = (System.nanoTime() - since) / 1_000_000 % PATIENT_CYCLE_MS
-    return if (inCycleMs >= PATIENT_CYCLE_MS - PATIENT_CONNECT_MS) patientlyOpening else opening
+    return if (inCycleMs < PATIENT_CYCLE_MS - PATIENT_CONNECT_MS) patientlyOpening else opening
   }
 
   private fun reached(address: HttpUrl) {

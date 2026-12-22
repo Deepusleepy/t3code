@@ -219,7 +219,7 @@ internal class Subscription<S : Any, V>(
       return when {
         current != null ->
           when {
-            current.phase !== Phase.Live -> Freshness.Syncing
+            current.phase !== Phase.Live || (whole && isDoubted) -> Freshness.Syncing
             whole -> Freshness.Current
             else -> DIVERGED
           }
@@ -228,6 +228,9 @@ internal class Subscription<S : Any, V>(
         else -> RETRYING
       }
     }
+
+  /** Whether the session may be dead, so nobody knows whether this is still what the host has. */
+  var isDoubted = false
 
   private var whole = false
   private var identity: Identity = Identity.Unknown
@@ -307,6 +310,13 @@ internal class Subscription<S : Any, V>(
     }
     prove(current)
     if (attempt === current) tryComplete(current)
+  }
+
+  /** What the next attempt would ask the host if it proves to be the one the state came from, or null when there will be none. */
+  fun nextPayload(): String? {
+    if (stop != null) return null
+    val requested = forms.requested(spec.stream)
+    return spec.payload(resumeFrom(state, requested, null), requested)
   }
 
   fun values(attemptId: Long, values: List<V>) {
@@ -442,6 +452,7 @@ internal class Subscription<S : Any, V>(
 
   private fun sessionGone() {
     epoch = NO_SESSION
+    isDoubted = false
     info = null
     attempt = null
     retryToken = NO_RETRY

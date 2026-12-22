@@ -114,7 +114,6 @@ class EvidenceBenchTest {
     override val ended = CompletableDeferred<SessionLoss>()
     override val commands = CommandPort { error("unused") }
     override val heardAtMs = 0L
-    override val isLoading = false
 
     override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
       sinks += sink

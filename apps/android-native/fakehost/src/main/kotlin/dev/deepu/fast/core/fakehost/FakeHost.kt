@@ -114,6 +114,22 @@ class HostStream internal constructor(val request: ClientRequest, private val co
   }
 }
 
+/** A narrow network all connections of a host share: what is sent waits until everything sent before it has passed. */
+class SlowLink(private val downBytesPerMs: Int, private val upBytesPerMs: Int, private val nowMs: () -> Long) {
+  private var downFreeAtMs = 0L
+  private var upFreeAtMs = 0L
+
+  internal fun down(bytes: Int): Long {
+    downFreeAtMs = maxOf(downFreeAtMs, nowMs()) + bytes / downBytesPerMs
+    return downFreeAtMs - nowMs()
+  }
+
+  internal fun up(bytes: Int): Long {
+    upFreeAtMs = maxOf(upFreeAtMs, nowMs()) + bytes / upBytesPerMs
+    return upFreeAtMs - nowMs()
+  }
+}
+
 /**
  * A scripted T3 host on the test's virtual clock. It speaks the RPC wire (requests, chunks, acks,
  * exits, ping and pong) on sockets and answers HTTP. Every frame in either direction takes
@@ -125,6 +141,12 @@ class HostStream internal constructor(val request: ClientRequest, private val co
  */
 class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTransport {
   var latencyMs: Long = 1
+
+  /** With it a socket also takes the two round trips of a real one to open, and every frame the time its bytes need. */
+  var slowLink: SlowLink? = null
+
+  /** Whether a client that asks for it gets large messages in parts, as every host since late 2026 does. */
+  var splitsFrames = true
   val faults = Faults()
   private val calls = HashMap<String, CallHandler>()
   private val streams = HashMap<String, StreamHandler>()
@@ -182,7 +204,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket {
     val connection = synchronized(this) { Connection(connectionList.size, url, headers, listener).also { connectionList += it } }
     scope.launch {
-      delay(latencyMs)
+      delay(if (slowLink == null) latencyMs else 4 * latencyMs)
       val refusal = if (startingUp) 503 else refuseUpgrades
       if (refusal != null) connection.refuse(refusal) else connection.accept()
     }
@@ -198,6 +220,10 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
       delay(latencyMs)
       response
     }
+
+  private companion object {
+    const val PART_CHARS = 48 * 1024
+  }
 
   class Faults {
     var killAtServerFrame: Int? = null
@@ -248,8 +274,9 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
         return false
       }
       onClientWrite?.invoke(text)
+      val passes = slowLink?.up(text.length) ?: 0
       scope.launch {
-        delay(latencyMs)
+        delay(latencyMs + passes)
         if (open) receive(text)
       }
       return true
@@ -281,9 +308,13 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
         return
       }
       if (faults.dropped(frame)) return
-      scope.launch {
-        delay(latencyMs + faults.extraDelay(frame))
-        if (!ended) listener.onMessage(text)
+      val messages = if (splitsFrames && "frameParts=1" in url) text.chunked(PART_CHARS) else listOf(text)
+      for ((at, message) in messages.withIndex()) {
+        val passes = slowLink?.down(message.length) ?: 0
+        scope.launch {
+          delay(latencyMs + faults.extraDelay(frame) + passes)
+          if (!ended) listener.onMessage(if (at < messages.lastIndex) "\u001e$message" else message)
+        }
       }
     }
 

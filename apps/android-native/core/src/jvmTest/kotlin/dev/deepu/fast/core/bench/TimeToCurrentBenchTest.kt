@@ -34,7 +34,7 @@ import kotlinx.coroutines.runBlocking
  * the return, tap or host event and stops at the first published screen that is both labelled current
  * and holds everything the host had at that moment. The stopped screen is then compared row by row with
  * what a client that never stored anything gets, and any difference fails the case whatever its time.
- * Run with `-Pbench=true -PbenchRounds=n --tests '*TimeToCurrentBenchTest'`.
+ * Run with `-Pbench=true -PbenchRounds=n --tests '*TimeToCurrentBenchTest'`, and with `-PbenchSlow=true` for a network of 128 kbit/s.
  */
 class TimeToCurrentBenchTest {
   /** What the host did while the client was away: medians of 26.8 h of a real host's events. */
@@ -44,7 +44,7 @@ class TimeToCurrentBenchTest {
 
   private inner class Host(profile: NetworkProfile, id: String, answerDelayed: Boolean = false) : AutoCloseable {
     val server = SeededT3Server(simulateHostLatency = true, environmentId = id)
-    val proxy = TcpShapingProxy(server.port, if (answerDelayed) profile.copy(name = "slow", oneWayDelayMs = SLOW_ONE_WAY_MS) else profile)
+    val proxy = TcpShapingProxy(server.port, if (answerDelayed) profile.copy(name = "slow-host", oneWayDelayMs = SLOW_ONE_WAY_MS) else profile)
     val env = EnvironmentId(id)
     val thread = ThreadRef(env, ThreadId("t-stale-large"))
     val pairUrl = "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE"
@@ -70,7 +70,8 @@ class TimeToCurrentBenchTest {
   fun measureTimeToCurrent() {
     val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
     runBlocking { suite(NetworkProfile.WifiLan, record = false) }
-    repeat(rounds) { for (profile in listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)) runBlocking { suite(profile, record = true) } }
+    val networks = if (System.getProperty("fast.benchSlow") == "true") listOf(NetworkProfile.Slow) else listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)
+    repeat(rounds) { for (profile in networks) runBlocking { suite(profile, record = true) } }
     val report = report(rounds)
     File("build/bench").apply { mkdirs() }.resolve("time-to-current.txt").writeText(report)
     println(report)

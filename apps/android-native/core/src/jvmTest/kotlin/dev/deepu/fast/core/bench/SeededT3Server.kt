@@ -974,13 +974,15 @@ class SeededT3Server(
     output.flush()
 
     val socketId = socketIds.incrementAndGet()
-    socketWindows[socketId] = parseQuery(target.substringAfter('?', "")).get("ackWindow")?.toIntOrNull() ?: 1
+    val asked = parseQuery(target.substringAfter('?', ""))
+    socketWindows[socketId] = asked["ackWindow"]?.toIntOrNull() ?: 1
+    val partChars = if (asked["frameParts"] == "1") FRAME_PART_CHARS else Int.MAX_VALUE
     windowsSinceReset.add(socketWindows.getValue(socketId))
     val writeLock = Any()
     val deflater = if (wantDeflate) Deflater(Deflater.DEFAULT_COMPRESSION, true) else null
     val inflater = if (wantDeflate) Inflater(true) else null
 
-    fun sendWsText(text: String): Long {
+    fun sendMessage(text: String): Long {
       val raw = text.toByteArray(Charsets.UTF_8)
       rawDecodedWsTxBytes.addAndGet(raw.size.toLong())
       synchronized(writeLock) {
@@ -994,6 +996,12 @@ class SeededT3Server(
         return frameBytes(payload.size, masked = false)
       }
     }
+
+    fun sendWsText(text: String): Long =
+      synchronized(writeLock) {
+        val parts = text.chunked(partChars)
+        parts.withIndex().sumOf { (index, part) -> sendMessage(if (index < parts.lastIndex) "\u001e$part" else part) }
+      }
 
     fun chunkFrame(requestId: String, values: List<JsonElement>): String =
       JsonObject(
@@ -2295,6 +2303,7 @@ class SeededT3Server(
   private fun isoAt(epochMs: Long): String = ISO.format(java.time.Instant.ofEpochMilli(epochMs))
 
   companion object {
+    const val FRAME_PART_CHARS = 48 * 1024
     const val DERIVE_THREAD = "t-derive-3000"
 
     private fun preciseSleepMs(ms: Long) = waitUntil(System.nanoTime() + ms * 1_000_000L)

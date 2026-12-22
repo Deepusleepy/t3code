@@ -48,6 +48,8 @@ internal class SessionAuthority(
   private val lock = Mutex()
   private var current: Access? = null
   private val ticketRoutes = MutableStateFlow(emptySet<Origin>())
+  /** Where the last exchange got no answer from a host, so the next one goes alone until it does. */
+  private val unansweredAt = MutableStateFlow(emptySet<Origin>())
   private val dialing = HttpTransport { platform.http.execute(it.copy(opensSession = true)) }
   private val pairedOrigin = registration.origin
   private val ref = registration.credential
@@ -115,13 +117,15 @@ internal class SessionAuthority(
     suspend fun confirmIdentity() {
       if (identity != Identity.Unknown) return
       checkRoute()
+      var code: Int? = null
       val descriptor =
         try {
-          EnvironmentHttp(dialing).discover(target)
+          EnvironmentHttp { request -> dialing.execute(request).also { code = it.code } }.discover(target)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (_: Exception) {
-          throw ConnectFailure(ConnectFailureKind.Unreachable)
+          val kind = ConnectFailureKind.of(code)
+          throw ConnectFailure(if (kind == ConnectFailureKind.Unauthorized) ConnectFailureKind.Declined else kind)
         }
       checkRoute()
       if (descriptor.environmentId != env.value) throw WrongHost()
@@ -148,11 +152,21 @@ internal class SessionAuthority(
       return platform.http.execute(request)
     }
 
+    private suspend fun renewed(active: Access): HttpResponse =
+      try {
+        exchanged(active).also { unansweredAt.update { if (target in it) it - target else it } }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        unansweredAt.update { it + target }
+        throw failure
+      }
+
     /** The exchange and the question which host answers it leave together, and nothing of the answer is used before the host is known. */
-    private suspend fun renewed(active: Access): HttpResponse = coroutineScope {
+    private suspend fun exchanged(active: Access): HttpResponse = coroutineScope {
       val exchange = exchangeRequest(target, active.credential.accessToken, active.proofs, pairing = false).copy(opensSession = true)
       val answered = async(start = CoroutineStart.UNDISPATCHED) { send(exchange) }
-      val identified = async(start = CoroutineStart.UNDISPATCHED) { runCatching { confirmIdentity() } }
+      val identified = async(start = if (target in unansweredAt.value) CoroutineStart.LAZY else CoroutineStart.UNDISPATCHED) { runCatching { confirmIdentity() } }
       val response = answered.await()
       if (response.code !in setOf(200, 401, 403)) {
         identified.cancel()

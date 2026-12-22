@@ -98,7 +98,7 @@ class OkHttpTransportTest {
   }
 
   @Test
-  fun aHostThatSwallowsConnectsIsKnockedOnEveryTwoSeconds() {
+  fun aHostThatSwallowsConnectsIsKnockedOnAgainSoonAndThenWaitedForPatiently() {
     val timeouts = LinkedBlockingQueue<Int>()
     val swallowing =
       object : SocketFactory() {
@@ -119,17 +119,21 @@ class OkHttpTransportTest {
         override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int) = error("unused")
       }
     val transport = OkHttpTransport(OkHttpTransport().client.newBuilder().socketFactory(swallowing).build())
-    transport.open("ws://127.0.0.1:1/ws", emptyList(), listener())
-    assertEquals(2_000, timeouts.poll(10, TimeUnit.SECONDS))
+    fun waitsMs(): Int? {
+      val failed = CountDownLatch(1)
+      transport.open("ws://127.0.0.1:1/ws", emptyList(), listener(onClosed = failed::countDown))
+      return timeouts.poll(10, TimeUnit.SECONDS).also { assertTrue(failed.await(10, TimeUnit.SECONDS)) }
+    }
+    assertEquals(listOf<Int?>(2_000, 10_000), List(2) { waitsMs() })
   }
 
-  private fun listener(onOpen: () -> Unit = {}) =
+  private fun listener(onOpen: () -> Unit = {}, onClosed: () -> Unit = {}) =
     object : WireListener {
       override fun onOpen() = onOpen()
 
       override fun onMessage(text: String) = Unit
 
-      override fun onClosed(failure: Throwable?, httpCode: Int?) = Unit
+      override fun onClosed(failure: Throwable?, httpCode: Int?) = onClosed()
     }
 
   private fun answer(socket: Socket) {

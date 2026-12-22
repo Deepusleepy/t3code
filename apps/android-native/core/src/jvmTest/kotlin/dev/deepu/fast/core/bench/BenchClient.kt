@@ -338,7 +338,7 @@ internal class BenchClient(
   }
 
   private companion object {
-    const val TIMEOUT_MS = 30_000L
+    val TIMEOUT_MS = if (System.getProperty("fast.benchSlow") == "true") 240_000L else 30_000L
     const val WARM_AFTER_MS = 30L
   }
 }

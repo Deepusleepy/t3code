@@ -44,6 +44,7 @@ tasks.withType<Test>().configureEach {
   }
   if (providers.gradleProperty("bench").isPresent) {
     systemProperty("fast.benchRounds", providers.gradleProperty("benchRounds").getOrElse("1"))
+    systemProperty("fast.benchSlow", providers.gradleProperty("benchSlow").getOrElse("false"))
     outputs.upToDateWhen { false }
   } else {
     filter.excludeTestsMatching("*PerfTest")

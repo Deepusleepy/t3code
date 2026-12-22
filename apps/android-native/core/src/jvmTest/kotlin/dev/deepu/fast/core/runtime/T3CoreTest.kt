@@ -16,6 +16,7 @@ import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.engine.ConnectFailure
 import dev.deepu.fast.core.engine.Link
 import dev.deepu.fast.core.engine.LinkEvents
+import dev.deepu.fast.core.engine.StreamAsk
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.WireConnector
@@ -395,6 +396,72 @@ class T3CoreTest {
     assertEquals(alternate, rig.core.host(env)!!.model.value.activeOrigin)
     assertEquals(1, wrong.connections.size)
     rig.assertQuiet()
+  }
+
+  @Test
+  fun aRouteThatOpensAndSaysNothingNeverHoldsBackAHealthyOne() = runTest {
+    val rig = CoreRig(this)
+    val mute = FakeHost(backgroundScope)
+    mute.onStream("subscribeServerConfig") {}
+    var broken = false
+    rig.sockets = WireSocketFactory { url, headers, listener -> (if (broken && url.startsWith("ws://")) mute else rig.host).open(url, headers, listener) }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute("https://away.example")
+    rig.pass()
+    broken = true
+    repeat(3) { round ->
+      rig.host.killAll()
+      rig.pass(1_000)
+      assertEquals(LinkStatus.Online, rig.core.environments.value.single().link, "round $round")
+      assertEquals("https://away.example", routes.model.value.activeOrigin)
+      assertEquals(0, mute.connections.count { it.open })
+      rig.pass(20_000)
+    }
+    assertTrue(mute.connections.isNotEmpty())
+    assertEquals(emptyList(), mute.requests.filter { it.tag == "orchestration.dispatchCommand" })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aHostThatIsDownIsAskedOnceForEachTryAlsoWithAnExpiredToken() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.wallAheadMs += 3_600_000
+    var asked = 0
+    rig.http = HttpTransport {
+      asked++
+      throw TransportUnreachable("down")
+    }
+    rig.start()
+    rig.core.metered(false)
+    rig.pass(30_000)
+    assertTrue(asked in 28..33, "$asked requests in 30 s of a try a second")
+  }
+
+  @Test
+  fun aSignInPageInTheWayIsNotAskedEverySecond() = runTest {
+    for (page in listOf(HttpResponse(302, ""), HttpResponse(200, "<html>sign in</html>"), HttpResponse(403, "<html>sign in</html>"))) {
+      for (expired in listOf(true, false)) {
+        val rig = paired()
+        rig.kill()
+        if (expired) rig.wallAheadMs += 3_600_000
+        var asked = 0
+        rig.host.refuseUpgrades = page.code
+        rig.host.onHttp {
+          asked++
+          page
+        }
+        val sockets = rig.host.connections.size
+        rig.start()
+        rig.pass(60_000)
+        val tries = maxOf(asked / 2, rig.host.connections.size - sockets)
+        assertTrue(tries in 3..9, "${page.code}, expired $expired: $asked requests and ${rig.host.connections.size - sockets} sockets in a minute")
+        assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session, "a sign-in page never ends the pairing")
+      }
+    }
   }
 
   @Test
@@ -808,6 +875,8 @@ class T3CoreTest {
     val route = authority.verify(origin)
     val connector = WireConnector(rig.host, origin, route, backgroundScope, platform.elapsedMs)
     val link = Link(connector, rig.bounds, platform.elapsedMs, backgroundScope, true, object : LinkEvents {
+      override fun opening(ask: (StreamAsk) -> Unit) = Unit
+      override fun doubted(session: SessionPort, isDoubted: Boolean) = Unit
       override fun up(session: SessionPort) = Unit
       override fun down(session: SessionPort) = Unit
     })

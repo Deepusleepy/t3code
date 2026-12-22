@@ -105,6 +105,24 @@ class PairForgetTest {
   private fun at(origin: String) = FakeWorld.PAIRING_LINK.replace(FakeWorld.ORIGIN, origin)
 
   @Test
+  fun aFingerOnOneHostDoesNotWakeAnother() = runTest {
+    val rig = paired(both = true)
+    rig.core.pass(5_000)
+    val screen = rig.core.screen(rig.core.ref(1))
+    rig.core.pass(1_000)
+    rig.awayHost.refuseUpgrades = 429
+    rig.awayHost.killAll()
+    rig.core.pass(60_000)
+    val before = rig.awayHost.connections.size
+    repeat(1_200) {
+      rig.core.core.touched()
+      rig.core.pass(50)
+    }
+    assertTrue(rig.awayHost.connections.size - before <= 5, "${rig.awayHost.connections.size - before} tries in a minute of scrolling elsewhere")
+    screen.leave()
+  }
+
+  @Test
   fun finishingAForgetNeverRemovesAPairingMadeSinceNorWhatItFetched() = runTest {
     val rig = paired()
     val core = rig.core.core

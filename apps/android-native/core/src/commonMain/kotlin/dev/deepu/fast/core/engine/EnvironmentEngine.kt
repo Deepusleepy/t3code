@@ -99,6 +99,8 @@ class EngineConfig internal constructor(
   val uploader: Uploader = Uploader.NONE,
   /** Whether the device has a usable network now. Without one the engine dials nothing. Read on every [EnvironmentEngine.networkChanged] and [EnvironmentEngine.networkKnown]. */
   internal val network: () -> Boolean = { true },
+  /** Whether the network now counts what it carries. A lost host is then tried less often. */
+  internal val metered: () -> Boolean = { false },
   /** Called on any thread after [EnvironmentEngine.hostThreads] changed. */
   internal val threadsChanged: () -> Unit = {},
 )
@@ -253,7 +255,9 @@ private constructor(
 
     class SessionDown(val session: SessionPort) : Call
 
-    class HostSaid(val session: SessionPort, val info: ServerInfo) : Call
+    class SessionDoubted(val session: SessionPort, val isDoubted: Boolean) : Call
+
+    class Opening(val ask: (StreamAsk) -> Unit) : Call
 
     class GraceOver(val leftFrontAt: Long) : Call
 
@@ -289,6 +293,14 @@ private constructor(
     Link(
       config.connector, bounds, config.elapsedMs, scope, config.network(),
       object : LinkEvents {
+        override fun opening(ask: (StreamAsk) -> Unit) {
+          mailbox.post(Call.Opening(ask))
+        }
+
+        override fun doubted(session: SessionPort, isDoubted: Boolean) {
+          mailbox.post(Call.SessionDoubted(session, isDoubted))
+        }
+
         override fun up(session: SessionPort) {
           mailbox.post(Call.SessionUp(session))
         }
@@ -297,6 +309,7 @@ private constructor(
           mailbox.post(Call.SessionDown(session))
         }
       },
+      config.metered,
     )
   private val residents = LinkedHashMap<ThreadId, Entry>()
   private val leaseIds = AtomicLong(0)
@@ -342,6 +355,10 @@ private constructor(
 
   /** The user touched the screen, so a connection that went quiet is checked, and a lost one is dialled again. */
   internal fun touched() = wire.touched()
+
+  /** Whether a thread of this host is on screen. */
+  internal val isWatched: Boolean
+    get() = wire.isWatched
 
   /** What this host puts into the thread list, with every unsent message even where the list has no thread. */
   internal val hostThreads: HostThreads
@@ -655,7 +672,8 @@ private constructor(
       is Call.Awaited -> awaited(call.threads)
       is Call.SessionUp -> sessionUp(call.session)
       is Call.SessionDown -> sessionDown(call.session)
-      is Call.HostSaid -> hostSaid(call.session, call.info)
+      is Call.SessionDoubted -> if (session === call.session) doubted(call.isDoubted)
+      is Call.Opening -> askAhead(call.ask)
       is Call.GraceOver -> if (!inFront && call.leftFrontAt == leftFrontCount) {
         grace = null
         wire.pause()
@@ -755,8 +773,10 @@ private constructor(
       else -> null
     }
 
+  private fun isWanted(entry: Entry): Boolean = level(entry)?.let { Demand.streams(it, inFront) } ?: false
+
   private fun stream(entry: Entry, session: SessionPort) {
-    val wanted = level(entry)?.let { Demand.streams(it, inFront) } ?: false
+    val wanted = isWanted(entry)
     if (wanted && entry.attachedEpoch != epoch) {
       entry.attachedEpoch = epoch
       entry.owner.attach(session, epoch, info, mirror.durable(entry.owner.thread))
@@ -908,29 +928,31 @@ private constructor(
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private fun sessionUp(opened: SessionPort) {
+    if (closing || opened.info.isCancelled) return
+    val known = opened.info.getCompleted()
     epoch++
     session = opened
-    info = null
-    val ready = if (opened.info.isCompleted && !opened.info.isCancelled) opened.info.getCompleted() else null
-    if (ready != null) proven(opened, ready)
-    reconcile(trim = false, attachShellAfterLeased = true)
-    if (ready == null) offTurn({ null }) { Call.HostSaid(opened, opened.info.await()) }
-  }
-
-  /** The session is on the paired host. Only now do commands and requests go to it. */
-  private fun proven(session: SessionPort, known: ServerInfo) {
     info = known
     wire.ackWindow = lazyOf(known.ackWindow ?: 1)
     forms.host(known.build)
-    live.value = session
-    outbox.connect(CommandPort { payload -> session.commands.dispatch(payload).also { wire.checkAfterSend() } }, epoch)
+    live.value = opened
+    outbox.connect(CommandPort { payload -> opened.commands.dispatch(payload).also { wire.check() } }, epoch)
+    reconcile(trim = false, attachShellAfterLeased = true)
   }
 
-  private fun hostSaid(from: SessionPort, known: ServerInfo) {
-    if (session !== from) return
-    proven(from, known)
-    shellOwner.serverInfo(epoch, known)
-    for (entry in residents.values) if (entry.attachedEpoch == epoch) entry.owner.serverInfo(epoch, known)
+  /** The order is the one the streams are attached in, so what is on screen is answered first. */
+  private fun askAhead(ask: (StreamAsk) -> Unit) {
+    if (closing) return
+    val wanted = if (mirror.isLoaded) residents.values.filter { isWanted(it) } else emptyList()
+    val (leased, others) = wanted.partition { it.owner.isLeased }
+    for (entry in leased) entry.owner.askAhead(ask, mirror.durable(entry.owner.thread))
+    if (inFront) shellOwner.askAhead(ask)
+    for (entry in others) entry.owner.askAhead(ask, mirror.durable(entry.owner.thread))
+  }
+
+  private fun doubted(isDoubted: Boolean) {
+    for (entry in residents.values) if (entry.attachedEpoch == epoch) entry.owner.doubted(epoch, isDoubted)
+    shellOwner.doubted(epoch, isDoubted)
   }
 
   private fun sessionDown(closed: SessionPort) {
@@ -996,7 +1018,7 @@ private constructor(
     when {
       !wire.isRunning -> wire.start()
       session == null -> wire.hurry()
-      else -> wire.checkAfterAbsence()
+      else -> wire.check()
     }
   }
 

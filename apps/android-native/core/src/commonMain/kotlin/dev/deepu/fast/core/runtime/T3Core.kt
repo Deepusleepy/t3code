@@ -84,6 +84,9 @@ interface T3Core {
 
   fun network(event: NetworkEvent)
 
+  /** Whether the network in use costs the user money or data. Until told otherwise the core assumes it does. */
+  fun metered(metered: Boolean)
+
   fun trimMemory(pressure: MemoryPressure)
 
   /**
@@ -132,7 +135,7 @@ interface T3Core {
 
   fun prefetch(ref: ThreadRef)
 
-  /** Main-safe and cheap. The user touched the screen, so a host that was not heard for a moment is checked now and a lost one is tried again. */
+  /** Main-safe and cheap. The user touched the screen, so a host on it that was not heard for a moment is checked now, and a lost one whose thread is open is tried again. */
   fun touched()
 
   fun cancelPrefetch(ref: ThreadRef)

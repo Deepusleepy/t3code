@@ -26,13 +26,14 @@ data class EngineBounds(
   val retainedMs: Long = 180_000,
   /** How long the socket outlives the app going to the background. */
   val backgroundGraceMs: Long = 10_000,
-  /** How long a check waits for the host before its session counts as dead. */
+  /** An unanswered check takes back the word "current" after three times the time the host usually takes, within these two. */
   val probeMs: Long = 1_500,
-  /** As [probeMs], for a session whose streams are still loading, where one large frame on a slow network holds back every answer. */
-  val loadingProbeMs: Long = 5_000,
-  /** An unanswered check dials a spare session after twice the time the host last took to answer, within these two. The least is about what a phone's radio takes to wake. */
+  val probeMostMs: Long = 5_000,
+  /** An unanswered check dials a spare session after twice that time, within these two. The least is about what a phone's radio takes to wake. */
   val spareAfterMs: Long = 150,
-  val spareAfterMostMs: Long = 500,
+  val spareAfterMostMs: Long = 2_000,
+  /** A session not heard for this long after a check is given up even when no spare could be reached. */
+  val giveUpMs: Long = 15_000,
   /** A touch checks a session the host was not heard on for this long. */
   val touchQuietMs: Long = 1_000,
   /** A session in front is checked after this silence. A live host says something every 20 s, so a healthy session costs no ping. */
@@ -42,11 +43,8 @@ data class EngineBounds(
   val connectBaseMs: Long = 500,
   /** The longest wait between tries behind the front, and in front between tries a host keeps answering with a no or a drop. */
   val connectMaxMs: Long = 15_000,
-  /** How far apart tries start in front while the host cannot be reached. */
+  /** How far apart tries start in front at first. [RetryPace] says how they slow down. */
   val retryMs: Long = 1_000,
-  /** An outage this long is tried every [longOutageRetryMs] in front, unless one of the host's threads is on screen. */
-  val longOutageMs: Long = 300_000,
-  val longOutageRetryMs: Long = 5_000,
   /** A session that lasted this long did not fail for being connected. */
   val healthyMs: Long = 10_000,
   /** Decoded work one stream may have waiting for its owner before the host stops getting credit. */

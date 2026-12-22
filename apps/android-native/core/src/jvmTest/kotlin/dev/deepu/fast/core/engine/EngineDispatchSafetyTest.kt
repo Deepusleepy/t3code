@@ -253,7 +253,7 @@ class EngineDispatchSafetyTest {
     rig.pass(1_000)
     rig.host.killAll()
     thread.happen(lifecycle.event(73))
-    rig.host.faults.delay(2_000) { it.connection == 1 && it.tag == "Chunk" }
+    rig.host.faults.delay(2_000) { it.connection == 1 && it.tag == "Chunk" && !it.text.contains("serverVersion") }
     rig.pass(1_000)
     assertEquals(Freshness.Syncing, lease.view.value.freshness)
     lease.submit(ThreadIntent.Send("faster", emptyList(), SendMode.Steer(r1), 1))

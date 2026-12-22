@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.fakehost
 
 import dev.deepu.fast.core.engine.ConfigMemory
+import dev.deepu.fast.core.engine.StreamAsk
 import dev.deepu.fast.core.engine.StreamEnd
 import dev.deepu.fast.core.engine.StreamHandle
 import dev.deepu.fast.core.engine.StreamSink
@@ -13,6 +14,7 @@ import dev.deepu.fast.core.testing.Golden
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -101,27 +103,69 @@ class FakeHostTest {
       host.onStream("subscribeServerConfig") { it.emit(json("""{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"$answering","serverVersion":"0.9.0"}}}""")) }
       host.onStream("orchestration.subscribeShell") { stream -> for (n in 0 until 3) stream.emit(JsonPrimitive(n)) }
       host.faults.delay(80) { it.text.contains("environmentId") }
-      val session = WireSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, configMemory = ConfigMemory("paired", "app"))
-      val received = ArrayList<JsonElement>()
-      val sink =
-        object : StreamSink {
-          override fun chunk(text: String, start: Int, end: Int) {
-            received.addAll(WireJson.parseToJsonElement(text.substring(start, end)) as JsonArray)
-          }
-
-          override fun ended(end: StreamEnd) = Unit
-        }
-      session.subscribe("orchestration.subscribeShell", "{}", sink)
+      val session = asking(host, "orchestration.subscribeShell")
       testScheduler.advanceTimeBy(60)
       runCurrent()
       assertEquals(1, host.sent.count { it.tag == "Chunk" && !it.text.contains("environmentId") }, "the stream was not answered before the config")
-      assertEquals(emptyList<JsonElement>(), received)
+      assertFalse(session.info.isCompleted)
       testScheduler.advanceTimeBy(60)
       runCurrent()
-      if (answering == "paired") assertEquals<List<JsonElement>>(listOf(JsonPrimitive(0)), received) else assertEquals(emptyList<JsonElement>(), received)
       assertEquals(answering == "paired", session.info.isCompleted && !session.info.isCancelled)
+      if (answering == "paired") {
+        val received = Received()
+        session.subscribe("orchestration.subscribeShell", "{}", received)
+        assertEquals<List<JsonElement>>(listOf(JsonPrimitive(0)), received.values)
+        assertEquals(1, host.requestsFor("orchestration.subscribeShell").size)
+      }
       session.close()
     }
+  }
+
+  @Test
+  fun whatWasAskedForTooEarlyAndIsNotWantedAfterAllIsCalledOff() = runTest {
+    val host = FakeHost(backgroundScope)
+    host.onStream("subscribeServerConfig") { it.emit(json("""{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"paired","serverVersion":"0.9.0"}}}""")) }
+    host.onStream("orchestration.subscribeShell") { stream -> for (n in 0 until 3) stream.emit(JsonPrimitive(n)) }
+    val session = asking(host, "orchestration.subscribeShell")
+    session.info.await()
+    val received = Received()
+    session.subscribe("orchestration.subscribeShell", """{"other":1}""", received)
+    testScheduler.advanceTimeBy(3_000)
+    runCurrent()
+    assertEquals<List<JsonElement>>(listOf(JsonPrimitive(0)), received.values)
+    assertEquals(1, host.sent.count { it.tag == "Exit" })
+    session.close()
+  }
+
+  @Test
+  fun aHostThatIsNotKnownYetCannotFillTheMemory() = runTest {
+    val host = FakeHost(backgroundScope)
+    host.onStream("subscribeServerConfig") {}
+    val big = JsonPrimitive("x".repeat(1_000_000))
+    host.onStream("orchestration.subscribeShell") { stream -> stream.emit(big) }
+    val session = asking(host, *Array(6) { "orchestration.subscribeShell" })
+    testScheduler.advanceTimeBy(1_000)
+    runCurrent()
+    assertFalse(session.info.isCompleted)
+    assertFalse(session.ended.isCompleted)
+    assertEquals(6, host.sent.count { it.tag == "Exit" })
+    session.close()
+  }
+
+  private suspend fun TestScope.asking(host: FakeHost, vararg tags: String): WireSession {
+    val session = WireSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, configMemory = ConfigMemory("paired", "app"))
+    for (tag in tags) session.askAhead(StreamAsk(tag, "{}"))
+    return session
+  }
+
+  private class Received : StreamSink {
+    val values = ArrayList<JsonElement>()
+
+    override fun chunk(text: String, start: Int, end: Int) {
+      values.addAll(WireJson.parseToJsonElement(text.substring(start, end)) as JsonArray)
+    }
+
+    override fun ended(end: StreamEnd) = Unit
   }
 
   @Test

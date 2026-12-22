@@ -5,6 +5,7 @@ import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -16,19 +17,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal interface LinkEvents {
-  /** [session] carries requests from now on. What the host is becomes known with its info. */
+  /** A socket to the host opened. What the engine will want first may already be asked for through [ask]. */
+  fun opening(ask: (StreamAsk) -> Unit)
+
+  /** [session] is on the paired host and carries requests from now on. */
   fun up(session: SessionPort)
+
+  /** Whether [session], which still carries requests, may be dead. */
+  fun doubted(session: SessionPort, isDoubted: Boolean)
 
   fun down(session: SessionPort)
 }
 
 /**
- * Keeps one session to the host. It dials until one opens, holds it, and checks it when something says it may be dead:
- * the return to the app, a touch, something sent, a long silence. A check that is not answered at once dials a spare
- * beside the held session, and whichever of the two answers first carries on alone.
+ * Keeps one session to the host. It dials until one is there, holds it, and checks it when something says it may be dead: the
+ * return to the app, a touch, something sent, a long silence. A check that gets no answer proves nothing, since a slow network
+ * looks the same. It only makes the link dial a spare beside the held session and takes back the word "online". The held one
+ * goes when a spare proved itself first, when it ended, or after a long silence.
  */
 @OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
 internal class Link(
@@ -38,6 +45,7 @@ internal class Link(
   private val scope: CoroutineScope,
   networkAvailable: Boolean,
   private val events: LinkEvents,
+  metered: () -> Boolean = { false },
 ) {
   private sealed interface Dialled {
     class Opened(val session: SessionPort) : Dialled
@@ -47,19 +55,35 @@ internal class Link(
     data object Unauthorized : Dialled
   }
 
-  private sealed interface Checked {
-    data object Alive : Checked
+  private sealed interface Found {
+    class Another(val session: SessionPort) : Found
 
-    class Replaced(val session: SessionPort) : Checked
+    data object Same : Found
 
-    data object Dead : Checked
+    data object Unauthorized : Found
   }
 
-  private enum class News { Ended, Unauthorized, Proven, CheckAsked, Silent }
+  /** Asks whether [session] is alive. What it was carrying when asked goes before the answer, and [patienceMs] allows for it. */
+  private class Check(val session: SessionPort, val patienceMs: Long) {
+    val heardBeforeMs = session.heardAtMs
+  }
+
+  private sealed interface Watched {
+    data object Ended : Watched
+
+    data object Unauthorized : Watched
+
+    class Asked(val check: Check) : Watched
+
+    data object Silent : Watched
+  }
+
+  private enum class News { Answered, Gone, Dialled, Unauthorized, Doubt, Dial }
 
   private val published = MutableStateFlow<LinkState>(LinkState.Connecting)
   private val hurried = Channel<Unit>(Channel.CONFLATED)
-  private val checks = Channel<Unit>(Channel.CONFLATED)
+  private val checks = Channel<Check>(Channel.CONFLATED)
+  private val pace = RetryPace(bounds, nowMs, metered)
   private var job: Job? = null
 
   val state: StateFlow<LinkState> = published.asStateFlow()
@@ -71,14 +95,14 @@ internal class Link(
   /** Whether the app is in front. Behind it the link checks nothing on its own and its tries grow far apart. */
   @Volatile var inFront = true
 
-  /** Whether a thread of this host is on screen. An outage nobody watches is tried less often once it is long. */
+  /** Whether a thread of this host is on screen. Only then does a touch look for a lost host. */
   @Volatile var isWatched = false
 
   @Volatile private var networkBecameAvailable = false
   @Volatile private var held: SessionPort? = null
   @Volatile private var dialledAtMs = 0L
-  @Volatile private var checkEvenWhileLoading = false
   private val touchPending = AtomicBoolean(false)
+  private var heldSinceMs = 0L
   private var answersInMs = 0L
   @Volatile private var unowned: SessionPort? = null
 
@@ -87,10 +111,14 @@ internal class Link(
 
   fun start() {
     if (isRunning) return
+    val before = job
     job = scope.launch {
+      before?.join()
+      pace.askedAgain()
       try {
         run()
       } finally {
+        held?.let(::finish)
         unowned?.close()
         unowned = null
       }
@@ -99,7 +127,6 @@ internal class Link(
 
   fun pause() {
     job?.cancel()
-    job = null
     if (published.value != LinkState.Unauthorized) published.value = LinkState.Offline("paused in the background", null)
   }
 
@@ -117,15 +144,10 @@ internal class Link(
     hurried.trySend(Unit)
   }
 
-  /** The session may have died while nobody listened. Leaving ended every stream, so one that is loading now does not excuse a late answer. */
-  fun checkAfterAbsence() {
-    checkEvenWhileLoading = true
-    checks.trySend(Unit)
-  }
-
-  /** Something was sent and its sender waits. */
-  fun checkAfterSend() {
-    checks.trySend(Unit)
+  /** The session may have died while nobody listened, or something was sent and its sender waits. */
+  fun check() {
+    val session = held ?: return
+    checks.trySend(Check(session, session.extraPatienceMs))
   }
 
   /** The user acts, so what the screen says must be true now. Called for every touch, it does nothing while the host is being heard. */
@@ -133,147 +155,78 @@ internal class Link(
     val session = held
     val now = nowMs()
     if (session == null) {
-      if (now - dialledAtMs >= bounds.retryMs) hurried.trySend(Unit)
+      if (isWatched && !pace.isHostsWait && now - dialledAtMs >= bounds.retryMs) hurried.trySend(Unit)
     } else if (now - session.heardAtMs >= bounds.touchQuietMs && touchPending.compareAndSet(expectedValue = false, newValue = true)) {
-      checks.trySend(Unit)
+      check()
     }
   }
 
   private suspend fun run() {
-    var failures = 0
-    var setbacks = 0
-    var lostAtMs = nowMs()
+    var check: Check? = null
+    var reason = "not connected yet"
     while (true) {
-      if (!networkAvailable) {
-        published.value = LinkState.Offline("no network", null)
-        hurried.receive()
-        while (!networkAvailable) hurried.receive()
-        failures = 0
-        setbacks = 0
-        lostAtMs = nowMs()
-        networkBecameAvailable = false
-      }
-      if (failures == 0) published.value = LinkState.Connecting
-      dialledAtMs = nowMs()
-      val reason: String
-      var waitMs: Long
-      when (val dialled = dial { true }) {
-        Dialled.Unauthorized -> {
+      when (val found = seek(check, reason)) {
+        Found.Unauthorized -> {
           published.value = LinkState.Unauthorized
           return
         }
-        is Dialled.Failed -> {
-          failures++
-          if (dialled.hostAnswered) setbacks++
-          reason = dialled.reason
-          waitMs = if (dialled.hostAnswered) backoffMs(setbacks) else untilNextTryMs(failures, lostAtMs)
-        }
-        is Dialled.Opened -> {
-          failures = 0
-          hurried.tryReceive()
-          networkBecameAvailable = false
-          val upAtMs = nowMs()
-          reason =
-            hold(dialled.session) ?: run {
-              published.value = LinkState.Unauthorized
-              return
-            }
-          lostAtMs = nowMs()
-          setbacks = if (lostAtMs - upAtMs >= bounds.healthyMs) 0 else setbacks + 1
-          waitMs = backoffMs(setbacks)
-        }
+        Found.Same -> touchPending.store(false)
+        is Found.Another -> begin(found.session)
       }
-      if (!networkAvailable) continue
-      if (networkBecameAvailable) {
-        networkBecameAvailable = false
-        failures = 0
-        setbacks = 0
-        waitMs = 0
-      }
-      if (hurried.tryReceive().isSuccess) waitMs = 0
-      published.value = LinkState.Offline(reason, waitMs)
-      if (waitMs > 0) withTimeoutOrNull(waitMs) { hurried.receive() }
+      val session = checkNotNull(held)
+      check =
+        when (val watched = watch(session)) {
+          Watched.Ended -> {
+            reason = session.ended.await().reason
+            lose(session)
+            null
+          }
+          Watched.Unauthorized -> {
+            published.value = LinkState.Unauthorized
+            return
+          }
+          is Watched.Asked -> watched.check
+          Watched.Silent -> Check(session, session.extraPatienceMs)
+        }
     }
   }
 
-  private fun backoffMs(times: Int): Long = if (times == 0) 0 else minOf(bounds.connectBaseMs shl minOf(times - 1, 16), bounds.connectMaxMs)
-
-  /** In front a try starts a fixed time after the last one started, so a host that comes back is found within that time however long it was away. */
-  private fun untilNextTryMs(failures: Int, lostAtMs: Long): Long {
-    if (!inFront) return backoffMs(failures)
-    val now = nowMs()
-    val everyMs =
-      when {
-        failures == 1 -> bounds.connectBaseMs
-        isWatched || now - lostAtMs < bounds.longOutageMs -> bounds.retryMs
-        else -> bounds.longOutageRetryMs
+  private suspend fun watch(session: SessionPort): Watched {
+    while (true) {
+      val news = select {
+        session.ended.onJoin { Watched.Ended }
+        connector.unauthorized?.onJoin { Watched.Unauthorized }
+        checks.onReceive { Watched.Asked(it) }
+        if (inFront) onTimeout((session.heardAtMs + bounds.silentMs - nowMs()).coerceAtLeast(1)) { Watched.Silent }
       }
-    return (dialledAtMs + everyMs - now).coerceAtLeast(0)
-  }
-
-  private suspend fun dial(claim: () -> Boolean): Dialled =
-    try {
-      Dialled.Opened(connector.connect(ackWindow.value, claim).also { unowned = it })
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: ConnectFailure) {
-      if (failure.kind == ConnectFailureKind.Unauthorized) Dialled.Unauthorized else Dialled.Failed("unreachable", failure.kind == ConnectFailureKind.Declined)
-    } catch (failure: Exception) {
-      Dialled.Failed(failure.message ?: "unreachable", hostAnswered = false)
-    }
-
-  /** Returns why no session is left, or null once the host refused the grant. */
-  private suspend fun hold(first: SessionPort): String? {
-    var session = first
-    var proven = false
-    var askedAtMs = nowMs()
-    begin(session)
-    try {
-      while (true) {
-        when (nextNews(session, proven)) {
-          News.Ended -> return session.ended.await().reason
-          News.Unauthorized -> return null
-          News.Proven -> {
-            proven = true
-            if (session.info.isCancelled) return "the host did not prove who it is"
-            answersInMs = nowMs() - askedAtMs
-            published.value = LinkState.Online
-          }
-          News.Silent -> if (inFront && nowMs() - session.heardAtMs >= bounds.silentMs) checks.trySend(Unit)
-          News.CheckAsked -> {
-            val checked = check(session)
-            touchPending.store(false)
-            when (checked) {
-              Checked.Alive -> Unit
-              Checked.Dead -> {
-                abandon(session)
-                return "the host stopped answering"
-              }
-              is Checked.Replaced -> {
-                abandon(session)
-                session = checked.session
-                proven = false
-                askedAtMs = nowMs()
-                begin(session)
-              }
-            }
-          }
-        }
+      when (news) {
+        is Watched.Asked -> if (news.check.session === session) return news
+        Watched.Silent -> if (inFront && nowMs() - session.heardAtMs >= bounds.silentMs) return news
+        else -> return news
       }
-    } finally {
-      finish(session)
     }
   }
 
   private fun begin(session: SessionPort) {
+    held?.let(::abandon)
+    pace.reached()
+    heldSinceMs = nowMs()
+    answersInMs = session.firstAnswerMs
     held = session
-    touchPending.store(false)
     unowned = null
+    touchPending.store(false)
+    hurried.tryReceive()
+    networkBecameAvailable = false
+    published.value = LinkState.Online
     events.up(session)
   }
 
+  private fun lose(session: SessionPort) {
+    pace.lost(nowMs() - heldSinceMs)
+    finish(session)
+  }
+
   private fun finish(session: SessionPort) {
-    if (held !== session) return
     held = null
     session.close()
     events.down(session)
@@ -284,45 +237,121 @@ internal class Link(
     finish(session)
   }
 
-  private suspend fun nextNews(session: SessionPort, proven: Boolean): News = select {
-    session.ended.onJoin { News.Ended }
-    connector.unauthorized?.let { refused -> refused.onJoin { News.Unauthorized } }
-    if (!proven) session.info.onJoin { News.Proven }
-    checks.onReceive { News.CheckAsked }
-    if (inFront) onTimeout((session.heardAtMs + bounds.silentMs - nowMs()).coerceAtLeast(1)) { News.Silent }
+  /** Dials until a session is there. The one [check] is about, if any, stays held meanwhile and ends the search by answering first. */
+  private suspend fun seek(check: Check?, lostFor: String): Found = coroutineScope { search(check, lostFor) }
+
+  private suspend fun CoroutineScope.search(check: Check?, lostFor: String): Found {
+    val askedAtMs = nowMs()
+    var old = check?.session
+    val answer = old?.let { asked -> async { asked.probe(Long.MAX_VALUE) } }
+    val patienceMs = check?.patienceMs ?: 0
+    val doubtAtMs = askedAtMs + (3 * answersInMs).coerceIn(bounds.probeMs, bounds.probeMostMs)
+    val giveUpAtMs = askedAtMs + bounds.giveUpMs + patienceMs
+    var isDoubted = false
+    var reason = lostFor
+    var spare: Deferred<Dialled>? = null
+    var isClaimed = AtomicBoolean(false)
+    var dialAtMs = askedAtMs + if (old == null) nextTryMs() else (2 * answersInMs).coerceIn(bounds.spareAfterMs, bounds.spareAfterMostMs) + patienceMs
+    if (dialAtMs > askedAtMs && old == null) published.value = LinkState.Offline(reason, dialAtMs - askedAtMs)
+    while (true) {
+      if (old == null && spare == null && !networkAvailable) {
+        published.value = LinkState.Offline("no network", null)
+        while (!networkAvailable) hurried.receive()
+        dialAtMs = nowMs() + nextTryMs()
+      }
+      val news = select {
+        answer?.takeIf { old != null }?.onAwait { answered -> if (answered) News.Answered else News.Gone }
+        connector.unauthorized?.onJoin { News.Unauthorized }
+        spare?.onJoin { News.Dialled }
+        if (spare == null) {
+          hurried.onReceive { News.Dial }
+          if (networkAvailable) onTimeout((dialAtMs - nowMs()).coerceAtLeast(0)) { News.Dial }
+        }
+        if (old != null) onTimeout(((if (isDoubted) giveUpAtMs else doubtAtMs) - nowMs()).coerceAtLeast(0)) { if (isDoubted) News.Gone else News.Doubt }
+      }
+      when (news) {
+        News.Answered -> {
+          val session = checkNotNull(old)
+          if (isClaimed.compareAndSet(expectedValue = false, newValue = true)) {
+            if (patienceMs == 0L && askedAtMs - checkNotNull(check).heardBeforeMs >= bounds.touchQuietMs) answersInMs = nowMs() - askedAtMs
+            pace.recovered()
+            if (isDoubted) {
+              published.value = LinkState.Online
+              events.doubted(session, false)
+            }
+            spare?.cancel()
+            return Found.Same
+          }
+          val dialled = checkNotNull(spare).await()
+          return if (dialled is Dialled.Opened) Found.Another(dialled.session) else Found.Same
+        }
+        News.Gone -> {
+          val session = checkNotNull(old)
+          old = null
+          pace.lost(nowMs() - heldSinceMs)
+          abandon(session)
+          published.value = LinkState.Connecting
+          if (spare == null) dialAtMs = nowMs() + nextTryMs()
+        }
+        News.Doubt -> {
+          isDoubted = true
+          published.value = if (pace.isFailing) LinkState.Offline(reason, (dialAtMs - nowMs()).coerceAtLeast(0)) else LinkState.Connecting
+          events.doubted(checkNotNull(old), true)
+        }
+        News.Unauthorized -> {
+          spare?.cancel()
+          answer?.cancel()
+          return Found.Unauthorized
+        }
+        News.Dial -> if (networkAvailable) {
+          if (old == null && !pace.isFailing) published.value = LinkState.Connecting
+          dialledAtMs = nowMs()
+          pace.dialled()
+          val claim = AtomicBoolean(false)
+          isClaimed = claim
+          spare = async { dial { claim.compareAndSet(expectedValue = false, newValue = true) } }
+        }
+        News.Dialled -> {
+          val dialled = checkNotNull(spare).await()
+          spare = null
+          when (dialled) {
+            Dialled.Unauthorized -> {
+              answer?.cancel()
+              return Found.Unauthorized
+            }
+            is Dialled.Opened -> {
+              answer?.cancel()
+              return Found.Another(dialled.session)
+            }
+            is Dialled.Failed -> {
+              pace.failed(dialled.hostAnswered)
+              reason = dialled.reason
+              val waitMs = if (hurried.tryReceive().isSuccess) 0 else nextTryMs()
+              dialAtMs = nowMs() + waitMs
+              if (old == null || isDoubted) published.value = LinkState.Offline(reason, waitMs)
+            }
+          }
+        }
+      }
+    }
   }
 
-  private suspend fun check(session: SessionPort): Checked = coroutineScope {
-    val afterAbsence = checkEvenWhileLoading
-    checkEvenWhileLoading = false
-    if (session.isLoading && !afterAbsence) return@coroutineScope if (session.probe(bounds.loadingProbeMs)) Checked.Alive else Checked.Dead
-    val askedAtMs = nowMs()
-    val answer = async { session.probe(bounds.probeMs).also { alive -> if (alive) answersInMs = nowMs() - askedAtMs } }
-    val spareAfterMs = (2 * answersInMs).coerceIn(bounds.spareAfterMs, bounds.spareAfterMostMs)
-    when (withTimeoutOrNull(spareAfterMs) { answer.await() }) {
-      true -> return@coroutineScope Checked.Alive
-      false -> return@coroutineScope Checked.Dead
-      null -> Unit
+  private fun nextTryMs(): Long {
+    if (networkBecameAvailable && networkAvailable) {
+      networkBecameAvailable = false
+      pace.newNetwork()
     }
-    val won = AtomicBoolean(false)
-    val claim = { won.compareAndSet(expectedValue = false, newValue = true) }
-    val spare = async { dial(claim) }
-    val answered = select {
-      spare.onJoin { false }
-      answer.onAwait { it }
-    }
-    if (answered && claim()) {
-      spare.cancel()
-      return@coroutineScope Checked.Alive
-    }
-    if (answer.isCompleted && !answer.await()) {
-      abandon(session)
-      published.value = LinkState.Connecting
-    }
-    val dialled = spare.await()
-    if (dialled is Dialled.Opened) {
-      answer.cancel()
-      Checked.Replaced(dialled.session)
-    } else if (answer.await()) Checked.Alive else Checked.Dead
+    return pace.waitMs(inFront)
   }
+
+  private suspend fun dial(claim: () -> Boolean): Dialled =
+    try {
+      Dialled.Opened(connector.connect(ackWindow.value, events::opening, claim).also { unowned = it })
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: ConnectFailure) {
+      if (failure.kind == ConnectFailureKind.Unauthorized) Dialled.Unauthorized else Dialled.Failed("unreachable", failure.kind == ConnectFailureKind.Declined)
+    } catch (failure: Exception) {
+      Dialled.Failed(failure.message ?: "unreachable", hostAnswered = false)
+    }
 }

@@ -74,13 +74,13 @@ private constructor(
     @Volatile var caughtUp = false
   }
 
-  private class Call<T>(val tag: String, val reply: CompletableDeferred<T>, val holdsLoad: Boolean, val parseSuccess: (JsonReader) -> T)
-
-  private class Held(val requestId: String, val text: String, val start: Int, val end: Int, val exits: Boolean)
+  private class Call<T>(val tag: String, val reply: CompletableDeferred<T>, val chars: Int, val parseSuccess: (JsonReader) -> T)
 
   private class Sent<T>(val id: String, val call: Call<T>)
 
   private val streams = AtomicReference<Map<String, Stream>>(emptyMap())
+  private val ahead = AtomicReference<Map<String, AskedAhead>>(emptyMap())
+  private val aheadChars = AtomicLong(0)
   private val calls = AtomicReference<Map<String, Call<*>>>(emptyMap())
   private val probe = AtomicReference<CompletableDeferred<Boolean>?>(null)
   private val requestIds = AtomicLong(0)
@@ -95,7 +95,11 @@ private constructor(
   @Volatile private var refusedWith: Int? = null
   @Volatile private var configStream: String? = null
   @Volatile private var lateWindow: Job? = null
-  private var heldBack: ArrayList<Held>? = configMemory?.let { ArrayList() }
+  @Volatile private var unclaimed: Job? = null
+  private var parts: StringBuilder? = null
+  private var tooMuch = false
+  @Volatile private var sawParts = false
+  private var configAskedAtMs = 0L
   private val later = Channel<ServerInfo>(Channel.UNLIMITED)
 
   override val ended: Deferred<SessionLoss>
@@ -105,8 +109,22 @@ private constructor(
   override var heardAtMs = nowMs()
     private set
 
-  override val isLoading: Boolean
-    get() = streams.load().values.any { !it.caughtUp } || calls.load().values.any { it.holdsLoad }
+  @Volatile
+  override var firstAnswerMs = 0L
+    private set
+
+  /**
+   * What still has to be uploaded goes before a ping, and what is already on its way down goes before the answer. A host that
+   * sends large messages in parts is heard with each of them, and a part takes about as long as the first answer did.
+   */
+  @OptIn(ExperimentalCoroutinesApi::class)
+  override val extraPatienceMs: Long
+    get() {
+      val uploading = uploadMs(calls.load().values.sumOf { it.chars })
+      if (streams.load().values.none { !it.caughtUp }) return uploading
+      val splits = sawParts || (config.isCompleted && !config.isCancelled && config.getCompleted().ackWindow != null)
+      return uploading + if (splits) (2 * firstAnswerMs).coerceAtMost(WHOLE_MESSAGE_MS) else WHOLE_MESSAGE_MS
+    }
 
   private val config = CompletableDeferred<ServerInfo>()
 
@@ -117,13 +135,26 @@ private constructor(
     get() = later.receiveAsFlow()
 
   override val commands: CommandPort = CommandPort { payload ->
-    val sent = write(CommandWire.DISPATCH, payload, holdsLoad = false) { it.skipValue() } ?: return@CommandPort NOT_SENT
+    val sent = write(CommandWire.DISPATCH, payload) { it.skipValue() } ?: return@CommandPort NOT_SENT
     scope.async(start = CoroutineStart.UNDISPATCHED) { dispatchOutcome { reply(sent) } }
   }
 
   companion object {
     private val NOT_SENT = CompletableDeferred<DispatchOutcome>(DispatchOutcome.NotSent)
     const val MAX_ACK_WINDOW = 32
+
+    /** Added to a socket's address, asks the host to send a large message in parts, each marked but the last. A host that cannot ignores it. */
+    const val FRAME_PARTS = "&frameParts=1"
+    private const val PART_MARK = '\u001e'
+    private const val MAX_PARTS_CHARS = 64 * 1024 * 1024
+    internal const val MAX_AHEAD_CHARS = 4L * 1024 * 1024
+    private const val UNCLAIMED_MS = 2_000L
+    private const val WHOLE_MESSAGE_MS = 10_000L
+    private const val QUICK_UPLOAD_CHARS = 1_024
+    private const val SLOWEST_CHARS_PER_MS = 4
+
+    /** How long an upload of [chars] may take on the slowest network the host's own limits allow for, 32 kbit/s. */
+    private fun uploadMs(chars: Int): Long = ((chars - QUICK_UPLOAD_CHARS) / SLOWEST_CHARS_PER_MS).coerceAtLeast(0).toLong()
 
     /**
      * Opens the socket and asks the host about itself in the same breath. [ackWindow] above 1 must
@@ -375,8 +406,13 @@ private constructor(
   private fun startConfig() {
     if (!configStarted.compareAndSet(false, true)) return
     if (loss.isCompleted) return
+    configAskedAtMs = nowMs()
     configWatch = scope.launch {
-      delay(liveness.configTimeoutMs)
+      while (true) {
+        val left = heardAtMs + liveness.configTimeoutMs - nowMs()
+        if (left <= 0) break
+        delay(left)
+      }
       failConfig(ReplyTimeout(SubscribeWire.CONFIG_STREAM))
     }
     if (configMemory?.streamUnsupported == true) startLegacyConfig() else startConfigStream()
@@ -465,31 +501,79 @@ private constructor(
       return false
     }
     configWatch?.cancel()
-    return config.complete(info)
-  }
-
-  /** On the socket's thread, after the message that proved the host. */
-  private fun releaseHeldBack() {
-    val held = heldBack ?: return
-    if (!config.isCompleted) return
-    if (config.isCancelled) {
-      held.clear()
-      return
+    firstAnswerMs = nowMs() - configAskedAtMs
+    if (!config.complete(info)) return false
+    if (ahead.load().isNotEmpty()) {
+      unclaimed = scope.launch {
+        delay(UNCLAIMED_MS)
+        dropAhead()
+      }
     }
-    heldBack = null
-    for (frame in held) if (frame.exits) router.exit(frame.requestId, frame.text, frame.start, frame.end) else router.chunk(frame.requestId, frame.text, frame.start, frame.end)
+    return true
   }
 
-  private fun holdBack(requestId: String, text: String, start: Int, end: Int, exits: Boolean): Boolean {
-    val held = heldBack ?: return false
-    if (requestId == configStream || requestId !in streams.load()) return false
-    held += Held(requestId, text, start, end, exits)
-    return true
+  /**
+   * A stream asked for before the host was known. It keeps what arrives until a subscriber takes it over, which happens only on a
+   * session whose host proved itself, and then hands on everything in the order it came.
+   */
+  private inner class AskedAhead(val id: String, val ask: StreamAsk) : StreamSink {
+    private val waiting = AtomicReference<List<(StreamSink) -> Unit>?>(emptyList())
+    @Volatile private var taker: StreamSink? = null
+
+    override fun chunk(text: String, start: Int, end: Int) {
+      if (waiting.load() != null && aheadChars.addAndFetch((end - start).toLong()) > MAX_AHEAD_CHARS) dropAhead()
+      pass { it.chunk(text, start, end) }
+    }
+
+    override fun ended(end: StreamEnd) = pass { it.ended(end) }
+
+    private fun pass(event: (StreamSink) -> Unit) {
+      while (true) {
+        val held = waiting.load() ?: return event(checkNotNull(taker))
+        if (waiting.compareAndSet(held, held + event)) return
+      }
+    }
+
+    fun handTo(sink: StreamSink) {
+      taker = sink
+      while (true) {
+        val held = waiting.load() ?: return
+        if (held.isEmpty()) {
+          if (waiting.compareAndSet(held, null)) return
+        } else if (waiting.compareAndSet(held, emptyList())) {
+          for (event in held) event(sink)
+        }
+      }
+    }
+  }
+
+  override fun askAhead(ask: StreamAsk) {
+    if (config.isCompleted || loss.isCompleted) return
+    val asked = AskedAhead(nextId(), ask)
+    put(ahead, asked.id, asked)
+    put(streams, asked.id, Stream(asked.id, asked))
+    if (socketRef?.send(request(asked.id, ask.tag, ask.payload)) != true) forget(asked)
+  }
+
+  private fun forget(asked: AskedAhead): Boolean = take(ahead, asked.id) != null && take(streams, asked.id) != null
+
+  /** Nobody wants these answers, or there is more of them than an unknown host may put in memory. */
+  private fun dropAhead() {
+    for (asked in ahead.load().values) if (forget(asked) && !loss.isCompleted) socketRef?.send(RpcFrames.interrupt(asked.id))
+  }
+
+  private fun takeOver(tag: String, payload: String, sink: StreamSink): StreamHandle? {
+    val asked = ahead.load().values.firstOrNull { it.ask.tag == tag && it.ask.payload == payload } ?: return null
+    if (take(ahead, asked.id) == null) return null
+    val stream = streams.load()[asked.id]
+    val handle = Handle(stream ?: Stream(asked.id, asked))
+    asked.handTo(sink)
+    return handle
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private fun startLegacyConfig() {
-    val sent = write(SubscribeWire.CONFIG, "{}", holdsLoad = false, ::readConfig)
+    val sent = write(SubscribeWire.CONFIG, "{}", ::readConfig)
     if (sent == null) {
       failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
       return
@@ -542,6 +626,7 @@ private constructor(
   }
 
   override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
+    takeOver(tag, payload, sink)?.let { return it }
     val stream = Stream(nextId(), sink)
     put(streams, stream.id, stream)
     val sent = !loss.isCompleted && socketRef?.send(request(stream.id, tag, payload)) == true
@@ -595,11 +680,11 @@ private constructor(
   }
 
   override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T =
-    reply(write(tag, payload, holdsLoad = true, read) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+    reply(write(tag, payload, read) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
 
-  private fun <T> write(tag: String, payload: String, holdsLoad: Boolean, parseSuccess: (JsonReader) -> T): Sent<T>? {
+  private fun <T> write(tag: String, payload: String, parseSuccess: (JsonReader) -> T): Sent<T>? {
     val id = nextId()
-    val call = Call(tag, CompletableDeferred(), holdsLoad, parseSuccess)
+    val call = Call(tag, CompletableDeferred(), payload.length, parseSuccess)
     put(calls, id, call)
     if (!loss.isCompleted && socketRef?.send(request(id, tag, payload)) == true) return Sent(id, call)
     take(calls, id)
@@ -608,7 +693,7 @@ private constructor(
 
   private suspend fun <T> reply(sent: Sent<T>): T =
     try {
-      withTimeoutOrNull(liveness.replyTimeoutMs) { sent.call.reply.await() } ?: throw ReplyTimeout(sent.call.tag)
+      withTimeoutOrNull(liveness.replyTimeoutMs + uploadMs(sent.call.chars)) { sent.call.reply.await() } ?: throw ReplyTimeout(sent.call.tag)
     } finally {
       take(calls, sent.id)
     }
@@ -622,13 +707,40 @@ private constructor(
   override fun onMessage(text: String) {
     heardAtMs = nowMs()
     probe.exchange(null)?.complete(true)
+    val whole = joined(text) ?: return
     try {
-      slicer.slice(text, router)
-      releaseHeldBack()
+      slicer.slice(whole, router)
     } catch (fault: RuntimeException) {
       socketRef?.cancel()
       end(SessionLoss("unreadable frame: ${fault.message}"))
     }
+  }
+
+  /** The whole message [text] completes, or null while parts of it are still to come. */
+  private fun joined(text: String): String? {
+    val held = parts
+    if (!text.startsWith(PART_MARK)) {
+      parts = null
+      if (tooMuch) {
+        tooMuch = false
+        return null
+      }
+      return held?.append(text)?.toString() ?: text
+    }
+    sawParts = true
+    val growing = held ?: StringBuilder().also { parts = it }
+    growing.append(text, 1, text.length)
+    if (!config.isCompleted && growing.length > MAX_AHEAD_CHARS) {
+      dropAhead()
+      growing.clear()
+      tooMuch = true
+    }
+    if (growing.length > MAX_PARTS_CHARS) {
+      parts = null
+      socketRef?.cancel()
+      end(SessionLoss("a message too large to hold"))
+    }
+    return null
   }
 
   override fun onClosed(failure: Throwable?, httpCode: Int?) {
@@ -640,12 +752,10 @@ private constructor(
   private val router =
     object : FrameSink {
       override fun chunk(requestId: String, text: String, start: Int, end: Int) {
-        if (holdBack(requestId, text, start, end, exits = false)) return
         streams.load()[requestId]?.sink?.chunk(text, start, end)
       }
 
       override fun exit(requestId: String, text: String, start: Int, end: Int) {
-        if (holdBack(requestId, text, start, end, exits = true)) return
         val call = take(calls, requestId)
         val stream = if (call == null) take(streams, requestId) else null
         if (call == null && stream == null) return
@@ -714,6 +824,8 @@ private constructor(
     val lost = ConnectionLost(SessionEnd.Closed(TransportUnreachable(reason.reason), null))
     if (!config.isCompleted) config.completeExceptionally(lost)
     lateWindow?.cancel()
+    unclaimed?.cancel()
+    ahead.store(emptyMap())
     later.close()
     for (call in calls.exchange(emptyMap()).values) call.reply.completeExceptionally(lost)
     for (stream in streams.exchange(emptyMap()).values) stream.sink.ended(StreamEnd.Lost)
