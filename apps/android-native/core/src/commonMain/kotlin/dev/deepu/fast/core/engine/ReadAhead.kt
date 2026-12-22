@@ -67,7 +67,7 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
     val state = port.list.state ?: return
     positions.startAt(state.cursor)
     var soonest = Long.MAX_VALUE
-    for (candidate in likely(state, port.list.asks)) {
+    for (candidate in likely(state, port.list.asks).sortedByDescending(::isKnownBehind)) {
       val dueAt = dueAtMs(candidate) ?: continue
       when {
         dueAt > now -> soonest = minOf(soonest, dueAt)
@@ -120,6 +120,9 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
     port.ended(done, answered)
     look()
   }
+
+  /** The list named a later event, so the copy is certainly old. Without that it is only not proven current. */
+  private fun isKnownBehind(candidate: Likely): Boolean = positions.named(candidate.thread) > port.stored(candidate.thread)
 
   /** When [candidate] should be asked for, or null while the stored copy is as new as the list. */
   private fun dueAtMs(candidate: Likely): Long? {

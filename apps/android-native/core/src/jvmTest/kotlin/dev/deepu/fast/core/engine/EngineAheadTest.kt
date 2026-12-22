@@ -106,6 +106,25 @@ class EngineAheadTest {
   }
 
   @Test
+  fun aThreadTheListSaysMovedIsReadBeforeOneItSaysNothingAbout() = runTest {
+    val rig = rig()
+    rig.thread(lifecycle, 60)
+    val still = rig.listed("still", minute = 9)
+    val moved = rig.listed("moved", minute = 2)
+    rig.start()
+    rig.pass(5_000)
+    moved.happened += json(lifecycle.event(61).toString().replace("\"t1\"", "\"moved\""))
+    rig.shell.happened += row("moved", 61, minute = 3)
+    for (thread in rig.threads.values) thread.asks.clear()
+    val order = ArrayList<String>()
+    for (thread in listOf(still, moved)) thread.answerSubscribe = { order += thread.id.value; false }
+    rig.restart()
+    rig.pass(5_000)
+    assertEquals("moved", order.first(), "asked in the order $order")
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aThreadAtWorkIsAskedAtMostOnceAMinuteFromWhereItsCopyEndsAndAtOnceWhenItRests() = runTest {
     val rig = rig()
     rig.thread(lifecycle, 60)
@@ -166,7 +185,7 @@ class EngineAheadTest {
   }
 
   @Test
-  fun aHostThatDoesNotAnswerIsLeftAloneAndASlowOneRestsLongerThanItWorked() = runTest {
+  fun aHostThatDoesNotAnswerIsLeftAloneAndEveryReadIsFollowedByAsLongARest() = runTest {
     val rig = rig()
     rig.thread(lifecycle, 60)
     val silent = rig.listed("silent", minute = 9).also { it.answers = false }
@@ -174,9 +193,9 @@ class EngineAheadTest {
     rig.start()
     rig.pass(2_900)
     assertEquals(listOf("silent"), rig.asked(), "one at a time")
-    rig.pass(8_000)
-    assertEquals(listOf("silent"), rig.asked(), "three seconds of waiting buy nine of rest")
     rig.pass(3_000)
+    assertEquals(listOf("silent"), rig.asked(), "three seconds of waiting buy three of rest")
+    rig.pass(1_000)
     assertEquals(1, next.asks.size)
     rig.pass(30_000)
     assertEquals(1, silent.asks.size)

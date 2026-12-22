@@ -45,6 +45,7 @@ import kotlinx.coroutines.Delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -269,6 +270,9 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   var residents: Residents? = null
   var ahead: AheadLane? = null
 
+  /** Round trip plus the host's own work for every thread subscribe. */
+  var threadAnswerMs = 0L
+
   var wallAheadMs = 0L
   private var front = Front(inFront = true, epoch = 0)
   private var networkAvailable = true
@@ -302,7 +306,15 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
         }
       stream.emit(event)
     }
-    host.onStream(SubscribeWire.THREAD) { stream -> threads.getValue(stream.request.payload.string("threadId")!!).subscribed(stream) }
+    host.onStream(SubscribeWire.THREAD) { stream ->
+      val thread = threads.getValue(stream.request.payload.string("threadId")!!)
+      if (threadAnswerMs == 0L) thread.subscribed(stream)
+      else
+        test.backgroundScope.launch(dispatcher) {
+          delay(threadAnswerMs)
+          if (stream.open) thread.subscribed(stream)
+        }
+    }
     host.onStream(SubscribeWire.SHELL) { stream -> shell.subscribed(stream) }
     host.onHttp { request -> pages(request) }
   }

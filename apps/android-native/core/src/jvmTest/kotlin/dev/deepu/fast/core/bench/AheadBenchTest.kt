@@ -20,8 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * without reading likely threads ahead. Three threads move while the app is dead. The app starts, the
  * user looks at the list, presses the second most recent one for 80 ms and lets go: that is when the
  * clock starts. Both ways run against the same host state.
- * Run with `-Pbench=true -PbenchRounds=n --tests '*AheadBenchTest'`. One round is a quick check of the
- * easiest and the hardest setup, cold; from two on every setup runs, after a warmup.
+ * Run with `-Pbench=true -PbenchRounds=n --tests '*AheadBenchTest'`. One round is a quick check of
+ * two setups, cold. From two on every setup runs after a warmup, each its own test so they can run apart.
  */
 class AheadBenchTest {
   private enum class Way(val title: String) {
@@ -59,14 +59,26 @@ class AheadBenchTest {
   private val failures = ArrayList<String>()
   private var told = 0
 
-  @Test
-  fun measureTapsAfterTimeAway() {
+  @Test fun wifiWithAFastHost() = measure(NetworkProfile.WifiLan, FAST, quick = true)
+
+  @Test fun wifiWithASlowHost() = measure(NetworkProfile.WifiLan, SLOW)
+
+  @Test fun wifiWithAStrugglingHost() = measure(NetworkProfile.WifiLan, STRUGGLING)
+
+  @Test fun relayWithAFastHost() = measure(NetworkProfile.WanRelay, FAST)
+
+  @Test fun relayWithASlowHost() = measure(NetworkProfile.WanRelay, SLOW, quick = true)
+
+  @Test fun relayWithAStrugglingHost() = measure(NetworkProfile.WanRelay, STRUGGLING)
+
+  private fun measure(profile: NetworkProfile, threadSnapshotMs: Long, quick: Boolean = false) {
     val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
-    val quick = rounds == 1
-    if (!quick) runBlocking { suite(SETUPS.first(), rounds = 1, record = false) }
-    for (setup in if (quick) listOf(SETUPS.first(), SETUPS.last()) else SETUPS) runBlocking { suite(setup, rounds, record = true) }
+    if (rounds == 1 && !quick) return
+    val setup = Setup(profile, "$threadSnapshotMs ms", threadSnapshotMs)
+    if (rounds > 1) runBlocking { suite(setup, rounds = 1, record = false) }
+    runBlocking { suite(setup, rounds, record = true) }
     val report = report(rounds)
-    File("build/bench").apply { mkdirs() }.resolve("ahead.txt").writeText(report)
+    File("build/bench").apply { mkdirs() }.resolve("ahead-${profile.name}-$threadSnapshotMs.txt").writeText(report)
     println(report)
     assertEquals(emptyList(), failures)
   }
@@ -238,8 +250,10 @@ class AheadBenchTest {
     /** In the order they move, so the tapped one is the second most recent. */
     val MOVING = listOf(ThreadRef(ENV, ThreadId("t-stale-small")), TAPPED, ThreadRef(ENV, ThreadId("t-stale-large")))
     val STILL = listOf(ThreadRef(ENV, ThreadId("t-approval")), ThreadRef(ENV, ThreadId("t-heavy-turn")))
-    val SETUPS =
-      listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay).flatMap { listOf(Setup(it, "13 ms", 13), Setup(it, "200 ms", 200), Setup(it, "1 s", 1_000)) }
+    /** What a whole thread costs the host: a quick Mac, a PC with many agents, and that PC at its worst tenth. */
+    const val FAST = 13L
+    const val SLOW = 200L
+    const val STRUGGLING = 1_000L
     /** Medians of 26.8 h of a real host's events. */
     val AWAYS = listOf(Away("1 min", turns = 4, toolsPerTurn = 8), Away("5 min", turns = 13, toolsPerTurn = 8), Away("1 h", turns = 32, toolsPerTurn = 15))
     const val PRESS_MS = 80L

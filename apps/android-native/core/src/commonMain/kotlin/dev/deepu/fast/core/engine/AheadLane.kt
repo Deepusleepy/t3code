@@ -20,8 +20,8 @@ data class AheadLimits(
   /** The least time between two looks through the list that found nothing to ask. */
   val lookMs: Long = 1_000,
   val giveUpMs: Long = 3_000,
-  /** The rest after an answer, in multiples of the time it took, so a slow host spends at most a quarter of its time on this. */
-  val restPerAnswer: Int = 3,
+  /** The rest after an answer, in multiples of the time it took, so host and phone spend at most half their time on this. */
+  val restPerAnswer: Int = 1,
   val pressureMs: Long = 60_000,
 )
 
