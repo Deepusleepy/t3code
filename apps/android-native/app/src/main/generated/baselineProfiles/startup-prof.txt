@@ -9931,14 +9931,12 @@ SPLdev/deepu/fast/app/MainActivity$$ExternalSyntheticLambda4;-><init>(Ldev/deepu
 SPLdev/deepu/fast/app/MainActivity$$ExternalSyntheticLambda4;->invoke(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
 Ldev/deepu/fast/app/NetworkMonitor;
 SPLdev/deepu/fast/app/NetworkMonitor;-><clinit>()V
-SPLdev/deepu/fast/app/NetworkMonitor;-><init>(Landroid/net/ConnectivityManager;Lkotlin/jvm/functions/Function1;)V
 SPLdev/deepu/fast/app/NetworkMonitor;->access$getActive$p(Ldev/deepu/fast/app/NetworkMonitor;)Landroid/net/Network;
 SPLdev/deepu/fast/app/NetworkMonitor;->access$getLock$p(Ldev/deepu/fast/app/NetworkMonitor;)Ljava/lang/Object;
 SPLdev/deepu/fast/app/NetworkMonitor;->start()V
 Ldev/deepu/fast/app/NetworkMonitor$Companion;
 SPLdev/deepu/fast/app/NetworkMonitor$Companion;-><init>()V
 SPLdev/deepu/fast/app/NetworkMonitor$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
-SPLdev/deepu/fast/app/NetworkMonitor$Companion;->install(Landroid/content/Context;Lkotlin/jvm/functions/Function1;)Ldev/deepu/fast/app/NetworkMonitor;
 Ldev/deepu/fast/app/NetworkMonitor$callback$1;
 SPLdev/deepu/fast/app/NetworkMonitor$callback$1;-><init>(Ldev/deepu/fast/app/NetworkMonitor;)V
 SPLdev/deepu/fast/app/NetworkMonitor$callback$1;->onAvailable(Landroid/net/Network;)V
@@ -11212,8 +11210,6 @@ SPLdev/deepu/fast/core/engine/EngineBounds;->getMaxModelBytes()J
 SPLdev/deepu/fast/core/engine/EngineBounds;->getMaxResident()I
 SPLdev/deepu/fast/core/engine/EngineBounds;->getSoftPendingChars()J
 Ldev/deepu/fast/core/engine/EngineConfig;
-SPLdev/deepu/fast/core/engine/EngineConfig;-><init>(Ldev/deepu/fast/core/Owner;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ldev/deepu/fast/core/engine/SessionConnector;Ldev/deepu/fast/core/engine/FillPort;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/engine/EngineDispatchers;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/Residents;Ldev/deepu/fast/core/engine/FaultSink;Lkotlin/jvm/functions/Function1;Ldev/deepu/fast/core/engine/EngineBounds;Ldev/deepu/fast/core/engine/StreamLimits;Lkotlin/Lazy;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/auth/Grant;Ldev/deepu/fast/core/outbox/Uploader;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)V
-SPLdev/deepu/fast/core/engine/EngineConfig;-><init>(Ldev/deepu/fast/core/Owner;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ldev/deepu/fast/core/engine/SessionConnector;Ldev/deepu/fast/core/engine/FillPort;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/engine/EngineDispatchers;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/Residents;Ldev/deepu/fast/core/engine/FaultSink;Lkotlin/jvm/functions/Function1;Ldev/deepu/fast/core/engine/EngineBounds;Ldev/deepu/fast/core/engine/StreamLimits;Lkotlin/Lazy;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/auth/Grant;Ldev/deepu/fast/core/outbox/Uploader;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 SPLdev/deepu/fast/core/engine/EngineConfig;->getAckWindow()Lkotlin/Lazy;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getBounds()Ldev/deepu/fast/core/engine/EngineBounds;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getCacheFeed()Ldev/deepu/fast/core/engine/CacheFeed;
@@ -12884,8 +12880,6 @@ SPLdev/deepu/fast/core/runtime/CoreDispatchers$Companion;-><init>(Lkotlin/jvm/in
 Ldev/deepu/fast/core/runtime/CoreDispatchersJvmKt;
 SPLdev/deepu/fast/core/runtime/CoreDispatchersJvmKt;->production(Ldev/deepu/fast/core/runtime/CoreDispatchers$Companion;)Ldev/deepu/fast/core/runtime/CoreDispatchers;
 Ldev/deepu/fast/core/runtime/CorePlatform;
-SPLdev/deepu/fast/core/runtime/CorePlatform;-><init>(Landroidx/sqlite/SQLiteDriver;Ldev/deepu/fast/core/persist/StoragePaths;Ldev/deepu/fast/core/persist/DatabaseFiles;Lkotlin/jvm/functions/Function1;Ldev/deepu/fast/core/persist/SecretVault;Ldev/deepu/fast/core/auth/ProofKeys;Ldev/deepu/fast/core/net/WireSocketFactory;Ldev/deepu/fast/core/net/HttpTransport;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/runtime/CoreDispatchers;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/engine/EngineBounds;Ldev/deepu/fast/core/net/Blobs;)V
-SPLdev/deepu/fast/core/runtime/CorePlatform;-><init>(Landroidx/sqlite/SQLiteDriver;Ldev/deepu/fast/core/persist/StoragePaths;Ldev/deepu/fast/core/persist/DatabaseFiles;Lkotlin/jvm/functions/Function1;Ldev/deepu/fast/core/persist/SecretVault;Ldev/deepu/fast/core/auth/ProofKeys;Ldev/deepu/fast/core/net/WireSocketFactory;Ldev/deepu/fast/core/net/HttpTransport;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/runtime/CoreDispatchers;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/engine/EngineBounds;Ldev/deepu/fast/core/net/Blobs;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 SPLdev/deepu/fast/core/runtime/CorePlatform;->getAppBuild()Lkotlin/jvm/functions/Function0;
 SPLdev/deepu/fast/core/runtime/CorePlatform;->getBlobs()Ldev/deepu/fast/core/net/Blobs;
 SPLdev/deepu/fast/core/runtime/CorePlatform;->getBounds()Ldev/deepu/fast/core/engine/EngineBounds;
