@@ -2,6 +2,7 @@ package dev.deepu.fast.app.home
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.RenderNode
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
@@ -28,6 +30,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.theme.LightTheme
 import dev.deepu.fast.core.present.ThreadListSection
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -80,6 +83,19 @@ class SortThreadsTest {
     compose.waitForIdle()
     assertEquals(order, app.core.threads.value.rows.map { it.ref })
     assertFalse(app.shows("Settled “$TITLE”"))
+  }
+
+  @Test
+  fun theColorShowsWhereTheRowWasAndNotOnTheRow() {
+    start()
+    val bounds = row(TITLE).fetchSemanticsNode().boundsInWindow
+    row(TITLE).performTouchInput { drag(-width * 0.55f) }
+    val screen = save(null)
+    val y = (bounds.top + bounds.height / 4).toInt()
+    val done = LightTheme.colors.statusDone.toArgb()
+    assertEquals(done, screen.getPixel((bounds.right - bounds.width * 0.1f).toInt(), y))
+    assertEquals(done, screen.getPixel((bounds.right - bounds.width * 0.4f).toInt(), y))
+    assertTrue((0 until (bounds.width * 0.4f).toInt()).none { screen.getPixel(bounds.left.toInt() + it, y) == done })
   }
 
   @Test
@@ -191,33 +207,36 @@ class SortThreadsTest {
   }
 
   @Test
+  @Config(sdk = [34], qualifiers = "w393dp-h420dp-xhdpi")
   fun theBarShrinksOnTheWayDownAndGrowsOnTheWayUp() {
     start()
     fun bar() = compose.onNode(hasContentDescription("Chats")).fetchSemanticsNode().boundsInRoot.height
     val full = bar()
     val list = compose.onNode(hasScrollToIndexAction())
-    list.performTouchInput { swipeUp() }
+    list.performTouchInput { swipeUp(startY = centerY) }
     compose.waitForIdle()
     val small = bar()
-    list.performTouchInput { swipeDown() }
+    shots?.let { save(File(it, "10-small-bar.png")) }
+    list.performTouchInput { swipeDown(endY = centerY) }
     compose.waitForIdle()
     assertTrue("$small of $full", small < full)
     assertEquals(full, bar())
   }
 
   @Test
-  fun aFrameOfADragOnlyMovesTheRow() {
+  fun aFrameOfADragMovesTheRowWithoutDrawingItAgain() {
     val ref = app.pair(TITLE)
     val row = app.core.threads.value.rowOf(ref)!!
     val swipes = RowSwipes(app.core, ShownThreads(app.core.threads)) {}
     var composed = 0
     var measured = 0
     var recorded = 0
+    var behind = 0
     compose.setContent {
       FastThemeProvider {
         composed++
         Spacer(
-          Modifier.testTag("row").fillMaxWidth().height(64.dp).swipes(row, swipes)
+          Modifier.testTag("row").fillMaxWidth().height(64.dp).drawBehind { behind++ }.swipes(row, swipes)
             .layout { measurable, constraints ->
               measured++
               measurable.measure(constraints).run { layout(width, height) { place(0, 0) } }
@@ -227,16 +246,24 @@ class SortThreadsTest {
       }
     }
     fun costs() = listOf(composed, measured, recorded).also { compose.waitForIdle() }
-    fun draw() = save(null)
+    fun draw() =
+      compose.runOnIdle {
+        val window = compose.activity.window.decorView
+        val frame = RenderNode("frame").apply { setPosition(0, 0, window.width, window.height) }
+        window.draw(frame.beginRecording())
+        frame.endRecording()
+      }
     val held = compose.onNodeWithTag("row")
     held.performTouchInput { drag(-40.dp.toPx()) }
     draw()
     val before = costs()
+    val frames = behind
     repeat(20) {
       held.performTouchInput { moveBy(Offset(-6.dp.toPx(), 0f)) }
       draw()
     }
     assertEquals(before, costs())
+    assertEquals(20, behind - frames)
   }
 
   @Test fun shots() = shoot("light", dark = false)
@@ -252,11 +279,10 @@ class SortThreadsTest {
   fun shotsDarkLargeText() = shoot("dark-large", dark = true)
 
   private fun shoot(look: String, dark: Boolean) {
-    val folder = System.getenv("SHOTS")?.let(::File)
     start(dark)
     fun shot(name: String) {
       compose.waitForIdle()
-      folder?.let { save(File(it, "$name-$look.png")) }
+      shots?.let { save(File(it, "$name-$look.png")) }
     }
     shot("1-list")
     row(TITLE).performTouchInput { drag(-width * 0.55f) }
@@ -277,19 +303,27 @@ class SortThreadsTest {
     app.waitFor("Settled “$TITLE”")
     shot("6-undo")
     row(OTHER).performClick()
-    app.waitFor { compose.onAllNodes(hasContentDescription("Thread actions")).fetchSemanticsNodes().isNotEmpty() }
+    app.waitFor { compose.onAllNodes(hasContentDescription("Thread actions")).fetchSemanticsNodes().isNotEmpty() && !app.shows("Loading messages") }
     shot("7-thread")
     compose.onNode(hasContentDescription("Thread actions")).performClick()
     app.waitFor("Delete…")
     shot("8-thread-menu")
+    row("Archive").performClick()
+    app.waitFor("Archived “$OTHER”")
+    compose.onNode(hasContentDescription("Archived threads")).performClick()
+    app.waitFor("Archived threads · 1")
+    shot("9-archived")
   }
 
-  private fun save(file: File?) =
+  private val shots = System.getenv("SHOTS")?.let(::File)
+
+  private fun save(file: File?): Bitmap =
     compose.runOnIdle {
       val window = compose.activity.window.decorView
       val bitmap = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
       window.draw(Canvas(bitmap))
       file?.outputStream()?.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+      bitmap
     }
 
   private companion object {

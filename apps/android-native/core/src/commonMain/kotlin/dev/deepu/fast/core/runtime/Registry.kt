@@ -409,7 +409,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (startups.value !is Startup.Ready) return ClosedArchived(ArchivedState.Loading)
     val host = hosts.value.byEnv[environment] ?: return ClosedArchived(ArchivedState.Failed)
     val port = host.port ?: return ClosedArchived(ArchivedState.Failed)
-    return LiveArchived(environment, host.label, port, threadActions.value, scope, platform.nowMs)
+    return LiveArchived(environment, host.label, port, threadActions.value, scope, platform.nowMs) { host.engine?.shell?.value?.state?.projects?.get(it.value)?.title }
   }
 
   private fun actionHost(env: EnvironmentId): ActionHost? {

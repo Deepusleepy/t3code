@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.actions
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.ThreadSummary
@@ -56,6 +57,7 @@ internal class LiveArchived(
   private val actions: ThreadActions,
   scope: CoroutineScope,
   private val nowMs: () -> Long,
+  private val listedProject: (ProjectId) -> String?,
 ) : ArchivedHandle, ArchivedSink {
   /** [landed] is what the host accepted while a read was out, applied again over that read's answer, which may predate it. */
   private class Base(val threads: Map<String, ThreadSummary>, val projects: Map<String, String>, val state: ArchivedState, val message: String?, val landed: List<Pair<String, RowEffect>> = emptyList())
@@ -153,7 +155,7 @@ internal class LiveArchived(
   private fun List<RowEffect>.takeAway(): Boolean = lastOrNull { it === RowEffect.Hide || it is RowEffect.Show } === RowEffect.Hide
 
   private fun rowOf(summary: ThreadSummary, base: Base, now: Long, mine: List<RowEffect>?, waiting: Boolean): ThreadListRow {
-    val row = presenter.rowOf(summary, base.projects[summary.projectId.value].orEmpty(), now)
+    val row = presenter.rowOf(summary, (base.projects[summary.projectId.value] ?: listedProject(summary.projectId)).orEmpty(), now)
     if (mine == null) return row
     val title = mine.lastOrNull { it is RowEffect.Title }?.let { (it as RowEffect.Title).title } ?: row.title
     return row.copy(title = title, pending = waiting)

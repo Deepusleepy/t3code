@@ -100,7 +100,7 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
               contentDescription = tab.label
               this.selected = active
             }
-            .then(if (active) Modifier.selectedFill(colors.secondary) else Modifier)
+            .then(if (active) Modifier.selectedFill(colors.navSelected) else Modifier)
         )
         Icon(tab.glyph, tint, size.icon, Modifier.layoutId(Part.Icon))
         Txt(tab.label, theme.type.labelMedium, tint, Modifier.layoutId(Part.Label).clearAndSetSemantics {}, maxLines = 1)

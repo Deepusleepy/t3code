@@ -237,8 +237,10 @@ class ThreadActionsTest {
     val archived = rig.core.archived(env)
     rig.pass()
     assertEquals(emptyList(), archived.model.value.rows)
+    val project = assertNotNull(rig.row(rig.ref(3))).projectTitle
     rig.core.perform(rig.ref(3), ThreadCommand.Archive)
     rig.settle()
+    assertEquals(listOf(project), archived.model.value.rows.map { it.projectTitle })
     assertEquals(listOf("Keep drafts" to false), archived.model.value.rows.map { it.title to it.pending })
     rig.pass()
     assertEquals(listOf("Keep drafts" to false), archived.model.value.rows.map { it.title to it.pending })

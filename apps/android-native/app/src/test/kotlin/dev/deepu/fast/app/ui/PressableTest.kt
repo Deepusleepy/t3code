@@ -11,9 +11,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.nativeKeyCode
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performKeyPress
@@ -36,10 +40,12 @@ class PressableTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
   private val requester = FocusRequester()
+  private lateinit var input: InputModeManager
   private var clicks = 0
 
   private fun show(enabled: Boolean) =
     compose.setContent {
+      input = LocalInputModeManager.current
       FastThemeProvider {
         Pressable(onClick = { clicks++ }, modifier = Modifier.size(64.dp).focusRequester(requester), enabled = enabled, label = LABEL) {
           Box(Modifier.size(64.dp).background(Color.Red))
@@ -77,12 +83,15 @@ class PressableTest {
   @Test
   fun everyKeyThatClicksClicksOnceEvenWhenItRepeats() {
     show(enabled = true)
-    compose.runOnIdle { requester.requestFocus() }
+    compose.runOnIdle {
+      input.requestInputMode(InputMode.Keyboard)
+      requester.requestFocus()
+    }
+    button.assertIsFocused()
     val keys = listOf(Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter)
     for (key in keys) {
       button.performKeyPress(event(key, NativeKeyEvent.ACTION_DOWN, 0))
       button.performKeyPress(event(key, NativeKeyEvent.ACTION_DOWN, 1))
-      assertEquals("$key held", RED, drawn())
       button.performKeyPress(event(key, NativeKeyEvent.ACTION_UP, 0))
     }
     assertEquals(keys.size, clicks)

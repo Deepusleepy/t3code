@@ -33,7 +33,9 @@ import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.TraversableNode
 import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.findNearestAncestor
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalView
@@ -82,7 +84,7 @@ class RowSwipes(private val core: T3Core, private val shown: ShownThreads, priva
   }
 }
 
-fun Modifier.swipes(row: ThreadListRow, swipes: RowSwipes): Modifier = this then RowSwipeElement(row, swipes)
+fun Modifier.swipes(row: ThreadListRow, swipes: RowSwipes): Modifier = this then RowSwipeElement(row, swipes) then RowSlideElement
 
 private data class RowSwipeElement(val row: ThreadListRow, val swipes: RowSwipes) : ModifierNodeElement<RowSwipeNode>() {
   override fun create() = RowSwipeNode(row, swipes)
@@ -94,22 +96,58 @@ private data class RowSwipeElement(val row: ThreadListRow, val swipes: RowSwipes
   }
 }
 
-/**
- * One row under a finger. Until a drag starts it only listens. While it moves, only the row's own layer changes, so a frame of
- * a drag measures, places and records nothing.
- */
+private data object RowSlideElement : ModifierNodeElement<RowSlideNode>() {
+  override fun create() = RowSlideNode()
+
+  override fun update(node: RowSlideNode) = Unit
+
+  override fun InspectorInfo.inspectableProperties() {
+    name = "slides"
+  }
+}
+
+/** Slides the row for the [RowSwipeNode] around it, which draws outside the moving layer and so never redraws the row. */
+private class RowSlideNode : Modifier.Node(), LayoutModifierNode {
+  private var swipe: RowSwipeNode? = null
+
+  override fun onAttach() {
+    swipe = findNearestAncestor(RowSwipeNode.Key) as RowSwipeNode?
+  }
+
+  override fun onDetach() {
+    swipe = null
+  }
+
+  override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+    val placeable = measurable.measure(constraints)
+    val swipe = swipe ?: return layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    swipe.width = placeable.width
+    return layout(placeable.width, (placeable.height * (1f - swipe.closed)).roundToInt()) {
+      if (swipe.active) placeable.placeWithLayer(0, 0) { translationX = swipe.offset } else placeable.place(0, 0)
+    }
+  }
+}
+
+/** One row under a finger. Until a drag starts it only listens. A frame of a drag moves the row and draws what is behind it. */
 private class RowSwipeNode(private var row: ThreadListRow, private var swipes: RowSwipes) :
-  DelegatingNode(), LayoutModifierNode, DrawModifierNode, CompositionLocalConsumerModifierNode {
-  private var active by mutableStateOf(false)
-  private var offset by mutableFloatStateOf(0f)
-  private var closed by mutableFloatStateOf(0f)
+  DelegatingNode(), DrawModifierNode, TraversableNode, CompositionLocalConsumerModifierNode {
+  override val traverseKey = Key
+  var active by mutableStateOf(false)
+    private set
+
+  var offset by mutableFloatStateOf(0f)
+    private set
+
+  var closed by mutableFloatStateOf(0f)
+    private set
+
+  var width = 0
   private var leaving = false
   private var settling: Job? = null
   private var choices: ThreadChoices? = null
 
   /** Whether letting go now does something. */
   private var armed by mutableStateOf(false)
-  private var width = 0
 
   init {
     delegate(SuspendingPointerInputModifierNode { awaitEachGesture { drag() } })
@@ -249,14 +287,6 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
     }
   }
 
-  override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
-    val placeable = measurable.measure(constraints)
-    width = placeable.width
-    return layout(placeable.width, (placeable.height * (1f - closed)).roundToInt()) {
-      if (active) placeable.placeWithLayer(0, 0) { translationX = offset } else placeable.place(0, 0)
-    }
-  }
-
   override fun ContentDrawScope.draw() {
     if (!active) return drawContent()
     val at = offset
@@ -293,12 +323,12 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
       else -> colors.statusSky
     }
 
-  private companion object {
-    const val SIDEWAYS = 1.15f
-    const val RESISTED = 0.15f
-    const val FLINGS = 4f
-    const val FLUNG_REACH = 0.35f
-    const val CLOSE_MS = 220
-    val CLOSE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+  companion object Key {
+    private const val SIDEWAYS = 1.15f
+    private const val RESISTED = 0.15f
+    private const val FLINGS = 4f
+    private const val FLUNG_REACH = 0.35f
+    private const val CLOSE_MS = 220
+    private val CLOSE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
   }
 }

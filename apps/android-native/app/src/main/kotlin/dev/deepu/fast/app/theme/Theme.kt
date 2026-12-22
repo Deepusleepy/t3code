@@ -81,6 +81,7 @@ class FastColors(
   val sendDisabledIcon = foreground.copy(alpha = 0.38f)
   val failedIcon = dangerForeground.copy(alpha = 0.4f)
   val navContainer = headerForeground.copy(alpha = 0.05f).compositeOver(screen)
+  val navSelected = headerForeground.copy(alpha = 0.08f).compositeOver(navContainer)
   val busyForeground = foreground.copy(alpha = BUSY_ROW_ALPHA)
   val busyForegroundMuted = foregroundMuted.copy(alpha = BUSY_ROW_ALPHA)
   val busyForegroundTertiary = foregroundTertiary.copy(alpha = BUSY_ROW_ALPHA)
