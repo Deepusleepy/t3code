@@ -188,6 +188,9 @@ class SortThreadsTest {
     app.waitFor { compose.onAllNodes(hasContentDescription("Thread actions")).fetchSemanticsNodes().isNotEmpty() }
     for (gone in listOf("Files", "Git", "Terminal")) assertTrue(compose.onAllNodes(hasContentDescription(gone)).fetchSemanticsNodes().isEmpty())
     compose.onNode(hasContentDescription("Thread actions")).performClick()
+    app.waitFor("Files")
+    assertTrue("Files comes first", listOf("Pin", "Settle", "Rename", "Delete…").all { top("Files") < top(it) })
+    assertFalse(app.shows("Git") || app.shows("Terminal"))
     row("Pin").performClick()
     app.waitFor("Pinned “$TITLE”")
     assertTrue(compose.onAllNodes(hasContentDescription("Thread actions")).fetchSemanticsNodes().isNotEmpty())

@@ -24,7 +24,13 @@ internal sealed interface Outcome<out R> {
   data class Ok<R>(val value: R) : Outcome<R>
 
   /** The host answered no. For a command it proved it committed nothing. [message] is the host's own words. */
-  data class Refused(val tag: String, val message: String?) : Outcome<Nothing>
+  data class Refused(val tag: String, val message: String?) : Outcome<Nothing> {
+    /** The whole error as the host sent it, for a caller that tells its fields apart. */
+    var error: String? = null
+      private set
+
+    fun saying(error: String?): Refused = apply { this.error = error }
+  }
 
   /** No session came within the wait and nothing left this device. */
   data object Offline : Outcome<Nothing>
@@ -128,11 +134,12 @@ internal class HostPort(
   private fun refused(failed: RpcFailed, command: Boolean): Outcome<Nothing> {
     if (failed.errorTag == AUTHORIZATION) return Outcome.NotPermitted
     val proven = if (command) isProvenRefusal(failed) else failed.failure.causes.any { it is FailureCause.Fail }
-    return if (proven) Outcome.Refused(refusalTag(failed), messageOf(failed)) else Outcome.Unconfirmed
+    if (!proven) return Outcome.Unconfirmed
+    val raw = failed.failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.raw }
+    return Outcome.Refused(refusalTag(failed), raw?.let(::messageOf)).saying(raw)
   }
 
-  private fun messageOf(failed: RpcFailed): String? {
-    val raw = failed.failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.raw } ?: return null
+  private fun messageOf(raw: String): String? {
     var message: String? = null
     try {
       val r = JsonReader(raw)

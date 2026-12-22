@@ -60,6 +60,8 @@ fun RowMenu(
   onClose: () -> Unit,
   archived: Boolean = false,
   first: MenuStep = MenuStep.Choose,
+  changes: Boolean = true,
+  onFiles: (() -> Unit)? = null,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -82,6 +84,7 @@ fun RowMenu(
       when (step) {
         MenuStep.Choose ->
           Column {
+            if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = onFiles)
             if (choices != null) {
               if (choices.pin == ThreadCommand.Pin) MenuButton(Glyphs.Pin, "Pin") { onPick(ThreadCommand.Pin) } else MenuButton(Glyphs.Pin, "Unpin") { onPick(ThreadCommand.Unpin) }
               if (choices.snooze) MenuButton(Glyphs.Clock, "Snooze…", ActionWords.block(choices.snoozeBlock), enabled = choices.snoozeBlock == null) { step = MenuStep.Snooze }
@@ -91,7 +94,7 @@ fun RowMenu(
               }
               if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { onPick(ThreadCommand.MarkUnread) }
             }
-            MenuButton(Glyphs.Pencil, "Rename") { step = MenuStep.Rename }
+            if (changes) MenuButton(Glyphs.Pencil, "Rename") { step = MenuStep.Rename }
             if (archived) MenuButton(Glyphs.ArrowBackUp, "Restore to the list") { onPick(ThreadCommand.Unarchive) }
             if (choices != null) {
               val asks = choices.archiveBlock == null && choices.archiveStakes.isNotEmpty()
@@ -99,7 +102,7 @@ fun RowMenu(
                 if (asks) step = MenuStep.ConfirmArchive else onPick(ThreadCommand.Archive)
               }
             }
-            MenuButton(Glyphs.Trash, "Delete…", danger = true) { step = MenuStep.ConfirmDelete }
+            if (changes) MenuButton(Glyphs.Trash, "Delete…", danger = true) { step = MenuStep.ConfirmDelete }
           }
         MenuStep.Snooze -> {
           val context = LocalContext.current

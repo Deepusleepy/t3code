@@ -10,4 +10,5 @@ fun CoreDispatchers.Companion.production(): CoreDispatchers =
     engine = EngineDispatchers(Dispatchers.Default.limitedParallelism(1), Dispatchers.Default.limitedParallelism(2), Dispatchers.Default.limitedParallelism(1)),
     storage = StorageDispatchers(Dispatchers.IO.limitedParallelism(1), Dispatchers.IO.limitedParallelism(1), Dispatchers.IO.limitedParallelism(1)),
     registry = Dispatchers.Default.limitedParallelism(1),
+    files = Dispatchers.Default.limitedParallelism(2),
   )

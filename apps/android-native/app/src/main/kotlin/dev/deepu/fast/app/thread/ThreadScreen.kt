@@ -48,6 +48,8 @@ import dev.deepu.fast.app.actions.ActionBar
 import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.actions.RowMenu
 import dev.deepu.fast.app.actions.forceStopOffer
+import dev.deepu.fast.app.files.LocalFileLinks
+import dev.deepu.fast.app.files.rememberThreadFiles
 import dev.deepu.fast.app.images.LocalImageHost
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.rememberImagePicker
@@ -116,7 +118,9 @@ fun ThreadScreen(
   autoSend: String?,
   onAutoSendConsumed: () -> Unit,
   onBack: () -> Unit,
+  onLeave: () -> Unit,
   onOpenThread: (ThreadRef) -> Unit,
+  onPush: ((id: String) -> Route) -> Unit,
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
@@ -157,7 +161,8 @@ fun ThreadScreen(
   val theme = Fast.theme
   val context = LocalContext.current
   val is24Hour = remember(context, fronts.intValue) { android.text.format.DateFormat.is24HourFormat(context) }
-  CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId) {
+  val files = rememberThreadFiles(core, route.ref, model.header, onPush)
+  CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId, LocalFileLinks provides files.openLink) {
     ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
@@ -172,7 +177,7 @@ fun ThreadScreen(
                 subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
                 onBack = onBack,
               ) {
-                if (model.header.family.parent == null) IconButton(Glyphs.Dots, "Thread actions", onClick = { menu = true })
+                IconButton(Glyphs.Dots, "Thread actions", onClick = { menu = true })
               }
               val hostLabel by remember(core, route.ref.environmentId) { core.environments.map { all -> all.firstOrNull { it.id == route.ref.environmentId }?.label }.distinctUntilChanged() }
                 .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
@@ -201,16 +206,16 @@ fun ThreadScreen(
           )
         }
         PresentedMark(handle, model, fronts)
-        if (menu) ThreadMenu(core, route.ref, model.header.title, onLeave = onBack, onClose = { menu = false })
+        if (menu) ThreadMenu(core, route.ref, model.header.title, isInside = model.header.family.parent != null, onFiles = files::browse, onLeave = onLeave, onClose = { menu = false })
       }
     }
   }
 }
 
-/** What puts a thread away goes back to the list, where the note with its Undo is. The rest stays here. */
+/** What puts a thread away goes back to the list, where the note with its Undo is. The rest stays here. A thread inside another one only offers its files. */
 @Composable
-private fun ThreadMenu(core: T3Core, ref: ThreadRef, title: String, onLeave: () -> Unit, onClose: () -> Unit) {
-  val choices = remember { core.choices(ref) }
+private fun ThreadMenu(core: T3Core, ref: ThreadRef, title: String, isInside: Boolean, onFiles: () -> Unit, onLeave: () -> Unit, onClose: () -> Unit) {
+  val choices = remember { if (isInside) null else core.choices(ref) }
   RowMenu(
     title,
     title,
@@ -221,6 +226,11 @@ private fun ThreadMenu(core: T3Core, ref: ThreadRef, title: String, onLeave: () 
       if (id != null && command.leavesTheThread && core.actions.value.of(id)?.phase !is ActionPhase.Failed) onLeave()
     },
     onClose = onClose,
+    changes = !isInside,
+    onFiles = {
+      onClose()
+      onFiles()
+    },
   )
 }
 

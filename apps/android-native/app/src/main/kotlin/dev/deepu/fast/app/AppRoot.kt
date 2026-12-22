@@ -33,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.actions.ArchivedScreen
+import dev.deepu.fast.app.files.FileScreen
+import dev.deepu.fast.app.files.FilesScreen
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.nav.BackStack
@@ -57,6 +59,8 @@ import dev.deepu.fast.app.unsupported.UnsupportedScreen
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.files.ThreadFolder
+import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
@@ -241,6 +245,12 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
+  val leaveThread: (ThreadRef) -> Unit = { ref -> while (stack.routes.size > 1 && stack.top.within == ref) pop() }
+  val leaveFiles: () -> Unit = { while (stack.routes.size > 1 && (stack.top is Route.Files || stack.top is Route.File)) pop() }
+  val followFiles: (Workspace, ThreadFolder) -> Unit = { left, folder ->
+    leaveFiles()
+    stack.push { id -> Route.Files(id, left.copy(root = folder.root), folder.project, folder.branch) }
+  }
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
     val route = stack.top
@@ -270,6 +280,8 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             autoSend = pendingSend?.takeIf { it.thread == route.ref }?.text,
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
+            onLeave = { leaveThread(route.ref) },
+            onPush = stack::push,
             onOpenThread = openThread,
           )
         is Route.NewThread ->
@@ -306,6 +318,8 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onForgotten = { if (stack.top == route) pop() },
           )
         is Route.Licenses -> LicensesScreen(onBack = pop)
+        is Route.Files -> FilesScreen(core, route, onOpen = { path -> stack.push { id -> Route.File(id, route.workspace, path, route.project) } }, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
+        is Route.File -> FileScreen(core, route, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
       }
       PerfMarks.end()
     }

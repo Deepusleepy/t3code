@@ -65,6 +65,7 @@ class FakeWorld(
 
     val completedAt: String?
       get() = updatedAt.takeIf { activeRun == null && runs.lastOrNull()?.string("status") != "preparing" }
+    var worktree: String? = null
   }
 
   private data class Place(
@@ -101,6 +102,9 @@ class FakeWorld(
   /** Images clients put on this host, and the routes that take and serve them. */
   val attachments = FakeAttachments(this, System::currentTimeMillis)
 
+  /** What stands in the projects' folders on this host. */
+  val files = FakeFiles(this, attachments)
+
   init {
     for ((index, title) in TITLES.withIndex()) {
       val world = World("thread-${index + 1}", if (index % 2 == 0) "project-app" else "project-site", title)
@@ -118,6 +122,7 @@ class FakeWorld(
     ledger.stamp = { synchronized(this) { sequence } }
     host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
     attachments.register(host)
+    files.register(host)
   }
 
   /** Threads launched so far, by the command id that made each. A repeat of a command id made none. */
@@ -371,7 +376,7 @@ class FakeWorld(
     if (command.string("type") == "thread.mark-unread") world.lastVisitedAt = world.completedAt?.let { Instant.parse(it).minusMillis(1).toString() } ?: world.lastVisitedAt
     else if (next != held) world.touchedAt = now
     world.place = next
-    if (command.string("type") == "thread.mark-unread") record(world, "thread.marked-unread", threadOf(world))
+    if (command.string("type") == "thread.mark-unread") record(world, "thread.marked-unread", threadRecord(world))
     shellChanged(world)
   }
 
@@ -552,7 +557,16 @@ class FakeWorld(
       val world = threads.getValue(threadId)
       world.guestLinkUntil = time(LIVE_OFFSET_MS * 2)
       world.guestMessages = messages
-      record(world, "thread.guest-share-updated", threadOf(world))
+      record(world, "thread.guest-share-updated", threadRecord(world))
+      shellChanged(world)
+    }
+
+  /** Another client moves [threadId] to the worktree at [path]. */
+  fun move(threadId: String, path: String) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      world.worktree = path
+      record(world, "thread.metadata-updated", threadRecord(world))
       shellChanged(world)
     }
 
@@ -815,7 +829,7 @@ class FakeWorld(
     return obj(
       "createdBy" to str(if (world.parent == null) "user" else "agent"), "creationSource" to str(if (world.byProvider) "provider" else if (world.parent != null) "mcp" else "mobile"), "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title),
       "providerInstanceId" to str("codex"), "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
-      "runtimeMode" to str("full-access"), "interactionMode" to str("default"), "branch" to str("main"), "worktreePath" to JsonNull,
+      "runtimeMode" to str("full-access"), "interactionMode" to str("default"), "branch" to str("main"), "worktreePath" to (world.worktree?.let(::str) ?: JsonNull),
       "lineage" to lineage(world),
       "forkedFrom" to JsonNull, "activeProviderThreadId" to JsonNull,
       "latestRunId" to (latest?.get("id") ?: JsonNull),
@@ -847,7 +861,7 @@ class FakeWorld(
       obj("position" to JsonPrimitive(index), "visibility" to str("local"), "sourceThreadId" to str(world.id), "sourceItemId" to item.getValue("id"), "item" to item)
     }
     return obj(
-      "thread" to threadOf(world), "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
+      "thread" to threadRecord(world), "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
       "providerSessions" to EMPTY, "providerThreads" to EMPTY, "providerTurns" to EMPTY, "runtimeRequests" to JsonArray(world.requests.toList()),
       "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(items),
       "checkpointScopes" to EMPTY, "checkpoints" to EMPTY, "contextHandoffs" to EMPTY, "contextTransfers" to EMPTY,
@@ -855,11 +869,11 @@ class FakeWorld(
     )
   }
 
-  private fun threadOf(world: World): JsonObject =
+  private fun threadRecord(world: World): JsonObject =
     obj(
       "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title), "providerInstanceId" to str("codex"),
       "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")), "runtimeMode" to str("full-access"), "interactionMode" to str("default"),
-      "branch" to str("main"), "worktreePath" to JsonNull, "activeProviderThreadId" to JsonNull,
+      "branch" to str("main"), "worktreePath" to (world.worktree?.let(::str) ?: JsonNull), "activeProviderThreadId" to JsonNull,
       "lineage" to lineage(world),
       "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
       "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,

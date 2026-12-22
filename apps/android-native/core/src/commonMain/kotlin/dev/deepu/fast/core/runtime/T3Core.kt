@@ -18,15 +18,19 @@ import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.files.ThreadFolder
+import dev.deepu.fast.core.files.Workspace
+import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.HttpTransport
-import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.AskingChild
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.setup.SetupProgress
@@ -128,9 +132,21 @@ interface T3Core {
    */
   fun rename(environment: EnvironmentId, nickname: String?)
 
+  /** The files of [workspace]. Close the handle with the screen that shows them. */
+  fun files(workspace: Workspace): WorkspaceFiles
+
+  /** Adds [text] to the end of [ref]'s unsent message, whether or not that thread is on screen. False when there is no such host. */
+  fun addToDraft(ref: ThreadRef, text: String): Boolean
+
   fun prefetch(ref: ThreadRef)
 
   fun cancelPrefetch(ref: ThreadRef)
+
+  /** What [ref] or a child thread below it waits on the user for, or null while nothing does. */
+  fun waitsFor(ref: ThreadRef): Flow<ChildAsk?>
+
+  /** The folder [ref] works in now, which can change while its files are open. Null while this device does not know it. */
+  fun folderOf(ref: ThreadRef): Flow<ThreadFolder?>
 
   /** How many rows the Settled shelf currently wants to show, or 0 while collapsed. */
   fun settledDemand(visibleCount: Int) = Unit
@@ -224,8 +240,8 @@ enum class ForgetResult {
   Failed,
 }
 
-/** One set for the whole process, shared by every engine. */
-class CoreDispatchers(val engine: EngineDispatchers, val storage: StorageDispatchers, val registry: CoroutineDispatcher) {
+/** One set for the whole process, shared by every engine. [files] reads and cuts up project files, which can take long enough to hold up a host. */
+class CoreDispatchers(val engine: EngineDispatchers, val storage: StorageDispatchers, val registry: CoroutineDispatcher, val files: CoroutineDispatcher = registry) {
   companion object
 }
 
