@@ -90,6 +90,7 @@ import dev.deepu.fast.app.ui.opensThread
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadRef
@@ -481,7 +482,7 @@ private fun BottomPanels(
           val answers = question.inWords(text)
           if (answers != null) {
             handle.act(ThreadAction.Answer(question, answers))
-            answered.sent(question, text)
+            answered.sent(question, text, operations)
             field.clearText()
           }
         } else {
@@ -545,10 +546,12 @@ private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, statu
 private class AnsweredInBox {
   var question by mutableStateOf<String?>(null)
   var words = ""
+  var earlier: Set<OperationId> = emptySet()
 
-  fun sent(card: QuestionCard, text: String) {
+  fun sent(card: QuestionCard, text: String, operations: List<OperationModel>) {
     question = card.key
     words = text
+    earlier = operations.mapTo(HashSet()) { it.id }
   }
 }
 
@@ -557,10 +560,12 @@ private fun rememberAnsweredInBox(field: TextFieldState, requests: List<RequestC
   val answered = remember { AnsweredInBox() }
   val question = answered.question ?: return answered
   val card = requests.firstOrNull { it.key == question } as? QuestionCard
-  val refused = (card?.operation ?: operations.lastOrNull { it.kind == ActionKind.Answer })?.takeIf { !it.mayHaveLanded && (it.canRetry || it.canDiscard) && it.phase != OperationPhase.Waiting }
-  LaunchedEffect(question, refused?.id, card == null) {
+  val operation = card?.operation ?: operations.lastOrNull { it.kind == ActionKind.Answer && it.id !in answered.earlier }
+  val refused = operation?.takeIf { !it.mayHaveLanded && (it.canRetry || it.canDiscard) && it.phase != OperationPhase.Waiting }
+  val taken = card == null && operation == null
+  LaunchedEffect(question, refused?.id, taken) {
     if (refused != null && field.text.isEmpty()) field.setTextAndPlaceCursorAtEnd(answered.words)
-    if (refused != null || card == null) answered.question = null
+    if (refused != null || taken) answered.question = null
   }
   return answered
 }

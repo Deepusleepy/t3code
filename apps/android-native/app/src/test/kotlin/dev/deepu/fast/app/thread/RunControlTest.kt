@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -228,9 +229,9 @@ class RunControlTest {
     rig.world.work(thread)
     rig.world.subagent(thread, "Check the tablet", child = "thread-4")
     rig.waitFor("Check the tablet")
-    compose.onNode(hasText("Check the tablet") and hasClickAction()).performClick()
+    compose.onAllNodes(hasText("Check the tablet") and hasClickAction()).onLast().performClick()
     rig.waitFor("Running now")
-    compose.onAllNodes(hasText("Check the tablet"))[1].performClick()
+    compose.onAllNodes(hasText("Check the tablet") and hasClickAction()).onLast().performClick()
     rig.waitFor("Keep drafts")
   }
 
@@ -307,7 +308,7 @@ class RunControlTest {
     rig.waitFor("This message no longer waits. Your words are kept here.")
     shot("06-taken-while-editing")
     tap("Discard")
-    compose.onNode(hasText("Check the tablet") and hasClickAction()).performClick()
+    compose.onAllNodes(hasText("Check the tablet") and hasClickAction()).onLast().performClick()
     rig.waitFor("Running now")
     shot("07-what-runs")
     compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
@@ -340,12 +341,14 @@ class RunControlTest {
     box.performTextInput("Use the clean task")
     shot("11-approval-typed")
     box.performTextReplacement("")
+    rig.world.resolve(thread, "rq")
     rig.world.complete(thread)
     rig.world.askOne(thread, "q1", "Which branch should the release come from?")
     rig.waitFor("Type your answer")
     shot("12-question-over-the-keyboard")
     box.performTextInput("release/2.1")
     shot("13-question-typed")
+    rig.world.resolve(thread, "q1")
     rig.world.complete(thread)
     box.performTextReplacement("")
     rig.world.background(thread, "command", description = "Dev server :5173")

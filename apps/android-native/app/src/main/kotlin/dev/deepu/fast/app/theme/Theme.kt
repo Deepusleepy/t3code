@@ -706,7 +706,7 @@ private val sizes =
     providerLabelMax = 140.dp,
     panelMaxHeightFraction = 0.55f,
     questionPanelMaxHeightFraction = 0.7f,
-    panelOperationsMaxShare = 1f / 4,
+    panelOperationsMaxShare = 1f / 5,
     panelListsMaxShare = 1f / 2,
   )
 

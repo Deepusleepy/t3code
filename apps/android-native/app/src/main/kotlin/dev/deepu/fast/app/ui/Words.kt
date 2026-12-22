@@ -421,7 +421,8 @@ object Words {
   fun placeholder(composer: ComposerModel): String =
     when (composer.offer) {
       SendOffer.Send, SendOffer.Unavailable -> "Ask anything"
-      SendOffer.Steer, SendOffer.Queue -> "Steer or queue a follow-up"
+      SendOffer.Steer -> "Steer or queue a follow-up"
+      SendOffer.Queue -> "Queue a follow-up"
       SendOffer.Redirect -> "Type to decline and redirect"
       SendOffer.Answer -> "Type your answer"
     }

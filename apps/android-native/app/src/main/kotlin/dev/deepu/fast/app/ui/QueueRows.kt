@@ -101,7 +101,7 @@ private fun QueuedMessages(queue: QueueModel, maxHeight: Dp, author: @Composable
   val rowHeight = with(density) { maxOf(theme.size.queueRow, (theme.type.footnote.lineHeight.toPx() + theme.type.label.lineHeight.toPx()).toDp() + theme.space.unit) }
   val rowPx = with(density) { rowHeight.toPx() }
   val haptics = LocalHapticFeedback.current
-  LazyColumn(Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
+  LazyColumn(Modifier.fillMaxWidth().heightIn(max = maxOf(maxHeight, rowHeight))) {
     itemsIndexed(messages, key = { _, message -> message.run.value }) { index, message ->
       val run = message.run
       val handle =

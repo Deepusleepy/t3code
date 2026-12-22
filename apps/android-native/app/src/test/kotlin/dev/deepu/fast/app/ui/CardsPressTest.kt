@@ -851,9 +851,11 @@ class CardsPressTest {
 
     compose.onNode(hasText("Allow")).performScrollTo()
     assertFullyShown(hasText("Allow"))
-    compose.onNode(hasScrollToNodeAction() and hasAnyDescendant(hasText("queued 1"))).performScrollTo().performScrollToNode(hasText("queued $QUEUED"))
+    compose.onNode(hasScrollToNodeAction() and hasAnyDescendant(hasContentDescription("Take out of the queue"))).performScrollTo().performScrollToNode(hasText("queued $QUEUED"))
     assertFullyShown(hasText("queued $QUEUED"))
-    compose.onAllNodes(hasContentDescription("Take out of the queue")).onLast().assertIsDisplayed().performClick()
+    val last = compose.onNode(hasText("queued $QUEUED")).fetchSemanticsNode().boundsInRoot
+    val inTheLastRow = SemanticsMatcher("in the last row") { it.boundsInRoot.center.y in last.top..last.bottom }
+    compose.onNode(hasContentDescription("Take out of the queue") and inTheLastRow).assertIsDisplayed().performClick()
     awaitSent(CANCEL_QUEUED)
     compose.onNode(hasText("Allow")).performScrollTo().performClick()
     awaitSent(RESPOND)
