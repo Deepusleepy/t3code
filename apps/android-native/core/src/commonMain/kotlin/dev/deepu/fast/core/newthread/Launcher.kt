@@ -206,15 +206,16 @@ internal class Launcher(
 
   /**
    * Puts a share into the draft [into] when that can take all of it, or else into one of its own named [id], and answers once
-   * its text is stored. What one message has no room for goes into more drafts. The store knows which text and which images of
+   * its text is stored. Its images wait for that. What one message has no room for goes into more drafts. The store knows which text and which images of
    * the share it has, so handing it over again, also after a restart, adds exactly what is missing.
    */
   suspend fun share(id: String, text: String, images: List<ImageSource>, into: String?): Shared {
     val held = drafts.value.firstOrNull { id in it.state.value.shares }
-    if (held?.state?.value?.thrown == true || (held == null && id in over.value)) return Shared(held?.id ?: id, saved = true, emptyList())
+    if (held == null && id in over.value) return Shared(id, saved = true, emptyList())
     val stored = known(id)
+    if (held?.state?.value?.thrown == true) return Shared(held.id, saved = stored != null && images.indices.all { it in stored.images }, emptyList())
     val home = held ?: stored?.let { find(it.draft) } ?: takenBy(id, if (stored == null) text else "", images.size, into)
-    val saved = home.persist()
+    if (!home.persist()) return Shared(home.id, saved = false, emptyList())
     val taken = ArrayList<Deferred<Intake>>()
     var left = images.mapIndexedNotNull { index, source -> if (stored != null && index in stored.images) null else SharedImage(id, index, source) }
     var draft = home
@@ -225,7 +226,7 @@ internal class Launcher(
       left = left.drop(room)
       if (left.isNotEmpty()) draft = "$id+${++more}".let { find(it) ?: add(blank(it)) }
     }
-    return Shared(home.id, saved, taken)
+    return Shared(home.id, saved = true, taken)
   }
 
   private suspend fun known(id: String): StoredShare? =

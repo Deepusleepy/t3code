@@ -761,6 +761,51 @@ class ImagesTest {
   }
 
   @Test
+  fun aSharedPhotoWaitsUntilTheWordsSharedWithItAreStored() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val written = core.core.newThread().run {
+      edit("Mine")
+      core.pass(1_000)
+      close()
+      draft
+    }
+    core.pass()
+    fun photo() = rig.picked(rig.prepared())
+    core.driver.failEvery = { sql -> IOException("disk full").takeIf { "launch_drafts" in sql && !sql.startsWith("SELECT") } }
+    val lost = assertNotNull(core.core.share("share-1", "Look", photo(), into = written))
+    core.pass(1_000)
+    assertFalse(lost.saved)
+    core.kill()
+    core.driver.failEvery = null
+    core.start()
+    core.pass(1_000)
+    assertNotNull(core.core.share("share-1", "Look", photo(), into = written))
+    core.pass(1_000)
+    val (text, photos) = core.everything().single()
+    assertTrue("Mine" in text && "Look" in text, text)
+    assertEquals(1, photos.size)
+  }
+
+  @Test
+  fun aSharedPhotoTriedAgainWhileItsDraftIsThrownAwayIsStillThereForUndo() = runTest {
+    val rig = rig()
+    val core = rig.core
+    var full = true
+    fun photo() = rig.prepared("${System.nanoTime()}.png").let { image -> listOf(ImageSource { if (full) throw IOException("no space left") else image }) }
+    val first = assertNotNull(core.core.share("share-1", "Look", photo()))
+    core.pass(1_000)
+    assertTrue(core.core.throwAway(first.draft))
+    core.pass()
+    assertFalse(assertNotNull(core.core.share("share-1", "Look", photo())).saved, "the photo is on no storage yet")
+    core.core.bringBack(first.draft)
+    full = false
+    assertNotNull(core.core.share("share-1", "Look", photo()))
+    core.pass(1_000)
+    assertEquals(listOf("Look" to 1), core.everything().map { it.first to it.second.size })
+  }
+
+  @Test
   fun aSharedPhotoIsNotBroughtBackByAShareTheUserThrewAway() = runTest {
     val rig = rig()
     val core = rig.core
