@@ -212,6 +212,7 @@ internal object ThreadBlob {
     settledOverride(out, meta.settledOverride)
     out.time(meta.lastVisitedAt)
     out.time(meta.deletedAt)
+    out.time(meta.guestLinkUntil)
   }
 
   private fun meta(input: In): ThreadMeta =
@@ -234,6 +235,7 @@ internal object ThreadBlob {
       settledOverride = settledOverride(input),
       lastVisitedAt = input.time(),
       deletedAt = input.time(),
+      guestLinkUntil = input.time(),
     )
 
   fun lineage(out: Out, lineage: Lineage) {

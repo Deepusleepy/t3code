@@ -148,10 +148,7 @@ internal object PendingRequestKeys : KeyTable("pendingRuntimeRequest") {
   val kind = required("kind")
   val createdAt = time("createdAt")
   val userOnly = key("userOnly")
-
-  init {
-    skip("blocking")
-  }
+  val blocking = key("blocking")
 }
 
 internal object VisibleMessageKeys : KeyTable("latestVisibleMessage") {
@@ -165,10 +162,13 @@ internal object VisibleMessageKeys : KeyTable("latestVisibleMessage") {
 internal object BackgroundTaskKeys : KeyTable("backgroundTask") {
   val needsUserAction = key("needsUserAction")
   val needsUserActionAt = key("needsUserActionAt")
+  val awaited = key("awaited")
+  val kind = key("kind")
+  val childThreadId = key("childThreadId")
 
   init {
     skip(
-      "awaited", "childThreadId", "command", "description", "itemId", "kind", "nativeItemId", "parentTaskId",
+      "command", "description", "itemId", "nativeItemId", "parentTaskId",
       "providerInstanceId", "runId", "sourceThreadId", "taskId",
     )
   }
@@ -669,6 +669,7 @@ class ShellStreamCodec {
     var backgroundTaskCount = 0
     var backgroundTaskNeedsUser = false
     var backgroundTaskNeedsUserAt: Timestamp = Timestamp.None
+    var backgroundTaskHolds = false
 
     fun reset() {
       patchOf = null
@@ -721,6 +722,7 @@ class ShellStreamCodec {
       backgroundTaskCount = 0
       backgroundTaskNeedsUser = false
       backgroundTaskNeedsUserAt = Timestamp.None
+      backgroundTaskHolds = false
     }
 
     override fun has(field: ThreadField) = present and field.bit != 0L
@@ -760,6 +762,7 @@ class ShellStreamCodec {
         backgroundTaskCount = backgroundTaskCount,
         backgroundTaskNeedsUser = backgroundTaskNeedsUser,
         backgroundTaskNeedsUserAt = backgroundTaskNeedsUserAt,
+        backgroundTaskHolds = backgroundTaskHolds,
         itemCount = itemCount,
         createdAt = createdAt,
         updatedAt = if (has(ThreadField.UpdatedAt)) updatedAt else settledAt.orElse(createdAt),
@@ -811,6 +814,7 @@ class ShellStreamCodec {
         backgroundTaskCount = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskCount else base.backgroundTaskCount,
         backgroundTaskNeedsUser = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskNeedsUser else base.backgroundTaskNeedsUser,
         backgroundTaskNeedsUserAt = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskNeedsUserAt else base.backgroundTaskNeedsUserAt,
+        backgroundTaskHolds = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskHolds else base.backgroundTaskHolds,
         itemCount = if (has(ThreadField.ItemCount)) itemCount else base.itemCount,
         createdAt = if (has(ThreadField.CreatedAt)) createdAt else base.createdAt,
         updatedAt = if (has(ThreadField.UpdatedAt)) updatedAt else base.updatedAt,
@@ -924,15 +928,17 @@ class ShellStreamCodec {
     var kind = RequestKind.Unknown
     var createdAt = Timestamp.None
     var userOnly = false
+    var blocking = true
     r.readMembers(PendingRequestKeys) { key ->
       when (key) {
         PendingRequestKeys.id -> id = interned() ?: r.fail("null request id")
         PendingRequestKeys.kind -> kind = WireTokens.requestKind.readFrom(r)
         PendingRequestKeys.createdAt -> createdAt = r.readTimestamp()
         PendingRequestKeys.userOnly -> userOnly = !r.readNull() && r.readBoolean()
+        PendingRequestKeys.blocking -> blocking = r.readNull() || r.readBoolean()
       }
     }
-    return PendingRequest(RuntimeRequestId(id), kind, createdAt, userOnly)
+    return PendingRequest(RuntimeRequestId(id), kind, createdAt, userOnly, blocking || kind != RequestKind.UserInput)
   }
 
   private fun preview(): String? {
@@ -948,17 +954,25 @@ class ShellStreamCodec {
     row.backgroundTaskCount = 0
     row.backgroundTaskNeedsUser = false
     row.backgroundTaskNeedsUserAt = Timestamp.None
+    row.backgroundTaskHolds = false
     r.beginArray()
     while (r.nextElement()) {
       row.backgroundTaskCount++
       var needsUser = false
       var needsUserAt = Timestamp.None
+      var awaited = false
+      var leftRunning = false
+      var ownThread = false
       r.readMembers(BackgroundTaskKeys) { key ->
         when (key) {
           BackgroundTaskKeys.needsUserAction -> if (!r.readNull() && r.readBoolean()) needsUser = true
           BackgroundTaskKeys.needsUserActionAt -> needsUserAt = r.readTimestamp()
+          BackgroundTaskKeys.awaited -> awaited = !r.readNull() && r.readBoolean()
+          BackgroundTaskKeys.kind -> leftRunning = r.readString().let { it == "command" || it == "monitor" }
+          BackgroundTaskKeys.childThreadId -> ownThread = r.readStringOrNull() != null
         }
       }
+      if (awaited || !(leftRunning || ownThread)) row.backgroundTaskHolds = true
       if (needsUser) {
         row.backgroundTaskNeedsUser = true
         if (needsUserAt.isPresent) {

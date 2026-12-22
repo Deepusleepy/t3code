@@ -47,8 +47,9 @@ internal sealed interface Outcome<out R> {
 
 /**
  * One host's plain lane on the engine's live socket. [call] sends once. [command] sends a payload
- * the host deduplicates by command id, so it sends the same text once more when the socket is lost
- * or the reply never comes. A request that never left is tried once more on the next session either
+ * the host deduplicates by command id, so it sends the same text once more when the socket is lost,
+ * the reply never comes, or the host fails without saying whether it acted: the second answer is the
+ * one on its receipt. A request that never left is tried once more on the next session either
  * way. Replies are read on the socket's reader. Nothing is queued, cached or kept past the call.
  *
  * `sentBefore` is true when an earlier try of the same request may have reached the host. Then a
@@ -89,12 +90,16 @@ internal class HostPort(
 
   suspend fun <P, R> command(rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 1, sentBefore)
 
+  /** [command] over [session] alone, for a caller that decided to send it from what that session said. */
+  suspend fun <P, R> commandOn(session: SessionPort, rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean): Outcome<R> =
+    send(rpc, rpc.encode(payload), resends = 1, sentBefore, bound = session)
+
   private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int, sentBefore: Boolean, bound: SessionPort? = null): Outcome<R> {
     var left = resends
     var unsent = 1
     var mayHaveLeft = sentBefore
     while (true) {
-      if (bound != null && (sessions.value !== bound || bound.ended.isCompleted)) return Outcome.Offline
+      if (bound != null && (sessions.value !== bound || bound.ended.isCompleted)) return if (mayHaveLeft) Outcome.Unconfirmed else Outcome.Offline
       val session =
         bound ?: session()
           ?: return when {
@@ -115,7 +120,9 @@ internal class HostPort(
         mayHaveLeft = true
         if (left-- == 0) return Outcome.Unconfirmed
       } catch (failed: RpcFailed) {
-        return refused(failed, command = resends > 0)
+        val answer = refused(failed, command = resends > 0)
+        if (answer != Outcome.Unconfirmed || left-- == 0) return answer
+        mayHaveLeft = true
       } catch (fault: WireFault) {
         return Outcome.Unreadable(fault.message.orEmpty())
       }

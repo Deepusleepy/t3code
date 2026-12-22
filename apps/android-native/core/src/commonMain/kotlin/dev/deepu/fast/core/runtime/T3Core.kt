@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
 import dev.deepu.fast.core.actions.ArchivedHandle
+import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
@@ -52,16 +53,23 @@ interface T3Core {
   val actions: StateFlow<ActionsModel>
 
   /**
-   * Main-safe, never suspends, never throws. The list shows the result on its next frame, marked
-   * pending until the host accepts; a refusal puts the row back and the action says why. Null when
-   * the host is not open or the command would change nothing.
+   * Main-safe, never suspends, never throws. The list shows the result on its next frame. A host that cannot be reached
+   * gets it once it is back, also after a restart; Rename, Delete and the run commands fail instead. A refusal puts the row
+   * back and the action says why. Null when the host is not open or the command would change nothing. With [choices], what
+   * the user looked at when they chose, nothing happens to a thread that has something newer for them.
    */
-  fun perform(ref: ThreadRef, command: ThreadCommand): ActionId?
+  fun perform(ref: ThreadRef, command: ThreadCommand, choices: ThreadChoices? = null): ActionId?
 
-  /** Sends a failed action again under the same command id, so the host never applies it twice. */
+  /** Main-safe. Takes back the newest [ActionsModel.done], back to where the thread stood. Null when nothing has to go to the host for it. */
+  fun undo(id: ActionId): ActionId?
+
+  /** Main-safe. What the user can do with [ref] as the list shows it now, or null for a thread that is not in the list. */
+  fun choices(ref: ThreadRef): ThreadChoices?
+
+  /** Sends a failed action again, under the same command id unless the host refused it, so the host never applies it twice. */
   fun retryAction(id: ActionId)
 
-  /** Forgets a failed action or a result the user has read. An action still sending stays. */
+  /** Forgets a failed action, a result the user has read, or the [ActionsModel.done] they saw. An action still under way stays. */
   fun dismissAction(id: ActionId)
 
   /**

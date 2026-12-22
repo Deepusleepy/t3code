@@ -40,6 +40,8 @@ internal class VisitMarks {
     update { held -> if ((held[thread]?.through ?: Timestamp.None) >= through) held else held + (thread to Mark(through, hostAt)) }
   }
 
+  fun forget(thread: ThreadId) = update { it - thread }
+
   private inline fun update(change: (Map<ThreadId, Mark>) -> Map<ThreadId, Mark>) {
     while (true) {
       val held = marks.load()
@@ -67,8 +69,16 @@ internal class Visits(
   private var asking: VisitRequest? = null
   private var askedWith: Drawn? = null
   private var hostSeen = Timestamp.None
+  private var leftUnread = false
 
   fun opened(lease: Long) = advance(lease, interval)
+
+  /** The user marked the thread unread from its own screen, so that screen marks it read no more. */
+  fun leaveUnread() {
+    leftUnread = true
+    sent = null
+    marks.forget(thread)
+  }
 
   fun cameToFront(front: Long) = advance(lease, front)
 
@@ -106,6 +116,7 @@ internal class Visits(
 
   private fun advance(lease: Long, front: Long) {
     if (lease <= this.lease && front <= interval) return
+    if (lease > this.lease) leftUnread = false
     this.lease = maxOf(this.lease, lease)
     interval = maxOf(interval, front)
     sent = null
@@ -116,7 +127,7 @@ internal class Visits(
 
   private fun consider() {
     hostSeen = lastVisitedAt()
-    if (asking != null) return
+    if (asking != null || leftUnread) return
     val drawn = seen ?: return
     if (drawn.front != front() || !drawn.visible.holds()) return
     val proof = drawn.proof

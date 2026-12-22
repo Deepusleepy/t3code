@@ -48,14 +48,13 @@ fun ArchivedScreen(core: T3Core, onBack: () -> Unit) {
   val ids = remember(environments) { environments.map { it.id } }
   val handles = remember(ids) { ids.map(core::archived) }
   DisposableEffect(handles) { onDispose { handles.forEach(ArchivedHandle::close) } }
-  val notes = remember(core) { ActionNotes(core) }
   var menu by remember { mutableStateOf<ThreadListRow?>(null) }
   Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+    Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
       AppBar(title = "Archived", subtitle = null, onBack = onBack) {
         IconButton(Glyphs.Refresh, "Refresh", onClick = { handles.forEach(ArchivedHandle::refresh) })
       }
-      Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+      Box(Modifier.weight(1f).fillMaxWidth()) {
         val models = handles.map { it.model.collectAsStateWithLifecycle().value }
         if (models.all { it.state == ArchivedState.Ready && it.rows.isEmpty() }) {
           EmptyState("Nothing archived", "Threads you archive show here, ready to restore.", Modifier.align(Alignment.Center))
@@ -71,15 +70,17 @@ fun ArchivedScreen(core: T3Core, onBack: () -> Unit) {
             }
           }
         }
-        ActionBar(core, notes, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(theme.space.gutter))
+        ActionBar(core, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(theme.space.gutter))
       }
     }
     menu?.let { row ->
       RowMenu(
-        row,
+        row.displayTitle(),
+        row.title,
+        choices = null,
         archived = true,
         onPick = { command ->
-          notes.perform(row.ref, command, row.title)
+          core.perform(row.ref, command)
           menu = null
         },
         onClose = { menu = null },

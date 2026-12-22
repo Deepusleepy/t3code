@@ -578,4 +578,6 @@ data class ThreadMeta(
   val settledOverride: SettledOverride?,
   val lastVisitedAt: Timestamp,
   val deletedAt: Timestamp,
+  /** When the link that lets a guest into this thread ends. */
+  val guestLinkUntil: Timestamp = Timestamp.None,
 )
