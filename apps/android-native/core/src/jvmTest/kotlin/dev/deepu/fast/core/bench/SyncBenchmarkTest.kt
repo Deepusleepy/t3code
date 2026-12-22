@@ -11,7 +11,6 @@ import dev.deepu.fast.core.testing.PresentFixtures
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
-import java.util.concurrent.locks.LockSupport
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -358,7 +357,7 @@ class SyncBenchmarkTest {
           if (touchMs != null) {
             val touchStartNs = System.nanoTime()
             client.touchDown(ref)
-            preciseWaitNs(touchStartNs + touchMs * 1_000_000L)
+            waitUntil(touchStartNs + touchMs * 1_000_000L)
           }
           val gc0 = gcCount()
           val gct0 = gcTimeMs()
@@ -755,16 +754,7 @@ class SyncBenchmarkTest {
   private companion object {
     const val WARMUP_COLD_STARTS = 8
     const val ACK_SETTLE_NS = 3_000_000_000L
-    const val SPIN_TAIL_NS = 1_500_000L
 
-    fun preciseWaitNs(deadlineNs: Long) {
-      while (true) {
-        val rem = deadlineNs - System.nanoTime()
-        if (rem <= 0L) return
-        if (rem > SPIN_TAIL_NS) LockSupport.parkNanos(rem - SPIN_TAIL_NS)
-        else Thread.onSpinWait()
-      }
-    }
     val NON_CLIENT_THREAD_PREFIXES =
       listOf(
         "seeded-t3-",

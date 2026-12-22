@@ -25,6 +25,7 @@ import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +55,7 @@ internal object PerfMarks {
     if (!BuildConfig.BENCH_BUILD) return
     view.viewTreeObserver.registerFrameCommitCallback {
       mark { "thread_drawn thread=${ref.threadId.value} revision=${model.revision} status=${model.status}" }
-      rows.latest { "thread_rows thread=${ref.threadId.value} revision=${model.revision} status=${model.status} rows=${model.rows.size} messages=${messages(model)}" }
+      Lines.thread.latest { "thread_rows thread=${ref.threadId.value} revision=${model.revision} status=${model.status} rows=${model.rows.size} messages=${messages(model)}" }
     }
   }
 
@@ -62,7 +63,7 @@ internal object PerfMarks {
     if (!BuildConfig.BENCH_BUILD) return
     view.viewTreeObserver.registerFrameCommitCallback {
       mark { "list_drawn revision=${model.revision} rows=${model.rows.size}" }
-      listRows.latest { "list_rows revision=${model.revision} threads=${model.rows.take(LISTED_ROWS).joinToString(",") { "${named(it.ref.threadId.value)}:${named(it.title.orEmpty())}:${it.status}" }}" }
+      Lines.list.latest { "list_rows revision=${model.revision} threads=${model.rows.take(LISTED_ROWS).joinToString(",") { "${named(it.ref.threadId.value)}:${named(it.title.orEmpty())}:${it.status}" }}" }
     }
   }
 
@@ -81,9 +82,6 @@ internal object PerfMarks {
   inline fun mark(text: () -> String) {
     if (BuildConfig.BENCH_BUILD) Log.i(TAG, text())
   }
-
-  private val rows by lazy(LazyThreadSafetyMode.NONE) { LatestLine() }
-  private val listRows by lazy(LazyThreadSafetyMode.NONE) { LatestLine() }
 
   private fun messages(model: ThreadModel): String {
     val shown = ArrayList<String>(LISTED_ROWS)
@@ -104,23 +102,26 @@ internal object PerfMarks {
     private val next = AtomicReference<(() -> String)?>(null)
 
     fun latest(line: () -> String) {
-      if (next.getAndSet(line) == null) background.execute { next.getAndSet(null)?.let { mark(it) } }
+      if (next.getAndSet(line) == null) Lines.background.execute { next.getAndSet(null)?.let { mark(it) } }
     }
   }
 
-  private val background by lazy { Executors.newSingleThreadExecutor { work -> Thread(work, "perf-marks").apply { priority = Thread.MIN_PRIORITY } } }
+  private object Lines {
+    val thread = LatestLine()
+    val list = LatestLine()
+    val background: Executor = Executors.newSingleThreadExecutor { work -> Thread(work, "perf-marks").apply { priority = Thread.MIN_PRIORITY } }
+  }
 }
 
-/** Names every publication of [handle]'s model from off the main thread. */
+/** Names every publication of [handle]'s model from off the main thread. Its caller asks for `BENCH_BUILD`. */
 @Composable
 internal fun PerfMarksPublished(handle: ThreadHandle) {
-  if (!BuildConfig.BENCH_BUILD) return
   LaunchedEffect(handle) { withContext(Dispatchers.Default) { handle.model.collect { PerfMarks.published(handle.ref, it) } } }
 }
 
+/** Its caller asks for `BENCH_BUILD`, because a composable that returns at once still ships. */
 @Composable
 internal fun PerfMarksList(model: ThreadListModel) {
-  if (!BuildConfig.BENCH_BUILD) return
   val view = LocalView.current
   val drawn = remember { arrayOfNulls<ThreadListModel>(1) }
   Spacer(

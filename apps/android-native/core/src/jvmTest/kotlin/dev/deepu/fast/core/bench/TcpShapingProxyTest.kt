@@ -32,6 +32,19 @@ class TcpShapingProxyTest {
     }
   }
 
+  @Test
+  fun aWaitEndsOnTimeHoweverLongItIs() {
+    for (ms in listOf(6L, 35L, 175L)) {
+      val late =
+        List(5) {
+          val deadline = System.nanoTime() + ms * 1_000_000L
+          waitUntil(deadline)
+          System.nanoTime() - deadline
+        }
+      assertTrue(late.sorted()[2] < 1_000_000L, "waits of $ms ms ended ${late.map { it / 1000 }} us late")
+    }
+  }
+
   private fun echoed(client: Socket, sinceNs: Long): Long {
     client.getOutputStream().write(1)
     client.getInputStream().read()

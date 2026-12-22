@@ -20,7 +20,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.locks.LockSupport
 import java.util.zip.Deflater
 import java.util.zip.GZIPOutputStream
 import java.util.zip.Inflater
@@ -2264,17 +2263,8 @@ class SeededT3Server(
 
   companion object {
     const val DERIVE_THREAD = "t-derive-3000"
-    private const val SPIN_TAIL_NS = 1_500_000L
 
-    private fun preciseSleepMs(ms: Long) {
-      val deadlineNs = System.nanoTime() + ms * 1_000_000L
-      while (true) {
-        val rem = deadlineNs - System.nanoTime()
-        if (rem <= 0L) return
-        if (rem > SPIN_TAIL_NS) LockSupport.parkNanos(rem - SPIN_TAIL_NS)
-        else Thread.onSpinWait()
-      }
-    }
+    private fun preciseSleepMs(ms: Long) = waitUntil(System.nanoTime() + ms * 1_000_000L)
 
     /** Before every seeded thread's first activity. */
     const val UNREAD_VISIT = "2025-12-14T00:00:00.000Z"

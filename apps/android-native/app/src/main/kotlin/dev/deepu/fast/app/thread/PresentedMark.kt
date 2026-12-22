@@ -27,7 +27,7 @@ fun PresentedMark(handle: ThreadHandle, model: ThreadModel, fronts: IntState) {
   val marked = if (BuildConfig.BENCH_BUILD) remember(handle) { BooleanArray(2) } else null
   val drawn = if (BuildConfig.BENCH_BUILD) remember(handle) { arrayOfNulls<ThreadModel>(1) } else null
   val view = if (BuildConfig.BENCH_BUILD) LocalView.current else null
-  PerfMarksPublished(handle)
+  if (BuildConfig.BENCH_BUILD) PerfMarksPublished(handle)
   Spacer(
     Modifier.size(1.dp).graphicsLayer().drawBehind {
       fronts.intValue
