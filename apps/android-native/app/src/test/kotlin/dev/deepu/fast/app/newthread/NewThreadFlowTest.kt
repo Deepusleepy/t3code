@@ -29,6 +29,8 @@ import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.pairNow
+import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.core.actions.ThreadCommand
@@ -39,9 +41,6 @@ import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.newthread.Shared
-import dev.deepu.fast.core.runtime.AppLifecycle
-import dev.deepu.fast.core.runtime.PairResult
-import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -192,7 +191,7 @@ class NewThreadFlowTest {
     compose.runOnUiThread { shares.offer(Share("one", "Shared early", emptyList(), window.id)) }
     until { core.unsent.value.isNotEmpty() && shares.arrived.value == null }
     restore.emulateSavedInstanceStateRestore()
-    pair()
+    core.pairNow(world)
     await(FIELD)
     compose.onNode(FIELD).assert(hasText("Shared early"))
   }
@@ -368,11 +367,9 @@ class NewThreadFlowTest {
   private fun show(paired: Boolean = true, sharing: (T3Core) -> T3Core = { it }): StateRestorationTester {
     val dir = File(compose.activity.filesDir, "new-thread").apply { deleteRecursively() }
     core = T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, { "test" }))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    core.startInFront()
     if (paired) {
-      pair()
+      core.pairNow(world)
       runBlocking { withTimeout(WAIT_MS) { core.facts.first { facts -> facts.values.any { it.providers.isNotEmpty() } } } }
     }
     shares = Shares(sharing(core), { null }, CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate))
@@ -382,8 +379,6 @@ class NewThreadFlowTest {
     compose.waitForIdle()
     return restore
   }
-
-  private fun pair() = runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
 
   private fun await(matcher: SemanticsMatcher) = compose.waitUntil(WAIT_MS) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
 

@@ -27,10 +27,11 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
 import dev.deepu.fast.app.FastAppRoot
 import dev.deepu.fast.app.LaunchRequest
-import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.corePlatform
+import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.newthread.Shares
+import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
@@ -40,9 +41,7 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireSocketFactory
-import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
-import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -51,7 +50,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -389,9 +387,7 @@ class PairingFlowTest {
     }
     val sockets = WireSocketFactory { url, headers, listener -> hostOf(url).open(url, headers, listener) }
     val real = T3Core(corePlatform(dir, InMemoryVault(), sockets, http, scope, { "test" }))
-    real.start()
-    real.lifecycle(AppLifecycle.Foreground)
-    runBlocking { withTimeout(WAIT_MS) { real.startup.first { it is Startup.Ready } } }
+    real.startInFront()
     return object : T3Core by real {
       override fun thread(ref: ThreadRef) = real.thread(ref).also { opened += ref }
     }

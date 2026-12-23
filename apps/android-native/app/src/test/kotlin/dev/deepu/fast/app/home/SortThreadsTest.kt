@@ -35,7 +35,6 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.LightTheme
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListSection
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -59,9 +58,9 @@ class SortThreadsTest {
 
   private fun top(title: String) = row(title).fetchSemanticsNode().boundsInRoot.top
 
-  private fun start(dark: Boolean = false) {
+  private fun start() {
     app.pair(TITLE)
-    app.show(dark)
+    app.show()
     app.waitFor(TITLE)
   }
 
@@ -93,7 +92,7 @@ class SortThreadsTest {
     start()
     val bounds = row(TITLE).fetchSemanticsNode().boundsInWindow
     row(TITLE).performTouchInput { drag(-width * 0.55f) }
-    val screen = save(null)
+    val screen = drawn()
     val y = (bounds.top + bounds.height / 4).toInt()
     val done = LightTheme.colors.statusDone.toArgb()
     assertEquals(done, screen.getPixel((bounds.right - bounds.width * 0.1f).toInt(), y))
@@ -222,7 +221,6 @@ class SortThreadsTest {
     list.performTouchInput { swipeUp(startY = centerY) }
     compose.waitForIdle()
     val small = bar()
-    shots?.let { save(File(it, "10-small-bar.png")) }
     list.performTouchInput { swipeDown(endY = centerY) }
     compose.waitForIdle()
     assertTrue("$small of $full", small < full)
@@ -440,15 +438,21 @@ class SortThreadsTest {
   fun aSnoozeTimePickedAfterAGuestWroteIsDropped() {
     start()
     val ref = app.refOf(TITLE)
-    row(TITLE).performTouchInput {
+    fun swipeRight() = row(TITLE).performTouchInput {
       drag(width * 0.6f)
       up()
     }
+    app.world.askQuestions(ref.threadId.value, listOf("req-1" to "Which"))
+    app.waitFor { app.core.choices(ref)?.snoozeHides == true }
+    swipeRight()
     app.waitFor("Until I wake it")
+    assertTrue(app.shows("What it asks of you stays out of sight until then."))
     app.world.shareWithGuest(ref.threadId.value, messages = 1)
     app.waitFor { app.core.choices(ref)?.snoozeBlock != null }
     row("Tomorrow").performClick()
     app.waitFor("Couldn't snooze “$TITLE”. It changed meanwhile.")
+    swipeRight()
+    app.waitFor("Couldn't snooze “$TITLE”. A guest's message is waiting for you.")
     assertTrue(app.shows(TITLE))
     assertEquals(emptyList<String>(), app.committed())
   }
@@ -506,126 +510,11 @@ class SortThreadsTest {
     assertFalse(app.shows("Delete…"))
   }
 
-  @Test
-  @Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi")
-  fun shotsOfWhatIsSaidFirst() = shootWarnings("light", dark = false)
-
-  @Test
-  @Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi", fontScale = 1.6f)
-  fun shotsOfWhatIsSaidFirstDarkLargeText() = shootWarnings("dark-large", dark = true)
-
-  private fun shootWarnings(look: String, dark: Boolean) {
-    start(dark)
-    val ref = app.refOf(TITLE)
-    fun shot(name: String) {
-      compose.waitForIdle()
-      shots?.let { save(File(it, "$name-$look.png")) }
-    }
-    fun leave() {
-      row("Cancel").performClick()
-      compose.waitForIdle()
-    }
-    fun menu(entry: String) {
-      row(TITLE).performTouchInput { longClick() }
-      app.waitFor("Delete…")
-      row(entry).performClick()
-    }
-    app.world.background(ref.threadId.value, "command")
-    app.world.shareWithGuest(ref.threadId.value, messages = 1)
-    app.world.nest(app.refOf(OTHER).threadId.value, ref.threadId.value, sideChat = true)
-    app.world.askQuestions(ref.threadId.value, listOf("req-0" to "Which"), blocks = false)
-    app.waitFor { app.core.choices(ref)?.let { it.archiveStakes.size + it.deleteStakes.size + it.leadStakes.size } == 7 }
-    row(TITLE).performTouchInput { longClick() }
-    app.waitFor("Delete…")
-    shot("11-menu-asks-first")
-    row("Settle…").performClick()
-    shot("12-settle-says-first")
-    leave()
-    menu("Archive…")
-    shot("13-archive-says-first")
-    leave()
-    menu("Delete…")
-    shot("14-delete-says-what-goes")
-    leave()
-    row(TITLE).performTouchInput {
-      drag(width * 0.6f)
-      up()
-    }
-    app.waitFor("Couldn't snooze “$TITLE”. A guest's message is waiting for you.")
-    shot("15-guest-waits")
-    app.world.shareWithGuest(ref.threadId.value, messages = 0)
-    app.world.askQuestions(ref.threadId.value, listOf("req-1" to "Which"))
-    app.waitFor { app.core.choices(ref)?.let { it.snoozeHides && it.snoozeBlock == null } == true }
-    row(TITLE).performTouchInput {
-      drag(width * 0.6f)
-      up()
-    }
-    app.waitFor("What it asks of you stays out of sight until then.")
-    shot("16-snooze-says-first")
-    app.world.shareWithGuest(ref.threadId.value, messages = 1)
-    app.waitFor { app.core.choices(ref)?.snoozeBlock != null }
-    row("Tomorrow").performClick()
-    app.waitFor("Couldn't snooze “$TITLE”. It changed meanwhile.")
-    shot("17-changed-meanwhile")
-  }
-
-  @Test fun shots() = shoot("light", dark = false)
-
-  @Test fun shotsDark() = shoot("dark", dark = true)
-
-  @Test
-  @Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi", fontScale = 1.6f)
-  fun shotsLargeText() = shoot("light-large", dark = false)
-
-  @Test
-  @Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi", fontScale = 1.6f)
-  fun shotsDarkLargeText() = shoot("dark-large", dark = true)
-
-  private fun shoot(look: String, dark: Boolean) {
-    start(dark)
-    fun shot(name: String) {
-      compose.waitForIdle()
-      shots?.let { save(File(it, "$name-$look.png")) }
-    }
-    shot("1-list")
-    row(TITLE).performTouchInput { drag(-width * 0.55f) }
-    shot("2-swipe-settle")
-    row(TITLE).performTouchInput {
-      moveBy(Offset(width * 1.1f, 0f))
-    }
-    shot("3-swipe-snooze")
-    row(TITLE).performTouchInput { up() }
-    app.waitFor("Until I wake it")
-    shot("4-snooze-times")
-    compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-    compose.waitForIdle()
-    row(TITLE).performTouchInput { longClick() }
-    app.waitFor("Delete…")
-    shot("5-menu")
-    row("Settle").performClick()
-    app.waitFor("Settled “$TITLE”")
-    shot("6-undo")
-    row(OTHER).performClick()
-    app.waitFor { compose.onAllNodes(hasContentDescription("Thread actions")).fetchSemanticsNodes().isNotEmpty() && !app.shows("Loading messages") }
-    shot("7-thread")
-    compose.onNode(hasContentDescription("Thread actions")).performClick()
-    app.waitFor("Delete…")
-    shot("8-thread-menu")
-    row("Archive").performClick()
-    app.waitFor("Archived “$OTHER”")
-    compose.onNode(hasContentDescription("Archived threads")).performClick()
-    app.waitFor("Archived threads · 1")
-    shot("9-archived")
-  }
-
-  private val shots = System.getenv("SHOTS")?.let(::File)
-
-  private fun save(file: File?): Bitmap =
+  private fun drawn(): Bitmap =
     compose.runOnIdle {
       val window = compose.activity.window.decorView
       val bitmap = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
       window.draw(Canvas(bitmap))
-      file?.outputStream()?.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
       bitmap
     }
 
