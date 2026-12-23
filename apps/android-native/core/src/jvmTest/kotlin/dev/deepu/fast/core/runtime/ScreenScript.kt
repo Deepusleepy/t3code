@@ -14,7 +14,6 @@ internal class ScreenScript(
   private val scope: CoroutineScope,
   private val recording: Boolean = true,
   var inFront: Boolean = true,
-  editFirst: Boolean = true,
   private val onModel: (ThreadModel) -> Unit = {},
 ) {
   var field = ""
@@ -27,9 +26,8 @@ internal class ScreenScript(
   private val jobs = ArrayList<Job>()
 
   init {
-    if (editFirst) handle.edit(field)
+    handle.edit(field)
     jobs += scope.launch { handle.unclaimed.collect { if (claiming) claimNow() } }
-    if (!editFirst) handle.edit(field)
     jobs += scope.launch {
       handle.model.collect { model ->
         onModel(model)

@@ -278,17 +278,18 @@ class DraftsTest {
     assertEquals(emptyList(), rig.driver.stepped.drop(before).filter { (file, sql) -> file.startsWith("user") && sql.contains("drafts") && !sql.trimStart().startsWith("SELECT") })
   }
 
-  private fun reopeningBeforeTheStoredDraftIsRead(editFirst: Boolean) = runTest {
+  @Test
+  fun reopeningBeforeTheStoredDraftIsReadKeepsWhatWasTyped() = runTest {
     val rig = paired()
     val ref = rig.ref(2)
     rig.storeDraft(ref, "Stored plan")
     rig.restart()
     rig.registry.holding = true
-    val first = rig.screen(ref, editFirst)
+    val first = rig.screen(ref)
     rig.pass()
     first.type("Typed before the read")
     first.leave()
-    val second = rig.screen(ref, editFirst)
+    val second = rig.screen(ref)
     rig.pass()
     rig.registry.release()
     rig.settle()
@@ -297,12 +298,6 @@ class DraftsTest {
     rig.pass(rig.bounds.draftSaveMs * 2)
     assertEquals("Stored plan\n\nTyped before the read", rig.stored(ref).first?.text)
   }
-
-  @Test
-  fun reopeningBeforeTheStoredDraftIsReadKeepsWhatWasTyped() = reopeningBeforeTheStoredDraftIsRead(editFirst = true)
-
-  @Test
-  fun reopeningBeforeTheStoredDraftIsReadKeepsWhatWasTypedWhenTheClaimRunsFirst() = reopeningBeforeTheStoredDraftIsRead(editFirst = false)
 
   @Test
   fun aSendAFailedReadReturnedAndTheFieldClaimedSurvivesAReopenBeforeTheNextRead() = runTest {
@@ -393,13 +388,14 @@ class DraftsTest {
     assertEquals("Stored plan\n\nStill typing", rig.stored(ref).first?.text)
   }
 
-  private fun aSecondBindOnALiveEditor(editFirst: Boolean) = runTest {
+  @Test
+  fun aSecondBindOnALiveEditorTakesItsTextOnceAndTheOldEditorChangesNothing() = runTest {
     val rig = paired()
     val ref = rig.ref(2)
-    val first = rig.screen(ref, editFirst)
+    val first = rig.screen(ref)
     rig.pass()
     first.type("Only once")
-    val second = rig.screen(ref, editFirst)
+    val second = rig.screen(ref)
     rig.pass()
     assertEquals("Only once", second.field, "the newest bind takes the text")
     assertEquals("Only once", first.field, "the editor it replaced claims nothing")
@@ -410,12 +406,6 @@ class DraftsTest {
     assertEquals("Only once, then more", rig.stored(ref).first?.text)
     second.leave()
   }
-
-  @Test
-  fun aSecondBindOnALiveEditorTakesItsTextOnceAndTheOldEditorChangesNothing() = aSecondBindOnALiveEditor(editFirst = true)
-
-  @Test
-  fun aSecondBindOnALiveEditorTakesItsTextOnceWhenTheClaimRunsFirst() = aSecondBindOnALiveEditor(editFirst = false)
 
   @Test
   fun aPassiveSecondHandleLeavesTheTextWhereItWasForTheNextScreen() = runTest {

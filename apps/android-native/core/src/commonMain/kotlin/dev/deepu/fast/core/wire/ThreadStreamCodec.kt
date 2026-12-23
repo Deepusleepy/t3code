@@ -723,9 +723,9 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
    * records, on every row the page carries. A page that says it has more but names no cursor has
    * reached the start, as the reference merge reads it.
    */
-  fun decodeHistoryPage(text: String, start: Int = 0, end: Int = text.length): HistoryPage {
+  fun decodeHistoryPage(text: String): HistoryPage {
     val r = reader
-    r.reset(text, start, end)
+    r.reset(text)
     try {
       var ids: Array<String?>? = null
       r.prescan(IdsKey) {

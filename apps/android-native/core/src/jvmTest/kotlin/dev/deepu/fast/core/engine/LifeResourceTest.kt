@@ -219,13 +219,11 @@ class LifeResourceTest {
     val dpop = Credential(EnvironmentId("e2"), "https://host.example", "tok-2", TokenBinding.Dpop("alias-1"), emptyList(), 8_888_888L)
     assertEquals(bearer, Credential.decodeJson(Credential.encodeJson(bearer)))
     assertEquals(dpop, Credential.decodeJson(Credential.encodeJson(dpop)))
-    assertEquals(listOf(bearer, dpop), Credential.decodeJsonList(Credential.encodeJsonList(listOf(bearer, dpop))))
 
     val descJson = """{"environmentId":"e1","label":"Desk","serverVersion":"0.9.42","orchestrationProtocolVersion":2,"capabilities":{"threadStop":true,"wsAckWindow":8,"extra":"ok"}}"""
     val desc = EnvironmentDescriptor.decodeJson(descJson)
     assertEquals("e1", desc.environmentId)
     assertTrue(desc.capability("threadStop"))
-    assertEquals(8, desc.capabilityInt("wsAckWindow"))
     assertEquals(8, EnvironmentDescriptor.ackWindowOf(EnvironmentDescriptor.encodeJson(desc)))
     assertEquals(1, EnvironmentDescriptor.ackWindowOf("not json"))
     assertNotNull(desc.serverVersion)

@@ -76,12 +76,6 @@ internal object PlainRpcs {
 internal data class Dispatched(
   val sequence: Long,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("sequence"); out.append(sequence)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): Dispatched {
       var sequence: Long? = null
@@ -114,31 +108,6 @@ internal data class ArchiveThread(
     out.key("threadId"); JsonWriter.quote(out, threadId.value)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): ArchiveThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return ArchiveThread(
-        commandId = commandId ?: r.fail("missing ArchiveThread.commandId"),
-        threadId = threadId ?: r.fail("missing ArchiveThread.threadId"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("ArchiveThread") {
-    init {
-      key("commandId")
-      key("threadId")
-    }
-  }
 }
 internal data class UnarchiveThread(
   val commandId: String,
@@ -150,31 +119,6 @@ internal data class UnarchiveThread(
     out.key("commandId"); JsonWriter.quote(out, commandId)
     out.key("threadId"); JsonWriter.quote(out, threadId.value)
     out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): UnarchiveThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return UnarchiveThread(
-        commandId = commandId ?: r.fail("missing UnarchiveThread.commandId"),
-        threadId = threadId ?: r.fail("missing UnarchiveThread.threadId"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("UnarchiveThread") {
-    init {
-      key("commandId")
-      key("threadId")
-    }
   }
 }
 internal data class DeleteThread(
@@ -189,35 +133,6 @@ internal data class DeleteThread(
     out.key("threadId"); JsonWriter.quote(out, threadId.value)
     if (onlyIfUnused != null) { out.key("onlyIfUnused"); out.append(onlyIfUnused) }
     out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): DeleteThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var onlyIfUnused: Boolean? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> onlyIfUnused = if (r.readNull()) null else r.readBoolean()
-          else -> r.skipValue()
-        }
-      }
-      return DeleteThread(
-        commandId = commandId ?: r.fail("missing DeleteThread.commandId"),
-        threadId = threadId ?: r.fail("missing DeleteThread.threadId"),
-        onlyIfUnused = onlyIfUnused,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("DeleteThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("onlyIfUnused")
-    }
   }
 }
 internal data class RenameThread(
@@ -235,39 +150,6 @@ internal data class RenameThread(
     if (regenerateTitle != null) { out.key("regenerateTitle"); out.append(regenerateTitle) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): RenameThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var title: String? = null
-      var regenerateTitle: Boolean? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> title = if (r.readNull()) null else r.readString()
-          3 -> regenerateTitle = if (r.readNull()) null else r.readBoolean()
-          else -> r.skipValue()
-        }
-      }
-      return RenameThread(
-        commandId = commandId ?: r.fail("missing RenameThread.commandId"),
-        threadId = threadId ?: r.fail("missing RenameThread.threadId"),
-        title = title,
-        regenerateTitle = regenerateTitle,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("RenameThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("title")
-      key("regenerateTitle")
-    }
-  }
 }
 internal data class SettleThread(
   val commandId: String,
@@ -283,39 +165,6 @@ internal data class SettleThread(
     if (expectedLatestRunId != null) { out.key("expectedLatestRunId"); JsonWriter.quote(out, expectedLatestRunId) }
     if (settledAt != null) { out.key("settledAt"); JsonWriter.quote(out, settledAt) }
     out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): SettleThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var expectedLatestRunId: String? = null
-      var settledAt: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> expectedLatestRunId = if (r.readNull()) null else r.readString()
-          3 -> settledAt = if (r.readNull()) null else r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return SettleThread(
-        commandId = commandId ?: r.fail("missing SettleThread.commandId"),
-        threadId = threadId ?: r.fail("missing SettleThread.threadId"),
-        expectedLatestRunId = expectedLatestRunId,
-        settledAt = settledAt,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("SettleThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("expectedLatestRunId")
-      key("settledAt")
-    }
   }
 }
 internal data class UnsettleThread(
@@ -333,39 +182,6 @@ internal data class UnsettleThread(
     if (restoreUnsettledAt != null) { out.key("restoreUnsettledAt"); val held = restoreUnsettledAt.value; if (held == null) out.append("null") else JsonWriter.quote(out, held) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): UnsettleThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var reason: TriageReason? = null
-      var restoreUnsettledAt: Present<String>? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> reason = TriageReason.read(r)
-          3 -> restoreUnsettledAt = Present(if (r.readNull()) null else r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return UnsettleThread(
-        commandId = commandId ?: r.fail("missing UnsettleThread.commandId"),
-        threadId = threadId ?: r.fail("missing UnsettleThread.threadId"),
-        reason = reason ?: r.fail("missing UnsettleThread.reason"),
-        restoreUnsettledAt = restoreUnsettledAt,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("UnsettleThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("reason")
-      key("restoreUnsettledAt")
-    }
-  }
 }
 internal data class SnoozeThread(
   val commandId: String,
@@ -379,35 +195,6 @@ internal data class SnoozeThread(
     out.key("threadId"); JsonWriter.quote(out, threadId.value)
     out.key("snoozedUntil"); JsonWriter.quote(out, snoozedUntil)
     out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): SnoozeThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var snoozedUntil: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> snoozedUntil = r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return SnoozeThread(
-        commandId = commandId ?: r.fail("missing SnoozeThread.commandId"),
-        threadId = threadId ?: r.fail("missing SnoozeThread.threadId"),
-        snoozedUntil = snoozedUntil ?: r.fail("missing SnoozeThread.snoozedUntil"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("SnoozeThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("snoozedUntil")
-    }
   }
 }
 internal data class UnsnoozeThread(
@@ -423,35 +210,6 @@ internal data class UnsnoozeThread(
     out.key("reason"); JsonWriter.quote(out, reason.wire)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): UnsnoozeThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var reason: TriageReason? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> reason = TriageReason.read(r)
-          else -> r.skipValue()
-        }
-      }
-      return UnsnoozeThread(
-        commandId = commandId ?: r.fail("missing UnsnoozeThread.commandId"),
-        threadId = threadId ?: r.fail("missing UnsnoozeThread.threadId"),
-        reason = reason ?: r.fail("missing UnsnoozeThread.reason"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("UnsnoozeThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("reason")
-    }
-  }
 }
 internal data class PinThread(
   val commandId: String,
@@ -466,35 +224,6 @@ internal data class PinThread(
     if (orderKey != null) { out.key("orderKey"); JsonWriter.quote(out, orderKey) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): PinThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var orderKey: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> orderKey = if (r.readNull()) null else r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return PinThread(
-        commandId = commandId ?: r.fail("missing PinThread.commandId"),
-        threadId = threadId ?: r.fail("missing PinThread.threadId"),
-        orderKey = orderKey,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("PinThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("orderKey")
-    }
-  }
 }
 internal data class UnpinThread(
   val commandId: String,
@@ -506,31 +235,6 @@ internal data class UnpinThread(
     out.key("commandId"); JsonWriter.quote(out, commandId)
     out.key("threadId"); JsonWriter.quote(out, threadId.value)
     out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): UnpinThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return UnpinThread(
-        commandId = commandId ?: r.fail("missing UnpinThread.commandId"),
-        threadId = threadId ?: r.fail("missing UnpinThread.threadId"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("UnpinThread") {
-    init {
-      key("commandId")
-      key("threadId")
-    }
   }
 }
 internal data class ReorderActiveThread(
@@ -546,35 +250,6 @@ internal data class ReorderActiveThread(
     out.key("orderKey"); JsonWriter.quote(out, orderKey)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): ReorderActiveThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var orderKey: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> orderKey = r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return ReorderActiveThread(
-        commandId = commandId ?: r.fail("missing ReorderActiveThread.commandId"),
-        threadId = threadId ?: r.fail("missing ReorderActiveThread.threadId"),
-        orderKey = orderKey ?: r.fail("missing ReorderActiveThread.orderKey"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("ReorderActiveThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("orderKey")
-    }
-  }
 }
 internal data class MarkThreadUnread(
   val commandId: String,
@@ -586,31 +261,6 @@ internal data class MarkThreadUnread(
     out.key("commandId"); JsonWriter.quote(out, commandId)
     out.key("threadId"); JsonWriter.quote(out, threadId.value)
     out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): MarkThreadUnread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return MarkThreadUnread(
-        commandId = commandId ?: r.fail("missing MarkThreadUnread.commandId"),
-        threadId = threadId ?: r.fail("missing MarkThreadUnread.threadId"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("MarkThreadUnread") {
-    init {
-      key("commandId")
-      key("threadId")
-    }
   }
 }
 internal data class VisitThread(
@@ -626,35 +276,6 @@ internal data class VisitThread(
     out.key("visitedAt"); JsonWriter.quote(out, visitedAt)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): VisitThread {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var visitedAt: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> visitedAt = r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return VisitThread(
-        commandId = commandId ?: r.fail("missing VisitThread.commandId"),
-        threadId = threadId ?: r.fail("missing VisitThread.threadId"),
-        visitedAt = visitedAt ?: r.fail("missing VisitThread.visitedAt"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("VisitThread") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("visitedAt")
-    }
-  }
 }
 internal data class ArchivedQuery(
   val compactShell: Boolean? = null,
@@ -666,31 +287,6 @@ internal data class ArchivedQuery(
     if (compactIds != null) { out.key("compactIds"); out.append(compactIds) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): ArchivedQuery {
-      var compactShell: Boolean? = null
-      var compactIds: Boolean? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> compactShell = if (r.readNull()) null else r.readBoolean()
-          1 -> compactIds = if (r.readNull()) null else r.readBoolean()
-          else -> r.skipValue()
-        }
-      }
-      return ArchivedQuery(
-        compactShell = compactShell,
-        compactIds = compactIds,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("ArchivedQuery") {
-    init {
-      key("compactShell")
-      key("compactIds")
-    }
-  }
 }
 internal data class OlderSettledCursor(
   val settledAt: String,
@@ -701,31 +297,6 @@ internal data class OlderSettledCursor(
     out.key("settledAt"); JsonWriter.quote(out, settledAt)
     if (threadId != null) { out.key("threadId"); JsonWriter.quote(out, threadId.value) }
     out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): OlderSettledCursor {
-      var settledAt: String? = null
-      var threadId: ThreadId? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> settledAt = r.readString()
-          1 -> threadId = if (r.readNull()) null else ThreadId(r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return OlderSettledCursor(
-        settledAt = settledAt ?: r.fail("missing OlderSettledCursor.settledAt"),
-        threadId = threadId,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("OlderSettledCursor") {
-    init {
-      key("settledAt")
-      key("threadId")
-    }
   }
 }
 internal data class OlderSettledQuery(
@@ -744,43 +315,6 @@ internal data class OlderSettledQuery(
     if (compactIds != null) { out.key("compactIds"); out.append(compactIds) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): OlderSettledQuery {
-      var before: OlderSettledCursor? = null
-      var limit: Long? = null
-      var projectIds: List<ProjectId> = emptyList()
-      var compactShell: Boolean? = null
-      var compactIds: Boolean? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> before = OlderSettledCursor.read(r)
-          1 -> limit = r.readLong()
-          2 -> projectIds = if (r.readNull()) emptyList() else r.readList { if (r.readNull()) Unit else add(ProjectId(r.readString())) }
-          3 -> compactShell = if (r.readNull()) null else r.readBoolean()
-          4 -> compactIds = if (r.readNull()) null else r.readBoolean()
-          else -> r.skipValue()
-        }
-      }
-      return OlderSettledQuery(
-        before = before ?: r.fail("missing OlderSettledQuery.before"),
-        limit = limit ?: r.fail("missing OlderSettledQuery.limit"),
-        projectIds = projectIds,
-        compactShell = compactShell,
-        compactIds = compactIds,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("OlderSettledQuery") {
-    init {
-      key("before")
-      key("limit")
-      key("projectIds")
-      key("compactShell")
-      key("compactIds")
-    }
-  }
 }
 internal data class ForceStopThread(
   val threadId: ThreadId,
@@ -792,43 +326,11 @@ internal data class ForceStopThread(
     if (runId != null) { out.key("runId"); JsonWriter.quote(out, runId.value) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): ForceStopThread {
-      var threadId: ThreadId? = null
-      var runId: RunId? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> threadId = ThreadId(r.readString())
-          1 -> runId = if (r.readNull()) null else RunId(r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return ForceStopThread(
-        threadId = threadId ?: r.fail("missing ForceStopThread.threadId"),
-        runId = runId,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("ForceStopThread") {
-    init {
-      key("threadId")
-      key("runId")
-    }
-  }
 }
 internal data class ForceStopped(
   val outcome: ForceStopOutcome,
   val sharedWithThreadIds: List<ThreadId>,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("outcome"); JsonWriter.quote(out, outcome.wire)
-    out.key("sharedWithThreadIds"); out.writeList(sharedWithThreadIds) { JsonWriter.quote(out, it.value) }
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): ForceStopped {
       var outcome: ForceStopOutcome? = null
@@ -867,35 +369,6 @@ internal data class RetryPreparedRun(
     out.key("runId"); JsonWriter.quote(out, runId.value)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): RetryPreparedRun {
-      var commandId: String? = null
-      var threadId: ThreadId? = null
-      var runId: RunId? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> commandId = r.readString()
-          1 -> threadId = ThreadId(r.readString())
-          2 -> runId = RunId(r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return RetryPreparedRun(
-        commandId = commandId ?: r.fail("missing RetryPreparedRun.commandId"),
-        threadId = threadId ?: r.fail("missing RetryPreparedRun.threadId"),
-        runId = runId ?: r.fail("missing RetryPreparedRun.runId"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("RetryPreparedRun") {
-    init {
-      key("commandId")
-      key("threadId")
-      key("runId")
-    }
-  }
 }
 internal data class WorktreeSetupQuery(
   val threadId: ThreadId,
@@ -907,41 +380,10 @@ internal data class WorktreeSetupQuery(
     if (includeProjectCheck != null) { out.key("includeProjectCheck"); out.append(includeProjectCheck) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): WorktreeSetupQuery {
-      var threadId: ThreadId? = null
-      var includeProjectCheck: Boolean? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> threadId = ThreadId(r.readString())
-          1 -> includeProjectCheck = if (r.readNull()) null else r.readBoolean()
-          else -> r.skipValue()
-        }
-      }
-      return WorktreeSetupQuery(
-        threadId = threadId ?: r.fail("missing WorktreeSetupQuery.threadId"),
-        includeProjectCheck = includeProjectCheck,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("WorktreeSetupQuery") {
-    init {
-      key("threadId")
-      key("includeProjectCheck")
-    }
-  }
 }
 internal data class WorktreeScript(
   val name: String,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("name"); JsonWriter.quote(out, name)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): WorktreeScript {
       var name: String? = null
@@ -970,16 +412,6 @@ internal data class WorktreeStage(
   val percent: Long? = null,
   val detail: String? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("id"); JsonWriter.quote(out, id.wire)
-    out.key("status"); JsonWriter.quote(out, status.wire)
-    out.key("tail"); out.writeList(tail) { JsonWriter.quote(out, it) }
-    out.key("percent"); if (percent == null) out.append("null") else out.append(percent)
-    out.key("detail"); if (detail == null) out.append("null") else JsonWriter.quote(out, detail)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): WorktreeStage {
       var id: WorktreeStageId? = null
@@ -1024,16 +456,6 @@ internal data class WorktreeSetup(
   val setupScript: WorktreeScript? = null,
   val error: String? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("phase"); JsonWriter.quote(out, phase.wire)
-    out.key("stages"); out.writeList(stages) { it.write(out) }
-    out.key("startedAt"); JsonWriter.quote(out, startedAt)
-    out.key("setupScript"); if (setupScript == null) out.append("null") else setupScript.write(out)
-    out.key("error"); if (error == null) out.append("null") else JsonWriter.quote(out, error)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): WorktreeSetup {
       var phase: WorktreePhase? = null
@@ -1304,14 +726,6 @@ internal data class Launched(
   val resumed: Boolean,
   val sequence: Long? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("threadId"); JsonWriter.quote(out, threadId.value)
-    out.key("resumed"); out.append(resumed)
-    if (sequence != null) { out.key("sequence"); out.append(sequence) }
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): Launched {
       var threadId: ThreadId? = null
@@ -1344,12 +758,6 @@ internal data class Launched(
 internal data class ScratchProject(
   val projectId: ProjectId,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("projectId"); JsonWriter.quote(out, projectId.value)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): ScratchProject {
       var projectId: ProjectId? = null
@@ -1383,35 +791,6 @@ internal data class BranchQuery(
     if (limit != null) { out.key("limit"); out.append(limit) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): BranchQuery {
-      var cwd: String? = null
-      var query: String? = null
-      var limit: Long? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> cwd = r.readString()
-          1 -> query = if (r.readNull()) null else r.readString()
-          2 -> limit = if (r.readNull()) null else r.readLong()
-          else -> r.skipValue()
-        }
-      }
-      return BranchQuery(
-        cwd = cwd ?: r.fail("missing BranchQuery.cwd"),
-        query = query,
-        limit = limit,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("BranchQuery") {
-    init {
-      key("cwd")
-      key("query")
-      key("limit")
-    }
-  }
 }
 internal data class BranchRef(
   val name: String,
@@ -1419,15 +798,6 @@ internal data class BranchRef(
   val isDefault: Boolean,
   val isRemote: Boolean? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("name"); JsonWriter.quote(out, name)
-    out.key("current"); out.append(current)
-    out.key("isDefault"); out.append(isDefault)
-    if (isRemote != null) { out.key("isRemote"); out.append(isRemote) }
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): BranchRef {
       var name: String? = null
@@ -1467,15 +837,6 @@ internal data class BranchList(
   val hasPrimaryRemote: Boolean,
   val nextCursor: Long? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("refs"); out.writeList(refs) { it.write(out) }
-    out.key("isRepo"); out.append(isRepo)
-    out.key("hasPrimaryRemote"); out.append(hasPrimaryRemote)
-    out.key("nextCursor"); if (nextCursor == null) out.append("null") else out.append(nextCursor)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): BranchList {
       var refs: List<BranchRef>? = null
@@ -1521,35 +882,6 @@ internal data class ReadProjectFile(
     if (allowMissing != null) { out.key("allowMissing"); out.append(allowMissing) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): ReadProjectFile {
-      var cwd: String? = null
-      var relativePath: String? = null
-      var allowMissing: Boolean? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> cwd = r.readString()
-          1 -> relativePath = r.readString()
-          2 -> allowMissing = if (r.readNull()) null else r.readBoolean()
-          else -> r.skipValue()
-        }
-      }
-      return ReadProjectFile(
-        cwd = cwd ?: r.fail("missing ReadProjectFile.cwd"),
-        relativePath = relativePath ?: r.fail("missing ReadProjectFile.relativePath"),
-        allowMissing = allowMissing,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("ReadProjectFile") {
-    init {
-      key("cwd")
-      key("relativePath")
-      key("allowMissing")
-    }
-  }
 }
 internal data class ProjectFile(
   val contents: String,
@@ -1558,16 +890,6 @@ internal data class ProjectFile(
   val exists: Boolean? = null,
   val readOnly: Boolean? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("contents"); JsonWriter.quote(out, contents)
-    out.key("byteLength"); out.append(byteLength)
-    out.key("truncated"); out.append(truncated)
-    if (exists != null) { out.key("exists"); out.append(exists) }
-    if (readOnly != null) { out.key("readOnly"); out.append(readOnly) }
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): ProjectFile {
       var contents: String? = null
@@ -1615,45 +937,12 @@ internal data class ListEntriesQuery(
     if (directoryPath != null) { out.key("directoryPath"); JsonWriter.quote(out, directoryPath) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): ListEntriesQuery {
-      var cwd: String? = null
-      var directoryPath: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> cwd = r.readString()
-          1 -> directoryPath = if (r.readNull()) null else r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return ListEntriesQuery(
-        cwd = cwd ?: r.fail("missing ListEntriesQuery.cwd"),
-        directoryPath = directoryPath,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("ListEntriesQuery") {
-    init {
-      key("cwd")
-      key("directoryPath")
-    }
-  }
 }
 internal data class ProjectEntry(
   val path: String,
   val kind: String,
   val ignored: Boolean? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("path"); JsonWriter.quote(out, path)
-    out.key("kind"); JsonWriter.quote(out, kind)
-    if (ignored != null) { out.key("ignored"); out.append(ignored) }
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): ProjectEntry {
       var path: String? = null
@@ -1687,13 +976,6 @@ internal data class EntryList(
   val entries: List<ProjectEntry>,
   val truncated: Boolean,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("entries"); out.writeList(entries) { it.write(out) }
-    out.key("truncated"); out.append(truncated)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): EntryList {
       var entries: List<ProjectEntry>? = null
@@ -1731,47 +1013,11 @@ internal data class SearchEntriesQuery(
     out.key("limit"); out.append(limit)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): SearchEntriesQuery {
-      var cwd: String? = null
-      var query: String? = null
-      var limit: Long? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> cwd = r.readString()
-          1 -> query = r.readString()
-          2 -> limit = r.readLong()
-          else -> r.skipValue()
-        }
-      }
-      return SearchEntriesQuery(
-        cwd = cwd ?: r.fail("missing SearchEntriesQuery.cwd"),
-        query = query ?: r.fail("missing SearchEntriesQuery.query"),
-        limit = limit ?: r.fail("missing SearchEntriesQuery.limit"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("SearchEntriesQuery") {
-    init {
-      key("cwd")
-      key("query")
-      key("limit")
-    }
-  }
 }
 internal data class FoundEntries(
   val entries: List<ProjectEntry>,
   val truncated: Boolean,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("entries"); out.writeList(entries) { it.write(out) }
-    out.key("truncated"); out.append(truncated)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): FoundEntries {
       var entries: List<ProjectEntry>? = null
@@ -2386,47 +1632,11 @@ internal data class UploadSlotQuery(
     out.key("sizeBytes"); out.append(sizeBytes)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): UploadSlotQuery {
-      var name: String? = null
-      var mimeType: String? = null
-      var sizeBytes: Long? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> name = r.readString()
-          1 -> mimeType = r.readString()
-          2 -> sizeBytes = r.readLong()
-          else -> r.skipValue()
-        }
-      }
-      return UploadSlotQuery(
-        name = name ?: r.fail("missing UploadSlotQuery.name"),
-        mimeType = mimeType ?: r.fail("missing UploadSlotQuery.mimeType"),
-        sizeBytes = sizeBytes ?: r.fail("missing UploadSlotQuery.sizeBytes"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("UploadSlotQuery") {
-    init {
-      key("name")
-      key("mimeType")
-      key("sizeBytes")
-    }
-  }
 }
 internal data class UploadSlot(
   val attachmentId: String,
   val relativeUrl: String,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("attachmentId"); JsonWriter.quote(out, attachmentId)
-    out.key("relativeUrl"); JsonWriter.quote(out, relativeUrl)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): UploadSlot {
       var attachmentId: String? = null
@@ -2462,31 +1672,6 @@ internal data class AttachmentResource(
     if (attachmentId != null) { out.key("attachmentId"); JsonWriter.quote(out, attachmentId) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): AttachmentResource {
-      var tag: String? = null
-      var attachmentId: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> tag = r.readString()
-          1 -> attachmentId = if (r.readNull()) null else r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return AttachmentResource(
-        tag = tag ?: r.fail("missing AttachmentResource._tag"),
-        attachmentId = attachmentId,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("AttachmentResource") {
-    init {
-      key("_tag")
-      key("attachmentId")
-    }
-  }
 }
 internal data class AttachmentUrlQuery(
   val resource: AttachmentResource,
@@ -2495,27 +1680,6 @@ internal data class AttachmentUrlQuery(
     out.append('{')
     out.key("resource"); resource.write(out)
     out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): AttachmentUrlQuery {
-      var resource: AttachmentResource? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> resource = AttachmentResource.read(r)
-          else -> r.skipValue()
-        }
-      }
-      return AttachmentUrlQuery(
-        resource = resource ?: r.fail("missing AttachmentUrlQuery.resource"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("AttachmentUrlQuery") {
-    init {
-      key("resource")
-    }
   }
 }
 internal data class HostFileResource(
@@ -2532,39 +1696,6 @@ internal data class HostFileResource(
     if (disposition != null) { out.key("disposition"); JsonWriter.quote(out, disposition) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): HostFileResource {
-      var tag: String? = null
-      var threadId: ThreadId? = null
-      var path: String? = null
-      var disposition: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> tag = r.readString()
-          1 -> threadId = if (r.readNull()) null else ThreadId(r.readString())
-          2 -> path = if (r.readNull()) null else r.readString()
-          3 -> disposition = if (r.readNull()) null else r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return HostFileResource(
-        tag = tag ?: r.fail("missing HostFileResource._tag"),
-        threadId = threadId,
-        path = path,
-        disposition = disposition,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("HostFileResource") {
-    init {
-      key("_tag")
-      key("threadId")
-      key("path")
-      key("disposition")
-    }
-  }
 }
 internal data class HostFileUrlQuery(
   val resource: HostFileResource,
@@ -2574,39 +1705,11 @@ internal data class HostFileUrlQuery(
     out.key("resource"); resource.write(out)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): HostFileUrlQuery {
-      var resource: HostFileResource? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> resource = HostFileResource.read(r)
-          else -> r.skipValue()
-        }
-      }
-      return HostFileUrlQuery(
-        resource = resource ?: r.fail("missing HostFileUrlQuery.resource"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("HostFileUrlQuery") {
-    init {
-      key("resource")
-    }
-  }
 }
 internal data class AssetUrl(
   val relativeUrl: String,
   val fileRevision: String? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("relativeUrl"); JsonWriter.quote(out, relativeUrl)
-    if (fileRevision != null) { out.key("fileRevision"); JsonWriter.quote(out, fileRevision) }
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): AssetUrl {
       var relativeUrl: String? = null
@@ -2644,45 +1747,10 @@ internal data class TurnItemQuery(
     if (revision != null) { out.key("revision"); JsonWriter.quote(out, revision) }
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): TurnItemQuery {
-      var threadId: ThreadId? = null
-      var itemId: ItemId? = null
-      var revision: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> threadId = ThreadId(r.readString())
-          1 -> itemId = ItemId(r.readString())
-          2 -> revision = if (r.readNull()) null else r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return TurnItemQuery(
-        threadId = threadId ?: r.fail("missing TurnItemQuery.threadId"),
-        itemId = itemId ?: r.fail("missing TurnItemQuery.itemId"),
-        revision = revision,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("TurnItemQuery") {
-    init {
-      key("threadId")
-      key("itemId")
-      key("revision")
-    }
-  }
 }
 internal data class TurnItemAnswer(
   val item: String? = null,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("item"); if (item == null) out.append("null") else out.append(item)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): TurnItemAnswer {
       var item: String? = null
@@ -2714,31 +1782,6 @@ internal data class CommandOutputQuery(
     out.key("itemId"); JsonWriter.quote(out, itemId.value)
     out.append('}')
   }
-
-  companion object {
-    fun read(r: JsonReader): CommandOutputQuery {
-      var threadId: ThreadId? = null
-      var itemId: ItemId? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> threadId = ThreadId(r.readString())
-          1 -> itemId = ItemId(r.readString())
-          else -> r.skipValue()
-        }
-      }
-      return CommandOutputQuery(
-        threadId = threadId ?: r.fail("missing CommandOutputQuery.threadId"),
-        itemId = itemId ?: r.fail("missing CommandOutputQuery.itemId"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("CommandOutputQuery") {
-    init {
-      key("threadId")
-      key("itemId")
-    }
-  }
 }
 internal data class CommandOutputFrame(
   val kind: String,
@@ -2746,15 +1789,6 @@ internal data class CommandOutputFrame(
   val truncated: Boolean,
   val running: Boolean,
 ) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("kind"); JsonWriter.quote(out, kind)
-    out.key("text"); JsonWriter.quote(out, text)
-    out.key("truncated"); out.append(truncated)
-    out.key("running"); out.append(running)
-    out.append('}')
-  }
-
   companion object {
     fun read(r: JsonReader): CommandOutputFrame {
       var kind: String? = null
@@ -2790,21 +1824,7 @@ internal data class CommandOutputFrame(
 }
 
 internal enum class TriageReason(val wire: String) {
-  User("user"),
-  Unknown("");
-
-  companion object {
-    fun read(r: JsonReader): TriageReason {
-      val index = r.readToken(Tokens)
-      return if (index < 0) Unknown else entries[index]
-    }
-  }
-
-  private object Tokens : KeyTable("TriageReason") {
-    init {
-      key("user")
-    }
-  }
+  User("user");
 }
 
 internal enum class ForceStopOutcome(val wire: String) {

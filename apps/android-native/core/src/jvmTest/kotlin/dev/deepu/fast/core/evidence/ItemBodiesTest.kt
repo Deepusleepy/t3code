@@ -11,8 +11,9 @@ import dev.deepu.fast.core.engine.StreamEnd
 import dev.deepu.fast.core.engine.StreamHandle
 import dev.deepu.fast.core.engine.StreamSink
 import dev.deepu.fast.core.lane.HostPort
-import dev.deepu.fast.core.lane.wire.CommandOutputQuery
 import dev.deepu.fast.core.lane.wire.TurnItemQuery
+import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.present.EvidenceKind
 import dev.deepu.fast.core.present.EvidenceRef
@@ -32,6 +33,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonObject
 
 class ItemBodiesTest {
   private val thread = ThreadId("t1")
@@ -66,7 +68,7 @@ class ItemBodiesTest {
 
     override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T {
       assertEquals("orchestration.getTurnItem", tag)
-      val query = TurnItemQuery.read(JsonReader(payload))
+      val query = WireJson.parseToJsonElement(payload).jsonObject.let { TurnItemQuery(ThreadId(it.string("threadId")!!), ItemId(it.string("itemId")!!), it.string("revision")) }
       asked += query
       return read(JsonReader(reply(query)))
     }
@@ -163,7 +165,7 @@ class ItemBodiesTest {
     assertEquals(ThreadId("parent"), session.asked.single().threadId)
     bodies(streams = true).open(thread, item, settled(source = ThreadId("parent")))
     advanceUntilIdle()
-    assertEquals(ThreadId("parent"), CommandOutputQuery.read(JsonReader(session.payloads.single())).threadId)
+    assertEquals("parent", WireJson.parseToJsonElement(session.payloads.single()).jsonObject.string("threadId"))
   }
 
   @Test
