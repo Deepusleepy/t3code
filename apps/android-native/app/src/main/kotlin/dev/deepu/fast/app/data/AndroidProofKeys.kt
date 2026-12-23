@@ -1,9 +1,6 @@
 package dev.deepu.fast.app.data
 
-import android.os.Build
-import android.security.KeyStoreException
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.PerfMarks
@@ -16,7 +13,6 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
-import java.security.UnrecoverableKeyException
 import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -63,17 +59,7 @@ internal class AndroidProofKeys : JcaProofKeys() {
   private inline fun <T> withProofKey(block: () -> T): T = try {
     block()
   } catch (failure: Exception) {
-    for (cause in generateSequence<Throwable>(failure) { it.cause }) {
-      if (cause is KeyPermanentlyInvalidatedException) throw ProofKeyLost()
-      if (Build.VERSION.SDK_INT >= 33 && cause is KeyStoreException) {
-        when (cause.numericErrorCode) {
-          KeyStoreException.ERROR_KEY_CORRUPTED, KeyStoreException.ERROR_KEY_DOES_NOT_EXIST -> throw ProofKeyLost()
-          else -> throw failure
-        }
-      }
-    }
-    if (failure is UnrecoverableKeyException && failure.cause == null) throw ProofKeyLost()
-    throw failure
+    throw if (failure.meansKeyLost()) ProofKeyLost() else failure
   }
 
   private companion object {

@@ -1,6 +1,7 @@
 package dev.deepu.fast.app.data
 
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import dev.deepu.fast.core.auth.ProofKeyLost
 import dev.deepu.fast.core.persist.CredentialRef
 import java.io.File
 import java.io.IOException
@@ -52,10 +53,10 @@ class KeystoreSealerTest {
     }
   }
 
-  /** Answers as Android's own key store does. While [busy], [KeyStore.containsAlias] says no and only reading the key itself fails. */
+  /** Answers as Android's own key store does. While it fails, [KeyStore.containsAlias] says no and only reading the key itself tells why. */
   private class PhoneKeyStore : Provider("AndroidKeyStore", 1.0, "") {
     val stored = HashMap<String, Key>()
-    var busy = false
+    var failure: Throwable? = null
 
     init {
       putService(object : Service(this, "KeyStore", "AndroidKeyStore", "PhoneKeyStore", null, null) {
@@ -64,10 +65,10 @@ class KeystoreSealerTest {
     }
 
     private inner class Spi : KeyStoreSpi() {
-      override fun engineContainsAlias(alias: String) = !busy && alias in stored
+      override fun engineContainsAlias(alias: String) = failure == null && alias in stored
       override fun engineIsKeyEntry(alias: String) = engineContainsAlias(alias)
       override fun engineGetKey(alias: String, password: CharArray?): Key? {
-        if (busy) throw UnrecoverableKeyException("Failed to obtain information about key").initCause(IOException("busy"))
+        failure?.let { throw it }
         return stored[alias]
       }
       override fun engineGetEntry(alias: String, protection: KeyStore.ProtectionParameter?): KeyStore.Entry? =
@@ -124,16 +125,19 @@ class KeystoreSealerTest {
       phone.stored["fast.dpop.a"] = KeyPairGenerator.getInstance("EC").generateKeyPair().private
       val vault = { SealedSecretVault(file, KeystoreSealer(AndroidKeystoreKeys("fast.vault"))) { discarded += it } }
       vault().write(ref, "secret")
-      phone.busy = true
+      phone.failure = UnrecoverableKeyException("Failed to obtain information about key").initCause(IOException("busy"))
       assertFailsWith<UnrecoverableKeyException> { vault().read(ref) }
       assertFailsWith<UnrecoverableKeyException> { AndroidProofKeys().load("a") }
-      phone.busy = false
+      phone.failure = null
       assertEquals("secret", vault().read(ref))
       assertTrue(discarded.isEmpty())
-      phone.stored.clear()
-      assertEquals(null, AndroidProofKeys().load("a"))
+      phone.failure = UnrecoverableKeyException("Key permanently invalidated")
+      assertFailsWith<ProofKeyLost> { AndroidProofKeys().load("a") }
       assertEquals(null, vault().read(ref))
       assertEquals(1, discarded.size)
+      phone.failure = null
+      phone.stored.clear()
+      assertEquals(null, AndroidProofKeys().load("a"))
     } finally {
       Security.removeProvider(phone.name)
     }

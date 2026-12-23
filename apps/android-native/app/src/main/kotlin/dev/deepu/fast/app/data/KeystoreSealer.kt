@@ -1,11 +1,14 @@
 package dev.deepu.fast.app.data
 
+import android.os.Build
+import android.security.KeyStoreException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Log
 import java.io.File
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -35,6 +38,17 @@ internal object AndroidKeyStore {
   val instance: KeyStore by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
 }
 
+/** Whether a key that failed is lost for good. Any other failure may pass. Android drops the cause when it reports a key as invalidated. */
+internal fun Exception.meansKeyLost(): Boolean {
+  for (cause in generateSequence<Throwable>(this) { it.cause }) {
+    if (cause is KeyPermanentlyInvalidatedException) return true
+    if (Build.VERSION.SDK_INT >= 33 && cause is KeyStoreException) {
+      return cause.numericErrorCode == KeyStoreException.ERROR_KEY_CORRUPTED || cause.numericErrorCode == KeyStoreException.ERROR_KEY_DOES_NOT_EXIST
+    }
+  }
+  return this is UnrecoverableKeyException && cause == null
+}
+
 /** The key that seals one file. [existing] is null only when the key is gone; any failure to reach it throws. */
 interface SealingKeys {
   fun existing(): SecretKey?
@@ -45,7 +59,12 @@ interface SealingKeys {
 }
 
 class AndroidKeystoreKeys(private val alias: String) : SealingKeys {
-  override fun existing(): SecretKey? = store().getKey(alias, null) as? SecretKey
+  override fun existing(): SecretKey? =
+    try {
+      store().getKey(alias, null) as? SecretKey
+    } catch (failure: UnrecoverableKeyException) {
+      if (failure.meansKeyLost()) null else throw failure
+    }
 
   override fun create(): SecretKey {
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
