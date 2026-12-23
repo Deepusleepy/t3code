@@ -1,12 +1,18 @@
 package dev.deepu.fast.app.thread
 
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.AuthorLine
@@ -68,14 +74,16 @@ class QuietCatchUpTest {
   private var isCurrent by mutableStateOf(false)
   private lateinit var handle: TranscriptHandle
 
-  private fun opened() {
-    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
-    compose.setContent {
-      FastThemeProvider {
-        handle = rememberTranscriptHandle { now }
-        Transcript(rows, OlderHistory.None, emptySet(), actions, handle, Modifier.height(400.dp), isCurrent)
-      }
+  private val page: @Composable () -> Unit = {
+    FastThemeProvider {
+      val actions = remember { TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }) }
+      handle = rememberTranscriptHandle { now }
+      Transcript(rows, OlderHistory.None, emptySet(), actions, handle, Modifier.height(400.dp), isCurrent)
     }
+  }
+
+  private fun opened(restoration: StateRestorationTester? = null) {
+    if (restoration != null) restoration.setContent(page) else compose.setContent(page)
     compose.waitForIdle()
     assertTrue(handle.atEnd)
   }
@@ -91,7 +99,7 @@ class QuietCatchUpTest {
   fun rowsThatArriveOnceTheReaderCouldBeReadingLeaveThePageWhereItIs() {
     opened()
     val read = handle.list.firstVisibleItemIndex
-    caughtUp(afterMs = 900, count = 120)
+    caughtUp(afterMs = CATCHES_UP_SILENTLY_MS + 100, count = 120)
     assertEquals(read, handle.list.firstVisibleItemIndex)
     assertFalse(handle.atEnd)
     handle.scrollToEnd()
@@ -100,9 +108,44 @@ class QuietCatchUpTest {
   }
 
   @Test
-  fun rowsThatArriveWithTheFirstFramesAreShownFromTheEnd() {
+  fun rowsThatArriveWhileNothingWasSaidYetAreShownFromTheEnd() {
     opened()
-    caughtUp(afterMs = 100, count = 120)
+    caughtUp(afterMs = 900, count = 120)
+    assertTrue(handle.atEnd)
+  }
+
+  @Test
+  fun rowsThatArriveAfterATouchLeaveThePageWhereItIs() {
+    opened()
+    val read = handle.list.firstVisibleItemIndex
+    compose.onRoot().performTouchInput { click() }
+    caughtUp(afterMs = 900, count = 120)
+    assertEquals(read, handle.list.firstVisibleItemIndex)
+    assertFalse(handle.atEnd)
+  }
+
+  @Test
+  fun aPageThatStillEndsOnScreenAfterALateRowFollowsTheReplyThatGrowsPastIt() {
+    rows = notes(2)
+    opened()
+    caughtUp(afterMs = 5_000, count = 3)
+    assertTrue(handle.atEnd)
+    for (count in listOf(4, 40, 120)) {
+      caughtUp(afterMs = 1_000, count)
+      assertTrue("at $count rows", handle.atEnd)
+    }
+  }
+
+  @Test
+  fun aThreadThatFollowedBeforeARotationFollowsAfterItEvenWhileTheConnectionIsAway() {
+    val restoration = StateRestorationTester(compose)
+    opened(restoration)
+    caughtUp(afterMs = 100, count = 60)
+    isCurrent = false
+    compose.waitForIdle()
+    restoration.emulateSavedInstanceStateRestore()
+    compose.waitForIdle()
+    caughtUp(afterMs = 60_000, count = 120)
     assertTrue(handle.atEnd)
   }
 

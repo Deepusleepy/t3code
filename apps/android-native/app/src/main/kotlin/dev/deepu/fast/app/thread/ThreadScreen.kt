@@ -196,8 +196,9 @@ fun ThreadScreen(
           val env = route.ref.environmentId
           val attachments by remember(core, env) { core.facts.map { it[env]?.abilities?.attachments == true }.distinctUntilChanged() }
             .collectAsState(core.facts.value[env]?.abilities?.attachments == true)
+          val stop = model.stop?.takeIf { model.status == ThreadStatus.Current }
           BottomPanels(
-            model.requests, model.status, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
+            model.requests, model.status, model.operations, model.queue, model.composer, stop, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
             attachments = attachments,
             family = model.header.family,
             core = core,
