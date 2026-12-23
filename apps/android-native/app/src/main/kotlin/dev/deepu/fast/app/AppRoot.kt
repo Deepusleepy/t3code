@@ -34,7 +34,11 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.actions.Bar
 import dev.deepu.fast.app.actions.BarButton
@@ -264,25 +268,40 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
     val writing = stack.top as? Route.NewThread
     val route = if (writing == null) stack.top else stack.routes.last { it !is Route.NewThread }
     var covered by remember(writing?.id) { mutableStateOf(writing?.full == true) }
-    if (writing == null || !covered) holder.SaveableStateProvider(route.id) {
+    val isInSight = writing == null || !covered
+    val home = stack.routes.first() as? Route.Home
+    var homeBuilt by remember(home) { mutableStateOf(false) }
+    if (home != null && route == home && isInSight) homeBuilt = true
+    if (home != null && homeBuilt) {
+      key(home.id) {
+        holder.SaveableStateProvider(home.id) {
+          val shown = route == home && isInSight
+          Backstage(shown) {
+            PerfMarks.begin("screen_compose")
+            HomeScreen(
+              core,
+              shown,
+              warm,
+              homeList,
+              onOpen = openThread,
+              onOpenUnsupported = openUnsupported,
+              onPair = { openPairing("") },
+              onOpenArchived = { stack.push { id -> Route.Archived(id) } },
+              unsent = unsent,
+              onTryShareAgain = if (stuck) shares::tryAgain else null,
+              onNewThread = { full -> write(UUID.randomUUID().toString(), full) },
+              onSettings = { stack.push { id -> Route.Settings(id) } },
+            )
+            PerfMarks.end()
+          }
+        }
+      }
+    }
+    if (route != home && isInSight) holder.SaveableStateProvider(route.id) {
       PerfMarks.begin("screen_compose")
       when (route) {
         is Route.Pair ->
           PairScreen(pairings, core.environments.collectAsState().value, routesOf = { core.host(it)?.model?.value }, onBack = if (stack.routes.size > 1) pop else null)
-        is Route.Home ->
-          HomeScreen(
-            core,
-            warm,
-            homeList,
-            onOpen = openThread,
-            onOpenUnsupported = openUnsupported,
-            onPair = { openPairing("") },
-            onOpenArchived = { stack.push { id -> Route.Archived(id) } },
-            unsent = unsent,
-            onTryShareAgain = if (stuck) shares::tryAgain else null,
-            onNewThread = { full -> write(UUID.randomUUID().toString(), full) },
-            onSettings = { stack.push { id -> Route.Settings(id) } },
-          )
         is Route.Thread ->
           ThreadScreen(
             core,
@@ -296,7 +315,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
             onPush = stack::push,
             onOpenThread = openThread,
           )
-        is Route.NewThread -> Unit
+        is Route.Home, is Route.NewThread -> Unit
         is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
         is Route.HostNotPaired -> HostNotPairedScreen(onPair = { openPairing("", route.thread) }, onBack = pop)
         is Route.Archived -> ArchivedScreen(core, onBack = pop)
@@ -349,6 +368,18 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
         Bar(SHARE_STUCK, Modifier) { BarButton("Try again", shares::tryAgain) }
       }
     }
+  }
+}
+
+/** Keeps [content] built and measured while not [shown], out of sight, reach and hearing. */
+@Composable
+private fun Backstage(shown: Boolean, content: @Composable () -> Unit) {
+  val focus = LocalFocusManager.current
+  var holdsFocus by remember { mutableStateOf(false) }
+  if (!shown) LaunchedEffect(Unit) { if (holdsFocus) focus.clearFocus() }
+  Layout(content, Modifier.onFocusChanged { holdsFocus = it.hasFocus }.then(if (shown) Modifier else Modifier.clearAndSetSemantics {})) { measurables, constraints ->
+    val screens = measurables.map { it.measure(constraints) }
+    layout(constraints.maxWidth, constraints.maxHeight) { if (shown) screens.forEach { it.place(0, 0) } }
   }
 }
 
