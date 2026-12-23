@@ -65,6 +65,19 @@ class CacheStoreTest {
   }
 
   @Test
+  fun aStoredModelLargerThanAnAndroidRowWindowReadsBackWhole() = runTest {
+    val s = opened()
+    val large = Blob.adopt(ByteArray(5 * 1024 * 1024 + 3) { (it * 31).toByte() })
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 40, paint = large, resume = large))
+    s.cache.submit(CacheChange.Shell(s.owner, 2, bytes(9), large))
+    s.cache.flush()
+    assertEquals(large, s.cache.paint(s.owner, t1))
+    assertEquals(large, s.cache.resumeBase(s.owner, t1)?.resume)
+    assertEquals(large, s.cache.shell(s.owner)?.state)
+    s.storage.close()
+  }
+
+  @Test
   fun theWriterAcknowledgesExactlyTheRevisionItCommitted() = runTest {
     val s = opened()
     val key = CacheKey(s.owner, CacheResource.Thread(t1))
