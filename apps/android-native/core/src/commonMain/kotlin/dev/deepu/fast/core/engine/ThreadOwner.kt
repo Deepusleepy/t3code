@@ -64,8 +64,6 @@ internal sealed interface ThreadMessage {
 
   class PaintLoaded(val paint: Paint?) : ThreadMessage
 
-  class PaintPrepared(val prepared: PreparedPaint) : ThreadMessage
-
   class BaseLoaded(val ask: BaseAsk, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?) : ThreadMessage
 
   class Submit(val operation: OperationId, val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
@@ -228,7 +226,7 @@ internal class ThreadOwner(
 
   init {
     if (initialPaint != null) {
-      initialPaint.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+      parseOffTurn(initialPaint.presenter)
       if (initialPaint.needsLane) initialPaint.presenter.requestWindowApply()
     }
   }
@@ -278,10 +276,6 @@ internal class ThreadOwner(
     }
   }
 
-  fun opened(lease: Long) {
-    post(ThreadMessage.Opened(lease))
-  }
-
   fun preloadPaint() {
     if (paintAsked.compareAndSet(false, true)) {
       parts.storage.cache.readPaintAsync(parts.owner, thread, actorScope, parts.onError, Paint::decode) { post(ThreadMessage.PaintLoaded(it)) }
@@ -296,16 +290,8 @@ internal class ThreadOwner(
     deliverOffMain(ThreadMessage.PaintLoaded(paint))
   }
 
-  fun deliverPreparedPaint(prepared: PreparedPaint) {
-    deliverOffMain(ThreadMessage.PaintPrepared(prepared))
-  }
-
   override fun onAttached() {
     attachedOnce = true
-  }
-
-  fun refused() {
-    post(ThreadMessage.Refused)
   }
 
   fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> {
@@ -315,78 +301,6 @@ internal class ThreadOwner(
   }
 
   fun freshOperation(): OperationId = OperationId(outbox.freshId())
-
-  fun unsent(operation: OperationId, refusal: Refusal) {
-    post(ThreadMessage.SendDropped(operation, refusal))
-  }
-
-  fun loadOlder() {
-    post(ThreadMessage.LoadOlder)
-  }
-
-  fun flush() {
-    post(ThreadMessage.Flush)
-  }
-
-  fun writeLost() {
-    post(ThreadMessage.WriteLost)
-  }
-
-  fun askAgain(listed: Seq) {
-    post(ThreadMessage.AskAgain(listed))
-  }
-
-  fun trim(targetBytes: Long) {
-    post(ThreadMessage.Trim(targetBytes))
-  }
-
-  fun trimPresentation() {
-    post(ThreadMessage.TrimPresentation)
-  }
-
-  fun receipts(receipts: Map<OperationId, Receipt>) {
-    post(ThreadMessage.Receipts(receipts))
-  }
-
-  fun presented(revision: Long, proof: VisitProof?, visible: StillVisible, front: Long, lease: Long) {
-    post(ThreadMessage.Presented(revision, proof, visible, front, lease))
-  }
-
-  fun visited(request: VisitRequest, left: Boolean) {
-    post(ThreadMessage.Visited(request, left))
-  }
-
-  fun leaveUnread() {
-    post(ThreadMessage.LeaveUnread)
-  }
-
-  fun cameToFront(epoch: Long) {
-    post(ThreadMessage.Front(epoch))
-  }
-
-  fun viewport(first: String, last: String) {
-    post(ThreadMessage.Viewport(first, last))
-  }
-
-  fun folds(toggled: Set<String>) {
-    post(ThreadMessage.Folds(toggled))
-  }
-
-  fun project(label: ProjectLabel?) {
-    post(ThreadMessage.Project(label))
-  }
-
-  fun family(family: ThreadFamily) {
-    post(ThreadMessage.Family(family))
-  }
-
-  fun retained() {
-    post(ThreadMessage.Retained)
-  }
-
-  fun retire(stored: CompletableDeferred<Unit>?, unwritten: Unwritten) {
-    post(ThreadMessage.Retire(stored, unwritten))
-  }
 
   override fun receive(message: ThreadMessage) {
     when (message) {
@@ -447,10 +361,6 @@ internal class ThreadOwner(
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> {
         showPaint(message.paint)
-        paintAnswered()
-      }
-      is ThreadMessage.PaintPrepared -> {
-        adoptPrepared(message.prepared)
         paintAnswered()
       }
       is ThreadMessage.BaseLoaded -> {
@@ -629,9 +539,13 @@ internal class ThreadOwner(
 
   private fun newPresenter(): ThreadPresenter {
     val created = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars, parts.grant)
-    created.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+    parseOffTurn(created)
     presenter = created
     return created
+  }
+
+  private fun parseOffTurn(presenter: ThreadPresenter) {
+    presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
   }
 
   override val isWatched: Boolean
@@ -669,28 +583,6 @@ internal class ThreadOwner(
   private fun effectiveFreshness(): Freshness {
     val sub = subscription.freshness
     return if (subscription.state == null && paint != null && isLeased && !attachedOnce && sub == Freshness.Stale(StaleReason.Paused)) initialFreshness else sub
-  }
-
-  private fun adoptPrepared(prepared: PreparedPaint) {
-    if (prepared.paint.state.meta.id != thread || subscription.state != null || subscription.isGone) return
-    if (presenter != null || !isLeased || project != prepared.project || family != prepared.family || threadReceipts != prepared.receipts || prepared.modelOwner !== modelOwner) {
-      showPaint(prepared.paint)
-      return
-    }
-    paint = prepared.paint
-    val freshness = effectiveFreshness()
-    if (freshness != prepared.freshness) {
-      changed = true
-      paintArrived = true
-      newPresenter().leased(prepared.paint.state)
-      return
-    }
-    prepared.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
-    presenter = prepared.presenter
-    if (prepared.needsLane) prepared.presenter.requestWindowApply()
-    published.value = ThreadView(++revision, prepared.paint.state, ViewSource.Paint, freshness, controls.outcomes, subscription.currentOn)
-    publish(prepared.model)
-    reportPresentedBytes(prepared.presenter, force = false)
   }
 
   private fun showPaint(stored: Paint?) {

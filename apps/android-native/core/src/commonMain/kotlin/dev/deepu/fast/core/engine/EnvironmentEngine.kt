@@ -136,9 +136,13 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
   /** As [submit], for a caller that minted [operation] itself. The answer completes even if the thread leaves memory first. */
   fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> = owner.submit(operation, intent)
 
-  fun loadOlder() = owner.loadOlder()
+  fun loadOlder() {
+    owner.post(ThreadMessage.LoadOlder)
+  }
 
-  internal fun unsent(operation: OperationId, refusal: Refusal) = owner.unsent(operation, refusal)
+  internal fun unsent(operation: OperationId, refusal: Refusal) {
+    owner.post(ThreadMessage.SendDropped(operation, refusal))
+  }
 
   internal fun markViewed() = owner.markViewed()
 
@@ -149,17 +153,21 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
     lastReported = model.revision
     reportedFront = now.epoch
     owner.markViewed()
-    owner.presented(model.revision, model.proof, visible, now.epoch, id)
+    owner.post(ThreadMessage.Presented(model.revision, model.proof, visible, now.epoch, id))
   }
 
   internal val presenterWork: Pair<Long, Long>
     get() = owner.presenterWork
 
   /** The keys of the first and last visible rows. A key that is not a row changes nothing. */
-  fun viewport(firstRow: String, lastRow: String) = owner.viewport(firstRow, lastRow)
+  fun viewport(firstRow: String, lastRow: String) {
+    owner.post(ThreadMessage.Viewport(firstRow, lastRow))
+  }
 
   /** The fold rows whose open state the user flipped from the default. */
-  fun folds(toggled: Set<String>) = owner.folds(toggled.toSet())
+  fun folds(toggled: Set<String>) {
+    owner.post(ThreadMessage.Folds(toggled.toSet()))
+  }
 
   fun release() {
     if (open.exchange(false)) released(owner)
@@ -398,7 +406,7 @@ private constructor(
 
   /** Keeps an open screen of [thread] from marking it read again. The next open does. */
   internal fun leaveUnread(thread: ThreadId) {
-    threads.load()?.get(thread)?.leaveUnread()
+    threads.load()?.get(thread)?.post(ThreadMessage.LeaveUnread)
   }
 
   /** When the host archived [thread], or null when this session has not heard of it. */
@@ -560,7 +568,7 @@ private constructor(
         when (val prev = state.load()) {
           PENDING -> if (state.compareAndSet(PENDING, prepared)) return
           is ThreadOwner -> {
-            prev.deliverPreparedPaint(prepared)
+            prev.deliverPaint(prepared.paint)
             return
           }
           else -> return
@@ -573,7 +581,7 @@ private constructor(
         when (val prev = state.load()) {
           PENDING -> if (state.compareAndSet(PENDING, owner)) return
           is PreparedPaint -> {
-            owner.deliverPreparedPaint(prev)
+            owner.deliverPaint(prev.paint)
             return
           }
           else -> {
@@ -680,8 +688,8 @@ private constructor(
         if (entry != null && entry.owner === call.owner && !call.owner.isLeased) {
           recordOpened(entry)
           entry.idleSinceMs = config.elapsedMs()
-          call.owner.flush()
-          if (call.owner.isViewed) call.owner.retained()
+          call.owner.post(ThreadMessage.Flush)
+          if (call.owner.isViewed) call.owner.post(ThreadMessage.Retained)
         }
         reconcile(trim = false)
       }
@@ -705,7 +713,7 @@ private constructor(
       }
       is Call.Receipts -> {
         shellOwner.receipts(call.receipts.values)
-        for (entry in residents.values) entry.owner.receipts(call.receipts)
+        for (entry in residents.values) entry.owner.post(ThreadMessage.Receipts(call.receipts))
       }
       is Call.Awaited -> awaited(call.threads)
       is Call.SessionUp -> sessionUp(call.session)
@@ -741,14 +749,14 @@ private constructor(
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     if (isNew && owner.thread !in forbidden.load()) owner.preloadPaint()
-    owner.opened(lease)
+    owner.post(ThreadMessage.Opened(lease))
     residents[owner.thread]?.let { entry ->
       entry.project = projectOf(owner.thread)
-      owner.project(entry.project)
+      owner.post(ThreadMessage.Project(entry.project))
       entry.family = familyOf(owner.thread)
-      owner.family(entry.family)
+      owner.post(ThreadMessage.Family(entry.family))
     }
-    if (isNew) owner.receipts(outbox.receipts.value)
+    if (isNew) owner.post(ThreadMessage.Receipts(outbox.receipts.value))
   }
 
   private fun recordOpened(entry: Entry) {
@@ -761,7 +769,7 @@ private constructor(
     val thread = owner.thread
     if (residents[thread]?.owner === owner) return false
     residents[thread] = Entry(owner)
-    if (thread in forbidden.load()) owner.refused()
+    if (thread in forbidden.load()) owner.post(ThreadMessage.Refused)
     return true
   }
 
@@ -775,7 +783,7 @@ private constructor(
       if (admitIfNew(owner)) admitted += owner
     }
     reconcile(trim = false)
-    for (owner in admitted) owner.receipts(outbox.receipts.value)
+    for (owner in admitted) owner.post(ThreadMessage.Receipts(outbox.receipts.value))
   }
 
   private fun ownerOf(thread: ThreadId): ThreadOwner? {
@@ -793,7 +801,7 @@ private constructor(
     val now = config.elapsedMs()
     for (entry in residents.values.filter { level(it) == null }) evict(entry.owner.thread)
     val plan = Demand.settle(config.owner, config.residents, now, bounds, ::held, ::evict)
-    if (trim && plan.trim != null) residents[plan.trim]?.owner?.trim(plan.trimToBytes)
+    if (trim && plan.trim != null) residents[plan.trim]?.owner?.post(ThreadMessage.Trim(plan.trimToBytes))
     scheduleExpiry(plan.nextExpiryAtMs)
     wire.isWatched = residents.values.any { it.owner.isLeased }
     val session = session ?: return
@@ -851,7 +859,7 @@ private constructor(
     residents.remove(thread)
     stale.forget(thread)
     forget(entry.owner)
-    entry.owner.retire(null, Unwritten.Store)
+    entry.owner.post(ThreadMessage.Retire(null, Unwritten.Store))
     outbox.forget(thread)
     return true
   }
@@ -918,18 +926,18 @@ private constructor(
           val label = projectOf(entry.owner.thread)
           if (label != entry.project) {
             entry.project = label
-            entry.owner.project(label)
+            entry.owner.post(ThreadMessage.Project(label))
           }
           val family = familyOf(entry.owner.thread)
           if (family != entry.family) {
             entry.family = family
-            entry.owner.family(family)
+            entry.owner.post(ThreadMessage.Family(family))
           }
         }
       }
       is EngineMessage.Forbidden -> {
         forbidden.store(forbidden.load() + message.thread)
-        threads.load()?.get(message.thread)?.refused()
+        threads.load()?.get(message.thread)?.post(ThreadMessage.Refused)
         write(CacheChange.ThreadDeleted(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)
       }
     }
@@ -942,7 +950,7 @@ private constructor(
       val view = entry.owner.view.value
       val state = view.state ?: continue
       if (entry.attachedEpoch != epoch || view.currentOn != epoch || view.freshness != Freshness.Current) continue
-      if (stale.isBehind(entry.owner.thread, state.cursor)) entry.owner.askAgain(positions.named(entry.owner.thread))
+      if (stale.isBehind(entry.owner.thread, state.cursor)) entry.owner.post(ThreadMessage.AskAgain(positions.named(entry.owner.thread)))
     }
     val atMs = stale.nextLookAtMs
     if (atMs == staleLookAtMs) return
@@ -989,7 +997,7 @@ private constructor(
 
     override fun admitted(thread: ThreadId) {
       reconcile(trim = false)
-      residents[thread]?.owner?.receipts(outbox.receipts.value)
+      residents[thread]?.owner?.post(ThreadMessage.Receipts(outbox.receipts.value))
     }
 
     override fun ended(thread: ThreadId, rank: Int?) {
@@ -1000,7 +1008,7 @@ private constructor(
         val isNew = held.isKnown && held != durable
         if (isNew) {
           config.storage.cache.opened(config.owner, thread, config.nowMs() - READ_AHEAD_COUNTS_AS_OPENED_AGO_MS - rank * EACH_RANK_AGO_MS)
-          entry.owner.flush()
+          entry.owner.post(ThreadMessage.Flush)
           offTurn {
             delay(STORES_WITHIN_MS)
             Call.Shed
@@ -1044,11 +1052,11 @@ private constructor(
       live != null && isCurrent(owner) && grant.isCurrent && epoch == request.session && request.visible.holds() &&
         config.front().epoch == request.front && ThreadGate.visit(owner.view.value, epoch)
     if (!goes) {
-      owner.visited(request, left = false)
+      owner.post(ThreadMessage.Visited(request, left = false))
       return
     }
     val outcome = live.commands.dispatch(CommandWire.visit(outbox.freshId(), owner.thread, isoInstant(request.visitedAt.epochMs)))
-    outcome.invokeOnCompletion { failure -> owner.visited(request, left = failure == null && outcome.getCompleted() == DispatchOutcome.Accepted) }
+    outcome.invokeOnCompletion { failure -> owner.post(ThreadMessage.Visited(request, left = failure == null && outcome.getCompleted() == DispatchOutcome.Accepted)) }
   }
 
   private fun write(change: CacheChange, seq: Seq) {
@@ -1064,7 +1072,7 @@ private constructor(
     }
     for (thread in mirror.event(event)) residents[thread]?.let { entry ->
       entry.leavesOnceStored = null
-      entry.owner.writeLost()
+      entry.owner.post(ThreadMessage.WriteLost)
     }
     if (event is CacheEvent.Durable) (event.key.resource as? CacheResource.Thread)?.let { if (mirror.durable(it.id).isKnown) ahead?.stored(it.id) }
     if (event is CacheEvent.Evicted) (event.key.resource as? CacheResource.Thread)?.let { ahead?.dropped(it.id) }
@@ -1141,7 +1149,7 @@ private constructor(
     cancelPrefetch()
     shellOwner.detach()
     shellOwner.flush()
-    for (entry in residents.values) entry.owner.flush()
+    for (entry in residents.values) entry.owner.post(ThreadMessage.Flush)
     reconcile(trim = false)
     pauseIn(bounds.backgroundGraceMs, Call.GraceOver(++leftFrontCount))
   }
@@ -1167,7 +1175,7 @@ private constructor(
     }
     if (interval != frontEpoch) {
       frontEpoch = interval
-      for (entry in residents.values) if (entry.owner.isLeased) entry.owner.cameToFront(interval)
+      for (entry in residents.values) if (entry.owner.isLeased) entry.owner.post(ThreadMessage.Front(interval))
     }
   }
 
@@ -1194,7 +1202,7 @@ private constructor(
     val keep = if (pressure == MemoryPressure.Background) 1 else 0
     val dropCount = (retained.size - keep).coerceAtLeast(0)
     for (index in 0 until dropCount) evict(retained[index].owner.thread)
-    for (index in dropCount until retained.size) retained[index].owner.trimPresentation()
+    for (index in dropCount until retained.size) retained[index].owner.post(ThreadMessage.TrimPresentation)
     reconcile(trim = false)
   }
 
@@ -1212,7 +1220,7 @@ private constructor(
     val stored = ArrayList<CompletableDeferred<Unit>>(owners.size + 1)
     for (owner in owners.values) {
       owner.tryRetire()
-      stored += CompletableDeferred<Unit>().also { owner.retire(it, unwritten) }
+      stored += CompletableDeferred<Unit>().also { owner.post(ThreadMessage.Retire(it, unwritten)) }
     }
     stored += CompletableDeferred<Unit>().also { shellOwner.close(it, unwritten) }
     residents.clear()
