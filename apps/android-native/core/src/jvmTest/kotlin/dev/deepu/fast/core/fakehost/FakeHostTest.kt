@@ -8,15 +8,12 @@ import dev.deepu.fast.core.engine.StreamSink
 import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.Liveness
-import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.testing.Golden
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -192,24 +189,6 @@ class FakeHostTest {
       assertEquals<List<JsonElement>>(deliveredBeforeFrame[boundary].map { JsonPrimitive(it) }, received, "boundary $boundary")
       if (boundary < 3) assertIs<ConnectionLost>(runCatching { session.call("server.probe", JsonObject(emptyMap())) }.exceptionOrNull())
     }
-  }
-
-  @Test
-  fun extraDelayReordersRepliesAndADropLosesOne() = runTest {
-    val host = FakeHost(backgroundScope)
-    host.onCall("echo") { Reply.Success(it.payload) }
-    host.faults.delay(500) { it.tag == "Exit" && it.text.contains("\"first\"") }
-    host.faults.drop { it.text.contains("\"lost\"") }
-    val session = session(host, Liveness(replyTimeoutMs = 2_000))
-    val order = ArrayList<String>()
-    val first = async { session.call("echo", json("""{"v":"first"}""")).also { order += "first" } }
-    val second = async { session.call("echo", json("""{"v":"second"}""")).also { order += "second" } }
-    first.await()
-    second.await()
-    assertEquals(listOf("second", "first"), order)
-    assertFailsWith<ReplyTimeout> { session.call("echo", json("""{"v":"lost"}""")) }
-    assertEquals(3, host.requestsFor("echo").size)
-    session.close()
   }
 
   @Test

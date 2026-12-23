@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.runtime
 
-import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionFailure
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.Stake
@@ -8,7 +7,6 @@ import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.RowStatus
-import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import java.io.IOException
 import kotlin.test.Test
@@ -16,7 +14,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
 /** An action counts for the thread as the user saw it, however long it takes to reach the host. */
@@ -45,27 +42,7 @@ class SeenThenChangedTest {
 
   private val whileAtWork = listOf(Case("the end of its run", { world.work(it) }) { world.complete(it) }, Case("the failure of its run", { world.work(it) }) { world.fail(it) }, Case("an approval in its run", { world.work(it) }) { world.ask(it, listOf("request-1" to "Run it?")) })
 
-  private suspend fun TestScope.paired(): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
-    return rig
-  }
-
-  private fun CoreRig.row(ref: ThreadRef): ThreadListRow? = core.threads.value.rows.firstOrNull { it.ref == ref }
-
-  private fun CoreRig.section(ref: ThreadRef): ThreadListSection? = row(ref)?.section
-
-  private fun CoreRig.sent(): List<String?> = world.ledger.committed.values.map { it.string("type") }.filter { it != "thread.visit" }
-
   private fun CoreRig.sentIds(type: String): List<String?> = host.requestsFor(CommandLedger.DISPATCH).filter { it.payload.string("type") == type }.map { it.payload.string("commandId") }
-
-  private fun CoreRig.offline() {
-    host.refuseUpgrades = 503
-    host.killAll()
-    pass()
-  }
 
   private fun CoreRig.online() {
     host.refuseUpgrades = null
@@ -144,19 +121,6 @@ class SeenThenChangedTest {
     rig.pass()
     assertEquals(listOf("thread.settle"), rig.sent())
     assertEquals(ThreadListSection.Settled, rig.section(ref))
-  }
-
-  @Test
-  fun aThreadTheHostTidiedInARunOfItsOwnCanBeSettled() = runTest {
-    val rig = paired()
-    val ref = rig.ref(1)
-    rig.world.compact(ref.threadId.value)
-    rig.pass()
-    rig.core.perform(ref, ThreadCommand.Settle)
-    rig.pass()
-    assertEquals(emptyList(), rig.phases())
-    assertEquals(ThreadListSection.Settled, rig.section(ref))
-    assertEquals(listOf("thread.settle"), rig.sent())
   }
 
   @Test

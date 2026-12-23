@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.runtime
 
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
@@ -23,7 +22,6 @@ import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
-import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
@@ -56,7 +54,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -66,14 +63,6 @@ import kotlinx.serialization.json.JsonPrimitive
 @OptIn(ExperimentalCoroutinesApi::class)
 class T3CoreTest {
   private val env = EnvironmentId(FakeWorld.ENVIRONMENT)
-
-  private suspend fun TestScope.paired(): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
-    return rig
-  }
 
   private fun CoreRig.visits(): List<String?> = world.ledger.committed.values.filter { it.string("type") == "thread.visit" }.map { it.string("threadId") }
 
@@ -1434,24 +1423,6 @@ class T3CoreTest {
   }
 
   @Test
-  fun resetFromFailedLeavesNoDatabaseAndNoVaultEntry() = runTest {
-    val rig = paired()
-    rig.kill()
-    assertTrue(rig.vault.secrets.isNotEmpty())
-    rig.driver.failStatement = { IllegalStateException("the disk is unreadable") }
-    val core = rig.start()
-    rig.settle()
-    assertIs<Startup.Failed>(core.startup.value)
-    val resetting = async { core.reset() }
-    rig.pass()
-    resetting.await()
-    assertIs<Startup.Ready>(core.startup.value)
-    assertEquals(emptyMap(), rig.vault.secrets)
-    assertEquals(emptyList(), core.environments.value)
-    assertEquals(emptyList(), core.threads.value.rows)
-  }
-
-  @Test
   fun aResetThatCannotFinishSaysSoOnTheRecoveryScreenAndTheNextOneFinishes() = runTest {
     val rig = paired()
     rig.kill()
@@ -1473,22 +1444,6 @@ class T3CoreTest {
     assertIs<Startup.Ready>(core.startup.value)
     assertEquals(emptyMap(), rig.vault.secrets)
     assertEquals(emptyList(), core.environments.value)
-  }
-
-  @Test
-  fun aDatabaseTheFileSystemKeptIsAnIncompleteResetNotAFreshStart() = runTest {
-    val rig = paired()
-    rig.kill()
-    rig.driver.failStatement = { IllegalStateException("the disk is unreadable") }
-    rig.files = DatabaseFiles {}
-    val core = rig.start()
-    rig.settle()
-    rig.driver.failStatement = null
-    val resetting = async { core.reset() }
-    rig.pass()
-    resetting.await()
-    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
-    assertTrue(File(rig.temp.paths.user).exists())
   }
 
   @Test

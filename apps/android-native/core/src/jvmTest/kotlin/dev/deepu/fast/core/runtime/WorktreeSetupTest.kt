@@ -37,14 +37,6 @@ import kotlinx.serialization.json.JsonNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WorktreeSetupTest {
-  private suspend fun TestScope.paired(): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
-    return rig
-  }
-
   private fun report(phase: String, script: String, percent: Int? = null, tail: String = "", error: String? = null, startedAt: Long = 0) =
     Json.parseToJsonElement(
       """{"threadId":"thread-1","phase":"$phase","startedAt":"${Instant.ofEpochMilli(startedAt)}","endedAt":null,"branch":"b","baseRef":"main","worktreePath":"/w",

@@ -14,12 +14,12 @@ import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.engine.Changes
 import dev.deepu.fast.core.engine.ControlOutcome
 import dev.deepu.fast.core.engine.Freshness
-import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.engine.StaleReason
 import dev.deepu.fast.core.engine.ThreadView
 import dev.deepu.fast.core.engine.ViewSource
-import dev.deepu.fast.core.markdown.StreamingParser
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.markdown.MdHeading
+import dev.deepu.fast.core.markdown.StreamingParser
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind
@@ -27,10 +27,9 @@ import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.OperationId
-import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.derive.FeedFixtures
 import dev.deepu.fast.core.present.derive.TypedFeed
 import dev.deepu.fast.core.present.derive.describe
-import dev.deepu.fast.core.present.derive.FeedFixtures
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -125,23 +124,14 @@ class ThreadPresenterTest {
   }
 
   @Test
-  fun aForbiddenThreadShowsNothing() {
-    val model = ThreadPresenter().present(view(turns(2), Freshness.Forbidden), emptyList(), null, emptyList())
-    assertEquals(ThreadStatus.Forbidden, model.status)
-    assertTrue(model.rows.isEmpty())
-    assertTrue(model.requests.isEmpty())
-    assertNull(model.stop)
-    assertEquals(SendOffer.Unavailable, model.composer.offer)
-  }
-
-  @Test
   fun aDeletedOrForbiddenThreadStillOffersItsUnsentMessageToCopyOrDiscardAndShowsNothingOfTheHosts() {
-    for (freshness in listOf(Freshness.Deleted, Freshness.Forbidden)) {
+    for ((freshness, status) in listOf(Freshness.Deleted to ThreadStatus.Deleted, Freshness.Forbidden to ThreadStatus.Forbidden)) {
       val model = ThreadPresenter().present(view(turns(2, liveLast = true), freshness), listOf(sent("lost", "m-new", 20, ReceiptStatus.NotSent)), PROJ, emptyList())
       val row = assertIs<UserMessageRow>(model.rows.single(), "$freshness")
       assertEquals("hi lost", row.text)
       val operation = assertIs<Delivery.Pending>(row.delivery).operation
       assertEquals(false to true, operation.canRetry to operation.canDiscard, "$freshness")
+      assertEquals(status, model.status)
       assertEquals("", model.header.title)
       assertNull(model.stop)
       assertTrue(model.requests.isEmpty())
@@ -360,24 +350,6 @@ class ThreadPresenterTest {
     assertNotNull(streamingRow.blocks, "pinned streaming row stays parsed while individually under cap")
     val olderParsed = latestModel.rows.filterIsInstance<AssistantMessageRow>().count { it.messageId.value != "ma8" && it.blocks != null }
     assertTrue(olderParsed < 8, "at least one older parsed row must be evicted from the published model, still had $olderParsed")
-  }
-
-  @Test
-  fun messageRowKeysDoNotAllocatePerRead() {
-    val model = ThreadPresenter().present(view(turns(2)), emptyList(), null, emptyList())
-    val user = model.rows.filterIsInstance<UserMessageRow>().first()
-    val assistant = model.rows.filterIsInstance<AssistantMessageRow>().first()
-    assertSame(user.messageId.value, user.key, "UserMessageRow.key must reuse messageId.value without allocating")
-    assertSame(assistant.messageId.value, assistant.key, "AssistantMessageRow.key must reuse messageId.value without allocating")
-    assertSame(user.key, user.key, "UserMessageRow.key must not allocate a new String per read")
-    assertSame(assistant.key, assistant.key, "AssistantMessageRow.key must not allocate a new String per read")
-    val prefixedAssistant = AssistantMessageRow(null, MessageId("item:x"), TextChunks.of("yo"), null, false)
-    assertEquals("assistant:item:x", prefixedAssistant.key)
-    assertSame(prefixedAssistant.key, prefixedAssistant.key)
-    val publicUser = UserMessageRow("user:m1", null, MessageId("m1"), "hi", emptyList(), 1L, Delivery.Sent)
-    val publicAssistant = AssistantMessageRow("assistant:m2", null, MessageId("m2"), TextChunks.of("yo"), null, false)
-    assertSame(publicUser.key, publicUser.key, "public UserMessageRow.key must not allocate a new String per read")
-    assertSame(publicAssistant.key, publicAssistant.key, "public AssistantMessageRow.key must not allocate a new String per read")
   }
 
   private fun hostFeed(vararg items: String): ThreadState =

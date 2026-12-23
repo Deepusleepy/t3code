@@ -7,18 +7,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
 class DraftsTest {
-  private suspend fun TestScope.paired(): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
-    return rig
-  }
-
   private fun CoreRig.assertStoredAfterKill(ref: ThreadRef, draft: String?, outbox: List<String>) {
     kill()
     val (stored, sent) = stored(ref)

@@ -4,6 +4,7 @@ import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.ThreadStreamValue
 import dev.deepu.fast.core.wire.FrameSink
 import dev.deepu.fast.core.wire.FrameSlicer
+import dev.deepu.fast.core.wire.FrameTags
 import dev.deepu.fast.core.wire.ShellStreamCodec
 import dev.deepu.fast.core.wire.ThreadStreamCodec
 import kotlinx.serialization.json.JsonElement
@@ -26,20 +27,8 @@ class RecordingSink : FrameSink {
     frames.add("defect ${text.substring(start, end)}")
   }
 
-  override fun ping() {
-    frames.add("ping")
-  }
-
-  override fun pong() {
-    frames.add("pong")
-  }
-
-  override fun eof() {
-    frames.add("eof")
-  }
-
-  override fun unknown() {
-    frames.add("unknown")
+  override fun other(tag: Int) {
+    frames.add(if (tag < 0) "unknown" else FrameTags.nameOf(tag).lowercase())
   }
 }
 

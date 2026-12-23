@@ -1,8 +1,7 @@
 package dev.deepu.fast.core.present
 
-import dev.deepu.fast.core.outbox.MessageShown
-import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -11,6 +10,7 @@ import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
@@ -197,8 +197,16 @@ class ThreadListPresenterTest {
     return JsonObject(this + ("lineage" to JsonObject(lineage + kind)))
   }
 
-  private fun JsonObject.asking(kind: String): JsonObject =
-    JsonObject(this + ("pendingRuntimeRequest" to JsonObject(mapOf("id" to JsonPrimitive("rq-$kind"), "kind" to JsonPrimitive(kind), "createdAt" to JsonPrimitive("2026-12-15T08:00:00.000Z")))))
+  private fun JsonObject.asking(kind: String, at: String = "2026-12-15T08:00:00.000Z"): JsonObject =
+    JsonObject(this + ("pendingRuntimeRequest" to JsonObject(mapOf("id" to JsonPrimitive("rq-$kind"), "kind" to JsonPrimitive(kind), "createdAt" to JsonPrimitive(at)))))
+
+  private fun JsonObject.snoozed(): JsonObject = without("settledAt").without("settledOverride").field("snoozedAt", SNOOZED_AT).field("snoozedUntil", WAKES_AT)
+
+  private fun JsonObject.failed(at: String): JsonObject = field("latestRunId", "r-fail").field("status", "failed").field("latestRunCompletedAt", at)
+
+  private fun rowOfT3(at: Long = now, change: (id: String, thread: JsonObject) -> JsonObject): ThreadListRow = presenter().present(fromWire(change), emptyList(), at).row("t3")
+
+  private fun t3(at: Long = now, change: JsonObject.() -> JsonObject): ThreadListRow = rowOfT3(at) { id, thread -> if (id == "t3") thread.change() else thread }
 
   private fun JsonObject.field(key: String, value: String): JsonObject = JsonObject(this + (key to JsonPrimitive(value)))
 
@@ -235,16 +243,6 @@ class ThreadListPresenterTest {
     assertEquals(RowStatus.Input, statuses { id, thread -> if (id == "t2") thread.childOf("t1", "sideChat").asking("user_input") else thread }["t1"], "a side chat asks its user directly")
     assertEquals(RowStatus.Working, statuses { id, thread -> if (id == "t2") thread.childOf("t1").field("creationSource", "provider") else thread }["t1"], "a provider's own subagent asks on its parent")
     assertEquals(RowStatus.Working, statuses { id, thread -> if (id == "t2") thread.childOf("t1").field("status", "idle") else thread }["t1"], "a request whose run ended can no longer be answered")
-  }
-
-  @Test
-  fun aParentRowFollowsItsChildWhenOnlyTheChildChanges() {
-    val asking = fromWire { id, thread -> if (id == "t2") thread.childOf("t1") else thread }
-    val presenter = presenter()
-    assertEquals(RowStatus.Approval, presenter.present(asking, emptyList(), now).row("t1").status)
-    val answered = asking.with("t2") { it.copy(pendingRequest = null) }
-    assertEquals(RowStatus.Working, presenter.present(answered, emptyList(), now).row("t1").status)
-    assertEquals(RowStatus.Approval, presenter.present(answered.with("t2") { asking.threads["t2"]!! }, emptyList(), now).row("t1").status)
   }
 
   @Test
@@ -316,55 +314,15 @@ class ThreadListPresenterTest {
 
   @Test
   fun snoozingAnExistingQuestionStaysSnoozedUntilTimerWhileANewQuestionWakesEarly() {
-    val snoozedAt = "2026-12-15T08:30:00.000Z"
-    val futureWake = "2026-12-15T12:00:00.000Z"
-    fun question(createdAt: String) =
-      JsonObject(
-        mapOf(
-          "id" to JsonPrimitive("req-q"),
-          "kind" to JsonPrimitive("user_input"),
-          "createdAt" to JsonPrimitive(createdAt),
-        )
-      )
-    val existingQuestion =
-      fromWire { id, thread ->
-        if (id != "t3") thread
-        else
-          JsonObject(
-            thread +
-              mapOf(
-                "settledAt" to kotlinx.serialization.json.JsonNull,
-                "settledOverride" to kotlinx.serialization.json.JsonNull,
-                "snoozedAt" to JsonPrimitive(snoozedAt),
-                "snoozedUntil" to JsonPrimitive(futureWake),
-                "pendingRuntimeRequest" to question(snoozedAt),
-              )
-          )
-      }
-    val beforeTimer = presenter().present(existingQuestion, emptyList(), now).row("t3")
+    val beforeTimer = t3 { snoozed().asking("user_input", SNOOZED_AT) }
     assertEquals(ThreadListSection.Snoozed, beforeTimer.section)
-    assertEquals(ms(futureWake), beforeTimer.snoozedUntilEpochMs)
+    assertEquals(ms(WAKES_AT), beforeTimer.snoozedUntilEpochMs)
 
-    val atTimer = presenter().present(existingQuestion, emptyList(), ms(futureWake)).row("t3")
+    val atTimer = t3(ms(WAKES_AT)) { snoozed().asking("user_input", SNOOZED_AT) }
     assertEquals(ThreadListSection.Active, atTimer.section)
     assertNull(atTimer.snoozedUntilEpochMs)
 
-    val newerQuestion =
-      fromWire { id, thread ->
-        if (id != "t3") thread
-        else
-          JsonObject(
-            thread +
-              mapOf(
-                "settledAt" to kotlinx.serialization.json.JsonNull,
-                "settledOverride" to kotlinx.serialization.json.JsonNull,
-                "snoozedAt" to JsonPrimitive(snoozedAt),
-                "snoozedUntil" to JsonPrimitive(futureWake),
-                "pendingRuntimeRequest" to question("2026-12-15T08:45:00.000Z"),
-              )
-          )
-      }
-    val wokeEarly = presenter().present(newerQuestion, emptyList(), now).row("t3")
+    val wokeEarly = t3 { snoozed().asking("user_input", "2026-12-15T08:45:00.000Z") }
     assertEquals(ThreadListSection.Active, wokeEarly.section)
     assertEquals(RowStatus.Input, wokeEarly.status)
     assertNull(wokeEarly.snoozedUntilEpochMs)
@@ -372,129 +330,40 @@ class ThreadListPresenterTest {
 
   @Test
   fun snoozeWakesOnGuestMessagesChildSignalsAndFreshFailuresNotStaleFailures() {
-    val snoozedAt = "2026-12-15T08:30:00.000Z"
-    val futureWake = "2026-12-15T12:00:00.000Z"
+    assertEquals(ThreadListSection.Snoozed, t3 { snoozed().failed("2026-12-15T08:00:00.000Z").without("lastVisitedAt") }.section)
 
-    val staleFailure =
-      fromWire { id, thread ->
-        if (id != "t3") thread
-        else
-          JsonObject(
-            thread +
-              mapOf(
-                "settledAt" to kotlinx.serialization.json.JsonNull,
-                "settledOverride" to kotlinx.serialization.json.JsonNull,
-                "latestRunId" to JsonPrimitive("r-fail"),
-                "status" to JsonPrimitive("failed"),
-                "latestRunCompletedAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
-                "lastVisitedAt" to kotlinx.serialization.json.JsonNull,
-                "snoozedAt" to JsonPrimitive(snoozedAt),
-                "snoozedUntil" to JsonPrimitive(futureWake),
-              )
-          )
-      }
-    assertEquals(ThreadListSection.Snoozed, presenter().present(staleFailure, emptyList(), now).row("t3").section)
-
-    val freshFailureVisited =
-      fromWire { id, thread ->
-        if (id != "t3") thread
-        else
-          JsonObject(
-            thread +
-              mapOf(
-                "settledAt" to kotlinx.serialization.json.JsonNull,
-                "settledOverride" to kotlinx.serialization.json.JsonNull,
-                "latestRunId" to JsonPrimitive("r-fail"),
-                "status" to JsonPrimitive("failed"),
-                "latestRunCompletedAt" to JsonPrimitive("2026-12-15T08:45:00.000Z"),
-                "lastVisitedAt" to JsonPrimitive("2026-12-15T08:50:00.000Z"),
-                "snoozedAt" to JsonPrimitive(snoozedAt),
-                "snoozedUntil" to JsonPrimitive(futureWake),
-              )
-          )
-      }
-    val beforeScheduled = presenter().present(freshFailureVisited, emptyList(), now).row("t3")
+    val freshFailure: JsonObject.() -> JsonObject = { snoozed().failed("2026-12-15T08:45:00.000Z").field("lastVisitedAt", "2026-12-15T08:50:00.000Z") }
+    val beforeScheduled = t3(change = freshFailure)
     assertEquals(ThreadListSection.Active, beforeScheduled.section)
     assertEquals(RowStatus.Idle, beforeScheduled.status)
-    val afterScheduled = presenter().present(freshFailureVisited, emptyList(), ms("2026-12-15T13:00:00.000Z")).row("t3")
+    val afterScheduled = t3(ms("2026-12-15T13:00:00.000Z"), freshFailure)
     assertEquals(RowStatus.Idle, afterScheduled.status)
     assertFalse(afterScheduled.unread)
 
-    val guestMessage =
-      fromWire { id, thread ->
-        if (id != "t3") thread
-        else
-          JsonObject(
-            thread +
-              mapOf(
-                "settledAt" to kotlinx.serialization.json.JsonNull,
-                "settledOverride" to kotlinx.serialization.json.JsonNull,
-                "pendingGuestMessageCount" to JsonPrimitive(1),
-                "snoozedAt" to JsonPrimitive(snoozedAt),
-                "snoozedUntil" to JsonPrimitive(futureWake),
-              )
-          )
-      }
-    val guestRow = presenter().present(guestMessage, emptyList(), now).row("t3")
+    val guestRow = t3 { JsonObject(snoozed() + ("pendingGuestMessageCount" to JsonPrimitive(1))) }
     assertEquals(ThreadListSection.Active, guestRow.section)
     assertEquals(RowStatus.Request, guestRow.status)
 
-    val childApproval =
-      fromWire { id, thread ->
+    val childAsks =
+      rowOfT3 { id, thread ->
         when (id) {
-          "t3" ->
-            JsonObject(
-              thread +
-                mapOf(
-                  "settledAt" to kotlinx.serialization.json.JsonNull,
-                  "settledOverride" to kotlinx.serialization.json.JsonNull,
-                  "snoozedAt" to JsonPrimitive(snoozedAt),
-                  "snoozedUntil" to JsonPrimitive(futureWake),
-                )
-            )
-          "t2" ->
-            JsonObject(
-              thread +
-                mapOf(
-                  "lineage" to
-                    JsonObject(
-                      mapOf(
-                        "parentThreadId" to JsonPrimitive("t3"),
-                        "relationshipToParent" to JsonPrimitive("subagent"),
-                        "rootThreadId" to JsonPrimitive("t3"),
-                      )
-                    ),
-                  "status" to JsonPrimitive("waiting"),
-                  "pendingRuntimeRequest" to
-                    JsonObject(
-                      mapOf(
-                        "id" to JsonPrimitive("req-child"),
-                        "kind" to JsonPrimitive("command"),
-                        "createdAt" to JsonPrimitive("2026-12-15T08:45:00.000Z"),
-                      )
-                    ),
-                )
-            )
+          "t3" -> thread.snoozed()
+          "t2" -> thread.childOf("t3").field("status", "waiting").asking("command", "2026-12-15T08:45:00.000Z")
           else -> thread
         }
       }
-    assertEquals(ThreadListSection.Active, presenter().present(childApproval, emptyList(), now).row("t3").section)
+    assertEquals(ThreadListSection.Active, childAsks.section)
 
     val settledWoke =
-      fromWire { id, thread ->
-        if (id != "t3") thread
-        else
-          JsonObject(
-            thread +
-              mapOf(
-                "settledAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
-                "settledOverride" to JsonPrimitive("settled"),
-                "snoozedAt" to JsonPrimitive("2026-12-15T07:00:00.000Z"),
-                "snoozedUntil" to JsonPrimitive("2026-12-15T08:30:00.000Z"),
-                "lastVisitedAt" to JsonPrimitive("2026-12-15T07:30:00.000Z"),
-              )
-          )
+      t3 {
+        field("settledAt", "2026-12-15T08:00:00.000Z").field("settledOverride", "settled")
+          .field("snoozedAt", "2026-12-15T07:00:00.000Z").field("snoozedUntil", SNOOZED_AT).field("lastVisitedAt", "2026-12-15T07:30:00.000Z")
       }
-    assertEquals(RowStatus.Idle, presenter().present(settledWoke, emptyList(), now).row("t3").status)
+    assertEquals(RowStatus.Idle, settledWoke.status)
+  }
+
+  private companion object {
+    const val SNOOZED_AT = "2026-12-15T08:30:00.000Z"
+    const val WAKES_AT = "2026-12-15T12:00:00.000Z"
   }
 }

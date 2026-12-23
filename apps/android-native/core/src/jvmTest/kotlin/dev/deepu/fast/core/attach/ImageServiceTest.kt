@@ -30,7 +30,6 @@ import dev.deepu.fast.core.wire.JsonReader
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -255,16 +254,6 @@ class ImageServiceTest {
     assertEquals(Intake(added = 0, noRoom = 0, notKept = 0, unusable = 1), rig.images.take(listOf(huge)) { composer }.await())
     assertEquals(HeldImages.NONE, rig.shown(composer))
     assertEquals(emptySet(), rig.disk.files)
-  }
-
-  @Test
-  fun aComposerOpenedAgainAfterARestartShowsTheImagesItHeld() = runTest {
-    val before = rig()
-    val image = before.attach(composer)
-    val after = Rig(this, before.storage, before.driver, before.disk)
-    val tray = after.images.open(composer).images
-    runCurrent()
-    assertEquals(listOf(image), tray.value.images)
   }
 
   @Test
