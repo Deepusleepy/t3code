@@ -1127,7 +1127,7 @@ private constructor(
   }
 
   private fun doubted(isDoubted: Boolean) {
-    for (entry in residents.values) if (entry.attachedEpoch == epoch) entry.owner.doubted(epoch, isDoubted)
+    for (entry in residents.values) entry.owner.doubted(epoch, isDoubted)
     shellOwner.doubted(epoch, isDoubted)
   }
 

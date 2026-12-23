@@ -114,7 +114,7 @@ class HostStream internal constructor(val request: ClientRequest, private val co
   }
 }
 
-/** A narrow network all connections of a host share: what is sent waits until everything sent before it has passed. */
+/** A narrow network as one connection sees it: what is sent waits until everything sent before it on that connection has passed. */
 class SlowLink(private val downBytesPerMs: Int, private val upBytesPerMs: Int, private val nowMs: () -> Long) {
   private var downFreeAtMs = 0L
   private var upFreeAtMs = 0L
@@ -142,8 +142,8 @@ class SlowLink(private val downBytesPerMs: Int, private val upBytesPerMs: Int, p
 class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTransport {
   var latencyMs: Long = 1
 
-  /** With it a socket also takes the two round trips of a real one to open, and every frame the time its bytes need. */
-  var slowLink: SlowLink? = null
+  /** With it a socket also takes the two round trips of a real one to open, and every frame the time its bytes need. Each socket gets its own, so a new one is not held up by what an older one still carries. */
+  var slowLink: (() -> SlowLink)? = null
 
   /** Whether a client that asks for it gets large messages in parts, as every host since late 2026 does. */
   var splitsFrames = true
@@ -253,6 +253,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
       private set
 
     private var ended = false
+    private val link = slowLink?.invoke()
     private val subscriptions = HashMap<String, HostStream>()
 
     internal fun accept() {
@@ -274,7 +275,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
         return false
       }
       onClientWrite?.invoke(text)
-      val passes = slowLink?.up(text.length) ?: 0
+      val passes = link?.up(text.length) ?: 0
       scope.launch {
         delay(latencyMs + passes)
         if (open) receive(text)
@@ -310,7 +311,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
       if (faults.dropped(frame)) return
       val messages = if (splitsFrames && "frameParts=1" in url) text.chunked(PART_CHARS) else listOf(text)
       for ((at, message) in messages.withIndex()) {
-        val passes = slowLink?.down(message.length) ?: 0
+        val passes = link?.down(message.length) ?: 0
         scope.launch {
           delay(latencyMs + faults.extraDelay(frame) + passes)
           if (!ended) listener.onMessage(if (at < messages.lastIndex) "\u001e$message" else message)

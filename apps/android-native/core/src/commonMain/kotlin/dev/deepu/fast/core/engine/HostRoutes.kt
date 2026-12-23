@@ -69,6 +69,8 @@ internal class HostRoutes(
   private val dialing = AtomicReference<Attempt?>(null)
   private val held = AtomicReference<Won?>(null)
 
+  private fun isSaved(origin: Origin) = state.value.routes.any { it.origin == origin.value }
+
   private fun isCurrent(attempt: Attempt) = dialing.load() === attempt || held.load()?.attempt === attempt
 
   override fun networkChanged() {
@@ -180,10 +182,11 @@ internal class HostRoutes(
       }
       val won = attempt.winner.load() ?: throw ConnectFailure(if (attempt.foundNobody) ConnectFailureKind.Unreachable else ConnectFailureKind.Declined)
       currentCoroutineContext().ensureActive()
-      if (dialing.load() !== attempt || won.session.ended.isCompleted || !claim()) throw ConnectFailure(ConnectFailureKind.Unreachable)
+      if (dialing.load() !== attempt || won.session.ended.isCompleted || !isSaved(won.origin) || !claim()) throw ConnectFailure(ConnectFailureKind.Unreachable)
       held.store(won)
       dialing.compareAndSet(attempt, null)
       mark(won.origin.value, RouteState.Active)
+      if (!isSaved(won.origin)) reconnect()
       remember(won.origin.value)
       won.session.ended.invokeOnCompletion {
         if (held.compareAndSet(won, null)) inactive()
@@ -247,7 +250,7 @@ internal class HostRoutes(
         val won = untilOpen { isOpen ->
           val verified = auth.route(origin, alternatives) {
             val winner = attempt.winner.load()
-            isCurrent(attempt) && (winner == null || winner.origin == origin) && state.value.routes.any { it.origin == route.origin }
+            isCurrent(attempt) && (winner == null || winner.origin == origin) && isSaved(origin)
           }
           val session =
             WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, configMemory = configMemory)
@@ -263,6 +266,10 @@ internal class HostRoutes(
           Won(attempt, origin, verified, session)
         }
         if (won != null) {
+          if (!isSaved(origin)) {
+            attempt.foundNobody = true
+            return false
+          }
           if (won.session.ended.isCompleted || !attempt.winner.compareAndSet(null, won)) return false
           pending = null
           return true

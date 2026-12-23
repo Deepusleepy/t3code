@@ -48,6 +48,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -438,6 +439,42 @@ class T3CoreTest {
     assertTrue(mute.connections.isNotEmpty())
     assertEquals(emptyList(), mute.requests.filter { it.tag == "orchestration.dispatchCommand" })
     rig.assertQuiet()
+  }
+
+  @Test
+  fun anAddressRemovedWhileItsHostProvesItselfNeverCarriesTheConnection() = runTest {
+    val rig = CoreRig(this)
+    val away = "https://away.example"
+    var isHomeGone = false
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      if (isHomeGone && url.startsWith("ws://")) throw TransportUnreachable("gone") else rig.host.open(url, headers, listener)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute(away)
+    val screen = rig.screen(rig.ref(1))
+    rig.pass(3_000)
+    val home = rig.host.connections.single { it.open }
+    assertEquals(FakeWorld.ORIGIN, routes.model.value.activeOrigin)
+    isHomeGone = true
+    rig.host.faults.drop { it.connection == home.index }
+    rig.host.faults.delay(500) { it.connection != home.index }
+    rig.pass(1_100)
+    rig.core.touched()
+    rig.pass(300)
+    val spare = rig.host.connections.last()
+    assertTrue(spare.open && spare.url.startsWith("wss://away.example/"))
+    routes.removeRoute(away)
+    rig.pass(1_000)
+    assertEquals(listOf(FakeWorld.ORIGIN), routes.model.value.routes.map { it.origin })
+    assertFalse(spare.open)
+    assertNotEquals(away, routes.model.value.activeOrigin)
+    screen.type("not over the removed address")
+    screen.send()
+    rig.pass(1_000)
+    assertEquals(emptyList(), rig.host.requestsFor("orchestration.dispatchCommand").filter { it.connection != home.index })
   }
 
   @Test

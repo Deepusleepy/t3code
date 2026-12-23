@@ -19,15 +19,15 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
-/** 128 kbit/s each way and 600 ms there and back: a network that works, only slowly. */
+/** 128 kbit/s each way, most often with 600 ms there and back: a network that works, only slowly. */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineSlowNetworkTest {
   private val lifecycle = Trace("lifecycle")
 
-  private fun TestScope.slowRig() =
+  private fun TestScope.slowRig(roundTripMs: Long = 600) =
     EngineRig(this).also {
-      it.host.latencyMs = 300
-      it.host.slowLink = SlowLink(downBytesPerMs = 16, upBytesPerMs = 16) { testScheduler.currentTime }
+      it.host.latencyMs = roundTripMs / 2
+      it.host.slowLink = { SlowLink(downBytesPerMs = 16, upBytesPerMs = 16) { testScheduler.currentTime } }
     }
 
   private suspend fun EngineRig.opened(): Pair<HostThread, ThreadLease> {
@@ -64,9 +64,11 @@ class EngineSlowNetworkTest {
 
   @Test
   fun aHeavyThreadLoadsOnOneConnectionWhileTheUserKeepsTouching() = runTest {
-    for (splits in listOf(true, false)) {
-      val rig = slowRig()
+    for ((splits, roundTripMs) in listOf(true to 600L, true to 50L, false to 600L)) {
+      val network = "with frames in parts: $splits, round trip: $roundTripMs ms"
+      val rig = slowRig(roundTripMs)
       rig.host.splitsFrames = splits
+      if (splits) rig.ackWindow = 4
       val id = ThreadId(HeavyThread.THREAD)
       val heavy = HostThread(id, longThread(rows = 100, id).first)
       rig.threads[id.value] = heavy
@@ -76,8 +78,8 @@ class EngineSlowNetworkTest {
         rig.engine.touched()
         rig.pass(100)
       }
-      assertEquals(1, rig.host.connections.size, "with frames in parts: $splits")
-      assertEquals(Freshness.Current, lease.view.value.freshness, "with frames in parts: $splits")
+      assertEquals(1, rig.host.connections.size, network)
+      assertEquals(Freshness.Current, lease.view.value.freshness, network)
       assertEquals(1, heavy.asks.size)
       rig.assertQuiet()
     }
@@ -110,6 +112,26 @@ class EngineSlowNetworkTest {
     assertTrue(rig.host.connections[0].open)
     assertEquals(1, thread.asks.size)
     assertSameThread(thread.expected(), lease.view.value.live())
+  }
+
+  @Test
+  fun aStallThatEndsWhileTheAppIsAwayLeavesNoThreadBehind() = runTest {
+    val rig = EngineRig(this)
+    val (_, lease) = rig.opened()
+    var stalls = true
+    rig.host.faults.delay(4_000) { stalls && it.tag == "Pong" }
+    rig.host.refuseUpgrades = 503
+    rig.engine.touched()
+    rig.pass(1_600)
+    assertNotEquals(Freshness.Current, lease.view.value.freshness)
+    rig.background()
+    rig.pass(3_000)
+    stalls = false
+    rig.foreground()
+    rig.pass(1_000)
+    assertEquals(listOf(rig.host.connections[0]), rig.host.connections.filter { it.open })
+    assertEquals(LinkState.Online, rig.engine.link.value)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
   }
 
   @Test

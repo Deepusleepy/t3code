@@ -98,7 +98,6 @@ private constructor(
   @Volatile private var unclaimed: Job? = null
   private var parts: StringBuilder? = null
   private var tooMuch = false
-  @Volatile private var sawParts = false
   private var configAskedAtMs = 0L
   private val later = Channel<ServerInfo>(Channel.UNLIMITED)
 
@@ -115,16 +114,16 @@ private constructor(
 
   /**
    * What still has to be uploaded goes before a ping, and what is already on its way down goes before the answer. A host that
-   * sends large messages in parts is heard with each of them, and a part takes about as long as the first answer did. An older
-   * host is not heard before the whole message is here, which on a slow network can be many times that.
+   * sends large messages in parts is heard with each of them. How long a part takes depends on how thin the network is, which a
+   * quick first answer does not tell. An older host is not heard before the whole message is here.
    */
   @OptIn(ExperimentalCoroutinesApi::class)
   override val extraPatienceMs: Long
     get() {
       val uploading = uploadMs(calls.load().values.sumOf { it.chars })
       if (streams.load().values.none { !it.caughtUp }) return uploading
-      val splits = sawParts || (config.isCompleted && !config.isCancelled && config.getCompleted().ackWindow != null)
-      return uploading + if (splits) (2 * firstAnswerMs).coerceAtMost(WHOLE_MESSAGE_MOST_MS) else (40 * firstAnswerMs).coerceIn(WHOLE_MESSAGE_LEAST_MS, WHOLE_MESSAGE_MOST_MS)
+      val splits = config.isCompleted && !config.isCancelled && config.getCompleted().ackWindow != null
+      return uploading + if (splits) PART_MS else (40 * firstAnswerMs).coerceIn(WHOLE_MESSAGE_LEAST_MS, WHOLE_MESSAGE_MOST_MS)
     }
 
   private val config = CompletableDeferred<ServerInfo>()
@@ -150,6 +149,8 @@ private constructor(
     private const val MAX_PARTS_CHARS = 64 * 1024 * 1024
     internal const val MAX_AHEAD_CHARS = 4L * 1024 * 1024
     private const val UNCLAIMED_MS = 2_000L
+    /** A part of 48 KB takes 3 s at 128 kbit/s. */
+    private const val PART_MS = 4_000L
     private const val WHOLE_MESSAGE_LEAST_MS = 5_000L
     private const val WHOLE_MESSAGE_MOST_MS = 30_000L
     private const val QUICK_UPLOAD_CHARS = 1_024
@@ -726,7 +727,6 @@ private constructor(
       }
       return held?.append(text)?.toString() ?: text
     }
-    sawParts = true
     val growing = held ?: StringBuilder().also { parts = it }
     growing.append(text, 1, text.length)
     if (!config.isCompleted && growing.length > MAX_AHEAD_CHARS) {
