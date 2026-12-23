@@ -6,23 +6,13 @@ import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
-import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadStreamValue
-import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
-import dev.deepu.fast.core.present.ActionKind
-import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.Operations
-import dev.deepu.fast.core.present.PresentStep
-import dev.deepu.fast.core.present.ProjectLabel
-import dev.deepu.fast.core.present.Refusal
-import dev.deepu.fast.core.present.ThreadFamily
-import dev.deepu.fast.core.present.ThreadModel
-import dev.deepu.fast.core.present.ThreadPresenter
-import dev.deepu.fast.core.present.VisitProof
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
@@ -39,6 +29,16 @@ import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredPaint
+import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.Operations
+import dev.deepu.fast.core.present.PresentStep
+import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.ThreadFamily
+import dev.deepu.fast.core.present.ThreadLabel
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadPresenter
+import dev.deepu.fast.core.present.VisitProof
 import dev.deepu.fast.core.reduce.Rejection
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
@@ -71,6 +71,9 @@ internal sealed interface ThreadMessage {
   class ControlAnswered(val key: ControlKey, val operation: OperationId, val kind: ActionKind, val result: ControlResult?) : ThreadMessage
 
   data object LoadOlder : ThreadMessage
+
+  /** The connection changed, which a thread that never had a stream shows as its own state. */
+  data object LinkMoved : ThreadMessage
 
   class FillLoaded(val gen: Long, val cursor: String, val page: HistoryPage, val chars: Int) : ThreadMessage
 
@@ -112,7 +115,7 @@ internal sealed interface ThreadMessage {
 
   class Parsed(val key: String, val source: TextChunks, val doc: StreamingMarkdown?) : ThreadMessage
 
-  class Project(val label: ProjectLabel?) : ThreadMessage
+  class Label(val label: ThreadLabel?) : ThreadMessage
 
   class Family(val family: ThreadFamily) : ThreadMessage
 
@@ -160,7 +163,7 @@ internal class BaseAsk(val attempt: Long, val gen: Long, val seq: Seq)
 internal class PreparedPaint(
   val paint: Paint,
   val freshness: Freshness,
-  val project: ProjectLabel?,
+  val label: ThreadLabel?,
   val family: ThreadFamily,
   val receipts: List<Receipt>,
   val modelOwner: Any,
@@ -174,9 +177,9 @@ internal class ThreadOwner(
   val thread: ThreadId,
   parts: EngineParts,
   private val outbox: Outbox,
-  initialProject: ProjectLabel? = null,
-  initialFamily: ThreadFamily = ThreadFamily.None,
-  private val initialFreshness: Freshness = Freshness.Stale(StaleReason.Paused),
+  private val linkFreshness: () -> Freshness,
+  initialLabel: ThreadLabel?,
+  initialFamily: ThreadFamily,
   initialPaint: PreparedPaint? = null,
   sharedModelOwner: Any? = null,
 ) :
@@ -191,14 +194,14 @@ internal class ThreadOwner(
   val view: StateFlow<ThreadView> = published.asStateFlow()
 
   val modelOwner = initialPaint?.modelOwner ?: sharedModelOwner ?: Any()
-  private val models = MutableStateFlow(initialPaint?.model ?: ThreadPresenter.opening(modelOwner))
+  private val models = MutableStateFlow(initialPaint?.model ?: ThreadPresenter.opening(modelOwner, initialLabel, initialFamily))
   val model: StateFlow<ThreadModel> = models.asStateFlow()
   private var presenter: ThreadPresenter? = initialPaint?.presenter
   private var allFast = true
   private var presentAsked = false
   private var paintArrived = false
   private var attachedOnce = false
-  private var project: ProjectLabel? = initialPaint?.project ?: initialProject
+  private var label: ThreadLabel? = initialPaint?.label ?: initialLabel
   private var family: ThreadFamily = initialPaint?.family ?: initialFamily
   private var threadReceipts: List<Receipt> = initialPaint?.receipts ?: emptyList()
   private var visitRefusals: List<VisitRefusal> = emptyList()
@@ -311,6 +314,7 @@ internal class ThreadOwner(
         visits.opened(message.lease)
         val held = presenter ?: newPresenter()
         held.leased(published.value.state)
+        changed = true
       }
       ThreadMessage.Present -> presentAsked = false
       is ThreadMessage.Presented -> {
@@ -334,9 +338,9 @@ internal class ThreadOwner(
           if (isLeased) reportPresentedBytes(held, force = false)
         }
       }
-      is ThreadMessage.Project ->
-        if (message.label != project) {
-          project = message.label
+      is ThreadMessage.Label ->
+        if (message.label != label) {
+          label = message.label
           presenter?.invalidate()
         }
       is ThreadMessage.Family ->
@@ -358,10 +362,12 @@ internal class ThreadOwner(
         presenter?.submitted(message.operation)
         message.refusal?.let { refused(message.operation, ActionKind.Send, it) }
       }
+      ThreadMessage.LinkMoved -> changed = true
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> {
         showPaint(message.paint)
         paintAnswered()
+        changed = true
       }
       is ThreadMessage.BaseLoaded -> {
         if (message.failure == BaseMismatch.Unreadable || message.failure == BaseMismatch.Resource) parts.toEngine(EngineMessage.BaseUnusable(thread))
@@ -483,6 +489,7 @@ internal class ThreadOwner(
       if (prev.state === nextState && prev.source == nextSource && prev.freshness == nextFreshness && prev.controls === controls.outcomes && prev.currentOn == subscription.currentOn) {
         if (presentChanges == Changes.Freshness) presentChanges = Changes.None
       } else {
+        if (prev.freshness != nextFreshness) presenter?.invalidate()
         published.value = ThreadView(++revision, nextState, nextSource, nextFreshness, controls.outcomes, subscription.currentOn)
       }
       if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
@@ -501,7 +508,7 @@ internal class ThreadOwner(
     val held = presenter ?: return
     val fast = allFast
     allFast = true
-    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, project, refusals, family)) {
+    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, label, refusals, family)) {
       is PresentStep.Publish -> {
         publish(step.model)
         reportPresentedBytes(held, force = false)
@@ -582,7 +589,11 @@ internal class ThreadOwner(
 
   private fun effectiveFreshness(): Freshness {
     val sub = subscription.freshness
-    return if (subscription.state == null && paint != null && isLeased && !attachedOnce && sub == Freshness.Stale(StaleReason.Paused)) initialFreshness else sub
+    return when {
+      subscription.state != null || attachedOnce || !isLeased || sub != Freshness.Stale(StaleReason.Paused) -> sub
+      paint == null && !paintAnswered -> Freshness.Syncing
+      else -> linkFreshness()
+    }
   }
 
   private fun showPaint(stored: Paint?) {

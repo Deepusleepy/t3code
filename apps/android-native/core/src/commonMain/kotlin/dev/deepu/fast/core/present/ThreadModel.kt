@@ -54,7 +54,11 @@ data class ThreadHeader(
   val worktreePath: String? = null,
   val runtime: RuntimeMode? = null,
   val plan: Boolean = false,
-)
+) {
+  /** Whether this device has read the thread at all, which one with no messages has too. */
+  val isLoaded: Boolean
+    get() = runtime != null
+}
 
 enum class ThreadWorkspace {
   /** The project's own folder. */
@@ -69,7 +73,8 @@ enum class ThreadWorkspace {
   Worktree,
 }
 
-data class ProjectLabel(val title: String, val root: String)
+/** What the thread list says about a thread, which is all there is until the thread itself is read. */
+data class ThreadLabel(val title: String, val project: String?, val root: String?)
 
 enum class OlderHistory { None, Available, Loading, Failed }
 
