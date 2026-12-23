@@ -42,13 +42,33 @@ tasks.withType<Test>().configureEach {
   } else {
     filter.excludeTestsMatching("*SyncBenchmarkTest")
   }
-  if (providers.gradleProperty("bench").isPresent) {
+}
+
+val benches = listOf("*PerfTest", "*BenchTest", "*BudgetTest")
+val benchesOverSeededHost = listOf("*TimeToCurrentBenchTest", "*ReconnectBenchTest", "*ProofBenchTest", "*AheadBenchTest")
+
+tasks.named<Test>("jvmTest") {
+  maxParallelForks = 3
+  benches.forEach(filter::excludeTestsMatching)
+}
+
+fun registerBench(name: String, what: String, select: TestFilter.() -> Unit) =
+  tasks.register<Test>(name) {
+    group = "verification"
+    description = what
+    val tests = kotlin.jvm().compilations.getByName("test")
+    testClassesDirs = tests.output.classesDirs
+    classpath = tests.output.allOutputs + tests.runtimeDependencyFiles!!
+    filter.select()
     systemProperty("fast.benchRounds", providers.gradleProperty("benchRounds").getOrElse("1"))
     outputs.upToDateWhen { false }
-  } else {
-    filter.excludeTestsMatching("*PerfTest")
-    filter.excludeTestsMatching("*BaselineTest")
-    filter.excludeTestsMatching("*BenchTest")
-    filter.excludeTestsMatching("*BudgetTest")
+    outputs.cacheIf { false }
   }
+
+registerBench("hostBench", "Benches over a seeded host. They mostly wait and gate on counts, so they can run beside other work.") {
+  benchesOverSeededHost.forEach(::includeTestsMatching)
+}
+registerBench("timedBench", "Benches with time and memory limits. Run them alone.") {
+  benches.forEach(::includeTestsMatching)
+  benchesOverSeededHost.forEach(::excludeTestsMatching)
 }
