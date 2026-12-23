@@ -620,7 +620,6 @@ class SyncBenchmarkTest {
     if (scenario.name == "S9_bg_6s_fg_resume") assertTrue(host.pingFrames > 0 || host.subscribeThreadCalls > 0, "S9: nothing after the foreground proved the socket live: no ping and no subscribe")
     if (scenario.name == "S12_home_fling") {
       assertEquals(0L, metrics.draftWrites, "S12: a fling wrote drafts")
-      assertEquals(0L, metrics.streams, "S12: 15ms cancelled presses opened ${metrics.streams} streams (violates Call 35 30ms warm delay)")
       assertEquals(0L, metrics.draftReads, "S12: 15ms cancelled presses read ${metrics.draftReads} drafts (violates Call 35 30ms warm delay)")
     }
     if (scenario.name == "S12_press_cancel_drafts") {

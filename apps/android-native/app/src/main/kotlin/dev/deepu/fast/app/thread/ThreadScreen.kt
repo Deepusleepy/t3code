@@ -185,7 +185,7 @@ fun ThreadScreen(
                 .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
               Place(model.header, hostLabel)
               Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
+                if (model.rows.isEmpty()) ThreadEmpty(model.status, isLoaded = model.header.isLoaded, Modifier.align(Alignment.Center))
                 Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize(), isCurrent = model.status == ThreadStatus.Current)
                 ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
                 ActionBar(core, Modifier.align(Alignment.BottomCenter).padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
@@ -279,12 +279,13 @@ private val CATCHING_UP = setOf(ThreadStatus.Opening, ThreadStatus.Syncing, Thre
 internal const val CATCHES_UP_SILENTLY_MS = 1_500L
 
 @Composable
-private fun ThreadEmpty(status: ThreadStatus, modifier: Modifier) {
+private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modifier) {
   when (status) {
     ThreadStatus.Opening, ThreadStatus.Syncing, ThreadStatus.Retrying, ThreadStatus.Recovering ->
       EmptyState("Loading messages", "Reading this conversation from the environment.", modifier)
     ThreadStatus.Current, ThreadStatus.Paused, ThreadStatus.Offline ->
-      EmptyState("No conversation yet", "Ask the agent to inspect the repo, run a command, or continue the active thread.", modifier)
+      if (isLoaded) EmptyState("No conversation yet", "Ask the agent to inspect the repo, run a command, or continue the active thread.", modifier)
+      else EmptyState("Messages not cached", "Reconnect this environment to load the conversation.", modifier)
     ThreadStatus.Deleted, ThreadStatus.Forbidden, ThreadStatus.Failed, ThreadStatus.Unpaired ->
       EmptyState(Words.status(status).orEmpty(), "Go back to the thread list.", modifier)
   }

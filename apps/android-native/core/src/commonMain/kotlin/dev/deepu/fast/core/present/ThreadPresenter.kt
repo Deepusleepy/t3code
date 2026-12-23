@@ -229,14 +229,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     inPlace: Boolean,
     leased: Boolean,
     receipts: Collection<Receipt>,
-    project: ProjectLabel?,
+    label: ThreadLabel?,
     refusals: List<OperationModel>,
     family: ThreadFamily = ThreadFamily.None,
   ): PresentStep {
     if (!leased || trimmed) {
       val freshness = view.freshness
       if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) {
-        return PresentStep.Publish(present(view, receipts, project, refusals, family))
+        return PresentStep.Publish(present(view, receipts, label, refusals, family))
       }
       if (!changes.isEmpty || dirtyCount > 0 || needsDerive || unslotted) {
         stale = true
@@ -254,14 +254,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       if (!contentPatch) needsDerive = true
       return PresentStep.DeferToPool
     }
-    if (needsDerive || !contentPatch) return PresentStep.Publish(present(view, receipts, project, refusals, family))
+    if (needsDerive || !contentPatch) return PresentStep.Publish(present(view, receipts, label, refusals, family))
     var model: ThreadModel? = null
     if (windowMoved) {
       windowMoved = false
       model = applyWindow(view)
     }
     if (dirtyCount > 0 && hasCredit) model = patch(view) ?: model
-    if (needsDerive) model = present(view, receipts, project, refusals, family)
+    if (needsDerive) model = present(view, receipts, label, refusals, family)
     return model?.let(PresentStep::Publish) ?: PresentStep.Unchanged
   }
 
@@ -537,7 +537,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     clearDirty()
   }
 
-  fun present(view: ThreadView, receipts: Collection<Receipt>, project: ProjectLabel?, refusals: List<OperationModel>, family: ThreadFamily = ThreadFamily.None): ThreadModel {
+  fun present(view: ThreadView, receipts: Collection<Receipt>, label: ThreadLabel?, refusals: List<OperationModel>, family: ThreadFamily = ThreadFamily.None): ThreadModel {
     derives++
     needsDerive = false
     stale = false
@@ -573,7 +573,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       ThreadModel(
         revision = 0,
         status = status,
-        header = if (blocked) NO_HEADER else header(state, project, family),
+        header = if (blocked) NO_HEADER else header(state, label, family),
         rows = rows,
         older = if (shows) older(state) else OlderHistory.None,
         stop = stop,
@@ -853,11 +853,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return QueueModel(messages, held, controls.resume)
   }
 
-  private fun header(state: ThreadState?, project: ProjectLabel?, family: ThreadFamily): ThreadHeader {
-    val meta = state?.meta ?: return ThreadHeader("", project?.title, null, null, family, projectRoot = project?.root)
+  private fun header(state: ThreadState?, label: ThreadLabel?, family: ThreadFamily): ThreadHeader {
+    val meta = state?.meta ?: return listed(label, family)
     return ThreadHeader(
-      meta.title, project?.title, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null }, family,
-      projectRoot = project?.root, branch = meta.branch, workspace = runs(state).workspace(state.meta), worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
+      meta.title, label?.project, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null }, family,
+      projectRoot = label?.root, branch = meta.branch, workspace = runs(state).workspace(state.meta), worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
     )
   }
 
@@ -920,11 +920,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     fun ended(prior: ThreadModel): ThreadModel =
       ThreadModel(Revisions.next(), ThreadStatus.Unpaired, prior.header, prior.rows, OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, null, prior.owner, null)
 
+    private fun listed(label: ThreadLabel?, family: ThreadFamily) = ThreadHeader(label?.title.orEmpty(), label?.project, null, null, family, projectRoot = label?.root)
+
     fun unbound(status: ThreadStatus): ThreadModel =
       ThreadModel(Revisions.next(), status, NO_HEADER, emptyList(), OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, null, Any(), null)
 
-    fun opening(owner: Any): ThreadModel =
-      ThreadModel(0, ThreadStatus.Opening, NO_HEADER, emptyList(), OlderHistory.None, null, emptyList(), SEND, emptyList(), QueueModel.EMPTY, null, owner, null)
+    fun opening(owner: Any, label: ThreadLabel?, family: ThreadFamily): ThreadModel =
+      ThreadModel(0, ThreadStatus.Opening, listed(label, family), emptyList(), OlderHistory.None, null, emptyList(), SEND, emptyList(), QueueModel.EMPTY, null, owner, null)
 
     fun status(freshness: Freshness, state: ThreadState?): ThreadStatus =
       when (freshness) {

@@ -39,7 +39,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ThreadPresenterTest {
-  private val PROJ = ProjectLabel("Proj", "/work/proj")
+  private val PROJ = ThreadLabel("Listed", "Proj", "/work/proj")
 
   private fun view(state: ThreadState?, freshness: Freshness = Freshness.Current, controls: Map<OperationId, ControlOutcome> = emptyMap()) =
     ThreadView(1, state, ViewSource.Live, freshness, controls, 7)
@@ -121,6 +121,13 @@ class ThreadPresenterTest {
     assertEquals(listOf("mu1", "m-new"), model.rows.filterIsInstance<UserMessageRow>().map { it.key }.filter { it == "mu1" || it == "m-new" })
     assertEquals(listOf(OperationId("waiting")), model.rows.mapNotNull { ((it as? UserMessageRow)?.delivery as? Delivery.Pending)?.operation?.id })
     assertEquals("m-new", model.rows.last().key)
+  }
+
+  @Test
+  fun aThreadThisDeviceNeverReadHasItsNameFromTheListAndIsNotTakenForAnEmptyOne() {
+    val unread = ThreadPresenter().present(view(null, Freshness.Stale(StaleReason.Offline)), emptyList(), PROJ, emptyList())
+    assertEquals("Listed" to false, unread.header.title to unread.header.isLoaded)
+    assertTrue(ThreadPresenter().present(view(turns(0), Freshness.Stale(StaleReason.Offline)), emptyList(), PROJ, emptyList()).header.isLoaded)
   }
 
   @Test

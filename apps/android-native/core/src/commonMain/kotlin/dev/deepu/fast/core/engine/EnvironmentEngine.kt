@@ -33,10 +33,10 @@ import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.HostThreads
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.ThreadFamily
+import dev.deepu.fast.core.present.ThreadLabel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.runtime.Front
@@ -235,7 +235,7 @@ private constructor(
   }
 
   private class Entry(val owner: ThreadOwner) {
-    var project: ProjectLabel? = null
+    var label: ThreadLabel? = null
     var family: ThreadFamily = ThreadFamily.None
     var idleSinceMs = 0L
     var bytes = 0L
@@ -487,7 +487,7 @@ private constructor(
     }
 
   private fun preparePaint(thread: ThreadId, paint: Paint, modelOwner: Any): PreparedPaint {
-    val project = projectOf(thread)
+    val label = labelOf(thread)
     val family = familyOf(thread)
     val freshness = initialPaintFreshness()
     val receipts = outbox.receipts.value.values.filter { it.thread == thread }
@@ -496,8 +496,8 @@ private constructor(
     presenter.lane = { needsLane = true }
     presenter.leased(paint.state)
     val view = ThreadView(1, paint.state, ViewSource.Paint, freshness, emptyMap(), Subscription.NO_SESSION)
-    val model = presenter.present(view, receipts, project, emptyList(), family)
-    return PreparedPaint(paint, freshness, project, family, receipts, modelOwner, presenter, model, needsLane)
+    val model = presenter.present(view, receipts, label, emptyList(), family)
+    return PreparedPaint(paint, freshness, label, family, receipts, modelOwner, presenter, model, needsLane)
   }
 
   fun open(thread: ThreadId): ThreadLease? {
@@ -513,7 +513,7 @@ private constructor(
       val created = owner == null
       val prepared = if (created) slot?.preparedOrNull() else null
       if (owner == null) {
-        owner = ThreadOwner(thread, parts, outbox, projectOf(thread), familyOf(thread), initialPaintFreshness(), prepared, slot?.modelOwner)
+        owner = ThreadOwner(thread, parts, outbox, labelOf(thread), familyOf(thread), initialPaintFreshness(), prepared, slot?.modelOwner)
         if (slot?.isCancelled == false) owner.markPaintAsked()
         if (!threads.compareAndSet(current, current + (thread to owner))) {
           owner.discard()
@@ -751,8 +751,8 @@ private constructor(
     if (isNew && owner.thread !in forbidden.load()) owner.preloadPaint()
     owner.post(ThreadMessage.Opened(lease))
     residents[owner.thread]?.let { entry ->
-      entry.project = projectOf(owner.thread)
-      owner.post(ThreadMessage.Project(entry.project))
+      entry.label = labelOf(owner.thread)
+      owner.post(ThreadMessage.Label(entry.label))
       entry.family = familyOf(owner.thread)
       owner.post(ThreadMessage.Family(entry.family))
     }
@@ -923,10 +923,10 @@ private constructor(
         ahead?.look()
         for (entry in residents.values) {
           if (!entry.owner.isLeased) continue
-          val label = projectOf(entry.owner.thread)
-          if (label != entry.project) {
-            entry.project = label
-            entry.owner.post(ThreadMessage.Project(label))
+          val label = labelOf(entry.owner.thread)
+          if (label != entry.label) {
+            entry.label = label
+            entry.owner.post(ThreadMessage.Label(label))
           }
           val family = familyOf(entry.owner.thread)
           if (family != entry.family) {
@@ -1039,10 +1039,11 @@ private constructor(
 
   private fun familyOf(thread: ThreadId): ThreadFamily = shellOwner.asks.at(shellOwner.view.value.state?.threads).family(config.owner.env, thread)
 
-  private fun projectOf(thread: ThreadId): ProjectLabel? {
+  private fun labelOf(thread: ThreadId): ThreadLabel? {
     val state = shellOwner.view.value.state ?: return null
     val summary = state.threads[thread.value] ?: return null
-    return state.projects[summary.projectId.value]?.let { ProjectLabel(it.title, it.workspaceRoot) }
+    val project = state.projects[summary.projectId.value]
+    return ThreadLabel(ChildAsks.titleOf(summary), project?.title, project?.workspaceRoot)
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)

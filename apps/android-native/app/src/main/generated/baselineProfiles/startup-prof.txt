@@ -12829,9 +12829,6 @@ PLdev/deepu/fast/core/engine/ThreadMessage$TrimPresentation;-><init>()V
 PLdev/deepu/fast/core/engine/ThreadMessage$WriteLost;-><clinit>()V
 PLdev/deepu/fast/core/engine/ThreadMessage$WriteLost;-><init>()V
 PLdev/deepu/fast/core/engine/ThreadOwner;-><clinit>()V
-PLdev/deepu/fast/core/engine/ThreadOwner;-><init>(Ljava/lang/String;Ldev/deepu/fast/core/engine/EngineParts;Ldev/deepu/fast/core/outbox/Outbox;Ldev/deepu/fast/core/present/ProjectLabel;Ldev/deepu/fast/core/present/ThreadFamily;Ldev/deepu/fast/core/engine/Freshness;Ldev/deepu/fast/core/engine/PreparedPaint;Ljava/lang/Object;)V
-PLdev/deepu/fast/core/engine/ThreadOwner;-><init>(Ljava/lang/String;Ldev/deepu/fast/core/engine/EngineParts;Ldev/deepu/fast/core/outbox/Outbox;Ldev/deepu/fast/core/present/ProjectLabel;Ldev/deepu/fast/core/present/ThreadFamily;Ldev/deepu/fast/core/engine/Freshness;Ldev/deepu/fast/core/engine/PreparedPaint;Ljava/lang/Object;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
-PLdev/deepu/fast/core/engine/ThreadOwner;-><init>(Ljava/lang/String;Ldev/deepu/fast/core/engine/EngineParts;Ldev/deepu/fast/core/outbox/Outbox;Ldev/deepu/fast/core/present/ProjectLabel;Ldev/deepu/fast/core/present/ThreadFamily;Ldev/deepu/fast/core/engine/Freshness;Ldev/deepu/fast/core/engine/PreparedPaint;Ljava/lang/Object;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/engine/ThreadOwner;->effectiveFreshness()Ldev/deepu/fast/core/engine/Freshness;
 PLdev/deepu/fast/core/engine/ThreadOwner;->finish(Ldev/deepu/fast/core/engine/ThreadMessage;)V
 PLdev/deepu/fast/core/engine/ThreadOwner;->finish(Ljava/lang/Object;)V
@@ -13985,7 +13982,6 @@ PLdev/deepu/fast/core/present/ThreadPresenter$$ExternalSyntheticLambda2;-><init>
 PLdev/deepu/fast/core/present/ThreadPresenter$Companion;-><init>()V
 PLdev/deepu/fast/core/present/ThreadPresenter$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/present/ThreadPresenter$Companion;->ended(Ldev/deepu/fast/core/present/ThreadModel;)Ldev/deepu/fast/core/present/ThreadModel;
-PLdev/deepu/fast/core/present/ThreadPresenter$Companion;->opening(Ljava/lang/Object;)Ldev/deepu/fast/core/present/ThreadModel;
 PLdev/deepu/fast/core/present/ThreadPresenter$Controls;-><init>(Ljava/util/List;Ljava/util/Map;Ljava/util/Map;Ldev/deepu/fast/core/present/OperationModel;Ljava/util/Map;Ljava/util/Set;)V
 PLdev/deepu/fast/core/present/ThreadPresenter$Pending;-><init>(Ljava/util/List;Ljava/util/List;)V
 PLdev/deepu/fast/core/present/ThreadStatus;->$values()[Ldev/deepu/fast/core/present/ThreadStatus;

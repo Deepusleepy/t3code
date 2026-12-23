@@ -6,23 +6,13 @@ import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
-import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadStreamValue
-import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
-import dev.deepu.fast.core.present.ActionKind
-import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.Operations
-import dev.deepu.fast.core.present.PresentStep
-import dev.deepu.fast.core.present.ProjectLabel
-import dev.deepu.fast.core.present.Refusal
-import dev.deepu.fast.core.present.ThreadFamily
-import dev.deepu.fast.core.present.ThreadModel
-import dev.deepu.fast.core.present.ThreadPresenter
-import dev.deepu.fast.core.present.VisitProof
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
@@ -39,6 +29,16 @@ import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredPaint
+import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.Operations
+import dev.deepu.fast.core.present.PresentStep
+import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.ThreadFamily
+import dev.deepu.fast.core.present.ThreadLabel
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadPresenter
+import dev.deepu.fast.core.present.VisitProof
 import dev.deepu.fast.core.reduce.Rejection
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
@@ -112,7 +112,7 @@ internal sealed interface ThreadMessage {
 
   class Parsed(val key: String, val source: TextChunks, val doc: StreamingMarkdown?) : ThreadMessage
 
-  class Project(val label: ProjectLabel?) : ThreadMessage
+  class Label(val label: ThreadLabel?) : ThreadMessage
 
   class Family(val family: ThreadFamily) : ThreadMessage
 
@@ -160,7 +160,7 @@ internal class BaseAsk(val attempt: Long, val gen: Long, val seq: Seq)
 internal class PreparedPaint(
   val paint: Paint,
   val freshness: Freshness,
-  val project: ProjectLabel?,
+  val label: ThreadLabel?,
   val family: ThreadFamily,
   val receipts: List<Receipt>,
   val modelOwner: Any,
@@ -174,7 +174,7 @@ internal class ThreadOwner(
   val thread: ThreadId,
   parts: EngineParts,
   private val outbox: Outbox,
-  initialProject: ProjectLabel? = null,
+  initialLabel: ThreadLabel? = null,
   initialFamily: ThreadFamily = ThreadFamily.None,
   private val initialFreshness: Freshness = Freshness.Stale(StaleReason.Paused),
   initialPaint: PreparedPaint? = null,
@@ -191,14 +191,14 @@ internal class ThreadOwner(
   val view: StateFlow<ThreadView> = published.asStateFlow()
 
   val modelOwner = initialPaint?.modelOwner ?: sharedModelOwner ?: Any()
-  private val models = MutableStateFlow(initialPaint?.model ?: ThreadPresenter.opening(modelOwner))
+  private val models = MutableStateFlow(initialPaint?.model ?: ThreadPresenter.opening(modelOwner, initialLabel, initialFamily))
   val model: StateFlow<ThreadModel> = models.asStateFlow()
   private var presenter: ThreadPresenter? = initialPaint?.presenter
   private var allFast = true
   private var presentAsked = false
   private var paintArrived = false
   private var attachedOnce = false
-  private var project: ProjectLabel? = initialPaint?.project ?: initialProject
+  private var label: ThreadLabel? = initialPaint?.label ?: initialLabel
   private var family: ThreadFamily = initialPaint?.family ?: initialFamily
   private var threadReceipts: List<Receipt> = initialPaint?.receipts ?: emptyList()
   private var visitRefusals: List<VisitRefusal> = emptyList()
@@ -334,9 +334,9 @@ internal class ThreadOwner(
           if (isLeased) reportPresentedBytes(held, force = false)
         }
       }
-      is ThreadMessage.Project ->
-        if (message.label != project) {
-          project = message.label
+      is ThreadMessage.Label ->
+        if (message.label != label) {
+          label = message.label
           presenter?.invalidate()
         }
       is ThreadMessage.Family ->
@@ -501,7 +501,7 @@ internal class ThreadOwner(
     val held = presenter ?: return
     val fast = allFast
     allFast = true
-    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, project, refusals, family)) {
+    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, label, refusals, family)) {
       is PresentStep.Publish -> {
         publish(step.model)
         reportPresentedBytes(held, force = false)
