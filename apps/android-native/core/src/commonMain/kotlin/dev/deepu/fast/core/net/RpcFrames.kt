@@ -5,6 +5,7 @@ import dev.deepu.fast.core.wire.JsonWriter
 import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.WireFault
 import dev.deepu.fast.core.wire.readMembers
+import dev.deepu.fast.core.wire.stringOrSkipped
 
 sealed interface ExitResult {
   data class Failure(val causes: List<FailureCause>) : ExitResult
@@ -102,8 +103,6 @@ object RpcFrames {
     }
     return FailureCause.Fail(tag, causeTag ?: causeName, raw)
   }
-
-  private fun JsonReader.stringOrSkipped(): String? = if (isString()) readString() else null.also { skipValue() }
 
   fun request(id: String, tag: String, payloadJson: String): String =
     buildString(payloadJson.length + tag.length + id.length + 52) {
