@@ -164,6 +164,10 @@ data class RequestRecord(val shown: RequestShown, val item: TurnItem?)
 /** `orchestration.dispatchCommand` payloads, byte-stable for a given command and ids. */
 object CommandWire {
   const val DISPATCH = "orchestration.dispatchCommand"
+
+  /** The host refuses a message with more characters. */
+  const val MAX_TEXT_CHARS = 120_000
+
   private const val IMAGE = ImageRules.WIRE_TYPE
 
   fun message(command: MessageCommand, commandId: String, messageId: String): String =
