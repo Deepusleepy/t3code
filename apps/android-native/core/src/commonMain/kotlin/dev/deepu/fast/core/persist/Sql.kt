@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.persist
 
+import androidx.sqlite.SQLITE_DATA_INTEGER
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.execSQL
@@ -76,21 +77,24 @@ internal class Sql(private val connection: SQLiteConnection) {
     run(sql, args) { if (it.step()) row(it) else null }
 
   /**
-   * Every row of [from] whole, however long a cell of it is. Android hands a row over through a window of 2 MB and throws on a
-   * larger one, so a long cell is left out of its row and comes in parts.
+   * Every row of [from] whole, however long its [long] columns are. Android hands a row over through a window of 2 MB and throws
+   * on a larger one, so a long cell is left out of its row and comes in parts.
    */
-  fun <T> queryWhole(columns: String, from: String, vararg args: Any?, row: (SQLiteStatement) -> T): List<T> {
+  fun <T> queryWhole(columns: String, long: String, from: String, vararg args: Any?, row: (SQLiteStatement) -> T): List<T> {
     val cells = columns.split(", ")
-    val sizes = cells.map { "CASE typeof($it) WHEN 'text' THEN length(CAST($it AS BLOB)) ELSE length($it) END" }
-    val most = PART_BYTES / cells.size
-    val select = "SELECT ${cells.indices.joinToString { "CASE WHEN ${sizes[it]} <= $most THEN ${cells[it]} END, ${sizes[it]}" }} FROM $from"
+    val growing = long.split(", ").associateBy(cells::indexOf)
+    val cellsOrSizes = cells.mapIndexed { index, cell ->
+      if (index !in growing) return@mapIndexed cell
+      val size = "CASE typeof($cell) WHEN 'text' THEN length(CAST($cell AS BLOB)) ELSE length($cell) END"
+      "CASE WHEN $size > ${PART_BYTES / growing.size} THEN $size ELSE $cell END"
+    }
     fun read(inParts: Boolean): List<T>? =
-      run(select, args) { statement ->
+      run("SELECT ${cellsOrSizes.joinToString()} FROM $from", args) { statement ->
         val out = ArrayList<T>()
         while (statement.step()) {
-          val long = cells.indices.filter { statement.getLong(it * 2 + 1) > most }
+          val long = growing.filterKeys { statement.getColumnType(it) == SQLITE_DATA_INTEGER }
           if (long.isNotEmpty() && !inParts) return null
-          out.add(row(WholeRow(statement, long.associateWith { cell(cells[it], from, args, out.size, statement.getLong(it * 2 + 1).toInt()) })))
+          out.add(row(if (long.isEmpty()) statement else WholeRow(statement, long.mapValues { (index, column) -> cell(column, from, args, out.size, statement.getLong(index).toInt()) })))
         }
         out
       }
@@ -145,15 +149,11 @@ internal class Sql(private val connection: SQLiteConnection) {
   }
 }
 
-/** A row of [Sql.queryWhole], where each cell stands beside its size and the [long] ones were read apart. */
+/** A row of [Sql.queryWhole] whose long cells were read apart. */
 private class WholeRow(private val row: SQLiteStatement, private val long: Map<Int, ByteArray>) : SQLiteStatement by row {
-  override fun isNull(index: Int) = index !in long && row.isNull(index * 2)
+  override fun getText(index: Int) = long[index]?.decodeToString() ?: row.getText(index)
 
-  override fun getLong(index: Int) = row.getLong(index * 2)
-
-  override fun getText(index: Int) = long[index]?.decodeToString() ?: row.getText(index * 2)
-
-  override fun getBlob(index: Int) = long[index] ?: row.getBlob(index * 2)
+  override fun getBlob(index: Int) = long[index] ?: row.getBlob(index)
 }
 
 private const val PART_BYTES = 1 shl 20

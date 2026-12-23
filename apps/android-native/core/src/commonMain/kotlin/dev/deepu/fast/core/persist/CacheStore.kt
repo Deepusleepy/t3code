@@ -346,12 +346,12 @@ private constructor(
     if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) null else read { base(owner, thread) }
 
   private fun Sql.paint(owner: Owner, thread: ThreadId): StoredPaint? =
-    queryWhole("paint", "thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { StoredPaint(Blob.adopt(it.getBlob(0)), null) }.firstOrNull()
+    queryWhole("paint", "paint", "thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { StoredPaint(Blob.adopt(it.getBlob(0)), null) }.firstOrNull()
       ?: base(owner, thread)?.let { StoredPaint(it.resume, it) }
 
   private fun Sql.base(owner: Owner, thread: ThreadId): ResumeBase? =
     queryWhole(
-      "r.basis, m.seq, r.resume",
+      "r.basis, m.seq, r.resume", "r.resume",
       "thread_resume r JOIN thread_meta m ON m.env = r.env AND m.gen = r.gen AND m.thread = r.thread WHERE r.env = ? AND r.gen = ? AND r.thread = ?",
       owner.env.value, owner.gen, thread.value,
     ) { ResumeBase(Blob.adopt(it.getBlob(0)), it.getLong(1), Blob.adopt(it.getBlob(2))) }.firstOrNull()
@@ -361,7 +361,7 @@ private constructor(
       onResult(
         runCatching {
           if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) null
-          else reader.queryWhole("basis, state", "shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), Blob.adopt(it.getBlob(1))) }.firstOrNull()
+          else reader.queryWhole("basis, state", "state", "shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), Blob.adopt(it.getBlob(1))) }.firstOrNull()
         }
       )
     }

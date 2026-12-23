@@ -280,8 +280,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
     private const val CACHE_STALE = "cache_stale"
     private const val REGISTRATION_COLUMNS = "env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname"
+    private const val LONG_IN_REGISTRATION = "label, descriptor, nickname"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
+    private const val LONG_IN_OPERATION = "text, payload, reason, shown"
 
     internal suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): Pair<UserStore, UserStartup> {
       val serial = dispatcher.limitedParallelism(1)
@@ -352,10 +354,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
-    val hosts = sql.queryWhole("$REGISTRATION_COLUMNS, facts, config_cache", "registrations ORDER BY added_at, env") { Triple(registration(it), it.text(10), it.text(11)) }
+    val hosts = sql.queryWhole("$REGISTRATION_COLUMNS, facts, config_cache", "$LONG_IN_REGISTRATION, facts, config_cache", "registrations ORDER BY added_at, env") { Triple(registration(it), it.text(10), it.text(11)) }
     val registrations = hosts.map { (registration) -> registration }
     registered.store(registrations)
-    val operations = sql.queryWhole(OPERATION_COLUMNS, "outbox ORDER BY seq", row = ::operation).groupBy { it.env }
+    val operations = sql.queryWhole(OPERATION_COLUMNS, LONG_IN_OPERATION, "outbox ORDER BY seq", row = ::operation).groupBy { it.env }
     return UserStartup(
       cacheStale = CACHE_STALE in meta,
       floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
@@ -366,7 +368,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       configCaches = hosts.mapNotNull { (host, _, cache) -> cache?.let { host.owner.env to it } }.toMap(),
       launchDrafts = sql.launchDrafts(),
       launchLast = sql.queryOne("SELECT env, project, scratch, instance, model FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4)) },
-      threadActions = sql.queryWhole("action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
+      threadActions = sql.queryWhole("action", "action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
     )
   }
 
@@ -431,7 +433,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
 
   /** The host facts last stored for [env], as their wire text. They outlive pairing again and go with the registration. */
-  suspend fun facts(env: EnvironmentId): String? = onStore { queryWhole("facts", "registrations WHERE env = ?", env.value) { it.text(0) }.firstOrNull() }
+  suspend fun facts(env: EnvironmentId): String? = onStore { queryWhole("facts", "facts", "registrations WHERE env = ?", env.value) { it.text(0) }.firstOrNull() }
 
   internal suspend fun saveConfigCache(owner: Owner, configCache: String?): Boolean =
     onStore { update("UPDATE registrations SET config_cache = ? WHERE env = ? AND gen = ?", configCache, owner.env.value, owner.gen) > 0 }
@@ -512,7 +514,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   suspend fun draft(env: EnvironmentId, thread: ThreadId): Draft? =
     onStore {
-      queryWhole("revision, text, sent_revision, sent_op", "drafts WHERE env = ? AND thread = ?", env.value, thread.value) { row ->
+      queryWhole("revision, text, sent_revision, sent_op", "text", "drafts WHERE env = ? AND thread = ?", env.value, thread.value) { row ->
         Draft(row.getLong(0), row.text(1), row.long(2)?.let { SentRevision(it, OperationId(row.getText(3))) })
       }.firstOrNull()
     }
@@ -600,7 +602,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
 
   suspend fun operations(env: EnvironmentId): List<StoredOperation> =
-    onStore { queryWhole(OPERATION_COLUMNS, "outbox WHERE env = ? ORDER BY seq", env.value, row = ::operation) }
+    onStore { queryWhole(OPERATION_COLUMNS, LONG_IN_OPERATION, "outbox WHERE env = ? ORDER BY seq", env.value, row = ::operation) }
 
   internal suspend fun startAttempts(grant: GrantLease, attempts: List<Pair<OperationId, Int>>, firstSentAtMs: Long) =
     through(grant) {
@@ -760,7 +762,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private fun Sql.registered(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
 
   private fun Sql.allRegistrations(): List<Registration> =
-    queryWhole(REGISTRATION_COLUMNS, "registrations ORDER BY added_at, env", row = ::registration)
+    queryWhole(REGISTRATION_COLUMNS, LONG_IN_REGISTRATION, "registrations ORDER BY added_at, env", row = ::registration)
 
   private fun Sql.nextOrder(): Long = queryOne("SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox") { it.getLong(0) } ?: 1L
 
@@ -773,9 +775,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   private fun Sql.registrationOf(env: EnvironmentId): Registration? =
-    queryWhole(REGISTRATION_COLUMNS, "registrations WHERE env = ?", env.value, row = ::registration).firstOrNull()
+    queryWhole(REGISTRATION_COLUMNS, LONG_IN_REGISTRATION, "registrations WHERE env = ?", env.value, row = ::registration).firstOrNull()
 
-  private fun Sql.operationOf(id: OperationId): StoredOperation? = queryWhole(OPERATION_COLUMNS, "outbox WHERE op = ?", id.value, row = ::operation).firstOrNull()
+  private fun Sql.operationOf(id: OperationId): StoredOperation? = queryWhole(OPERATION_COLUMNS, LONG_IN_OPERATION, "outbox WHERE op = ?", id.value, row = ::operation).firstOrNull()
 
   private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft) =
     exec(
@@ -786,8 +788,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.launchDrafts(): List<StoredLaunchDraft> =
     queryWhole(
-      "$LAUNCH_DRAFT_COLUMNS, base, held",
-      "launch_drafts LEFT JOIN (SELECT key, COUNT(*) AS held FROM images WHERE kind = $LAUNCH GROUP BY key) ON key = launch_drafts.id ORDER BY touched_at, id",
+      "$LAUNCH_DRAFT_COLUMNS, base, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id)", "text, sent",
+      "launch_drafts ORDER BY touched_at, id",
     ) { row ->
       StoredLaunchDraft(
         id = row.getText(0),
