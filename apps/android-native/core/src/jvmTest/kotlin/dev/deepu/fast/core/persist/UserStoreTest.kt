@@ -191,6 +191,24 @@ class UserStoreTest {
   }
 
   @Test
+  fun everyRowReadAtStartComesBackWholeHoweverLongAndCostsNoOtherRow() = runTest {
+    val temp = TempStorage()
+    val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
+    val owner = storage.pair("e1").owner
+    val long = "é\u0000🙂".repeat(500_000)
+    storage.user.saveFactsAndConfigCache(owner, long, long)
+    storage.user.keepThreadAction("a1", env, Blob.adopt(long.encodeToByteArray()))
+    for (text in listOf("short", long)) {
+      storage.user.saveLaunchDraft(StoredLaunchDraft(text.take(5), null, null, false, null, null, null, null, null, null, text, "t", "c", "m", text, needsHost = false, tried = false, thrown = false, touchedAtMs = 1))
+    }
+    storage.close()
+    val startup = UserStore.open(CountingDriver(), temp.paths.user, StandardTestDispatcher(testScheduler)).also { it.first.close() }.second
+    assertEquals(setOf("short" to "short", long to long), startup.launchDrafts.map { it.text to it.sent }.toSet())
+    assertEquals(listOf(long, long), listOf(startup.facts[env], startup.configCaches[env]))
+    assertEquals(Blob.adopt(long.encodeToByteArray()), startup.threadActions.single())
+  }
+
+  @Test
   fun forwardMigrationsKeepEarlierData() = runTest {
     val temp = TempStorage()
     val v1 = listOf(Migration(1, listOf("CREATE TABLE notes(text TEXT)", "INSERT INTO notes VALUES ('kept')")))

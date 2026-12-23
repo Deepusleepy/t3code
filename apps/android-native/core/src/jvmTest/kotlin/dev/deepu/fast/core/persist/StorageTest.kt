@@ -5,15 +5,28 @@ import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.TokenBinding
+import dev.deepu.fast.core.engine.Residency
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.net.Blobs
+import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.ShownCard
+import dev.deepu.fast.core.reduce.ShellReducer
+import dev.deepu.fast.core.reduce.ShellReduction
+import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.testing.decodeSnapshot
+import dev.deepu.fast.core.testing.readTestResource
+import dev.deepu.fast.core.testing.shellValues
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -62,7 +75,7 @@ class StorageTest {
     storage.pair("e2")
     storage.user.saveDraft(held(owner), thread, 1, "draft")
     storage.user.submit(NewSubmission(OperationId("op"), held(owner), thread, "m", "text", 2, "c", "{}", 1))
-    storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
+    storage.cache.submit(CacheChange.ThreadBase(owner, thread, 1, Blob.adopt(byteArrayOf(1)), 1, null, Blob.adopt(byteArrayOf(1))))
     storage.cache.flush()
     storage.forgetHost(env)
     assertTrue(storage.clearForgotten(Blobs.NONE) { throw it })
@@ -71,7 +84,7 @@ class StorageTest {
     assertEquals(emptyList(), storage.user.operations(env))
     assertNull(storage.cache.paint(owner, thread))
     assertEquals(1, vault.secrets.size)
-    storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 2, Blob.adopt(byteArrayOf(2))))
+    storage.cache.submit(CacheChange.ThreadBase(owner, thread, 2, Blob.adopt(byteArrayOf(2)), 1, null, Blob.adopt(byteArrayOf(2))))
     storage.cache.flush()
     assertNull(storage.cache.paint(owner, thread), "a late write from the forgotten grant stays out")
     storage.close()
@@ -87,7 +100,7 @@ class StorageTest {
     storage.cache.flush()
     storage.forgetHost(env)
     assertTrue(storage.clearForgotten(Blobs.NONE) { throw it })
-    storage.cache.submit(CacheChange.ThreadPaint(storage.pair("e2").owner, thread, 100, Blob.adopt(byteArrayOf(2))))
+    storage.cache.submit(CacheChange.ThreadBase(storage.pair("e2").owner, thread, 100, Blob.adopt(byteArrayOf(2)), 1, null, Blob.adopt(byteArrayOf(2))))
     storage.cache.flush()
     val kept = listOf("", "-wal").sumOf { File(temp.paths.cache + it).length() }
     assertTrue(kept < 2L * (1 shl 20), "cache.db and its WAL still hold $kept bytes after an 8 MB host was forgotten")
@@ -106,7 +119,7 @@ class StorageTest {
         }
       val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
       val owner = storage.pair("e1").owner
-      storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(9))))
+      storage.cache.submit(CacheChange.ThreadBase(owner, thread, 1, Blob.adopt(byteArrayOf(9)), 1, null, Blob.adopt(byteArrayOf(9))))
       storage.cache.flush()
       assertNotNull(storage.cache.paint(owner, thread))
       storage.close()
@@ -223,6 +236,49 @@ class StorageTest {
     released.release()
     storage.pair("e1")
     assertEquals(1, stops, "a stop runs once")
+    storage.close()
+  }
+
+  /** Both files as the build of 21 December left them. */
+  private fun TempStorage.holdsWhatThePhoneHolds() {
+    for ((file, name) in listOf(paths.user to "user", paths.cache to "cache")) {
+      withConnection(file) { connection -> readTestResource("stores/2026-12-21/$name.sql").lineSequence().filter { it.isNotBlank() }.forEach(connection::execSQL) }
+    }
+  }
+
+  @Test
+  fun everythingTheBuildOnThePhoneStoredIsStillThereAfterTheUpdate() = runTest {
+    val temp = TempStorage().also { it.holdsWhatThePhoneHolds() }
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val startup = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher).also { it.first.close() }.second
+    val storage = temp.open(backgroundScope, dispatcher)
+    val host = assertNotNull(storage.user.registration(env))
+    assertEquals(listOf("Workshop PC", "Desk", "http://192.168.1.20:3773"), listOf(host.label, host.nickname, host.preferred))
+    assertEquals(listOf("https://pc.example:3773", "http://192.168.1.20:3773"), host.routes)
+    assertEquals(emptyList(), storage.user.stagedRefs(), "its secret is not taken for an abandoned one")
+
+    assertEquals(Golden.text("plain/HostConfig"), startup.facts[env])
+    assertEquals("""{"digest":"d1"}""", startup.configCaches[env])
+    val launch = startup.launchDrafts.single()
+    assertEquals(listOf("A new thread, not sent", "p1", "NewWorktree", "main"), listOf(launch.text, launch.project, launch.workspace, launch.base))
+    assertEquals(1, launch.images)
+    assertEquals(StoredLaunchLast("e1", "p1", false, "codex", "gpt-5.4"), startup.launchLast)
+    assertEquals(listOf(Blob.adopt(byteArrayOf(1, 2, 3))), startup.threadActions)
+
+    assertEquals("Half a thought\nwith “quotes” and 漢字 🙂", storage.user.draft(env, thread)?.text)
+    val queued = startup.operations.getValue(env)
+    assertEquals(listOf("o-1" to ReceiptStatus.Saved, "o-2" to ReceiptStatus.Uncertain, "o-3" to ReceiptStatus.Saved), queued.map { it.id.value to it.status })
+    assertEquals(listOf("Queued offline", "Sent, no answer yet", null), queued.map { (it.kind as? OperationKind.Message)?.text })
+    assertEquals("rm -rf build", assertIs<ShownCard.Approval>(ModelBlobs.shown.decode(assertNotNull(queued.last().shown)).card).prompt)
+    assertEquals(listOf("local-1"), storage.user.images(ImageSlot.Sent(env, "m-1")).map { it.id })
+
+    val state = decodeSnapshot(Golden.json("trace/window").getValue("snapshot").toString())
+    assertEquals(Residency.paintTail(state), ModelBlobs.thread.decode(assertNotNull(storage.cache.paint(host.owner, thread))))
+    val base = assertNotNull(storage.cache.resumeBase(host.owner, thread))
+    assertEquals(state.cursor.value, base.seq)
+    assertEquals(state, ModelBlobs.thread.decode(base.resume))
+    val list = (ShellReducer.reduce(null, shellValues("shell/snapshot").first()) as ShellReduction.Applied).state
+    assertEquals(list, ModelBlobs.shell.decode(assertNotNull(storage.cache.shell(host.owner)).state))
     storage.close()
   }
 }

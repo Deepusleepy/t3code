@@ -105,6 +105,11 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     dropped[thread] = last.place
   }
 
+  /** [thread] has a copy again, so what is known of the one it lost counts no more. */
+  fun stored(thread: ThreadId) {
+    dropped -= thread
+  }
+
   fun look() {
     if (!port.isSettled) return
     val now = port.elapsedMs

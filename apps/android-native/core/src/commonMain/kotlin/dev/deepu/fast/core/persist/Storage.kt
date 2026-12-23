@@ -4,8 +4,8 @@ import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.change
 import dev.deepu.fast.core.net.Blobs
-import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -102,13 +102,7 @@ private constructor(
   val user: UserStore,
   val cache: CacheStore,
   val cacheEvents: CacheEventStream,
-  abandoned: List<CredentialRef>,
-  startupOperations: Map<EnvironmentId, List<StoredOperation>>,
-  startupFacts: Map<EnvironmentId, String>,
-  startupConfigCaches: Map<EnvironmentId, String>,
-  startupLaunchDrafts: List<StoredLaunchDraft>,
-  startupLaunchLast: StoredLaunchLast?,
-  startupThreadActions: List<Blob>,
+  startup: UserStartup,
 ) {
   companion object {
     /**
@@ -147,20 +141,22 @@ private constructor(
         }
       val cache =
         try {
-          if (startup.cacheStale) {
-            openedCache.close()
-            files.delete(paths.cache)
-            user.cacheStale.lower()
-            CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, startup.floors, user.cacheStale, budget)
-          } else {
-            CacheStore.attach(driver, paths.cache, openedCache, dispatchers.cacheWriter, scope, events, startup.floors, user.cacheStale, budget)
-          }
+          val current =
+            if (startup.cacheStale) {
+              openedCache.close()
+              files.delete(paths.cache)
+              user.cacheStale.lower()
+              CacheStore.openRaw(driver, paths.cache, files::delete, dispatchers.cacheReader)
+            } else {
+              openedCache
+            }
+          CacheStore.attach(driver, paths.cache, current, dispatchers.cacheWriter, scope, events, startup.floors, user.cacheStale, budget)
         } catch (failure: Throwable) {
           runCatching { openedCache.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDrafts, startup.launchLast, startup.threadActions)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -212,29 +208,14 @@ private constructor(
   private val forgottenRows = HashMap<EnvironmentId, ForgottenRows>()
   private val staging = AtomicReference<Set<CredentialRef>>(emptySet())
   private val leases = AtomicReference<List<GrantLease>>(emptyList())
-  private val abandoned = AtomicReference(abandoned)
-  private val startupOperations = AtomicReference(startupOperations)
-  private val startupFacts = AtomicReference(startupFacts)
-  private val startupConfigCaches = AtomicReference(startupConfigCaches)
-  private val startupThreadActions = AtomicReference(startupThreadActions)
+  private val abandoned = AtomicReference(startup.staged)
+  private val startup = AtomicReference<UserStartup?>(startup)
 
   /** Revisions for every cache change of this process. */
   val cacheRevisions = CacheRevisions()
 
-  internal fun takeOperationsReadAtOpen(): Map<EnvironmentId, List<StoredOperation>> = startupOperations.exchange(emptyMap())
-
-  internal fun takeFactsReadAtOpen(): Map<EnvironmentId, String> = startupFacts.exchange(emptyMap())
-
-  internal fun takeConfigCachesReadAtOpen(): Map<EnvironmentId, String> = startupConfigCaches.exchange(emptyMap())
-
-  /** The launch drafts as user.db held them at open. */
-  internal val launchDraftsAtOpen: List<StoredLaunchDraft> = startupLaunchDrafts
-
-  /** Where the last new thread was made as user.db held it at open, until that host is forgotten. */
-  @Volatile internal var launchLastAtOpen: StoredLaunchLast? = startupLaunchLast
-    private set
-
-  internal fun takeThreadActionsReadAtOpen(): List<Blob> = startupThreadActions.exchange(emptyList())
+  /** What user.db held when it opened. Whoever starts the hosts takes it, so it is not kept after. */
+  internal fun takeStartup(): UserStartup = checkNotNull(startup.exchange(null)) { "the start was already taken" }
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at
@@ -252,10 +233,7 @@ private constructor(
   suspend fun hold(owner: Owner): GrantLease =
     lifecycle.withLock {
       val lease = GrantLease(owner, user.registration(owner.env)?.owner == owner, ::drop)
-      while (true) {
-        val held = leases.load()
-        if (leases.compareAndSet(held, held + lease)) break
-      }
+      leases.change { it + lease }
       lease
     }
 
@@ -280,11 +258,11 @@ private constructor(
   /** A key for a secret no registration names yet. It is on disk first, so whatever is stored under it is found and deleted if the process ends. Ends in [register] or [unstage]. */
   internal suspend fun reserve(): CredentialRef {
     val ref = CredentialRef(newCredentialKey())
-    changeStaging { it + ref }
+    staging.change { it + ref }
     try {
       withContext(NonCancellable) { user.stageCredential(ref) }
     } catch (failure: Exception) {
-      changeStaging { it - ref }
+      staging.change { it - ref }
       throw failure
     }
     return ref
@@ -296,7 +274,7 @@ private constructor(
   /** Deletes what is stored under a key from [reserve], unless a registration took it. */
   internal suspend fun unstage(ref: CredentialRef) {
     if (ref !in staging.load()) return
-    changeStaging { it - ref }
+    staging.change { it - ref }
     withContext(NonCancellable) { release(ref) }
   }
 
@@ -309,17 +287,10 @@ private constructor(
         cache.retire(env, registration.owner.gen)
         registration
       } finally {
-        changeStaging { it - staged }
+        staging.change { it - staged }
         releaseOrphans()
       }
     }
-
-  private inline fun changeStaging(change: (Set<CredentialRef>) -> Set<CredentialRef>) {
-    while (true) {
-      val now = staging.load()
-      if (staging.compareAndSet(now, change(now))) return
-    }
-  }
 
   /**
    * Forgets one host in one commit: its registration, drafts, outbox and images. [launches] replace the launch drafts that
@@ -330,7 +301,6 @@ private constructor(
     lifecycle.withLock {
       revoke(env)
       val belowGen = user.forget(env, launches, fetched)
-      if (launchLastAtOpen?.environment == env.value) launchLastAtOpen = null
       forgottenRows[env] = ForgottenRows(belowGen, cache.retire(env, belowGen))
     }
 
@@ -406,12 +376,7 @@ private constructor(
     }
   }
 
-  private fun drop(lease: GrantLease) {
-    while (true) {
-      val held = leases.load()
-      if (lease !in held || leases.compareAndSet(held, held - lease)) return
-    }
-  }
+  private fun drop(lease: GrantLease) = leases.change { it - lease }
 
   private suspend fun releaseOrphans() {
     for (ref in user.stagedRefs()) if (ref !in staging.load()) release(ref)

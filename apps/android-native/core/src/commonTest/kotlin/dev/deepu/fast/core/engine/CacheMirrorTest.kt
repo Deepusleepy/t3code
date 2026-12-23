@@ -56,9 +56,9 @@ class CacheMirrorTest {
   }
 
   @Test
-  fun aPaintWriteMovesNoCursorAndADeletionRemovesIt() {
+  fun aDeletionRemovesTheCursorOnceItIsOnDisk() {
     val mirror = loaded(a to 60)
-    mirror.submitted(CacheChange.ThreadPaint(owner, a, 5, blob()), Seq(60))
+    mirror.submitted(base(a, 5, 60), Seq(60))
     mirror.event(CacheEvent.Durable(key(a), 5))
     assertEquals(Seq(60), mirror.durable(a))
     mirror.submitted(CacheChange.ThreadDeleted(owner, a, 6), Seq.None)
