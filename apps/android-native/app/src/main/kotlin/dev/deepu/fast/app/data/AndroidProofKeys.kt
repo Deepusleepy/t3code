@@ -11,9 +11,11 @@ import dev.deepu.fast.core.auth.JcaProofKey
 import dev.deepu.fast.core.auth.JcaProofKeys
 import dev.deepu.fast.core.auth.ProofKey
 import dev.deepu.fast.core.auth.ProofKeyLost
+import java.io.IOException
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.PrivateKey
 import java.security.UnrecoverableKeyException
 import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.Dispatchers
@@ -35,8 +37,9 @@ internal class AndroidProofKeys : JcaProofKeys() {
   }
 
   override suspend fun load(alias: String): ProofKey? = withContext(Dispatchers.IO) {
-    val entry = withProofKey { store.getEntry(PREFIX + alias, null) } as? KeyStore.PrivateKeyEntry ?: return@withContext null
-    signingKey(KeyPair(entry.certificate.publicKey, entry.privateKey))
+    val key = withProofKey { store.getKey(PREFIX + alias, null) } as? PrivateKey ?: return@withContext null
+    val certificate = store.getCertificate(PREFIX + alias) ?: throw IOException("The key store did not answer for a key it holds")
+    signingKey(KeyPair(certificate.publicKey, key))
   }
 
   override suspend fun delete(alias: String) = withContext(Dispatchers.IO) { store.deleteEntry(PREFIX + alias) }

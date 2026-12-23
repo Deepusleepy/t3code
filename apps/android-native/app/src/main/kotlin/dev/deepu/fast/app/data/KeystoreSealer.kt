@@ -30,6 +30,7 @@ fun KeystoreSecretVault(noBackupDir: () -> File): SealedSecretVault =
     Log.w("SealedSecretVault", "The vault can't be opened; discarding it so hosts can be paired again", unusable)
   }
 
+/** Its `getEntry` and `containsAlias` say that a key is not there when the key store could not answer. Only `getKey` tells the two apart. */
 internal object AndroidKeyStore {
   val instance: KeyStore by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
 }
@@ -44,7 +45,7 @@ interface SealingKeys {
 }
 
 class AndroidKeystoreKeys(private val alias: String) : SealingKeys {
-  override fun existing(): SecretKey? = (store().getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+  override fun existing(): SecretKey? = store().getKey(alias, null) as? SecretKey
 
   override fun create(): SecretKey {
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
