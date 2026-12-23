@@ -227,7 +227,7 @@ internal object NewThreadPresenter {
   private val LOCAL_ONLY = listOf(WorkspaceMode.Local)
   private val LOCAL_AND_WORKTREE = listOf(WorkspaceMode.Local, WorkspaceMode.NewWorktree)
   private val EMPTY_MESSAGE_ONLY = setOf(StartBlocker.EmptyMessage)
-  private val NO_IMAGE_BLOCKERS = emptySet<StartBlocker>()
+  private val NO_CONTENT_BLOCKERS = emptySet<StartBlocker>()
   private const val TITLE_LIMIT = 50
   private const val LINE_LIMIT = 160
   private const val ANTIGRAVITY = "antigravity"
@@ -314,18 +314,19 @@ internal object NewThreadPresenter {
     val sent = draft.sent
     if (sent != null) {
       val first = sent.initialMessage
-      return blockers(resolved, empty = first == null || (first.text.isBlank() && CommandWire.attachmentList(first.attachments).isEmpty()), NO_IMAGE_BLOCKERS)
+      return blockers(resolved, empty = first == null || (first.text.isBlank() && CommandWire.attachmentList(first.attachments).isEmpty()), NO_CONTENT_BLOCKERS)
     }
     val images = held.images
-    val imageBlockers =
+    val contentBlockers =
       buildSet {
+        if (draft.text.length > CommandWire.MAX_TEXT_CHARS && draft.text.trim().length > CommandWire.MAX_TEXT_CHARS) add(StartBlocker.MessageTooLong)
         if (images.isNotEmpty() && facts != null && !facts.abilities.attachments) add(StartBlocker.ImagesUnsupported)
         if (held.preparing > 0) add(StartBlocker.ImagesPreparing)
         if (held.stored == StoredRead.Reading) add(StartBlocker.ImagesLoading)
         if (images.size > ImageRules.MAX_PER_MESSAGE) add(StartBlocker.TooManyImages)
         if (!ImageRules.fitsOneMessage(images)) add(StartBlocker.ImagesTooLarge)
       }
-    return blockers(resolved, empty = draft.text.isBlank() && images.isEmpty(), imageBlockers)
+    return blockers(resolved, empty = draft.text.isBlank() && images.isEmpty(), contentBlockers)
   }
 
   /**
@@ -555,7 +556,7 @@ internal object NewThreadPresenter {
     return modes.filter { it != RuntimeMode.Unknown }.ifEmpty { ALL_RUNTIMES }
   }
 
-  private fun blockers(resolved: Resolved, empty: Boolean, imageBlockers: Set<StartBlocker>): Set<StartBlocker> {
+  private fun blockers(resolved: Resolved, empty: Boolean, contentBlockers: Set<StartBlocker>): Set<StartBlocker> {
     val hostBlocker =
       when (resolved.host?.link) {
         null -> StartBlocker.NoHost
@@ -572,14 +573,14 @@ internal object NewThreadPresenter {
         WorkspaceDefault.Unreadable -> StartBlocker.WorkspaceDefaultUnreadable
       }
     val noBase = resolved.base.blocker.takeIf { unsettled == null && StartBlocker.WorkspaceUnsupported !in resolved.unsupported }
-    if (hostBlocker == null && !noProject && !noModel && unsettled == null && noBase == null && imageBlockers.isEmpty() && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
+    if (hostBlocker == null && !noProject && !noModel && unsettled == null && noBase == null && contentBlockers.isEmpty() && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
     val out = HashSet<StartBlocker>(resolved.unsupported)
     if (unsettled != null) out += unsettled
     if (noBase != null) out += noBase
     if (hostBlocker != null) out += hostBlocker
     if (noProject) out += StartBlocker.NoProject
     if (noModel) out += StartBlocker.NoModel
-    out += imageBlockers
+    out += contentBlockers
     if (empty) out += StartBlocker.EmptyMessage
     return out
   }

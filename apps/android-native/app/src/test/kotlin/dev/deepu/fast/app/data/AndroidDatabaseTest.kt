@@ -5,6 +5,7 @@ import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.Storage
@@ -17,6 +18,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -66,13 +68,29 @@ class AndroidDatabaseTest {
     storage.close()
   }
 
+  @Test
+  fun aPastedTextLargerThanARowWindowNeverStopsTheAppFromStarting() = runBlocking {
+    open(this).close()
+    val pasted = "printf('%.*c', 5000000, 'a')"
+    val stored = AndroidSQLiteDriver().open(userPath)
+    stored.execSQL("INSERT INTO launch_drafts(id, scratch, text, thread, command, message, needs_host, tried, thrown, touched_at) VALUES ('d1', 0, $pasted, 't-1', 'c-1', 'm-1', 0, 0, 0, 1)")
+    stored.execSQL("INSERT INTO drafts(env, thread, revision, text) VALUES ('e1', 't1', 1, $pasted)")
+    stored.close()
+
+    val storage = open(this)
+    assertTrue(checkNotNull(storage.user.draft(EnvironmentId("e1"), thread)?.text).length > CommandWire.MAX_TEXT_CHARS)
+    storage.close()
+  }
+
   private val thread = ThreadId("t1")
+  private val userPath
+    get() = File(folder.root, "user.db").path
   private val cachePath
     get() = File(folder.root, "cache.db").path
 
   private suspend fun open(scope: CoroutineScope) =
     Storage.open(
-      AndroidSQLiteDriver(), StoragePaths(File(folder.root, "user.db").path, cachePath), { path -> File(path).delete() }, InMemoryVault(),
+      AndroidSQLiteDriver(), StoragePaths(userPath, cachePath), { path -> File(path).delete() }, InMemoryVault(),
       StorageDispatchers(Dispatchers.IO, Dispatchers.IO, Dispatchers.IO), scope, { "credential" },
     )
 }
