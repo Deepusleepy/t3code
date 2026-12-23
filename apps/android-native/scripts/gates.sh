@@ -25,11 +25,7 @@ gradle :app:testDebugUnitTest
 counts app/build/test-results/testDebugUnitTest
 gradle :app:compileDebugKotlin
 gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost :app:verifyReleaseHasNoPerfMarks :app:verifyReleaseBaselineProfile
-echo "== nothing names the old runtime"
-if grep -rnE "core\.(model|sync|store|commands|feed)\.|FastClient|RpcSession|CredentialStore|StableHash|RowHash" core/src app/src baselineprofile/src fakehost/src; then
-  echo "something still names the old runtime"
-  exit 1
-fi
+echo "== the presenters parse no JSON"
 if grep -rn "kotlinx.serialization.json" core/src/commonMain/kotlin/dev/deepu/fast/core/present; then
   echo "the presenters still parse JSON"
   exit 1

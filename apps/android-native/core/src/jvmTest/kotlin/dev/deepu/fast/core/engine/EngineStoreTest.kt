@@ -483,27 +483,8 @@ class EngineStoreTest {
     rig.bounds = bounds
     rig.residents = residents
     val threadId = ThreadId(HeavyThread.THREAD)
-    val medium = "# Heading\n\n" + "Rich markdown paragraph with **bold** and `code()`. ".repeat(60)
-    val base = HeavyThread.conversation(24)
-    val projection = base.getValue("projection") as JsonObject
-    fun fillText(list: JsonArray): JsonArray =
-      JsonArray(
-        list.map { element ->
-          val obj = element as JsonObject
-          val isAsst = (obj["role"] as? JsonPrimitive)?.content == "assistant" || (obj["type"] as? JsonPrimitive)?.content == "assistant_message"
-          if (isAsst) JsonObject(obj + ("text" to JsonPrimitive(medium))) else obj
-        }
-      )
-    val visible =
-      JsonArray(
-        (projection.getValue("visibleTurnItems") as JsonArray).map { element ->
-          val obj = element as JsonObject
-          val item = obj["item"] as? JsonObject
-          if ((item?.get("type") as? JsonPrimitive)?.content == "assistant_message") {
-            JsonObject(obj + ("item" to JsonObject(item + ("text" to JsonPrimitive(medium)))))
-          } else obj
-        }
-      )
+    val snapshot = richConversation()
+    val projection = snapshot.getValue("projection") as JsonObject
     val runs =
       JsonArray(
         (projection.getValue("runs") as JsonArray).map { element ->
@@ -511,19 +492,7 @@ class EngineStoreTest {
           JsonObject(obj + ("status" to JsonPrimitive("completed")))
         }
       )
-    val snapshot =
-      JsonObject(
-        base +
-          ("projection" to
-            JsonObject(
-              projection +
-                ("runs" to runs) +
-                ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
-                ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
-                ("visibleTurnItems" to visible)
-            ))
-      )
-    rig.threads[threadId.value] = HostThread(threadId, snapshot)
+    rig.threads[threadId.value] = HostThread(threadId, JsonObject(snapshot + ("projection" to JsonObject(projection + ("runs" to runs)))))
     rig.start()
     val first = rig.engine.lease(threadId)
     rig.pass(2_000)
@@ -615,38 +584,7 @@ class EngineStoreTest {
     val visitFrame = Regex("""\"type\":\"thread\.visit\",\"commandId\":\"[^\"]*\",\"threadId\":\"[^\"]*\",\"visitedAt\":\"([^\"]+)\"""")
     rig.host.onClientWrite = { frame -> visitFrame.findAll(frame).forEach { visits += it.groupValues[1] } }
     val threadId = ThreadId(HeavyThread.THREAD)
-    val medium = "# Heading\n\n" + "Rich markdown paragraph with **bold** and `code()`. ".repeat(60)
-    val base = HeavyThread.conversation(24)
-    val projection = base.getValue("projection") as JsonObject
-    fun fillText(list: JsonArray): JsonArray =
-      JsonArray(
-        list.map { element ->
-          val obj = element as JsonObject
-          val isAsst = (obj["role"] as? JsonPrimitive)?.content == "assistant" || (obj["type"] as? JsonPrimitive)?.content == "assistant_message"
-          if (isAsst) JsonObject(obj + ("text" to JsonPrimitive(medium))) else obj
-        }
-      )
-    val visible =
-      JsonArray(
-        (projection.getValue("visibleTurnItems") as JsonArray).map { element ->
-          val obj = element as JsonObject
-          val item = obj["item"] as? JsonObject
-          if ((item?.get("type") as? JsonPrimitive)?.content == "assistant_message") {
-            JsonObject(obj + ("item" to JsonObject(item + ("text" to JsonPrimitive(medium)))))
-          } else obj
-        }
-      )
-    val snapshot =
-      JsonObject(
-        base +
-          ("projection" to
-            JsonObject(
-              projection +
-                ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
-                ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
-                ("visibleTurnItems" to visible)
-            ))
-      )
+    val snapshot = richConversation()
     val host = HostThread(threadId, snapshot)
     rig.threads[threadId.value] = host
     rig.start()
@@ -661,7 +599,7 @@ class EngineStoreTest {
     assertEquals(1, visits.size, "initial view sends one visit")
     val initialProof = assertNotNull(first.model.value.proof)
     val later = "2026-12-15T09:30:00.000Z"
-    val lastRun = (projection.getValue("runs") as JsonArray).last() as JsonObject
+    val lastRun = ((snapshot.getValue("projection") as JsonObject).getValue("runs") as JsonArray).last() as JsonObject
     val nextSequence = snapshot.long("snapshotSequence")!! + 1
     val completion =
       lifecycle
@@ -708,38 +646,7 @@ class EngineStoreTest {
     rig.bounds = bounds
     rig.residents = residents
     val threadId = ThreadId(HeavyThread.THREAD)
-    val medium = "# Heading\n\n" + "Rich markdown paragraph with **bold** and `code()`. ".repeat(60)
-    val base = HeavyThread.conversation(24)
-    val projection = base.getValue("projection") as JsonObject
-    fun fillText(list: JsonArray): JsonArray =
-      JsonArray(
-        list.map { element ->
-          val obj = element as JsonObject
-          val isAsst = (obj["role"] as? JsonPrimitive)?.content == "assistant" || (obj["type"] as? JsonPrimitive)?.content == "assistant_message"
-          if (isAsst) JsonObject(obj + ("text" to JsonPrimitive(medium))) else obj
-        }
-      )
-    val visible =
-      JsonArray(
-        (projection.getValue("visibleTurnItems") as JsonArray).map { element ->
-          val obj = element as JsonObject
-          val item = obj["item"] as? JsonObject
-          if ((item?.get("type") as? JsonPrimitive)?.content == "assistant_message") {
-            JsonObject(obj + ("item" to JsonObject(item + ("text" to JsonPrimitive(medium)))))
-          } else obj
-        }
-      )
-    val snapshot =
-      JsonObject(
-        base +
-          ("projection" to
-            JsonObject(
-              projection +
-                ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
-                ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
-                ("visibleTurnItems" to visible)
-            ))
-      )
+    val snapshot = richConversation()
     val host = HostThread(threadId, snapshot)
     rig.threads[threadId.value] = host
     rig.start()
@@ -784,5 +691,39 @@ class EngineStoreTest {
     assertEquals(initialText + chunk, reopenedRow.text.toString(), "reopened model must show the delta skipped while retained")
     reopened.release()
     rig.assertQuiet()
+  }
+
+  private fun richConversation(): JsonObject {
+    val medium = "# Heading\n\n" + "Rich markdown paragraph with **bold** and `code()`. ".repeat(60)
+    val base = HeavyThread.conversation(24)
+    val projection = base.getValue("projection") as JsonObject
+    fun fillText(list: JsonArray): JsonArray =
+      JsonArray(
+        list.map { element ->
+          val obj = element as JsonObject
+          val isAsst = (obj["role"] as? JsonPrimitive)?.content == "assistant" || (obj["type"] as? JsonPrimitive)?.content == "assistant_message"
+          if (isAsst) JsonObject(obj + ("text" to JsonPrimitive(medium))) else obj
+        }
+      )
+    val visible =
+      JsonArray(
+        (projection.getValue("visibleTurnItems") as JsonArray).map { element ->
+          val obj = element as JsonObject
+          val item = obj["item"] as? JsonObject
+          if ((item?.get("type") as? JsonPrimitive)?.content == "assistant_message") {
+            JsonObject(obj + ("item" to JsonObject(item + ("text" to JsonPrimitive(medium)))))
+          } else obj
+        }
+      )
+    return JsonObject(
+      base +
+        ("projection" to
+          JsonObject(
+            projection +
+              ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
+              ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
+              ("visibleTurnItems" to visible)
+          ))
+    )
   }
 }
