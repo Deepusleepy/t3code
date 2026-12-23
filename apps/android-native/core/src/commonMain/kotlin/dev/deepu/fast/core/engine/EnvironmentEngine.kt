@@ -1113,7 +1113,7 @@ private constructor(
     wire.ackWindow = lazyOf(known.ackWindow ?: 1)
     forms.host(known.build)
     live.value = opened
-    outbox.connect(CommandPort { payload -> opened.commands.dispatch(payload).also { wire.check() } }, epoch)
+    outbox.connect(CommandPort { payload -> wire.check(); opened.commands.dispatch(payload) }, epoch)
     reconcile(trim = false, attachShellAfterLeased = true)
   }
 

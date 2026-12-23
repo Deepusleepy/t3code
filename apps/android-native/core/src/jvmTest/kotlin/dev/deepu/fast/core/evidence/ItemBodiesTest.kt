@@ -76,7 +76,7 @@ class ItemBodiesTest {
       return read(JsonReader(reply(query)))
     }
 
-    override suspend fun probe(timeoutMs: Long): Boolean = true
+    override fun probe(): Deferred<Boolean> = CompletableDeferred(true)
 
     override fun close() = Unit
 

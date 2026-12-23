@@ -653,22 +653,14 @@ private constructor(
     }
   }
 
-  /** One ping is out at a time. A caller that arrives while it is waits for the same answer. */
-  override suspend fun probe(timeoutMs: Long): Boolean {
+  /** One ping is out at a time. Who asks while it is waits for the same answer. */
+  override fun probe(): Deferred<Boolean> {
     while (true) {
-      if (loss.isCompleted) return false
-      val shared = probe.load()
-      if (shared != null) return withTimeoutOrNull(timeoutMs) { shared.await() } == true
+      probe.load()?.let { return it }
       val mine = CompletableDeferred<Boolean>()
       if (!probe.compareAndSet(null, mine)) continue
-      var alive = false
-      try {
-        alive = socketRef?.send(RpcFrames.PING) == true && withTimeoutOrNull(timeoutMs) { mine.await() } == true
-      } finally {
-        probe.compareAndSet(mine, null)
-        mine.complete(alive)
-      }
-      return alive
+      if (loss.isCompleted || socketRef?.send(RpcFrames.PING) != true) mine.complete(false)
+      return mine
     }
   }
 

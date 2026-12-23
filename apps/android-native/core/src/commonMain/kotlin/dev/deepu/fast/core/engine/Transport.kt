@@ -103,8 +103,8 @@ interface SessionPort {
    */
   suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T
 
-  /** True when the host answered anything within [timeoutMs] of an app-level ping. */
-  suspend fun probe(timeoutMs: Long): Boolean
+  /** Asks for a sign of life, which leaves before this returns and so ahead of anything sent after it. True once the host is heard, false once the session ended. */
+  fun probe(): Deferred<Boolean>
 
   fun close()
 

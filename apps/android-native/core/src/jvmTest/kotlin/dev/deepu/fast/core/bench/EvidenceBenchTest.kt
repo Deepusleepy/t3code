@@ -128,7 +128,7 @@ class EvidenceBenchTest {
 
     override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T = error("unused")
 
-    override suspend fun probe(timeoutMs: Long) = true
+    override fun probe(): Deferred<Boolean> = CompletableDeferred(true)
 
     override fun close() = Unit
   }

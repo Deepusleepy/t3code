@@ -64,8 +64,10 @@ internal class Link(
   }
 
   /** Asks whether [session] is alive. What it was carrying when asked goes before the answer, and [patienceMs] allows for it. */
-  private class Check(val session: SessionPort, val patienceMs: Long) {
+  private class Check(val session: SessionPort) {
+    val patienceMs = session.extraPatienceMs
     val heardBeforeMs = session.heardAtMs
+    val answer = session.probe()
   }
 
   private sealed interface Watched {
@@ -145,10 +147,9 @@ internal class Link(
     hurried.trySend(Unit)
   }
 
-  /** The session may have died while nobody listened, or something was sent and its sender waits. */
+  /** The session may have died while nobody listened, or something is about to be sent and its sender will wait. */
   fun check() {
-    val session = held ?: return
-    checks.trySend(Check(session, session.extraPatienceMs))
+    held?.let { checks.trySend(Check(it)) }
   }
 
   /**
@@ -190,7 +191,7 @@ internal class Link(
             return
           }
           is Watched.Asked -> watched.check
-          Watched.Silent -> Check(session, session.extraPatienceMs)
+          Watched.Silent -> Check(session)
         }
     }
   }
@@ -247,7 +248,6 @@ internal class Link(
   private suspend fun CoroutineScope.search(check: Check?, lostFor: String): Found {
     val askedAtMs = nowMs()
     var old = check?.session
-    val answer = old?.let { asked -> async { asked.probe(Long.MAX_VALUE) } }
     val patienceMs = check?.patienceMs ?: 0
     val doubtAtMs = askedAtMs + (3 * answersInMs).coerceIn(bounds.probeMs, bounds.probeMostMs)
     val giveUpAtMs = askedAtMs + bounds.giveUpMs + patienceMs
@@ -264,7 +264,7 @@ internal class Link(
         dialAtMs = nowMs() + nextTryMs()
       }
       val news = select {
-        answer?.takeIf { old != null }?.onAwait { answered -> if (answered) News.Answered else News.Gone }
+        check?.answer?.takeIf { old != null }?.onAwait { answered -> if (answered) News.Answered else News.Gone }
         connector.unauthorized?.onJoin { News.Unauthorized }
         spare?.onJoin { News.Dialled }
         if (spare == null) {
@@ -304,7 +304,6 @@ internal class Link(
         }
         News.Unauthorized -> {
           spare?.cancel()
-          answer?.cancel()
           return Found.Unauthorized
         }
         News.Dial -> if (networkAvailable) {
@@ -318,14 +317,8 @@ internal class Link(
           val dialled = checkNotNull(spare).await()
           spare = null
           when (dialled) {
-            Dialled.Unauthorized -> {
-              answer?.cancel()
-              return Found.Unauthorized
-            }
-            is Dialled.Opened -> {
-              answer?.cancel()
-              return Found.Another(dialled.session)
-            }
+            Dialled.Unauthorized -> return Found.Unauthorized
+            is Dialled.Opened -> return Found.Another(dialled.session)
             is Dialled.Failed -> {
               pace.failed(dialled.hostAnswered)
               reason = dialled.reason

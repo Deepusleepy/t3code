@@ -74,7 +74,7 @@ class ImageServiceTest {
       return read(JsonReader(reply))
     }
 
-    override suspend fun probe(timeoutMs: Long): Boolean = true
+    override fun probe(): Deferred<Boolean> = CompletableDeferred(true)
 
     override fun close() = Unit
   }

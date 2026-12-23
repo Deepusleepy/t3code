@@ -209,17 +209,19 @@ class EngineReconnectTest {
   }
 
   @Test
-  fun aMessageSentIntoADeadConnectionArrivesOnceOnTheNextOne() = runTest {
-    val (rig, _, lease) = opened()
-    rig.goSilent()
-    assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1)))
-    val took = msUntil(rig) { rig.host.connections.size == 2 && rig.host.requests.any { it.connection == 1 && it.tag == "orchestration.dispatchCommand" } }
-    assertTrue(took <= rig.bounds.spareAfterMs + 20, "took $took ms")
-    rig.pass(5_000)
-    assertEquals(listOf<String?>("hello"), rig.ledger.texts())
-    assertEquals(2, rig.host.connections.size)
-    assertEquals(Freshness.Current, lease.view.value.freshness)
-    rig.assertQuiet()
+  fun aMessageSentIntoADeadConnectionArrivesOnceOnTheNextOneHoweverLongItIs() = runTest {
+    for (text in listOf("hello", "a long paste ".repeat(8_000))) {
+      val (rig, _, lease) = opened()
+      rig.goSilent()
+      assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send(text, emptyList(), SendMode.Auto, 1)))
+      val took = msUntil(rig) { rig.host.connections.size == 2 && rig.host.requests.any { it.connection == 1 && it.tag == "orchestration.dispatchCommand" } }
+      assertTrue(took <= rig.bounds.spareAfterMs + 20, "${text.length} characters took $took ms")
+      rig.pass(5_000)
+      assertEquals(listOf<String?>(text), rig.ledger.texts())
+      assertEquals(2, rig.host.connections.size)
+      assertEquals(Freshness.Current, lease.view.value.freshness)
+      rig.assertQuiet()
+    }
   }
 
   @Test
