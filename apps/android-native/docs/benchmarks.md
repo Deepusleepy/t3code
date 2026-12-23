@@ -2,44 +2,9 @@
 
 This document defines what each benchmark measures, which metrics gate changes, and how to reproduce every number. Device runs use the harness on the `perf/harness` branch (`scripts/perf`), where every client connects to the same seeded T3 Code server (`env.ts`) backed by a scripted provider (`fake-fx.ts`). JVM runs live in `:core` and run locally under `scripts/gates.sh` and `scripts/paired-bench.sh`.
 
-## Device benchmarks (pending re-measurement)
+## Device benchmarks
 
-Previous device tables measured the retired prototype (`39c1568d` / `0d622359`) compiled with `cmd package compile -m speed -f` (full AOT, bypassing the baseline profile) against Nitro before its Android performance pass. Those numbers are retired.
-
-The updated harness (`perf/harness`) installs each APK's embedded baseline profile via Dex Metadata (`.dm` via `adb install-multiple`, with `ProfileInstallReceiver` fallback) and compiles with `-m speed-profile -f` to match Play Store installs. Device rows below are pending fresh 3-round alternating runs on the new core by the lead.
-
-### Real phone: OnePlus 13R (Android 16, 120 Hz)
-
-| Case | What it measures | Native (`speed-profile`) | Nitro |
-| --- | --- | --- | --- |
-| Cold start to cached thread list | `ActivityTaskManager START` to settled cached Home list (visual complete) | pending | pending |
-| Cold start, thread created while dead | `START` to settled list showing a thread created while process was dead | pending | pending |
-| Open chat, first time (4 / 400 / 3,000 msgs) | Deep link open of uncached thread to settled transcript (visual complete) | pending | pending |
-| Reopen chat, cached (4 / 400 / 3,000 msgs) | Deep link reopen of warm cached thread (visual complete, cap 40 ms) | pending | pending |
-| Open chat after process kill (4 / 400 / 3,000 msgs) | Force-stop, then deep link open to settled transcript | pending | pending |
-| Connected tap (4 / 3,000 msgs) | `perfmark touch_down` to `subscribeThread` on wire and to visual complete | pending | pending |
-| Stale 3,000-msg reopen to current | Cached thread mutated offline, reopened until server sentinel appears (cap 280 ms) | pending | pending |
-| System launch time (`am start -W`) | First frame time reported by ActivityManager (cap 165 ms) | pending | pending |
-| `reportFullyDrawn` | System `Fully drawn` duration from launch (cap 200 ms) | pending | pending |
-| Memory, idle after cold start (+3 s) | Median `dumpsys meminfo` TOTAL PSS and Java/Native/Code/Graphics breakdown (cap 48 MB) | pending | pending |
-| Memory, 3,000-msg chat open | Median TOTAL PSS with 3,000-message thread open (cap 60 MB) | pending | pending |
-| Memory, streaming 20 KB while flinging | Median TOTAL PSS sampled during active stream and fling (cap 70 MB) | pending | pending |
-| Fling 3,000 messages: frames > 8.3 ms / > 16.7 ms | `dumpsys gfxinfo framestats` per-frame `FrameCompleted - IntendedVsync` | pending | pending |
-| Fling 5-20 KB rich markdown replies: > 8.3 ms / > 16.7 ms | Same per-frame budget on long formatted assistant replies | pending | pending |
-| Stream 20 KB while flinging: > 8.3 ms / > 16.7 ms | Same per-frame budget while streaming 24 chars every 25 ms | pending | pending |
-| Fling frame time p50 / p90 / p99 | Per-frame total, UI thread, and RenderThread+GPU percentiles | pending | pending |
-
-### Emulator: Pixel-class AVD (API 36)
-
-The emulator measures cold start, first/cached/killed/stale opens, connected taps, idle PSS, and 3,000-message open PSS in 3 alternating rounds (`ab-run.sh --target emulator`). Smoothness (`>8.3 ms`) is phone-only because emulated GLES misses 8.3 ms on every frame.
-
-| Case | Native (`speed-profile`) |
-| --- | --- |
-| Cold start to cached list / live data | pending |
-| First / cached / killed open (4, 400, 3,000 msgs) | pending |
-| Connected tap (4, 3,000 msgs) | pending |
-| Stale 3,000-msg reopen | pending |
-| Idle PSS / 3,000-msg PSS | pending |
+The harness installs each APK's embedded baseline profile via Dex Metadata (`.dm` via `adb install-multiple`, with `ProfileInstallReceiver` fallback) and compiles with `-m speed-profile -f` to match Play Store installs. The cases and their caps are in `scripts/perf/report.ts` on that branch: cold start, first, cached and killed opens, connected taps, stale reopens, memory, flings and streaming. Smoothness (`>8.3 ms`) is phone-only because emulated GLES misses 8.3 ms on every frame.
 
 ## Shipping APK, DEX layout, and ART profiles
 
@@ -61,7 +26,7 @@ The JVM suite uses two separate fakes by design:
 - `fakehost` (`FakeHost` / `FakeWorld`) runs in-memory on a deterministic virtual clock for unit tests, race tests, and heap retention (`RetentionBenchTest`).
 - `SeededT3Server` + `TcpShapingProxy` run real loopback TCP, RFC 6455 WebSocket framing, `permessage-deflate`, HTTP history, and calibrated network/host latency for `SyncBenchmarkTest` and `scripts/paired-bench.sh`.
 
-### Core pipeline and retention (`-PcoreOnly -Pbench=true :core:jvmTest`)
+### Core pipeline and retention (`-PcoreOnly :core:timedBench`)
 
 | Row | Benchmark | What it measures | Gate vs report | Current head |
 | --- | --- | --- | --- | --- |
@@ -70,8 +35,8 @@ The JVM suite uses two separate fakes by design:
 | Row 3 | `PresenterBenchTest` | Incremental decode + reduce + present of one tool item appended to 3,000 rows | Reports p50/p90/min and allocation; gates row key equivalence vs cold present | p50 302.6 µs, alloc 107.4 KB |
 | Row 4 | `PresenterBenchTest` | Cold present of 3,000 rows plus default 16-row markdown window | Reports p50/p90/min and allocation; gates exact window parse coverage | p50 2,098.3 µs, alloc 2,830.6 KB |
 | Row 7 | `RetentionBenchTest` | Live JVM heap delta across 2 hosts and 6 threads of 3,000 rich rows (1 foreground, 5 retained) after 3 forced GCs | Gates on reported <= 16 MB, markdown <= 864 KB, measured within 1.25x + 2 MB of reported, 0 overflows | 11.93 MB measured (12.10 MB reported, 157 KB markdown) |
-| Codec | `CodecPerfTest` | Raw `FrameSlicer` + `ThreadStreamCodec` + `ThreadReducer` throughput on heavy snapshots and 3,000-row deltas | Report-only microbenchmark | see `-Pbench=true` output |
-| Budgets | `DecodeBudgetTest`, `BlobFormatPerfTest` | Snapshot decode allocation <= 4 B per JSON byte; binary blob decode faster than JSON | Gated in `-Pbench=true` (excluded from default unit test run to avoid JIT version flakes) | pass |
+| Codec | `CodecPerfTest` | Raw `FrameSlicer` + `ThreadStreamCodec` + `ThreadReducer` throughput on heavy snapshots and 3,000-row deltas | Report-only microbenchmark | see `:core:timedBench` output |
+| Budgets | `DecodeBudgetTest` | Snapshot decode allocation <= 4 B per JSON byte | Gated in `:core:timedBench` (excluded from default unit test run to avoid JIT version flakes) | pass |
 
 ### Paired sync and stream gate (`scripts/paired-bench.sh`)
 
@@ -88,7 +53,7 @@ Compares two commits (or `WORKTREE` against a base commit) in alternating worker
   - Exact count gates enforce `tcp`, `rpcs`, `streams`, `sqlWrites`, `sqlTxns`, and `decoded`.
 - **Gate proof:** Verified at this head with A/A (`RESULT: PASS`, 0/36 gated cells failing; row 1b `6.504` vs `6.597 ms`, client alloc `10.22` vs `10.13 MB`) and 5 targeted sabotage checks (+4 ms `S1` live, +0.25 MB `S3` client alloc, +1 `S1` SQL write, +2% `S3` wire bytes, +2 ms `S11` live — all 5 failed loudly on the exact regressed cell).
 
-### Time to current (`-PcoreOnly -Pbench=true :core:jvmTest --tests '*TimeToCurrentBenchTest'`)
+### Time to current (`-PcoreOnly :core:hostBench --tests '*TimeToCurrentBenchTest'`)
 
 How long the app shows something older than the host has. `core/build/bench/time-to-current.txt` holds the table.
 
@@ -102,7 +67,7 @@ How long the app shows something older than the host has. `core/build/bench/time
 
 On a device, `scripts/perf/phone-hour.ts` on the `perf/harness-2` branch measures the same thing to the drawn frame.
 
-### Taps after time away (`-PcoreOnly -Pbench=true :core:jvmTest --tests '*AheadBenchTest'`)
+### Taps after time away (`-PcoreOnly :core:hostBench --tests '*AheadBenchTest'`)
 
 What reading likely threads ahead gives a tap, and what it costs someone who never makes one. `core/build/bench/ahead-<network>-<ms>.txt` holds one table for each network and host.
 

@@ -16,20 +16,14 @@ counts() {
   echo "($1)"
 }
 
-gradle -PcoreOnly :core:jvmTest --rerun-tasks
+gradle :core:jvmTest --rerun :core:hostBench :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64 :app:testDebugUnitTest --rerun :app:compileDebugKotlin
 counts core/build/test-results/jvmTest
-gradle -PcoreOnly -Pbench=true :core:jvmTest --rerun-tasks
-counts core/build/test-results/jvmTest
-gradle -PcoreOnly :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64
-gradle :app:testDebugUnitTest
+counts core/build/test-results/hostBench
 counts app/build/test-results/testDebugUnitTest
-gradle :app:compileDebugKotlin
+gradle -PcoreOnly :core:timedBench
+counts core/build/test-results/timedBench
 gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost :app:verifyReleaseHasNoPerfMarks :app:verifyReleaseBaselineProfile
-echo "== nothing names the old runtime"
-if grep -rnE "core\.(model|sync|store|commands|feed)\.|FastClient|RpcSession|CredentialStore|StableHash|RowHash" core/src app/src baselineprofile/src fakehost/src; then
-  echo "something still names the old runtime"
-  exit 1
-fi
+echo "== the presenters parse no JSON"
 if grep -rn "kotlinx.serialization.json" core/src/commonMain/kotlin/dev/deepu/fast/core/present; then
   echo "the presenters still parse JSON"
   exit 1

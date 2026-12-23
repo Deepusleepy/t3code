@@ -53,14 +53,6 @@ fun eachChunk(frame: String, decodeValues: (text: String, start: Int, end: Int) 
       override fun exit(requestId: String, text: String, start: Int, end: Int) = Unit
 
       override fun defect(text: String, start: Int, end: Int) = Unit
-
-      override fun ping() = Unit
-
-      override fun pong() = Unit
-
-      override fun eof() = Unit
-
-      override fun unknown() = Unit
     },
   )
 }

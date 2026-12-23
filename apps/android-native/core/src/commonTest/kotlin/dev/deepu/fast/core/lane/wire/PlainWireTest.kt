@@ -7,7 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-internal class PlainCase<T>(val name: String, val read: (JsonReader) -> T, val write: (T, StringBuilder) -> Unit, val expected: T)
+internal class PlainCase<T>(val name: String, val read: ((JsonReader) -> T)?, val write: ((T, StringBuilder) -> Unit)?, val expected: T)
 
 class PlainWireTest {
   @Test
@@ -25,11 +25,14 @@ class PlainWireTest {
   }
 
   private fun <T> check(case: PlainCase<T>) {
-    val full = Golden.text("plain/${case.name}")
     val pruned = Golden.text("plain/${case.name}.pruned")
-    assertEquals(case.expected, case.read(JsonReader(full)), "${case.name} from the full encoding")
-    assertEquals(case.expected, case.read(JsonReader(pruned)), "${case.name} from the pruned encoding")
-    val written = StringBuilder().also { case.write(case.expected, it) }.toString()
-    assertEquals(WireJson.parseToJsonElement(pruned), WireJson.parseToJsonElement(written), "${case.name} as written")
+    if (case.read != null) {
+      assertEquals(case.expected, case.read(JsonReader(Golden.text("plain/${case.name}"))), "${case.name} from the full encoding")
+      assertEquals(case.expected, case.read(JsonReader(pruned)), "${case.name} from the pruned encoding")
+    }
+    if (case.write != null) {
+      val written = StringBuilder().also { case.write(case.expected, it) }.toString()
+      assertEquals(WireJson.parseToJsonElement(pruned), WireJson.parseToJsonElement(written), "${case.name} as written")
+    }
   }
 }

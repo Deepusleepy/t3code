@@ -34,7 +34,7 @@ import kotlinx.coroutines.runBlocking
  * the return, tap or host event and stops at the first published screen that is both labelled current
  * and holds everything the host had at that moment. The stopped screen is then compared row by row with
  * what a client that never stored anything gets, and any difference fails the case whatever its time.
- * Run with `-Pbench=true -PbenchRounds=n --tests '*TimeToCurrentBenchTest'`, and with `-PbenchSlow=true` for a network of 128 kbit/s.
+ * Run with `:core:hostBench -PbenchRounds=n --tests '*TimeToCurrentBenchTest'`, and with `-PbenchSlow=true` for a network of 128 kbit/s.
  */
 class TimeToCurrentBenchTest {
   /** What the host did while the client was away: medians of 26.8 h of a real host's events. */

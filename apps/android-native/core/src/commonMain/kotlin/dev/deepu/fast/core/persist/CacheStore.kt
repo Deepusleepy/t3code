@@ -362,7 +362,7 @@ private constructor(
       }
       val blob =
         try {
-          reader.queryOne("SELECT paint FROM thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { it.blob(0) }
+          reader.queryOneWithBlob("paint", "NULL", "thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { _, paint -> paint }
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (failure: Exception) {
@@ -393,10 +393,11 @@ private constructor(
   suspend fun resumeBase(owner: Owner, thread: ThreadId): ResumeBase? {
     if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) return null
     return read {
-      queryOne(
-        "SELECT r.basis, m.seq, r.resume FROM thread_resume r JOIN thread_meta m ON m.env = r.env AND m.gen = r.gen AND m.thread = r.thread WHERE r.env = ? AND r.gen = ? AND r.thread = ?",
+      queryOneWithBlob(
+        "r.resume", "r.basis, m.seq",
+        "thread_resume r JOIN thread_meta m ON m.env = r.env AND m.gen = r.gen AND m.thread = r.thread WHERE r.env = ? AND r.gen = ? AND r.thread = ?",
         owner.env.value, owner.gen, thread.value,
-      ) { ResumeBase(Blob.adopt(it.getBlob(0)), it.getLong(1), Blob.adopt(it.getBlob(2))) }
+      ) { it, resume -> ResumeBase(Blob.adopt(it.getBlob(2)), it.getLong(3), resume) }
     }
   }
 
@@ -408,7 +409,7 @@ private constructor(
       }
       val row =
         try {
-          reader.queryOne("SELECT basis, state FROM shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), checkNotNull(it.blob(1))) }
+          reader.queryOneWithBlob("state", "basis", "shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { it, state -> StoredShell(it.blob(2), state) }
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (failure: Exception) {

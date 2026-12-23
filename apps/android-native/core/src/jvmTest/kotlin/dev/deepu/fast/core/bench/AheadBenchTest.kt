@@ -20,7 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * without reading likely threads ahead. Three threads move while the app is dead. The app starts, the
  * user looks at the list, presses the second most recent one for 80 ms and lets go: that is when the
  * clock starts. Both ways run against the same host state.
- * Run with `-Pbench=true -PbenchRounds=n --tests '*AheadBenchTest'`. One round is a quick check of
+ * Run with `:core:hostBench -PbenchRounds=n --tests '*AheadBenchTest'`. One round is a quick check of
  * two setups, cold. From two on every setup runs after a warmup, each its own test so they can run apart.
  */
 class AheadBenchTest {

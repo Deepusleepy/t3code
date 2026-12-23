@@ -781,14 +781,6 @@ private constructor(
         socketRef?.cancel()
         end(SessionLoss("protocol defect: ${text.substring(start, end)}"))
       }
-
-      override fun ping() = Unit
-
-      override fun pong() = Unit
-
-      override fun eof() = Unit
-
-      override fun unknown() = Unit
     }
 
   private fun <T> completeCall(call: Call<T>, r: JsonReader) {

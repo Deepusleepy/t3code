@@ -27,28 +27,9 @@ data class Credential(
   companion object {
     fun encodeJson(credential: Credential): String = buildString(256) { appendCredential(credential) }
 
-    fun encodeJsonList(credentials: List<Credential>): String =
-      buildString(credentials.size * 256 + 2) {
-        append('[')
-        for (i in credentials.indices) {
-          if (i > 0) append(',')
-          appendCredential(credentials[i])
-        }
-        append(']')
-      }
-
     fun decodeJson(text: String): Credential {
       val r = JsonReader(text)
       val out = readCredential(r)
-      r.expectEnd()
-      return out
-    }
-
-    fun decodeJsonList(text: String): List<Credential> {
-      val r = JsonReader(text)
-      val out = ArrayList<Credential>()
-      r.beginArray()
-      while (r.nextElement()) out.add(readCredential(r))
       r.expectEnd()
       return out
     }

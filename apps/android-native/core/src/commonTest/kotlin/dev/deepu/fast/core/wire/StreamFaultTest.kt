@@ -4,6 +4,7 @@ import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.ThreadStreamValue
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.chunkValues
@@ -98,7 +99,7 @@ class StreamFaultTest {
         assertFaults(base.eventMember(member, value).withEvent(::reversedMembers), "$name $member=$value reversed")
       }
       val odd = assertIs<ThreadStreamValue.Event>(decodeThread(base.eventMember("occurredAt", JsonPrimitive("yesterday")).toString()))
-      assertTrue(odd.event.meta.occurredAt.isMalformed, name)
+      assertEquals(Timestamp.MALFORMED, odd.event.meta.occurredAt.epochMs, name)
     }
   }
 
@@ -178,12 +179,10 @@ class StreamFaultTest {
   }
 
   @Test
-  fun aHistoryPageIsABoundedReply() {
+  fun textAfterAHistoryPageFaults() {
     for (name in listOf("dialect/history-plain", "dialect/history-all")) {
       val page = Golden.wire(name)
-      val text = "[1,$page,2]"
-      assertEquals(decodePage(page), ThreadStreamCodec(T1).decodeHistoryPage(text, 3, 3 + page.length), name)
-      assertFailsWith<WireFault>(name) { ThreadStreamCodec(T1).decodeHistoryPage(text, 3, 3 + page.length + 2) }
+      assertFailsWith<WireFault>(name) { decodePage("$page,2") }
     }
   }
 

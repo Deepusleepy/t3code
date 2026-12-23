@@ -32,10 +32,7 @@ import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.lane.wire.InteractionMode as WireInteractionMode
 import dev.deepu.fast.core.lane.wire.LaunchThread
-import dev.deepu.fast.core.lane.wire.BranchList
 import dev.deepu.fast.core.lane.wire.BranchQuery
-import dev.deepu.fast.core.lane.wire.BranchRef
-import dev.deepu.fast.core.lane.wire.ReadProjectFile
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
 import dev.deepu.fast.core.lane.wire.WorkspaceKind
 import dev.deepu.fast.core.net.ExitResult
@@ -43,6 +40,8 @@ import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RpcFailed
 import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.long
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.outbox.CommandWire
@@ -103,7 +102,7 @@ class LauncherTest {
         when (tag) {
           "projects.ensureScratch" -> scratch()
           "projects.readFile" -> file()
-          "vcs.listRefs" -> branches(BranchQuery.read(JsonReader(payload)))
+          "vcs.listRefs" -> branches(branchQuery(payload))
           "orchestration.launchThread" -> launched(payload)
           else -> error("unexpected $tag")
         }
@@ -114,9 +113,9 @@ class LauncherTest {
 
     override fun close() = Unit
 
-    fun roots() = calls.filter { it.tag == "projects.readFile" }.map { ReadProjectFile.read(JsonReader(it.payload)).cwd }
+    fun roots() = calls.filter { it.tag == "projects.readFile" }.map { WireJson.parseToJsonElement(it.payload).jsonObject.string("cwd") }
 
-    fun branchQueries() = calls.filter { it.tag == "vcs.listRefs" }.map { BranchQuery.read(JsonReader(it.payload)) }
+    fun branchQueries() = calls.filter { it.tag == "vcs.listRefs" }.map { branchQuery(it.payload) }
 
     fun launches(): List<LaunchThread> = calls.filter { it.tag == "orchestration.launchThread" }.map { LaunchThread.read(JsonReader(it.payload)) }
   }
@@ -1838,6 +1837,11 @@ class LauncherTest {
 
 /** A `vcs.listRefs` answer with each branch and what it is: `current`, `default`, `remote`. */
 private fun branchList(vararg branches: Pair<String, String>): String =
-  StringBuilder().also { out -> BranchList(branches.map { (name, traits) -> BranchRef(name, "current" in traits, "default" in traits, "remote" in traits) }, isRepo = true, hasPrimaryRemote = true).write(out) }.toString()
+  branches.joinToString(",", """{"isRepo":true,"hasPrimaryRemote":true,"refs":[""", "]}") { (name, traits) ->
+    """{"name":"$name","current":${"current" in traits},"isDefault":${"default" in traits},"isRemote":${"remote" in traits}}"""
+  }
 
-private fun noRepository(): String = StringBuilder().also { BranchList(emptyList(), isRepo = false, hasPrimaryRemote = false).write(it) }.toString()
+private fun noRepository(): String = """{"isRepo":false,"hasPrimaryRemote":false,"refs":[]}"""
+
+private fun branchQuery(payload: String): BranchQuery =
+  WireJson.parseToJsonElement(payload).jsonObject.let { BranchQuery(it.string("cwd")!!, it.string("query"), it.long("limit")) }
