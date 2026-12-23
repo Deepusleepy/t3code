@@ -45,6 +45,10 @@ internal interface StreamSpec<S : Any, V> {
 
   val storesBase: Boolean
 
+  /** Whether the host's events alone keep a state right across an update of the host. Where a migration rewrites what the stream shows without an event, they do not. */
+  val resumesAcrossBuilds: Boolean
+    get() = false
+
   fun payload(after: Seq, optIns: OptInSet): String
 
   fun decoder(): ChunkDecoder<V>
@@ -474,7 +478,7 @@ internal class Subscription<S : Any, V>(
     if (known != null && !spec.markerExpected(known)) return Seq.None
     if (held == null) return if (spec.storesBase) durable else Seq.None
     val basis = basis()
-    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema, host.nowMs()) == null && (known == null || basis.mismatch(known) == null)
+    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema, host.nowMs()) == null && (known == null || otherBuild(basis, known) == null)
     return if (resumable) spec.cursor(held) else Seq.None
   }
 
@@ -598,7 +602,7 @@ internal class Subscription<S : Any, V>(
         is ResumeBase.Loaded -> base.stored
       }
     val basis = stored?.basis ?: basis()
-    val mismatch = if (basis == null) BaseMismatch.Absent else basis.mismatch(known)
+    val mismatch = if (basis == null) BaseMismatch.Absent else otherBuild(basis, known)
     if (mismatch != null) {
       askFresh(current, mismatch)
       return
@@ -610,11 +614,13 @@ internal class Subscription<S : Any, V>(
       restoredUnconfirmed = true
       representation = stored.basis.representation
       receivedAtMs = stored.basis.receivedAtMs
-      identity = Identity.Known(stored.basis.serverBuild, stored.basis.migration)
       changes += Changes.Restored
     }
+    identity = Identity.Known(known.build, known.migration)
     phase.base = ResumeBase.Proven
   }
+
+  private fun otherBuild(basis: CacheBasis, known: ServerInfo): BaseMismatch? = if (spec.resumesAcrossBuilds) null else basis.mismatch(known)
 
   private fun tryComplete(current: Attempt<S, V>) {
     if (!current.marked && !isWholeWithoutMarker(current)) return

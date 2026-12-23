@@ -121,4 +121,7 @@ enum class BaseMismatch {
   Sequence,
   Age,
   ServerIdentity,
+
+  /** A subagent it shows at work can have finished without an event. */
+  Subagent,
 }

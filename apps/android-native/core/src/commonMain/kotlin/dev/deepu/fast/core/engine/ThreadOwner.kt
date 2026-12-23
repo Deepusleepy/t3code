@@ -626,6 +626,7 @@ internal class ThreadOwner(
       when {
         stored == null || state == null -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Absent, 0)
         state.meta.id != thread -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Resource, stored.resume.size.toLong())
+        isLeased && state.deps.subagents.any { it.status.isActive } -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Subagent, stored.resume.size.toLong())
         else -> ThreadMessage.BaseLoaded(attempt, baseGen, StoredBase(ModelBlobs.basis.decode(stored.basis), state), null, stored.resume.size.toLong())
       }
     }
