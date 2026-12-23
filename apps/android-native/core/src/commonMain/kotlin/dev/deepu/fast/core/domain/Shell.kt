@@ -5,19 +5,6 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 
-/** The shell row keys the model reads. A patch marks which of them it carried, so absent and null stay distinct. */
-enum class ThreadField {
-  Id, ProjectId, Title, ProviderInstanceId, ModelSelection, RuntimeMode, InteractionMode, Branch, WorktreePath, Lineage,
-  LatestRunId, ActiveRunId, Status, BlockedOnThreadWait, LatestRunRequestedAt, LatestRunStartedAt, LatestRunCompletedAt,
-  LatestRunQuiet, ActivityRunStartedAt, LastError, LastErrorClass, PendingRuntimeRequest, PendingGuestMessageCount,
-  LatestVisibleMessage, LatestUserMessageAt, PendingBackgroundTasks, ItemCount, CreatedAt, UpdatedAt, ArchivedAt,
-  SettledAt, SettledOverride, UnsettledAt, SnoozedUntil, SnoozedAt, PinnedAt, PinOrderKey, ActiveOrderKey, Group, LastVisitedAt,
-  DeletedAt, DelegatedFrom, CreationSource, ActivityRunStatus;
-
-  val bit: Long
-    get() = 1L shl ordinal
-}
-
 /** [userOnly] marks a card only the user can answer, never a coordinating agent. [blocking] is false for a question the agent went on without. */
 data class PendingRequest(val id: RuntimeRequestId, val kind: RequestKind, val createdAt: Timestamp, val userOnly: Boolean = false, val blocking: Boolean = true)
 
@@ -84,8 +71,6 @@ data class ThreadSummary(
 
 /** The fields one `thread.patched` carried. A field it left out keeps the held value, so absent and null stay distinct. */
 interface ThreadPatch {
-  fun has(field: ThreadField): Boolean
-
   fun applyTo(base: ThreadSummary): ThreadSummary
 }
 
@@ -104,7 +89,6 @@ data class SettledCursor(val settledAt: Timestamp, val threadId: ThreadId?)
 
 /** One page returned by `orchestration.getOlderSettledThreads`. */
 data class OlderSettledPage(
-  val snapshotSeq: Seq,
   val threads: List<ThreadSummary>,
   val countsByProject: Map<String, Int>,
 )

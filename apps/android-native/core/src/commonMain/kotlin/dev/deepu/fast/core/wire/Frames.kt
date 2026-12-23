@@ -28,13 +28,8 @@ interface FrameSink {
   /** `text[start, end)` is the raw `defect` value, or empty when the frame carried none. */
   fun defect(text: String, start: Int, end: Int)
 
-  fun ping() = Unit
-
-  fun pong() = Unit
-
-  fun eof() = Unit
-
-  fun unknown() = Unit
+  /** A frame with nothing in it for a call or a stream. [tag] is one of [FrameTags], or negative for one this client does not know. */
+  fun other(tag: Int) = Unit
 }
 
 /**
@@ -78,10 +73,7 @@ class FrameSlicer {
         sink.exit(requestId, r.text, r.pos, ends[FrameKeys.exit])
       }
       FrameTags.defect -> if (seek(FrameKeys.defect)) sink.defect(r.text, r.pos, ends[FrameKeys.defect]) else sink.defect(r.text, 0, 0)
-      FrameTags.ping -> sink.ping()
-      FrameTags.pong -> sink.pong()
-      FrameTags.eof -> sink.eof()
-      else -> sink.unknown()
+      else -> sink.other(tag)
     }
     r.pos = resume
   }

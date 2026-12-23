@@ -7,7 +7,6 @@ import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellStreamValue
-import dev.deepu.fast.core.domain.ThreadField
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.replacing
@@ -20,7 +19,6 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 
 class ShellDialectTest {
   private fun decode(name: String): ShellStreamValue = ShellStreamCodec().decode(Golden.wire(name))
@@ -98,9 +96,6 @@ class ShellDialectTest {
   @Test
   fun patchCarriesOnlyTheFieldsItNamed() {
     val patched = assertIs<ShellStreamValue.ThreadPatched>(shellValues("shell/thread-patched").single())
-    assertTrue(patched.patch.has(ThreadField.Title))
-    assertTrue(patched.patch.has(ThreadField.PendingRuntimeRequest))
-    assertFalse(patched.patch.has(ThreadField.Status))
     val base = assertIs<ShellStreamValue.Snapshot>(shellValues("shell/snapshot").single()).threads["t1"]!!
     val next = patched.patch.applyTo(base)
     assertEquals("Updated", next.title)

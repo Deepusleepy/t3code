@@ -57,16 +57,16 @@ class Run private constructor(
   ) : this(
     flags = packFlags(status, ordinal, requestedAt, startedAt, completedAt) or (if (preparesWorktree) PREPARES_WORKTREE else 0),
     requestedAtMs = requestedAt.epochMs,
-    startedDelta = packDelta(requestedAt, startedAt),
-    completedDelta = packDelta(requestedAt, completedAt),
+    startedDelta = TimeDelta.pack(requestedAt, startedAt),
+    completedDelta = TimeDelta.pack(requestedAt, completedAt),
     rawId = id.value,
     rawUserMessageId = userMessageId.value,
     providerInstanceId = providerInstanceId,
     extras =
       if (
         ordinal !in 0L..MAX_INLINE_ORDINAL ||
-          timeMode(requestedAt, startedAt) == MODE_EXTRAS ||
-          timeMode(requestedAt, completedAt) == MODE_EXTRAS ||
+          TimeDelta.mode(requestedAt, startedAt) == TimeDelta.EXTRAS ||
+          TimeDelta.mode(requestedAt, completedAt) == TimeDelta.EXTRAS ||
           queuePosition != 0 ||
           queueHeld
       ) {
@@ -95,10 +95,10 @@ class Run private constructor(
     get() = Timestamp(requestedAtMs)
 
   val startedAt: Timestamp
-    get() = unpackTime((flags ushr STARTED_SHIFT) and MODE_MASK, startedDelta, extras?.startedAtMs ?: 0L)
+    get() = TimeDelta.unpack((flags ushr STARTED_SHIFT) and TimeDelta.MODE_MASK, requestedAtMs, startedDelta, extras?.startedAtMs ?: 0L)
 
   val completedAt: Timestamp
-    get() = unpackTime((flags ushr COMPLETED_SHIFT) and MODE_MASK, completedDelta, extras?.completedAtMs ?: 0L)
+    get() = TimeDelta.unpack((flags ushr COMPLETED_SHIFT) and TimeDelta.MODE_MASK, requestedAtMs, completedDelta, extras?.completedAtMs ?: 0L)
 
   /** Its place in the thread's queue, 1 first, or 0 when the host gave none. */
   val queuePosition: Int
@@ -114,14 +114,6 @@ class Run private constructor(
 
   val neverStarted: Boolean
     get() = status == RunStatus.Queued || (status == RunStatus.Cancelled && !startedAt.isPresent)
-
-  private fun unpackTime(mode: Int, delta: Int, overflow: Long): Timestamp =
-    when (mode) {
-      MODE_SAME -> Timestamp(requestedAtMs)
-      MODE_DELTA -> Timestamp(requestedAtMs + delta.toLong())
-      MODE_ABSENT_OR_MALFORMED -> Timestamp(if (delta == 0) Timestamp.ABSENT else Timestamp.MALFORMED)
-      else -> Timestamp(overflow)
-    }
 
   fun copy(
     id: RunId = this.id,
@@ -153,18 +145,7 @@ class Run private constructor(
       (extras?.queueHeld == true) == (other.extras?.queueHeld == true)
   }
 
-  override fun hashCode(): Int {
-    var result = rawId.hashCode()
-    result = 31 * result + ordinal.hashCode()
-    result = 31 * result + status.hashCode()
-    result = 31 * result + rawUserMessageId.hashCode()
-    result = 31 * result + providerInstanceId.hashCode()
-    result = 31 * result + requestedAtMs.hashCode()
-    result = 31 * result + startedAt.hashCode()
-    result = 31 * result + completedAt.hashCode()
-    result = 31 * result + queuePosition
-    return result
-  }
+  override fun hashCode(): Int = rawId.hashCode()
 
   override fun toString(): String =
     "Run(id=$id, ordinal=$ordinal, status=$status, userMessageId=$userMessageId, providerInstanceId=$providerInstanceId, requestedAt=$requestedAt, startedAt=$startedAt, completedAt=$completedAt, queuePosition=$queuePosition, queueHeld=${extras?.queueHeld == true}, preparesWorktree=$preparesWorktree)"
@@ -174,40 +155,17 @@ class Run private constructor(
     const val STATUS_MASK = 0xF
     const val STARTED_SHIFT = 4
     const val COMPLETED_SHIFT = 6
-    const val MODE_MASK = 0x3
     const val ORDINAL_SHIFT = 8
     const val ORDINAL_MASK = 0x7FFFFF
     const val PREPARES_WORKTREE = 1 shl 31
     const val ORDINAL_EXTRAS = ORDINAL_MASK
     const val MAX_INLINE_ORDINAL = (ORDINAL_EXTRAS - 1).toLong()
 
-    const val MODE_SAME = 0
-    const val MODE_DELTA = 1
-    const val MODE_ABSENT_OR_MALFORMED = 2
-    const val MODE_EXTRAS = 3
-
-    fun timeMode(base: Timestamp, value: Timestamp): Int {
-      if (value == base) return MODE_SAME
-      if (!value.isPresent) return MODE_ABSENT_OR_MALFORMED
-      if (base.isPresent) {
-        val diff = value.epochMs - base.epochMs
-        if (diff in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && base.epochMs + diff == value.epochMs) return MODE_DELTA
-      }
-      return MODE_EXTRAS
-    }
-
-    fun packDelta(base: Timestamp, value: Timestamp): Int =
-      when (timeMode(base, value)) {
-        MODE_DELTA -> (value.epochMs - base.epochMs).toInt()
-        MODE_ABSENT_OR_MALFORMED -> if (value.epochMs == Timestamp.ABSENT) 0 else 1
-        else -> 0
-      }
-
     fun packFlags(status: RunStatus, ordinal: Long, requestedAt: Timestamp, startedAt: Timestamp, completedAt: Timestamp): Int {
       val ord = if (ordinal in 0L..MAX_INLINE_ORDINAL) ordinal.toInt() else ORDINAL_EXTRAS
       return (status.ordinal and STATUS_MASK) or
-        (timeMode(requestedAt, startedAt) shl STARTED_SHIFT) or
-        (timeMode(requestedAt, completedAt) shl COMPLETED_SHIFT) or
+        (TimeDelta.mode(requestedAt, startedAt) shl STARTED_SHIFT) or
+        (TimeDelta.mode(requestedAt, completedAt) shl COMPLETED_SHIFT) or
         (ord shl ORDINAL_SHIFT)
     }
   }
@@ -269,7 +227,7 @@ class Message private constructor(
   ) : this(
     flags = packFlags(role, complete, createdAt, updatedAt),
     createdAtMs = createdAt.epochMs,
-    updatedDelta = packDelta(createdAt, updatedAt),
+    updatedDelta = TimeDelta.pack(createdAt, updatedAt),
     rawId = id.value,
     rawRunId = runId?.value,
     rawText = if (role == MessageRole.User && complete && text.chunks.isEmpty()) text.tail else text,
@@ -289,7 +247,7 @@ class Message private constructor(
   ) : this(
     flags = packFlags(role, complete, createdAt, updatedAt),
     createdAtMs = createdAt.epochMs,
-    updatedDelta = packDelta(createdAt, updatedAt),
+    updatedDelta = TimeDelta.pack(createdAt, updatedAt),
     rawId = id.value,
     rawRunId = runId?.value,
     rawText = if (role == MessageRole.User && complete) text else TextChunks.of(text),
@@ -321,13 +279,7 @@ class Message private constructor(
     get() = Timestamp(createdAtMs)
 
   val updatedAt: Timestamp
-    get() =
-      when ((flags ushr UPDATED_SHIFT) and MODE_MASK) {
-        MODE_SAME -> Timestamp(createdAtMs)
-        MODE_DELTA -> Timestamp(createdAtMs + updatedDelta.toLong())
-        MODE_ABSENT_OR_MALFORMED -> Timestamp(if (updatedDelta == 0) Timestamp.ABSENT else Timestamp.MALFORMED)
-        else -> Timestamp(extras!!.updatedAtMs)
-      }
+    get() = TimeDelta.unpack((flags ushr UPDATED_SHIFT) and TimeDelta.MODE_MASK, createdAtMs, updatedDelta, extras?.updatedAtMs ?: 0L)
 
   internal val textLength: Int
     get() = (rawText as? String)?.length ?: (rawText as TextChunks).length
@@ -393,18 +345,7 @@ class Message private constructor(
     }
   }
 
-  override fun hashCode(): Int {
-    var result = rawId.hashCode()
-    result = 31 * result + (rawRunId?.hashCode() ?: 0)
-    result = 31 * result + role.hashCode()
-    result = 31 * result + textString().hashCode()
-    result = 31 * result + complete.hashCode()
-    result = 31 * result + attachments.hashCode()
-    result = 31 * result + createdAtMs.hashCode()
-    result = 31 * result + updatedAt.hashCode()
-    result = 31 * result + origin.hashCode()
-    return result
-  }
+  override fun hashCode(): Int = rawId.hashCode()
 
   override fun toString(): String =
     "Message(id=$id, runId=$runId, role=$role, text=$text, complete=$complete, attachments=$attachments, createdAt=$createdAt, updatedAt=$updatedAt, origin=$origin)"
@@ -414,37 +355,14 @@ class Message private constructor(
     const val ROLE_MASK = 0x3
     const val COMPLETE_BIT = 1 shl 2
     const val UPDATED_SHIFT = 3
-    const val MODE_MASK = 0x3
-
-    const val MODE_SAME = 0
-    const val MODE_DELTA = 1
-    const val MODE_ABSENT_OR_MALFORMED = 2
-    const val MODE_EXTRAS = 3
-
-    fun timeMode(base: Timestamp, value: Timestamp): Int {
-      if (value == base) return MODE_SAME
-      if (!value.isPresent) return MODE_ABSENT_OR_MALFORMED
-      if (base.isPresent) {
-        val diff = value.epochMs - base.epochMs
-        if (diff in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && base.epochMs + diff == value.epochMs) return MODE_DELTA
-      }
-      return MODE_EXTRAS
-    }
-
-    fun packDelta(base: Timestamp, value: Timestamp): Int =
-      when (timeMode(base, value)) {
-        MODE_DELTA -> (value.epochMs - base.epochMs).toInt()
-        MODE_ABSENT_OR_MALFORMED -> if (value.epochMs == Timestamp.ABSENT) 0 else 1
-        else -> 0
-      }
 
     fun extrasOf(attachments: List<Attachment>, createdAt: Timestamp, updatedAt: Timestamp, origin: MessageOrigin?): Extras? =
-      if (attachments.isEmpty() && origin == null && timeMode(createdAt, updatedAt) != MODE_EXTRAS) null else Extras(attachments, updatedAt.epochMs, origin)
+      if (attachments.isEmpty() && origin == null && TimeDelta.mode(createdAt, updatedAt) != TimeDelta.EXTRAS) null else Extras(attachments, updatedAt.epochMs, origin)
 
     fun packFlags(role: MessageRole, complete: Boolean, createdAt: Timestamp, updatedAt: Timestamp): Int =
       (role.ordinal and ROLE_MASK) or
         (if (complete) COMPLETE_BIT else 0) or
-        (timeMode(createdAt, updatedAt) shl UPDATED_SHIFT)
+        (TimeDelta.mode(createdAt, updatedAt) shl UPDATED_SHIFT)
   }
 }
 
