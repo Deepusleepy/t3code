@@ -49,7 +49,6 @@ import dev.deepu.fast.app.files.addFileCode
 import dev.deepu.fast.app.files.addFileUrl
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
-import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.theme.MdPalette
 import dev.deepu.fast.app.theme.SyntaxColors
 import dev.deepu.fast.core.files.FileLinks
