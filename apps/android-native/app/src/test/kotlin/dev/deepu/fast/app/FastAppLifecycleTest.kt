@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.TypedValue
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import dev.deepu.fast.core.runtime.AppLifecycle
@@ -68,6 +69,8 @@ class FastAppLifecycleTest {
     screen.configurationChange(dark)
     assertSame("the screen is not built again", before, screen.get())
     assertEquals("dark bars need light icons", false, lightIcons())
+    val isLight = TypedValue().also { before.theme.resolveAttribute(android.R.attr.isLightTheme, it, true) }.data != 0
+    assertEquals("the phone's own dialogs follow", false, isLight)
     assertEquals(before.getColor(R.color.window_background), (before.window.decorView.background as ColorDrawable).color)
     screen.pause().stop().destroy()
   }

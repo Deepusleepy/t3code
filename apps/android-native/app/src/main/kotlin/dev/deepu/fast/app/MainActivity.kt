@@ -107,6 +107,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
+    theme.applyStyle(R.style.Theme_Fast, true)
     enableEdgeToEdge()
     window.setBackgroundDrawableResource(R.color.window_background)
   }
