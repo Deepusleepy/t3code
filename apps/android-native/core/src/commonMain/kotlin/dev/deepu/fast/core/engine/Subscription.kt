@@ -148,7 +148,7 @@ internal class Subscription<S : Any, V>(
     data object Live : Phase<Nothing>
   }
 
-  private class Attempt<V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<V>, val cold: Boolean) {
+  private class Attempt<V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<V>, val cold: Boolean, val startedAtMs: Long) {
     lateinit var handle: StreamHandle
     var marked = false
     var through = Seq.None
@@ -372,6 +372,11 @@ internal class Subscription<S : Any, V>(
   fun deadline(attemptId: Long) {
     val current = current(attemptId) ?: return
     if (current.phase === Phase.Live) return
+    val leftMs = minOf(current.handle.heardAtMs + limits.progressMs, current.startedAtMs + limits.longestMs) - host.elapsedMs()
+    if (leftMs > 0) {
+      host.armDeadline(current.id, leftMs)
+      return
+    }
     host.report(StreamFault.Stalled)
     dropStoredBaseOf(current)
     retryAfterFault(current)
@@ -438,7 +443,7 @@ internal class Subscription<S : Any, V>(
     val held = state
     val requested = forms.requested(spec.stream)
     val after = resumeFrom(held, requested, info)
-    val next = Attempt<V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown)
+    val next = Attempt<V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown, host.elapsedMs())
     if (next.after.isKnown) next.phase = Phase.Resuming(isBaseHere = held != null)
     attempt = next
     next.handle = host.subscribe(next.id, spec.payload(next.after, requested))

@@ -89,6 +89,24 @@ class EngineSlowNetworkTest {
   private data class Network(val splits: Boolean, val roundTripMs: Long, val bytesPerMs: Int, val chars: Int)
 
   @Test
+  fun anAnswerThatKeepsArrivingIsAskedForOnceHoweverLongItTakesAndASilentOneBesideItIsAskedForAgain() = runTest {
+    val rig = slowRig(roundTripMs = 50, bytesPerMs = 4)
+    rig.ackWindow = 4
+    val heavy = rig.longThread(400_000)
+    val mute = rig.thread(lifecycle, through = 60, id = ThreadId("t2")).also { it.answers = false }
+    rig.start()
+    val lease = rig.engine.lease(heavy.id)
+    rig.engine.lease(mute.id)
+    rig.pass(rig.limits.progressMs + 10_000)
+    assertNotEquals(Freshness.Current, lease.view.value.freshness)
+    assertTrue(mute.asks.size > 1, "${mute.asks.size} asks")
+    repeat(120) { if (lease.view.value.freshness != Freshness.Current) rig.pass(1_000) }
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(1, heavy.asks.size)
+    assertEquals(1, rig.host.connections.size)
+  }
+
+  @Test
   fun aTouchOnAQuietHealthyConnectionNeverDialsAnother() = runTest {
     val rig = slowRig()
     rig.opened()

@@ -68,7 +68,7 @@ private constructor(
   private val ackWindow: Int,
   private val configMemory: ConfigMemory?,
 ) : SessionPort, WireListener {
-  private class Stream(val id: String, val sink: StreamSink) {
+  private class Stream(val id: String, val sink: StreamSink, @Volatile var heardAtMs: Long) {
     val ackFrame = RpcFrames.ack(id)
     val received = AtomicInt(0)
     @Volatile var caughtUp = false
@@ -97,6 +97,7 @@ private constructor(
   @Volatile private var lateWindow: Job? = null
   @Volatile private var unclaimed: Job? = null
   private var parts: StringBuilder? = null
+  private var arriving: Stream? = null
   private var tooMuch = false
   private var configAskedAtMs = 0L
   private val later = Channel<ServerInfo>(Channel.UNLIMITED)
@@ -149,6 +150,8 @@ private constructor(
     /** Added to a socket's address, asks the host to send a large message in parts, each marked but the last. A host that cannot ignores it. */
     const val FRAME_PARTS = "&frameParts=1"
     private const val PART_MARK = '\u001e'
+    private const val REQUEST_ID = "\"requestId\":\""
+    private const val FRAME_HEAD_CHARS = 128
     private const val MAX_PARTS_CHARS = 64 * 1024 * 1024
     internal const val MAX_AHEAD_CHARS = 4L * 1024 * 1024
     private const val UNCLAIMED_MS = 2_000L
@@ -426,7 +429,7 @@ private constructor(
     val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId }
     val id = nextId()
     configStream = id
-    put(streams, id, Stream(id, ConfigSink(id, offered)).also { it.caughtUp = true })
+    put(streams, id, Stream(id, ConfigSink(id, offered), nowMs()).also { it.caughtUp = true })
     val sent = !loss.isCompleted && socketRef?.send(request(id, SubscribeWire.CONFIG_STREAM, SubscribeWire.config(offered?.cache?.digest))) == true
     if (!sent && take(streams, id) != null) failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
   }
@@ -554,7 +557,7 @@ private constructor(
     if (config.isCompleted || loss.isCompleted) return
     val asked = AskedAhead(nextId(), ask)
     put(ahead, asked.id, asked)
-    put(streams, asked.id, Stream(asked.id, asked))
+    put(streams, asked.id, Stream(asked.id, asked, nowMs()))
     if (socketRef?.send(request(asked.id, ask.tag, ask.payload)) != true) forget(asked)
   }
 
@@ -569,7 +572,7 @@ private constructor(
     val asked = ahead.load().values.firstOrNull { it.ask.tag == tag && it.ask.payload == payload } ?: return null
     if (take(ahead, asked.id) == null) return null
     val stream = streams.load()[asked.id]
-    val handle = Handle(stream ?: Stream(asked.id, asked))
+    val handle = Handle(stream ?: Stream(asked.id, asked, nowMs()))
     asked.handTo(sink)
     return handle
   }
@@ -630,7 +633,7 @@ private constructor(
 
   override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
     takeOver(tag, payload, sink)?.let { return it }
-    val stream = Stream(nextId(), sink)
+    val stream = Stream(nextId(), sink, nowMs())
     put(streams, stream.id, stream)
     val sent = !loss.isCompleted && socketRef?.send(request(stream.id, tag, payload)) == true
     if (!sent && take(streams, stream.id) != null) sink.ended(StreamEnd.Lost)
@@ -642,6 +645,9 @@ private constructor(
   }
 
   private inner class Handle(private val stream: Stream) : StreamHandle {
+    override val heardAtMs: Long
+      get() = stream.heardAtMs
+
     override fun ack() = acknowledge(stream)
 
     override fun caughtUp() {
@@ -722,7 +728,12 @@ private constructor(
       }
       return held?.append(text)?.toString() ?: text
     }
-    val growing = held ?: StringBuilder().also { parts = it }
+    val growing =
+      held ?: StringBuilder().also {
+        parts = it
+        arriving = streams.load()[text.take(FRAME_HEAD_CHARS).substringAfter(REQUEST_ID, "").substringBefore('"')]
+      }
+    arriving?.heardAtMs = heardAtMs
     growing.append(text, 1, text.length)
     if (!config.isCompleted && growing.length > MAX_AHEAD_CHARS) {
       dropAhead()

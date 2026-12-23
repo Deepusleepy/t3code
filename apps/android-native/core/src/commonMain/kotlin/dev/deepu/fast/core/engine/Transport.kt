@@ -41,6 +41,10 @@ interface StreamSink {
 }
 
 interface StreamHandle {
+  /** When a part of this stream's answer last arrived, on the engine's monotonic clock. A large one comes in many parts and is handed on whole. */
+  val heardAtMs: Long
+    get() = Long.MIN_VALUE
+
   /** Grants the host credit for one more chunk. The engine withholds it while decoded work is waiting. */
   fun ack()
 
