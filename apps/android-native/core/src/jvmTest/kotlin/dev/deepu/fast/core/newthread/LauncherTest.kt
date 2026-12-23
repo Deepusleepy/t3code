@@ -92,6 +92,7 @@ class LauncherTest {
     override val info: Deferred<ServerInfo> = CompletableDeferred()
     override val ended: Deferred<SessionLoss> = CompletableDeferred()
     override val commands: CommandPort = CommandPort { error("unused") }
+    override val heardAtMs = 0L
 
     override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle = error("unused")
 

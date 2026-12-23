@@ -136,29 +136,19 @@ internal class Subscription<S : Any, V>(
   private val ids: AttemptIds,
   private val limits: StreamLimits,
 ) {
-  private sealed interface ResumeBase<out S> {
-    data object Loading : ResumeBase<Nothing>
+  private sealed interface Phase<out V> {
+    data object AwaitingReplacement : Phase<Nothing>
 
-    class Loaded<S>(val stored: StoredBase<S>) : ResumeBase<S>
+    data object Replaced : Phase<Nothing>
 
-    data object Resident : ResumeBase<Nothing>
-
-    data object Proven : ResumeBase<Nothing>
-  }
-
-  private sealed interface Phase<out S, out V> {
-    data object AwaitingReplacement : Phase<Nothing, Nothing>
-
-    data object Replaced : Phase<Nothing, Nothing>
-
-    class Resuming<S, V>(var base: ResumeBase<S>) : Phase<S, V> {
+    class Resuming<V>(var isBaseHere: Boolean) : Phase<V> {
       val held = ArrayList<V>()
     }
 
-    data object Live : Phase<Nothing, Nothing>
+    data object Live : Phase<Nothing>
   }
 
-  private class Attempt<S, V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<S, V>, val cold: Boolean) {
+  private class Attempt<V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<V>, val cold: Boolean) {
     lateinit var handle: StreamHandle
     var marked = false
     var through = Seq.None
@@ -180,13 +170,8 @@ internal class Subscription<S : Any, V>(
     class GaveUp(override val shown: Freshness.Failed) : Stop
   }
 
-  private sealed interface Identity {
-    class Known(val build: String, val migration: Int?) : Identity
-
-    class Awaiting(val epoch: Long) : Identity
-
-    data object Unknown : Identity
-  }
+  /** The host the state came from. */
+  private class Identity(val build: String, val migration: Int?)
 
   var state: S? = null
     private set
@@ -198,10 +183,7 @@ internal class Subscription<S : Any, V>(
     private set
 
   val isStorable: Boolean
-    get() = whole && identity is Identity.Known && stop == null
-
-  val isAwaitingIdentity: Boolean
-    get() = whole && identity is Identity.Awaiting && stop == null
+    get() = whole && identity != null && stop == null
 
   val isGone: Boolean
     get() = stop === Stop.Deleted || stop === Stop.Forbidden
@@ -219,7 +201,7 @@ internal class Subscription<S : Any, V>(
       return when {
         current != null ->
           when {
-            current.phase !== Phase.Live -> Freshness.Syncing
+            current.phase !== Phase.Live || (whole && isDoubted) -> Freshness.Syncing
             whole -> Freshness.Current
             else -> DIVERGED
           }
@@ -229,8 +211,11 @@ internal class Subscription<S : Any, V>(
       }
     }
 
+  /** Whether the session may be dead, so nobody knows whether this is still what the host has. */
+  var isDoubted = false
+
   private var whole = false
-  private var identity: Identity = Identity.Unknown
+  private var identity: Identity? = null
   private var representation = OptInSet.None
   private var receivedAtMs = 0L
   private var epoch = NO_SESSION
@@ -238,7 +223,7 @@ internal class Subscription<S : Any, V>(
   private var wanted = false
   private var durable = Seq.None
   private var restoredUnconfirmed = false
-  private var attempt: Attempt<S, V>? = null
+  private var attempt: Attempt<V>? = null
   private var stop: Stop? = null
   private var retryToken = NO_RETRY
   private var changes = Changes.None
@@ -249,7 +234,7 @@ internal class Subscription<S : Any, V>(
   private val ledger = FaultLedger(limits)
 
   fun basis(): CacheBasis? {
-    val known = identity as? Identity.Known ?: return null
+    val known = identity ?: return null
     if (state == null) return null
     return CacheBasis(owner, known.build, known.migration, representation, spec.schema, receivedAtMs)
   }
@@ -273,12 +258,12 @@ internal class Subscription<S : Any, V>(
     if (stop == null) forbid()
   }
 
-  fun attach(epoch: Long, info: ServerInfo?) {
+  fun attach(epoch: Long, info: ServerInfo) {
     if (this.epoch != epoch) {
       if (this.epoch != NO_SESSION) sessionGone()
       this.epoch = epoch
     }
-    if (info != null) certify(info)
+    this.info = info
     wanted = true
     start()
   }
@@ -295,18 +280,11 @@ internal class Subscription<S : Any, V>(
     if (epoch == this.epoch) sessionGone()
   }
 
-  fun serverInfo(epoch: Long, info: ServerInfo) {
-    if (epoch != this.epoch) return
-    certify(info)
-    val current = attempt ?: return
-    if (current.phase is Phase.Resuming && !spec.markerExpected(info)) {
-      current.handle.cancel()
-      attempt = null
-      start()
-      return
-    }
-    prove(current)
-    if (attempt === current) tryComplete(current)
+  /** What the next attempt would ask the host if it proves to be the one the state came from, or null when there will be none. */
+  fun nextPayload(): String? {
+    if (stop != null) return null
+    val requested = forms.requested(spec.stream)
+    return spec.payload(resumeFrom(state, requested, null), requested)
   }
 
   fun values(attemptId: Long, values: List<V>) {
@@ -363,21 +341,28 @@ internal class Subscription<S : Any, V>(
   fun baseLoaded(attemptId: Long, gen: Long, base: StoredBase<S>?, failure: BaseMismatch?) {
     val current = current(attemptId) ?: return
     val phase = current.phase as? Phase.Resuming ?: return
-    if (phase.base !== ResumeBase.Loading || gen != baseGen) return
+    if (phase.isBaseHere || gen != baseGen) return
     val mismatch =
       when {
         base == null -> failure ?: BaseMismatch.Absent
         !spec.owns(base.state) -> BaseMismatch.Resource
         spec.cursor(base.state) != current.after -> BaseMismatch.Sequence
-        else -> base.basis.mismatch(owner, current.requested, spec.schema, host.nowMs())
+        else -> base.basis.mismatch(owner, current.requested, spec.schema, host.nowMs()) ?: info?.let(base.basis::mismatch)
       }
     if (mismatch != null || base == null) {
       askFresh(current, mismatch ?: BaseMismatch.Absent)
       return
     }
-    phase.base = ResumeBase.Loaded(base)
-    prove(current)
-    if (attempt === current) tryComplete(current)
+    state = base.state
+    baseGen++
+    whole = true
+    restoredUnconfirmed = true
+    representation = base.basis.representation
+    receivedAtMs = base.basis.receivedAtMs
+    identity = Identity(base.basis.serverBuild, base.basis.migration)
+    changes += Changes.Restored
+    phase.isBaseHere = true
+    tryComplete(current)
   }
 
   fun deadline(attemptId: Long) {
@@ -430,28 +415,17 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
-  private fun current(attemptId: Long): Attempt<S, V>? = attempt?.takeIf { it.id == attemptId }
-
-  private fun certify(known: ServerInfo) {
-    info = known
-    val awaiting = identity as? Identity.Awaiting ?: return
-    if (awaiting.epoch != epoch) return
-    identity = Identity.Known(known.build, known.migration)
-    changes += Changes.Basis
-  }
+  private fun current(attemptId: Long): Attempt<V>? = attempt?.takeIf { it.id == attemptId }
 
   private fun sessionGone() {
     epoch = NO_SESSION
+    isDoubted = false
     info = null
     attempt = null
     retryToken = NO_RETRY
     rejections = 0
     resyncedForRejections = false
     if (stop is Stop.GaveUp) stop = null
-    if (identity is Identity.Awaiting) {
-      identity = Identity.Unknown
-      changes += Changes.Basis
-    }
     host.disarmDeadline()
   }
 
@@ -459,10 +433,9 @@ internal class Subscription<S : Any, V>(
     if (!wanted || epoch == NO_SESSION || attempt != null || stop != null) return
     val held = state
     val requested = forms.requested(spec.stream)
-    val known = info
-    val after = resumeFrom(held, requested, known)
-    val next = Attempt<S, V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown)
-    if (next.after.isKnown) next.phase = Phase.Resuming(if (held == null) ResumeBase.Loading else if (known == null) ResumeBase.Resident else ResumeBase.Proven)
+    val after = resumeFrom(held, requested, info)
+    val next = Attempt<V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown)
+    if (next.after.isKnown) next.phase = Phase.Resuming(isBaseHere = held != null)
     attempt = next
     next.handle = host.subscribe(next.id, spec.payload(next.after, requested))
     if (attempt !== next) return
@@ -478,7 +451,7 @@ internal class Subscription<S : Any, V>(
     return if (resumable) spec.cursor(held) else Seq.None
   }
 
-  private fun accept(current: Attempt<S, V>, value: V) {
+  private fun accept(current: Attempt<V>, value: V) {
     when (spec.classify(value)) {
       ValueKind.Delta ->
         when (val phase = current.phase) {
@@ -500,7 +473,7 @@ internal class Subscription<S : Any, V>(
     }
   }
 
-  private fun hold(current: Attempt<S, V>, phase: Phase.Resuming<S, V>, value: V) {
+  private fun hold(current: Attempt<V>, phase: Phase.Resuming<V>, value: V) {
     if (phase.held.size >= limits.maxHeld) {
       host.report(StreamFault.Overflow(phase.held.size.toLong()))
       resync(current)
@@ -509,7 +482,7 @@ internal class Subscription<S : Any, V>(
     phase.held += value
   }
 
-  private fun adopt(current: Attempt<S, V>, value: V) {
+  private fun adopt(current: Attempt<V>, value: V) {
     when (val reduced = spec.reduce(state, value)) {
       is Reduced.Applied -> {
         state = reduced.state
@@ -517,7 +490,7 @@ internal class Subscription<S : Any, V>(
         representation = current.requested
         receivedAtMs = host.nowMs()
         restoredUnconfirmed = false
-        identity = info?.let { Identity.Known(it.build, it.migration) } ?: Identity.Awaiting(epoch)
+        identity = info?.let { Identity(it.build, it.migration) }
         decodeFaultAt = null
         current.faulted = false
         if (current.phase === Phase.Live) {
@@ -538,7 +511,7 @@ internal class Subscription<S : Any, V>(
     }
   }
 
-  private fun apply(current: Attempt<S, V>, value: V) {
+  private fun apply(current: Attempt<V>, value: V) {
     when (val reduced = spec.reduce(state, value)) {
       is Reduced.Applied -> {
         state = reduced.state
@@ -557,12 +530,12 @@ internal class Subscription<S : Any, V>(
     if (spec.cursor(next) > faultAt) decodeFaultAt = null
   }
 
-  private fun freshRequired(current: Attempt<S, V>) {
+  private fun freshRequired(current: Attempt<V>) {
     if (current.phase is Phase.Resuming) askFresh(current, BaseMismatch.Sequence)
     else reject(current, Reduced.Rejected("the host asked a fresh stream to start again", null, resync = false))
   }
 
-  private fun endIfTerminal(current: Attempt<S, V>, next: S) {
+  private fun endIfTerminal(current: Attempt<V>, next: S) {
     if (!spec.terminal(next)) return
     current.handle.cancel()
     attempt = null
@@ -581,42 +554,14 @@ internal class Subscription<S : Any, V>(
     state = null
     whole = false
     restoredUnconfirmed = false
-    identity = Identity.Unknown
+    identity = null
     durable = Seq.None
     baseGen++
     stop = Stop.Forbidden
     changes += Changes.Cleared
   }
 
-  private fun prove(current: Attempt<S, V>) {
-    val phase = current.phase as? Phase.Resuming ?: return
-    val known = info ?: return
-    val stored =
-      when (val base = phase.base) {
-        ResumeBase.Loading, ResumeBase.Proven -> return
-        ResumeBase.Resident -> null
-        is ResumeBase.Loaded -> base.stored
-      }
-    val basis = stored?.basis ?: basis()
-    val mismatch = if (basis == null) BaseMismatch.Absent else basis.mismatch(known)
-    if (mismatch != null) {
-      askFresh(current, mismatch)
-      return
-    }
-    if (stored != null) {
-      state = stored.state
-      baseGen++
-      whole = true
-      restoredUnconfirmed = true
-      representation = stored.basis.representation
-      receivedAtMs = stored.basis.receivedAtMs
-      identity = Identity.Known(stored.basis.serverBuild, stored.basis.migration)
-      changes += Changes.Restored
-    }
-    phase.base = ResumeBase.Proven
-  }
-
-  private fun tryComplete(current: Attempt<S, V>) {
+  private fun tryComplete(current: Attempt<V>) {
     if (!current.marked && !isWholeWithoutMarker(current)) return
     when (val phase = current.phase) {
       Phase.Live -> return
@@ -627,7 +572,7 @@ internal class Subscription<S : Any, V>(
         return
       }
       is Phase.Resuming -> {
-        if (phase.base !== ResumeBase.Proven) return
+        if (!phase.isBaseHere) return
         val held = phase.held
         for (index in held.indices) {
           apply(current, held[index])
@@ -642,6 +587,7 @@ internal class Subscription<S : Any, V>(
       }
     }
     current.phase = Phase.Live
+    current.handle.caughtUp()
     if (!current.faulted) whole = true
     restoredUnconfirmed = false
     completions++
@@ -650,12 +596,12 @@ internal class Subscription<S : Any, V>(
     ledger.completed(host.elapsedMs())
   }
 
-  private fun isWholeWithoutMarker(current: Attempt<S, V>): Boolean {
+  private fun isWholeWithoutMarker(current: Attempt<V>): Boolean {
     val known = info ?: return false
     return !spec.markerExpected(known) && current.batches > 0 && current.phase !is Phase.Resuming
   }
 
-  private fun reject(current: Attempt<S, V>, rejected: Reduced.Rejected) {
+  private fun reject(current: Attempt<V>, rejected: Reduced.Rejected) {
     current.faulted = true
     if (whole) {
       whole = false
@@ -681,7 +627,7 @@ internal class Subscription<S : Any, V>(
     if (form != null && forms.fault(form)) host.report(StreamFault.FormDisabled(form))
   }
 
-  private fun askFresh(current: Attempt<S, V>, mismatch: BaseMismatch) {
+  private fun askFresh(current: Attempt<V>, mismatch: BaseMismatch) {
     host.report(StreamFault.BaseRefused(mismatch))
     current.handle.cancel()
     attempt = null
@@ -689,14 +635,14 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
-  private fun dropStoredBaseOf(current: Attempt<S, V>) {
+  private fun dropStoredBaseOf(current: Attempt<V>) {
     if (current.phase !is Phase.Resuming || !(current.cold || restoredUnconfirmed)) return
     if (!whole) changes += Changes.Basis
     dropBase()
     host.storedBaseRefused()
   }
 
-  private fun resync(current: Attempt<S, V>) {
+  private fun resync(current: Attempt<V>) {
     dropBase()
     retryAfterFault(current)
   }
@@ -711,7 +657,7 @@ internal class Subscription<S : Any, V>(
     }
   }
 
-  private fun retryAfterFault(current: Attempt<S, V>) {
+  private fun retryAfterFault(current: Attempt<V>) {
     current.handle.cancel()
     attempt = null
     host.disarmDeadline()
@@ -728,7 +674,7 @@ internal class Subscription<S : Any, V>(
     }
   }
 
-  private fun giveUp(current: Attempt<S, V>?, reason: String) {
+  private fun giveUp(current: Attempt<V>?, reason: String) {
     current?.handle?.cancel()
     attempt = null
     retryToken = NO_RETRY

@@ -50,6 +50,7 @@ class ItemBodiesTest {
     override val info: Deferred<ServerInfo> = CompletableDeferred()
     override val ended = CompletableDeferred<SessionLoss>()
     override val commands: CommandPort = CommandPort { error("unused") }
+    override val heardAtMs = 0L
 
     override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
       assertEquals("orchestration.subscribeCommandOutput", tag)
@@ -59,6 +60,8 @@ class ItemBodiesTest {
         override fun ack() {
           acks++
         }
+
+        override fun caughtUp() = Unit
 
         override fun cancel() {
           cancelled++

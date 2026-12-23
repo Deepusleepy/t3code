@@ -140,7 +140,6 @@ class EngineLiveTest {
   @Test
   fun aSubscribeThatNeverCompletesIsAskedAgainOnTheSameSocketWhilePongsKeepComing() = runTest {
     val rig = EngineRig(this)
-    rig.liveness = Liveness(idleBeforePingMs = 10_000)
     val thread = rig.thread(lifecycle, through = 60)
     thread.answers = false
     rig.start()
@@ -226,7 +225,7 @@ class EngineLiveTest {
   }
 
   @Test
-  fun aShellResumeAppliesIdentitiesAtOnceHoldsReplayUntilTheHostIsKnownAndEndsWhereTheHostVouchedFor() = runTest {
+  fun aShellResumeAppliesIdentitiesAndReplayAndEndsWhereTheHostVouchedFor() = runTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 60)
     rig.start()
@@ -242,18 +241,11 @@ class EngineLiveTest {
     rig.host.killAll()
     rig.shell.happened += Golden.values("shell/thread-updated").first()
     rig.shell.happened += Golden.values("shell/cursor").first()
-    val seen = ArrayList<ShellView>()
-    repeat(400) {
-      rig.pass(2)
-      seen += rig.engine.shell.value
-    }
+    rig.pass(800)
     assertEquals(listOf<Long?>(null, 40), rig.shell.asks)
     val codec = ShellStreamCodec()
     var expected = before
     for (value in listOf(identified) + rig.shell.happened) (ShellReducer.reduce(expected, codec.decode(value.toString())) as? ShellReduction.Applied)?.let { expected = it.state }
-    val identitiesFirst = seen.firstOrNull { it.state?.projects?.get("p1")?.repositoryIdentity != null && it.state.cursor == Seq(40) }
-    assertNotNull(identitiesFirst, "identities were never shown ahead of the replay")
-    assertEquals(Freshness.Syncing, identitiesFirst.freshness)
     assertEquals(expected.copy(cursor = Seq(47)), rig.engine.shell.value.state)
     assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
     assertTrue(rig.faults.isEmpty())
