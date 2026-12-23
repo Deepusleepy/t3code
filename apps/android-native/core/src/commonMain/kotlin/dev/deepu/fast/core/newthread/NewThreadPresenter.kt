@@ -319,7 +319,7 @@ internal object NewThreadPresenter {
     val images = held.images
     val contentBlockers =
       buildSet {
-        if (draft.text.length > CommandWire.MAX_TEXT_CHARS) add(StartBlocker.MessageTooLong)
+        if (draft.text.length > CommandWire.MAX_TEXT_CHARS && draft.text.trim().length > CommandWire.MAX_TEXT_CHARS) add(StartBlocker.MessageTooLong)
         if (images.isNotEmpty() && facts != null && !facts.abilities.attachments) add(StartBlocker.ImagesUnsupported)
         if (held.preparing > 0) add(StartBlocker.ImagesPreparing)
         if (held.stored == StoredRead.Reading) add(StartBlocker.ImagesLoading)

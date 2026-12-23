@@ -617,9 +617,11 @@ class LauncherTest {
     handle.start()
     rig.pass()
     assertEquals(emptyList(), rig.ports.getValue(b).launches())
-    handle.edit("a".repeat(120_000))
+    handle.edit("a".repeat(120_000) + "\n")
     rig.pass()
-    assertEquals(emptySet(), handle.model.value.blockers)
+    handle.start()
+    rig.pass()
+    assertEquals("a".repeat(120_000), rig.ports.getValue(b).launches().single().initialMessage!!.text)
   }
 
   @Test

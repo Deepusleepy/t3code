@@ -60,6 +60,7 @@ class DraftsTest {
     rig.pass()
     screen.type("a".repeat(120_001))
     assertFalse(screen.send())
+    assertEquals(120_001, screen.field.length)
     screen.type("a".repeat(120_000))
     assertTrue(screen.send())
   }

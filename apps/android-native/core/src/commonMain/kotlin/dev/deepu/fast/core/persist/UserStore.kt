@@ -257,7 +257,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
      * No host takes a message this long.
      */
     private const val DRAFT_TEXT = "substr(text, 1, 300000)"
-    private const val LAUNCH_DRAFT_COLUMNS = "id, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, needs_host, tried, thrown, touched_at"
+    private const val LAUNCH_DRAFT_CHOICES = "id, env, project, scratch, instance, model, runtime, plan, workspace"
+    private const val LAUNCH_DRAFT_STATE = "thread, command, message, sent, needs_host, tried, thrown, touched_at"
+    private const val LAUNCH_DRAFT_COLUMNS = "$LAUNCH_DRAFT_CHOICES, text, $LAUNCH_DRAFT_STATE"
 
     /**
      * The one launch draft becomes a draft of its own among many. What arrived while its launch was out waited beside it under
@@ -814,7 +816,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     )
 
   private fun Sql.launchDrafts(): List<StoredLaunchDraft> =
-    query("SELECT ${LAUNCH_DRAFT_COLUMNS.replace(" text,", " $DRAFT_TEXT,")}, base, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id) FROM launch_drafts ORDER BY touched_at, id") { row ->
+    query("SELECT $LAUNCH_DRAFT_CHOICES, $DRAFT_TEXT, $LAUNCH_DRAFT_STATE, base, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id) FROM launch_drafts ORDER BY touched_at, id") { row ->
       StoredLaunchDraft(
         id = row.getText(0),
         environment = row.text(1),
