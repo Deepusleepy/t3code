@@ -218,7 +218,8 @@ private constructor(
     private const val NO_EXPIRY = -1L
     private const val STORES_WITHIN_MS = 2_000L
     private const val UNSTORED_AT_ONCE = 2
-    private const val READ_AHEAD_COUNTS_AS_OPENED_AGO_MS = 7 * 24 * 3_600_000L
+    private const val EACH_RANK_AGO_MS = 24 * 3_600_000L
+    private const val READ_AHEAD_COUNTS_AS_OPENED_AGO_MS = 7 * EACH_RANK_AGO_MS
   }
 
   private class Entry(val owner: ThreadOwner) {
@@ -328,7 +329,6 @@ private constructor(
   private val stale = StaleWatch(positions, config.elapsedMs)
   private val ahead = config.ahead?.let { ReadAhead(it, positions, AheadPort()) }
   private val tapped = AtomicReference<ThreadId?>(null)
-  private val shown = AtomicReference<Set<ThreadId>>(emptySet())
   private var awaited: Set<ThreadId> = emptySet()
   private var session: SessionPort? = null
   private val live = MutableStateFlow<SessionPort?>(null)
@@ -593,9 +593,6 @@ private constructor(
     mailbox.post(Call.NetworkKnown)
   }
 
-  /** The threads of this host whose rows are on screen, which are read ahead before any other. */
-  internal fun shows(threads: Set<ThreadId>) = shown.store(threads)
-
   internal fun trimMemory(pressure: MemoryPressure) {
     mailbox.post(Call.TrimMemory(pressure))
   }
@@ -682,10 +679,7 @@ private constructor(
       Call.NetworkChanged -> networkChangedOnTurn(config.network())
       Call.NetworkKnown -> config.network().let { if (it != wire.networkAvailable) networkChangedOnTurn(it) }
       is Call.TrimMemory -> trimMemoryOnTurn(call.pressure)
-      Call.Shed -> {
-        reconcile(trim = false)
-        ahead?.look()
-      }
+      Call.Shed -> reconcile(trim = false)
       is Call.FromOwner -> fromOwner(call.message)
       is Call.FromCache -> fromCache(call.event)
       is Call.MirrorRead -> {
@@ -722,6 +716,7 @@ private constructor(
         mailbox.stop()
       }
     }
+    ahead?.lookOnceReady()
   }
 
   private fun isCurrent(owner: ThreadOwner): Boolean = threads.load()?.get(owner.thread) === owner
@@ -729,6 +724,7 @@ private constructor(
   private fun leased(owner: ThreadOwner, lease: Long) {
     ahead?.opened(owner.thread)
     tapped.store(null)
+    if (!isCurrent(owner)) return
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     if (isNew && owner.thread !in forbidden.load()) owner.preloadPaint()
@@ -955,9 +951,6 @@ private constructor(
     override val asks: ChildAsks
       get() = shellOwner.asks.at(list.state?.threads)
 
-    override val shown: Set<ThreadId>
-      get() = this@EnvironmentEngine.shown.load()
-
     override val nowMs: Long
       get() = config.nowMs()
 
@@ -983,14 +976,14 @@ private constructor(
       residents[thread]?.owner?.receipts(outbox.receipts.value)
     }
 
-    override fun ended(thread: ThreadId, caughtUp: Boolean) {
+    override fun ended(thread: ThreadId, rank: Int?) {
       val entry = residents[thread]
       val held = entry?.owner?.view?.value?.state?.cursor ?: Seq.None
       val durable = mirror.durable(thread)
-      if (entry != null && caughtUp) {
+      if (entry != null && rank != null) {
         val isNew = held.isKnown && held != durable
         if (isNew) {
-          config.storage.cache.opened(config.owner, thread, config.nowMs() - READ_AHEAD_COUNTS_AS_OPENED_AGO_MS)
+          config.storage.cache.opened(config.owner, thread, config.nowMs() - READ_AHEAD_COUNTS_AS_OPENED_AGO_MS - rank * EACH_RANK_AGO_MS)
           entry.owner.flush()
           offTurn {
             delay(STORES_WITHIN_MS)
@@ -1057,10 +1050,8 @@ private constructor(
       entry.leavesOnceStored = null
       entry.owner.writeLost()
     }
-    if (residents.values.any { it.leavesOnceStored != null && level(it) == null }) {
-      reconcile(trim = false)
-      ahead?.look()
-    }
+    if (event is CacheEvent.Evicted) (event.key.resource as? CacheResource.Thread)?.let { ahead?.dropped(it.id) }
+    if (residents.values.any { it.leavesOnceStored != null && level(it) == null }) reconcile(trim = false)
     val shellKey = CacheKey(config.owner, CacheResource.Shell)
     val shellLost =
       when (event) {
@@ -1117,7 +1108,6 @@ private constructor(
     forms.host(known.build)
     shellOwner.serverInfo(epoch, known)
     for (entry in residents.values) if (entry.attachedEpoch == epoch) entry.owner.serverInfo(epoch, known)
-    ahead?.look()
   }
 
   private fun sessionDown(closed: SessionPort) {

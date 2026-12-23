@@ -5,6 +5,7 @@ import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.net.obj
+import dev.deepu.fast.core.persist.CacheBudget
 import dev.deepu.fast.core.persist.manifest
 import dev.deepu.fast.core.present.RowEffect
 import dev.deepu.fast.core.present.RowPatch
@@ -86,6 +87,8 @@ class EngineAheadTest {
     return { inject(renamed(lifecycle.snapshot, id.value), HostWire.threadSynchronized) }
   }
 
+  private suspend fun EngineRig.stored(thread: HostThread): Boolean = storage.cache.manifest(owner, thread.id) != null
+
   private fun EngineRig.newestShown(lease: ThreadLease): Long = assertNotNull(lease.view.value.state).cursor.value
 
   private fun EngineRig.asked(): List<String> = threads.values.flatMap { thread -> thread.asks.map { thread.id.value } }
@@ -132,19 +135,17 @@ class EngineAheadTest {
   }
 
   @Test
-  fun afterTheLikelyThreadsComeTheOnesThatCallForTheUserThenTheOnesOnScreenThenTheRest() = runTest {
+  fun afterTheLikelyThreadsComeTheOnesThatCallForTheUserThenTheRest() = runTest {
     val rig = rig(AheadLimits(likely = 1))
     val order = ArrayList<String>()
     rig.thread(lifecycle, 60)
     rig.listed("recent", minute = 59)
     rig.listed("rest", minute = 58)
-    rig.listed("shown", minute = 57)
     rig.listed("works", minute = 56, status = "running")
     for (thread in rig.threads.values) thread.answerSubscribe = { order += thread.id.value; false }
     rig.start()
-    rig.engine.shows(setOf(ThreadId("shown")))
     rig.pass(5_000)
-    assertEquals(listOf("recent", "works", "shown", "rest"), order.take(4))
+    assertEquals(listOf("recent", "works", "rest"), order.take(3))
     rig.assertQuiet()
   }
 
@@ -318,6 +319,147 @@ class EngineAheadTest {
     rig.pass(3_000)
     assertNotNull(rig.storage.cache.manifest(rig.owner, ahead.id)?.lastOpenMs, "a copy never marked as wanted is the first to go")
     assertNull(rig.engine.owners.firstOrNull())
+  }
+
+  @Test
+  fun aCacheTooSmallForAllKeepsTheLikeliestAndTheQueueStopsUntilTheUserOpensOne() = runTest {
+    val rig = rig()
+    rig.budget = CacheBudget(maxThreads = 7)
+    rig.thread(lifecycle, 60)
+    val likely = List(5) { rig.listed("likely$it", minute = 59 - it) }
+    val working = List(4) { rig.listed("works$it", minute = 40 - it, status = "running") }
+    for (index in 1..20) rig.listed("rest$index", minute = 30 - index)
+    rig.start()
+    rig.pass(60_000)
+    assertEquals(likely, likely.filter { rig.stored(it) })
+    assertEquals(working.take(2), working.filter { rig.stored(it) }, "then the likeliest of the others")
+    val before = rig.asked()
+    assertTrue(before.size <= 11, "nothing is started once a copy was dropped: $before")
+    val dropped = working.first { !rig.stored(it) && it.asks.isNotEmpty() }
+    repeat(5) { minute ->
+      dropped.moves(rig, 61L + minute, minute = 41 + minute, status = "running")
+      rig.pass(65_000)
+    }
+    assertEquals(before, rig.asked(), "a copy the cache has no room for is not fetched again")
+    rig.engine.lease(dropped.id).also { rig.pass(3_000) }.release()
+    rig.pass(3_000)
+    assertTrue(rig.stored(dropped), "one the user opened has its room")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aNewCopyDoesNotPushOutAThreadTheUserOpenedThisWeek() = runTest {
+    val rig = rig()
+    rig.budget = CacheBudget(maxThreads = 3)
+    rig.wallAheadMs = 30 * DAY_MS
+    val opened = rig.thread(lifecycle, 60)
+    rig.start()
+    rig.engine.lease(opened.id).also { rig.pass(3_000) }.release()
+    rig.wallAheadMs += 6 * DAY_MS
+    for (index in 1..6) rig.shell.happen(row("a$index", rig.nextRow, minute = 50 - index)).also { rig.thread(lifecycle, 60, ThreadId("a$index")) }
+    rig.pass(60_000)
+    assertTrue(rig.stored(opened))
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aTapOnABackgroundReadShowsTheNewestAndThenAWholeAnswerSettlesASubagentNoEventSettled() = runTest {
+    val rig = rig()
+    rig.thread(lifecycle, 60)
+    val parent = rig.listed("a", minute = 5)
+    parent.startsSubagent()
+    rig.start()
+    rig.pass(8_000)
+    parent.settlesUnseen()
+    parent.asks.clear()
+    parent.answerSubscribe = { stream ->
+      parent.answerSubscribe = null
+      stream.open
+    }
+    parent.happened += renamed(lifecycle.event(63), "a")
+    rig.shell.happen(row("a", 63, minute = 6))
+    rig.pass(1_000)
+    assertEquals(listOf<Long?>(62), parent.asks, "read in the background from where its copy ends")
+    val lease = rig.engine.lease(parent.id)
+    val models = rig.models(lease)
+    rig.pass(100)
+    assertEquals(1, parent.asks.size)
+    parent.inject(renamed(lifecycle.event(63), "a"), HostWire.threadSynchronized)
+    rig.pass(1_000)
+    models.assertSubagentSettlesInPlace()
+    assertEquals(listOf<Long?>(62, null), parent.asks)
+    assertSameThread(parent.expected(), lease.view.value.live())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aBackgroundReadOfAThreadWithASubagentStaysACatchUp() = runTest {
+    val rig = rig()
+    rig.thread(lifecycle, 60)
+    val parent = rig.listed("a", minute = 5)
+    parent.startsSubagent()
+    rig.start()
+    rig.pass(8_000)
+    parent.moves(rig, 63, minute = 6)
+    rig.pass(8_000)
+    assertEquals(listOf<Long?>(null, 62), parent.asks)
+    assertEquals(63, rig.storage.cache.manifest(rig.owner, parent.id)?.seq)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun eachHostReadsTwoAtATimeAndATouchLeavesOneOnBoth() = runTest {
+    val first = rig()
+    val second = EngineRig(this, env = "e2").also { it.ahead = first.ahead }
+    val both = listOf(first, second)
+    for (rig in both) {
+      rig.thread(lifecycle, 60)
+      for (index in 1..5) rig.listed("a$index", minute = 50 - index)
+      for (thread in rig.threads.values) thread.isHeldBack()
+      rig.start()
+    }
+    first.pass(1_000)
+    assertEquals(listOf(2, 2), both.map { rig -> rig.threads.values.sumOf { it.openStreams } })
+    for (rig in both) rig.engine.close()
+
+    checkNotNull(first.ahead).touched()
+    for (rig in both) {
+      for (thread in rig.threads.values) thread.isHeldBack()
+      rig.open()
+    }
+    first.pass(200)
+    assertEquals(listOf(1, 1), both.map { rig -> rig.threads.values.sumOf { it.openStreams } })
+    for (rig in both) rig.assertQuiet()
+  }
+
+  @Test
+  fun theQueueGoesOnByItselfOnceNothingIsInItsWay() = runTest {
+    class Way(val name: String, val metered: Boolean = false, val blocks: EngineRig.() -> (() -> Unit))
+    val ways =
+      listOf(
+        Way("Wi-Fi after metered data", metered = true) { { checkNotNull(ahead).metered(false).also { engine.networkKnown() } } },
+        Way("the stored copies known late") { disk.holding = true; { disk.release() } },
+        Way("the user left a thread that was still on its way") {
+          threads.getValue("t1").answers = false
+          val lease = engine.lease(ThreadId("t1"));
+          { lease.release() }
+        },
+      )
+    for (way in ways) {
+      val rig = rig(metered = way.metered)
+      rig.thread(lifecycle, 60)
+      val others = List(6) { rig.listed("a$it", minute = 50 - it) }
+      rig.start()
+      val clear = way.blocks(rig)
+      rig.pass(20_000)
+      val before = others.count { it.asks.isNotEmpty() }
+      assertTrue(before < 4, "${way.name}: $before asked while it is in the way")
+      clear()
+      rig.pass(5_000)
+      assertEquals(6, others.count { it.asks.isNotEmpty() }, way.name)
+      rig.assertQuiet()
+      rig.engine.close()
+    }
   }
 
   @Test
@@ -561,5 +703,9 @@ class EngineAheadTest {
     rig.pass(10_000)
     assertEquals(listOf("back"), rig.asked())
     rig.assertQuiet()
+  }
+
+  private companion object {
+    const val DAY_MS = 24 * 3_600_000L
   }
 }

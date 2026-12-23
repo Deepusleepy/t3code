@@ -29,8 +29,6 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     /** What the hidden children in [list] ask of the user. */
     val asks: ChildAsks
 
-    /** The threads whose rows are on screen. */
-    val shown: Set<ThreadId>
     val nowMs: Long
     val elapsedMs: Long
 
@@ -48,8 +46,8 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     /** [isReading] now holds for [thread], so the engine may subscribe it. */
     fun admitted(thread: ThreadId)
 
-    /** [thread] is no longer read. One that [caughtUp] stays resident until its copy is stored. */
-    fun ended(thread: ThreadId, caughtUp: Boolean)
+    /** [thread] is no longer read. One that caught up has a [rank], stays resident until its copy is stored, and leaves the cache before every thread of a lower rank. */
+    fun ended(thread: ThreadId, rank: Int?)
 
     fun wake(afterMs: Long): Job
   }
@@ -63,18 +61,17 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
   /** The last read of a thread. [stored] is what the cache held before it, and [fruitless] how many in a row brought nothing. */
   private class Ask(val through: Seq, val stored: Seq, val atMs: Long, val end: End, val fruitless: Int)
 
-  private class Read(val through: Seq, val stored: Seq, val startedAtMs: Long, var receivedBefore: Long, var checkAtMs: Long)
+  private class Read(val rank: Int, val through: Seq, val stored: Seq, val startedAtMs: Long, var receivedBefore: Long, var checkAtMs: Long)
 
   private enum class Place {
     Likely,
     Calls,
-    Shown,
     Rest,
   }
 
   private class Active(val summary: ThreadSummary, val status: RowStatus)
 
-  private class Candidate(val thread: ThreadId, val place: Place, val works: Boolean, val isKnownBehind: Boolean) {
+  private class Candidate(val thread: ThreadId, val rank: Int, val place: Place, val works: Boolean, val isKnownBehind: Boolean) {
     val isOnlyUnproven: Boolean
       get() = !isKnownBehind && place != Place.Likely
   }
@@ -82,6 +79,9 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
   private val limits = lane.limits
   private val asks = HashMap<ThreadId, Ask>()
   private val reads = LinkedHashMap<ThreadId, Read>()
+  private val dropped = HashSet<ThreadId>()
+  private var isCacheFull = false
+  private var room = 0
   private var restartedAt = Seq.None
   private var fruitlessInARow = 0
   private var nextLookAtMs = 0L
@@ -91,11 +91,27 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
 
   fun isReading(thread: ThreadId): Boolean = thread in reads
 
+  /** Looks once whenever this host becomes readable or may have more threads read. Asked after everything that happens to it. */
+  fun lookOnceReady() {
+    val before = room
+    room = if (port.isSettled) lane.threads else 0
+    if (room > before) look()
+  }
+
+  /** The cache had no room for the copy of [thread]. Fetching it again would push out another or itself, so only the user opening it does. */
+  fun dropped(thread: ThreadId) {
+    if (asks[thread]?.end != End.Answered) return
+    dropped += thread
+    isCacheFull = true
+  }
+
   fun look() {
     if (!port.isSettled) return
     val now = port.elapsedMs
     if (nextLookAtMs > now) return wakeAt(nextLookAtMs)
-    if (lane.waitMs() > 0) return waitForRoom(now)
+    val closedMs = lane.closedMs()
+    if (closedMs > 0) return wakeAt(now + closedMs)
+    if (reads.size >= lane.atOnce()) return waitForTouch(now)
     val state = port.list.state ?: return
     positions.startAt(state.cursor)
     var soonest = Long.MAX_VALUE
@@ -104,12 +120,11 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
       val dueAt = dueAtMs(candidate)?.let { if (candidate.isOnlyUnproven) maxOf(it, nextProofAtMs) else it } ?: continue
       when {
         dueAt > now -> soonest = minOf(soonest, dueAt)
-        !lane.enter() -> return waitForRoom(now)
+        reads.size >= lane.atOnce() -> return waitForTouch(now)
         port.begin(candidate.thread) -> {
           if (candidate.isOnlyUnproven) nextProofAtMs = now + limits.proofMs
-          began(candidate.thread, state.cursor, now)
+          began(candidate, state.cursor, now)
         }
-        else -> lane.leave()
       }
     }
     nextLookAtMs = now + limits.lookMs
@@ -139,7 +154,8 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
 
   /** The user opened [opened]. When it is being read, the answer on its way is now theirs. Every other read makes room. */
   fun opened(opened: ThreadId) {
-    if (reads.remove(opened) != null) lane.leave()
+    reads.remove(opened)
+    dropped -= opened
     stop()
   }
 
@@ -153,8 +169,9 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     asks.values.removeAll { it.end == End.Answered }
   }
 
-  private fun began(next: ThreadId, cursor: Seq, now: Long) {
-    val read = Read(cursor, port.stored(next), now, lane.receivedBytes(), nextCheckAt(now, now))
+  private fun began(candidate: Candidate, cursor: Seq, now: Long) {
+    val next = candidate.thread
+    val read = Read(candidate.rank, cursor, port.stored(next), now, lane.receivedBytes(), nextCheckAt(now, now))
     reads[next] = read
     wakeAt(read.checkAtMs)
     port.admitted(next)
@@ -164,7 +181,6 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
 
   private fun end(done: ThreadId, end: End) {
     val read = reads.remove(done) ?: return
-    lane.leave()
     val now = port.elapsedMs
     val before = asks[done]?.takeIf { it.stored == read.stored }?.fruitless ?: 0
     asks[done] = Ask(read.through, read.stored, now, end, if (end == End.Answered) 0 else before + 1)
@@ -176,11 +192,13 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
       End.Failed -> nextLookAtMs = now + doubled(limits.hostRestMs, fruitlessInARow++, limits.longestHostRestMs)
       End.Stopped -> Unit
     }
-    port.ended(done, caughtUp = end == End.Answered)
+    port.ended(done, read.rank.takeIf { end == End.Answered })
   }
 
-  private fun waitForRoom(now: Long) {
-    if (reads.isEmpty() || lane.isTouched()) wakeAt(now + lane.waitMs().coerceAtLeast(1))
+  /** The end of a read looks again by itself. The end of a touch does not. */
+  private fun waitForTouch(now: Long) {
+    val touchedMs = lane.touchedMs()
+    if (touchedMs > 0) wakeAt(now + touchedMs)
   }
 
   /** The list named a later event, or there is no copy at all. Otherwise a copy is only not proven current. */
@@ -220,16 +238,12 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     state.threads.forEach { consider(it, patches[it.id.value].orEmpty()) }
     for ((id, mine) in patches) if (state.threads[id] == null) consider(null, mine)
     active.sortWith(LIKELIEST_FIRST)
-    val shown = port.shown
     return active
-      .mapIndexed { index, it ->
-        val id = it.summary.id
-        val works = isAtWork(it.summary)
-        val place = if (index < limits.likely) Place.Likely else if (works || it.status in CALLS_FOR_USER) Place.Calls else if (id in shown) Place.Shown else Place.Rest
-        Candidate(id, place, works, isKnownBehind(id))
-      }
-      .sortedBy { it.place }
+      .mapIndexed { index, it -> it to if (index < limits.likely) Place.Likely else if (isAtWork(it.summary) || it.status in CALLS_FOR_USER) Place.Calls else Place.Rest }
+      .sortedBy { (_, place) -> place }
       .take(lane.threads)
+      .mapIndexed { rank, (it, place) -> Candidate(it.summary.id, rank, place, isAtWork(it.summary), isKnownBehind(it.summary.id)) }
+      .filter { it.thread !in dropped && !(isCacheFull && it.place == Place.Rest) }
       .sortedByDescending { it.isKnownBehind }
   }
 

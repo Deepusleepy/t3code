@@ -82,7 +82,6 @@ class OpenBenchTest {
         val world = world(LAN, host, metered)
         world.rig.start()
         world.live()
-        world.rig.engine.shows(world.ids.take(ON_SCREEN).toSet())
         var most = 0
         repeat(6_000) {
           world.rig.pass(100)
@@ -122,14 +121,11 @@ class OpenBenchTest {
       val world = world(net, host, metered = false, phaseMs)
       val rig = world.rig
       away(world, start)
-      rig.engine.shows(world.ids.take(ON_SCREEN).toSet())
       val scrolls = rank > ON_SCREEN - 2
       if (scrolls) {
         rig.pass(afterMs - SCROLL_MS)
-        repeat((SCROLL_MS - SETTLE_MS).toInt() / FRAME_MS) { frame ->
+        repeat((SCROLL_MS - SETTLE_MS).toInt() / FRAME_MS) {
           world.touch()
-          val top = (rank - ON_SCREEN / 2) * (frame + 1) * FRAME_MS / (SCROLL_MS - SETTLE_MS).toInt()
-          rig.engine.shows(world.ids.subList(top, minOf(top + ON_SCREEN, world.ids.size)).toSet())
           rig.pass(FRAME_MS.toLong())
         }
         rig.pass(SETTLE_MS)

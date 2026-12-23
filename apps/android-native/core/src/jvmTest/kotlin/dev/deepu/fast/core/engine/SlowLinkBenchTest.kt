@@ -10,6 +10,8 @@ import kotlin.test.Test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -41,9 +43,10 @@ class SlowLinkBenchTest {
     var told = ""
     runTest {
       val rig = EngineRig(this)
-      var linkFreeAtMs = 0L
-      var sent = 0L
-      fun arrived() = sent - ((linkFreeAtMs - testScheduler.currentTime).coerceAtLeast(0) * SLOW_BYTES_PER_MS).toLong()
+      val link = Mutex()
+      var done = 0L
+      var sendingSinceMs: Long? = null
+      fun arrived() = done + (sendingSinceMs?.let { ((testScheduler.currentTime - it) * SLOW_BYTES_PER_MS).toLong() } ?: 0)
       rig.ahead = AheadLane({ testScheduler.currentTime }, AheadLimits(), ::arrived).also { it.metered(metered) }
       rig.thread(lifecycle, 60)
       for (index in 1..40) {
@@ -52,13 +55,15 @@ class SlowLinkBenchTest {
         val whole = json(lifecycle.snapshot.toString().replace("\"t1\"", "\"a$index\""))
         thread.answerSubscribe = { stream ->
           backgroundScope.launch {
-            delay((linkFreeAtMs - testScheduler.currentTime).coerceAtLeast(0) + ROUND_TRIP_MS)
-            if (stream.open) {
-              sent += threadBytes
-              linkFreeAtMs = testScheduler.currentTime + (threadBytes / SLOW_BYTES_PER_MS).toLong()
-              delay(linkFreeAtMs - testScheduler.currentTime)
-              if (stream.open) stream.emit(listOf(whole, HostWire.threadSynchronized))
+            delay(ROUND_TRIP_MS)
+            link.withLock {
+              if (!stream.open) return@launch
+              sendingSinceMs = testScheduler.currentTime
+              delay((threadBytes / SLOW_BYTES_PER_MS).toLong())
+              sendingSinceMs = null
+              done += threadBytes
             }
+            if (stream.open) stream.emit(listOf(whole, HostWire.threadSynchronized))
           }
           true
         }

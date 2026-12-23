@@ -323,11 +323,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in hosts.value.byEnv.values) host.engine?.networkChanged()
   }
 
-  override fun metered(metered: Boolean) = ahead.metered(metered)
-
-  override fun shows(threads: List<ThreadRef>) {
-    val byHost = threads.groupBy({ it.environmentId }, { it.threadId })
-    for ((env, host) in hosts.value.byEnv) host.engine?.shows(byHost[env].orEmpty().toSet())
+  override fun metered(metered: Boolean) {
+    ahead.metered(metered)
+    for (host in hosts.value.byEnv.values) host.engine?.networkKnown()
   }
 
   override fun touched() {
