@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageService
 import dev.deepu.fast.core.attach.ImageSource
@@ -310,6 +311,19 @@ class ImagesTest {
     assertEquals(StoredRead.Done, screen.handle.images.value.stored)
     assertEquals(listOf("draft.png"), launch.model.value.images.map { it.name })
     assertFalse(StartBlocker.ImagesLoading in launch.model.value.blockers)
+  }
+
+  @Test
+  fun anImageTheStoreCannotTakeIsCountedAsNotAddedAndNothingIsLeftPreparing() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val screen = core.screen(core.ref(1))
+    core.pass()
+    core.driver.failStatement = { sql -> IllegalStateException("disk full").takeIf { sql.startsWith("INSERT INTO images(") } }
+    val intake = screen.handle.attach(rig.picked(rig.prepared("lost.png")))
+    core.pass()
+    assertEquals(Intake(added = 0, noRoom = 0, notKept = 1, unusable = 0), intake.await())
+    assertEquals(HeldImages.NONE, screen.handle.images.value)
   }
 
   @Test

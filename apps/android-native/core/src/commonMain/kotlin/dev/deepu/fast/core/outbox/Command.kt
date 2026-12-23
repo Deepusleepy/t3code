@@ -300,7 +300,7 @@ object CommandWire {
       var threadId: String? = null
       var commandId: String? = null
       var messageId: String? = null
-      var text = ""
+      var text: String? = null
       var attachments: List<AttachmentRef> = emptyList()
       var modeType: String? = null
       var run: RunId? = null
@@ -341,7 +341,8 @@ object CommandWire {
           "restart_active" -> intoRun?.let(SendMode::Restart)
           else -> null
         }
-      if (type != "message.dispatch" || threadId == null || commandId == null || messageId == null || mode == null || (text.isBlank() && attachments.isEmpty())) null
+      if (type != "message.dispatch" || threadId == null || commandId == null || messageId == null || mode == null || text == null) null
+      else if (attachments.any { it.type.isEmpty() || it.id.isEmpty() } || (text.isBlank() && attachments.isEmpty())) null
       else MessageShown(MessageId(messageId), text, chips(attachments), mode, createdAtMs)
     } catch (_: WireFault) {
       null

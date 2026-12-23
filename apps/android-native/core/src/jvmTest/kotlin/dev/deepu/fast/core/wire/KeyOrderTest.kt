@@ -104,6 +104,14 @@ class KeyOrderTest {
   }
 
   @Test
+  fun aShellChangeSkipsTheFieldsOfOtherChanges() {
+    val fields = listOf("throughSequence", "location", "threadId", "thread", "patch", "project", "projectId")
+    val changes = samples.filter { it.stream == Stream.Shell && it.value.string("kind") != "snapshot" }
+    assertTrue(changes.map { it.value.string("kind") }.distinct().size >= 5)
+    assertNoFailures(changes.flatMap { sample -> (fields - sample.value.keys).mapNotNull { mismatch(sample, decode(sample, sample.value), decode(sample, JsonObject(sample.value + (it to JsonPrimitive(true))))) } })
+  }
+
+  @Test
   fun removingTheRealSequenceOrTagFaultsDespiteDecoys() {
     var removals = 0
     for (sample in samples) {

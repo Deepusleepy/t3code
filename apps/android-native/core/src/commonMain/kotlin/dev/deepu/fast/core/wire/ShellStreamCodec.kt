@@ -81,12 +81,9 @@ internal object SettledCountKeys : KeyTable("settledCount") {
 internal object OlderSettledPageKeys : KeyTable("olderSettledPage") {
   val threads = required("threads")
   val counts = required("counts")
+  val snapshotSequence = required("snapshotSequence")
   val compactShell = key("compactShell")
   val ids = key("ids")
-
-  init {
-    skip("snapshotSequence")
-  }
 }
 
 internal object ShellThreadKeys : KeyTable("thread") {
@@ -277,18 +274,19 @@ class ShellStreamCodec {
     var row: Row? = null
     var project: Project? = null
     var projectId: ProjectId? = null
+    val namesThread = kind == ShellItemKinds.threadPatched || kind == ShellItemKinds.threadRemoved
     r.beginObject()
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
         ShellItemKeys.sequence -> sequence = Seq(r.readCount())
-        ShellItemKeys.throughSequence -> if (!r.readNull()) through = Seq(r.readCount())
-        ShellItemKeys.location -> location = locations.readFrom(r)
-        ShellItemKeys.threadId -> threadId = ThreadId(r.readString())
-        ShellItemKeys.thread -> row = thread(compact)
-        ShellItemKeys.patch -> row = readRow(Row(), LineageKeys)
-        ShellItemKeys.project -> project = project()
-        ShellItemKeys.projectId -> projectId = ProjectId(r.readString())
+        ShellItemKeys.throughSequence if kind == ShellItemKinds.synchronized -> if (!r.readNull()) through = Seq(r.readCount())
+        ShellItemKeys.location if namesThread || kind == ShellItemKinds.threadUpdated -> location = locations.readFrom(r)
+        ShellItemKeys.threadId if namesThread -> threadId = ThreadId(r.readString())
+        ShellItemKeys.thread if kind == ShellItemKinds.threadUpdated -> row = thread(compact)
+        ShellItemKeys.patch if kind == ShellItemKinds.threadPatched -> row = readRow(Row(), LineageKeys)
+        ShellItemKeys.project if kind == ShellItemKinds.projectUpdated -> project = project()
+        ShellItemKeys.projectId if kind == ShellItemKinds.projectRemoved -> projectId = ProjectId(r.readString())
         else -> r.skipValue()
       }
     }
@@ -364,6 +362,7 @@ class ShellStreamCodec {
       val compact = compactWithIds(OlderSettledPageKeys, OlderSettledPageKeys.compactShell, OlderSettledPageKeys.ids)
       val threads = ArrayList<ThreadSummary>()
       val counts = LinkedHashMap<String, Int>()
+      var sequence = Seq.None
       r.beginObject()
       while (true) {
         when (r.nextKey(OlderSettledPageKeys)) {
@@ -373,9 +372,11 @@ class ShellStreamCodec {
             while (r.nextElement()) threads.add(thread(compact).summary(compact))
           }
           OlderSettledPageKeys.counts -> readCounts(counts)
+          OlderSettledPageKeys.snapshotSequence -> sequence = Seq(r.readCount())
           else -> r.skipValue()
         }
       }
+      if (!sequence.isKnown) records.missing("older settled page snapshotSequence")
       OlderSettledPage(threads, counts)
     }
 

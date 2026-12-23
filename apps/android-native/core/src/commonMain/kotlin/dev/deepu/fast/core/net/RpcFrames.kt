@@ -34,7 +34,7 @@ fun ExitResult.Failure.describe(): String =
 object RpcFrames {
   internal fun <T> parseExitValue(r: JsonReader, onSuccess: (JsonReader) -> T, onFailure: (ExitResult.Failure) -> T): T {
     var tag: String? = null
-    var value = JsonReader("null")
+    var value: JsonReader? = null
     var causes: List<FailureCause> = emptyList()
     r.readMembers(ExitKeys) { key ->
       when (key) {
@@ -55,7 +55,7 @@ object RpcFrames {
       }
     }
     return when (tag) {
-      "Success" -> onSuccess(value)
+      "Success" -> onSuccess(value ?: JsonReader("null"))
       "Failure" -> onFailure(ExitResult.Failure(causes))
       else -> throw WireFault("unknown exit $tag")
     }
