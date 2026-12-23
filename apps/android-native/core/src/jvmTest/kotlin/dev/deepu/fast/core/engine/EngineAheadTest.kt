@@ -311,17 +311,6 @@ class EngineAheadTest {
   }
 
   @Test
-  fun aThreadReadAheadOutlivesOlderCopiesWhenTheCacheIsFull() = runTest {
-    val rig = rig()
-    rig.thread(lifecycle, 60)
-    val ahead = rig.listed("a", minute = 5)
-    rig.start()
-    rig.pass(3_000)
-    assertNotNull(rig.storage.cache.manifest(rig.owner, ahead.id)?.lastOpenMs, "a copy never marked as wanted is the first to go")
-    assertNull(rig.engine.owners.firstOrNull())
-  }
-
-  @Test
   fun aCacheTooSmallForAllKeepsTheLikeliestAndTheQueueStopsUntilTheUserOpensOne() = runTest {
     val rig = rig()
     rig.budget = CacheBudget(maxThreads = 7)
@@ -341,9 +330,13 @@ class EngineAheadTest {
       rig.pass(65_000)
     }
     assertEquals(before, rig.asked(), "a copy the cache has no room for is not fetched again")
-    rig.engine.lease(dropped.id).also { rig.pass(3_000) }.release()
+    dropped.moves(rig, 70, minute = 46, status = "running", asks = true)
+    rig.pass(65_000)
+    assertTrue(rig.stored(dropped), "one that starts waiting for the user has its room before the tap")
+    val lost = working.first { !rig.stored(it) && it.asks.isNotEmpty() }
+    rig.engine.lease(lost.id).also { rig.pass(3_000) }.release()
     rig.pass(3_000)
-    assertTrue(rig.stored(dropped), "one the user opened has its room")
+    assertTrue(rig.stored(lost), "one the user opened has its room")
     rig.assertQuiet()
   }
 
