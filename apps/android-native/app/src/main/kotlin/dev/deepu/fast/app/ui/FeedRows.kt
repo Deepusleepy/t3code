@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.ui
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -193,7 +192,7 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
 }
 
 @Composable
-fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, last: Boolean, final: Boolean, sideways: ScrollState, actions: TranscriptActions) {
+fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, last: Boolean, final: Boolean, cutOf: (block: Int) -> CutBlock, actions: TranscriptActions) {
   val theme = Fast.theme
   val finished = last && final && !row.streaming
   Column(
@@ -207,9 +206,9 @@ fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, 
   ) {
     val blocks = row.blocks
     if (blocks == null || piece.kind == PieceKind.Text) {
-      Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body.between(piece.part == 0, piece.ends), theme.colors.foreground)
+      Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body, theme.colors.foreground)
     } else {
-      MarkdownPiece(blocks, piece, theme.assistantMd, sideways)
+      MarkdownPiece(blocks, piece, theme.assistantMd, cutOf)
     }
     if (finished) ReplyActions(row, actions)
   }

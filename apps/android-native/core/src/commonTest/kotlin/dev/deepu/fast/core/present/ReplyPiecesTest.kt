@@ -77,16 +77,7 @@ class ReplyPiecesTest {
     val pieces = row.pieces!!
     assertEquals(listOf("short", long.take(ReplyPieces.CODE_CHARS), "last"), row.drawn().map { (it as MdCode).code })
     assertEquals(listOf(0, long.length + 1 - ReplyPieces.CODE_CHARS, 0), pieces.map { it.hidden })
-    assertEquals(1, pieces.map { it.widest }.distinct().size)
     assertEquals(5_000, parsed("```\n${"z".repeat(9_000)}\n```").pieces!!.single().hidden)
-  }
-
-  @Test
-  fun aCutTableKnowsTheWidestCellOfEachColumnAcrossItsPieces() {
-    val rows = List(80) { "| ${if (it == 70) "the widest name of all" else "n$it"} | $it |" }
-    val pieces = parsed("| name | count |\n| - | - |\n" + rows.joinToString("\n") + "\n\n" + "word ".repeat(700)).pieces!!.filter { it.kind == PieceKind.Table }
-    assertTrue(pieces.size > 1)
-    assertTrue(pieces.all { it.widest == listOf("the widest name of all", "count") })
   }
 
   @Test

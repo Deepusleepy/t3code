@@ -160,12 +160,20 @@ class Ticker(val now: State<Long>, val coarse: State<Long>)
 val LocalTicker = staticCompositionLocalOf<Ticker> { error("No ticker") }
 
 @Composable
-fun ProvideTicker(periodMs: Long, content: @Composable () -> Unit) {
+fun ProvideTicker(periodMs: Long, running: Boolean = true, content: @Composable () -> Unit) {
   val now = remember { mutableLongStateOf(System.currentTimeMillis()) }
   val coarse = remember { mutableLongStateOf(now.longValue) }
   val coarsePeriod = Fast.motion.relativeTimeTickMs
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  LaunchedEffect(periodMs, lifecycle) {
+  remember(running) {
+    val current = System.currentTimeMillis()
+    if (running && current > now.longValue) {
+      now.longValue = current
+      coarse.longValue = current
+    }
+  }
+  LaunchedEffect(periodMs, lifecycle, running) {
+    if (!running) return@LaunchedEffect
     var first = true
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
       if (first) {

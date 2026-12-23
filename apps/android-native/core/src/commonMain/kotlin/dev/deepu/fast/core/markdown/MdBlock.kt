@@ -15,7 +15,10 @@ data class MdListItem(val checked: Boolean?, val blocks: List<MdBlock>)
 
 data class MdQuote(val blocks: List<MdBlock>) : MdBlock
 
-data class MdTable(val header: List<MdInline>, val rows: List<List<MdInline>>) : MdBlock
+data class MdTable(val header: List<MdInline>, val rows: List<List<MdInline>>) : MdBlock {
+  val columns: Int
+    get() = maxOf(header.size, rows.maxOfOrNull { it.size } ?: 0)
+}
 
 data object MdRule : MdBlock
 
