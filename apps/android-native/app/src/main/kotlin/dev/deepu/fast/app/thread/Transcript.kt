@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.thread
 
+import android.os.SystemClock
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import dev.deepu.fast.app.PerfMarksItem
 import dev.deepu.fast.app.theme.Fast
@@ -239,11 +242,15 @@ private const val END_OFFSET = 1_000_000
 private const val HISTORY_KEY = "history:"
 
 @Stable
-class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean) {
+class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean, private var caughtUp: Boolean, private val nowMs: () -> Long) {
   internal var following = following
   private var items: TranscriptItems? = null
   private var headerCount = 0
   private var followedRow: FeedRow? = null
+  private var shownAtMs: Long? = null
+  private var asksForEnd = false
+  private var isHeld = false
+  private var wasTouched = false
   private val sideways = HashMap<String, ScrollState>()
   internal var lastHeight = -1
   internal var lastIndex = -1
@@ -251,7 +258,7 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   val atEnd: Boolean by derivedStateOf { !list.canScrollForward }
 
   fun scrollToEnd() {
-    following = true
+    followNextAppend()
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
 
@@ -260,9 +267,23 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
 
   fun followNextAppend() {
     following = true
+    asksForEnd = true
   }
 
-  internal fun update(next: TranscriptItems, nextHeaderCount: Int) {
+  internal fun held(isHeld: Boolean) {
+    this.isHeld = isHeld
+    if (!isHeld) return
+    wasTouched = true
+    asksForEnd = false
+  }
+
+  /** Follows again once the page rests at its end, whatever made it stop. */
+  internal fun followsFromHere(): Boolean {
+    if (!isHeld && atEnd && !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.isNotEmpty()) following = true
+    return following
+  }
+
+  internal fun update(next: TranscriptItems, nextHeaderCount: Int, isCurrent: Boolean) {
     val previousHeaderCount = headerCount
     val previousLastIndex = lastIndex
     val previous = items
@@ -272,13 +293,25 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     lastIndex = next.count - 1 + nextHeaderCount
     val last = next.rows.lastOrNull() ?: return
     val endChanged = last !== followedRow || lastIndex != previousLastIndex
+    followsFromHere()
+    if (isLateNews(last)) following = false
     followedRow = last
+    if (shownAtMs == null) shownAtMs = nowMs()
+    if (isCurrent) caughtUp = true
     if (following) {
       if (endChanged) list.requestScrollToItem(lastIndex, END_OFFSET)
     } else if (changed) {
       keepReadingPosition(previous, next, previousHeaderCount)
     }
   }
+
+  /** Whether [last] comes from an opened thread catching up once the reader is reading, so going to it would take the page away. */
+  private fun isLateNews(last: FeedRow): Boolean {
+    val shownAt = shownAtMs ?: return false
+    return !caughtUp && !asksForEnd && followedRow?.key != last.key && (wasTouched || nowMs() - shownAt > CATCHES_UP_SILENTLY_MS)
+  }
+
+  internal fun saved() = booleanArrayOf(following, caughtUp)
 
   private fun keepReadingPosition(previous: TranscriptItems?, next: TranscriptItems, previousHeaderCount: Int) {
     val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key != HISTORY_KEY } ?: return
@@ -306,9 +339,11 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
 }
 
 @Composable
-fun rememberTranscriptHandle(): TranscriptHandle {
+fun rememberTranscriptHandle(nowMs: () -> Long = SystemClock::uptimeMillis): TranscriptHandle {
   val list = rememberLazyListState(Int.MAX_VALUE / 2, END_OFFSET)
-  return rememberSaveable(list, saver = Saver(save = { it.following }, restore = { TranscriptHandle(list, it) })) { TranscriptHandle(list, true) }
+  return rememberSaveable(list, saver = Saver(save = { it.saved() }, restore = { (following, caughtUp) -> TranscriptHandle(list, following, caughtUp, nowMs) })) {
+    TranscriptHandle(list, following = true, caughtUp = false, nowMs)
+  }
 }
 
 @Composable
@@ -319,6 +354,7 @@ fun Transcript(
   actions: TranscriptActions,
   handle: TranscriptHandle,
   modifier: Modifier,
+  isCurrent: Boolean = true,
 ) {
   val list = handle.list
   val theme = Fast.theme
@@ -327,7 +363,7 @@ fun Transcript(
   if (live != null && live != held) SideEffect { held = live }
   val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
   val headerCount = if (older != OlderHistory.None) 1 else 0
-  SideEffect { handle.update(items, headerCount) }
+  SideEffect { handle.update(items, headerCount, isCurrent) }
   val currentLive by rememberUpdatedState(live)
   val currentItems by rememberUpdatedState(items)
   val currentHeaderCount by rememberUpdatedState(headerCount)
@@ -366,10 +402,12 @@ fun Transcript(
   LazyColumn(
     state = list,
     modifier =
-      modifier.layout { measurable, constraints ->
+      modifier.pointerInput(handle) {
+        awaitPointerEventScope { while (true) handle.held(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) }
+      }.layout { measurable, constraints ->
         val height = constraints.maxHeight
         if (handle.lastHeight != height) {
-          if (handle.lastHeight >= 0 && handle.following && handle.lastIndex >= 0) {
+          if (handle.lastHeight >= 0 && handle.followsFromHere() && handle.lastIndex >= 0) {
             list.requestScrollToItem(handle.lastIndex, END_OFFSET)
           }
           handle.lastHeight = height

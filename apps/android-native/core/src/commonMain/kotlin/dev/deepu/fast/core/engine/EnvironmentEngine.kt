@@ -221,8 +221,10 @@ private constructor(
     private val GRANT_REPLACED = GateAnswer.Wait(WaitReason.GrantReplaced)
     private const val NO_EPOCH = 0L
     private const val NO_EXPIRY = -1L
-    private const val TOUCH_NAMES_THREAD_MS = 32L
     private const val STORES_WITHIN_MS = 2_000L
+    private const val UNSTORED_AT_ONCE = 2
+    private const val EACH_RANK_AGO_MS = 24 * 3_600_000L
+    private const val READ_AHEAD_COUNTS_AS_OPENED_AGO_MS = 7 * EACH_RANK_AGO_MS
   }
 
   private class Entry(val owner: ThreadOwner) {
@@ -278,8 +280,6 @@ private constructor(
     class IdleOver(val leftFrontAt: Long) : Call
 
     class Expired(val atMs: Long) : Call
-
-    data object Touched : Call
 
     data object FingerLeft : Call
 
@@ -343,7 +343,7 @@ private constructor(
   private val forbidden = AtomicReference<Set<ThreadId>>(emptySet())
   private val positions = ListPositions()
   private val stale = StaleWatch(positions, config.elapsedMs)
-  private val ahead = config.ahead?.let { ReadAhead(config.owner, it, positions, AheadPort()) }
+  private val ahead = config.ahead?.let { ReadAhead(it, positions, AheadPort()) }
   private val tapped = AtomicReference<ThreadId?>(null)
   private var awaited: Set<ThreadId> = emptySet()
   private var session: SessionPort? = null
@@ -615,18 +615,8 @@ private constructor(
     mailbox.post(Call.NetworkKnown)
   }
 
-  /**
-   * The user touched the screen. With this host on it, a connection that went quiet is checked and a lost one is dialled again.
-   * A thread being read ahead stops, unless the touch turns out to be on that thread. Then [cancelPrefetch] stops it.
-   */
-  internal fun touched(isOnScreen: Boolean = true) {
-    if (isOnScreen) wire.touched()
-    if (config.ahead?.isFirstTouchOf(config.owner) != true) return
-    offTurn {
-      delay(TOUCH_NAMES_THREAD_MS)
-      Call.Touched
-    }
-  }
+  /** The user touched the screen with this host on it. A connection that went quiet is checked and a lost one is dialled again. */
+  internal fun touched() = wire.touched()
 
   internal fun trimMemory(pressure: MemoryPressure) {
     mailbox.post(Call.TrimMemory(pressure))
@@ -743,15 +733,7 @@ private constructor(
         expiryAtMs = NO_EXPIRY
         reconcile(trim = false)
       }
-      Call.Touched -> ahead?.let {
-        if (it.thread != tapped.load()) it.stop()
-        it.look()
-      }
-      Call.FingerLeft -> {
-        ahead?.stop()
-        reconcile(trim = false)
-        ahead?.look()
-      }
+      Call.FingerLeft -> reconcile(trim = false)
       Call.AheadWoke -> if (!closing) ahead?.woke()
       Call.LookForStale -> lookForStale()
       is Call.Close -> close(call.done, call.unwritten)
@@ -760,6 +742,7 @@ private constructor(
         mailbox.stop()
       }
     }
+    ahead?.lookOnceReady()
   }
 
   private fun isCurrent(owner: ThreadOwner): Boolean = threads.load()?.get(owner.thread) === owner
@@ -767,6 +750,7 @@ private constructor(
   private fun leased(owner: ThreadOwner, lease: Long) {
     ahead?.opened(owner.thread)
     tapped.store(null)
+    if (!isCurrent(owner)) return
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     if (isNew && owner.thread !in forbidden.load()) owner.preloadPaint()
@@ -850,7 +834,7 @@ private constructor(
       entry.owner.isLeased -> DemandLevel.Foreground
       entry.owner.thread in awaited -> DemandLevel.Awaited
       entry.owner.isViewed -> DemandLevel.Retained
-      entry.owner.thread == ahead?.thread || isLeaving(entry) -> DemandLevel.Ahead
+      ahead?.isReading(entry.owner.thread) == true || isLeaving(entry) -> DemandLevel.Ahead
       else -> null
     }
 
@@ -1006,27 +990,30 @@ private constructor(
     override val isSettled: Boolean
       get() =
         !closing && inFront && session != null && info != null && mirror.isLoaded && list.freshness == Freshness.Current &&
+          residents.values.count { it.leavesOnceStored != null && level(it) == DemandLevel.Ahead } < UNSTORED_AT_ONCE &&
           residents.values.none { it.owner.isLeased && it.owner.view.value.freshness.let { fresh -> fresh == Freshness.Syncing || fresh is Freshness.Stale } }
 
-    override fun isHeld(thread: ThreadId): Boolean = threads.load()?.containsKey(thread) != false || thread in forbidden.load()
+    override fun isHeld(thread: ThreadId): Boolean = (isResident(thread) && residents[thread]?.let(::level) != DemandLevel.Ahead) || thread in forbidden.load()
 
     override fun stored(thread: ThreadId): Seq = mirror.durable(thread)
 
-    override fun begin(thread: ThreadId): Boolean = !isHeld(thread) && ownerOf(thread)?.let(::admitIfNew) == true
+    private fun isResident(thread: ThreadId): Boolean = threads.load()?.containsKey(thread) != false
+
+    override fun begin(thread: ThreadId): Boolean = !isResident(thread) && ownerOf(thread)?.let(::admitIfNew) == true
 
     override fun admitted(thread: ThreadId) {
       reconcile(trim = false)
       residents[thread]?.owner?.receipts(outbox.receipts.value)
     }
 
-    override fun ended(thread: ThreadId, caughtUp: Boolean) {
+    override fun ended(thread: ThreadId, rank: Int?) {
       val entry = residents[thread]
       val held = entry?.owner?.view?.value?.state?.cursor ?: Seq.None
       val durable = mirror.durable(thread)
-      if (entry != null && caughtUp) {
+      if (entry != null && rank != null) {
         val isNew = held.isKnown && held != durable
         if (isNew) {
-          config.storage.cache.opened(config.owner, thread, config.nowMs())
+          config.storage.cache.opened(config.owner, thread, config.nowMs() - READ_AHEAD_COUNTS_AS_OPENED_AGO_MS - rank * EACH_RANK_AGO_MS)
           entry.owner.flush()
           offTurn {
             delay(STORES_WITHIN_MS)
@@ -1093,6 +1080,7 @@ private constructor(
       entry.leavesOnceStored = null
       entry.owner.writeLost()
     }
+    if (event is CacheEvent.Evicted) (event.key.resource as? CacheResource.Thread)?.let { ahead?.dropped(it.id) }
     if (residents.values.any { it.leavesOnceStored != null && level(it) == null }) reconcile(trim = false)
     val shellKey = CacheKey(config.owner, CacheResource.Shell)
     val shellLost =

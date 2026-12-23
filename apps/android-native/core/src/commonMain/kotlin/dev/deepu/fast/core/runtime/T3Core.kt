@@ -122,8 +122,8 @@ interface T3Core {
   fun metered(metered: Boolean)
 
   /**
-   * Main-safe and cheap. The user touched the screen, so quiet background reads wait, a host on it that was not heard for a
-   * moment is checked now, and a lost one whose thread is open is tried again. Call it before [prefetch] for the same touch.
+   * Main-safe and cheap. The user touched the screen, so fewer threads are read in the background for a moment, a host on it
+   * that was not heard for a moment is checked now, and a lost one whose thread is open is tried again.
    */
   fun touched()
 
