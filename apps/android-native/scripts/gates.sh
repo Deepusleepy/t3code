@@ -22,7 +22,7 @@ counts core/build/test-results/hostBench
 counts app/build/test-results/testDebugUnitTest
 gradle -PcoreOnly :core:timedBench
 counts core/build/test-results/timedBench
-gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost :app:verifyReleaseHasNoPerfMarks :app:verifyReleaseBaselineProfile
+gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost :app:verifyReleaseHasNoPerfMarks :app:verifyReleaseStartDex :app:verifyReleaseBaselineProfile
 echo "== the presenters parse no JSON"
 if grep -rn "kotlinx.serialization.json" core/src/commonMain/kotlin/dev/deepu/fast/core/present; then
   echo "the presenters still parse JSON"

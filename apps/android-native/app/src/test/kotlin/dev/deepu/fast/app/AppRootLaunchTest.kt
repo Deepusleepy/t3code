@@ -4,7 +4,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
@@ -25,8 +24,6 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.runtime.AppLifecycle
-import dev.deepu.fast.core.runtime.PairResult
-import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
@@ -78,12 +75,10 @@ class AppRootLaunchTest {
     val newestMessage: String
     try {
       val seed = T3Core(corePlatform(dir, vault, host, host, seedScope, { "test" }))
-      seed.start()
-      seed.lifecycle(AppLifecycle.Foreground)
+      seed.startInFront()
+      seed.pairNow(world)
       runBlocking {
         withTimeout(WAIT_MS) {
-          seed.startup.first { it is Startup.Ready }
-          check(seed.pair(world.pairingLink) is PairResult.Paired)
           val row = seed.threads.first { it.rows.isNotEmpty() }.rows.first()
           seededRef = row.ref
           title = checkNotNull(row.title)
@@ -103,14 +98,8 @@ class AppRootLaunchTest {
 
     world.holdThreads()
     val core = T3Core(corePlatform(dir, vault, host, host, scope, { "test" }))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking {
-      withTimeout(WAIT_MS) {
-        core.startup.first { it is Startup.Ready }
-        core.threads.first { list -> list.rows.any { it.ref == seededRef } }
-      }
-    }
+    core.startInFront()
+    runBlocking { withTimeout(WAIT_MS) { core.threads.first { list -> list.rows.any { it.ref == seededRef } } } }
     val launches = MutableStateFlow(LaunchRequest(1))
     var openedHandle: ThreadHandle? = null
     val observed =
@@ -148,7 +137,7 @@ class AppRootLaunchTest {
 
   private fun framesToMessages(tap: Boolean) {
     val core = readyCore()
-    pair(core)
+    core.pairNow(world)
     val row = runBlocking { withTimeout(WAIT_MS) { core.threads.first { it.rows.isNotEmpty() }.rows.first() } }
     val launches = MutableStateFlow(LaunchRequest(1))
     var opened: ThreadHandle? = null
@@ -197,7 +186,7 @@ class AppRootLaunchTest {
     compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
 
-    pair(core)
+    core.pairNow(world)
     compose.waitUntil(WAIT_MS) { dispatched().isNotEmpty() }
     assertEquals(listOf(THREAD to "hello"), dispatched())
   }
@@ -213,7 +202,7 @@ class AppRootLaunchTest {
 
     launches.value = LaunchRequest(1)
     restore.emulateSavedInstanceStateRestore()
-    pair(core)
+    core.pairNow(world)
     compose.waitUntil(WAIT_MS) { dispatched().isNotEmpty() }
     assertEquals(listOf(THREAD to "hello"), dispatched())
   }
@@ -221,7 +210,7 @@ class AppRootLaunchTest {
   @Test
   fun aLinkToAThreadOnAHostThatIsNotPairedSaysSoAndKeepsSayingItAfterRecreation() {
     val core = readyCore()
-    pair(core)
+    core.pairNow(world)
     val elsewhere = ThreadRef(EnvironmentId("env-elsewhere"), ThreadId("thread-elsewhere"))
     val restore = StateRestorationTester(compose)
     val pairings = Pairings(core, scope)
@@ -264,7 +253,7 @@ class AppRootLaunchTest {
       host.execute(request)
     }
     val core = readyCore(held)
-    pair(core)
+    core.pairNow(world)
     val pairings = Pairings(core, scope)
     val restore = StateRestorationTester(compose)
     restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
@@ -309,13 +298,9 @@ class AppRootLaunchTest {
   private fun readyCore(http: HttpTransport = host): T3Core {
     val dir = File(compose.activity.filesDir, "launch").apply { deleteRecursively() }
     val core = T3Core(corePlatform(dir, InMemoryVault(), host, http, scope, { "test" }))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    core.startInFront()
     return core
   }
-
-  private fun pair(core: T3Core) = runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
 
   private fun shows(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
 

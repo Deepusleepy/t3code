@@ -8,7 +8,6 @@ import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
 import dev.deepu.fast.core.testing.Golden
-import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
 import dev.deepu.fast.core.testing.decodePage
 import dev.deepu.fast.core.testing.decodeSnapshot

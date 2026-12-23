@@ -11,7 +11,6 @@ import dev.deepu.fast.core.domain.HistoryPage
 import dev.deepu.fast.core.domain.ItemRef
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Message
-import dev.deepu.fast.core.domain.Omission
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Page
 import dev.deepu.fast.core.domain.Plan
@@ -381,19 +380,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       }
     }
     for (item in unlisted) local.put(item.header.id.value, shareMessageText(item, messages))
-    for (restore in restores) {
-      val item = restore.read.item
-      val restored =
-        DedupedBodies.restore(item, restore.read.omission, { messages[it]?.text }, { checkpoints[it] }, { subagents[it] })
-          ?: throw WireFault("item ${restore.id} omits a text its message does not carry", OptIn.DedupedBodies)
-      val shared = shareMessageText(restored, messages)
-      local.replaceValue(restore.id, item, shared)
-      inherited.replaceValue(restore.id, item, shared)
-    }
-    if (messages.size > 0) {
-      local.forEachMutable { _, item -> shareMessageText(item, messages) }
-      inherited.forEachMutable { _, item -> shareMessageText(item, messages) }
-    }
+    restoreTexts(restores, local, inherited, messages, { checkpoints[it] }, { subagents[it] })
     return ThreadState(
       meta = meta,
       activityAt = activityAt,
@@ -406,6 +393,28 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       watermark = watermark,
       cursor = sequence,
     )
+  }
+
+  private fun restoreTexts(
+    restores: List<PendingRestore>,
+    local: RecordMap.Builder<TurnItem>,
+    inherited: RecordMap.Builder<TurnItem>,
+    messages: RecordMap.Builder<Message>,
+    checkpoint: (String) -> Checkpoint?,
+    subagent: (String) -> Subagent?,
+  ) {
+    for (restore in restores) {
+      val item = restore.read.item
+      val restored =
+        DedupedBodies.restore(item, restore.read.omission, { messages[it]?.text }, checkpoint, subagent)
+          ?: throw WireFault("item ${restore.id} omits a text that did not come with it", OptIn.DedupedBodies)
+      val shared = shareMessageText(restored, messages)
+      local.replaceValue(restore.id, item, shared)
+      inherited.replaceValue(restore.id, item, shared)
+    }
+    if (messages.size == 0) return
+    local.forEachMutable { _, item -> shareMessageText(item, messages) }
+    inherited.forEachMutable { _, item -> shareMessageText(item, messages) }
   }
 
   private fun shareMessageText(item: TurnItem, messages: RecordMap.Builder<Message>): TurnItem =
@@ -752,19 +761,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
           else -> r.skipValue()
         }
       }
-      for (restore in restores) {
-        val item = restore.read.item
-        val restored =
-          DedupedBodies.restore(item, restore.read.omission, { messages[it]?.text }, { null }, { subagents[it] })
-            ?: throw WireFault("item ${restore.id} omits a text the page does not carry", OptIn.DedupedBodies)
-        val shared = shareMessageText(restored, messages)
-        local.replaceValue(restore.id, item, shared)
-        inherited.replaceValue(restore.id, item, shared)
-      }
-      if (messages.size > 0) {
-        local.forEachMutable { _, item -> shareMessageText(item, messages) }
-        inherited.forEachMutable { _, item -> shareMessageText(item, messages) }
-      }
+      restoreTexts(restores, local, inherited, messages, { null }, { subagents[it] })
       r.expectEnd()
       return HistoryPage(refs, local.build().toMap(), inherited.build().toMap(), messages.build().toMap().values.toList(), subagents.values.toList(), if (hasMore) nextCursor else null)
     } finally {

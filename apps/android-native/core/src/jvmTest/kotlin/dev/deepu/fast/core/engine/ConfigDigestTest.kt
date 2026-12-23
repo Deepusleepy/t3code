@@ -1,13 +1,14 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.evidence.JsonTree
 import dev.deepu.fast.core.facts.RouteHint
 import dev.deepu.fast.core.facts.RouteKind
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.UserStore
-import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.CoreRig
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -43,8 +44,9 @@ class ConfigDigestTest {
   @Test
   fun digestsMatchUpstreamServerConfigSnapshotDigestAcrossGoldenTransientAndCompactShapes() {
     val goldenRaw = Golden.text("plain/HostConfig")
-    assertEquals("51883560ea8e54b8", ConfigDigest.canonicalJsonDigest(goldenRaw))
+    assertEquals("51883560ea8e54b8", ConfigDigest.canonicalDigest(assertNotNull(JsonTree.parse(goldenRaw))))
     assertEquals("aae7c035076d7370", ConfigDigest.ofConfigJson(goldenRaw))
+    assertEquals("20a7a85649452b81", ConfigDigest.ofConfigJson("""{"environment":{"serverVersion":"1"},"a":"\ud83d\ude00 \ud800 \n\u0001\udc00\""}"""), "half a surrogate pair is escaped as JSON.stringify does")
 
     val golden = WireJson.parseToJsonElement(goldenRaw) as JsonObject
     val providers = golden["providers"] as JsonArray

@@ -24,6 +24,8 @@ import dev.deepu.fast.core.wire.FrameSlicer
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.WireFault
+import dev.deepu.fast.core.wire.readMembers
+import dev.deepu.fast.core.wire.stringOrSkipped
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicInt
@@ -204,8 +206,6 @@ private constructor(
       return session
     }
 
-    internal fun serverInfo(configJson: String): ServerInfo = readServerInfo(JsonReader(configJson))
-
     internal fun readConfig(r: JsonReader): ServerInfo {
       r.peek()
       val start = r.pos
@@ -223,55 +223,31 @@ private constructor(
       var threadMarker = false
       var shellMarker = false
       var ackWindow: Int? = null
-      r.beginObject()
-      while (true) {
-        val key = r.nextKey(ServerConfigKeys)
-        if (key == JsonReader.END) break
+      r.readMembers(ServerConfigKeys) { key ->
         when (key) {
           ServerConfigKeys.environment -> {
             if (!r.isObject()) throw WireFault("server config without environment")
             hasEnvironment = true
-            r.beginObject()
-            while (true) {
-              val ek = r.nextKey(ServerEnvKeys)
-              if (ek == JsonReader.END) break
-              when (ek) {
-                ServerEnvKeys.environmentId -> envId = if (r.isString()) r.readString() else null.also { r.skipValue() }
-                ServerEnvKeys.serverVersion -> build = if (r.isString()) r.readString() else null.also { r.skipValue() }
-                ServerEnvKeys.databaseMigration -> migration = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
-                ServerEnvKeys.capabilities -> {
-                  if (r.isObject()) {
-                    r.beginObject()
-                    while (true) {
-                      val ck = r.nextKey(ServerCapKeys)
-                      if (ck == JsonReader.END) break
-                      when (ck) {
-                        ServerCapKeys.wsAckWindow -> ackWindow = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
-                        else -> r.skipValue()
-                      }
-                    }
-                  } else {
-                    r.skipValue()
-                  }
-                }
-                else -> r.skipValue()
+            r.readMembers(ServerEnvKeys) { inner ->
+              when (inner) {
+                ServerEnvKeys.environmentId -> envId = r.stringOrSkipped()
+                ServerEnvKeys.serverVersion -> build = r.stringOrSkipped()
+                ServerEnvKeys.databaseMigration -> migration = r.intOrSkipped()
+                ServerEnvKeys.capabilities -> if (r.isObject()) r.readMembers(ServerCapKeys) { ackWindow = r.intOrSkipped() } else r.skipValue()
               }
             }
           }
-          ServerConfigKeys.threadResumeCompletionMarker -> threadMarker = if (r.isBoolean()) r.readBoolean() else false.also { r.skipValue() }
-          ServerConfigKeys.shellResumeCompletionMarker -> shellMarker = if (r.isBoolean()) r.readBoolean() else false.also { r.skipValue() }
-          else -> r.skipValue()
+          ServerConfigKeys.threadResumeCompletionMarker -> threadMarker = r.trueOrSkipped()
+          ServerConfigKeys.shellResumeCompletionMarker -> shellMarker = r.trueOrSkipped()
         }
       }
       if (!hasEnvironment) throw WireFault("server config without environment")
-      return ServerInfo(
-        build = build ?: throw WireFault("server config without a version"),
-        migration = migration,
-        threadMarker = threadMarker,
-        shellMarker = shellMarker,
-        ackWindow = ackWindow,
-      ).also { it.environmentId = envId }
+      return ServerInfo(build ?: throw WireFault("server config without a version"), migration, threadMarker, shellMarker, ackWindow).also { it.environmentId = envId }
     }
+
+    private fun JsonReader.intOrSkipped(): Int? = if (isNumber()) readLong().toInt() else null.also { skipValue() }
+
+    private fun JsonReader.trueOrSkipped(): Boolean = if (isBoolean()) readBoolean() else false.also { skipValue() }
   }
 
   private fun startConfig() {
@@ -295,7 +271,7 @@ private constructor(
     val id = nextId()
     configStream = id
     put(streams, id, Stream(id, ConfigSink(id, offered), nowMs()).also { it.caughtUp = true })
-    val sent = !loss.isCompleted && socketRef?.send(request(id, SubscribeWire.CONFIG_STREAM, SubscribeWire.config(offered?.cache?.digest))) == true
+    val sent = !loss.isCompleted && socketRef?.send(RpcFrames.request(id, SubscribeWire.CONFIG_STREAM, SubscribeWire.config(offered?.cache?.digest))) == true
     if (!sent && take(streams, id) != null) failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
   }
 
@@ -423,7 +399,7 @@ private constructor(
     val asked = AskedAhead(nextId(), ask)
     put(ahead, asked.id, asked)
     put(streams, asked.id, Stream(asked.id, asked, nowMs()))
-    if (socketRef?.send(request(asked.id, ask.tag, ask.payload)) != true) forget(asked)
+    if (socketRef?.send(RpcFrames.request(asked.id, ask.tag, ask.payload)) != true) forget(asked)
   }
 
   private fun forget(asked: AskedAhead): Boolean = take(ahead, asked.id) != null && take(streams, asked.id) != null
@@ -465,19 +441,15 @@ private constructor(
     var type: String? = null
     var configStart = -1
     var configEnd = -1
-    r.beginObject()
-    while (true) {
-      val key = r.nextKey(ConfigEventKeys)
-      if (key == JsonReader.END) break
+    r.readMembers(ConfigEventKeys) { key ->
       when (key) {
-        ConfigEventKeys.type -> type = if (r.isString()) r.readString() else null.also { r.skipValue() }
+        ConfigEventKeys.type -> type = r.stringOrSkipped()
         ConfigEventKeys.config -> {
           r.peek()
           configStart = r.pos
           r.skipValue()
           configEnd = r.pos
         }
-        else -> r.skipValue()
       }
     }
     return when (type) {
@@ -500,7 +472,7 @@ private constructor(
     takeOver(tag, payload, sink)?.let { return it }
     val stream = Stream(nextId(), sink, nowMs())
     put(streams, stream.id, stream)
-    val sent = !loss.isCompleted && socketRef?.send(request(stream.id, tag, payload)) == true
+    val sent = !loss.isCompleted && socketRef?.send(RpcFrames.request(stream.id, tag, payload)) == true
     if (!sent && take(streams, stream.id) != null) sink.ended(StreamEnd.Lost)
     return Handle(stream)
   }
@@ -552,7 +524,7 @@ private constructor(
     val id = nextId()
     val call = Call(tag, CompletableDeferred(), payload.length, parseSuccess)
     put(calls, id, call)
-    if (!loss.isCompleted && socketRef?.send(request(id, tag, payload)) == true) return Sent(id, call)
+    if (!loss.isCompleted && socketRef?.send(RpcFrames.request(id, tag, payload)) == true) return Sent(id, call)
     take(calls, id)
     return null
   }
@@ -696,11 +668,6 @@ private constructor(
   }
 
   private fun nextId(): String = requestIds.incrementAndFetch().toString()
-
-  private fun request(id: String, tag: String, payload: String): String =
-    buildString(payload.length + tag.length + 64) {
-      append("{\"_tag\":\"Request\",\"id\":\"").append(id).append("\",\"tag\":\"").append(tag).append("\",\"payload\":").append(payload).append(",\"headers\":[]}")
-    }
 
   private fun <T> put(map: AtomicReference<Map<String, T>>, id: String, value: T) {
     while (true) {

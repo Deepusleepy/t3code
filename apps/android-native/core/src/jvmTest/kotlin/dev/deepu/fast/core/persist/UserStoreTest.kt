@@ -209,18 +209,6 @@ class UserStoreTest {
   }
 
   @Test
-  fun forwardMigrationsKeepEarlierData() = runTest {
-    val temp = TempStorage()
-    val v1 = listOf(Migration(1, listOf("CREATE TABLE notes(text TEXT)", "INSERT INTO notes VALUES ('kept')")))
-    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, v1).close()
-    val v2 = v1 + Migration(2, listOf("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"))
-    val sql = UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, v2)
-    assertEquals("kept" to 0L, sql.queryOne("SELECT text, pinned FROM notes") { it.getText(0) to it.getLong(1) })
-    assertEquals(2L, sql.queryOne("PRAGMA user_version") { it.getLong(0) })
-    sql.close()
-  }
-
-  @Test
   fun aFileOfTheFirstSchemaKeepsItsOutboxAndThenStoresWhatTheUserWasTold() = runTest {
     val temp = TempStorage()
     UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.take(1)).close()

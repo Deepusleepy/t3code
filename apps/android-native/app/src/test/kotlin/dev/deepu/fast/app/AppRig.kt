@@ -29,6 +29,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.rules.ExternalResource
 
+fun T3Core.startInFront() {
+  start()
+  lifecycle(AppLifecycle.Foreground)
+  runBlocking { withTimeout(AppRig.WAIT_MS) { startup.first { it is Startup.Ready } } }
+}
+
+fun T3Core.pairNow(world: FakeWorld) = runBlocking { withTimeout(AppRig.WAIT_MS) { check(pair(world.pairingLink) is PairResult.Paired) } }
+
 /** The whole app paired with a fake host, for tests that use it as a person does. */
 class AppRig(private val compose: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>) : ExternalResource() {
   private val scope = coreScope()
@@ -43,32 +51,26 @@ class AppRig(private val compose: AndroidComposeTestRule<ActivityScenarioRule<Co
     socketThread.cancel()
   }
 
-  fun pair(title: String): ThreadRef {
+  fun pair(title: String = FakeWorld.TITLES.first()): ThreadRef {
     val dir = File(compose.activity.filesDir, "rig").apply { deleteRecursively() }
     core = T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, { "test" }))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking {
-      withTimeout(WAIT_MS) {
-        core.startup.first { it is Startup.Ready }
-        check(core.pair(world.pairingLink) is PairResult.Paired)
-        core.threads.first { list -> list.rows.any { it.title == title } }
-      }
-    }
+    core.startInFront()
+    core.pairNow(world)
+    waitForCore { core.threads.value.rows.any { it.title == title } }
     return refOf(title)
   }
 
   fun refOf(title: String): ThreadRef = core.threads.value.rows.first { it.title == title }.ref
 
-  fun show(dark: Boolean = false, counts: CompositionCounts? = null) {
+  fun show(counts: CompositionCounts? = null, core: T3Core = this.core) {
     compose.setContent {
       CompositionLocalProvider(LocalCompositionCountsForTests provides counts) {
-        FastThemeProvider(dark) { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) }
+        FastThemeProvider { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) }
       }
     }
   }
 
-  fun shows(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+  fun shows(text: String, substring: Boolean = false) = compose.onAllNodes(hasText(text, substring)).fetchSemanticsNodes().isNotEmpty()
 
   fun waitFor(text: String) = waitFor { shows(text) }
 

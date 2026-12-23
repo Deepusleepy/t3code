@@ -108,7 +108,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     mailbox.post(Turn.Doubted(epoch, isDoubted))
   }
 
-  protected fun post(message: M): Boolean = mailbox.post(Turn.Own(message))
+  fun post(message: M): Boolean = mailbox.post(Turn.Own(message))
 
   protected fun deliverOffMain(message: M): Boolean = mailbox.deliverOffMain(Turn.Own(message))
 

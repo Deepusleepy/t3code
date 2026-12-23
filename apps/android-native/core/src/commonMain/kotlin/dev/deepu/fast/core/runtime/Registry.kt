@@ -42,7 +42,6 @@ import dev.deepu.fast.core.engine.HostRoutes
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
-import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.facts.FactsFeed
 import dev.deepu.fast.core.facts.HostFacts

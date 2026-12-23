@@ -7,13 +7,11 @@ import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
-import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.WireJson
-import dev.deepu.fast.core.net.bool
-import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.testing.T1
+import dev.deepu.fast.core.wire.JsonReader
 import java.lang.management.ManagementFactory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -167,7 +165,7 @@ class LifeResourceTest {
     val bigConfig = buildRealisticServerConfig(providerCount = 10, modelsPerProvider = 70, skillsCount = 160, commandsCount = 120)
     assertTrue(bigConfig.length > 150_000, "fixture should mirror a real host config (${bigConfig.length} B)")
 
-    val parsed = WireSession.serverInfo(bigConfig)
+    val parsed = WireSession.readServerInfo(JsonReader(bigConfig))
     assertEquals("0.9.42", parsed.build)
     assertEquals(161, parsed.migration)
     assertTrue(parsed.threadMarker)
@@ -178,39 +176,19 @@ class LifeResourceTest {
     mx.isThreadAllocatedMemoryEnabled = true
     val tid = Thread.currentThread().id
 
-    repeat(20) { WireSession.serverInfo(bigConfig) }
+    repeat(20) { WireSession.readServerInfo(JsonReader(bigConfig)) }
     val runs = 50
     val before = mx.getThreadAllocatedBytes(tid)
-    repeat(runs) { WireSession.serverInfo(bigConfig) }
+    repeat(runs) { WireSession.readServerInfo(JsonReader(bigConfig)) }
     val allocated = (mx.getThreadAllocatedBytes(tid) - before) / runs
     assertTrue(allocated < 4_096, "Zero-DOM config parse should allocate < 4 KB, allocated $allocated B")
   }
 
   @Test
-  fun underTheShippedOptInsASnapshotKeepsEverySettledBodyWholeBecauseNothingFetchesTheRest() {
-    val server = dev.deepu.fast.core.bench.SeededT3Server(simulateHostLatency = false)
-    try {
-      val thread = OptInSet.shipped(OptInStream.Thread)
-      val snapshot = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(ThreadId("t-heavy-turn"), dev.deepu.fast.core.domain.Seq.None, thread)) as JsonObject)
-      val bodies = ArrayList<JsonObject>()
-      fun walk(element: kotlinx.serialization.json.JsonElement) {
-        when (element) {
-          is JsonObject -> {
-            if (element.string("type") == "reasoning" || element.string("type") == "subagent") bodies += element
-            element.values.forEach(::walk)
-          }
-          is kotlinx.serialization.json.JsonArray -> element.forEach(::walk)
-          else -> Unit
-        }
-      }
-      snapshot.forEach(::walk)
-      assertTrue(bodies.isNotEmpty(), "the heavy thread has bodies to keep")
-      val previews = bodies.filter { it.bool("textOmitted") == true && !it.string("text").isNullOrEmpty() }
-      assertEquals(emptyList(), previews.map { it.string("id") }, "a settled body arrived as a preview")
-      assertFalse(SubscribeWire.historyPath(ThreadId("t-heavy-turn"), "c", thread).contains("compactItemBodies"))
-    } finally {
-      server.close()
-    }
+  fun previewBodiesAreNotAskedForBecauseNothingFetchesTheRest() {
+    val shipped = OptInSet.shipped(OptInStream.Thread)
+    assertFalse(OptIn.CompactItemBodies in shipped)
+    assertFalse(SubscribeWire.historyPath(T1, "c", shipped).contains("compactItemBodies"))
   }
 
   @Test

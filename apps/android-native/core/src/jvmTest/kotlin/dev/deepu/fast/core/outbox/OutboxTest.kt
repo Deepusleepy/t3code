@@ -5,7 +5,6 @@ import dev.deepu.fast.core.engine.blob.ThreadBlob
 import dev.deepu.fast.core.engine.blob.Out
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.engine.WireSession
-import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.MessageId
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
@@ -29,7 +28,6 @@ import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
-import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
@@ -185,7 +183,7 @@ class OutboxTest {
     assertEquals(1, dispatches(host).size)
     assertEquals(listOf("hi"), ledger.texts())
     val messageId = json(first.operation.payload).string("messageId")!!
-    val shown = MessageShown(MessageId(messageId), "hi", emptyList(), SendTarget.Auto, first.operation.createdAtMs)
+    val shown = MessageShown(MessageId(messageId), "hi", emptyList(), SendMode.Auto, first.operation.createdAtMs)
     assertEquals(OperationKind.Message(messageId, "hi", shown), rig.outbox.receipts.value.getValue(id).kind)
   }
 
@@ -1128,7 +1126,7 @@ class OutboxTest {
   }
 
   @Test
-  fun aReplaceDecidedBeforeARetryWentOutIsRefusedOnceThatRetryIsUncertain() = runTest {
+  fun aDiscardOrAReplaceDecidedBeforeARetryWentOutIsRefusedOnceThatRetryIsUncertain() = runTest {
     for (retryEnds in listOf(DispatchOutcome.NoReply, DispatchOutcome.NotSent)) {
       val script = Scripted(ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"), retryEnds)))
       val rig = rig()
@@ -1138,6 +1136,9 @@ class OutboxTest {
       val seenRefused = rig.outbox.seen(allow)
       assertEquals(Reopened.Going, rig.outbox.retry(allow, t1, SESSION).await())
       settle()
+      assertFalse(rig.outbox.discard(seenRefused).await(), "$retryEnds")
+      assertTrue(rig.outbox.receipts.value.containsKey(allow), "$retryEnds")
+      assertEquals(1, rig.storage.user.operations(env).count { it.id == allow }, "$retryEnds")
       rig.outbox.connect(scripted(script), SESSION)
       val replace = rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Decline, null), shownQ1, SESSION, replaces = seenRefused).await()
       assertEquals(ControlResult.Duplicate(allow), replace, "$retryEnds")
@@ -1225,25 +1226,6 @@ class OutboxTest {
         assertFalse(rig.outbox.discard(seen).await())
         assertEquals(ControlResult.Duplicate(allow), rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Decline, null), shownQ1, SESSION, replaces = seen).await())
       }
-      rig.outbox.close()
-      rig.storage.close()
-    }
-  }
-
-  @Test
-  fun aDiscardDecidedBeforeARetryWentOutIsRefusedOnceThatRetryIsUncertain() = runTest {
-    for (retryEnds in listOf(DispatchOutcome.NoReply, DispatchOutcome.NotSent)) {
-      val script = Scripted(ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"), retryEnds)))
-      val rig = rig()
-      rig.outbox.connect(scripted(script), SESSION)
-      val allow = (rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
-      rig.outbox.awaitStatus(allow, ReceiptStatus.Rejected("OrchestratorCommandRejectedError"))
-      val seenRefused = rig.outbox.seen(allow)
-      assertEquals(Reopened.Going, rig.outbox.retry(allow, t1, SESSION).await())
-      settle()
-      assertFalse(rig.outbox.discard(seenRefused).await(), "$retryEnds")
-      assertTrue(rig.outbox.receipts.value.containsKey(allow), "$retryEnds")
-      assertEquals(1, rig.storage.user.operations(env).count { it.id == allow }, "$retryEnds")
       rig.outbox.close()
       rig.storage.close()
     }

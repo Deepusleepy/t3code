@@ -32,7 +32,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -183,40 +182,25 @@ class EngineStoreTest {
   }
 
   @Test
-  fun aCloseQueuedBehindAChangeInTheSameTurnStoresThatChange() = runTest {
-    val rig = EngineRig(this)
-    val thread = rig.thread(lifecycle, through = 74)
-    rig.start()
-    rig.engine.lease(T1)
-    rig.pass(2_000)
-    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
-    rig.owners.holding = true
-    thread.happen(lifecycle.event(75))
-    rig.pass(50)
-    val closed = backgroundScope.launch { rig.engine.close() }
-    rig.testRunCurrent()
-    rig.owners.release()
-    rig.pass(1_000)
-    assertTrue(closed.isCompleted)
-    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, "the change handled in the close's turn is stored")
-  }
-
-  @Test
-  fun aFlushQueuedBehindAChangeInTheSameTurnStoresThatChange() = runTest {
-    val rig = EngineRig(this)
-    val thread = rig.thread(lifecycle, through = 74)
-    rig.start()
-    rig.engine.lease(T1)
-    rig.pass(2_000)
-    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
-    rig.owners.holding = true
-    thread.happen(lifecycle.event(75))
-    rig.pass(50)
-    rig.background()
-    rig.testRunCurrent()
-    rig.owners.release()
-    rig.testRunCurrent()
-    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, "going behind stores the change handled in the flush's turn, without waiting for quiet")
+  fun aCloseOrAFlushQueuedBehindAChangeInTheSameTurnStoresThatChange() = runTest {
+    for (closes in listOf(true, false)) {
+      val rig = EngineRig(this)
+      val thread = rig.thread(lifecycle, through = 74)
+      rig.start()
+      rig.engine.lease(T1)
+      rig.pass(2_000)
+      assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+      rig.owners.holding = true
+      thread.happen(lifecycle.event(75))
+      rig.pass(50)
+      val closed = if (closes) backgroundScope.launch { rig.engine.close() } else null.also { rig.background() }
+      rig.testRunCurrent()
+      rig.owners.release()
+      if (closes) rig.pass(1_000) else rig.testRunCurrent()
+      assertTrue(closed?.isCompleted ?: true)
+      assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, if (closes) "the change handled in the close's turn is stored" else "going behind stores it without waiting for quiet")
+      if (!closes) rig.engine.close()
+    }
   }
 
   @Test
@@ -539,21 +523,7 @@ class EngineStoreTest {
     var sequence = first.view.value.live().cursor.value
     var text = first.view.value.live().messages["m2"]!!.text.toString()
     fun sendDelta(chunk: String) {
-      host.happen(
-        JsonObject(
-          mapOf(
-            "kind" to JsonPrimitive("text-delta"),
-            "sequence" to JsonPrimitive(++sequence),
-            "target" to JsonPrimitive("message"),
-            "id" to JsonPrimitive("m2"),
-            "mirrorItemId" to JsonPrimitive("i2"),
-            "offset" to JsonPrimitive(text.length),
-            "chunk" to JsonPrimitive(chunk),
-            "done" to JsonPrimitive(false),
-            "occurredAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
-          )
-        )
-      )
+      host.happen(textDelta(++sequence, text.length, chunk))
       text += chunk
       rig.pass(100)
     }
@@ -667,21 +637,7 @@ class EngineStoreTest {
     assertTrue(owner.model.value.rows.count { it is AssistantMessageRow && it.blocks != null } <= 8)
     assertEquals(0, owner.presenterLookupCount, "retaining drops foreground lookup maps")
     val chunk = " streamed-while-retained"
-    host.happen(
-      JsonObject(
-        mapOf(
-          "kind" to JsonPrimitive("text-delta"),
-          "sequence" to JsonPrimitive(++sequence),
-          "target" to JsonPrimitive("message"),
-          "id" to JsonPrimitive(HeavyThread.STREAMING_MESSAGE),
-          "mirrorItemId" to JsonPrimitive(HeavyThread.STREAMING_ITEM),
-          "offset" to JsonPrimitive(initialText.length),
-          "chunk" to JsonPrimitive(chunk),
-          "done" to JsonPrimitive(false),
-          "occurredAt" to JsonPrimitive("2026-12-15T08:05:00.000Z"),
-        )
-      )
-    )
+    host.happen(textDelta(++sequence, initialText.length, chunk, id = HeavyThread.STREAMING_MESSAGE, mirror = HeavyThread.STREAMING_ITEM))
     rig.pass(200)
     assertEquals(0, owner.presenterLookupCount, "a delta while retained must not rebuild foreground lookup maps")
     val reopened = rig.engine.lease(threadId)

@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.outbox
 
-import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.ImageRules
@@ -150,14 +149,17 @@ private constructor(
     }
   }
 
-  private class Message(row: StoredOperation, override var kind: OperationKind.Message, val target: RunId?, mayHaveLeft: Boolean, var pausedSeen: Set<RunId>) :
+  private class Message(row: StoredOperation, override var kind: OperationKind.Message, mayHaveLeft: Boolean, var pausedSeen: Set<RunId>) :
     Sendable(row.id, row.thread, row.commandId, row.payload, row.status, row.attempts, mayHaveLeft) {
     var gen = row.gen
 
     /** Images the payload still names by this device's ids. While any is left the message never leaves. */
-    var locals: List<String> = CommandWire.localImages(row.payload)
+    var locals: List<String> = kind.shown.attachments.map { it.id }.filter(ImageRules::isLocal)
     var uploadTries = 0
     var uploadAfter = 0L
+    val target: RunId?
+      get() = kind.shown.mode.targetRun
+
     override val departure: Departure.Message
       get() = Departure.Message(thread, target, pausedSeen.takeUnless { mayHaveLeft || unresolvedSends.isNotEmpty() })
     var order = row.order
@@ -231,7 +233,7 @@ private constructor(
       val goesNow = images.isEmpty() && isFree && port != null && gate.ask(Departure.Message(command.thread, target, pausedSeen), session) == GateAnswer.Go
       val result = store.submit(NewSubmission(operation, grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null, remainder = remainder, images = images))
       if (result is SubmitResult.Submitted) {
-        val op = Message(result.operation, OperationKind.Message(messageId, command.text, checkNotNull(CommandWire.readMessage(payload, now))), target, mayHaveLeft = false, pausedSeen)
+        val op = Message(result.operation, OperationKind.Message(messageId, command.text, CommandWire.shown(command, messageId, now)), mayHaveLeft = false, pausedSeen)
         ops[op.id] = op
         if (goesNow && !leaveOrSettle(op)) {
           if (op.phase == ReceiptStatus.Uncertain) op.phase = ReceiptStatus.Saved
@@ -418,6 +420,16 @@ private constructor(
   }
 
   private fun stopReason(cause: Throwable?) = IllegalStateException("outbox stopped", cause)
+
+  private inline fun <T> orReported(fallback: T, block: () -> T): T =
+    try {
+      block()
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      onError(failure)
+      fallback
+    }
 
   private inline fun guarded(block: () -> Unit) {
     try {
@@ -619,15 +631,7 @@ private constructor(
     val images = next.locals
     val job =
       sendScope.launch {
-        val outcome =
-          try {
-            uploader.upload(next.thread, images)
-          } catch (cancelled: CancellationException) {
-            throw cancelled
-          } catch (failure: Exception) {
-            onError(failure)
-            UploadOutcome.Later
-          }
+        val outcome = orReported(UploadOutcome.Later) { uploader.upload(next.thread, images) }
         post { uploaded(next.id, images, outcome) }
       }
     uploading = Upload(next.id, job)
@@ -641,16 +645,7 @@ private constructor(
       is UploadOutcome.Uploaded -> {
         val payload = CommandWire.withUploads(op.payload, outcome.refs)
         if (CommandWire.localImages(payload).isNotEmpty()) return uploadLater(op)
-        val written =
-          try {
-            store.uploaded(grant, op.id, payload)
-          } catch (cancelled: CancellationException) {
-            throw cancelled
-          } catch (failure: Exception) {
-            onError(failure)
-            false
-          }
-        if (!written) return uploadLater(op)
+        if (!orReported(false) { store.uploaded(grant, op.id, payload) }) return uploadLater(op)
         op.payload = payload
         op.locals = emptyList()
         op.kind = OperationKind.Message(op.kind.messageId, op.kind.text, CommandWire.readMessage(payload, op.kind.shown.createdAtMs) ?: op.kind.shown)
@@ -659,16 +654,7 @@ private constructor(
       }
       UploadOutcome.Later -> uploadLater(op)
       is UploadOutcome.Refused -> {
-        val written =
-          try {
-            store.refuseUpload(grant, op.id)
-          } catch (cancelled: CancellationException) {
-            throw cancelled
-          } catch (failure: Exception) {
-            onError(failure)
-            false
-          }
-        if (!written) return uploadLater(op)
+        if (!orReported(false) { store.refuseUpload(grant, op.id) }) return uploadLater(op)
         op.phase = ReceiptStatus.NotSent
         op.waitingOn = WaitReason.UploadFailed
       }
@@ -850,7 +836,7 @@ private constructor(
   private fun restore(row: StoredOperation): Op =
     when (val kind = row.kind) {
       is OperationKind.Message ->
-        Message(row, kind, CommandWire.targetRun(row.payload), mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0, pausedSeen = emptySet()).also { op ->
+        Message(row, kind, mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0, pausedSeen = emptySet()).also { op ->
           if (row.uploadRefused) op.waitingOn = WaitReason.UploadFailed
         }
       is OperationKind.Control, OperationKind.UnreadableControl -> restoreControl(row) ?: StoredUnreadable(row)

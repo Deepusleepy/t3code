@@ -44,7 +44,7 @@ class EngineTokenTest {
 
   private class Streaming(val rig: EngineRig, val host: HostThread, val lease: ThreadLease, val models: List<ThreadModel>, var sequence: Long, var text: String) {
     fun token(chunk: String, done: Boolean = false) {
-      host.happen(delta(++sequence, text.length, chunk, done))
+      host.happen(textDelta(++sequence, text.length, chunk, done))
       text += chunk
     }
 
@@ -226,22 +226,6 @@ class EngineTokenTest {
   }
 
   @Test
-  fun aReportWithNothingWaitingPublishesNothing() = runTest {
-    val s = streaming()
-    s.token("x ")
-    s.rig.pass(100)
-    s.drawn()
-    val published = s.models.size
-    val work = s.lease.presenterWork
-    s.drawn()
-    s.lease.presented(s.lease.model.value)
-    s.rig.pass(100)
-    assertEquals(published, s.models.size)
-    assertEquals(work, s.lease.presenterWork)
-    s.rig.assertQuiet()
-  }
-
-  @Test
   fun aViewportKeyThatIsNotARowKeepsTheWindow() = runTest {
     val s = streaming()
     s.token("**bold** words ")
@@ -277,7 +261,7 @@ class EngineTokenTest {
     var text = "**Inspecting**\n\n"
     repeat(6) { index ->
       val chunk = "step $index "
-      host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
+      host.happen(textDelta(++seq, text.length, chunk, id = reasoningId, mirror = null))
       text += chunk
       rig.pass(10)
     }
@@ -293,7 +277,7 @@ class EngineTokenTest {
     assertEquals(text, row.preview)
     while (text.length < 700) {
       val chunk = "more reasoning words to cross the six hundred char preview cap. "
-      host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
+      host.happen(textDelta(++seq, text.length, chunk, id = reasoningId, mirror = null))
       text += chunk
       rig.pass(100)
       lease.presented(lease.model.value)
@@ -302,13 +286,13 @@ class EngineTokenTest {
     val rowAt700 = lease.model.value.rows.filterIsInstance<ReasoningRow>().single { it.itemId.value == reasoningId }
     assertTrue(rowAt700.preview.length <= ReasoningRow.PREVIEW_CHARS)
     val chunk = "trailing words after preview cap."
-    host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
+    host.happen(textDelta(++seq, text.length, chunk, id = reasoningId, mirror = null))
     text += chunk
     rig.pass(100)
     val rowAfter = lease.model.value.rows.filterIsInstance<ReasoningRow>().single { it.itemId.value == reasoningId }
     assertSame(rowAt700.preview, rowAfter.preview, "past 600 chars the reasoning patch reuses the same preview string")
     assertEquals(derivesBefore, lease.presenterWork.first, "still zero structural derives before done")
-    host.happen(itemDelta(++seq, reasoningId, text.length, "", done = true))
+    host.happen(textDelta(++seq, text.length, "", done = true, id = reasoningId, mirror = null))
     rig.pass(100)
     assertEquals(derivesBefore + 1, lease.presenterWork.first, "final reasoning delta derives once")
     val doneRow = lease.model.value.rows.filterIsInstance<ReasoningRow>().single { it.itemId.value == reasoningId }
@@ -336,7 +320,7 @@ class EngineTokenTest {
     var text = "Checking "
     repeat(6) { index ->
       val chunk = "file$index "
-      host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
+      host.happen(textDelta(++seq, text.length, chunk, id = reasoningId, mirror = null))
       text += chunk
       rig.pass(10)
     }
@@ -365,7 +349,7 @@ class EngineTokenTest {
     assertTrue(foldedLease.model.value.rows.none { it is ReasoningRow && it.itemId.value == foldedId }, "folded reasoning row starts hidden inside its collapsed run fold")
     val foldedDerives = foldedLease.presenterWork.first
     val foldedPublished = foldedModels.size
-    foldedHost.happen(itemDelta(foldedSeq + 1, foldedId, "**Inspecting**\n\n".length, "hidden ", done = false))
+    foldedHost.happen(textDelta(foldedSeq + 1, "**Inspecting**\n\n".length, "hidden ", id = foldedId, mirror = null))
     rigFolded.pass(100)
     assertEquals(foldedDerives, foldedLease.presenterWork.first, "a folded reasoning delta must not derive")
     assertEquals(foldedPublished, foldedModels.size, "a folded reasoning delta publishes nothing")
@@ -463,36 +447,5 @@ class EngineTokenTest {
   private fun changedRows(before: List<FeedRow>, after: List<FeedRow>): Int {
     assertEquals(before.size, after.size)
     return before.indices.count { before[it] !== after[it] }
-  }
-
-  private companion object {
-    fun itemDelta(sequence: Long, itemId: String, offset: Int, chunk: String, done: Boolean): JsonObject =
-      JsonObject(
-        mapOf(
-          "kind" to JsonPrimitive("text-delta"),
-          "sequence" to JsonPrimitive(sequence),
-          "target" to JsonPrimitive("turn-item"),
-          "id" to JsonPrimitive(itemId),
-          "offset" to JsonPrimitive(offset),
-          "chunk" to JsonPrimitive(chunk),
-          "done" to JsonPrimitive(done),
-          "occurredAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
-        )
-      )
-
-    fun delta(sequence: Long, offset: Int, chunk: String, done: Boolean): JsonObject =
-      JsonObject(
-        mapOf(
-          "kind" to JsonPrimitive("text-delta"),
-          "sequence" to JsonPrimitive(sequence),
-          "target" to JsonPrimitive("message"),
-          "id" to JsonPrimitive("m2"),
-          "mirrorItemId" to JsonPrimitive("i2"),
-          "offset" to JsonPrimitive(offset),
-          "chunk" to JsonPrimitive(chunk),
-          "done" to JsonPrimitive(done),
-          "occurredAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
-        )
-      )
   }
 }

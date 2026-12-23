@@ -2,6 +2,7 @@ package dev.deepu.fast.app.ui
 
 import dev.deepu.fast.core.domain.FullAccessOverride
 import dev.deepu.fast.core.domain.PushHooks
+import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.AskingChild
@@ -20,7 +21,6 @@ import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RequestType
 import dev.deepu.fast.core.present.RunFoldRow
-import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.ThreadWorkspace
@@ -391,11 +391,11 @@ object Words {
 
   fun releases(count: Int): String = if (count == 1) "Sending also starts 1 paused message" else "Sending also starts $count paused messages"
 
-  fun target(target: SendTarget, label: String?): String? =
-    when (target) {
-      SendTarget.Auto -> null
-      SendTarget.Queue -> "Queued"
-      is SendTarget.Steer -> "Steers " + (label ?: "the running reply")
-      is SendTarget.Restart -> "Restarts " + (label ?: "the running reply")
+  fun target(mode: SendMode, label: String?): String? =
+    when (mode) {
+      SendMode.Auto -> null
+      SendMode.Queue -> "Queued"
+      is SendMode.Steer -> "Steers " + (label ?: "the running reply")
+      is SendMode.Restart -> "Restarts " + (label ?: "the running reply")
     }
 }

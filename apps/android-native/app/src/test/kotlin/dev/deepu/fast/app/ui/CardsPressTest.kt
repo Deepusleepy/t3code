@@ -39,6 +39,8 @@ import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.newthread.NewThreadScreen
+import dev.deepu.fast.app.pairNow
+import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.core.EnvironmentId
@@ -58,9 +60,6 @@ import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
-import dev.deepu.fast.core.runtime.AppLifecycle
-import dev.deepu.fast.core.runtime.PairResult
-import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
@@ -136,16 +135,14 @@ class CardsPressTest {
   private fun pairedCore(name: String): ScreenCore {
     File(compose.activity.filesDir, name).deleteRecursively()
     val core = startedCore(name)
-    runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
+    core.pairNow(world)
     return core
   }
 
   private fun startedCore(name: String): ScreenCore {
     val job = Job(scope.coroutineContext[Job]).also { process = it }
     val core = ScreenCore(T3Core(corePlatform(File(compose.activity.filesDir, name), vault, host, host, CoroutineScope(scope.coroutineContext + job), { "test" }, nowMs = ::realMs, elapsedMs = ::realMs, driver = store)))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    core.startInFront()
     return core
   }
 
@@ -500,6 +497,7 @@ class CardsPressTest {
     }
     awaitNode(hasText("Deploy to staging?"))
     compose.onNode(hasText("Run ls?")).assertDoesNotExist()
+    awaitNode(hasText("Allow"))
     compose.onNode(hasText("Allow")).performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<Pair<String?, String?>>(CHILD to "rq-new"), responses().map { it.string("threadId") to it.string("requestId") })

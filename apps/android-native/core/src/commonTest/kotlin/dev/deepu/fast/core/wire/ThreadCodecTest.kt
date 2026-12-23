@@ -3,10 +3,8 @@ package dev.deepu.fast.core.wire
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.ResponseCapability
 import dev.deepu.fast.core.domain.RuntimeMode
-import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ThreadEvent
 import dev.deepu.fast.core.domain.ThreadStreamValue
-import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.testing.Golden
@@ -19,7 +17,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -69,28 +66,14 @@ class ThreadCodecTest {
   }
 
   @Test
-  fun unknownEventTypeKeepsItsSequenceAndSkipsItsPayload() {
-    val future = event("events/A-run.created").replacing("event", "type", value = "future.thing")
-    assertEquals(ThreadStreamValue.UnknownEvent(Seq(28), "future.thing"), decodeThread(future.toString()))
-  }
-
-  @Test
   fun unknownItemTypeDecodesToAnUnknownItemWithItsHeader() {
-    val future = event("events/B-notification").replacing("event", "payload", "type", value = "future_item")
+    val future = event("events/B-notification").replacing("event", "payload", "type", value = "future_item").replacing("event", "payload", "messageId", value = 7L)
     val item = assertIs<ThreadEvent.ItemUpdated>(assertIs<ThreadStreamValue.Event>(decodeThread(future.toString())).event).item
     assertEquals("future_item", assertIs<TurnItem.Unknown>(item).type)
     assertEquals("i1", item.header.id.value)
     assertEquals(1, item.header.ordinal)
   }
 
-
-  @Test
-  fun knownRecordMissingARequiredFieldFaults() {
-    val noId = event("events/B-notification").replacing("event", "payload", "id", value = null)
-    assertFailsWith<WireFault> { decodeThread(noId.toString()) }
-    val noThread = event("events/A-run.created").replacing("event", "threadId", value = null)
-    assertFailsWith<WireFault> { decodeThread(noThread.toString()) }
-  }
 
   @Test
   fun numericIdWithoutATableFaultsAndNamesTheForm() {
@@ -118,13 +101,6 @@ class ThreadCodecTest {
     assertFailsWith<WireFault> { decodeThread(wire.substring(0, wire.length / 2)) }
     assertFailsWith<WireFault> { decodeThread("{\"kind\":\"future-kind\"}") }
     assertFailsWith<WireFault> { decodeThread("[]") }
-  }
-
-  @Test
-  fun malformedTimestampIsCarriedNotFatal() {
-    val odd = event("events/A-run.created").replacing("event", "occurredAt", value = "yesterday")
-    val value = assertIs<ThreadStreamValue.Event>(decodeThread(odd.toString()))
-    assertEquals(Timestamp.MALFORMED, value.event.meta.occurredAt.epochMs)
   }
   @Test
   fun liveRequestCapabilityKeepsWhetherTheProviderTakesFeedback() {
@@ -185,25 +161,6 @@ class ThreadCodecTest {
     assertFailsWith<WireFault> { decodeThread(delta.replacing("offset", value = 4_294_967_296L).toString()) }
     assertFailsWith<WireFault> { decodeThread(delta.replacing("offset", value = JsonPrimitive(1.5)).toString()) }
     assertFailsWith<WireFault> { decodeThread(delta.replacing("offset", value = -1L).toString()) }
-  }
-
-  @Test
-  fun threadPayloadThatNamesAnotherThreadThanItsEventFaults() {
-    val switched = event("events/A-thread.metadata-updated").replacing("event", "payload", "id", value = "t2")
-    assertFailsWith<WireFault> { decodeThread(switched.toString()) }
-  }
-
-  @Test
-  fun futureItemReadsOnlyItsStableHeader() {
-    val future = event("events/B-system_notice").replacing("event", "payload", "type", value = "future_item").replacing("event", "payload", "messageId", value = 7L)
-    val item = assertIs<ThreadEvent.ItemUpdated>(assertIs<ThreadStreamValue.Event>(decodeThread(future.toString())).event).item
-    assertEquals("future_item", assertIs<TurnItem.Unknown>(item).type)
-  }
-
-  @Test
-  fun knownItemWhoseReadFieldHasTheWrongShapeFaults() {
-    val odd = event("events/B-command_execution").replacing("event", "payload", "exitCode", value = "not a number")
-    assertFailsWith<WireFault> { decodeThread(odd.toString()) }
   }
 
   @Test

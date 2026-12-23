@@ -11,7 +11,6 @@ import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.present.UserMessageRow
-import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
@@ -272,75 +271,43 @@ class EngineIntentTest {
   }
 
   @Test
-  fun aDraftSaveThatArrivesLateFromTheGrantBeforeAPairingChangesNothing() = runTest {
-    val rig = EngineRig(this)
-    rig.thread(lifecycle, through = 60)
-    rig.start()
-    val env = EnvironmentId("e1")
-    val old = rig.engine
-    assertTrue(old.saveDraft(T1, 1, "base"))
-    rig.repair()
-    assertEquals("base", rig.storage.user.draft(env, T1)?.text, "pairing again keeps the last saved draft")
-    assertTrue(rig.engine.saveDraft(T1, 2, "typed after pairing"))
-    assertFalse(old.saveDraft(T1, 3, "typed before pairing, saved late"))
-    rig.restart()
-    assertEquals("typed after pairing", rig.storage.user.draft(env, T1)?.text)
-    rig.assertQuiet()
-  }
-
-  @Test
-  fun aDraftSaveThatArrivesLateFromAGrantThePairingItselfStoppedChangesNothing() = runTest {
-    val rig = EngineRig(this)
-    rig.thread(lifecycle, through = 60)
-    rig.start()
-    val env = EnvironmentId("e1")
-    val old = rig.engine
-    assertTrue(old.saveDraft(T1, 1, "base"))
-    rig.storage.pair("e1")
-    assertFalse(old.saveDraft(T1, 3, "typed before pairing, saved late"))
-    rig.repair()
-    assertTrue(rig.engine.saveDraft(T1, 2, "typed after pairing"))
-    assertFalse(old.saveDraft(T1, 4, "typed before pairing, saved later still"))
-    rig.restart()
-    assertEquals("typed after pairing", rig.storage.user.draft(env, T1)?.text)
-    rig.assertQuiet()
-  }
-
-  @Test
-  fun aDraftSaveThatArrivesLateFromAClosedEngineOfTheSameGrantChangesNothing() = runTest {
-    val rig = EngineRig(this)
-    rig.thread(lifecycle, through = 60)
-    rig.start()
-    val env = EnvironmentId("e1")
-    val old = rig.engine
-    assertTrue(old.saveDraft(T1, 1, "base"))
-    rig.reopen()
-    assertTrue(rig.engine.saveDraft(T1, 2, "typed in the new editor"))
-    assertFalse(old.saveDraft(T1, 3, "typed in the closed editor, saved late"))
-    assertTrue(rig.engine.saveDraft(T1, 3, "newest edit"))
-    rig.restart()
-    assertEquals("newest edit", rig.storage.user.draft(env, T1)?.text)
-    rig.assertQuiet()
-  }
-
-  @Test
-  fun aDraftSaveThatArrivesLateFromAnEngineWhoseScopeEndedChangesNothing() = runTest {
-    val rig = EngineRig(this)
-    rig.thread(lifecycle, through = 60)
-    val parent = Job(backgroundScope.coroutineContext[Job])
-    rig.scope = backgroundScope + parent
-    rig.start()
-    val env = EnvironmentId("e1")
-    val old = rig.engine
-    assertTrue(old.saveDraft(T1, 1, "base"))
-    parent.cancelAndJoin()
-    rig.scope = backgroundScope
-    rig.open()
-    assertTrue(rig.engine.saveDraft(T1, 2, "typed in the new editor"))
-    assertFalse(old.saveDraft(T1, 3, "typed in the ended editor, saved late"))
-    rig.restart()
-    assertEquals("typed in the new editor", rig.storage.user.draft(env, T1)?.text)
-    rig.assertQuiet()
+  fun aDraftSaveThatArrivesLateFromAnEarlierEngineChangesNothing() = runTest {
+    class Way(val name: String, val replace: suspend EngineRig.(Job) -> Unit)
+    val ways =
+      listOf(
+        Way("paired again") { repair() },
+        Way("stopped by the pairing itself") {
+          storage.pair("e1")
+          assertFalse(engine.saveDraft(T1, 3, "typed before pairing, saved late"))
+          repair()
+        },
+        Way("closed, same grant") { reopen() },
+        Way("its scope ended") { parent ->
+          parent.cancelAndJoin()
+          scope = backgroundScope
+          open()
+        },
+      )
+    for (way in ways) {
+      val rig = EngineRig(this)
+      rig.thread(lifecycle, through = 60)
+      val parent = Job(backgroundScope.coroutineContext[Job])
+      rig.scope = backgroundScope + parent
+      rig.start()
+      val env = EnvironmentId("e1")
+      val old = rig.engine
+      assertTrue(old.saveDraft(T1, 1, "base"), way.name)
+      way.replace(rig, parent)
+      assertEquals("base", rig.storage.user.draft(env, T1)?.text, "${way.name}: the last saved draft stays")
+      assertTrue(rig.engine.saveDraft(T1, 2, "typed in the new editor"), way.name)
+      assertFalse(old.saveDraft(T1, 4, "typed in the old editor, saved late"), way.name)
+      assertTrue(rig.engine.saveDraft(T1, 3, "newest edit"), way.name)
+      rig.restart()
+      assertEquals("newest edit", rig.storage.user.draft(env, T1)?.text, way.name)
+      rig.assertQuiet()
+      rig.engine.close()
+      parent.cancel()
+    }
   }
 
   @Test
@@ -793,7 +760,7 @@ class EngineIntentTest {
     rig.pass(10)
     assertFalse(first.isCompleted)
     assertEquals(listOf("queued", "queued"), pendingRows().map { it.text }, "each tap shows its row before storage answers")
-    assertEquals(SendTarget.Queue, (pendingRows().first().delivery as? Delivery.Pending)?.target)
+    assertEquals(SendMode.Queue, (pendingRows().first().delivery as? Delivery.Pending)?.mode)
     rig.disk.release()
     rig.pass(100)
     val stored = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(first.await()).result).operation.id
@@ -834,8 +801,8 @@ class EngineIntentTest {
     val row = rows.single()
     val pending = assertIs<Delivery.Pending>(row.delivery)
     assertEquals("steer_active", mode.string("type"))
-    assertEquals(SendTarget.Steer(RunId(assertNotNull(mode.string("targetRunId")))), pending.target)
-    assertEquals(SendTarget.Steer(r1), pending.target)
+    assertEquals(SendMode.Steer(RunId(assertNotNull(mode.string("targetRunId")))), pending.mode)
+    assertEquals(SendMode.Steer(r1), pending.mode)
     assertEquals(steer to OperationPhase.Rejected, pending.operation.id to pending.operation.phase, "the host refused it before the re-pair, and the screen still says so")
     assertEquals("faster\nplease", row.text)
     assertEquals(listOf(AttachmentChip("f1", "shot.png", "image/png", isImage = true, sizeBytes = 2_048, sentAs = 0)), row.attachments)

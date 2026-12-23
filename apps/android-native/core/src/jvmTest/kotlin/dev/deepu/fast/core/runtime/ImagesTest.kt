@@ -8,7 +8,6 @@ import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.attach.StoredRead
-import dev.deepu.fast.core.fakehost.ClientRequest
 import dev.deepu.fast.core.fakehost.FakeAttachments
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.Reply

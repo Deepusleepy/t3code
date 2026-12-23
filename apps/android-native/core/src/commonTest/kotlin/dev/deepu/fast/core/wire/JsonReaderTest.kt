@@ -5,7 +5,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -55,7 +54,6 @@ class JsonReaderTest {
     assertTrue(reader.readNull())
     assertTrue(reader.nextElement())
     assertFalse(reader.readNull())
-    assertNull(null as String?)
     assertEquals("s", reader.readStringOrNull())
     assertFalse(reader.nextElement())
   }

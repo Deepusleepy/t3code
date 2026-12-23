@@ -13,7 +13,6 @@ import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.OlderHistory
-import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus

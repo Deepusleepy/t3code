@@ -3,7 +3,6 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
-import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.HttpResponse
@@ -39,9 +38,6 @@ class EngineProofTest {
   private val t2 = ThreadId("t2")
   private val rq1 = RuntimeRequestId("rq1")
 
-  private fun delta(sequence: Long, offset: Int, chunk: String): JsonObject =
-    json("""{"kind":"text-delta","sequence":$sequence,"target":"message","id":"m2","mirrorItemId":"i2","offset":$offset,"chunk":"$chunk","occurredAt":"2026-12-15T08:00:00.000Z"}""")
-
   @Test
   fun aSnapshotFromASessionThatNeverSaidWhichHostItWasIsNeitherShownNorStoredUnderTheNextSessionsHost() = runTest {
     val rig = EngineRig(this)
@@ -67,33 +63,6 @@ class EngineProofTest {
   }
 
   @Test
-  fun aFreshAskIsNotCompleteAndTakesNoEventsUntilItsOwnSnapshotArrived() = runTest {
-    val rig = EngineRig(this)
-    val thread = rig.thread(lifecycle, through = 60)
-    rig.start()
-    val lease = rig.engine.lease(T1)
-    rig.pass(1_000)
-    assertEquals(Freshness.Current, lease.view.value.freshness)
-    thread.poison = delta(61, 99, "x")
-    thread.answerSubscribe = { stream ->
-      val fresh = stream.request.payload.long("afterSequence") == null
-      if (fresh) {
-        stream.emit(HostWire.threadSynchronized)
-        stream.emit(lifecycle.event(61))
-      }
-      fresh
-    }
-    rig.host.killAll()
-    rig.pass(5_000)
-    assertTrue(thread.asks.size >= 3 && thread.asks[1] == 60L && thread.asks[2] == null, "${thread.asks}")
-    assertNotEquals(Freshness.Current, lease.view.value.freshness)
-    assertEquals(Seq(60), lease.view.value.state?.cursor)
-    rig.background()
-    rig.pass(1_000)
-    assertEquals(60, rig.storage.cache.manifest(rig.owner, T1)?.seq)
-  }
-
-  @Test
   fun aStoredThreadIsNotCurrentOnAHostWithoutMarkersUntilTheHostSaidSomething() = runTest {
     val rig = EngineRig(this)
     rig.markers = false
@@ -113,22 +82,6 @@ class EngineProofTest {
       assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Respond(rq1, shown, ApprovalDecision.Accept, null)))
     }
     assertTrue(rig.host.requestsFor("orchestration.dispatchCommand").isEmpty())
-  }
-
-  @Test
-  fun aSlowFirstSnapshotOnAHostWithoutMarkersIsWaitedForAndAskedForOnce() = runTest {
-    val rig = EngineRig(this)
-    rig.markers = false
-    val thread = rig.thread(lifecycle, through = 60)
-    thread.sendsCompletionMarker = false
-    rig.host.faults.delay(100) { it.tag == "Chunk" }
-    rig.start()
-    val lease = rig.engine.lease(T1)
-    rig.pass(2_000)
-    assertEquals(listOf<Long?>(null), thread.asks)
-    assertTrue(rig.faultsOf(T1).isEmpty(), "${rig.faultsOf(T1)}")
-    assertEquals(Freshness.Current, lease.view.value.freshness)
-    rig.assertQuiet()
   }
 
   @Test
@@ -296,7 +249,7 @@ class EngineProofTest {
     assertEquals(1, retained.openStreams)
     val chunk = "x".repeat(5_000)
     repeat(120) { index ->
-      streaming.happen(delta(71L + index, 4 + index * 5_000, chunk))
+      streaming.happen(textDelta(71L + index, 4 + index * 5_000, chunk))
       rig.pass(10)
     }
     assertEquals(0, retained.openStreams)

@@ -19,6 +19,8 @@ Measured on `:app:assembleRelease -PfastClient=real` with `dexLayoutOptimization
 | Baseline profile (`baseline-prof.txt`) | 23,253 rules | 23,253 rules (0 dead) |
 | `EmojiCompat` strings in startup `classes.dex` | 7 | 0 |
 
+`verifyReleaseStartDex` runs in the gates and fails a shipping build whose `classes.dex` is over 2,100,000 bytes. It also fails when the startup layout is lost, because everything then lands in that one file.
+
 ## JVM core and paired sync benchmarks
 
 The JVM suite uses two separate fakes by design:
@@ -35,7 +37,6 @@ The JVM suite uses two separate fakes by design:
 | Row 3 | `PresenterBenchTest` | Incremental decode + reduce + present of one tool item appended to 3,000 rows | Reports p50/p90/min and allocation; gates row key equivalence vs cold present | p50 302.6 µs, alloc 107.4 KB |
 | Row 4 | `PresenterBenchTest` | Cold present of 3,000 rows plus default 16-row markdown window | Reports p50/p90/min and allocation; gates exact window parse coverage | p50 2,098.3 µs, alloc 2,830.6 KB |
 | Row 7 | `RetentionBenchTest` | Live JVM heap delta across 2 hosts and 6 threads of 3,000 rich rows (1 foreground, 5 retained) after 3 forced GCs | Gates on reported <= 16 MB, markdown <= 864 KB, measured within 1.25x + 2 MB of reported, 0 overflows | 11.93 MB measured (12.10 MB reported, 157 KB markdown) |
-| Codec | `CodecPerfTest` | Raw `FrameSlicer` + `ThreadStreamCodec` + `ThreadReducer` throughput on heavy snapshots and 3,000-row deltas | Report-only microbenchmark | see `:core:timedBench` output |
 | Budgets | `DecodeBudgetTest` | Snapshot decode allocation <= 4 B per JSON byte | Gated in `:core:timedBench` (excluded from default unit test run to avoid JIT version flakes) | pass |
 
 ### Paired sync and stream gate (`scripts/paired-bench.sh`)

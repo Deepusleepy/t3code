@@ -6,7 +6,6 @@ import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
-import dev.deepu.fast.core.auth.Credential
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import java.nio.file.Files

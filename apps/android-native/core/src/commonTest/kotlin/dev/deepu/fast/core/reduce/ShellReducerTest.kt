@@ -13,7 +13,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -71,19 +70,6 @@ class ShellReducerTest {
     assertEquals(ShellReduction.SnapshotRequired, ShellReducer.reduce(null, shellValues("shell/thread-updated").single()))
     assertEquals(ShellReduction.SnapshotRequired, ShellReducer.reduce(applied(null, "shell/empty-baseline"), shellValues("shell/thread-patched").single()))
     assertEquals(ShellReduction.SnapshotRequired, ShellReducer.reduce(listed, ShellStreamValue.SnapshotRequired))
-  }
-
-  @Test
-  fun identityRefreshEnrichesHeldProjectsAndReplacesNothing() {
-    val refresh = assertIs<ShellStreamValue.IdentityRefresh>(shellValues("shell/refresh-only").single())
-    assertEquals(ShellReduction.Unchanged, ShellReducer.reduce(null, refresh))
-    val identified = refresh.copy(projects = refresh.projects.map { it.copy(repositoryIdentity = RawJson("{\"name\":\"app\"}")) })
-    val enriched = assertIs<ShellReduction.Applied>(ShellReducer.reduce(listed, identified)).state
-    assertEquals(listed.threads, enriched.threads)
-    assertEquals(listed.cursor, enriched.cursor)
-    assertEquals(RawJson("{\"name\":\"app\"}"), enriched.projects["p1"]!!.repositoryIdentity)
-    val later = applied(enriched, "shell/project-updated")
-    assertEquals(RawJson("{\"name\":\"app\"}"), later.projects["p1"]!!.repositoryIdentity)
   }
 
   @Test
@@ -146,6 +132,7 @@ class ShellReducerTest {
   @Test
   fun anIdentityRefreshThatChangesNothingKeepsTheState() {
     val same = heldProject.replacing("repositoryIdentity", value = appIdentity)
+    assertEquals(ShellReduction.Unchanged, ShellReducer.reduce(null, refresh(same, listOf("/work/app"))))
     val enriched = listed.after(refresh(same, listOf("/work/app")))
     assertEquals(ShellReduction.Unchanged, ShellReducer.reduce(enriched, refresh(same, listOf("/work/app"))))
     assertEquals(ShellReduction.Unchanged, ShellReducer.reduce(enriched, refresh(same, emptyList())))

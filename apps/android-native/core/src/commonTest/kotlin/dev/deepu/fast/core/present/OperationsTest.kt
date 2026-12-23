@@ -14,6 +14,7 @@ import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import kotlin.test.Test
@@ -23,7 +24,7 @@ import kotlin.test.assertNull
 class OperationsTest {
   private val thread = ThreadId("t1")
   private val id = OperationId("op1")
-  private val message = OperationKind.Message("m1", "hello", MessageShown(MessageId("m1"), "hello", emptyList(), SendTarget.Auto, 0))
+  private val message = OperationKind.Message("m1", "hello", MessageShown(MessageId("m1"), "hello", emptyList(), SendMode.Auto, 0))
   private val stop = OperationKind.Control(ControlCommand.Stop(thread, RunId("r1")), null)
 
   private data class Row(val phase: OperationPhase, val retry: Boolean, val discard: Boolean)

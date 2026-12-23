@@ -7,7 +7,6 @@ import dev.deepu.fast.core.facts.LaunchDefaults
 import dev.deepu.fast.core.facts.RouteHint
 import dev.deepu.fast.core.facts.RouteKind
 import dev.deepu.fast.core.fakehost.FakeWorld
-import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.UserStore
 import kotlin.test.Test
@@ -46,10 +45,7 @@ class HostFactsTest {
 
   @Test
   fun aPairedHostsFactsComeFromTheConfigItAlreadySentWithTheShellsProjects() = runTest {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+    val rig = paired()
     val facts = assertNotNull(rig.facts())
     assertTrue(facts.live)
     assertEquals(FakeWorld.LABEL, facts.label)
@@ -67,10 +63,7 @@ class HostFactsTest {
 
   @Test
   fun offlineFactsLoadAfterTheFirstFrameAndUpdateAnAlreadyOpenPicker() = runTest {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+    val rig = paired()
     val before = rig.facts()!!
     rig.kill()
     rig.host.refuseUpgrades = 503
@@ -99,10 +92,7 @@ class HostFactsTest {
 
   @Test
   fun anUnchangedConfigWritesNothingAndAChangedOneIsStored() = runTest {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+    val rig = paired()
     val stored = assertNotNull(rig.storedFacts())
     fun writes() = synchronized(rig.driver) { rig.driver.stepped.count { "SET facts" in it.second } }
     val before = writes()
@@ -122,10 +112,7 @@ class HostFactsTest {
 
   @Test
   fun forgettingAHostDropsItsFactsHereAndOnDisk() = runTest {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+    val rig = paired()
     assertNotNull(rig.facts())
     rig.core.forget(env)
     rig.pass()

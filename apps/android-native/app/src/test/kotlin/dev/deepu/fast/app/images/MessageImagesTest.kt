@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.unused
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
@@ -23,7 +24,6 @@ import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
-import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,8 +71,7 @@ class MessageImagesTest {
 
   private fun show(vararg shown: AttachmentChip) {
     chips = shown.toList()
-    val unused = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(T3Core::class.java)) { _, method, _ -> error("${method.name} is not used here") } as T3Core
-    val pictures = Pictures(Host(unused), null, compose.activity, 8 * 1024 * 1024, robolectricDecodesOneAtATime)
+    val pictures = Pictures(Host(unused()), null, compose.activity, 8 * 1024 * 1024, robolectricDecodesOneAtATime)
     restoration.setContent {
       FastThemeProvider {
         CompositionLocalProvider(LocalPictures provides pictures, LocalImageHost provides EnvironmentId("host")) { MessageImages("m1", chips) }

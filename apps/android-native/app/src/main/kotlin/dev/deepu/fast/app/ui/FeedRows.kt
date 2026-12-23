@@ -161,7 +161,7 @@ private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetr
   val operation = pending.operation
   val failed = operation.canRetry && operation.phase != OperationPhase.Sending
   val context = LocalContext.current
-  val target = Words.target(pending.target, pending.targetLabel)
+  val target = Words.target(pending.mode, pending.targetLabel)
   Txt(
     if (target != null) "$target · ${Words.phase(operation)}" else Words.phase(operation),
     type.labelMedium,

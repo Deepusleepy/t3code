@@ -56,6 +56,9 @@ android {
     localeFilters += listOf("en")
   }
   packaging {
+    jniLibs {
+      excludes += "**/libandroidx.graphics.path.so"
+    }
     resources {
       excludes += setOf(
         "META-INF/*.kotlin_module",
@@ -115,6 +118,14 @@ val verifyReleaseHasNoPerfMarks =
 
 tasks.matching { it.name == "assembleRelease" }.configureEach { dependsOn(verifyReleaseHasNoPerfMarks) }
 
+val verifyReleaseStartDex =
+  tasks.register<VerifyStartDexTask>("verifyReleaseStartDex") {
+    val bench = benchBuild
+    onlyIf("The limit is for shipping builds") { !bench }
+    maxBytes.set(2_100_000)
+    reportFile.set(layout.buildDirectory.file("intermediates/start_dex_verify/release.txt"))
+  }
+
 fun VerifyBaselineProfileTask.profileSources() =
   sourceProfiles.from(
     layout.projectDirectory.file("src/main/baseline-prof.txt"),
@@ -146,6 +157,7 @@ androidComponents {
     verifyReleaseHasNoPerfMarks.configure {
       mapping.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE))
     }
+    verifyReleaseStartDex.configure { apks.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK)) }
     for (task in listOf(verifyReleaseBaselineProfile, pruneReleaseBaselineProfile)) {
       variant.artifacts
         .forScope(ScopedArtifacts.Scope.ALL)

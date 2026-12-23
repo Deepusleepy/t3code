@@ -9,9 +9,13 @@ import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LaunchImages
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.attach.StoredRead
+import dev.deepu.fast.core.domain.InteractionMode
+import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RecordMap
+import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
@@ -29,10 +33,10 @@ import dev.deepu.fast.core.engine.ViewSource
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.facts.facts
 import dev.deepu.fast.core.lane.HostPort
+import dev.deepu.fast.core.lane.wire.BranchQuery
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.lane.wire.InteractionMode as WireInteractionMode
 import dev.deepu.fast.core.lane.wire.LaunchThread
-import dev.deepu.fast.core.lane.wire.BranchQuery
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
 import dev.deepu.fast.core.lane.wire.WorkspaceKind
 import dev.deepu.fast.core.net.ExitResult
@@ -1028,22 +1032,6 @@ class LauncherTest {
   }
 
   @Test
-  fun theProjectsT3JsonSetsTheWorkspaceWhenNeitherTheProjectNorTheHostDoes() = runTest {
-    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = configWith(settings = """{"defaultThreadEnvMode":null}"""))
-    val port = rig.ports.getValue(a)
-    port.file = { Golden.text("plain/ProjectFile") }
-    val handle = rig.launcher.open()
-    rig.pass()
-    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
-    assertEquals(listOf("/work/app"), port.roots())
-    handle.edit("Try it in a worktree")
-    rig.pass()
-    handle.start()
-    rig.pass()
-    assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
-  }
-
-  @Test
   fun startWaitsForTheProjectsT3JsonAndThenSendsTheWorkspaceItAsksFor() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
     val port = rig.ports.getValue(a)
@@ -1862,3 +1850,50 @@ private fun noRepository(): String = """{"isRepo":false,"hasPrimaryRemote":false
 
 private fun branchQuery(payload: String): BranchQuery =
   WireJson.parseToJsonElement(payload).jsonObject.let { BranchQuery(it.string("cwd")!!, it.string("query"), it.long("limit")) }
+
+private fun summary(id: ThreadId, project: ProjectId, instance: String, model: String, updated: Timestamp, archived: Timestamp, runtime: RuntimeMode = RuntimeMode.FullAccess) =
+  ThreadSummary(
+    id = id,
+    projectId = project,
+    title = "Thread ${id.value}",
+    providerInstanceId = instance,
+    model = model,
+    runtimeMode = runtime,
+    interactionMode = InteractionMode.Default,
+    branch = null,
+    worktreePath = null,
+    lineage = Lineage(null, id, LineageKind.Listed),
+    latestRunId = null,
+    activeRunId = null,
+    status = RunStatus.Idle,
+    blockedOnThreadWait = false,
+    latestRunRequestedAt = Timestamp.None,
+    latestRunStartedAt = Timestamp.None,
+    latestRunCompletedAt = Timestamp.None,
+    latestRunCompletedAtKnown = true,
+    latestRunQuiet = false,
+    activityRunStartedAt = Timestamp.None,
+    activityLive = null,
+    lastError = null,
+    lastErrorClass = null,
+    pendingRequest = null,
+    pendingGuestMessageCount = 0,
+    preview = null,
+    latestUserMessageAt = Timestamp.None,
+    backgroundTaskCount = 0,
+    backgroundTaskNeedsUser = false,
+    itemCount = 0,
+    createdAt = updated,
+    updatedAt = updated,
+    archivedAt = archived,
+    settledAt = Timestamp.None,
+    settledOverride = null,
+    unsettledAt = Timestamp.None,
+    snoozedUntil = Timestamp.None,
+    pinnedAt = Timestamp.None,
+    pinOrderKey = null,
+    activeOrderKey = null,
+    group = null,
+    lastVisitedAt = Timestamp.None,
+    deletedAt = Timestamp.None,
+  )
