@@ -99,6 +99,8 @@ class SubscriptionTest {
       attempts += attempt
       payloads += payload
       return object : StreamHandle {
+        override val heardAtMs = -StreamLimits().progressMs
+
         override fun ack() = Unit
 
         override fun caughtUp() = Unit

@@ -587,6 +587,7 @@ private constructor(
     val held = parts
     if (!text.startsWith(PART_MARK)) {
       parts = null
+      arriving = null
       if (tooMuch) {
         tooMuch = false
         return null
@@ -607,6 +608,7 @@ private constructor(
     }
     if (growing.length > MAX_PARTS_CHARS) {
       parts = null
+      arriving = null
       socketRef?.cancel()
       end(SessionLoss("a message too large to hold"))
     }

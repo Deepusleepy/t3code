@@ -14,6 +14,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -95,7 +96,15 @@ internal class Link(
     private set
 
   /** Whether the app is in front. Behind it the link checks nothing on its own and its tries grow far apart. */
-  @Volatile var inFront = true
+  @Volatile
+  var inFront = true
+    set(value) {
+      field = value
+      if (value) idle.value = false
+    }
+
+  private val idle = MutableStateFlow(false)
+  @Volatile private var isSettled = false
 
   /** Whether a thread of this host is on screen. Only then does a touch look for a lost host. */
   @Volatile var isWatched = false
@@ -129,7 +138,14 @@ internal class Link(
 
   fun pause() {
     job?.cancel()
-    if (published.value != LinkState.Unauthorized) published.value = LinkState.Offline("paused in the background", null)
+    if (published.value != LinkState.Unauthorized) published.value = PAUSED
+  }
+
+  /** Keeps the held session while the app is away, without a check, and dials nothing when it is lost. False when no session is held or its answer is still awaited. */
+  fun idle(): Boolean {
+    idle.value = true
+    if (!isSettled) idle.value = false
+    return idle.value
   }
 
   fun setNetwork(available: Boolean) {
@@ -179,11 +195,18 @@ internal class Link(
         is Found.Another -> begin(found.session)
       }
       val session = checkNotNull(held)
+      isSettled = true
+      val watched = watch(session)
+      isSettled = false
       check =
-        when (val watched = watch(session)) {
+        when (watched) {
           Watched.Ended -> {
             reason = session.ended.await().reason
             lose(session)
+            if (idle.value) {
+              published.value = PAUSED
+              idle.first { !it }
+            }
             null
           }
           Watched.Unauthorized -> {
@@ -205,7 +228,7 @@ internal class Link(
         if (inFront) onTimeout((session.heardAtMs + bounds.silentMs - nowMs()).coerceAtLeast(1)) { Watched.Silent }
       }
       when (news) {
-        is Watched.Asked -> if (news.check.session === session) return news
+        is Watched.Asked -> if (news.check.session === session && !idle.value) return news
         Watched.Silent -> if (inFront && nowMs() - session.heardAtMs >= bounds.silentMs) return news
         else -> return news
       }
@@ -232,6 +255,7 @@ internal class Link(
   }
 
   private fun finish(session: SessionPort) {
+    isSettled = false
     held = null
     session.close()
     events.down(session)
@@ -250,6 +274,7 @@ internal class Link(
     var old = check?.session
     if (old != null) pace.held(askedAtMs - heldSinceMs)
     val patienceMs = check?.patienceMs ?: 0
+    val timesAnswer = check != null && !check.answer.isCompleted && patienceMs == 0L && askedAtMs - check.heardBeforeMs >= bounds.touchQuietMs
     val doubtAtMs = askedAtMs + (3 * answersInMs).coerceIn(bounds.probeMs, bounds.probeMostMs)
     val giveUpAtMs = askedAtMs + bounds.giveUpMs + patienceMs
     var isDoubted = false
@@ -278,7 +303,7 @@ internal class Link(
         News.Answered -> {
           val session = checkNotNull(old)
           if (isClaimed.compareAndSet(expectedValue = false, newValue = true)) {
-            if (patienceMs == 0L && askedAtMs - checkNotNull(check).heardBeforeMs >= bounds.touchQuietMs) answersInMs = nowMs() - askedAtMs
+            if (timesAnswer) answersInMs = nowMs() - askedAtMs
             pace.startOver()
             if (isDoubted) {
               published.value = LinkState.Online
@@ -297,7 +322,7 @@ internal class Link(
             pace.lost(nowMs() - heldSinceMs)
             published.value = LinkState.Connecting
             if (spare == null) dialAtMs = nowMs() + nextTryMs()
-          }
+          } else if (!isDoubted) published.value = LinkState.Offline(reason, (dialAtMs - nowMs()).coerceAtLeast(0))
           abandon(session)
         }
         News.Doubt -> {
@@ -341,6 +366,10 @@ internal class Link(
       pace.newNetwork()
     }
     return pace.waitMs(inFront)
+  }
+
+  private companion object {
+    val PAUSED = LinkState.Offline("paused in the background", null)
   }
 
   private suspend fun dial(claim: () -> Boolean): Dialled =

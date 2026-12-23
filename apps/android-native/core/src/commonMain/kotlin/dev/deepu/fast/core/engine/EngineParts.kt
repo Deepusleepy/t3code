@@ -133,6 +133,9 @@ internal sealed interface EngineMessage {
 
   class Listed(val moves: ListMoves) : EngineMessage
 
+  /** The host answered a stream on this session, or the stream asks no more. */
+  data object Served : EngineMessage
+
   /** The thread's stream caught up, or stopped trying to. */
   class Answered(val owner: ThreadOwner) : EngineMessage
 }

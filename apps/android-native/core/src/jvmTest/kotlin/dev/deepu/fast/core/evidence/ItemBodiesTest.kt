@@ -57,6 +57,8 @@ class ItemBodiesTest {
       sinks += sink
       payloads += payload
       return object : StreamHandle {
+        override val heardAtMs = 0L
+
         override fun ack() {
           acks++
         }

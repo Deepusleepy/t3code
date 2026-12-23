@@ -325,6 +325,15 @@ class EngineReconnectTest {
       rig.engine.touched()
       rig.pass(3_000)
     }
+    rig.host.latencyMs = 200
+    repeat(3) {
+      rig.engine.touched()
+      rig.pass(100)
+      rig.background()
+      rig.pass(100)
+      rig.foreground()
+      rig.pass(3_000)
+    }
     assertEquals(1, rig.host.connections.size)
   }
 
@@ -336,6 +345,23 @@ class EngineReconnectTest {
     rig.engine.touched()
     val took = msUntil(rig) { lease.view.value.freshness != Freshness.Current }
     assertTrue(took <= 1_505, "still called current after $took ms")
+  }
+
+  @Test
+  fun aDeadConnectionStillBeingCheckedIsGivenUpAfterTheGraceInTheBackground() = runTest {
+    val (rig, _, _) = opened()
+    rig.screenOn = true
+    rig.goSilent()
+    rig.host.refuseUpgrades = 503
+    rig.pass(rig.bounds.backgroundGraceMs)
+    rig.engine.touched()
+    rig.pass(100)
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 100)
+    val tries = rig.host.connections.size
+    assertFalse(rig.host.connections[0].open)
+    rig.pass(rig.bounds.idleSocketMs)
+    assertEquals(tries, rig.host.connections.size)
   }
 
   @Test

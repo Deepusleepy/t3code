@@ -354,9 +354,6 @@ private constructor(
   private var leftFrontCount = 0L
   private var closing = false
   private var grace: Job? = null
-
-  /** The app is away and past its grace, and only the socket is left. Lost, it is not dialled again. */
-  private var isIdling = false
   private var expiry: Job? = null
   private var expiryAtMs = NO_EXPIRY
   private var staleLook: Job? = null
@@ -716,8 +713,7 @@ private constructor(
       is Call.SessionDoubted -> if (session === call.session) doubted(call.isDoubted)
       is Call.Opening -> askAhead(call.ask)
       is Call.GraceOver -> if (!inFront && call.leftFrontAt == leftFrontCount) {
-        isIdling = session != null && !config.metered() && config.screenOn()
-        if (isIdling) pauseIn(bounds.idleSocketMs, Call.IdleOver(leftFrontCount)) else wire.pause()
+        if (!config.metered() && config.screenOn() && wire.idle()) pauseIn(bounds.idleSocketMs, Call.IdleOver(leftFrontCount)) else wire.pause()
       }
       is Call.IdleOver -> if (!inFront && call.leftFrontAt == leftFrontCount) wire.pause()
       is Call.Expired -> if (call.atMs == expiryAtMs) {
@@ -910,13 +906,12 @@ private constructor(
         if (!isCurrent(message.owner)) return
         val view = message.owner.view.value
         if (view.freshness == Freshness.Current) stale.answered(message.owner.thread, view.state?.cursor ?: Seq.None)
-        streamRest()
         ahead?.answered(message.owner.thread, view.freshness)
         ahead?.look()
         lookForStale()
       }
+      EngineMessage.Served -> streamRest()
       EngineMessage.ShellPublished -> {
-        streamRest()
         ahead?.look()
         for (entry in residents.values) {
           if (!entry.owner.isLeased) continue
@@ -1131,7 +1126,6 @@ private constructor(
     live.value = null
     info = null
     outbox.disconnect()
-    if (isIdling) wire.pause()
     shellOwner.sessionLost(epoch)
     for (entry in residents.values) {
       entry.attachedEpoch = NO_EPOCH
@@ -1166,7 +1160,6 @@ private constructor(
     if (!wasInFront && !closing) {
       inFront = true
       wire.inFront = true
-      isIdling = false
       grace?.cancel()
       grace = null
       reachHost()

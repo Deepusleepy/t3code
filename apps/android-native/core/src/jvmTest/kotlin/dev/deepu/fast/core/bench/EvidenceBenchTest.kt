@@ -118,6 +118,8 @@ class EvidenceBenchTest {
     override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
       sinks += sink
       return object : StreamHandle {
+        override val heardAtMs = 0L
+
         override fun ack() = Unit
 
         override fun caughtUp() = Unit
