@@ -13,8 +13,7 @@ data class AheadLimits(
   val likely: Int = 5,
   /** How many are read at the same time. The host reads four side by side, so a tap still finds a free reader. */
   val atOnce: Int = 2,
-  /** How old the copy of a thread at work gets before it is asked for again, on screen and elsewhere. */
-  val workingShownMs: Long = 20_000,
+  /** How old the copy of a thread at work gets before it is asked for again. */
   val workingMs: Long = 60_000,
   val workingMeteredMs: Long = 300_000,
   /** The same for a thread at rest, so the last few events of a run are one ask. */
@@ -64,7 +63,8 @@ internal class AheadLane(
   val stoppedMs: Long
     get() = if (metered.load()) limits.stoppedMeteredMs else limits.stoppedMs
 
-  fun workingMs(isShown: Boolean): Long = if (metered.load()) limits.workingMeteredMs else if (isShown) limits.workingShownMs else limits.workingMs
+  val workingMs: Long
+    get() = if (metered.load()) limits.workingMeteredMs else limits.workingMs
 
   fun metered(now: Boolean) = metered.store(now)
 

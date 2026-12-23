@@ -196,7 +196,7 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     if (stored >= listed && !isFromBeforeTheRestart(stored)) return null
     return last.atMs +
       when (last.end) {
-        End.Answered -> if (candidate.works) lane.workingMs(candidate.thread in port.shown) else limits.restingMs
+        End.Answered -> if (candidate.works) lane.workingMs else limits.restingMs
         End.Failed -> doubled(lane.failedMs, last.fruitless - 1, limits.longestRetryMs)
         End.Stopped -> doubled(lane.stoppedMs, last.fruitless - 1, limits.longestRetryMs)
       }
