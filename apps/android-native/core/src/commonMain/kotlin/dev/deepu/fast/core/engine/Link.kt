@@ -248,6 +248,7 @@ internal class Link(
   private suspend fun CoroutineScope.search(check: Check?, lostFor: String): Found {
     val askedAtMs = nowMs()
     var old = check?.session
+    if (old != null) pace.held(askedAtMs - heldSinceMs)
     val patienceMs = check?.patienceMs ?: 0
     val doubtAtMs = askedAtMs + (3 * answersInMs).coerceIn(bounds.probeMs, bounds.probeMostMs)
     val giveUpAtMs = askedAtMs + bounds.giveUpMs + patienceMs
@@ -278,7 +279,7 @@ internal class Link(
           val session = checkNotNull(old)
           if (isClaimed.compareAndSet(expectedValue = false, newValue = true)) {
             if (patienceMs == 0L && askedAtMs - checkNotNull(check).heardBeforeMs >= bounds.touchQuietMs) answersInMs = nowMs() - askedAtMs
-            pace.recovered()
+            pace.startOver()
             if (isDoubted) {
               published.value = LinkState.Online
               events.doubted(session, false)
@@ -292,10 +293,12 @@ internal class Link(
         News.Gone -> {
           val session = checkNotNull(old)
           old = null
-          pace.lost(nowMs() - heldSinceMs)
+          if (!pace.isFailing) {
+            pace.lost(nowMs() - heldSinceMs)
+            published.value = LinkState.Connecting
+            if (spare == null) dialAtMs = nowMs() + nextTryMs()
+          }
           abandon(session)
-          published.value = LinkState.Connecting
-          if (spare == null) dialAtMs = nowMs() + nextTryMs()
         }
         News.Doubt -> {
           isDoubted = true

@@ -225,6 +225,43 @@ class EngineReconnectTest {
   }
 
   @Test
+  fun aSilentDeathAfterAHealthySessionStartsWithQuickTries() = runTest {
+    val (rig, _, lease) = opened()
+    rig.hostDown()
+    rig.pass(700_000)
+    rig.host.refuseUpgrades = null
+    msUntil(rig) { lease.view.value.freshness == Freshness.Current }
+    rig.pass(rig.bounds.healthyMs + 2_000)
+    rig.goSilent()
+    rig.host.refuseUpgrades = 503
+    val before = rig.host.connections.size
+    rig.engine.touched()
+    rig.pass(30_000)
+    val tries = rig.host.connections.size - before
+    assertTrue(tries in 28..32, "$tries tries in the first 30 s")
+  }
+
+  @Test
+  fun aRefusalOutlivesTheConnectionThatDiedAndTheStatusHoldsStill() = runTest {
+    val (rig, _, _) = opened()
+    rig.goSilent()
+    rig.host.refuseUpgrades = 429
+    val before = rig.host.connections.size
+    rig.pass(2_000)
+    rig.engine.touched()
+    rig.pass(rig.bounds.probeMs + 100)
+    val shown = HashSet<Boolean>()
+    repeat(600) {
+      rig.engine.touched()
+      rig.pass(100)
+      shown += rig.engine.link.value is LinkState.Offline
+    }
+    assertFalse(rig.host.connections[0].open)
+    assertEquals(setOf(true), shown)
+    assertTrue(rig.host.connections.size - before in 5..9, "${rig.host.connections.size - before} tries in a minute")
+  }
+
+  @Test
   fun aSlowAnswerKeepsTheSessionWhenNoOtherOpensFirst() = runTest {
     val (rig, _, lease) = opened()
     rig.host.faults.delay(600) { it.tag == "Pong" }
