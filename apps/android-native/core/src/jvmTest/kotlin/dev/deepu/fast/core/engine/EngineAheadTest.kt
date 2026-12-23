@@ -330,9 +330,13 @@ class EngineAheadTest {
       rig.pass(65_000)
     }
     assertEquals(before, rig.asked(), "a copy the cache has no room for is not fetched again")
+    for (sequence in 66L..69L) dropped.happened += renamed(lifecycle.event(sequence), dropped.id.value)
     dropped.moves(rig, 70, minute = 46, status = "running", asks = true)
     rig.pass(65_000)
     assertTrue(rig.stored(dropped), "one that starts waiting for the user has its room before the tap")
+    dropped.moves(rig, 71, minute = 47, status = "running")
+    rig.pass(65_000)
+    assertEquals(71, rig.storage.cache.manifest(rig.owner, dropped.id)?.seq, "back at its old place its copy is kept as new as the list")
     val lost = working.first { !rig.stored(it) && it.asks.isNotEmpty() }
     rig.engine.lease(lost.id).also { rig.pass(3_000) }.release()
     rig.pass(3_000)

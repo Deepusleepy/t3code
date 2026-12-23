@@ -1227,7 +1227,7 @@ class T3CoreTest {
     val rig = paired()
     rig.kill()
     rig.driver.failStatement = { sql ->
-      if (sql.startsWith("SELECT length(state)")) {
+      if (sql.startsWith("SELECT") && "FROM shell_cache WHERE" in sql) {
         rig.driver.failStatement = null
         rig.registry.holding = true
       }
@@ -1247,7 +1247,7 @@ class T3CoreTest {
     val rig = paired()
     rig.kill()
     rig.driver.failStatement = { sql ->
-      if (sql.startsWith("SELECT length(state)")) {
+      if (sql.startsWith("SELECT") && "FROM shell_cache WHERE" in sql) {
         rig.driver.failStatement = null
         rig.registry.holding = true
       }
@@ -1351,7 +1351,7 @@ class T3CoreTest {
     rig.pass(1_000)
     rig.kill()
     rig.vault.warming = CompletableDeferred()
-    rig.driver.failStatement = { sql -> if (sql.startsWith("SELECT length(state)")) IllegalStateException("list read failed") else null }
+    rig.driver.failStatement = { sql -> if (sql.startsWith("SELECT") && "FROM shell_cache WHERE" in sql) IllegalStateException("list read failed") else null }
     val core = rig.start()
     rig.pass(1_000)
     assertIs<Startup.Ready>(core.startup.value)

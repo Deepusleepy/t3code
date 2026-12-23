@@ -119,6 +119,5 @@ enum class BaseMismatch {
   Schema,
   Representation,
   Sequence,
-  Age,
   ServerIdentity,
 }

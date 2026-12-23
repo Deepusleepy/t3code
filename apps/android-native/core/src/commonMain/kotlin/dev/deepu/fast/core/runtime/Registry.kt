@@ -539,20 +539,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         startups.value = Startup.Failed(StartupFailure.StorageUnopenable)
         return
       }
-    val readAtOpen = storage.takeOperationsReadAtOpen()
-    val factsAtOpen = storage.takeFactsReadAtOpen()
-    val configCachesAtOpen = storage.takeConfigCachesReadAtOpen()
-    val read =
-      try {
-        storage.user.registrations()
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Throwable) {
-        platform.onError(failure)
-        null
-      }
-    val registrations = read.orEmpty()
-    val kept = storage.takeThreadActionsReadAtOpen().mapNotNull { blob -> guarded { KeptActions.decode(blob) } }
+    val stored = storage.takeStartup()
+    val launches = stored.launchDrafts
+    val lastLaunch = stored.launchLast
+    val kept = stored.threadActions.mapNotNull { blob -> guarded { KeptActions.decode(blob) } }
     if (kept.isNotEmpty()) threadActions.value.restore(kept)
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
@@ -560,32 +550,23 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     stores.store(
       Stores(storage, drafts, feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
         Launcher(
-          storesScope, storage.launchDraftsAtOpen, storage.launchLastAtOpen, read?.let { hosts.value.byEnv.keys }, launchStore(storage.user), ::port, environments, facts,
+          storesScope, launches, lastLaunch?.takeIf { last -> stores.load()?.forgotten.orEmpty().none { it.value == last.environment } }, hosts.value.byEnv.keys, launchStore(storage.user), ::port, environments, facts,
           { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
     )
     val installed =
-      when (registrations.size) {
-        0 -> emptyList()
-        1 -> {
-          val reg = registrations[0]
-          val env = reg.owner.env
-          listOf(install(reg, storage, feed, readAtOpen[env], configCachesAtOpen[env], env in factsAtOpen))
-        }
-        else ->
-          registrations.map { registration ->
-            val env = registration.owner.env
-            scope.async { install(registration, storage, feed, readAtOpen[env], configCachesAtOpen[env], env in factsAtOpen) }
-          }.awaitAll()
-      }
+      stored.registrations.map { registration ->
+        val env = registration.owner.env
+        scope.async { install(registration, storage, feed, stored.operations[env], stored.configCaches[env], env in stored.facts) }
+      }.awaitAll()
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
-    if (storage.launchDraftsAtOpen.isNotEmpty()) stores.load()?.launcher
+    if (launches.isNotEmpty()) stores.load()?.launcher
     startups.value = Startup.Ready
     startObserving()
-    for (host in installed) begin(host, storage, factsAtOpen, firstFrame)
+    for (host in installed) begin(host, storage, stored.facts, firstFrame)
     for (env in kept.mapTo(LinkedHashSet()) { it.ref.environmentId }) threadActions.value.resume(env)
     storesScope.launch {
       warm.join()

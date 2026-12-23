@@ -446,7 +446,7 @@ class EngineResumeTest {
     val lease = rig.engine.lease(T1)
     rig.pass(6_000)
     assertEquals(listOf<Long?>(null, 74, null), thread.asks)
-    assertEquals(ViewSource.Paint, lease.view.value.source, "no thread came")
+    assertNotEquals(Freshness.Current, lease.view.value.freshness, "no thread came")
     assertNotNull(lease.view.value.state, "what is shown stays shown")
     rig.host.killAll()
     rig.pass(10_000)

@@ -89,7 +89,7 @@ class AppRootLaunchTest {
           handle.close()
           seed.lifecycle(AppLifecycle.Background)
           val cacheFile = File(dir, "cache.db")
-          while (!hasCachedPaint(cacheFile, seededRef.threadId.value)) kotlinx.coroutines.delay(10)
+          while (!isStored(cacheFile, seededRef.threadId.value)) kotlinx.coroutines.delay(10)
         }
       }
     } finally {
@@ -126,11 +126,11 @@ class AppRootLaunchTest {
     assertEquals(ThreadStatus.Syncing, opened.model.value.status)
   }
 
-  private fun hasCachedPaint(file: File, threadId: String): Boolean {
+  private fun isStored(file: File, threadId: String): Boolean {
     if (!file.exists()) return false
     return runCatching {
       android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
-        db.rawQuery("SELECT 1 FROM thread_paint WHERE thread = ? LIMIT 1", arrayOf(threadId)).use { it.moveToFirst() }
+        db.rawQuery("SELECT 1 FROM thread_meta WHERE thread = ? AND seq IS NOT NULL", arrayOf(threadId)).use { it.moveToFirst() }
       }
     }.getOrDefault(false)
   }
