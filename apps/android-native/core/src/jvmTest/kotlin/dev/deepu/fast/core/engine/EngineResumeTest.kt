@@ -20,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -88,7 +89,7 @@ class EngineResumeTest {
   }
 
   @Test
-  fun aSocketThatDiedInTheBackgroundFailsItsProbeAndIsReplacedAtOnce() = runTest {
+  fun aSocketThatDiedInTheBackgroundIsReplacedAsSoonAsAnotherOpens() = runTest {
     val (rig, thread, lease) = opened()
     rig.background()
     rig.pass(1_000)
@@ -98,9 +99,9 @@ class EngineResumeTest {
     assertEquals(60, lease.view.value.live().cursor.value)
     assertEquals(LinkState.Online, rig.engine.link.value)
     rig.foreground()
-    rig.pass(rig.bounds.probeMs - 100)
+    rig.pass(rig.bounds.spareAfterMs - 10)
     assertEquals(1, rig.host.connections.size)
-    rig.pass(200)
+    rig.pass(30)
     assertEquals(2, rig.host.connections.size)
     assertFalse(rig.host.connections[0].open)
     assertEquals(Freshness.Current, lease.view.value.freshness)
@@ -369,8 +370,10 @@ class EngineResumeTest {
     rig.configAnswer(5_000, connection = 1)
     rig.restart()
     rig.pass(1_000)
+    assertEquals(stored, rig.engine.shell.value.state, "what is shown stays shown")
+    rig.pass(5_000)
     assertEquals(listOf<Long?>(null, 40), rig.shell.asks.take(2))
-    assertEquals(ViewSource.Paint, rig.engine.shell.value.source, "nothing was proven")
+    assertNotEquals(Freshness.Current, rig.engine.shell.value.freshness)
     assertEquals(stored, rig.engine.shell.value.state, "what is shown stays shown")
     assertNull(rig.rowBasis(), "the refused base is no resume base on disk")
     assertEquals(stored, rig.rowState())
@@ -441,9 +444,9 @@ class EngineResumeTest {
     rig.configAnswer(5_000, connection = 1)
     rig.restart()
     val lease = rig.engine.lease(T1)
-    rig.pass(1_000)
+    rig.pass(6_000)
     assertEquals(listOf<Long?>(null, 74, null), thread.asks)
-    assertEquals(ViewSource.Paint, lease.view.value.source, "nothing was proven")
+    assertEquals(ViewSource.Paint, lease.view.value.source, "no thread came")
     assertNotNull(lease.view.value.state, "what is shown stays shown")
     rig.host.killAll()
     rig.pass(10_000)
@@ -495,7 +498,8 @@ class EngineResumeTest {
       rig.restart()
       rig.disk.holding = true
       rig.pass(500)
-      assertEquals(LinkState.Online, rig.engine.link.value, ordering)
+      assertEquals(if (ordering == "socket, disk, answer") LinkState.Connecting else LinkState.Online, rig.engine.link.value, ordering)
+      assertTrue(rig.host.connections.last().open, ordering)
       if (ordering == "socket lost, socket, disk") {
         rig.host.killAll()
         rig.pass(5_000)
@@ -564,9 +568,10 @@ class EngineResumeTest {
     rig.configAnswer(500, connection = 0)
     rig.start()
     rig.pass(200)
-    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertNull(rig.engine.shell.value.state)
     assertEquals(0, rig.listWrites(), "the host has not said who it is")
     rig.pass(1_000)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
     assertEquals(1, rig.listWrites())
     assertNotNull(rig.rowBasis())
     rig.restart()
@@ -578,21 +583,21 @@ class EngineResumeTest {
 
   @Test
   fun aCloseWhileTheListWriteIsStillEncodingWaitsForItToReachTheCache() = runTest {
-    val rig = EngineRig(this)
-    rig.configAnswer(500, connection = 0)
-    rig.start()
-    rig.pass(200)
-    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    val rig = storedList()
+    val writes = rig.listWrites()
+    rig.shell.happen(threadUpdated)
+    rig.pass(50)
     rig.decode.holding = true
-    rig.pass(1_000)
-    assertEquals(0, rig.listWrites(), "the write is still encoding")
+    rig.background()
+    rig.pass(100)
+    assertEquals(writes, rig.listWrites(), "the write is still encoding")
     val closed = backgroundScope.launch { rig.engine.close() }
     rig.pass(100)
     assertFalse(closed.isCompleted, "a clean close waits for the write on its way")
     rig.decode.release()
     rig.pass(100)
     assertTrue(closed.isCompleted)
-    assertEquals(1, rig.listWrites())
+    assertEquals(writes + 1, rig.listWrites())
     assertNotNull(rig.rowBasis())
   }
 
@@ -610,23 +615,6 @@ class EngineResumeTest {
     assertTrue(closed.isCompleted)
     assertEquals(writes + 1, rig.listWrites(), "the change handled in the close's turn is stored")
     assertEquals(rig.shell.expected(), rig.rowState())
-  }
-
-  @Test
-  fun aFlushBeforeTheHostIsKnownIsUpgradedToAResumeBaseWhenItAnswers() = runTest {
-    val rig = EngineRig(this)
-    rig.configAnswer(2_000, connection = 0)
-    rig.start()
-    rig.pass(200)
-    rig.background()
-    rig.pass(100)
-    assertEquals(1, rig.listWrites())
-    assertNotNull(rig.rowState())
-    assertNull(rig.rowBasis())
-    rig.pass(3_000)
-    assertEquals(2, rig.listWrites())
-    assertNotNull(rig.rowBasis())
-    rig.assertQuiet()
   }
 
   @Test

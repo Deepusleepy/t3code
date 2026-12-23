@@ -43,6 +43,8 @@ class DecodeLaneTest {
       acks++
     }
 
+    override fun caughtUp() = Unit
+
     override fun cancel() = Unit
   }
 

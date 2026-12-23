@@ -61,6 +61,7 @@ fun registerBench(name: String, what: String, select: TestFilter.() -> Unit) =
     classpath = tests.output.allOutputs + tests.runtimeDependencyFiles!!
     filter.select()
     systemProperty("fast.benchRounds", providers.gradleProperty("benchRounds").getOrElse("1"))
+    systemProperty("fast.benchSlow", providers.gradleProperty("benchSlow").getOrElse("false"))
     outputs.upToDateWhen { false }
     outputs.cacheIf { false }
   }

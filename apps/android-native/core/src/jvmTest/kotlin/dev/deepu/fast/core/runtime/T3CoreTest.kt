@@ -16,6 +16,7 @@ import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.engine.ConnectFailure
 import dev.deepu.fast.core.engine.Link
 import dev.deepu.fast.core.engine.LinkEvents
+import dev.deepu.fast.core.engine.StreamAsk
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.WireConnector
@@ -47,6 +48,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -397,19 +399,121 @@ class T3CoreTest {
     rig.pass(20)
     checkNotNull(rig.core.perform(rig.ref(2), ThreadCommand.Rename("private title")))
     rig.pass(40)
-    assertEquals(listOf("subscribeServerConfig"), wrong.requests.map { it.tag })
+    assertEquals(emptyList(), wrong.requestsFor("orchestration.dispatchCommand"))
     assertNull(routes.model.value.activeOrigin)
     rig.pass(500)
     assertEquals(RouteState.WrongHost, routes.model.value.routes.first().state)
     assertEquals(alternate, routes.model.value.activeOrigin)
     assertEquals(listOf("private message"), rig.world.ledger.texts())
-    assertEquals(listOf("subscribeServerConfig"), wrong.requests.map { it.tag })
+    assertEquals(emptyList(), wrong.requestsFor("orchestration.dispatchCommand"))
     assertFalse(wrong.connections.single().open)
     rig.restart()
     rig.pass()
     assertEquals(alternate, rig.core.host(env)!!.model.value.activeOrigin)
     assertEquals(1, wrong.connections.size)
     rig.assertQuiet()
+  }
+
+  @Test
+  fun aRouteThatOpensAndSaysNothingNeverHoldsBackAHealthyOne() = runTest {
+    val rig = CoreRig(this)
+    val mute = FakeHost(backgroundScope)
+    mute.onStream("subscribeServerConfig") {}
+    var broken = false
+    rig.sockets = WireSocketFactory { url, headers, listener -> (if (broken && url.startsWith("ws://")) mute else rig.host).open(url, headers, listener) }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute("https://away.example")
+    rig.pass()
+    broken = true
+    repeat(3) { round ->
+      rig.host.killAll()
+      rig.pass(1_000)
+      assertEquals(LinkStatus.Online, rig.core.environments.value.single().link, "round $round")
+      assertEquals("https://away.example", routes.model.value.activeOrigin)
+      assertEquals(0, mute.connections.count { it.open })
+      rig.pass(20_000)
+    }
+    assertTrue(mute.connections.isNotEmpty())
+    assertEquals(emptyList(), mute.requests.filter { it.tag == "orchestration.dispatchCommand" })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anAddressRemovedWhileItsHostProvesItselfNeverCarriesTheConnection() = runTest {
+    val rig = CoreRig(this)
+    val away = "https://away.example"
+    var isHomeGone = false
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      if (isHomeGone && url.startsWith("ws://")) throw TransportUnreachable("gone") else rig.host.open(url, headers, listener)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute(away)
+    val screen = rig.screen(rig.ref(1))
+    rig.pass(3_000)
+    val home = rig.host.connections.single { it.open }
+    assertEquals(FakeWorld.ORIGIN, routes.model.value.activeOrigin)
+    isHomeGone = true
+    rig.host.faults.drop { it.connection == home.index }
+    rig.host.faults.delay(500) { it.connection != home.index }
+    rig.pass(1_100)
+    rig.core.touched()
+    rig.pass(300)
+    val spare = rig.host.connections.last()
+    assertTrue(spare.open && spare.url.startsWith("wss://away.example/"))
+    routes.removeRoute(away)
+    rig.pass(1_000)
+    assertEquals(listOf(FakeWorld.ORIGIN), routes.model.value.routes.map { it.origin })
+    assertFalse(spare.open)
+    assertNotEquals(away, routes.model.value.activeOrigin)
+    screen.type("not over the removed address")
+    screen.send()
+    rig.pass(1_000)
+    assertEquals(emptyList(), rig.host.requestsFor("orchestration.dispatchCommand").filter { it.connection != home.index })
+  }
+
+  @Test
+  fun aHostThatIsDownIsAskedOnceForEachTryAlsoWithAnExpiredToken() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.wallAheadMs += 3_600_000
+    var asked = 0
+    rig.http = HttpTransport {
+      asked++
+      throw TransportUnreachable("down")
+    }
+    rig.start()
+    rig.core.metered(false)
+    rig.pass(30_000)
+    assertTrue(asked in 28..33, "$asked requests in 30 s of a try a second")
+  }
+
+  @Test
+  fun aSignInPageInTheWayIsNotAskedEverySecond() = runTest {
+    for (page in listOf(HttpResponse(302, ""), HttpResponse(200, "<html>sign in</html>"), HttpResponse(403, "<html>sign in</html>"))) {
+      for (expired in listOf(true, false)) {
+        val rig = paired()
+        rig.kill()
+        if (expired) rig.wallAheadMs += 3_600_000
+        var asked = 0
+        rig.host.refuseUpgrades = page.code
+        rig.host.onHttp {
+          asked++
+          page
+        }
+        val sockets = rig.host.connections.size
+        rig.start()
+        rig.pass(60_000)
+        val tries = maxOf(asked / 2, rig.host.connections.size - sockets)
+        assertTrue(tries in 3..9, "${page.code}, expired $expired: $asked requests and ${rig.host.connections.size - sockets} sockets in a minute")
+        assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session, "a sign-in page never ends the pairing")
+      }
+    }
   }
 
   @Test
@@ -571,6 +675,33 @@ class T3CoreTest {
   }
 
   @Test
+  fun aRevokedPhoneStaysQuietWhateverTheUserDoes() = runTest {
+    val rig = paired()
+    var asked = 0
+    rig.host.refuseUpgrades = 401
+    rig.host.onHttp {
+      asked++
+      if (it.url.endsWith("/environment")) descriptor else HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""")
+    }
+    rig.host.killAll()
+    rig.pass(2_000)
+    assertEquals(LinkStatus.NeedsPairing, rig.core.environments.value.single().link)
+    val before = asked to rig.host.connections.size
+    repeat(5) {
+      rig.core.touched()
+      rig.core.network(NetworkEvent.Available)
+      rig.core.lifecycle(AppLifecycle.Background)
+      rig.pass(30_000)
+      rig.core.lifecycle(AppLifecycle.Foreground)
+      rig.core.touched()
+      rig.pass(60_000)
+    }
+    assertEquals(before, asked to rig.host.connections.size)
+    assertEquals(LinkStatus.NeedsPairing, rig.core.environments.value.single().link)
+    assertEquals(SessionModel.SignedOut(SignOutReason.Revoked), rig.core.environments.value.single().session)
+  }
+
+  @Test
   fun aSlowPreferredTunnelCanStillWinWhenLanFails() = runTest {
     val rig = CoreRig(this)
     val tunnel = "https://slow-tail.example"
@@ -662,6 +793,26 @@ class T3CoreTest {
     val next = rig.host.connections.last()
     assertTrue(next.headers.toMap()["Authorization"] != first.headers.toMap()["Authorization"])
     assertTrue("wsTicket" !in next.url)
+  }
+
+  @Test
+  fun aStartIsCurrentAfterTheUpgradeAndOneMoreRoundTripAndAnExpiredTokenAddsOnlyOne() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.screen(ref)
+    rig.pass(2_000)
+    val oneWayMs = 50L
+    rig.host.latencyMs = oneWayMs
+    for ((expired, trips) in listOf(false to 3, true to 5)) {
+      if (expired) rig.wallAheadMs += 3_600_000
+      rig.restart()
+      val from = testScheduler.currentTime
+      val screen = rig.screen(ref)
+      while (screen.model.status != ThreadStatus.Current && testScheduler.currentTime - from < 5_000) rig.pass(1)
+      val took = testScheduler.currentTime - from
+      assertTrue(took <= trips * oneWayMs + 20, "current after $took ms with an expired token: $expired")
+    }
+    rig.assertQuiet()
   }
 
   @Test
@@ -776,6 +927,8 @@ class T3CoreTest {
     val route = authority.verify(origin)
     val connector = WireConnector(rig.host, origin, route, backgroundScope, platform.elapsedMs)
     val link = Link(connector, rig.bounds, platform.elapsedMs, backgroundScope, true, object : LinkEvents {
+      override fun opening(ask: (StreamAsk) -> Unit) = Unit
+      override fun doubted(session: SessionPort, isDoubted: Boolean) = Unit
       override fun up(session: SessionPort) = Unit
       override fun down(session: SessionPort) = Unit
     })
