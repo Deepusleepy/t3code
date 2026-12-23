@@ -809,7 +809,7 @@ private constructor(
     }
   }
 
-  private fun reconcile(trim: Boolean, attachShellAfterLeased: Boolean = false) {
+  private fun reconcile(trim: Boolean, attachShell: Boolean = false) {
     if (closing) return
     val now = config.elapsedMs()
     for (entry in residents.values.filter { level(it) == null }) evict(entry.owner.thread)
@@ -819,16 +819,21 @@ private constructor(
     wire.isWatched = residents.values.any { it.owner.isLeased }
     val session = session ?: return
     val info = info ?: return
-    if (mirror.isLoaded) {
-      for (entry in residents.values) if (entry.owner.isLeased) stream(entry, session, info)
-    }
-    if (attachShellAfterLeased && inFront) {
-      shellOwner.attach(session, epoch, info)
-    }
-    if (mirror.isLoaded) {
-      for (entry in residents.values) if (!entry.owner.isLeased) stream(entry, session, info)
-    }
+    for (entry in residents.values) if (goesFirst(entry)) stream(entry, session, info)
+    if (attachShell && inFront) shellOwner.attach(session, epoch, info)
+    streamRest()
   }
+
+  /** What is on screen, the list and what a waiting message needs get the network to themselves until the host answered them. */
+  private fun streamRest() {
+    val session = session ?: return
+    val info = info ?: return
+    for (entry in residents.values) if (!goesFirst(entry)) stream(entry, session, info)
+  }
+
+  private fun goesFirst(entry: Entry): Boolean = level(entry).let { it == DemandLevel.Foreground || it == DemandLevel.Awaited }
+
+  private fun isFirstServed(): Boolean = shellOwner.servedOn == epoch && residents.values.none { goesFirst(it) && it.owner.servedOn != epoch }
 
   private fun held(): List<Resident> = residents.values.mapNotNull { entry -> level(entry)?.takeIf { it != DemandLevel.Ahead }?.let { Resident(entry.owner.thread, it, entry.idleSinceMs, entry.bytes) } }
 
@@ -851,6 +856,7 @@ private constructor(
   private fun stream(entry: Entry, session: SessionPort, info: ServerInfo) {
     val wanted = isWanted(entry)
     if (wanted && entry.attachedEpoch != epoch) {
+      if (!mirror.isLoaded || !(goesFirst(entry) || isFirstServed())) return
       entry.attachedEpoch = epoch
       stale.asked(entry.owner.thread)
       entry.owner.attach(session, epoch, info, mirror.durable(entry.owner.thread))
@@ -921,11 +927,13 @@ private constructor(
         if (!isCurrent(message.owner)) return
         val view = message.owner.view.value
         if (view.freshness == Freshness.Current) stale.answered(message.owner.thread, view.state?.cursor ?: Seq.None)
+        streamRest()
         ahead?.answered(message.owner.thread, view.freshness)
         ahead?.look()
         lookForStale()
       }
       EngineMessage.ShellPublished -> {
+        streamRest()
         ahead?.look()
         for (entry in residents.values) {
           if (!entry.owner.isLeased) continue
@@ -1114,17 +1122,13 @@ private constructor(
     forms.host(known.build)
     live.value = opened
     outbox.connect(CommandPort { payload -> wire.check(); opened.commands.dispatch(payload) }, epoch)
-    reconcile(trim = false, attachShellAfterLeased = true)
+    reconcile(trim = false, attachShell = true)
   }
 
-  /** The order is the one the streams are attached in, so what is on screen is answered first. */
   private fun askAhead(ask: (StreamAsk) -> Unit) {
     if (closing) return
-    val wanted = if (mirror.isLoaded) residents.values.filter { isWanted(it) } else emptyList()
-    val (leased, others) = wanted.partition { it.owner.isLeased }
-    for (entry in leased) entry.owner.askAhead(ask, mirror.durable(entry.owner.thread))
+    if (mirror.isLoaded) for (entry in residents.values) if (goesFirst(entry) && isWanted(entry)) entry.owner.askAhead(ask, mirror.durable(entry.owner.thread))
     if (inFront) shellOwner.askAhead(ask)
-    for (entry in others) entry.owner.askAhead(ask, mirror.durable(entry.owner.thread))
   }
 
   private fun doubted(isDoubted: Boolean) {
@@ -1139,14 +1143,8 @@ private constructor(
     live.value = null
     info = null
     outbox.disconnect()
-    for (entry in residents.values) {
-      if (!entry.owner.isLeased) continue
-      entry.attachedEpoch = NO_EPOCH
-      entry.owner.sessionLost(epoch)
-    }
     shellOwner.sessionLost(epoch)
     for (entry in residents.values) {
-      if (entry.owner.isLeased) continue
       entry.attachedEpoch = NO_EPOCH
       entry.owner.sessionLost(epoch)
     }
@@ -1179,7 +1177,7 @@ private constructor(
       grace?.cancel()
       grace = null
       reachHost()
-      reconcile(trim = false, attachShellAfterLeased = session != null)
+      reconcile(trim = false, attachShell = true)
     }
     if (interval != frontEpoch) {
       frontEpoch = interval

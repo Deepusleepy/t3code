@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
 import kotlin.test.Test
@@ -273,6 +274,30 @@ class EngineReconnectTest {
     assertEquals(LinkState.Online, rig.engine.link.value)
     rig.pass(100)
     assertEquals(listOf<String?>("hello"), rig.ledger.texts())
+  }
+
+  @Test
+  fun afterAReconnectWhatIsOnScreenIsAskedForFirstAndTheRestOnceItIsHere() = runTest {
+    val rig = EngineRig(this)
+    val seen = rig.thread(lifecycle, through = 60)
+    val left = rig.thread(lifecycle, through = 60, id = ThreadId("t2"))
+    rig.start()
+    val other = rig.engine.lease(left.id)
+    val lease = rig.engine.lease(seen.id)
+    rig.pass(2_000)
+    other.release()
+    rig.pass(100)
+    seen.answers = false
+    rig.host.killAll()
+    rig.pass(2_000)
+    assertEquals(LinkState.Online, rig.engine.link.value)
+    assertEquals(2 to 1, seen.asks.size to left.asks.size)
+    seen.answers = true
+    rig.pass(rig.limits.progressMs)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(2, left.asks.size)
+    assertEquals(1, left.openStreams)
+    assertEquals(Freshness.Current, other.view.value.freshness)
   }
 
   @Test

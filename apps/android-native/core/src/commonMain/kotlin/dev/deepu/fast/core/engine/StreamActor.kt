@@ -78,6 +78,10 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private var deadlineTimer: Job? = null
   private var retryTimer: Job? = null
   @Volatile private var live = false
+
+  /** See [Subscription.servedOn]. Set before the engine is told of the change. */
+  @Volatile var servedOn = Subscription.NO_SESSION
+    private set
   private var ending: M? = null
 
   fun discard() {
@@ -208,6 +212,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     }
     val nowLive = subscription.isLive
     if (nowLive != live) live = nowLive
+    val nowServedOn = subscription.servedOn
+    if (nowServedOn != servedOn) servedOn = nowServedOn
   }
 
   private fun askNow(turn: Turn.Ask) {

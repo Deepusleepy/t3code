@@ -191,6 +191,10 @@ internal class Subscription<S : Any, V>(
   val isLive: Boolean
     get() = attempt?.phase === Phase.Live
 
+  /** The session that gave this stream what it had, or on which it asks no more. */
+  val servedOn: Long
+    get() = if (stop != null || isLive) epoch else NO_SESSION
+
   val currentOn: Long
     get() = if (attempt?.phase === Phase.Live && whole) epoch else NO_SESSION
 
