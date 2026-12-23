@@ -11636,16 +11636,11 @@ SPLdev/deepu/fast/core/domain/Visibility;-><init>(Ljava/lang/String;I)V
 SPLdev/deepu/fast/core/domain/Visibility;->getEntries()Lkotlin/enums/EnumEntries;
 SPLdev/deepu/fast/core/domain/Visibility;->values()[Ldev/deepu/fast/core/domain/Visibility;
 Ldev/deepu/fast/core/engine/AheadLane;
-SPLdev/deepu/fast/core/engine/AheadLane;-><clinit>()V
 SPLdev/deepu/fast/core/engine/AheadLane;-><init>(Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/engine/AheadLimits;Lkotlin/jvm/functions/Function0;)V
 SPLdev/deepu/fast/core/engine/AheadLane;->getLimits()Ldev/deepu/fast/core/engine/AheadLimits;
 SPLdev/deepu/fast/core/engine/AheadLane;->getReceivedBytes()Lkotlin/jvm/functions/Function0;
 SPLdev/deepu/fast/core/engine/AheadLane;->getThreads()I
 SPLdev/deepu/fast/core/engine/AheadLane;->metered(Z)V
-SPLdev/deepu/fast/core/engine/AheadLane;->waitMs()J
-Ldev/deepu/fast/core/engine/AheadLane$Companion;
-SPLdev/deepu/fast/core/engine/AheadLane$Companion;-><init>()V
-SPLdev/deepu/fast/core/engine/AheadLane$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 Ldev/deepu/fast/core/engine/AheadLimits;
 SPLdev/deepu/fast/core/engine/AheadLimits;->getGiveUpMs()J
 SPLdev/deepu/fast/core/engine/AheadLimits;->getLongestReadMs()J
@@ -11978,7 +11973,6 @@ Ldev/deepu/fast/core/engine/EnvironmentEngine$AheadPort;
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$AheadPort;-><init>(Ldev/deepu/fast/core/engine/EnvironmentEngine;)V
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$AheadPort;->admitted-QD7iAJ8(Ljava/lang/String;)V
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$AheadPort;->begin-QD7iAJ8(Ljava/lang/String;)Z
-SPLdev/deepu/fast/core/engine/EnvironmentEngine$AheadPort;->ended-rHIW3zM(Ljava/lang/String;Z)V
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$AheadPort;->getAsks()Ldev/deepu/fast/core/present/ChildAsks;
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$AheadPort;->getElapsedMs()J
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$AheadPort;->getList()Ldev/deepu/fast/core/engine/ShellView;
@@ -12323,7 +12317,6 @@ SPLdev/deepu/fast/core/engine/OptInSet$Companion;->shipped-f8_3p_8(Ldev/deepu/fa
 Ldev/deepu/fast/core/engine/ReadAhead;
 SPLdev/deepu/fast/core/engine/ReadAhead;-><clinit>()V
 SPLdev/deepu/fast/core/engine/ReadAhead;->answered-rHIW3zM(Ljava/lang/String;Ldev/deepu/fast/core/engine/Freshness;)V
-SPLdev/deepu/fast/core/engine/ReadAhead;->began-s1-RV_8(Ljava/lang/String;JJ)V
 SPLdev/deepu/fast/core/engine/ReadAhead;->isAtWork(Ldev/deepu/fast/core/domain/ThreadSummary;)Z
 PLdev/deepu/fast/core/engine/ReadAhead;->isFromBeforeTheRestart-2fsiaUs(J)Z
 SPLdev/deepu/fast/core/engine/ReadAhead;->isPutAway(Ldev/deepu/fast/core/domain/ThreadSummary;J)Z
