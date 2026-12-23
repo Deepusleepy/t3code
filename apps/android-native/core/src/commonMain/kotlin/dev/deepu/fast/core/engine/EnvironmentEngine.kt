@@ -1059,6 +1059,7 @@ private constructor(
       entry.leavesOnceStored = null
       entry.owner.writeLost()
     }
+    if (event is CacheEvent.Durable) (event.key.resource as? CacheResource.Thread)?.let { if (mirror.durable(it.id).isKnown) ahead?.stored(it.id) }
     if (event is CacheEvent.Evicted) (event.key.resource as? CacheResource.Thread)?.let { ahead?.dropped(it.id) }
     if (residents.values.any { it.leavesOnceStored != null && level(it) == null }) reconcile(trim = false)
     val shellKey = CacheKey(config.owner, CacheResource.Shell)
