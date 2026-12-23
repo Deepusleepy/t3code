@@ -424,6 +424,8 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
+  fun isOn(attemptId: Long): Boolean = attempt?.id == attemptId
+
   private fun current(attemptId: Long): Attempt<V>? = attempt?.takeIf { it.id == attemptId }
 
   private fun sessionGone() {

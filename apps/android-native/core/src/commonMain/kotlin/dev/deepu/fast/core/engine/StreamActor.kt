@@ -181,7 +181,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   private fun dispatch(message: Turn<V, M>) {
     when (message) {
-      is Turn.Decoded -> {
+      is Turn.Decoded -> if (subscription.isOn(message.attempt)) {
         received(message.values, message.chars)
         subscription.values(message.attempt, message.values)
         if (message.attempt == laneAttempt) lane?.applied(message.chars)
