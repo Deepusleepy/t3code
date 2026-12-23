@@ -2,6 +2,8 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.net.obj
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.present.Inbox
 import dev.deepu.fast.core.present.RowStatus
@@ -81,6 +83,7 @@ class EngineListTest {
     rig.start()
     val lease = rig.engine.lease(unlisted)
     rig.pass(1_000)
+    rig.host.refuseUpgrades = 503
     rig.host.killAll()
     rig.pass(50)
     assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("held", emptyList(), SendMode.Auto, 1)))
@@ -90,5 +93,23 @@ class EngineListTest {
     assertNull(row.title)
     assertEquals(ThreadListSection.Active, assertNotNull(rig.row(T1)).section)
     rig.assertQuiet()
+  }
+
+  @Test
+  fun whatStillArrivesForAnAskThatWasGivenUpTouchesNothing() = runTest {
+    val rig = EngineRig(this)
+    rig.start()
+    rig.pass(1_000)
+    rig.owners.holding = true
+    val unreadable = Golden.values("shell/snapshot-required").first()
+    rig.shell.happen(*Array(rig.limits.rejections + 1) { unreadable })
+    rig.pass(10)
+    val moved = Golden.values("shell/thread-archived-move").first()
+    rig.shell.happen(moved)
+    rig.pass(10)
+    rig.owners.release()
+    rig.testRunCurrent()
+    assertEquals(2, rig.portSubscribes.count { it.first == SubscribeWire.SHELL })
+    assertNull(rig.engine.archivedAt(ThreadId(assertNotNull(moved.obj("thread")?.string("id")))))
   }
 }

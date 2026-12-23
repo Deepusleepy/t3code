@@ -431,6 +431,45 @@ class T3CoreTest {
   }
 
   @Test
+  fun anAddressThatRefusesIsLeftAloneWhileADeadOneIsTriedEverySecond() = runTest {
+    val rig = CoreRig(this)
+    var isAway = false
+    val tries = mutableMapOf("ws" to 0, "wss" to 0)
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      val scheme = url.substringBefore(':')
+      tries[scheme] = tries.getValue(scheme) + 1
+      if (isAway && scheme == "ws") throw TransportUnreachable("not at home")
+      rig.host.open(url, headers, listener)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute("https://away.example")
+    val screen = rig.screen(rig.ref(1))
+    rig.pass(3_000)
+    isAway = true
+    rig.host.refuseUpgrades = 429
+    rig.host.killAll()
+    tries.keys.forEach { tries[it] = 0 }
+    repeat(600) {
+      rig.core.touched()
+      rig.pass(100)
+    }
+    assertTrue(tries.getValue("wss") in 5..9, "$tries")
+    assertTrue(tries.getValue("ws") >= 50, "$tries")
+    val before = tries.getValue("wss")
+    routes.reconnect()
+    rig.pass(200)
+    assertEquals(before + 1, tries.getValue("wss"), "an explicit retry asks every address")
+    isAway = false
+    rig.host.refuseUpgrades = null
+    rig.pass(1_100)
+    assertEquals(FakeWorld.ORIGIN, routes.model.value.activeOrigin)
+    screen.assertStatus(ThreadStatus.Current)
+  }
+
+  @Test
   fun anAddressRemovedWhileItsHostProvesItselfNeverCarriesTheConnection() = runTest {
     val rig = CoreRig(this)
     val away = "https://away.example"

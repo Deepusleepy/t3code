@@ -66,6 +66,10 @@ internal class HostRoutes(
     @Volatile var foundNobody = false
   }
 
+  /** An address that refused [times] in a row and is left alone [untilMs], while the others are tried as often as ever. */
+  private class Refusal(val times: Int, val untilMs: Long)
+
+  private val refusals = MutableStateFlow(emptyMap<String, Refusal>())
   private val dialing = AtomicReference<Attempt?>(null)
   private val held = AtomicReference<Won?>(null)
 
@@ -73,7 +77,12 @@ internal class HostRoutes(
 
   private fun isCurrent(attempt: Attempt) = dialing.load() === attempt || held.load()?.attempt === attempt
 
+  override fun insisted() {
+    refusals.value = emptyMap()
+  }
+
   override fun networkChanged() {
+    insisted()
     dialing.exchange(null)?.job?.cancel()
     val old = held.exchange(null) ?: return
     old.session.close()
@@ -178,13 +187,16 @@ internal class HostRoutes(
       if (saved.size == 1) {
         dial(attempt, saved.single(), false, ackWindow, opened)
       } else {
-        race(attempt, saved.sortedWith(compareBy({ it.state == RouteState.WrongHost }, { it.origin != first })), ackWindow, opened)
+        val now = platform.elapsedMs()
+        val willing = saved.filter { route -> refusals.value[route.origin].let { it == null || it.untilMs <= now } }
+        race(attempt, willing.ifEmpty { saved }.sortedWith(compareBy({ it.state == RouteState.WrongHost }, { it.origin != first })), ackWindow, opened)
       }
       val won = attempt.winner.load() ?: throw ConnectFailure(if (attempt.foundNobody) ConnectFailureKind.Unreachable else ConnectFailureKind.Declined)
       currentCoroutineContext().ensureActive()
       if (dialing.load() !== attempt || won.session.ended.isCompleted || !isSaved(won.origin) || !claim()) throw ConnectFailure(ConnectFailureKind.Unreachable)
       held.store(won)
       dialing.compareAndSet(attempt, null)
+      refusals.update { it - won.origin.value }
       mark(won.origin.value, RouteState.Active)
       if (!isSaved(won.origin)) reconnect()
       remember(won.origin.value)
@@ -287,7 +299,11 @@ internal class HostRoutes(
       } catch (failure: ConnectFailure) {
         when (failure.kind) {
           ConnectFailureKind.Unreachable -> attempt.foundNobody = true
-          ConnectFailureKind.Declined -> Unit
+          ConnectFailureKind.Declined ->
+            refusals.update { known ->
+              val times = (known[route.origin]?.times ?: 0) + 1
+              known + (route.origin to Refusal(times, platform.elapsedMs() + platform.bounds.backoffMs(times)))
+            }
           ConnectFailureKind.RouteRefused, ConnectFailureKind.Unauthorized -> throw failure
         }
         RouteState.Unreachable

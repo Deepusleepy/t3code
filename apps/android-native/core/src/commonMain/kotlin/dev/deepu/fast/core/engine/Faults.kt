@@ -84,8 +84,10 @@ sealed interface Freshness {
 }
 
 data class StreamLimits(
-  /** How long an attempt may go without a chunk before its marker. The reference client's shell completion timeout. */
+  /** How long an attempt may go without a part of a chunk before its marker. The reference client's shell completion timeout. */
   val progressMs: Long = 30_000,
+  /** How long an attempt may go on arriving before its marker. */
+  val longestMs: Long = 300_000,
   /** Rejected values tolerated per stream per session before a fresh resync, and after it before giving up. */
   val rejections: Int = 8,
   val projectionErrors: Int = 3,

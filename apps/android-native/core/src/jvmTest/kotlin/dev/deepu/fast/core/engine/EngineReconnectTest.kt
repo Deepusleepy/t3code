@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
 import kotlin.test.Test
@@ -209,17 +210,94 @@ class EngineReconnectTest {
   }
 
   @Test
-  fun aMessageSentIntoADeadConnectionArrivesOnceOnTheNextOne() = runTest {
+  fun aMessageSentIntoADeadConnectionArrivesOnceOnTheNextOneHoweverLongItIs() = runTest {
+    for (text in listOf("hello", "a long paste ".repeat(8_000))) {
+      val (rig, _, lease) = opened()
+      rig.goSilent()
+      assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send(text, emptyList(), SendMode.Auto, 1)))
+      val took = msUntil(rig) { rig.host.connections.size == 2 && rig.host.requests.any { it.connection == 1 && it.tag == "orchestration.dispatchCommand" } }
+      assertTrue(took <= rig.bounds.spareAfterMs + 20, "${text.length} characters took $took ms")
+      rig.pass(5_000)
+      assertEquals(listOf<String?>(text), rig.ledger.texts())
+      assertEquals(2, rig.host.connections.size)
+      assertEquals(Freshness.Current, lease.view.value.freshness)
+      rig.assertQuiet()
+    }
+  }
+
+  @Test
+  fun aSilentDeathAfterAHealthySessionStartsWithQuickTries() = runTest {
     val (rig, _, lease) = opened()
+    rig.hostDown()
+    rig.pass(700_000)
+    rig.host.refuseUpgrades = null
+    msUntil(rig) { lease.view.value.freshness == Freshness.Current }
+    rig.pass(rig.bounds.healthyMs + 2_000)
     rig.goSilent()
+    rig.host.refuseUpgrades = 503
+    val before = rig.host.connections.size
+    rig.engine.touched()
+    rig.pass(30_000)
+    val tries = rig.host.connections.size - before
+    assertTrue(tries in 28..32, "$tries tries in the first 30 s")
+  }
+
+  @Test
+  fun aRefusalOutlivesTheConnectionThatDiedAndTheStatusHoldsStill() = runTest {
+    val (rig, _, _) = opened()
+    rig.goSilent()
+    rig.host.refuseUpgrades = 429
+    val before = rig.host.connections.size
+    rig.pass(2_000)
+    rig.engine.touched()
+    rig.pass(rig.bounds.probeMs + 100)
+    val shown = HashSet<Boolean>()
+    repeat(600) {
+      rig.engine.touched()
+      rig.pass(100)
+      shown += rig.engine.link.value is LinkState.Offline
+    }
+    assertFalse(rig.host.connections[0].open)
+    assertEquals(setOf(true), shown)
+    assertTrue(rig.host.connections.size - before in 5..9, "${rig.host.connections.size - before} tries in a minute")
+  }
+
+  @Test
+  fun aNewMessageWakesAHostThatIsBeingWaitedFor() = runTest {
+    val (rig, _, lease) = opened()
+    rig.host.refuseUpgrades = 429
+    rig.host.killAll()
+    rig.pass(40_000)
+    rig.host.refuseUpgrades = null
     assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1)))
-    val took = msUntil(rig) { rig.host.connections.size == 2 && rig.host.requests.any { it.connection == 1 && it.tag == "orchestration.dispatchCommand" } }
-    assertTrue(took <= rig.bounds.spareAfterMs + 20, "took $took ms")
-    rig.pass(5_000)
+    rig.pass(20)
+    assertEquals(LinkState.Online, rig.engine.link.value)
+    rig.pass(100)
     assertEquals(listOf<String?>("hello"), rig.ledger.texts())
-    assertEquals(2, rig.host.connections.size)
+  }
+
+  @Test
+  fun afterAReconnectWhatIsOnScreenIsAskedForFirstAndTheRestOnceItIsHere() = runTest {
+    val rig = EngineRig(this)
+    val seen = rig.thread(lifecycle, through = 60)
+    val left = rig.thread(lifecycle, through = 60, id = ThreadId("t2"))
+    rig.start()
+    val other = rig.engine.lease(left.id)
+    val lease = rig.engine.lease(seen.id)
+    rig.pass(2_000)
+    other.release()
+    rig.pass(100)
+    seen.answers = false
+    rig.host.killAll()
+    rig.pass(2_000)
+    assertEquals(LinkState.Online, rig.engine.link.value)
+    assertEquals(2 to 1, seen.asks.size to left.asks.size)
+    seen.answers = true
+    rig.pass(rig.limits.progressMs)
     assertEquals(Freshness.Current, lease.view.value.freshness)
-    rig.assertQuiet()
+    assertEquals(2, left.asks.size)
+    assertEquals(1, left.openStreams)
+    assertEquals(Freshness.Current, other.view.value.freshness)
   }
 
   @Test
@@ -247,6 +325,15 @@ class EngineReconnectTest {
       rig.engine.touched()
       rig.pass(3_000)
     }
+    rig.host.latencyMs = 200
+    repeat(3) {
+      rig.engine.touched()
+      rig.pass(100)
+      rig.background()
+      rig.pass(100)
+      rig.foreground()
+      rig.pass(3_000)
+    }
     assertEquals(1, rig.host.connections.size)
   }
 
@@ -258,6 +345,23 @@ class EngineReconnectTest {
     rig.engine.touched()
     val took = msUntil(rig) { lease.view.value.freshness != Freshness.Current }
     assertTrue(took <= 1_505, "still called current after $took ms")
+  }
+
+  @Test
+  fun aDeadConnectionStillBeingCheckedIsGivenUpAfterTheGraceInTheBackground() = runTest {
+    val (rig, _, _) = opened()
+    rig.screenOn = true
+    rig.goSilent()
+    rig.host.refuseUpgrades = 503
+    rig.pass(rig.bounds.backgroundGraceMs)
+    rig.engine.touched()
+    rig.pass(100)
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 100)
+    val tries = rig.host.connections.size
+    assertFalse(rig.host.connections[0].open)
+    rig.pass(rig.bounds.idleSocketMs)
+    assertEquals(tries, rig.host.connections.size)
   }
 
   @Test

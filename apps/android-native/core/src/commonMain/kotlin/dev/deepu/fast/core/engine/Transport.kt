@@ -41,6 +41,9 @@ interface StreamSink {
 }
 
 interface StreamHandle {
+  /** When a part of this stream's answer last arrived, on the engine's monotonic clock. A large one comes in many parts and is handed on whole. */
+  val heardAtMs: Long
+
   /** Grants the host credit for one more chunk. The engine withholds it while decoded work is waiting. */
   fun ack()
 
@@ -79,6 +82,10 @@ interface SessionPort {
   val firstAnswerMs: Long
     get() = 0
 
+  /** Whether a stream still waits for what the host had when it was asked. */
+  val isLoading: Boolean
+    get() = false
+
   /** How much longer than usual an answer may take, for what this session is still carrying. */
   val extraPatienceMs: Long
     get() = 0
@@ -99,8 +106,8 @@ interface SessionPort {
    */
   suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T
 
-  /** True when the host answered anything within [timeoutMs] of an app-level ping. */
-  suspend fun probe(timeoutMs: Long): Boolean
+  /** Asks for a sign of life, which leaves before this returns and so ahead of anything sent after it. True once the host is heard, false once the session ended. */
+  fun probe(): Deferred<Boolean>
 
   fun close()
 
@@ -138,6 +145,9 @@ fun interface SessionConnector {
   val unauthorized: Deferred<*>? get() = null
 
   fun networkChanged() = Unit
+
+  /** The user acts and wants the host now, so an address that refused is asked again too. */
+  fun insisted() = Unit
 
   /**
    * A session for the engine's grant, once its host proved to be the paired one. [ackWindow] is how many chunks per

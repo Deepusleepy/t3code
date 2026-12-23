@@ -43,8 +43,6 @@ internal interface StreamSpec<S : Any, V> {
 
   val schema: Int
 
-  val storesBase: Boolean
-
   /** Whether the host's events alone keep a state right across an update of the host. Where a migration rewrites what the stream shows without an event, they do not. */
   val resumesAcrossBuilds: Boolean
     get() = false
@@ -159,7 +157,7 @@ internal class Subscription<S : Any, V>(
     data object Live : Phase<Nothing>
   }
 
-  private class Attempt<V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<V>, val cold: Boolean) {
+  private class Attempt<V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<V>, val cold: Boolean, val startedAtMs: Long) {
     lateinit var handle: StreamHandle
     var marked = false
     var through = Seq.None
@@ -201,6 +199,10 @@ internal class Subscription<S : Any, V>(
 
   val isLive: Boolean
     get() = attempt?.phase === Phase.Live
+
+  /** The session that gave this stream what it had, or on which it asks no more. */
+  val servedOn: Long
+    get() = if (stop != null || isLive) epoch else NO_SESSION
 
   val currentOn: Long
     get() = if (attempt?.phase === Phase.Live && whole) epoch else NO_SESSION
@@ -361,7 +363,7 @@ internal class Subscription<S : Any, V>(
         base == null -> failure ?: BaseMismatch.Absent
         !spec.owns(base.state) -> BaseMismatch.Resource
         spec.cursor(base.state) != current.after -> BaseMismatch.Sequence
-        else -> base.basis.mismatch(owner, current.requested, spec.schema, host.nowMs()) ?: info?.let { otherBuild(base.basis, it) }
+        else -> base.basis.mismatch(owner, current.requested, spec.schema) ?: info?.let { otherBuild(base.basis, it) }
       }
     if (mismatch != null || base == null) {
       askFresh(current, mismatch ?: BaseMismatch.Absent)
@@ -383,6 +385,11 @@ internal class Subscription<S : Any, V>(
   fun deadline(attemptId: Long) {
     val current = current(attemptId) ?: return
     if (current.phase === Phase.Live) return
+    val leftMs = minOf(current.handle.heardAtMs + limits.progressMs, current.startedAtMs + limits.longestMs) - host.elapsedMs()
+    if (leftMs > 0) {
+      host.armDeadline(current.id, leftMs)
+      return
+    }
     host.report(StreamFault.Stalled)
     dropStoredBaseOf(current)
     retryAfterFault(current)
@@ -437,6 +444,8 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
+  fun isOn(attemptId: Long): Boolean = attempt?.id == attemptId
+
   private fun current(attemptId: Long): Attempt<V>? = attempt?.takeIf { it.id == attemptId }
 
   private fun sessionGone() {
@@ -457,7 +466,7 @@ internal class Subscription<S : Any, V>(
     val requested = forms.requested(spec.stream)
     val known = info
     val after = resumeFrom(held, requested, known)
-    val next = Attempt<V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown)
+    val next = Attempt<V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown, host.elapsedMs())
     if (next.after.isKnown) next.phase = Phase.Resuming(isBaseHere = held != null)
     if (next.after.isKnown && held != null && known != null) carryOverTo(known)
     attempt = next
@@ -469,9 +478,9 @@ internal class Subscription<S : Any, V>(
 
   private fun resumeFrom(held: S?, requested: OptInSet, known: ServerInfo?): Seq {
     if (known != null && !spec.markerExpected(known)) return Seq.None
-    if (held == null) return if (spec.storesBase) durable else Seq.None
+    if (held == null) return durable
     val basis = basis()
-    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema, host.nowMs()) == null && (known == null || otherBuild(basis, known) == null)
+    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema) == null && (known == null || otherBuild(basis, known) == null)
     return if (resumable) spec.cursor(held) else Seq.None
   }
 

@@ -88,6 +88,20 @@ class WorktreeSetupTest {
   }
 
   @Test
+  fun aSetupStillGoingDoesNotHideADeadConnection() = runTest {
+    val rig = paired()
+    rig.host.onStream("subscribeWorktreeSetup") { it.emit(report("running", "pending")) }
+    watch(rig, ArrayList())
+    rig.screen(rig.ref(1))
+    rig.pass(5_000)
+    val before = rig.host.connections.size
+    rig.host.faults.drop { it.connection < before }
+    rig.core.touched()
+    rig.pass(300)
+    assertEquals(before + 1, rig.host.connections.size)
+  }
+
+  @Test
   fun aRunningSetupTheHostDroppedIsNotShownAsStillGoing() = runTest {
     val rig = paired()
     rig.host.onStream("subscribeWorktreeSetup") {
