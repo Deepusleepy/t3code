@@ -43,14 +43,15 @@ class EngineProofTest {
     json("""{"kind":"text-delta","sequence":$sequence,"target":"message","id":"m2","mirrorItemId":"i2","offset":$offset,"chunk":"$chunk","occurredAt":"2026-12-15T08:00:00.000Z"}""")
 
   @Test
-  fun aSnapshotFromASessionThatNeverSaidWhichHostItWasIsNotStoredUnderTheNextSessionsHost() = runTest {
+  fun aSnapshotFromASessionThatNeverSaidWhichHostItWasIsNeitherShownNorStoredUnderTheNextSessionsHost() = runTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 60)
     rig.host.faults.delay(5_000) { it.connection == 0 && (it.tag == "Chunk" || it.tag == "Exit") && (it.text.contains("serverVersion") || it.text.contains("snapshotUnchanged")) }
     rig.start()
     val lease = rig.engine.lease(T1)
     rig.pass(500)
-    assertEquals(Seq(60), lease.view.value.state?.cursor)
+    assertEquals(1, thread.asks.size)
+    assertNull(lease.view.value.state, "nothing is shown before the host said who it is")
     rig.host.killAll()
     rig.build = "0.9.1"
     thread.answers = false

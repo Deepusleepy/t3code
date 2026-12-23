@@ -355,6 +355,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   fun wallMs(): Long = test.testScheduler.currentTime + wallAheadMs
   private var front = Front(inFront = true, epoch = 0)
   private var networkAvailable = true
+  var metered = false
   lateinit var storage: Storage
   lateinit var owner: Owner
   lateinit var engine: EnvironmentEngine
@@ -456,6 +457,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           elapsedMs = elapsed,
           front = { front },
           network = { networkAvailable },
+          metered = { metered },
           ahead = ahead,
           residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
@@ -545,8 +547,8 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
 }
 
 private class LoggedConnector(private val inner: SessionConnector, private val log: MutableList<Pair<String, Boolean>>) : SessionConnector {
-  override suspend fun connect(ackWindow: Int): SessionPort {
-    val port = inner.connect(ackWindow)
+  override suspend fun connect(ackWindow: Int, opened: (ask: (StreamAsk) -> Unit) -> Unit, claim: () -> Boolean): SessionPort {
+    val port = inner.connect(ackWindow, opened, claim)
     return object : SessionPort by port {
       override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
         log += tag to port.ended.isCompleted

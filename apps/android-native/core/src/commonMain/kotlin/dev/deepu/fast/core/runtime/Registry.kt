@@ -189,6 +189,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private var observing = false
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
   private val networkAvailable = AtomicBoolean(true)
+  private val isMetered = AtomicBoolean(true)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
   private val vault = PairedVault(platform.vault, platform.proofKeys)
@@ -324,12 +325,17 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   override fun metered(metered: Boolean) {
+    isMetered.store(metered)
     ahead.metered(metered)
     for (host in hosts.value.byEnv.values) host.engine?.networkKnown()
   }
 
+  /** The screen shows either one host's thread or the list, which holds every host. A lost host is looked for only with its thread open. */
   override fun touched() {
     ahead.touched()
+    val known = hosts.value.byEnv.values
+    val isThreadOpen = known.any { it.engine?.isWatched == true }
+    for (host in known) host.engine?.let { if (!isThreadOpen || it.isWatched) it.touched() }
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
@@ -633,6 +639,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             operationsReadAtOpen = readAtOpen,
             grant = grant,
             network = networkAvailable::load,
+            metered = isMetered::load,
             ahead = ahead,
             uploader = images?.uploader(env) ?: Uploader.NONE,
             threadsChanged = { listNews.trySend(Unit) },
