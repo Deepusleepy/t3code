@@ -1,13 +1,14 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.evidence.JsonTree
 import dev.deepu.fast.core.facts.RouteHint
 import dev.deepu.fast.core.facts.RouteKind
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.UserStore
-import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.CoreRig
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -43,7 +44,7 @@ class ConfigDigestTest {
   @Test
   fun digestsMatchUpstreamServerConfigSnapshotDigestAcrossGoldenTransientAndCompactShapes() {
     val goldenRaw = Golden.text("plain/HostConfig")
-    assertEquals("51883560ea8e54b8", ConfigDigest.canonicalJsonDigest(goldenRaw))
+    assertEquals("51883560ea8e54b8", ConfigDigest.canonicalDigest(assertNotNull(JsonTree.parse(goldenRaw))))
     assertEquals("aae7c035076d7370", ConfigDigest.ofConfigJson(goldenRaw))
 
     val golden = WireJson.parseToJsonElement(goldenRaw) as JsonObject
