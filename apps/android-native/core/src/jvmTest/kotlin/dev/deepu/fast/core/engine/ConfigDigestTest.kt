@@ -46,6 +46,7 @@ class ConfigDigestTest {
     val goldenRaw = Golden.text("plain/HostConfig")
     assertEquals("51883560ea8e54b8", ConfigDigest.canonicalDigest(assertNotNull(JsonTree.parse(goldenRaw))))
     assertEquals("aae7c035076d7370", ConfigDigest.ofConfigJson(goldenRaw))
+    assertEquals("20a7a85649452b81", ConfigDigest.ofConfigJson("""{"environment":{"serverVersion":"1"},"a":"\ud83d\ude00 \ud800 \n\u0001\udc00\""}"""), "half a surrogate pair is escaped as JSON.stringify does")
 
     val golden = WireJson.parseToJsonElement(goldenRaw) as JsonObject
     val providers = golden["providers"] as JsonArray
