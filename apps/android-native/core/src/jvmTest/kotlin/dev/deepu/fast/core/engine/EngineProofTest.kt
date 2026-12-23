@@ -68,28 +68,28 @@ class EngineProofTest {
   @Test
   fun aFreshAskIsNotCompleteAndTakesNoEventsUntilItsOwnSnapshotArrived() = runTest {
     val rig = EngineRig(this)
-    val thread = rig.thread(lifecycle, through = 70)
+    val thread = rig.thread(lifecycle, through = 60)
     rig.start()
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals(Freshness.Current, lease.view.value.freshness)
-    thread.poison = delta(71, 99, "x")
+    thread.poison = delta(61, 99, "x")
     thread.answerSubscribe = { stream ->
       val fresh = stream.request.payload.long("afterSequence") == null
       if (fresh) {
         stream.emit(HostWire.threadSynchronized)
-        stream.emit(lifecycle.event(71))
+        stream.emit(lifecycle.event(61))
       }
       fresh
     }
     rig.host.killAll()
     rig.pass(5_000)
-    assertTrue(thread.asks.size >= 3 && thread.asks[1] == 70L && thread.asks[2] == null, "${thread.asks}")
+    assertTrue(thread.asks.size >= 3 && thread.asks[1] == 60L && thread.asks[2] == null, "${thread.asks}")
     assertNotEquals(Freshness.Current, lease.view.value.freshness)
-    assertEquals(Seq(70), lease.view.value.state?.cursor)
+    assertEquals(Seq(60), lease.view.value.state?.cursor)
     rig.background()
     rig.pass(1_000)
-    assertEquals(70, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    assertEquals(60, rig.storage.cache.manifest(rig.owner, T1)?.seq)
   }
 
   @Test

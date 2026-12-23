@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,11 @@ class QuietCatchUpTest {
     var status by mutableStateOf(ThreadStatus.Syncing)
     var hasContent by mutableStateOf(true)
     var said: String? = null
+    fun changes(change: () -> Unit) {
+      change()
+      Snapshot.sendApplyNotifications()
+      compose.mainClock.advanceTimeBy(100)
+    }
     compose.mainClock.autoAdvance = false
     compose.setContent { said = statusWords(status, hasContent) }
     compose.mainClock.advanceTimeBy(CATCHES_UP_SILENTLY_MS - 100)
@@ -45,16 +51,15 @@ class QuietCatchUpTest {
     compose.mainClock.advanceTimeBy(200)
     assertNotNull(said)
 
-    status = ThreadStatus.Current
-    compose.mainClock.advanceTimeBy(100)
+    changes { status = ThreadStatus.Current }
     assertNull(said)
-    status = ThreadStatus.Offline
-    compose.mainClock.advanceTimeBy(100)
+    changes { status = ThreadStatus.Offline }
     assertNotNull(said)
 
-    status = ThreadStatus.Opening
-    hasContent = false
-    compose.mainClock.advanceTimeBy(100)
+    changes {
+      status = ThreadStatus.Opening
+      hasContent = false
+    }
     assertNotNull(said)
   }
 
