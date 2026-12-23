@@ -324,6 +324,19 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in hosts.value.byEnv.values) host.engine?.networkChanged()
   }
 
+  override fun metered(metered: Boolean) {
+    isMetered.store(metered)
+    ahead.metered(metered)
+  }
+
+  /** The screen shows either one host's thread or the list, which holds every host. A lost host is looked for only with its thread open. */
+  override fun touched() {
+    ahead.touched()
+    val known = hosts.value.byEnv.values
+    val isThreadOpen = known.any { it.engine?.isWatched == true }
+    for (host in known) host.engine?.let { it.touched(isOnScreen = !isThreadOpen || it.isWatched) }
+  }
+
   override fun trimMemory(pressure: MemoryPressure) {
     stores.load()?.filesOrNull()?.trim(folders = pressure == MemoryPressure.Low)
     for (host in hosts.value.byEnv.values) {
@@ -397,19 +410,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun bringBack(draft: String) {
     launcher()?.bringBack(draft)
-  }
-
-  override fun metered(metered: Boolean) {
-    isMetered.store(metered)
-    ahead.metered(metered)
-  }
-
-  /** The screen shows either one host's thread or the list, which holds every host. A lost host is looked for only with its thread open. */
-  override fun touched() {
-    ahead.touched()
-    val known = hosts.value.byEnv.values
-    val isThreadOpen = known.any { it.engine?.isWatched == true }
-    for (host in known) host.engine?.let { it.touched(isOnScreen = !isThreadOpen || it.isWatched) }
   }
 
   override fun prefetch(ref: ThreadRef) {

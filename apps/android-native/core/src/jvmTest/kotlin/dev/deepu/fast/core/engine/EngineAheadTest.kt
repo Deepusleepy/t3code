@@ -187,7 +187,7 @@ class EngineAheadTest {
       rig.pass(1_000)
       assertEquals(1, slow.openStreams, "tapsIt=$tapsIt")
       checkNotNull(rig.ahead).touched()
-      rig.engine.touched()
+      rig.engine.touched(isOnScreen = tapsIt)
       if (tapsIt) {
         rig.engine.prefetch(slow.id)
         rig.pass(100)
