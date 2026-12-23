@@ -45,43 +45,41 @@ internal class RetryPace(private val bounds: EngineBounds, private val nowMs: ()
     isHostsWait = false
   }
 
-  /** The held session answered after all. */
-  fun recovered() {
-    startOver()
-    downSinceMs = null
+  /** A session was held for [ms]. One that lasted ends the outage before it. */
+  fun held(ms: Long) {
+    if (ms >= bounds.healthyMs) forget()
   }
 
   fun lost(afterMs: Long) {
+    held(afterMs)
     failures = 0
     failedAtMs = nowMs()
     isHostsWait = afterMs < bounds.healthyMs
-    if (isHostsWait) {
-      refusals++
-      if (downSinceMs == null) downSinceMs = failedAtMs
-    } else {
-      refusals = 0
-      downSinceMs = failedAtMs
-    }
+    if (isHostsWait) refusals++
+    if (downSinceMs == null) downSinceMs = failedAtMs
   }
 
   /** What was learned about the host on another network says nothing about this one. */
   fun newNetwork() {
-    recovered()
+    startOver()
+    forget()
+  }
+
+  private fun forget() {
     refusals = 0
+    downSinceMs = null
   }
 
   fun waitMs(inFront: Boolean): Long =
     when {
-      isHostsWait -> untilMs(failedAtMs + backoffMs(refusals))
+      isHostsWait -> untilMs(failedAtMs + bounds.backoffMs(refusals))
       failures == 0 -> 0
-      !inFront -> untilMs(failedAtMs + backoffMs(failures))
+      !inFront -> untilMs(failedAtMs + bounds.backoffMs(failures))
       failures == 1 -> untilMs(dialledAtMs + bounds.connectBaseMs)
       else -> untilMs(dialledAtMs + everyMs())
     }
 
   private fun untilMs(atMs: Long): Long = (atMs - nowMs()).coerceAtLeast(0)
-
-  private fun backoffMs(times: Int): Long = minOf(bounds.connectBaseMs shl minOf(times - 1, 16), bounds.connectMaxMs)
 
   private fun everyMs(): Long {
     val steps = if (metered()) METERED else UNMETERED

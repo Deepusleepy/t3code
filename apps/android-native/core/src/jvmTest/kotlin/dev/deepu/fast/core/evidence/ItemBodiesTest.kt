@@ -57,6 +57,8 @@ class ItemBodiesTest {
       sinks += sink
       payloads += payload
       return object : StreamHandle {
+        override val heardAtMs = 0L
+
         override fun ack() {
           acks++
         }
@@ -76,7 +78,7 @@ class ItemBodiesTest {
       return read(JsonReader(reply(query)))
     }
 
-    override suspend fun probe(timeoutMs: Long): Boolean = true
+    override fun probe(): Deferred<Boolean> = CompletableDeferred(true)
 
     override fun close() = Unit
 

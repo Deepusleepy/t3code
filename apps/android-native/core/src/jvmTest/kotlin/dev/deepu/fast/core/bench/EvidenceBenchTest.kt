@@ -118,6 +118,8 @@ class EvidenceBenchTest {
     override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
       sinks += sink
       return object : StreamHandle {
+        override val heardAtMs = 0L
+
         override fun ack() = Unit
 
         override fun caughtUp() = Unit
@@ -128,7 +130,7 @@ class EvidenceBenchTest {
 
     override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T = error("unused")
 
-    override suspend fun probe(timeoutMs: Long) = true
+    override fun probe(): Deferred<Boolean> = CompletableDeferred(true)
 
     override fun close() = Unit
   }

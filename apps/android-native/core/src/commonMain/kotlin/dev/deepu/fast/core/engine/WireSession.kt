@@ -1,14 +1,7 @@
 package dev.deepu.fast.core.engine
 
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.WrongHost
-import dev.deepu.fast.core.lane.wire.DirectEndpoint
-import dev.deepu.fast.core.lane.wire.HostCapabilities
 import dev.deepu.fast.core.lane.wire.HostConfig
-import dev.deepu.fast.core.lane.wire.HostEnvironment
-import dev.deepu.fast.core.lane.wire.HostPolicy
-import dev.deepu.fast.core.lane.wire.HostProvider
-import dev.deepu.fast.core.lane.wire.HostSettings
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
@@ -68,7 +61,7 @@ private constructor(
   private val ackWindow: Int,
   private val configMemory: ConfigMemory?,
 ) : SessionPort, WireListener {
-  private class Stream(val id: String, val sink: StreamSink) {
+  private class Stream(val id: String, val sink: StreamSink, @Volatile var heardAtMs: Long) {
     val ackFrame = RpcFrames.ack(id)
     val received = AtomicInt(0)
     @Volatile var caughtUp = false
@@ -97,6 +90,7 @@ private constructor(
   @Volatile private var lateWindow: Job? = null
   @Volatile private var unclaimed: Job? = null
   private var parts: StringBuilder? = null
+  private var arriving: Stream? = null
   private var tooMuch = false
   private var configAskedAtMs = 0L
   private val later = Channel<ServerInfo>(Channel.UNLIMITED)
@@ -112,6 +106,9 @@ private constructor(
   override var firstAnswerMs = 0L
     private set
 
+  override val isLoading: Boolean
+    get() = streams.load().values.any { !it.caughtUp }
+
   /**
    * What still has to be uploaded goes before a ping, and what is already on its way down goes before the answer. A host that
    * sends large messages in parts is heard with each of them. How long a part takes depends on how thin the network is, which a
@@ -121,7 +118,7 @@ private constructor(
   override val extraPatienceMs: Long
     get() {
       val uploading = uploadMs(calls.load().values.sumOf { it.chars })
-      if (streams.load().values.none { !it.caughtUp }) return uploading
+      if (!isLoading) return uploading
       val splits = config.isCompleted && !config.isCancelled && config.getCompleted().ackWindow != null
       return uploading + if (splits) PART_MS else (40 * firstAnswerMs).coerceIn(WHOLE_MESSAGE_LEAST_MS, WHOLE_MESSAGE_MOST_MS)
     }
@@ -146,6 +143,8 @@ private constructor(
     /** Added to a socket's address, asks the host to send a large message in parts, each marked but the last. A host that cannot ignores it. */
     const val FRAME_PARTS = "&frameParts=1"
     private const val PART_MARK = '\u001e'
+    private const val REQUEST_ID = "\"requestId\":\""
+    private const val FRAME_HEAD_CHARS = 128
     private const val MAX_PARTS_CHARS = 64 * 1024 * 1024
     internal const val MAX_AHEAD_CHARS = 4L * 1024 * 1024
     private const val UNCLAIMED_MS = 2_000L
@@ -210,137 +209,9 @@ private constructor(
     internal fun readConfig(r: JsonReader): ServerInfo {
       r.peek()
       val start = r.pos
-      return try {
-        readConfigSinglePass(r)
-      } catch (failure: RuntimeException) {
-        r.pos = start
-        readServerInfo(r).also { it.config = Result.failure(failure) }
-      }
-    }
-
-    private fun readConfigSinglePass(r: JsonReader): ServerInfo {
-      if (!r.isObject()) throw WireFault("server config is not an object")
-      var hasEnvironment = false
-      var envId: String? = null
-      var label: String? = null
-      var build: String? = null
-      var migration: Int? = null
-      var threadMarker = false
-      var shellMarker = false
-      var ackWindow: Int? = null
-      var capabilities: HostCapabilities? = null
-      var providers: List<HostProvider>? = null
-      var settings: HostSettings? = null
-      var homeDirectory: String? = null
-      var scratchWorkspaceRoot: String? = null
-      var managedPolicy: HostPolicy? = null
-      var newProjectsRoot: String? = null
-      var directEndpoints: List<DirectEndpoint> = emptyList()
-      r.beginObject()
-      while (true) {
-        val key = r.nextKey(SingleConfigKeys)
-        if (key == JsonReader.END) break
-        when (key) {
-          SingleConfigKeys.environment -> {
-            if (!r.isObject()) throw WireFault("server config without environment")
-            hasEnvironment = true
-            r.beginObject()
-            while (true) {
-              val ek = r.nextKey(SingleEnvKeys)
-              if (ek == JsonReader.END) break
-              when (ek) {
-                SingleEnvKeys.environmentId -> envId = r.readString()
-                SingleEnvKeys.label -> label = r.readString()
-                SingleEnvKeys.serverVersion -> build = r.readString()
-                SingleEnvKeys.databaseMigration -> migration = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
-                SingleEnvKeys.capabilities -> {
-                  if (!r.isObject()) throw WireFault("expected object")
-                  var accessTokenRenewal: Boolean? = null
-                  var attachmentUploads: Boolean? = null
-                  var threadSettlement: Boolean? = null
-                  var threadSnooze: Boolean? = null
-                  var threadForceStop: Boolean? = null
-                  var commandOutputStreaming: Boolean? = null
-                  r.beginObject()
-                  while (true) {
-                    val ck = r.nextKey(SingleCapKeys)
-                    if (ck == JsonReader.END) break
-                    when (ck) {
-                      SingleCapKeys.wsAckWindow -> ackWindow = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
-                      SingleCapKeys.accessTokenRenewal -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
-                      SingleCapKeys.attachmentUploads -> attachmentUploads = if (r.readNull()) null else r.readBoolean()
-                      SingleCapKeys.threadSettlement -> threadSettlement = if (r.readNull()) null else r.readBoolean()
-                      SingleCapKeys.threadSnooze -> threadSnooze = if (r.readNull()) null else r.readBoolean()
-                      SingleCapKeys.threadForceStop -> threadForceStop = if (r.readNull()) null else r.readBoolean()
-                      SingleCapKeys.commandOutputStreaming -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
-                      else -> r.skipValue()
-                    }
-                  }
-                  capabilities =
-                    HostCapabilities(
-                      accessTokenRenewal = accessTokenRenewal,
-                      attachmentUploads = attachmentUploads,
-                      threadSettlement = threadSettlement,
-                      threadSnooze = threadSnooze,
-                      threadForceStop = threadForceStop,
-                      commandOutputStreaming = commandOutputStreaming,
-                    )
-                }
-                else -> r.skipValue()
-              }
-            }
-          }
-          SingleConfigKeys.threadResumeCompletionMarker -> threadMarker = if (r.isBoolean()) r.readBoolean() else false.also { r.skipValue() }
-          SingleConfigKeys.shellResumeCompletionMarker -> shellMarker = if (r.isBoolean()) r.readBoolean() else false.also { r.skipValue() }
-          SingleConfigKeys.providers -> {
-            val list = ArrayList<HostProvider>(8)
-            r.beginArray()
-            while (r.nextElement()) if (r.isObject()) list.add(HostProvider.read(r)) else r.skipValue()
-            providers = list
-          }
-          SingleConfigKeys.settings -> settings = HostSettings.read(r)
-          SingleConfigKeys.homeDirectory -> homeDirectory = if (r.readNull()) null else r.readString()
-          SingleConfigKeys.scratchWorkspaceRoot -> scratchWorkspaceRoot = if (r.readNull()) null else r.readString()
-          SingleConfigKeys.managedPolicy -> managedPolicy = if (r.readNull()) null else HostPolicy.read(r)
-          SingleConfigKeys.newProjectsRoot -> newProjectsRoot = if (r.readNull()) null else r.readString()
-          SingleConfigKeys.directEndpoints -> {
-            if (r.readNull()) {
-              directEndpoints = emptyList()
-            } else {
-              val list = ArrayList<DirectEndpoint>(4)
-              r.beginArray()
-              while (r.nextElement()) if (r.isObject()) list.add(DirectEndpoint.read(r)) else r.skipValue()
-              directEndpoints = list
-            }
-          }
-          else -> r.skipValue()
-        }
-      }
-      if (!hasEnvironment) throw WireFault("server config without environment")
-      val version = build ?: throw WireFault("server config without a version")
-      val info = ServerInfo(version, migration, threadMarker, shellMarker, ackWindow)
-      info.environmentId = envId
-      info.config =
-        runCatching {
-          val hostEnv =
-            HostEnvironment(
-              environmentId = EnvironmentId(envId ?: r.fail("missing HostEnvironment.environmentId")),
-              label = label ?: r.fail("missing HostEnvironment.label"),
-              serverVersion = version,
-              capabilities = capabilities ?: r.fail("missing HostEnvironment.capabilities"),
-            )
-          HostConfig(
-            environment = hostEnv,
-            providers = providers ?: r.fail("missing HostConfig.providers"),
-            settings = settings ?: r.fail("missing HostConfig.settings"),
-            homeDirectory = homeDirectory,
-            scratchWorkspaceRoot = scratchWorkspaceRoot,
-            managedPolicy = managedPolicy,
-            newProjectsRoot = newProjectsRoot,
-            directEndpoints = directEndpoints,
-          )
-        }
-      return info
+      val config = runCatching { HostConfig.read(r) }
+      r.pos = start
+      return readServerInfo(r).also { it.config = config }
     }
 
     internal fun readServerInfo(r: JsonReader): ServerInfo {
@@ -423,7 +294,7 @@ private constructor(
     val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId }
     val id = nextId()
     configStream = id
-    put(streams, id, Stream(id, ConfigSink(id, offered)).also { it.caughtUp = true })
+    put(streams, id, Stream(id, ConfigSink(id, offered), nowMs()).also { it.caughtUp = true })
     val sent = !loss.isCompleted && socketRef?.send(request(id, SubscribeWire.CONFIG_STREAM, SubscribeWire.config(offered?.cache?.digest))) == true
     if (!sent && take(streams, id) != null) failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
   }
@@ -551,7 +422,7 @@ private constructor(
     if (config.isCompleted || loss.isCompleted) return
     val asked = AskedAhead(nextId(), ask)
     put(ahead, asked.id, asked)
-    put(streams, asked.id, Stream(asked.id, asked))
+    put(streams, asked.id, Stream(asked.id, asked, nowMs()))
     if (socketRef?.send(request(asked.id, ask.tag, ask.payload)) != true) forget(asked)
   }
 
@@ -566,7 +437,7 @@ private constructor(
     val asked = ahead.load().values.firstOrNull { it.ask.tag == tag && it.ask.payload == payload } ?: return null
     if (take(ahead, asked.id) == null) return null
     val stream = streams.load()[asked.id]
-    val handle = Handle(stream ?: Stream(asked.id, asked))
+    val handle = Handle(stream ?: Stream(asked.id, asked, nowMs()))
     asked.handTo(sink)
     return handle
   }
@@ -627,7 +498,7 @@ private constructor(
 
   override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
     takeOver(tag, payload, sink)?.let { return it }
-    val stream = Stream(nextId(), sink)
+    val stream = Stream(nextId(), sink, nowMs())
     put(streams, stream.id, stream)
     val sent = !loss.isCompleted && socketRef?.send(request(stream.id, tag, payload)) == true
     if (!sent && take(streams, stream.id) != null) sink.ended(StreamEnd.Lost)
@@ -639,6 +510,9 @@ private constructor(
   }
 
   private inner class Handle(private val stream: Stream) : StreamHandle {
+    override val heardAtMs: Long
+      get() = stream.heardAtMs
+
     override fun ack() = acknowledge(stream)
 
     override fun caughtUp() {
@@ -650,22 +524,14 @@ private constructor(
     }
   }
 
-  /** One ping is out at a time. A caller that arrives while it is waits for the same answer. */
-  override suspend fun probe(timeoutMs: Long): Boolean {
+  /** One ping is out at a time. Who asks while it is waits for the same answer. */
+  override fun probe(): Deferred<Boolean> {
     while (true) {
-      if (loss.isCompleted) return false
-      val shared = probe.load()
-      if (shared != null) return withTimeoutOrNull(timeoutMs) { shared.await() } == true
+      probe.load()?.let { return it }
       val mine = CompletableDeferred<Boolean>()
       if (!probe.compareAndSet(null, mine)) continue
-      var alive = false
-      try {
-        alive = socketRef?.send(RpcFrames.PING) == true && withTimeoutOrNull(timeoutMs) { mine.await() } == true
-      } finally {
-        probe.compareAndSet(mine, null)
-        mine.complete(alive)
-      }
-      return alive
+      if (loss.isCompleted || socketRef?.send(RpcFrames.PING) != true) mine.complete(false)
+      return mine
     }
   }
 
@@ -721,13 +587,19 @@ private constructor(
     val held = parts
     if (!text.startsWith(PART_MARK)) {
       parts = null
+      arriving = null
       if (tooMuch) {
         tooMuch = false
         return null
       }
       return held?.append(text)?.toString() ?: text
     }
-    val growing = held ?: StringBuilder().also { parts = it }
+    val growing =
+      held ?: StringBuilder().also {
+        parts = it
+        arriving = streams.load()[text.take(FRAME_HEAD_CHARS).substringAfter(REQUEST_ID, "").substringBefore('"')]
+      }
+    arriving?.heardAtMs = heardAtMs
     growing.append(text, 1, text.length)
     if (!config.isCompleted && growing.length > MAX_AHEAD_CHARS) {
       dropAhead()
@@ -736,6 +608,7 @@ private constructor(
     }
     if (growing.length > MAX_PARTS_CHARS) {
       parts = null
+      arriving = null
       socketRef?.cancel()
       end(SessionLoss("a message too large to hold"))
     }
@@ -860,37 +733,6 @@ private object ServerEnvKeys : KeyTable("environment") {
 
 private object ServerCapKeys : KeyTable("capabilities") {
   val wsAckWindow = key("wsAckWindow")
-}
-
-private object SingleConfigKeys : KeyTable("serverConfig") {
-  val environment = key("environment")
-  val threadResumeCompletionMarker = key("threadResumeCompletionMarker")
-  val shellResumeCompletionMarker = key("shellResumeCompletionMarker")
-  val providers = key("providers")
-  val settings = key("settings")
-  val homeDirectory = key("homeDirectory")
-  val scratchWorkspaceRoot = key("scratchWorkspaceRoot")
-  val managedPolicy = key("managedPolicy")
-  val newProjectsRoot = key("newProjectsRoot")
-  val directEndpoints = key("directEndpoints")
-}
-
-private object SingleEnvKeys : KeyTable("environment") {
-  val environmentId = key("environmentId")
-  val label = key("label")
-  val serverVersion = key("serverVersion")
-  val databaseMigration = key("databaseMigration")
-  val capabilities = key("capabilities")
-}
-
-private object SingleCapKeys : KeyTable("capabilities") {
-  val wsAckWindow = key("wsAckWindow")
-  val accessTokenRenewal = key("accessTokenRenewal")
-  val attachmentUploads = key("attachmentUploads")
-  val threadSettlement = key("threadSettlement")
-  val threadSnooze = key("threadSnooze")
-  val threadForceStop = key("threadForceStop")
-  val commandOutputStreaming = key("commandOutputStreaming")
 }
 
 private object ConfigEventKeys : KeyTable("serverConfigEvent") {

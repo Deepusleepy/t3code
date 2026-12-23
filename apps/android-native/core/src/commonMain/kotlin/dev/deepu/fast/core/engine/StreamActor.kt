@@ -62,13 +62,12 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
         if (message is Turn.Own) this@StreamActor.undelivered(message.message, cause)
       }
     }
-  private class HeldAttach(val session: SessionPort, val epoch: Long, val info: ServerInfo, val durable: Seq?)
 
   private var session: SessionPort? = null
   protected val activeSession: SessionPort?
     get() = session
   private var sessionEpoch = Subscription.NO_SESSION
-  private var heldAttach: HeldAttach? = null
+  private var heldAttach: Turn.Attach? = null
   private var heldAsk: Turn.Ask? = null
   private var lane: DecodeLane<V>? = null
   private var laneAttempt = NO_ATTEMPT
@@ -78,6 +77,10 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private var deadlineTimer: Job? = null
   private var retryTimer: Job? = null
   @Volatile private var live = false
+
+  /** See [Subscription.servedOn]. */
+  @Volatile var servedOn = Subscription.NO_SESSION
+    private set
   private var ending: M? = null
 
   fun discard() {
@@ -133,7 +136,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     heldAsk = null
     val held = heldAttach ?: return
     heldAttach = null
-    attachNow(held.session, held.epoch, held.info, held.durable)
+    attachNow(held)
   }
 
   protected abstract fun receive(message: M)
@@ -177,15 +180,13 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   private fun dispatch(message: Turn<V, M>) {
     when (message) {
-      is Turn.Decoded -> {
+      is Turn.Decoded -> if (subscription.isOn(message.attempt)) {
         received(message.values, message.chars)
         subscription.values(message.attempt, message.values)
         if (message.attempt == laneAttempt) lane?.applied(message.chars)
       }
       is Turn.Own -> receive(message.message)
-      is Turn.Attach ->
-        if (holdsAttach) heldAttach = HeldAttach(message.session, message.epoch, message.info, message.durable)
-        else attachNow(message.session, message.epoch, message.info, message.durable)
+      is Turn.Attach -> if (holdsAttach) heldAttach = message else attachNow(message)
       Turn.Detach -> {
         heldAttach = null
         dropStream()
@@ -208,6 +209,11 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     }
     val nowLive = subscription.isLive
     if (nowLive != live) live = nowLive
+    val nowServedOn = subscription.servedOn
+    if (nowServedOn != servedOn) {
+      servedOn = nowServedOn
+      if (nowServedOn != Subscription.NO_SESSION) parts.toEngine(EngineMessage.Served)
+    }
   }
 
   private fun askNow(turn: Turn.Ask) {
@@ -215,13 +221,13 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     subscription.nextPayload()?.let { turn.ask(StreamAsk(spec.tag, it)) }
   }
 
-  private fun attachNow(session: SessionPort, epoch: Long, info: ServerInfo, durable: Seq?) {
-    if (epoch != sessionEpoch) closeLane()
-    this.session = session
-    sessionEpoch = epoch
-    durable?.let(subscription::durable)
+  private fun attachNow(turn: Turn.Attach) {
+    if (turn.epoch != sessionEpoch) closeLane()
+    session = turn.session
+    sessionEpoch = turn.epoch
+    turn.durable?.let(subscription::durable)
     onAttached()
-    subscription.attach(epoch, info)
+    subscription.attach(turn.epoch, turn.info)
   }
 
   private fun later(afterMs: Long, message: Turn<V, M>): Job =

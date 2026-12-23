@@ -621,6 +621,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             grant = grant,
             network = networkAvailable::load,
             metered = isMetered::load,
+            screenOn = platform.screenOn,
             ahead = ahead,
             uploader = images?.uploader(env) ?: Uploader.NONE,
             threadsChanged = { listNews.trySend(Unit) },

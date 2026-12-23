@@ -26,6 +26,8 @@ data class EngineBounds(
   val retainedMs: Long = 180_000,
   /** How long the socket outlives the app going to the background. */
   val backgroundGraceMs: Long = 10_000,
+  /** How long after that an idle socket stays when keeping it is cheap: on an unmetered network, with the screen on. */
+  val idleSocketMs: Long = 80_000,
   /** An unanswered check takes back the word "current" after three times the time the host usually takes, within these two. */
   val probeMs: Long = 1_500,
   val probeMostMs: Long = 5_000,
@@ -59,7 +61,9 @@ data class EngineBounds(
   val inlineOpenBlockChars: Int = 4_096,
   /** The quiet stretch after the last keystroke before a draft is written. */
   val draftSaveMs: Long = 400,
-)
+) {
+  internal fun backoffMs(times: Int): Long = minOf(connectBaseMs shl minOf(times - 1, 16), connectMaxMs)
+}
 
 enum class ViewSource {
   /** The whole resident state: what the host sent, or the stored base it is being resumed from. Its freshness says which. */
@@ -128,6 +132,9 @@ internal sealed interface EngineMessage {
   data object ShellPublished : EngineMessage
 
   class Listed(val moves: ListMoves) : EngineMessage
+
+  /** The host answered a stream on this session, or the stream asks no more. */
+  data object Served : EngineMessage
 
   /** The thread's stream caught up, or stopped trying to. */
   class Answered(val owner: ThreadOwner) : EngineMessage

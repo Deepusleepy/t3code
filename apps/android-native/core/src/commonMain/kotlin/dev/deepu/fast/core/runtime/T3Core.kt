@@ -308,6 +308,8 @@ class CorePlatform(
   val receivedBytes: () -> Long = { 0 },
   /** Where image files are written and fetched. */
   val blobs: Blobs = Blobs.NONE,
+  /** Whether the screen is on, whichever app is on it. */
+  val screenOn: () -> Boolean = { false },
 )
 
 fun T3Core(platform: CorePlatform): T3Core = Registry(platform)

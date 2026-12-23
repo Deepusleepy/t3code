@@ -5,7 +5,6 @@ import dev.deepu.fast.core.fakehost.SlowLink
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
-import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
 import kotlin.random.Random
@@ -18,17 +17,22 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** 128 kbit/s each way, most often with 600 ms there and back: a network that works, only slowly. */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineSlowNetworkTest {
   private val lifecycle = Trace("lifecycle")
 
-  private fun TestScope.slowRig(roundTripMs: Long = 600) =
+  private fun TestScope.slowRig(roundTripMs: Long = 600, bytesPerMs: Int = 16) =
     EngineRig(this).also {
       it.host.latencyMs = roundTripMs / 2
-      it.host.slowLink = { SlowLink(downBytesPerMs = 16, upBytesPerMs = 16) { testScheduler.currentTime } }
+      it.host.slowLink = { SlowLink(downBytesPerMs = bytesPerMs, upBytesPerMs = bytesPerMs) { testScheduler.currentTime } }
     }
+
+  private fun EngineRig.longThread(chars: Int): HostThread =
+    HostThread(T1, JsonObject(lifecycle.snapshot + ("padding" to JsonPrimitive("x".repeat(chars))))).also { threads[T1.value] = it }
 
   private suspend fun EngineRig.opened(): Pair<HostThread, ThreadLease> {
     val thread = thread(lifecycle, through = 60)
@@ -64,25 +68,42 @@ class EngineSlowNetworkTest {
 
   @Test
   fun aHeavyThreadLoadsOnOneConnectionWhileTheUserKeepsTouching() = runTest {
-    for ((splits, roundTripMs) in listOf(true to 600L, true to 50L, false to 600L)) {
-      val network = "with frames in parts: $splits, round trip: $roundTripMs ms"
-      val rig = slowRig(roundTripMs)
-      rig.host.splitsFrames = splits
-      if (splits) rig.ackWindow = 4
-      val id = ThreadId(HeavyThread.THREAD)
-      val heavy = HostThread(id, longThread(rows = 100, id).first)
-      rig.threads[id.value] = heavy
+    for (network in listOf(Network(true, 600, 16, 330_000), Network(true, 50, 16, 330_000), Network(false, 600, 16, 330_000), Network(true, 50, 4, 330_000), Network(false, 50, 4, 90_000))) {
+      val rig = slowRig(network.roundTripMs, network.bytesPerMs)
+      rig.host.splitsFrames = network.splits
+      if (network.splits) rig.ackWindow = 4
+      val heavy = rig.longThread(network.chars)
       rig.start()
-      val lease = rig.engine.lease(id)
-      repeat(300) {
+      val lease = rig.engine.lease(heavy.id)
+      repeat(network.chars / network.bytesPerMs / 100 + 90) {
         rig.engine.touched()
         rig.pass(100)
       }
-      assertEquals(1, rig.host.connections.size, network)
-      assertEquals(Freshness.Current, lease.view.value.freshness, network)
+      assertEquals(1, rig.host.connections.size, "$network")
+      assertEquals(Freshness.Current, lease.view.value.freshness, "$network")
       assertEquals(1, heavy.asks.size)
       rig.assertQuiet()
     }
+  }
+
+  private data class Network(val splits: Boolean, val roundTripMs: Long, val bytesPerMs: Int, val chars: Int)
+
+  @Test
+  fun anAnswerThatKeepsArrivingIsAskedForOnceHoweverLongItTakesAndASilentOneBesideItIsAskedForAgain() = runTest {
+    val rig = slowRig(roundTripMs = 50, bytesPerMs = 4)
+    rig.ackWindow = 4
+    val heavy = rig.longThread(400_000)
+    val mute = rig.thread(lifecycle, through = 60, id = ThreadId("t2")).also { it.answers = false }
+    rig.start()
+    val lease = rig.engine.lease(heavy.id)
+    rig.engine.lease(mute.id)
+    rig.pass(rig.limits.progressMs + 10_000)
+    assertNotEquals(Freshness.Current, lease.view.value.freshness)
+    assertTrue(mute.asks.size > 1, "${mute.asks.size} asks")
+    repeat(120) { if (lease.view.value.freshness != Freshness.Current) rig.pass(1_000) }
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(1, heavy.asks.size)
+    assertEquals(1, rig.host.connections.size)
   }
 
   @Test
@@ -150,7 +171,7 @@ class EngineSlowNetworkTest {
   }
 
   @Test
-  fun aConnectionThatDiesWhileSomethingLoadsStopsBeingCalledCurrentAsSoon() = runTest {
+  fun aSendWhileSomethingLoadsStillFindsADeadConnectionAsSoon() = runTest {
     val rig = EngineRig(this)
     val loading = rig.thread(lifecycle, through = 60, id = ThreadId("t2"))
     val (_, lease) = rig.opened()
@@ -159,7 +180,7 @@ class EngineSlowNetworkTest {
     rig.pass(2_000)
     rig.host.faults.drop { true }
     rig.host.refuseUpgrades = 503
-    rig.engine.touched()
+    lease.submit(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1))
     rig.pass(1_600)
     assertNotEquals(Freshness.Current, lease.view.value.freshness)
   }

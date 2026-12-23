@@ -114,6 +114,58 @@ class EngineResumeTest {
   }
 
   @Test
+  fun aShortAppSwitchKeepsTheIdleSocketWhereThatIsCheapAndDialsNothingMeanwhile() = runTest {
+    val (rig, thread, lease) = opened()
+    rig.screenOn = true
+    val awayMs = rig.bounds.backgroundGraceMs + rig.bounds.idleSocketMs
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs)
+    val received = rig.host.received
+    thread.happen(lifecycle.event(61))
+    rig.pass(rig.bounds.idleSocketMs - 1_000)
+    assertEquals(received, rig.host.received, "the app sent something while it was away")
+    rig.foreground()
+    rig.pass(10)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertSameThread(thread.expected(), lease.view.value.live())
+    assertEquals(1, rig.host.connections.size)
+
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 1_000)
+    rig.host.killAll()
+    rig.pass(5_000)
+    assertEquals(LinkState.Offline("paused in the background", null), rig.engine.link.value)
+    rig.pass(600_000)
+    assertEquals(1, rig.host.connections.size, "a lost idle socket was dialled again")
+    rig.foreground()
+    rig.pass(100)
+    assertEquals(2, rig.host.connections.size)
+
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 1_000)
+    rig.host.killAll()
+    rig.pass(5_000)
+    rig.foreground()
+    rig.pass(100)
+    assertEquals(3, rig.host.connections.size, "back within the idle time")
+
+    rig.background()
+    rig.pass(awayMs + 100)
+    assertFalse(rig.host.connections.last().open)
+    for ((metered, screenOn) in listOf(true to true, false to false)) {
+      rig.metered = metered
+      rig.screenOn = screenOn
+      rig.foreground()
+      rig.pass(100)
+      assertTrue(rig.host.connections.last().open)
+      rig.background()
+      rig.pass(rig.bounds.backgroundGraceMs + 100)
+      assertFalse(rig.host.connections.last().open, "metered: $metered, screen on: $screenOn")
+    }
+    rig.assertQuiet()
+  }
+
+  @Test
   fun pastTheGraceTheSocketIsClosedAndComingBackResumesFromTheStoredCursor() = runTest {
     val (rig, thread, lease) = opened()
     thread.happen(lifecycle.event(61))
