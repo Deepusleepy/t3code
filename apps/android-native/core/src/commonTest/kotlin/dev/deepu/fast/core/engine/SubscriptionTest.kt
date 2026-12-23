@@ -550,6 +550,7 @@ class SubscriptionTest {
   fun aFreshAttemptTakesNoEventAndNoMarkerBeforeItsOwnSnapshot() {
     val machine = live()
     machine.rewindow()
+    assertTrue(host.payloads.last().startsWith("after=-1"))
     machine.takeChanges()
     machine.values(host.attempt, listOf(Value.Add(6, 1)))
     assertEquals(Sum(Seq(5), 10), machine.state)
@@ -726,14 +727,5 @@ class SubscriptionTest {
     assertEquals(1, host.cancelled.size)
     machine.attach(1, info)
     assertTrue(host.payloads.last().startsWith("after=5"))
-  }
-
-  @Test
-  fun givingUpTheBaseAsksForAFreshWindowAndKeepsWhatIsShownUntilItArrives() {
-    val machine = live()
-    machine.rewindow()
-    assertTrue(host.payloads.last().startsWith("after=-1"))
-    assertEquals(Sum(Seq(5), 10), machine.state)
-    assertFalse(machine.isStorable)
   }
 }

@@ -31,7 +31,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineResumeTest {
@@ -362,11 +361,14 @@ class EngineResumeTest {
   @Test
   fun aListWithARefusedValueIsStoredForDisplayOnly() = runTest {
     val rig = storedList()
+    val writes = rig.listWrites()
     rig.shell.happen(unknownThreadPatched)
     rig.shell.happened -= unknownThreadPatched
     rig.pass(100)
     assertNull(rig.rowBasis())
+    assertEquals(writes + 1, rig.listWrites())
     val shown = rig.engine.shell.value.state
+    assertEquals(shown, rig.rowState())
     rig.host.refuseUpgrades = 503
     rig.restart()
     rig.pass(100)
@@ -667,24 +669,6 @@ class EngineResumeTest {
     assertTrue(closed.isCompleted)
     assertEquals(writes + 1, rig.listWrites(), "the change handled in the close's turn is stored")
     assertEquals(rig.shell.expected(), rig.rowState())
-  }
-
-  @Test
-  fun aListThatLosesCompletenessWithNoNewContentIsNoLongerAResumeBase() = runTest {
-    val rig = storedList()
-    val writes = rig.listWrites()
-    val shown = rig.engine.shell.value.state
-    rig.shell.happen(unknownThreadPatched)
-    rig.shell.happened -= unknownThreadPatched
-    rig.pass(100)
-    assertEquals(shown, rig.engine.shell.value.state)
-    assertEquals(writes + 1, rig.listWrites())
-    assertNull(rig.rowBasis())
-    assertEquals(shown, rig.rowState())
-    rig.restart()
-    rig.pass(2_000)
-    assertEquals(listOf<Long?>(null, null), rig.shell.asks)
-    rig.assertQuiet()
   }
 
   @Test

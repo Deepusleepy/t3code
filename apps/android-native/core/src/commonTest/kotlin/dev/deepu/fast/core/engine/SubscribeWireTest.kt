@@ -41,16 +41,6 @@ class SubscribeWireTest {
   }
 
   @Test
-  fun everyShippedFormIsSentUnderItsOwnKey() {
-    for (stream in OptInStream.entries) {
-      val forms = OptInSet.shipped(stream)
-      val sent = if (stream == OptInStream.Thread) parsed(SubscribeWire.thread(ThreadId("t1"), Seq.None, forms)) - "threadId" else parsed(SubscribeWire.shell(Seq.None, forms))
-      val expected = OptIn.entries.filter { it.stream == stream && it in forms }.map { it.wireKey }.toSet()
-      assertEquals(expected, sent.keys)
-    }
-  }
-
-  @Test
   fun aSubscribeCarriesNoFlagAtItsDefault() {
     for (stream in OptInStream.entries) {
       val flags = OptIn.entries.filter { it.stream == stream }

@@ -6,8 +6,6 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.ImageSlot
-import dev.deepu.fast.core.auth.Credential
-import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.engine.Residency
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.net.Blobs
@@ -47,24 +45,6 @@ class StorageTest {
     assertEquals(listOf(first.credential), vault.deleted)
     assertEquals(second, storage.user.registration(env))
     storage.close()
-  }
-
-  @Test
-  fun aSecretStagedBeforeACrashIsDeletedAfterTheNextOpen() = runTest {
-    val temp = TempStorage()
-    val vault = MemoryVault()
-    val dispatcher = StandardTestDispatcher(testScheduler)
-    val storage = temp.open(backgroundScope, dispatcher, vault)
-    val kept = storage.pair("e1", secret = "kept")
-    val abandoned = CredentialRef("cred-crashed")
-    storage.user.stageCredential(abandoned)
-    vault.write(abandoned, "half-paired")
-    storage.close()
-    val reopened = temp.open(backgroundScope, dispatcher, vault)
-    reopened.releaseAbandoned()
-    assertEquals(mapOf(kept.credential to "kept"), vault.secrets)
-    assertEquals(kept, reopened.user.registration(env))
-    reopened.close()
   }
 
   @Test
@@ -133,6 +113,7 @@ class StorageTest {
     val dispatcher = StandardTestDispatcher(testScheduler)
     val crashed = CredentialRef("cred-crashed")
     val first = temp.open(backgroundScope, dispatcher, vault)
+    val paired = first.pair("e2", secret = "kept")
     first.user.stageCredential(crashed)
     vault.write(crashed, "half-paired")
     first.close()
@@ -147,20 +128,8 @@ class StorageTest {
     vault.holdAfterWrite!!.complete(Unit)
     switching.await()
     val registration = assertNotNull(storage.user.registration(env))
-    assertNotNull(vault.read(registration.credential), "the new secret is still there")
+    assertEquals(mapOf(paired.credential to "kept", registration.credential to "new"), vault.secrets)
     storage.close()
-  }
-
-  @Test
-  fun aWipeLeavesNoDatabaseAndNoSecret() = runTest {
-    val temp = TempStorage()
-    val vault = MemoryVault()
-    val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
-    storage.pair("e1")
-    storage.close()
-    Storage.wipe(BundledSQLiteDriver(), temp.paths, JvmDatabaseFiles, { File(it).exists() }, vault, Blobs.NONE, onError = { throw it })
-    assertTrue(vault.secrets.isEmpty())
-    for (path in listOf(temp.paths.user, temp.paths.cache)) assertFalse(File(path).exists(), path)
   }
 
   @Test

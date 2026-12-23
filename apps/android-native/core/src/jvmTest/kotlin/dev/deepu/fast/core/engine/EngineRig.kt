@@ -302,6 +302,11 @@ internal fun longThread(rows: Int, thread: ThreadId): Pair<JsonObject, List<Json
 
 internal fun JsonObject.at(sequence: Long): JsonObject = JsonObject(this + ("sequence" to JsonPrimitive(sequence)))
 
+internal fun textDelta(sequence: Long, offset: Int, chunk: String, done: Boolean = false, id: String = "m2", mirror: String? = "i2"): JsonObject =
+  json(
+    """{"kind":"text-delta","sequence":$sequence,"target":"${if (mirror == null) "turn-item" else "message"}","id":"$id",${mirror?.let { "\"mirrorItemId\":\"$it\"," } ?: ""}"offset":$offset,"chunk":${JsonPrimitive(chunk)},"done":$done,"occurredAt":"2026-12-15T08:00:00.000Z"}"""
+  )
+
 internal fun json(text: String): JsonObject = WireJson.parseToJsonElement(text) as JsonObject
 
 internal class GatedFills(private val inner: FillPort) : FillPort {
