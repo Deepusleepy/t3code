@@ -18,7 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * What an hour with a list of 40 active threads downloads on a link of 0.5 Mbit/s, where the host has a
  * whole message on its way before a cancel can reach it. On a virtual clock.
- * Run with `-Pbench=true --tests '*SlowLinkBenchTest'`.
+ * Run with `:core:timedBench --tests '*SlowLinkBenchTest'`.
  */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class SlowLinkBenchTest {

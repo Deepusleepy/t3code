@@ -26,7 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * What a tap on any thread of a busy list costs, on a virtual clock: 40 active threads, agents at work
  * in the five most recent, and a host that reads four threads side by side, as its reader pool does,
- * or one at a time, as when all of them wait for the same thing. It leaves out the phone's own work. Run with `-Pbench=true --tests '*OpenBenchTest'`.
+ * or one at a time, as when all of them wait for the same thing. It leaves out the phone's own work. Run with `:core:timedBench --tests '*OpenBenchTest'`.
  */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class OpenBenchTest {
