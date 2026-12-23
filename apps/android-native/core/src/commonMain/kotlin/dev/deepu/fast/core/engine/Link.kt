@@ -113,6 +113,7 @@ internal class Link(
     val before = job
     job = scope.launch {
       before?.join()
+      connector.insisted()
       pace.startOver()
       try {
         run()
@@ -140,6 +141,7 @@ internal class Link(
   }
 
   fun hurry() {
+    connector.insisted()
     hurried.trySend(Unit)
   }
 

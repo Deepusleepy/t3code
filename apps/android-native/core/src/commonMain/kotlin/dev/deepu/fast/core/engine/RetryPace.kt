@@ -72,16 +72,14 @@ internal class RetryPace(private val bounds: EngineBounds, private val nowMs: ()
 
   fun waitMs(inFront: Boolean): Long =
     when {
-      isHostsWait -> untilMs(failedAtMs + backoffMs(refusals))
+      isHostsWait -> untilMs(failedAtMs + bounds.backoffMs(refusals))
       failures == 0 -> 0
-      !inFront -> untilMs(failedAtMs + backoffMs(failures))
+      !inFront -> untilMs(failedAtMs + bounds.backoffMs(failures))
       failures == 1 -> untilMs(dialledAtMs + bounds.connectBaseMs)
       else -> untilMs(dialledAtMs + everyMs())
     }
 
   private fun untilMs(atMs: Long): Long = (atMs - nowMs()).coerceAtLeast(0)
-
-  private fun backoffMs(times: Int): Long = minOf(bounds.connectBaseMs shl minOf(times - 1, 16), bounds.connectMaxMs)
 
   private fun everyMs(): Long {
     val steps = if (metered()) METERED else UNMETERED

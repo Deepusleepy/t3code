@@ -143,6 +143,9 @@ fun interface SessionConnector {
 
   fun networkChanged() = Unit
 
+  /** The user acts and wants the host now, so an address that refused is asked again too. */
+  fun insisted() = Unit
+
   /**
    * A session for the engine's grant, once its host proved to be the paired one. [ackWindow] is how many chunks per
    * acknowledgement the host last said it supports, or 1 when it never said. [opened] is told of every socket that opens on the

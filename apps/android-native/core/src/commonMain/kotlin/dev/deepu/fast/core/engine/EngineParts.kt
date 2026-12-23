@@ -59,7 +59,9 @@ data class EngineBounds(
   val inlineOpenBlockChars: Int = 4_096,
   /** The quiet stretch after the last keystroke before a draft is written. */
   val draftSaveMs: Long = 400,
-)
+) {
+  internal fun backoffMs(times: Int): Long = minOf(connectBaseMs shl minOf(times - 1, 16), connectMaxMs)
+}
 
 enum class ViewSource {
   /** The whole resident state: what the host sent, or the stored base it is being resumed from. Its freshness says which. */
