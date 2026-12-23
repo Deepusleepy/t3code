@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.thread
 
 import android.os.SystemClock
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import dev.deepu.fast.app.PerfMarksItem
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.AssistantMessage
@@ -36,6 +36,7 @@ import dev.deepu.fast.app.ui.AssistantPiece
 import dev.deepu.fast.app.ui.AuthorLine
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ContextDivider
+import dev.deepu.fast.app.ui.CutBlock
 import dev.deepu.fast.app.ui.ErrorLine
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Notice
@@ -241,6 +242,8 @@ private const val END_OFFSET = 1_000_000
 
 private const val HISTORY_KEY = "history:"
 
+private const val LOAD_OLDER_WITHIN_ROWS = 4
+
 @Stable
 class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean, private var caughtUp: Boolean, private val nowMs: () -> Long) {
   internal var following = following
@@ -251,7 +254,6 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   private var asksForEnd = false
   private var isHeld = false
   private var wasTouched = false
-  private val sideways = HashMap<String, ScrollState>()
   internal var lastHeight = -1
   internal var lastIndex = -1
 
@@ -261,9 +263,6 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     followNextAppend()
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
-
-  /** The pieces of one cut code block or table scroll sideways together. */
-  internal fun sidewaysOf(row: String, block: Int): ScrollState = sideways.getOrPut("$block:$row") { ScrollState(0) }
 
   fun followNextAppend() {
     following = true
@@ -362,6 +361,7 @@ fun Transcript(
   val live = remember(rows) { TranscriptItems.streamingSplitKey(rows) }
   if (live != null && live != held) SideEffect { held = live }
   val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
+  val cuts = remember(handle, LocalDensity.current) { HashMap<String, CutBlock>() }
   val headerCount = if (older != OlderHistory.None) 1 else 0
   SideEffect { handle.update(items, headerCount, isCurrent) }
   val currentLive by rememberUpdatedState(live)
@@ -397,7 +397,7 @@ fun Transcript(
   val canLoadOlder = older == OlderHistory.Available
   LaunchedEffect(list, canLoadOlder) {
     if (!canLoadOlder) return@LaunchedEffect
-    snapshotFlow { list.firstVisibleItemIndex < 4 }.distinctUntilChanged().filter { it }.collect { loadOlder() }
+    snapshotFlow { currentItems.rowIndexOf(list.firstVisibleItemIndex - currentHeaderCount) < LOAD_OLDER_WITHIN_ROWS }.distinctUntilChanged().filter { it }.collect { loadOlder() }
   }
   LazyColumn(
     state = list,
@@ -430,7 +430,7 @@ fun Transcript(
       PerfMarksItem({ items.contentTypeOf(item) }) {
         if (pieces != null && row is AssistantMessageRow) {
           val at = items.pieceIndexOf(item)
-          AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), handle.sidewaysOf(row.key, pieces[at].block), actions)
+          AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), { block -> cuts.getOrPut("$block:${row.key}") { CutBlock() } }, actions)
         } else {
           FeedRowView(row, next, expanded, actions)
         }

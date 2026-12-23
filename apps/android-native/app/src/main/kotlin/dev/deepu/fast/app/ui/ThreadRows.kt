@@ -151,6 +151,7 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
 
 @Composable
 fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, modifier: Modifier = Modifier, onLongPress: ((ThreadRef) -> Unit)? = null) {
+  countComposition("ThreadRow")
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -228,6 +229,7 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
 
 @Composable
 fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, modifier: Modifier = Modifier, onLongPress: ((ThreadRef) -> Unit)? = null) {
+  countComposition("ThreadRow")
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type

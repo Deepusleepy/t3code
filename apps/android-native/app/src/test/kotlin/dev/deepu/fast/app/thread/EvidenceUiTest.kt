@@ -27,6 +27,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import java.lang.ref.WeakReference
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
@@ -285,6 +286,58 @@ class EvidenceUiTest {
     compose.runOnIdle { runBlocking { handle.list.scrollToItem(1) } }
     compose.waitForIdle()
     assertEquals(moved, left().single(), 1f)
+  }
+
+  private fun turns(count: Int, reply: (Int) -> String): List<FeedRow> =
+    List(count) { n ->
+      val text = reply(n)
+      listOf(UserMessageRow("u$n", null, MessageId("u$n"), "Go on", emptyList(), 0, Delivery.Sent), AssistantMessageRow("a$n", null, MessageId("a$n"), TextChunks.of(text), MarkdownParser.parse(text), false))
+    }.flatten()
+
+  @Test
+  fun olderHistoryIsAskedForMessagesAheadHoweverManyPartsTheyHave() {
+    val rows = turns(4) { List(20) { "Paragraph $it " + "word ".repeat(30).trim() }.joinToString("\n\n") }
+    var asked = 0
+    lateinit var handle: TranscriptHandle
+    val actions = TranscriptActions({}, {}, { asked++ }, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
+    compose.setContent {
+      FastThemeProvider {
+        handle = rememberTranscriptHandle()
+        Transcript(rows, OlderHistory.Available, emptySet(), actions, handle, Modifier.height(600.dp))
+      }
+    }
+    compose.waitForIdle()
+    assertEquals("opening at the end asks for nothing", 0, asked)
+    val secondReply = 1 + TranscriptItems(rows, null).indexOfKey("a1")
+    compose.runOnIdle { runBlocking { handle.list.scrollToItem(secondReply + 5) } }
+    compose.waitForIdle()
+    assertEquals(1, asked)
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun tablesAReaderPassedCanBeForgottenWhileTheThreadStaysOpen() {
+    fun text(n: Int) = "| Name | What |\n| - | - |\n" + List(40) { "| cell $n.$it | reads the file |" }.joinToString("\n")
+    fun rowsParsedOnlyAt(at: Int): List<FeedRow> = List(40) { n -> AssistantMessageRow("a$n", null, MessageId("a$n"), TextChunks.of(text(n)), if (n == at) MarkdownParser.parse(text(n)) else null, false) }
+    var rows by mutableStateOf(rowsParsedOnlyAt(-1))
+    lateinit var handle: TranscriptHandle
+    compose.setContent {
+      FastThemeProvider {
+        handle = rememberTranscriptHandle()
+        Transcript(rows, OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }), handle, Modifier.height(600.dp))
+      }
+    }
+    val tables =
+      List(40) { n ->
+        rows = rowsParsedOnlyAt(n)
+        compose.waitForIdle()
+        compose.runOnIdle { runBlocking { handle.list.scrollToItem(TranscriptItems(rows, null).indexOfKey("a$n")) } }
+        compose.waitForIdle()
+        WeakReference((rows[n] as AssistantMessageRow).blocks!!.single())
+      }
+    repeat(5) { System.gc() }
+    val kept = tables.count { it.get() != null }
+    assertTrue("$kept of 40 tables are kept", kept < 10)
   }
 
   @Test
