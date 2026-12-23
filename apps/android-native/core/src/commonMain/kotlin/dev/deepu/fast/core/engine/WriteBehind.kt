@@ -92,8 +92,7 @@ internal class WriteBehind(
       var failure: Exception? = null
       try {
         val resume = ModelBlobs.thread.encode(state)
-        val tail = Residency.paintTail(state)
-        val paint = if (tail === state) resume else ModelBlobs.thread.encode(tail)
+        val paint = if (resume.size <= SHOWN_WHOLE_BYTES) null else Residency.paintTail(state).takeIf { it !== state }?.let(ModelBlobs.thread::encode)
         val change = CacheChange.ThreadBase(parts.owner, thread, revision, ModelBlobs.basis.encode(basis), state.cursor.value, paint, resume)
         bytes = resume.size.toLong()
         parts.toEngine(EngineMessage.Write(change, state.cursor))
@@ -106,6 +105,9 @@ internal class WriteBehind(
     }
   }
 }
+
+/** A stored thread up to this size is shown whole at once. A larger one also stores its newest rows apart, so its first frame waits for less. */
+private const val SHOWN_WHOLE_BYTES = 256 * 1024
 
 internal enum class Unwritten {
   Store,

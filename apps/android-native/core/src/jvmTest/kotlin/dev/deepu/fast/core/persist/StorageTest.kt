@@ -75,7 +75,7 @@ class StorageTest {
     storage.pair("e2")
     storage.user.saveDraft(held(owner), thread, 1, "draft")
     storage.user.submit(NewSubmission(OperationId("op"), held(owner), thread, "m", "text", 2, "c", "{}", 1))
-    storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
+    storage.cache.submit(CacheChange.ThreadBase(owner, thread, 1, Blob.adopt(byteArrayOf(1)), 1, null, Blob.adopt(byteArrayOf(1))))
     storage.cache.flush()
     storage.forgetHost(env)
     assertTrue(storage.clearForgotten(Blobs.NONE) { throw it })
@@ -84,7 +84,7 @@ class StorageTest {
     assertEquals(emptyList(), storage.user.operations(env))
     assertNull(storage.cache.paint(owner, thread))
     assertEquals(1, vault.secrets.size)
-    storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 2, Blob.adopt(byteArrayOf(2))))
+    storage.cache.submit(CacheChange.ThreadBase(owner, thread, 2, Blob.adopt(byteArrayOf(2)), 1, null, Blob.adopt(byteArrayOf(2))))
     storage.cache.flush()
     assertNull(storage.cache.paint(owner, thread), "a late write from the forgotten grant stays out")
     storage.close()
@@ -100,7 +100,7 @@ class StorageTest {
     storage.cache.flush()
     storage.forgetHost(env)
     assertTrue(storage.clearForgotten(Blobs.NONE) { throw it })
-    storage.cache.submit(CacheChange.ThreadPaint(storage.pair("e2").owner, thread, 100, Blob.adopt(byteArrayOf(2))))
+    storage.cache.submit(CacheChange.ThreadBase(storage.pair("e2").owner, thread, 100, Blob.adopt(byteArrayOf(2)), 1, null, Blob.adopt(byteArrayOf(2))))
     storage.cache.flush()
     val kept = listOf("", "-wal").sumOf { File(temp.paths.cache + it).length() }
     assertTrue(kept < 2L * (1 shl 20), "cache.db and its WAL still hold $kept bytes after an 8 MB host was forgotten")
@@ -119,7 +119,7 @@ class StorageTest {
         }
       val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
       val owner = storage.pair("e1").owner
-      storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(9))))
+      storage.cache.submit(CacheChange.ThreadBase(owner, thread, 1, Blob.adopt(byteArrayOf(9)), 1, null, Blob.adopt(byteArrayOf(9))))
       storage.cache.flush()
       assertNotNull(storage.cache.paint(owner, thread))
       storage.close()

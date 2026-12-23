@@ -43,18 +43,13 @@ sealed interface CacheChange {
   sealed interface Deletion : CacheChange
   val key: CacheKey
 
-  /** A complete resume base: its cursor, basis and both blobs commit together. */
-  class ThreadBase(override val owner: Owner, val thread: ThreadId, override val revision: Long, val basis: Blob, val seq: Long, val paint: Blob, val resume: Blob) : CacheChange {
+  /** A complete resume base: its cursor, basis and blobs commit together. [paint] is the part shown first, or null when [resume] is small enough to be shown at once. */
+  class ThreadBase(override val owner: Owner, val thread: ThreadId, override val revision: Long, val basis: Blob, val seq: Long, val paint: Blob?, val resume: Blob) : CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
-  /** New paint over the last complete base, which keeps its own cursor and is never rewritten. */
-  class ThreadPaint(override val owner: Owner, val thread: ThreadId, override val revision: Long, val paint: Blob) : CacheChange {
-    override val key = CacheKey(owner, CacheResource.Thread(thread))
-  }
-
-  /** The base can no longer be resumed from: its cursor and resume blob go and its paint stays, replaced by [paint] when one is given. */
-  class ThreadUnresumable(override val owner: Owner, val thread: ThreadId, override val revision: Long, val paint: Blob? = null) : CacheChange {
+  /** The base can no longer be resumed from: its cursor goes and what it shows first stays. */
+  class ThreadUnresumable(override val owner: Owner, val thread: ThreadId, override val revision: Long) : CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
@@ -141,6 +136,9 @@ interface CacheStaleFlag {
 data class CacheBudget(val maxBytes: Long = 32L * 1024 * 1024, val maxThreads: Int = 256, val maxUnreadEvents: Int = 1024)
 
 class ResumeBase(val basis: Blob, val seq: Long, val resume: Blob)
+
+/** What a stored thread shows first: only its newest part, or its whole [base]. */
+internal class StoredPaint(val state: Blob, val base: ResumeBase?)
 
 class StoredShell(val basis: Blob?, val state: Blob)
 
@@ -345,60 +343,38 @@ private constructor(
     return rows.filterNot { hidden.key(CacheKey(owner, CacheResource.Thread(it.first))) }.toMap()
   }
 
-  internal fun <T> readPaintAsync(
-    owner: Owner,
-    thread: ThreadId,
-    codec: BlobCodec<T>,
-    scope: CoroutineScope,
-    onError: (Exception) -> Unit,
-    onResult: (T?) -> Unit,
-  ) {
+  internal fun <T> readPaintAsync(owner: Owner, thread: ThreadId, scope: CoroutineScope, onError: (Exception) -> Unit, decode: (StoredPaint) -> T, onResult: (T?) -> Unit) {
     scope.launch(readerDispatcher) {
       val key = CacheKey(owner, CacheResource.Thread(thread))
-      if (hidden.load().key(key)) {
-        onResult(null)
-        return@launch
-      }
-      val blob =
+      val read =
         try {
-          reader.queryWhole("paint", "thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { Blob.adopt(it.getBlob(0)) }.firstOrNull()
+          if (hidden.load().key(key)) null else reader.paint(owner, thread)?.let(decode)
         } catch (cancelled: CancellationException) {
           throw cancelled
-        } catch (failure: Exception) {
-          onError(failure)
-          onResult(null)
-          return@launch
-        }
-      if (blob == null) {
-        onResult(null)
-        return@launch
-      }
-      val decoded =
-        try {
-          codec.decode(blob)
         } catch (unreadable: BlobFormatException) {
           events.emit(CacheEvent.Unreadable(key, unreadable))
           null
-        } catch (cancelled: CancellationException) {
-          throw cancelled
         } catch (failure: Exception) {
           onError(failure)
           null
         }
-      onResult(decoded)
+      onResult(read)
     }
   }
 
-  suspend fun resumeBase(owner: Owner, thread: ThreadId): ResumeBase? {
-    if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) return null
-    return read {
-      queryWhole(
-        "r.basis, m.seq, r.resume",
-        "thread_resume r JOIN thread_meta m ON m.env = r.env AND m.gen = r.gen AND m.thread = r.thread WHERE r.env = ? AND r.gen = ? AND r.thread = ?",
-        owner.env.value, owner.gen, thread.value,
-      ) { ResumeBase(Blob.adopt(it.getBlob(0)), it.getLong(1), Blob.adopt(it.getBlob(2))) }.firstOrNull()
-    }
-  }
+  suspend fun resumeBase(owner: Owner, thread: ThreadId): ResumeBase? =
+    if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) null else read { base(owner, thread) }
+
+  private fun Sql.paint(owner: Owner, thread: ThreadId): StoredPaint? =
+    queryWhole("paint", "thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { StoredPaint(Blob.adopt(it.getBlob(0)), null) }.firstOrNull()
+      ?: base(owner, thread)?.let { StoredPaint(it.resume, it) }
+
+  private fun Sql.base(owner: Owner, thread: ThreadId): ResumeBase? =
+    queryWhole(
+      "r.basis, m.seq, r.resume",
+      "thread_resume r JOIN thread_meta m ON m.env = r.env AND m.gen = r.gen AND m.thread = r.thread WHERE r.env = ? AND r.gen = ? AND r.thread = ?",
+      owner.env.value, owner.gen, thread.value,
+    ) { ResumeBase(Blob.adopt(it.getBlob(0)), it.getLong(1), Blob.adopt(it.getBlob(2))) }.firstOrNull()
 
   internal fun readShellAsync(owner: Owner, scope: CoroutineScope, onResult: (Result<StoredShell?>) -> Unit) {
     scope.launch(readerDispatcher) {
@@ -517,7 +493,7 @@ private constructor(
     val key = change.key
     if (hidden.load().owner(key.owner)) return false
     val queued = pending[key]
-    if ((change is CacheChange.ThreadPaint || change is CacheChange.ThreadUnresumable) && key in tombstones && queued !is CacheChange.ThreadBase) return false
+    if (change is CacheChange.ThreadUnresumable && key in tombstones && queued !is CacheChange.ThreadBase) return false
     val newest = accepted[key]
     if (newest == null && change.revision <= acceptedFloor) return false
     if (newest != null && change.revision <= newest && retryable[key] != change.revision) return false
@@ -527,25 +503,9 @@ private constructor(
       tombstones += key
       if (tombstones.size > MAX_TOMBSTONES) tombstones.remove(tombstones.first())
     }
-    pending[key] = merged(queued, change)
+    pending[key] = change
     return true
   }
-
-  private fun merged(queued: CacheChange?, change: CacheChange): CacheChange =
-    when {
-      change is CacheChange.ThreadPaint && queued is CacheChange.ThreadBase -> CacheChange.ThreadBase(queued.owner, queued.thread, change.revision, queued.basis, queued.seq, change.paint, queued.resume)
-      change is CacheChange.ThreadPaint && queued is CacheChange.ThreadUnresumable -> CacheChange.ThreadUnresumable(change.owner, change.thread, change.revision, change.paint)
-      change is CacheChange.ThreadUnresumable && change.paint == null -> CacheChange.ThreadUnresumable(change.owner, change.thread, change.revision, paintOf(queued))
-      else -> change
-    }
-
-  private fun paintOf(queued: CacheChange?): Blob? =
-    when (queued) {
-      is CacheChange.ThreadBase -> queued.paint
-      is CacheChange.ThreadPaint -> queued.paint
-      is CacheChange.ThreadUnresumable -> queued.paint
-      else -> null
-    }
 
   private fun boundFences() {
     if (accepted.size <= MAX_FENCES) return
@@ -646,26 +606,19 @@ private constructor(
     when (change) {
       is CacheChange.ThreadBase -> {
         val thread = change.thread.value
-        exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, change.paint)
+        if (change.paint == null) exec("DELETE FROM thread_paint WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
+        else exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, change.paint)
         exec("INSERT INTO thread_resume(env, gen, thread, basis, resume) VALUES (?, ?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET basis = excluded.basis, resume = excluded.resume", env, gen, thread, change.basis, change.resume)
         exec(
           "INSERT INTO thread_meta(env, gen, thread, seq, paint_bytes, resume_bytes) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET seq = excluded.seq, paint_bytes = excluded.paint_bytes, resume_bytes = excluded.resume_bytes",
-          env, gen, thread, change.seq, change.paint.size, change.basis.size + change.resume.size,
+          env, gen, thread, change.seq, change.paint?.size, change.basis.size + change.resume.size,
         )
-      }
-      is CacheChange.ThreadPaint -> {
-        val thread = change.thread.value
-        exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, change.paint)
-        exec("INSERT INTO thread_meta(env, gen, thread, paint_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint_bytes = excluded.paint_bytes", env, gen, thread, change.paint.size)
       }
       is CacheChange.ThreadUnresumable -> {
         val thread = change.thread.value
+        exec("INSERT OR IGNORE INTO thread_paint(env, gen, thread, paint) SELECT env, gen, thread, resume FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
         exec("DELETE FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
-        exec("UPDATE thread_meta SET seq = NULL, resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
-        change.paint?.let { paint ->
-          exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, paint)
-          exec("INSERT INTO thread_meta(env, gen, thread, paint_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint_bytes = excluded.paint_bytes", env, gen, thread, paint.size)
-        }
+        exec("UPDATE thread_meta SET seq = NULL, paint_bytes = COALESCE(paint_bytes, resume_bytes), resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
       }
       is CacheChange.ThreadDeleted -> deleteThread(change.owner, change.thread)
       is CacheChange.Shell ->
