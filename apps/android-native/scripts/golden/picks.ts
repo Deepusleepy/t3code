@@ -1,5 +1,6 @@
 // The plain lane's wire types. Each type names the upstream schema it narrows and the fields this
-// client reads or sends; plain.ts emits the Kotlin type, reader, writer and golden fixture from it.
+// client reads or sends; plain.ts emits the Kotlin type and golden fixture from it, with a writer for a payload
+// and a reader for a success. `stored` types are also kept on the device as wire text, so they get both.
 // A path step ending in [] walks into an array, one ending in {} into a record's values. `as` overrides a
 // field the schema leaves untyped. `present` lists optional nullable fields whose explicit null is a value.
 
@@ -10,6 +11,7 @@ export type TypePick = {
   names?: Record<string, string>;
   as?: Record<string, "string" | "raw">;
   present?: string[];
+  stored?: true;
   seed: unknown;
 };
 
@@ -228,6 +230,7 @@ export const types: Record<string, TypePick> = {
   },
   LaunchThread: {
     schema: ["orchestration.launchThread", "payload"],
+    stored: true,
     fields: [
       "commandId",
       "creationSource",
@@ -381,6 +384,7 @@ export const types: Record<string, TypePick> = {
   },
   HostConfig: {
     schema: ["server.getConfig", "success"],
+    stored: true,
     fields: [
       "environment.environmentId",
       "environment.label",
