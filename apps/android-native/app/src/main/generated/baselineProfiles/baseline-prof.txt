@@ -17532,7 +17532,6 @@ SPLdev/deepu/fast/core/engine/EnvironmentEngine;->getShell()Lkotlinx/coroutines/
 PLdev/deepu/fast/core/engine/EnvironmentEngine;->goesFirst(Ldev/deepu/fast/core/engine/EnvironmentEngine$Entry;)Z
 SPLdev/deepu/fast/core/engine/EnvironmentEngine;->handle(Ldev/deepu/fast/core/engine/EnvironmentEngine$Call;)V
 SPLdev/deepu/fast/core/engine/EnvironmentEngine;->held()Ljava/util/List;
-PLdev/deepu/fast/core/engine/EnvironmentEngine;->initialPaintFreshness()Ldev/deepu/fast/core/engine/Freshness;
 PLdev/deepu/fast/core/engine/EnvironmentEngine;->isCurrent(Ldev/deepu/fast/core/engine/ThreadOwner;)Z
 PLdev/deepu/fast/core/engine/EnvironmentEngine;->isWanted(Ldev/deepu/fast/core/engine/EnvironmentEngine$Entry;)Z
 PLdev/deepu/fast/core/engine/EnvironmentEngine;->isWatched$core()Z
@@ -18607,8 +18606,6 @@ PLdev/deepu/fast/core/engine/ThreadOwner;->$r8$lambda$e1haclVFoK-B_Gey-D28qQi2q9
 PLdev/deepu/fast/core/engine/ThreadOwner;->$r8$lambda$uSuzf70wQfIV9FBcZDJat6HB5Vg(Ldev/deepu/fast/core/engine/EngineParts;)J
 PLdev/deepu/fast/core/engine/ThreadOwner;->$r8$lambda$vuD1K36-tMTJM0QDnuez9FpWqLA(Ldev/deepu/fast/core/engine/ThreadOwner;Ldev/deepu/fast/core/engine/EngineParts;J)Lkotlin/Unit;
 PLdev/deepu/fast/core/engine/ThreadOwner;-><clinit>()V
-PLdev/deepu/fast/core/engine/ThreadOwner;-><init>(Ljava/lang/String;Ldev/deepu/fast/core/engine/EngineParts;Ldev/deepu/fast/core/outbox/Outbox;Ldev/deepu/fast/core/present/ThreadLabel;Ldev/deepu/fast/core/present/ThreadFamily;Ldev/deepu/fast/core/engine/Freshness;Ldev/deepu/fast/core/engine/PreparedPaint;Ljava/lang/Object;)V
-PLdev/deepu/fast/core/engine/ThreadOwner;-><init>(Ljava/lang/String;Ldev/deepu/fast/core/engine/EngineParts;Ldev/deepu/fast/core/outbox/Outbox;Ldev/deepu/fast/core/present/ThreadLabel;Ldev/deepu/fast/core/present/ThreadFamily;Ldev/deepu/fast/core/engine/Freshness;Ldev/deepu/fast/core/engine/PreparedPaint;Ljava/lang/Object;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/engine/ThreadOwner;->effectiveFreshness()Ldev/deepu/fast/core/engine/Freshness;
 PLdev/deepu/fast/core/engine/ThreadOwner;->encoded(Ldev/deepu/fast/core/engine/ThreadMessage$Encoded;)V
 PLdev/deepu/fast/core/engine/ThreadOwner;->followReceipts(Ljava/util/Map;)V
