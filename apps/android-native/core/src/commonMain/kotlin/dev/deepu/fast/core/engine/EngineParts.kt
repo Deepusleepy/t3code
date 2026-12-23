@@ -26,6 +26,8 @@ data class EngineBounds(
   val retainedMs: Long = 180_000,
   /** How long the socket outlives the app going to the background. */
   val backgroundGraceMs: Long = 10_000,
+  /** How long after that an idle socket stays when keeping it is cheap: on an unmetered network, with the screen on. */
+  val idleSocketMs: Long = 80_000,
   /** An unanswered check takes back the word "current" after three times the time the host usually takes, within these two. */
   val probeMs: Long = 1_500,
   val probeMostMs: Long = 5_000,

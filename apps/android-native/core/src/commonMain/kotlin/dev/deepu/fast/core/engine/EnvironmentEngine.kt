@@ -103,6 +103,8 @@ class EngineConfig internal constructor(
   internal val network: () -> Boolean = { true },
   /** Whether the network now counts what it carries. A lost host is then tried less often. */
   internal val metered: () -> Boolean = { false },
+  /** Whether the user is at the device, in this app or another. */
+  internal val screenOn: () -> Boolean = { false },
   /** Null keeps the engine from reading threads the user has not opened. */
   internal val ahead: AheadLane? = null,
   /** Called on any thread after [EnvironmentEngine.hostThreads] changed. */
@@ -273,6 +275,8 @@ private constructor(
 
     class GraceOver(val leftFrontAt: Long) : Call
 
+    class IdleOver(val leftFrontAt: Long) : Call
+
     class Expired(val atMs: Long) : Call
 
     data object Touched : Call
@@ -351,6 +355,9 @@ private constructor(
   private var leftFrontCount = 0L
   private var closing = false
   private var grace: Job? = null
+
+  /** The app is away and past its grace, and only the socket is left. Lost, it is not dialled again. */
+  private var isIdling = false
   private var expiry: Job? = null
   private var expiryAtMs = NO_EXPIRY
   private var staleLook: Job? = null
@@ -728,9 +735,10 @@ private constructor(
       is Call.SessionDoubted -> if (session === call.session) doubted(call.isDoubted)
       is Call.Opening -> askAhead(call.ask)
       is Call.GraceOver -> if (!inFront && call.leftFrontAt == leftFrontCount) {
-        grace = null
-        wire.pause()
+        isIdling = session != null && !config.metered() && config.screenOn()
+        if (isIdling) pauseIn(bounds.idleSocketMs, Call.IdleOver(leftFrontCount)) else wire.pause()
       }
+      is Call.IdleOver -> if (!inFront && call.leftFrontAt == leftFrontCount) wire.pause()
       is Call.Expired -> if (call.atMs == expiryAtMs) {
         expiryAtMs = NO_EXPIRY
         reconcile(trim = false)
@@ -1143,6 +1151,7 @@ private constructor(
     live.value = null
     info = null
     outbox.disconnect()
+    if (isIdling) wire.pause()
     shellOwner.sessionLost(epoch)
     for (entry in residents.values) {
       entry.attachedEpoch = NO_EPOCH
@@ -1160,12 +1169,15 @@ private constructor(
     shellOwner.flush()
     for (entry in residents.values) entry.owner.flush()
     reconcile(trim = false)
-    val left = ++leftFrontCount
+    pauseIn(bounds.backgroundGraceMs, Call.GraceOver(++leftFrontCount))
+  }
+
+  private fun pauseIn(ms: Long, over: Call) {
     grace?.cancel()
     grace =
       offTurn {
-        delay(bounds.backgroundGraceMs)
-        Call.GraceOver(left)
+        delay(ms)
+        over
       }
   }
 
@@ -1174,6 +1186,7 @@ private constructor(
     if (!wasInFront && !closing) {
       inFront = true
       wire.inFront = true
+      isIdling = false
       grace?.cancel()
       grace = null
       reachHost()

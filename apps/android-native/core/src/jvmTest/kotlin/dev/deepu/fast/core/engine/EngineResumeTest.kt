@@ -114,6 +114,49 @@ class EngineResumeTest {
   }
 
   @Test
+  fun aShortAppSwitchKeepsTheIdleSocketWhereThatIsCheapAndDialsNothingMeanwhile() = runTest {
+    val (rig, thread, lease) = opened()
+    rig.screenOn = true
+    val awayMs = rig.bounds.backgroundGraceMs + rig.bounds.idleSocketMs
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs)
+    val received = rig.host.received
+    thread.happen(lifecycle.event(61))
+    rig.pass(rig.bounds.idleSocketMs - 1_000)
+    assertEquals(received, rig.host.received, "the app sent something while it was away")
+    rig.foreground()
+    rig.pass(10)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertSameThread(thread.expected(), lease.view.value.live())
+    assertEquals(1, rig.host.connections.size)
+
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 1_000)
+    rig.host.killAll()
+    rig.pass(600_000)
+    assertEquals(0, rig.host.connections.count { it.open })
+    val dialled = rig.host.connections.size
+    rig.foreground()
+    rig.pass(100)
+    assertEquals(dialled + 1, rig.host.connections.size)
+
+    rig.background()
+    rig.pass(awayMs + 100)
+    assertFalse(rig.host.connections.last().open)
+    for ((metered, screenOn) in listOf(true to true, false to false)) {
+      rig.metered = metered
+      rig.screenOn = screenOn
+      rig.foreground()
+      rig.pass(100)
+      assertTrue(rig.host.connections.last().open)
+      rig.background()
+      rig.pass(rig.bounds.backgroundGraceMs + 100)
+      assertFalse(rig.host.connections.last().open, "metered: $metered, screen on: $screenOn")
+    }
+    rig.assertQuiet()
+  }
+
+  @Test
   fun pastTheGraceTheSocketIsClosedAndComingBackResumesFromTheStoredCursor() = runTest {
     val (rig, thread, lease) = opened()
     thread.happen(lifecycle.event(61))
