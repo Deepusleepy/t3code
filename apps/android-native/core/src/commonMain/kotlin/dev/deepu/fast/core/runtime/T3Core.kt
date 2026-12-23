@@ -121,8 +121,11 @@ interface T3Core {
   /** Whether the network in use costs the user money or data. Until told otherwise the core assumes it does. */
   fun metered(metered: Boolean)
 
-  /** Main-safe and cheap. The user touched the screen, so quiet background reads wait. Call it before [prefetch] for the same touch. */
+  /** Main-safe and cheap. The user touched the screen, so fewer threads are read in the background for a moment. */
   fun touched()
+
+  /** Main-safe and cheap. The threads whose rows are on screen now. Their stored copies are brought up to date first. */
+  fun shows(threads: List<ThreadRef>) = Unit
 
   fun trimMemory(pressure: MemoryPressure)
 

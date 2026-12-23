@@ -104,7 +104,7 @@ On a device, `scripts/perf/phone-hour.ts` on the `perf/harness-2` branch measure
 
 ### Taps after time away (`-PcoreOnly -Pbench=true :core:jvmTest --tests '*AheadBenchTest'`)
 
-What reading likely threads ahead gives a tap, and what it costs someone who never makes one. `core/build/bench/ahead-<network>-<ms>.txt` holds one table for each network and host.
+What reading threads ahead gives a tap, and what it costs someone who never makes one. `core/build/bench/ahead-<network>-<ms>.txt` holds one table for each network and host.
 
 - Agents work in three threads while the app is closed for 1, 5 or 60 minutes. That time is simulated by the amount of work, not by waiting. The app starts again on the list, and a finger rests 80 ms on the second most recent thread.
 - Each case runs three ways: never reading ahead, tapping once the read is done, and tapping the moment the list is live.
@@ -113,8 +113,18 @@ What reading likely threads ahead gives a tap, and what it costs someone who nev
 - The columns before the tap are the cost of a tap that never comes: thread reads, bytes, client CPU and client allocation.
 - The case fails when a thread nobody opened is marked as read.
 - Without `-PbenchRounds` greater than 1 only the fast LAN host runs, so the gates stay short.
-- `AheadPaceBenchTest` prints the pacing on a virtual clock, without the phone's own work, and what an hour with the list open downloads on a 0.5 Mbit/s link.
+- `SlowLinkBenchTest` prints what an hour with the list open downloads on a 0.5 Mbit/s link, on a virtual clock.
 - Run it at normal or plain `nice` priority. Under `taskpolicy -c utility` macOS wakes timers up to 140 ms late.
+
+### Taps on any active thread (`-PcoreOnly -Pbench=true :core:jvmTest --tests '*OpenBenchTest'`)
+
+What a tap waits for on a list of 40 active threads with agents at work in five of them, just after pairing, back after 5 minutes and back after an update of the host. It runs the real engine on a virtual clock, so it is exact and leaves out the phone's own work. `core/build/bench/open-*.txt` holds the tables.
+
+- The finger lands 1, 3 or 10 seconds after the list is live, on the thread at place 1, 5, 10 or 30. The last two are scrolled to first. Every time counts from the finger lifting, 80 ms after it landed.
+- **First content** is the first model with rows. A thread with no stored copy has none until the host answers. **Newest** holds everything the host had at the tap, and **Current** is proven to.
+- Each cell is the middle of three runs that start at different moments of the agents' work, with the slowest one in brackets where they differ.
+- A host reads four threads side by side. One case reads one at a time and one freezes for 3 seconds at the tap. A resume takes 9 ms and a whole thread 300 to 1,400 ms, as one busy Windows host logged. 13 ms is a fast Mac.
+- `open-list.txt` is what ten minutes with only the list on screen ask of the host. `open-update.txt` is how the work is spread after an update.
 
 ## Bench marks
 

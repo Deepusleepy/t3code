@@ -33,13 +33,13 @@ class OpenBenchTest {
   private enum class Start(val title: String) {
     Paired("just paired"),
     Returned("back after 5 min"),
+    Updated("back, host updated"),
   }
 
   private class Net(val title: String, val oneWayMs: Long)
 
-  private class Host(val answerMs: Long, val readers: Int) {
-    val title: String
-      get() = if (readers == 1) "$answerMs, one at a time" else "$answerMs"
+  private class Host(val snapshotMs: Long, val readers: Int = 4, val freezesMs: Long = 0) {
+    val title = "$snapshotMs" + (if (readers == 1) ", one at a time" else "") + if (freezesMs > 0) ", frozen for ${freezesMs / 1_000} s at the tap" else ""
   }
 
   private class Cell(val host: Host, val start: Start, val afterMs: Long, val rank: Int)
@@ -82,6 +82,7 @@ class OpenBenchTest {
         val world = world(LAN, host, metered)
         world.rig.start()
         world.live()
+        world.rig.engine.shows(world.ids.take(ON_SCREEN).toSet())
         var most = 0
         repeat(6_000) {
           world.rig.pass(100)
@@ -94,38 +95,41 @@ class OpenBenchTest {
     })
   }
 
+  /** How the host's work is spread after an update, when every stored copy has to be proven again. */
+  @Test
+  fun afterAnUpdate() {
+    val head = listOf("| Host | Whole threads after 1 s | 10 s | 60 s | 5 min |", "| ---: | ---: | ---: | ---: | ---: |")
+    write("open-update.txt", head + sideBySide(HOSTS) { host ->
+      var line = ""
+      runTest(timeout = 5.minutes) {
+        val world = world(LAN, host, metered = false)
+        away(world, Start.Updated)
+        val before = world.wholes
+        val counts = listOf(1_000L, 9_000L, 50_000L, 240_000L).map { ms ->
+          world.rig.pass(ms)
+          world.wholes - before
+        }
+        line = "| ${host.title} | ${counts.joinToString(" | ")} |"
+        world.end()
+      }
+      line
+    })
+  }
+
   private fun tap(net: Net, host: Host, start: Start, afterMs: Long, rank: Int, phaseMs: Long): Tap {
     var told: Tap? = null
     runTest {
       val world = world(net, host, metered = false, phaseMs)
       val rig = world.rig
-      if (start == Start.Returned) {
-        rig.start()
-        world.live()
-        for (each in RANKS) {
-          val lease = rig.engine.lease(world.ids[each - 1])
-          world.until { lease.view.value.freshness == Freshness.Current }
-          lease.release()
-        }
-        rig.background()
-        rig.pass(20_000)
-        rig.engine.close()
-        rig.storage.close()
-        rig.pass(300_000)
-        world.quietly(10, events = 200)
-        world.quietly(30, events = 40)
-      }
-      rig.start()
-      if (start == Start.Returned) rig.foreground()
-      world.live()
-      rig.engine.shows(world.ids.take(ON_SCREEN))
+      away(world, start)
+      rig.engine.shows(world.ids.take(ON_SCREEN).toSet())
       val scrolls = rank > ON_SCREEN - 2
       if (scrolls) {
         rig.pass(afterMs - SCROLL_MS)
         repeat((SCROLL_MS - SETTLE_MS).toInt() / FRAME_MS) { frame ->
           world.touch()
           val top = (rank - ON_SCREEN / 2) * (frame + 1) * FRAME_MS / (SCROLL_MS - SETTLE_MS).toInt()
-          rig.engine.shows(world.ids.subList(top, minOf(top + ON_SCREEN, world.ids.size)))
+          rig.engine.shows(world.ids.subList(top, minOf(top + ON_SCREEN, world.ids.size)).toSet())
           rig.pass(FRAME_MS.toLong())
         }
         rig.pass(SETTLE_MS)
@@ -133,6 +137,7 @@ class OpenBenchTest {
         rig.pass(afterMs)
       }
       val id = world.ids[rank - 1]
+      world.freeze()
       world.touch()
       rig.engine.prefetch(id)
       rig.pass(PRESSED_MS)
@@ -150,6 +155,31 @@ class OpenBenchTest {
     return checkNotNull(told)
   }
 
+  /** Leaves the list live after [start]. */
+  private suspend fun away(world: World, start: Start) {
+    val rig = world.rig
+    if (start != Start.Paired) {
+      rig.start()
+      world.live()
+      for (each in if (start == Start.Updated) world.ids.indices.map { it + 1 } else RANKS) {
+        val lease = rig.engine.lease(world.ids[each - 1])
+        world.until { lease.view.value.freshness == Freshness.Current }
+        lease.release()
+      }
+      rig.background()
+      rig.pass(20_000)
+      rig.engine.close()
+      rig.storage.close()
+      rig.pass(300_000)
+      world.quietly(10, events = 200)
+      world.quietly(30, events = 40)
+      if (start == Start.Updated) rig.build = "0.9.1"
+    }
+    rig.start()
+    if (start != Start.Paired) rig.foreground()
+    world.live()
+  }
+
   private suspend fun TestScope.world(net: Net, host: Host, metered: Boolean, phaseMs: Long = 0) = World(this, net, host, metered, phaseMs)
 
   private inner class World(private val test: TestScope, net: Net, private val host: Host, metered: Boolean, phaseMs: Long) {
@@ -163,6 +193,7 @@ class OpenBenchTest {
     private val open = ArrayList<Pair<ThreadId, HostStream>>()
     private val queue = ArrayDeque<Read>()
     private var reading = 0
+    private var frozenUntilMs = 0L
     private var sequence = LISTED_AT
 
     val streams: Int
@@ -183,7 +214,7 @@ class OpenBenchTest {
           val after = stream.request.payload.long("afterSequence")
           val missed = events.getValue(id).filter { it.long("sequence")!! > (after ?: 0) }
           val whole = after == null || missed.size > REPLAYED
-          read(stream, if (whole) host.answerMs else (host.answerMs / 10).coerceAtLeast(3)) {
+          read(stream, if (whole) host.snapshotMs else RESUME_MS) {
             if (whole) wholes++ else catchUps++
             val now = events.getValue(id)
             stream.emit((if (whole) listOf(base) + before + now else now.filter { it.long("sequence")!! > after!! }) + HostWire.threadSynchronized)
@@ -213,7 +244,7 @@ class OpenBenchTest {
         while (true) {
           val next = queue.removeFirstOrNull() ?: break
           if (!next.stream.open) continue
-          delay(next.costMs)
+          delay(next.costMs + (frozenUntilMs - test.testScheduler.currentTime).coerceAtLeast(0))
           busyMs += next.costMs
           if (next.stream.open) next.answer()
         }
@@ -263,10 +294,13 @@ class OpenBenchTest {
       return test.testScheduler.currentTime - from
     }
 
+    fun freeze() {
+      frozenUntilMs = test.testScheduler.currentTime + host.freezesMs
+    }
+
     fun touch() {
       visits = true
       checkNotNull(rig.ahead).touched()
-      rig.engine.touched()
     }
 
     suspend fun end() {
@@ -298,7 +332,7 @@ class OpenBenchTest {
   private companion object {
     val LAN = Net("LAN", oneWayMs = 6)
     val RELAY = Net("relay", oneWayMs = 35)
-    val HOSTS = listOf(Host(13, readers = 4), Host(200, readers = 4), Host(1_000, readers = 4), Host(1_000, readers = 1))
+    val HOSTS = listOf(Host(13), Host(300), Host(500), Host(1_400), Host(500, readers = 1), Host(500, freezesMs = 3_000))
     val TAPS = listOf(1_000L, 3_000L, 10_000L)
     val RANKS = listOf(1, 5, 10, 30)
     val PHASES = listOf(0L, 500L, 1_000L)
@@ -307,6 +341,7 @@ class OpenBenchTest {
     const val WORKING = 5
     /** A thread with an agent at work makes about 40 events a minute on a real host. */
     const val EVENT_MS = 1_500L
+    const val RESUME_MS = 9L
     const val COALESCED_MS = 50L
     const val REPLAYED = 128
     const val LISTED_AT = 100L
@@ -316,9 +351,5 @@ class OpenBenchTest {
     const val FRAME_MS = 16
     const val PRESSED_MS = 30L
     const val LIFTED_MS = 80L
-
-    /** Today's engine is not told what the list shows. */
-    @Suppress("UnusedReceiverParameter", "UNUSED_PARAMETER")
-    fun EnvironmentEngine.shows(threads: List<ThreadId>) = Unit
   }
 }

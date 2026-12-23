@@ -216,8 +216,9 @@ private constructor(
     private val GRANT_REPLACED = GateAnswer.Wait(WaitReason.GrantReplaced)
     private const val NO_EPOCH = 0L
     private const val NO_EXPIRY = -1L
-    private const val TOUCH_NAMES_THREAD_MS = 32L
     private const val STORES_WITHIN_MS = 2_000L
+    private const val UNSTORED_AT_ONCE = 2
+    private const val READ_AHEAD_COUNTS_AS_OPENED_AGO_MS = 7 * 24 * 3_600_000L
   }
 
   private class Entry(val owner: ThreadOwner) {
@@ -272,8 +273,6 @@ private constructor(
 
     class Expired(val atMs: Long) : Call
 
-    data object Touched : Call
-
     data object FingerLeft : Call
 
     data object AheadWoke : Call
@@ -327,8 +326,9 @@ private constructor(
   private val forbidden = AtomicReference<Set<ThreadId>>(emptySet())
   private val positions = ListPositions()
   private val stale = StaleWatch(positions, config.elapsedMs)
-  private val ahead = config.ahead?.let { ReadAhead(config.owner, it, positions, AheadPort()) }
+  private val ahead = config.ahead?.let { ReadAhead(it, positions, AheadPort()) }
   private val tapped = AtomicReference<ThreadId?>(null)
+  private val shown = AtomicReference<Set<ThreadId>>(emptySet())
   private var awaited: Set<ThreadId> = emptySet()
   private var session: SessionPort? = null
   private val live = MutableStateFlow<SessionPort?>(null)
@@ -593,14 +593,8 @@ private constructor(
     mailbox.post(Call.NetworkKnown)
   }
 
-  /** The user touched the screen. A thread being read ahead stops, unless the touch turns out to be on that thread. Then [cancelPrefetch] stops it. */
-  internal fun touched() {
-    if (config.ahead?.isFirstTouchOf(config.owner) != true) return
-    offTurn {
-      delay(TOUCH_NAMES_THREAD_MS)
-      Call.Touched
-    }
-  }
+  /** The threads of this host whose rows are on screen, which are read ahead before any other. */
+  internal fun shows(threads: Set<ThreadId>) = shown.store(threads)
 
   internal fun trimMemory(pressure: MemoryPressure) {
     mailbox.post(Call.TrimMemory(pressure))
@@ -688,7 +682,10 @@ private constructor(
       Call.NetworkChanged -> networkChangedOnTurn(config.network())
       Call.NetworkKnown -> config.network().let { if (it != wire.networkAvailable) networkChangedOnTurn(it) }
       is Call.TrimMemory -> trimMemoryOnTurn(call.pressure)
-      Call.Shed -> reconcile(trim = false)
+      Call.Shed -> {
+        reconcile(trim = false)
+        ahead?.look()
+      }
       is Call.FromOwner -> fromOwner(call.message)
       is Call.FromCache -> fromCache(call.event)
       is Call.MirrorRead -> {
@@ -716,15 +713,7 @@ private constructor(
         expiryAtMs = NO_EXPIRY
         reconcile(trim = false)
       }
-      Call.Touched -> ahead?.let {
-        if (it.thread != tapped.load()) it.stop()
-        it.look()
-      }
-      Call.FingerLeft -> {
-        ahead?.stop()
-        reconcile(trim = false)
-        ahead?.look()
-      }
+      Call.FingerLeft -> reconcile(trim = false)
       Call.AheadWoke -> if (!closing) ahead?.woke()
       Call.LookForStale -> lookForStale()
       is Call.Close -> close(call.done, call.unwritten)
@@ -824,7 +813,7 @@ private constructor(
       entry.owner.isLeased -> DemandLevel.Foreground
       entry.owner.thread in awaited -> DemandLevel.Awaited
       entry.owner.isViewed -> DemandLevel.Retained
-      entry.owner.thread == ahead?.thread || isLeaving(entry) -> DemandLevel.Ahead
+      ahead?.isReading(entry.owner.thread) == true || isLeaving(entry) -> DemandLevel.Ahead
       else -> null
     }
 
@@ -966,6 +955,9 @@ private constructor(
     override val asks: ChildAsks
       get() = shellOwner.asks.at(list.state?.threads)
 
+    override val shown: Set<ThreadId>
+      get() = this@EnvironmentEngine.shown.load()
+
     override val nowMs: Long
       get() = config.nowMs()
 
@@ -975,13 +967,16 @@ private constructor(
     override val isSettled: Boolean
       get() =
         !closing && inFront && session != null && info != null && mirror.isLoaded && list.freshness == Freshness.Current &&
+          residents.values.count { it.leavesOnceStored != null && level(it) == DemandLevel.Ahead } < UNSTORED_AT_ONCE &&
           residents.values.none { it.owner.isLeased && it.owner.view.value.freshness.let { fresh -> fresh == Freshness.Syncing || fresh is Freshness.Stale } }
 
-    override fun isHeld(thread: ThreadId): Boolean = threads.load()?.containsKey(thread) != false || thread in forbidden.load()
+    override fun isHeld(thread: ThreadId): Boolean = (isResident(thread) && residents[thread]?.let(::level) != DemandLevel.Ahead) || thread in forbidden.load()
 
     override fun stored(thread: ThreadId): Seq = mirror.durable(thread)
 
-    override fun begin(thread: ThreadId): Boolean = !isHeld(thread) && ownerOf(thread)?.let(::admitIfNew) == true
+    private fun isResident(thread: ThreadId): Boolean = threads.load()?.containsKey(thread) != false
+
+    override fun begin(thread: ThreadId): Boolean = !isResident(thread) && ownerOf(thread)?.let(::admitIfNew) == true
 
     override fun admitted(thread: ThreadId) {
       reconcile(trim = false)
@@ -995,7 +990,7 @@ private constructor(
       if (entry != null && caughtUp) {
         val isNew = held.isKnown && held != durable
         if (isNew) {
-          config.storage.cache.opened(config.owner, thread, config.nowMs())
+          config.storage.cache.opened(config.owner, thread, config.nowMs() - READ_AHEAD_COUNTS_AS_OPENED_AGO_MS)
           entry.owner.flush()
           offTurn {
             delay(STORES_WITHIN_MS)
@@ -1062,7 +1057,10 @@ private constructor(
       entry.leavesOnceStored = null
       entry.owner.writeLost()
     }
-    if (residents.values.any { it.leavesOnceStored != null && level(it) == null }) reconcile(trim = false)
+    if (residents.values.any { it.leavesOnceStored != null && level(it) == null }) {
+      reconcile(trim = false)
+      ahead?.look()
+    }
     val shellKey = CacheKey(config.owner, CacheResource.Shell)
     val shellLost =
       when (event) {

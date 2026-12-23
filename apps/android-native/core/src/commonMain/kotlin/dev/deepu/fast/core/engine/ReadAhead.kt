@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.engine
 
-import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.SettledOverride
@@ -15,11 +14,12 @@ import dev.deepu.fast.core.present.over
 import kotlinx.coroutines.Job
 
 /**
- * Keeps the stored copy of the threads the user will most likely open next as new as the list, so a
- * tap paints what the host has. It asks for one thread at a time over the socket that is already
- * open, only while everything on screen is current, and hangs up as soon as the thread caught up.
+ * Gives every active thread a stored copy and keeps it as new as the list, so a tap on any of them
+ * paints what the host has. It works through one queue, a few threads at a time, over the socket that
+ * is already open, only while everything on screen is current, and hangs up as soon as a thread
+ * caught up.
  */
-internal class ReadAhead(private val engine: Owner, private val lane: AheadLane, private val positions: ListPositions, private val port: Port) {
+internal class ReadAhead(private val lane: AheadLane, private val positions: ListPositions, private val port: Port) {
   interface Port {
     val list: ShellView
 
@@ -28,12 +28,16 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
 
     /** What the hidden children in [list] ask of the user. */
     val asks: ChildAsks
+
+    /** The threads whose rows are on screen. */
+    val shown: Set<ThreadId>
     val nowMs: Long
     val elapsedMs: Long
 
-    /** The session is up, the app is in front, and the list and every open thread are current. */
+    /** The session is up, the app is in front, the list and every open thread are current, and the disk keeps up. */
     val isSettled: Boolean
 
+    /** Something other than reading ahead keeps [thread] resident, or this device may not read it. */
     fun isHeld(thread: ThreadId): Boolean
 
     fun stored(thread: ThreadId): Seq
@@ -41,7 +45,7 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
     /** Makes [thread] resident with no screen, or says it already is or cannot be. */
     fun begin(thread: ThreadId): Boolean
 
-    /** [thread] is now [ReadAhead.thread], so the engine may subscribe it. */
+    /** [isReading] now holds for [thread], so the engine may subscribe it. */
     fun admitted(thread: ThreadId)
 
     /** [thread] is no longer read. One that [caughtUp] stays resident until its copy is stored. */
@@ -59,41 +63,53 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
   /** The last read of a thread. [stored] is what the cache held before it, and [fruitless] how many in a row brought nothing. */
   private class Ask(val through: Seq, val stored: Seq, val atMs: Long, val end: End, val fruitless: Int)
 
-  private class Likely(val thread: ThreadId, val waits: Boolean, val works: Boolean, val activeAtMs: Long) {
-    fun isBefore(other: Likely): Boolean = if (waits != other.waits) waits else activeAtMs > other.activeAtMs
+  private class Read(val through: Seq, val stored: Seq, val startedAtMs: Long, var receivedBefore: Long, var checkAtMs: Long)
+
+  private enum class Place {
+    Likely,
+    Calls,
+    Shown,
+    Rest,
   }
 
-  /** The thread being read now. */
-  var thread: ThreadId? = null
-    private set
+  private class Active(val summary: ThreadSummary, val status: RowStatus)
+
+  private class Candidate(val thread: ThreadId, val place: Place, val works: Boolean, val isKnownBehind: Boolean) {
+    val isOnlyUnproven: Boolean
+      get() = !isKnownBehind && place != Place.Likely
+  }
 
   private val limits = lane.limits
   private val asks = HashMap<ThreadId, Ask>()
-  private var through = Seq.None
-  private var storedBefore = Seq.None
+  private val reads = LinkedHashMap<ThreadId, Read>()
   private var restartedAt = Seq.None
-  private var startedAtMs = 0L
-  private var checkAtMs = 0L
-  private var receivedBefore = 0L
+  private var fruitlessInARow = 0
   private var nextLookAtMs = 0L
+  private var nextProofAtMs = 0L
   private var alarm: Job? = null
   private var alarmAtMs = NO_ALARM
 
+  fun isReading(thread: ThreadId): Boolean = thread in reads
+
   fun look() {
-    if (thread != null || !port.isSettled) return
+    if (!port.isSettled) return
     val now = port.elapsedMs
-    val wait = maxOf(lane.waitMs(), nextLookAtMs - now)
-    if (wait > 0) return wakeAt(now + wait)
+    if (nextLookAtMs > now) return wakeAt(nextLookAtMs)
+    if (lane.waitMs() > 0) return waitForRoom(now)
     val state = port.list.state ?: return
     positions.startAt(state.cursor)
     var soonest = Long.MAX_VALUE
-    for (candidate in likely(state, port.asks).sortedByDescending(::isKnownBehind)) {
-      val dueAt = dueAtMs(candidate) ?: continue
+    for (candidate in candidates(state, port.asks)) {
+      if (candidate.thread in reads) continue
+      val dueAt = dueAtMs(candidate)?.let { if (candidate.isOnlyUnproven) maxOf(it, nextProofAtMs) else it } ?: continue
       when {
         dueAt > now -> soonest = minOf(soonest, dueAt)
-        !lane.enter(engine) -> return wakeAt(now + maxOf(lane.waitMs(), 1))
-        port.begin(candidate.thread) -> return began(candidate.thread, state.cursor, now)
-        else -> lane.leave(engine)
+        !lane.enter() -> return waitForRoom(now)
+        port.begin(candidate.thread) -> {
+          if (candidate.isOnlyUnproven) nextProofAtMs = now + limits.proofMs
+          began(candidate.thread, state.cursor, now)
+        }
+        else -> lane.leave()
       }
     }
     nextLookAtMs = now + limits.lookMs
@@ -102,30 +118,33 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
 
   fun woke() {
     alarmAtMs = NO_ALARM
-    if (thread == null) return look()
     val now = port.elapsedMs
-    if (now < checkAtMs) return wakeAt(checkAtMs)
     val received = lane.receivedBytes()
-    if (now >= startedAtMs + limits.longestReadMs || received - receivedBefore < limits.progressBytes) return ended(End.Failed)
-    receivedBefore = received
-    checkIn(now)
+    for ((thread, read) in reads.entries.toList()) {
+      if (now < read.checkAtMs) continue
+      if (now >= read.startedAtMs + limits.longestReadMs || received - read.receivedBefore < limits.progressBytes) {
+        end(thread, End.Failed)
+      } else {
+        read.receivedBefore = received
+        read.checkAtMs = nextCheckAt(read.startedAtMs, now)
+      }
+    }
+    reads.values.minOfOrNull { it.checkAtMs }?.let(::wakeAt)
+    look()
   }
 
   fun answered(from: ThreadId, freshness: Freshness) {
-    if (from == thread) ended(if (freshness is Freshness.Stale || freshness is Freshness.Failed) End.Failed else End.Answered)
+    if (from in reads) end(from, if (freshness is Freshness.Stale || freshness is Freshness.Failed) End.Failed else End.Answered)
   }
 
-  /** The user opened [opened]. When it is the one being read, the answer on its way is now theirs. Any other read makes room. */
+  /** The user opened [opened]. When it is being read, the answer on its way is now theirs. Every other read makes room. */
   fun opened(opened: ThreadId) {
-    if (opened != thread) return stop()
-    thread = null
-    lane.leave(engine)
+    if (reads.remove(opened) != null) lane.leave()
+    stop()
   }
 
   fun stop() {
-    val stopped = thread ?: return
-    note(stopped, End.Stopped)
-    port.ended(stopped, caughtUp = false)
+    for (thread in reads.keys.toList()) end(thread, End.Stopped)
   }
 
   /** The host went back to an older copy of itself, whose events count from [at] again. */
@@ -135,39 +154,40 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
   }
 
   private fun began(next: ThreadId, cursor: Seq, now: Long) {
-    thread = next
-    through = cursor
-    storedBefore = port.stored(next)
-    startedAtMs = now
-    receivedBefore = lane.receivedBytes()
-    checkIn(now)
+    val read = Read(cursor, port.stored(next), now, lane.receivedBytes(), nextCheckAt(now, now))
+    reads[next] = read
+    wakeAt(read.checkAtMs)
     port.admitted(next)
   }
 
-  private fun checkIn(now: Long) {
-    checkAtMs = minOf(now + limits.giveUpMs, startedAtMs + limits.longestReadMs)
-    wakeAt(checkAtMs)
-  }
+  private fun nextCheckAt(startedAtMs: Long, now: Long): Long = minOf(now + limits.giveUpMs, startedAtMs + limits.longestReadMs)
 
-  private fun ended(end: End) {
-    val done = thread ?: return
-    note(done, end)
+  private fun end(done: ThreadId, end: End) {
+    val read = reads.remove(done) ?: return
+    lane.leave()
+    val now = port.elapsedMs
+    val before = asks[done]?.takeIf { it.stored == read.stored }?.fruitless ?: 0
+    asks[done] = Ask(read.through, read.stored, now, end, if (end == End.Answered) 0 else before + 1)
+    when (end) {
+      End.Answered -> {
+        fruitlessInARow = 0
+        nextLookAtMs = now
+      }
+      End.Failed -> nextLookAtMs = now + doubled(limits.hostRestMs, fruitlessInARow++, limits.longestHostRestMs)
+      End.Stopped -> Unit
+    }
     port.ended(done, caughtUp = end == End.Answered)
-    look()
   }
 
-  private fun note(done: ThreadId, end: End) {
-    val before = asks[done]?.takeIf { it.stored == storedBefore }?.fruitless ?: 0
-    asks[done] = Ask(through, storedBefore, port.elapsedMs, end, if (end == End.Answered) 0 else before + 1)
-    thread = null
-    lane.leave(engine)
+  private fun waitForRoom(now: Long) {
+    if (reads.isEmpty() || lane.isTouched()) wakeAt(now + lane.waitMs().coerceAtLeast(1))
   }
 
-  /** The list named a later event, so the copy is certainly old. Without that it is only not proven current. */
-  private fun isKnownBehind(candidate: Likely): Boolean = positions.named(candidate.thread) > port.stored(candidate.thread)
+  /** The list named a later event, or there is no copy at all. Otherwise a copy is only not proven current. */
+  private fun isKnownBehind(thread: ThreadId): Boolean = port.stored(thread).let { !it.isKnown || positions.named(thread) > it }
 
   /** When [candidate] should be asked for, or null while the stored copy is as new as the list. */
-  private fun dueAtMs(candidate: Likely): Long? {
+  private fun dueAtMs(candidate: Candidate): Long? {
     val last = asks[candidate.thread]
     val listed = positions.atMost(candidate.thread)
     val stored = port.stored(candidate.thread)
@@ -176,36 +196,41 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
     if (stored >= listed && !isFromBeforeTheRestart(stored)) return null
     return last.atMs +
       when (last.end) {
-        End.Answered -> if (candidate.works) lane.workingMs else limits.restingMs
-        End.Failed -> longer(lane.failedMs, last)
-        End.Stopped -> longer(lane.stoppedMs, last)
+        End.Answered -> if (candidate.works) lane.workingMs(candidate.thread in port.shown) else limits.restingMs
+        End.Failed -> doubled(lane.failedMs, last.fruitless - 1, limits.longestRetryMs)
+        End.Stopped -> doubled(lane.stoppedMs, last.fruitless - 1, limits.longestRetryMs)
       }
   }
 
   private fun isFromBeforeTheRestart(stored: Seq): Boolean = restartedAt.isKnown && stored > restartedAt
 
-  private fun longer(firstMs: Long, last: Ask): Long = minOf(firstMs shl minOf(last.fruitless - 1, MAX_DOUBLINGS), limits.longestRetryMs)
+  private fun doubled(firstMs: Long, times: Int, longestMs: Long): Long = minOf(firstMs shl minOf(times, MAX_DOUBLINGS), longestMs)
 
-  private fun likely(state: ShellState, asking: ChildAsks): List<Likely> {
-    val wanted = lane.threads
-    val first = ArrayList<Likely>(wanted + 1)
+  /** The threads worth a copy, in the order they should get one. */
+  private fun candidates(state: ShellState, asking: ChildAsks): List<Candidate> {
+    val active = ArrayList<Active>()
     val now = port.nowMs
     val patches = port.patches
     fun consider(held: ThreadSummary?, mine: List<RowPatch>) {
       val summary = mine.over(held?.takeIf(ThreadListPresenter::isListed)) ?: return
       if (port.isHeld(summary.id)) return
       val status = ThreadListPresenter.status(summary, now, asking.of(summary.id))
-      val waits = status in WAITS_FOR_USER
-      if (!waits && isPutAway(summary, now)) return
-      val candidate = Likely(summary.id, waits, isAtWork(summary), summary.updatedAt.epochMs)
-      val at = first.indexOfFirst(candidate::isBefore).let { if (it < 0) first.size else it }
-      if (at >= wanted) return
-      first.add(at, candidate)
-      if (first.size > wanted) first.removeAt(wanted)
+      if (status in WAITS_FOR_USER || !isPutAway(summary, now)) active += Active(summary, status)
     }
     state.threads.forEach { consider(it, patches[it.id.value].orEmpty()) }
     for ((id, mine) in patches) if (state.threads[id] == null) consider(null, mine)
-    return first
+    active.sortWith(LIKELIEST_FIRST)
+    val shown = port.shown
+    return active
+      .mapIndexed { index, it ->
+        val id = it.summary.id
+        val works = isAtWork(it.summary)
+        val place = if (index < limits.likely) Place.Likely else if (works || it.status in CALLS_FOR_USER) Place.Calls else if (id in shown) Place.Shown else Place.Rest
+        Candidate(id, place, works, isKnownBehind(id))
+      }
+      .sortedBy { it.place }
+      .take(lane.threads)
+      .sortedByDescending { it.isKnownBehind }
   }
 
   private fun isAtWork(summary: ThreadSummary): Boolean = summary.activityLive == true || summary.status.isActive || summary.backgroundTaskCount > 0
@@ -230,6 +255,8 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
   private companion object {
     const val NO_ALARM = -1L
     val WAITS_FOR_USER = setOf(RowStatus.Approval, RowStatus.Input, RowStatus.NeedsYou, RowStatus.Request)
+    val CALLS_FOR_USER = WAITS_FOR_USER + setOf(RowStatus.Done, RowStatus.Failed, RowStatus.Limited, RowStatus.Woke)
+    val LIKELIEST_FIRST = compareByDescending<Active> { it.status in WAITS_FOR_USER }.thenByDescending { it.summary.updatedAt.epochMs }
     const val MAX_DOUBLINGS = 20
   }
 }
