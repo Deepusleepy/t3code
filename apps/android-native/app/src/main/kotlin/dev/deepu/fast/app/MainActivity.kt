@@ -1,6 +1,7 @@
 package dev.deepu.fast.app
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -102,6 +103,12 @@ class MainActivity : ComponentActivity() {
       BundleCompat.getParcelableArrayList(savedInstanceState, STATE_SHARES, Bundle::class.java)?.forEach { Share.from(it)?.let(app.shares::offer) }
     }
     setContent { FastThemeProvider { CompositionLocalProvider(LocalPictures provides app.pictures) { FastAppRoot(app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow) } } }
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    enableEdgeToEdge()
+    window.setBackgroundDrawableResource(R.color.window_background)
   }
 
   private fun take(request: LaunchRequest) {

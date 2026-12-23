@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.activity.ComponentActivity
@@ -13,6 +14,7 @@ import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.NetworkEvent
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,14 +58,17 @@ class FastAppLifecycleTest {
 
   @Test
   @Config(sdk = [34], application = FastApp::class)
-  fun aSwitchToDarkModeRedrawsTheSystemBarIconsForTheNewTheme() {
+  fun aSwitchToDarkModeKeepsTheScreenAndRedrawsItsBarsAndBackground() {
     RuntimeEnvironment.setQualifiers("notnight")
     val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
     fun lightIcons() = screen.get().window.let { WindowCompat.getInsetsController(it, it.decorView).isAppearanceLightStatusBars }
     assertEquals(true, lightIcons())
+    val before = screen.get()
     val dark = Configuration(screen.get().resources.configuration).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
     screen.configurationChange(dark)
+    assertSame("the screen is not built again", before, screen.get())
     assertEquals("dark bars need light icons", false, lightIcons())
+    assertEquals(before.getColor(R.color.window_background), (before.window.decorView.background as ColorDrawable).color)
     screen.pause().stop().destroy()
   }
 
