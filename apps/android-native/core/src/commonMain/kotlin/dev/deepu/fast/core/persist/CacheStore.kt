@@ -44,7 +44,7 @@ sealed interface CacheChange {
   sealed interface Deletion : CacheChange
   val key: CacheKey
 
-  /** A complete resume base: its cursor, basis and blobs commit together. [paint] is the part shown first, or null when [resume] is small enough to be shown at once. */
+  /** A complete resume base: its cursor, basis and blobs commit together. [paint] is the part shown first, or null when it would be most of [resume], which is then shown whole. */
   class ThreadBase(override val owner: Owner, val thread: ThreadId, override val revision: Long, val basis: Blob, val seq: Long, val paint: Blob?, val resume: Blob) : CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
