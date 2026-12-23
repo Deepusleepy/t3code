@@ -234,8 +234,10 @@ internal class BlockParser(private val lines: List<String>, private val blockSta
     return count >= 3
   }
 
-  private fun isQuote(line: String, indent: Int = indentOf(line)): Boolean =
-    indent <= 3 && indent < line.length && line[indent] == '>'
+  private fun isQuote(line: String): Boolean {
+    val indent = indentOf(line)
+    return indent <= 3 && indent < line.length && line[indent] == '>'
+  }
 
   private fun stripQuote(line: String): String {
     val indent = indentOf(line)

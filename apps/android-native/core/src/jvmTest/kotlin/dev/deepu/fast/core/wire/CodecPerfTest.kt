@@ -124,14 +124,6 @@ private class CodecThreadStepper(private val threadId: ThreadId) {
       override fun exit(requestId: String, text: String, start: Int, end: Int) = Unit
 
       override fun defect(text: String, start: Int, end: Int) = Unit
-
-      override fun ping() = Unit
-
-      override fun pong() = Unit
-
-      override fun eof() = Unit
-
-      override fun unknown() = Unit
     }
 
   fun step(frame: String): ThreadState {
@@ -159,14 +151,6 @@ class CodecPerfTest {
         override fun exit(requestId: String, text: String, start: Int, end: Int) = Unit
 
         override fun defect(text: String, start: Int, end: Int) = Unit
-
-        override fun ping() = Unit
-
-        override fun pong() = Unit
-
-        override fun eof() = Unit
-
-        override fun unknown() = Unit
       },
     )
   }
@@ -182,14 +166,6 @@ class CodecPerfTest {
         override fun exit(requestId: String, text: String, start: Int, end: Int) = Unit
 
         override fun defect(text: String, start: Int, end: Int) = Unit
-
-        override fun ping() = Unit
-
-        override fun pong() = Unit
-
-        override fun eof() = Unit
-
-        override fun unknown() = Unit
       },
     )
   }

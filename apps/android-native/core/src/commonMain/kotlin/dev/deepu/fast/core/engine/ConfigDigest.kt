@@ -204,50 +204,6 @@ object ConfigDigest {
       vEnd[b] = tve
     }
 
-    private fun compareEntries(a: Int, b: Int): Int {
-      val sa = kStart[a]
-      val sb = kStart[b]
-      if (sa >= 0 && sb >= 0) {
-        val src = text
-        val la = kEnd[a] - sa
-        val lb = kEnd[b] - sb
-        val n = if (la < lb) la else lb
-        var i = 0
-        while (i < n) {
-          val diff = src[sa + i].code - src[sb + i].code
-          if (diff != 0) return diff
-          i++
-        }
-        return la - lb
-      }
-      val keyA = if (sa < 0) syntheticKey(sa) else null
-      val keyB = if (sb < 0) syntheticKey(sb) else null
-      if (keyA != null && keyB != null) return keyA.compareTo(keyB)
-      val src = text
-      if (keyA != null) {
-        val la = keyA.length
-        val lb = kEnd[b] - sb
-        val n = if (la < lb) la else lb
-        var i = 0
-        while (i < n) {
-          val diff = keyA[i].code - src[sb + i].code
-          if (diff != 0) return diff
-          i++
-        }
-        return la - lb
-      }
-      val la = kEnd[a] - sa
-      val lb = keyB!!.length
-      val n = if (la < lb) la else lb
-      var i = 0
-      while (i < n) {
-        val diff = src[sa + i].code - keyB[i].code
-        if (diff != 0) return diff
-        i++
-      }
-      return la - lb
-    }
-
     private fun sortFrame(from: Int, to: Int) {
       val count = to - from
       if (count <= 1) return
@@ -327,9 +283,9 @@ object ConfigDigest {
       var high = hi
       while (high - low > 16) {
         val mid = (low + high) ushr 1
-        if (compareEntries(mid, low) < 0) swapEntries(mid, low)
-        if (compareEntries(high, low) < 0) swapEntries(high, low)
-        if (compareEntries(mid, high) < 0) swapEntries(mid, high)
+        if (compareKeyWithEntry(kStart[mid], kEnd[mid], low) < 0) swapEntries(mid, low)
+        if (compareKeyWithEntry(kStart[high], kEnd[high], low) < 0) swapEntries(high, low)
+        if (compareKeyWithEntry(kStart[mid], kEnd[mid], high) < 0) swapEntries(mid, high)
         val pivotKs = kStart[high]
         val pivotKe = kEnd[high]
         var i = low - 1
@@ -364,18 +320,6 @@ object ConfigDigest {
       var h = hash
       h = (h xor (code and 0xFF).toLong()) * FNV_PRIME
       h = (h xor ((code ushr 8) and 0xFF).toLong()) * FNV_PRIME
-      hash = h
-    }
-
-    private fun feedSlice(start: Int, end: Int) {
-      val src = text
-      var h = hash
-      var i = start
-      while (i < end) {
-        val code = src[i++].code
-        h = (h xor (code and 0xFF).toLong()) * FNV_PRIME
-        h = (h xor ((code ushr 8) and 0xFF).toLong()) * FNV_PRIME
-      }
       hash = h
     }
 

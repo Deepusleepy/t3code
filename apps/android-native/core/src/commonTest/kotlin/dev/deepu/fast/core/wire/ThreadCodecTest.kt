@@ -6,6 +6,7 @@ import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ThreadEvent
 import dev.deepu.fast.core.domain.ThreadStreamValue
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.testing.Golden
@@ -123,7 +124,7 @@ class ThreadCodecTest {
   fun malformedTimestampIsCarriedNotFatal() {
     val odd = event("events/A-run.created").replacing("event", "occurredAt", value = "yesterday")
     val value = assertIs<ThreadStreamValue.Event>(decodeThread(odd.toString()))
-    assertTrue(value.event.meta.occurredAt.isMalformed)
+    assertEquals(Timestamp.MALFORMED, value.event.meta.occurredAt.epochMs)
   }
   @Test
   fun liveRequestCapabilityKeepsWhetherTheProviderTakesFeedback() {

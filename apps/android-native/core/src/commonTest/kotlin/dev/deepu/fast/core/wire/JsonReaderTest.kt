@@ -106,8 +106,8 @@ class JsonReaderTest {
     assertEquals(0, read("\"1970-01-01T00:00:00.000Z\"").epochMs)
     assertEquals(Timestamp.None, read("null"))
     assertFalse(read("null").isPresent)
-    assertTrue(read("\"yesterday\"").isMalformed)
-    assertTrue(read("\"2026-13-45T99:00:00Z\"").isMalformed)
+    assertEquals(Timestamp.MALFORMED, read("\"yesterday\"").epochMs)
+    assertEquals(Timestamp.MALFORMED, read("\"2026-13-45T99:00:00Z\"").epochMs)
     assertFalse(read("\"yesterday\"").isPresent)
   }
 

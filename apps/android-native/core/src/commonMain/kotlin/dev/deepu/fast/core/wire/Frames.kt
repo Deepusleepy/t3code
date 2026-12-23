@@ -28,13 +28,13 @@ interface FrameSink {
   /** `text[start, end)` is the raw `defect` value, or empty when the frame carried none. */
   fun defect(text: String, start: Int, end: Int)
 
-  fun ping()
+  fun ping() = Unit
 
-  fun pong()
+  fun pong() = Unit
 
-  fun eof()
+  fun eof() = Unit
 
-  fun unknown()
+  fun unknown() = Unit
 }
 
 /**

@@ -267,7 +267,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val contentPatch = isContentPatch(changes, allFast, state)
     if (inPlace) {
       if (contentPatch && patchesInline(state!!)) {
-        if (hasCredit) return patch(view, leased = true)?.let(PresentStep::Publish) ?: PresentStep.Unchanged
+        if (hasCredit) return patch(view)?.let(PresentStep::Publish) ?: PresentStep.Unchanged
         return PresentStep.Unchanged
       }
       if (!contentPatch) needsDerive = true
@@ -279,7 +279,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       windowMoved = false
       model = applyWindow(view)
     }
-    if (dirtyCount > 0 && hasCredit) model = patch(view, leased = true) ?: model
+    if (dirtyCount > 0 && hasCredit) model = patch(view) ?: model
     if (needsDerive) model = present(view, receipts, project, refusals, family)
     return model?.let(PresentStep::Publish) ?: PresentStep.Unchanged
   }
@@ -300,7 +300,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return true
   }
 
-  private fun patch(view: ThreadView, leased: Boolean): ThreadModel? {
+  private fun patch(view: ThreadView): ThreadModel? {
     val state = view.state ?: return null.also { needsDerive = true }
     val prior = last ?: return null.also { needsDerive = true }
     var next = rows
@@ -318,7 +318,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           }
           if (row.text === item.text) continue
           val key = row.key
-          val blocks = window.patched(key, item.text, leased && window.isWanted(key))
+          val blocks = window.patched(key, item.text, window.isWanted(key))
           next = next.set(position, row.withPatched(item.text, blocks))
           if (window.exceedsCap()) next = window.refit(next, index)
         }
