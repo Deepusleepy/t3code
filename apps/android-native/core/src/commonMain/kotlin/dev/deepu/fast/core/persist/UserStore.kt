@@ -378,7 +378,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun dropThreadActions(ids: List<String>) = onStore { exec("DELETE FROM kept_actions WHERE id IN (${ids.joinToString { "?" }})", *ids.toTypedArray()) }
 
-  internal suspend fun launchDrafts(): List<StoredLaunchDraft> = onStore { launchDrafts() }
 
   /** Stores [draft], and in the same commit that the text of each of [shares] is in it. */
   internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, shares: Set<String> = emptySet()) =

@@ -572,12 +572,8 @@ private constructor(
             owner.deliverPreparedPaint(prev)
             return
           }
-          MISS -> {
-            owner.deliverPaint(null)
-            return
-          }
           else -> {
-            owner.preloadPaint()
+            owner.deliverPaint(null)
             return
           }
         }

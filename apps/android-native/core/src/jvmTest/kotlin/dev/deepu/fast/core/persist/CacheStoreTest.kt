@@ -80,6 +80,26 @@ class CacheStoreTest {
       assertEquals(StoredPart(shown, null), s.cache.paint(s.owner, thread, ::StoredPart))
       assertNull(s.cache.resumeBase(s.owner, thread))
       assertNull(s.cache.manifest(s.owner, thread)?.seq)
+      assertEquals(shown.size.toLong(), s.cache.manifest(s.owner, thread)?.bytes)
+    }
+    s.storage.close()
+  }
+
+  @Test
+  fun aNewerBaseStillWaitingForTheDiskIsShownWhenItCannotBeResumed() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 40, paint = null, resume = bytes(4)))
+    s.cache.submit(base(s.owner, t2, revision = 1, seq = 40, paint = bytes(5), resume = bytes(6)))
+    s.cache.flush()
+    s.cache.submit(base(s.owner, t1, revision = 2, seq = 41, paint = null, resume = sized(3, 7)))
+    s.cache.submit(base(s.owner, t2, revision = 2, seq = 41, paint = sized(2, 8), resume = bytes(9)))
+    s.cache.submit(base(s.owner, t3, revision = 2, seq = 41, paint = null, resume = bytes(10)))
+    for (revision in 3L..4L) for (thread in listOf(t1, t2, t3)) s.cache.submit(CacheChange.ThreadUnresumable(s.owner, thread, revision))
+    s.cache.flush()
+    for ((thread, shown) in listOf(t1 to sized(3, 7), t2 to sized(2, 8), t3 to bytes(10))) {
+      assertEquals(StoredPart(shown, null), s.cache.paint(s.owner, thread, ::StoredPart))
+      assertNull(s.cache.resumeBase(s.owner, thread))
+      assertEquals(shown.size.toLong(), s.cache.manifest(s.owner, thread)?.bytes)
     }
     s.storage.close()
   }

@@ -49,8 +49,8 @@ sealed interface CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
-  /** The base can no longer be resumed from: its cursor goes and what it shows first stays. */
-  class ThreadUnresumable(override val owner: Owner, val thread: ThreadId, override val revision: Long) : CacheChange {
+  /** The base can no longer be resumed from: its cursor goes and what it shows first stays. [shown] comes from a newer base that had not reached disk yet; without it the stored one stays. */
+  class ThreadUnresumable(override val owner: Owner, val thread: ThreadId, override val revision: Long, internal val shown: Blob? = null) : CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
@@ -183,6 +183,8 @@ private constructor(
         "CREATE TRIGGER thread_rows_follow_meta AFTER DELETE ON thread_meta BEGIN DELETE FROM thread_paint WHERE env = old.env AND gen = old.gen AND thread = old.thread; DELETE FROM thread_resume WHERE env = old.env AND gen = old.gen AND thread = old.thread; END",
       )
 
+    private const val REPLACE_PAINT =
+      "INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint"
     private const val STALE = 0
     internal const val WAL_KEPT_BYTES = 1L shl 20
     private const val SCHEMA_OBJECTS = "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('thread_meta', 'thread_paint', 'thread_resume', 'shell_cache', 'thread_rows_follow_meta')"
@@ -468,9 +470,16 @@ private constructor(
       tombstones += key
       if (tombstones.size > MAX_TOMBSTONES) tombstones.remove(tombstones.first())
     }
-    pending[key] = change
+    pending[key] = if (change is CacheChange.ThreadUnresumable) change.keepingShown(queued) else change
     return true
   }
+
+  private fun CacheChange.ThreadUnresumable.keepingShown(queued: CacheChange?): CacheChange.ThreadUnresumable =
+    when (queued) {
+      is CacheChange.ThreadBase -> CacheChange.ThreadUnresumable(owner, thread, revision, queued.paint ?: queued.resume)
+      is CacheChange.ThreadUnresumable -> CacheChange.ThreadUnresumable(owner, thread, revision, queued.shown)
+      else -> this
+    }
 
   private fun boundFences() {
     if (accepted.size <= MAX_FENCES) return
@@ -519,7 +528,7 @@ private constructor(
     lowerStaleFlag()
     for ((env, belowGen) in retiring) if (unfinishedRetirements[env] == belowGen) unfinishedRetirements.remove(env)
     unfinishedDeletions.clear()
-    for ((key, change) in pending) if (change is CacheChange.ThreadBase) tombstones -= key
+    for ((key, change) in pending) if (change is CacheChange.ThreadBase || change is CacheChange.ThreadUnresumable && change.shown != null) tombstones -= key
     publishDeletions()
     for (event in written) events.emit(event)
     return null
@@ -572,7 +581,7 @@ private constructor(
       is CacheChange.ThreadBase -> {
         val thread = change.thread.value
         if (change.paint == null) exec("DELETE FROM thread_paint WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
-        else exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, change.paint)
+        else exec(REPLACE_PAINT, env, gen, thread, change.paint)
         exec("INSERT INTO thread_resume(env, gen, thread, basis, resume) VALUES (?, ?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET basis = excluded.basis, resume = excluded.resume", env, gen, thread, change.basis, change.resume)
         exec(
           "INSERT INTO thread_meta(env, gen, thread, seq, paint_bytes, resume_bytes) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET seq = excluded.seq, paint_bytes = excluded.paint_bytes, resume_bytes = excluded.resume_bytes",
@@ -581,9 +590,16 @@ private constructor(
       }
       is CacheChange.ThreadUnresumable -> {
         val thread = change.thread.value
-        exec("INSERT OR IGNORE INTO thread_paint(env, gen, thread, paint) SELECT env, gen, thread, resume FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
+        if (change.shown == null) exec("INSERT OR IGNORE INTO thread_paint(env, gen, thread, paint) SELECT env, gen, thread, resume FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
+        else {
+          exec(REPLACE_PAINT, env, gen, thread, change.shown)
+          exec("INSERT OR IGNORE INTO thread_meta(env, gen, thread) VALUES (?, ?, ?)", env, gen, thread)
+        }
         exec("DELETE FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
-        exec("UPDATE thread_meta SET seq = NULL, paint_bytes = COALESCE(paint_bytes, resume_bytes), resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
+        exec(
+          "UPDATE thread_meta SET seq = NULL, paint_bytes = (SELECT length(paint) FROM thread_paint p WHERE p.env = thread_meta.env AND p.gen = thread_meta.gen AND p.thread = thread_meta.thread), resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?",
+          env, gen, thread,
+        )
       }
       is CacheChange.ThreadDeleted -> deleteThread(change.owner, change.thread)
       is CacheChange.Shell ->
