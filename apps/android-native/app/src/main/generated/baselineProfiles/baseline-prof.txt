@@ -17321,7 +17321,6 @@ SPLdev/deepu/fast/core/engine/ConfigDigest;-><init>()V
 SPLdev/deepu/fast/core/engine/ConfigDigest;->ofConfigJson(Ljava/lang/String;IIZ)Ljava/lang/String;
 Ldev/deepu/fast/core/engine/ConfigDigest$Hasher;
 SPLdev/deepu/fast/core/engine/ConfigDigest$Hasher;-><init>(Ljava/lang/String;II)V
-SPLdev/deepu/fast/core/engine/ConfigDigest$Hasher;->compareEntries(II)I
 SPLdev/deepu/fast/core/engine/ConfigDigest$Hasher;->compareKeyWithEntry(III)I
 SPLdev/deepu/fast/core/engine/ConfigDigest$Hasher;->copyEntry(II)V
 SPLdev/deepu/fast/core/engine/ConfigDigest$Hasher;->feedChar(C)V
@@ -19235,12 +19234,9 @@ PLdev/deepu/fast/core/lane/wire/BranchList$Companion;-><init>(Lkotlin/jvm/intern
 PLdev/deepu/fast/core/lane/wire/BranchList$Companion;->read(Ldev/deepu/fast/core/wire/JsonReader;)Ldev/deepu/fast/core/lane/wire/BranchList;
 PLdev/deepu/fast/core/lane/wire/BranchList$Keys;-><clinit>()V
 PLdev/deepu/fast/core/lane/wire/BranchList$Keys;-><init>()V
-PLdev/deepu/fast/core/lane/wire/BranchQuery;-><clinit>()V
 PLdev/deepu/fast/core/lane/wire/BranchQuery;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;)V
 PLdev/deepu/fast/core/lane/wire/BranchQuery;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/lane/wire/BranchQuery;->write(Ljava/lang/StringBuilder;)V
-PLdev/deepu/fast/core/lane/wire/BranchQuery$Companion;-><init>()V
-PLdev/deepu/fast/core/lane/wire/BranchQuery$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/lane/wire/BranchRef;-><clinit>()V
 PLdev/deepu/fast/core/lane/wire/BranchRef;-><init>(Ljava/lang/String;ZZLjava/lang/Boolean;)V
 PLdev/deepu/fast/core/lane/wire/BranchRef;->getCurrent()Z
@@ -19413,11 +19409,8 @@ SPLdev/deepu/fast/core/lane/wire/ProviderStatus$Companion;->read(Ldev/deepu/fast
 Ldev/deepu/fast/core/lane/wire/ProviderStatus$Tokens;
 SPLdev/deepu/fast/core/lane/wire/ProviderStatus$Tokens;-><clinit>()V
 SPLdev/deepu/fast/core/lane/wire/ProviderStatus$Tokens;-><init>()V
-PLdev/deepu/fast/core/lane/wire/ReadProjectFile;-><clinit>()V
 PLdev/deepu/fast/core/lane/wire/ReadProjectFile;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;)V
 PLdev/deepu/fast/core/lane/wire/ReadProjectFile;->write(Ljava/lang/StringBuilder;)V
-PLdev/deepu/fast/core/lane/wire/ReadProjectFile$Companion;-><init>()V
-PLdev/deepu/fast/core/lane/wire/ReadProjectFile$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 Ldev/deepu/fast/core/lane/wire/RuntimeMode;
 SPLdev/deepu/fast/core/lane/wire/RuntimeMode;->$values()[Ldev/deepu/fast/core/lane/wire/RuntimeMode;
 SPLdev/deepu/fast/core/lane/wire/RuntimeMode;-><clinit>()V
@@ -19442,8 +19435,6 @@ PLdev/deepu/fast/core/markdown/BlockParser;->indentOf(Ljava/lang/String;)I
 PLdev/deepu/fast/core/markdown/BlockParser;->isBlank(Ljava/lang/String;)Z
 PLdev/deepu/fast/core/markdown/BlockParser;->isClosingFence(Ljava/lang/String;Ldev/deepu/fast/core/markdown/BlockParser$Fence;)Z
 PLdev/deepu/fast/core/markdown/BlockParser;->isListMarker(Ljava/lang/String;IZ)Z
-PLdev/deepu/fast/core/markdown/BlockParser;->isQuote$default(Ldev/deepu/fast/core/markdown/BlockParser;Ljava/lang/String;IILjava/lang/Object;)Z
-PLdev/deepu/fast/core/markdown/BlockParser;->isQuote(Ljava/lang/String;I)Z
 PLdev/deepu/fast/core/markdown/BlockParser;->isThematicBreak$default(Ldev/deepu/fast/core/markdown/BlockParser;Ljava/lang/String;IILjava/lang/Object;)Z
 PLdev/deepu/fast/core/markdown/BlockParser;->isThematicBreak(Ljava/lang/String;I)Z
 PLdev/deepu/fast/core/markdown/BlockParser;->listMarker$default(Ldev/deepu/fast/core/markdown/BlockParser;Ljava/lang/String;IILjava/lang/Object;)Ldev/deepu/fast/core/markdown/ListMarker;
@@ -21203,7 +21194,6 @@ PLdev/deepu/fast/core/present/ThreadPresenter;->markDirty(IILjava/lang/String;)V
 PLdev/deepu/fast/core/present/ThreadPresenter;->note(Ldev/deepu/fast/core/domain/ThreadStreamValue$TextDelta;Ldev/deepu/fast/core/domain/RecordMap;)V
 PLdev/deepu/fast/core/present/ThreadPresenter;->noteMessage(Ljava/lang/String;Ljava/lang/String;I)V
 PLdev/deepu/fast/core/present/ThreadPresenter;->older(Ldev/deepu/fast/core/domain/ThreadState;)Ldev/deepu/fast/core/present/OlderHistory;
-PLdev/deepu/fast/core/present/ThreadPresenter;->patch(Ldev/deepu/fast/core/engine/ThreadView;Z)Ldev/deepu/fast/core/present/ThreadModel;
 PLdev/deepu/fast/core/present/ThreadPresenter;->patchesInline(Ldev/deepu/fast/core/domain/ThreadState;)Z
 PLdev/deepu/fast/core/present/ThreadPresenter;->paused(Ldev/deepu/fast/core/domain/ThreadState;)Ljava/util/Set;
 PLdev/deepu/fast/core/present/ThreadPresenter;->pending(Ldev/deepu/fast/core/domain/ThreadState;Ljava/util/Collection;ZLjava/util/Set;)Ldev/deepu/fast/core/present/ThreadPresenter$Pending;
