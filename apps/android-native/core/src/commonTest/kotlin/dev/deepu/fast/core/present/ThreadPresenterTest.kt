@@ -25,6 +25,7 @@ import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.derive.TypedFeed
@@ -100,7 +101,7 @@ class ThreadPresenterTest {
   }
 
   private fun sent(operation: String, messageId: String, createdAtMs: Long, status: ReceiptStatus = ReceiptStatus.Saved) =
-    Receipt(OperationId(operation), ThreadId("t1"), OperationKind.Message(messageId, "hi $operation", MessageShown(MessageId(messageId), "hi $operation", emptyList(), SendTarget.Queue, createdAtMs)), status)
+    Receipt(OperationId(operation), ThreadId("t1"), OperationKind.Message(messageId, "hi $operation", MessageShown(MessageId(messageId), "hi $operation", emptyList(), SendMode.Queue, createdAtMs)), status)
 
   @Test
   fun twoOperationsWithOneMessageIdShowOneRowAndTheLaterIsDiscardOnly() {

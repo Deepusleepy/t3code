@@ -5,7 +5,7 @@ import dev.deepu.fast.core.engine.blob.ThreadBlob
 import dev.deepu.fast.core.engine.blob.Out
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.engine.WireSession
-import dev.deepu.fast.core.present.SendTarget
+import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.MessageId
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
@@ -185,7 +185,7 @@ class OutboxTest {
     assertEquals(1, dispatches(host).size)
     assertEquals(listOf("hi"), ledger.texts())
     val messageId = json(first.operation.payload).string("messageId")!!
-    val shown = MessageShown(MessageId(messageId), "hi", emptyList(), SendTarget.Auto, first.operation.createdAtMs)
+    val shown = MessageShown(MessageId(messageId), "hi", emptyList(), SendMode.Auto, first.operation.createdAtMs)
     assertEquals(OperationKind.Message(messageId, "hi", shown), rig.outbox.receipts.value.getValue(id).kind)
   }
 

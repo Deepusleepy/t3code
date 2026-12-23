@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.markdown.MdBlock
+import dev.deepu.fast.core.outbox.SendMode
 
 /**
  * One render-ready transcript row. [key] is stable across updates and is the list item key. Keys are unique within one
@@ -234,21 +235,11 @@ sealed interface Delivery {
 
   /** What the stored command will do, and to which reply. */
   @ConsistentCopyVisibility
-  data class Pending internal constructor(val operation: OperationModel, val target: SendTarget, val targetLabel: String?) : Delivery
+  data class Pending internal constructor(val operation: OperationModel, val mode: SendMode, val targetLabel: String?) : Delivery
 }
 
 /** [sentAs] is the place this file had in its message as sent, while the message surely still holds the same files in the same places. */
 data class AttachmentChip(val id: String, val name: String, val mimeType: String, val isImage: Boolean, val sizeBytes: Long, val sentAs: Int? = null)
-
-sealed interface SendTarget {
-  data object Auto : SendTarget
-
-  data object Queue : SendTarget
-
-  data class Steer(val run: RunId) : SendTarget
-
-  data class Restart(val run: RunId) : SendTarget
-}
 
 /** [preview] is what a collapsed row shows: the first [PREVIEW_CHARS] of the text, cut back to a break. */
 class ReasoningRow(

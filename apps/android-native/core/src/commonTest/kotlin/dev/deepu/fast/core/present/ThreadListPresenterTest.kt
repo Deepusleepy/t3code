@@ -14,6 +14,7 @@ import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
@@ -78,7 +79,7 @@ class ThreadListPresenterTest {
 
   private fun ShellState.with(id: String, change: (ThreadSummary) -> ThreadSummary): ShellState = copy(threads = threads.put(id, change(threads[id]!!)))
 
-  private fun message(thread: String, status: ReceiptStatus) = Receipt(OperationId("op-$thread-$status"), ThreadId(thread), OperationKind.Message("m-$thread", "hi", MessageShown(MessageId("m-$thread"), "hi", emptyList(), SendTarget.Auto, 0)), status)
+  private fun message(thread: String, status: ReceiptStatus) = Receipt(OperationId("op-$thread-$status"), ThreadId(thread), OperationKind.Message("m-$thread", "hi", MessageShown(MessageId("m-$thread"), "hi", emptyList(), SendMode.Auto, 0)), status)
 
   @Test
   fun listRowsKeepSameTitledThreadsApartAndSection() {

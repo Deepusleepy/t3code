@@ -28,6 +28,7 @@ import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.derive.Activity
@@ -685,7 +686,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       }
       val shown = entry.shown
       val operation = if (blocked) entry.operation.copy(canRetry = false) else entry.operation
-      val pending = Delivery.Pending(operation, shown.target, label(state, shown.target))
+      val pending = Delivery.Pending(operation, shown.mode, label(state, shown.mode))
       rows.add(UserMessageRow(null, shown.messageId, shown.text, shown.attachments, shown.createdAtMs, pending))
     }
     return Pending(rows, others ?: emptyList())
@@ -697,12 +698,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return state.runs[run.value] != null
   }
 
-  private fun label(state: ThreadState?, target: SendTarget): String? {
+  private fun label(state: ThreadState?, mode: SendMode): String? {
     val run =
-      when (target) {
-        is SendTarget.Steer -> target.run
-        is SendTarget.Restart -> target.run
-        SendTarget.Auto, SendTarget.Queue -> return null
+      when (mode) {
+        is SendMode.Steer -> mode.run
+        is SendMode.Restart -> mode.run
+        SendMode.Auto, SendMode.Queue -> return null
       }
     val started = state?.runs?.get(run.value) ?: return null
     val text = state.messages[started.userMessageId.value]?.text?.toString() ?: return null

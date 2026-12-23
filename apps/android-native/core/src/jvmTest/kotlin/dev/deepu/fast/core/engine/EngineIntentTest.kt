@@ -11,7 +11,6 @@ import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.present.UserMessageRow
-import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
@@ -793,7 +792,7 @@ class EngineIntentTest {
     rig.pass(10)
     assertFalse(first.isCompleted)
     assertEquals(listOf("queued", "queued"), pendingRows().map { it.text }, "each tap shows its row before storage answers")
-    assertEquals(SendTarget.Queue, (pendingRows().first().delivery as? Delivery.Pending)?.target)
+    assertEquals(SendMode.Queue, (pendingRows().first().delivery as? Delivery.Pending)?.mode)
     rig.disk.release()
     rig.pass(100)
     val stored = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(first.await()).result).operation.id
@@ -834,8 +833,8 @@ class EngineIntentTest {
     val row = rows.single()
     val pending = assertIs<Delivery.Pending>(row.delivery)
     assertEquals("steer_active", mode.string("type"))
-    assertEquals(SendTarget.Steer(RunId(assertNotNull(mode.string("targetRunId")))), pending.target)
-    assertEquals(SendTarget.Steer(r1), pending.target)
+    assertEquals(SendMode.Steer(RunId(assertNotNull(mode.string("targetRunId")))), pending.mode)
+    assertEquals(SendMode.Steer(r1), pending.mode)
     assertEquals(steer to OperationPhase.Rejected, pending.operation.id to pending.operation.phase, "the host refused it before the re-pair, and the screen still says so")
     assertEquals("faster\nplease", row.text)
     assertEquals(listOf(AttachmentChip("f1", "shot.png", "image/png", isImage = true, sizeBytes = 2_048, sentAs = 0)), row.attachments)
