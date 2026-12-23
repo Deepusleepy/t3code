@@ -25,6 +25,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,7 +45,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.PerfMarksList
@@ -85,6 +85,7 @@ import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.flow.StateFlow
 
 @Immutable
 sealed interface HomeItem {
@@ -143,9 +144,11 @@ fun homeItems(list: ThreadListModel, expandedShelves: Set<String>, settledLimit:
 private fun HomeItem.ticks(): Boolean =
   this is HomeItem.Thread && !slim && (row.status == RowStatus.Working || row.status == RowStatus.Preparing || row.status == RowStatus.Waiting)
 
+/** The thread list. While not [shown] it stays built and takes in nothing, and the frame that shows it again has everything that came meanwhile. */
 @Composable
 fun HomeScreen(
   core: T3Core,
+  shown: Boolean,
   warm: WarmHandles,
   listState: LazyListState,
   onOpen: (ThreadRef) -> Unit,
@@ -160,10 +163,11 @@ fun HomeScreen(
   val theme = Fast.theme
   val shownThreads = remember(core) { ShownThreads(core.threads) }
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  LaunchedEffect(shownThreads, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { shownThreads.follow() } }
+  remember(shownThreads, shown) { if (shown) shownThreads.catchUp() }
+  if (shown) LaunchedEffect(shownThreads, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { shownThreads.follow() } }
   val list = shownThreads.model
-  val notStarted by core.unsent.collectAsStateWithLifecycle()
-  var menu by remember { mutableStateOf<OpenMenu?>(null) }
+  val notStarted = core.unsent.valueWhile(shown)
+  var menu by remember(shown) { mutableStateOf<OpenMenu?>(null) }
   val openMenu: (ThreadRef) -> Unit = remember(core) { { ref -> menu = OpenMenu(ref, core.choices(ref), MenuStep.Choose) } }
   val swipes = remember(core, shownThreads) { RowSwipes(core, shownThreads) { ref, choices, step -> menu = OpenMenu(ref, choices, step) } }
   val act: (ThreadRef, ThreadCommand) -> Boolean =
@@ -175,8 +179,8 @@ fun HomeScreen(
         asksFirst || core.perform(ref, command, choices) != null
       }
     }
-  val shrink = rememberBarShrink()
-  val environments by core.environments.collectAsState()
+  val shrink = key(shown) { rememberBarShrink() }
+  val environments = core.environments.valueWhile(shown)
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val settledExpanded = ThreadListSection.Settled.name in shelves.value
@@ -194,7 +198,7 @@ fun HomeScreen(
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   val overBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (environments.isEmpty()) 0.dp else theme.size.navBar + theme.space.unit * 2
   CompositionLocalProvider(LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
-    ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
+    ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
           AppBar(
@@ -234,7 +238,7 @@ fun HomeScreen(
                     is HomeItem.Thread -> {
                       val row = item.row
                       val menuOnPress = if (row.onHost) openMenu else null
-                      val touch = Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes)
+                      val touch = remember(row, menuOnPress, act, swipes) { Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes) }
                       if (item.slim) ThreadSlimRow(row, warm, openThread, touch, menuOnPress) else ThreadCardRow(row, warm, openThread, touch, menuOnPress)
                     }
                     is HomeItem.Shelf ->
@@ -256,7 +260,7 @@ fun HomeScreen(
               verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
               horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-              HomeBar(core, unsent, onTryShareAgain)
+              if (shown) HomeBar(core, unsent, onTryShareAgain)
               if (environments.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3), verticalAlignment = Alignment.CenterVertically) {
                   Box(Modifier.weight(1f)) {
@@ -300,6 +304,16 @@ fun HomeScreen(
     }
   }
 }
+
+/** The newest value while [shown], and the last one seen otherwise. */
+@Composable
+private fun <T> StateFlow<T>.valueWhile(shown: Boolean): T {
+  val seen = remember(this) { Seen(value) }
+  if (shown) seen.value = collectAsState().value
+  return seen.value
+}
+
+private class Seen<T>(var value: T)
 
 @Immutable
 private class OpenMenu(val ref: ThreadRef, val choices: ThreadChoices?, val first: MenuStep)
