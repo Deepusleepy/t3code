@@ -120,7 +120,7 @@ fun MarkdownBlock(block: MdBlock, palette: MdPalette, cut: CutBlock? = null) {
   when (block) {
     is MdParagraph -> InlineText(block.text, palette, Fast.type.body)
     is MdHeading -> Heading(block, palette)
-    is MdCode -> CodeBlock(block, palette, cut)
+    is MdCode -> CodeBlock(block, palette, sideways = cut?.sideways ?: rememberScrollState())
     is MdList -> MdListView(block, palette)
     is MdQuote -> Quote(block, palette)
     is MdTable -> Table(block, palette, sideways = cut?.sideways ?: rememberScrollState())
@@ -189,7 +189,7 @@ fun highlighted(code: String, spans: List<CodeSpan>, syntax: SyntaxColors): Anno
 }
 
 @Composable
-private fun CodeBlock(block: MdCode, palette: MdPalette, cut: CutBlock?) {
+private fun CodeBlock(block: MdCode, palette: MdPalette, sideways: ScrollState) {
   val theme = Fast.theme
   val shape = theme.radius.codeShape
   Column(
@@ -199,7 +199,7 @@ private fun CodeBlock(block: MdCode, palette: MdPalette, cut: CutBlock?) {
       .border(theme.size.hairline, palette.rule, shape)
   ) {
     CodeHeader(block, palette)
-    CodeText(block, palette, Modifier.padding(theme.space.codePad), cut)
+    CodeText(block, palette, Modifier.padding(theme.space.codePad), sideways)
   }
 }
 
@@ -237,11 +237,10 @@ private fun CodeHeader(block: MdCode, palette: MdPalette) {
 }
 
 @Composable
-private fun CodeText(block: MdCode, palette: MdPalette, padding: Modifier, cut: CutBlock?) {
+private fun CodeText(block: MdCode, palette: MdPalette, codeModifier: Modifier, sideways: ScrollState) {
   val theme = Fast.theme
   val style = theme.type.code
-  val codeModifier = if (cut == null) padding else Modifier.sharesWidth(cut).then(padding)
-  Box(Modifier.fillMaxWidth().horizontalScroll(cut?.sideways ?: rememberScrollState())) {
+  Box(Modifier.fillMaxWidth().horizontalScroll(sideways)) {
     if (block.highlights.isEmpty()) {
       BasicText(block.code, codeModifier, style = style, color = { palette.codeText }, softWrap = false)
     } else {
@@ -256,7 +255,7 @@ private fun CodeText(block: MdCode, palette: MdPalette, padding: Modifier, cut: 
 class CutBlock {
   val sideways = ScrollState(0)
 
-  /** The code's width in every piece. It only grows: a narrower piece would pull the shared scroll back. */
+  /** The code's width in every piece of a finished block. It only grows: a narrower piece would pull the shared scroll back. */
   internal var codeWidth by mutableIntStateOf(0)
     private set
 
@@ -264,7 +263,7 @@ class CutBlock {
   private var measured = WeakReference<MdBlock>(null)
 
   internal fun widen(width: Int) {
-    if (width > codeWidth) codeWidth = width
+    codeWidth = width.coerceIn(codeWidth, WIDEST_MINIMUM)
   }
 
   internal fun measureOnce(whole: MdBlock, measure: () -> Unit) {
@@ -273,6 +272,9 @@ class CutBlock {
     measured = WeakReference(whole)
   }
 }
+
+/** Compose refuses a larger minimum width. */
+private const val WIDEST_MINIMUM = 262_142
 
 private fun Modifier.sharesWidth(cut: CutBlock): Modifier =
   layout { measurable, constraints ->
@@ -316,8 +318,8 @@ private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: M
     CodeText(
       part,
       palette,
-      Modifier.padding(start = pad, end = pad, top = if (piece.part == 0) pad else 0.dp, bottom = if (piece.ends) pad else 0.dp),
-      cut,
+      Modifier.sharesWidth(cut).padding(start = pad, end = pad, top = if (piece.part == 0) pad else 0.dp, bottom = if (piece.ends) pad else 0.dp),
+      cut.sideways,
     )
     if (piece.hidden > 0) {
       Txt("${"%,d".format(piece.hidden)} more characters on this line. Copy has them all.", theme.type.label, palette.codeLabel, Modifier.padding(start = pad, end = pad, bottom = pad))

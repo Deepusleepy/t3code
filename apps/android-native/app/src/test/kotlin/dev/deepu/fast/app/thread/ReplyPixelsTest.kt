@@ -95,34 +95,59 @@ class ReplyPixelsTest {
   @Test
   fun codeScrolledSidewaysStaysThereWhenTheReplyFinishesAndEveryPieceReachesItsWidestLine() {
     val lines = List(23) { "x".repeat(44) } + "漢".repeat(40) + "short" + List(23) { "y".repeat(43) } + "end"
-    val row = rowOf("```\n${lines.joinToString("\n")}\n```")
-    val streamed = ReplyPieces.ofBlocks(row.blocks)!!
-    val cut = row.pieces!!
-    assertTrue(cut.size > 1)
-    var shown by mutableStateOf(streamed)
+    val sideways = Sideways(rowOf("```\n${lines.joinToString("\n")}\n```"))
+    val whole = sideways.pixelsAtTheEnd()
+    val place = sideways.share.sideways.value
+    assertTrue("$place", place > 0)
+    sideways.finish()
+    assertLooksLike(whole, pixels())
+    assertEquals(place, sideways.share.sideways.value)
+    sideways.openFresh()
+    assertLooksLike(whole, sideways.pixelsAtTheEnd())
+  }
+
+  @Test
+  fun aCodeLineTooLongToShowWholeEndsWhereItsShownPartEndsOnceTheReplyFinishes() {
+    val sideways = Sideways(rowOf("```\n${"x".repeat(ReplyPieces.CODE_CHARS * 3 / 2)}\n```"))
+    sideways.pixelsAtTheEnd()
+    sideways.finish()
+    val finished = pixels()
+    sideways.openFresh()
+    assertLooksLike(sideways.pixelsAtTheEnd(), finished)
+  }
+
+  /** A streaming reply of one code block, whose pieces scroll sideways together. */
+  private inner class Sideways(private val row: AssistantMessageRow) {
+    private var shown by mutableStateOf(ReplyPieces.ofBlocks(row.blocks)!!)
     var share by mutableStateOf(CutBlock())
-    compose.setContent {
-      FastThemeProvider {
-        Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-          shown.forEachIndexed { at, piece -> AssistantPiece(row, piece, first = at == 0, last = at == shown.lastIndex, final = true, { share }, actions) }
+      private set
+
+    init {
+      compose.setContent {
+        FastThemeProvider {
+          Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+            shown.forEachIndexed { at, piece -> AssistantPiece(row, piece, first = at == 0, last = at == shown.lastIndex, final = true, { share }, actions) }
+          }
         }
       }
     }
-    fun atTheEnd(): IntArray {
+
+    fun finish() {
+      shown = row.pieces!!
+    }
+
+    fun openFresh() {
+      share = CutBlock()
+    }
+
+    fun pixelsAtTheEnd(): IntArray {
       compose.waitForIdle()
-      compose.runOnIdle { share.sideways.dispatchRawDelta(100_000f) }
+      compose.runOnIdle { share.sideways.dispatchRawDelta(1_000_000f) }
       return pixels()
     }
-    fun assertLooksLike(whole: IntArray, now: IntArray) = assertEquals(0, whole.indices.count { !looksLike(whole[it], now[it]) })
-    val whole = atTheEnd()
-    val place = share.sideways.value
-    assertTrue("$place", place > 0)
-    shown = cut
-    assertLooksLike(whole, pixels())
-    assertEquals(place, share.sideways.value)
-    share = CutBlock()
-    assertLooksLike(whole, atTheEnd())
   }
+
+  private fun assertLooksLike(whole: IntArray, now: IntArray) = assertEquals(0, whole.indices.count { !looksLike(whole[it], now[it]) })
 
   private var width = 1
 
