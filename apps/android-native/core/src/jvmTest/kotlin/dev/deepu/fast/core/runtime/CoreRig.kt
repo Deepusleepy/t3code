@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.engine.CountedDispatcher
+import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.engine.HeldDispatcher
@@ -53,6 +54,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   val driver = CountingDriver()
   val errors = ArrayList<Throwable>()
   var bounds = EngineBounds()
+  var ahead = AheadLimits()
   var blobs: Blobs = Blobs.NONE
   var appBuild = "build-1"
   var wallAheadMs = 1_765_780_000_000L + 41L * 24 * 3_600_000
@@ -85,6 +87,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       onError = errors::add,
       appBuild = { appBuild },
       bounds = bounds,
+      ahead = ahead,
       blobs = blobs,
     )
 

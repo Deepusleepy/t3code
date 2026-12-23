@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -31,6 +32,7 @@ class Glyph(private val pathData: String, val filled: Boolean = false) {
 
 object Glyphs {
   val ArrowLeft = Glyph("M5 12h14 M5 12l6 6 M5 12l6 -6")
+  val ArrowBackUp = Glyph("M9 14l-4 -4l4 -4 M5 10h11a4 4 0 1 1 0 8h-1")
   val ArrowUp = Glyph("M12 5l0 14 M18 11l-6 -6 M6 11l6 -6")
   val ChevronDown = Glyph("M6 9l6 6l6 -6")
   val ChevronLeft = Glyph("M15 6l-6 6l6 6")
@@ -40,13 +42,10 @@ object Glyphs {
   val Close = Glyph("M18 6l-12 12 M6 6l12 12")
   val Check = Glyph("M5 12l5 5l10 -10")
   val Stop = Glyph("M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z", filled = true)
+  val Dots = Glyph("M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0")
   val Folder = Glyph("M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2")
   val Terminal =
     Glyph("M8 9l3 3l-3 3 M13 15l3 0 M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z")
-  val GitMerge =
-    Glyph(
-      "M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M15 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M7 8l0 8 M7 8a4 4 0 0 0 4 4h4"
-    )
   val Settings =
     Glyph(
       "M10.3 4.3c.4 -1.8 3 -1.8 3.4 0a1.7 1.7 0 0 0 2.6 1.1c1.5 -.9 3.3 .8 2.4 2.4a1.7 1.7 0 0 0 1 2.5c1.8 .4 1.8 3 0 3.4a1.7 1.7 0 0 0 -1 2.6c.9 1.5 -.8 3.3 -2.4 2.4a1.7 1.7 0 0 0 -2.6 1c-.4 1.8 -3 1.8 -3.4 0a1.7 1.7 0 0 0 -2.6 -1c-1.5 .9 -3.3 -.8 -2.4 -2.4a1.7 1.7 0 0 0 -1 -2.6c-1.8 -.4 -1.8 -3 0 -3.4a1.7 1.7 0 0 0 1 -2.6c-.9 -1.5 .8 -3.3 2.4 -2.4c1 .6 2.3 .1 2.6 -1z M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"
@@ -99,6 +98,8 @@ object Glyphs {
   val Usage =
     Glyph("M3 13a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z M15 9a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z M9 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z")
   val Link = Glyph("M9 15l6 -6 M11 6l.46 -.54a5 5 0 0 1 7.07 7.07l-.53 .47 M13 18l-.4 .53a5 5 0 0 1 -7.07 -7.07l.47 -.46")
+  val Mail = Glyph("M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10z M3 7l9 6l9 -6")
+  val Trash = Glyph("M4 7l16 0 M10 11l0 6 M14 11l0 6 M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12 M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3")
   val Queue = Glyph("M11 6h9 M11 12h9 M12 18h8 M4 16a2 2 0 1 1 4 0c0 .59 -.5 1 -1 1.5l-3 2.5h4 M6 10v-6l-2 2")
 }
 
@@ -106,21 +107,20 @@ private val standardStroke = Stroke(width = 2f, cap = StrokeCap.Round, join = St
 
 @Composable
 fun Icon(glyph: Glyph, tint: Color, size: Dp, modifier: Modifier = Modifier, strokeWidth: Float = 2f) {
-  Spacer(
-    modifier.size(size).drawBehind {
-      val factor = this.size.width / 24f
-      scale(factor, factor, pivot = Offset.Zero) {
-        if (glyph.filled) {
-          drawPath(glyph.path, tint, style = Fill)
-        } else {
-          val stroke =
-            if (strokeWidth == 2f) standardStroke
-            else Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-          drawPath(glyph.path, tint, style = stroke)
-        }
+  Spacer(modifier.size(size).drawBehind { drawGlyph(glyph, tint, this.size.width, strokeWidth) })
+}
+
+fun DrawScope.drawGlyph(glyph: Glyph, tint: Color, width: Float, strokeWidth: Float = 2f) {
+  val factor = width / 24f
+  scale(factor, factor, pivot = Offset.Zero) {
+    val style =
+      when {
+        glyph.filled -> Fill
+        strokeWidth == 2f -> standardStroke
+        else -> Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
       }
-    }
-  )
+    drawPath(glyph.path, tint, style = style)
+  }
 }
 
 internal fun parseSvgPath(d: String): Path {

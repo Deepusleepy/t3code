@@ -358,33 +358,33 @@ class ImageServiceTest {
   }
 
   @Test
-  fun clearingTheDraftTakesWhatItShowsAndPreparesAtOnceAndNothingPickedBeforeItLandsLater() = runTest {
+  fun droppingADraftTakesItsImagesAndNothingStillPreparingForItLandsLater() = runTest {
     val rig = rig()
-    val launch = rig.images.launch
-    runCurrent()
-    launch.take(listOf(rig.prepared("seen.png"))) { true }
-    launch.take(listOf(rig.prepared("seen-kept.png"))) { false }
+    rig.storage.user.saveLaunchDraft(draft("d1"))
+    rig.storage.user.saveLaunchDraft(draft("d2"))
+    var here = true
+    val launch = rig.images.launch("d1")
+    val other = rig.images.launch("d2")
+    launch.take(listOf(rig.prepared("seen.png")), { here }) {}
+    other.take(listOf(rig.prepared("other.png")), { true }) {}
     val gate = CompletableDeferred<Unit>()
     val slow = rig.prepared("slow.png").let { source -> ImageSource { gate.await(); source.prepare() } }
-    val preparing = launch.take(listOf(slow, rig.prepared("behind.png"))) { true }
+    val preparing = launch.take(listOf(slow, rig.prepared("behind.png")), { here }) {}
     runCurrent()
     assertEquals(1 to 2, launch.tray.value.let { it.images.size to it.preparing })
-    val justPicked = launch.take(listOf(rig.prepared("just-picked.png"))) { true }
-    launch.clearing()
-    assertEquals(listOf(HeldImages.NONE, HeldImages.NONE), listOf(launch.tray.value, launch.kept.value))
-    val next = launch.take(listOf(rig.prepared("next.png"))) { true }
+    here = false
+    launch.dropping { rig.storage.user.dropLaunchDraft("d1") }
     gate.complete(Unit)
     runCurrent()
-    assertEquals(0, launch.tray.value.images.size)
-    assertTrue(launch.clear { rig.storage.user.saveLaunchDraft(StoredLaunchDraft(1, null, null, false, null, null, null, null, null, null, null, "", "t", "c", "m", null), clears = true) })
-    assertEquals(listOf(Intake.CLEARED, Intake.CLEARED), listOf(preparing.await(), justPicked.await()))
-    assertEquals(1, next.await().added)
-    runCurrent()
-    assertEquals(listOf("next.png"), launch.tray.value.images.map { it.name })
-    assertEquals(launch.tray.value.images, rig.storage.user.images(ImageSlot.Launch))
-    assertEquals(emptyList(), rig.storage.user.images(ImageSlot.Kept))
+    assertEquals(Intake.CLEARED, preparing.await())
+    assertEquals(emptyList(), launch.tray.value.images)
+    assertEquals(listOf("other.png"), other.tray.value.images.map { it.name })
+    assertEquals(emptyList(), rig.storage.user.images(ImageSlot.Launch("d1")))
     assertEquals(emptyList(), rig.disk.files.filter { "seen" in it || "slow" in it })
   }
+
+  private fun draft(id: String) =
+    StoredLaunchDraft(id, null, null, false, null, null, null, null, null, null, "", "t-$id", "c-$id", "m-$id", null, needsHost = false, tried = false, thrown = false, touchedAtMs = 1)
 
   @Test
   fun nothingFetchedBeforeAForgetIsShownKeptOrReadByTheNextPairing() = runTest {
@@ -422,18 +422,20 @@ class ImageServiceTest {
     rig.driver.failEvery = { sql -> IOException("busy").takeIf { !open && sql.startsWith("SELECT id, name, mime, size, width, height, path, thumb FROM images WHERE kind = ?") } }
     val gate = CompletableDeferred<Unit>()
     val slow = rig.prepared("slow.png").let { source -> ImageSource { gate.await(); source.prepare() } }
-    val launch = rig.images.launch
-    val intake = launch.take(listOf(slow)) { open }
+    rig.storage.user.saveLaunchDraft(draft("d1"))
+    rig.storage.user.saveLaunchDraft(draft("d2"))
+    val intake = rig.images.take(listOf(slow)) { ImageSlot.Launch(if (open) "d1" else "d2") }
     runCurrent()
     open = false
     gate.complete(Unit)
     assertEquals(Intake(added = 1, noRoom = 0, notKept = 0, unusable = 0), intake.await())
     assertEquals(rig.disk.files, rig.storage.user.pruneImages(Long.MAX_VALUE).toSet())
+    val launch = rig.images.launch("d1")
     assertEquals(0, launch.tray.value.preparing)
 
     val before = rig.disk.files.toSet()
     rig.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("INSERT INTO images(") } }
-    assertEquals(Intake(added = 0, noRoom = 0, notKept = 1, unusable = 0), launch.take(listOf(rig.prepared("lost.png"))) { true }.await())
+    assertEquals(Intake(added = 0, noRoom = 0, notKept = 1, unusable = 0), launch.take(listOf(rig.prepared("lost.png")), { true }) {}.await())
     assertEquals<Set<String>>(before, rig.disk.files)
   }
 

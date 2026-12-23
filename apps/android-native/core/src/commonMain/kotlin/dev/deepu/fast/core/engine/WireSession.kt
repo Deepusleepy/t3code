@@ -256,7 +256,6 @@ private constructor(
                   if (!r.isObject()) throw WireFault("expected object")
                   var accessTokenRenewal: Boolean? = null
                   var attachmentUploads: Boolean? = null
-                  var worktreeLaunchWithoutBaseRef: Boolean? = null
                   var threadSettlement: Boolean? = null
                   var threadSnooze: Boolean? = null
                   var threadForceStop: Boolean? = null
@@ -269,7 +268,6 @@ private constructor(
                       SingleCapKeys.wsAckWindow -> ackWindow = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
                       SingleCapKeys.accessTokenRenewal -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
                       SingleCapKeys.attachmentUploads -> attachmentUploads = if (r.readNull()) null else r.readBoolean()
-                      SingleCapKeys.worktreeLaunchWithoutBaseRef -> worktreeLaunchWithoutBaseRef = if (r.readNull()) null else r.readBoolean()
                       SingleCapKeys.threadSettlement -> threadSettlement = if (r.readNull()) null else r.readBoolean()
                       SingleCapKeys.threadSnooze -> threadSnooze = if (r.readNull()) null else r.readBoolean()
                       SingleCapKeys.threadForceStop -> threadForceStop = if (r.readNull()) null else r.readBoolean()
@@ -281,7 +279,6 @@ private constructor(
                     HostCapabilities(
                       accessTokenRenewal = accessTokenRenewal,
                       attachmentUploads = attachmentUploads,
-                      worktreeLaunchWithoutBaseRef = worktreeLaunchWithoutBaseRef,
                       threadSettlement = threadSettlement,
                       threadSnooze = threadSnooze,
                       threadForceStop = threadForceStop,
@@ -898,7 +895,6 @@ private object SingleCapKeys : KeyTable("capabilities") {
   val wsAckWindow = key("wsAckWindow")
   val accessTokenRenewal = key("accessTokenRenewal")
   val attachmentUploads = key("attachmentUploads")
-  val worktreeLaunchWithoutBaseRef = key("worktreeLaunchWithoutBaseRef")
   val threadSettlement = key("threadSettlement")
   val threadSnooze = key("threadSnooze")
   val threadForceStop = key("threadForceStop")

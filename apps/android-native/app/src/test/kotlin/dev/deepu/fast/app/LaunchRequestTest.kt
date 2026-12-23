@@ -25,8 +25,8 @@ class LaunchRequestTest {
   fun styledTextFromAnotherAppIsTakenAsPlainText() {
     val styled = SpannableString("Fix the login bug").apply { setSpan(StyleSpan(1), 0, 3, 0) }
     val request = share(styled)
-    assertEquals("Fix the login bug", request.shared)
-    assertFalse(request.sharedCut)
+    assertEquals("Fix the login bug", request.share?.text)
+    assertFalse(request.shareCut)
   }
 
   @Test
@@ -46,7 +46,7 @@ class LaunchRequestTest {
   @Test
   fun aHugeShareIsCutAtIntakeAndSaysSo() {
     val request = share("a".repeat(LaunchRequest.SHARE_LIMIT - 1) + "\uD83D\uDE00" + "b".repeat(10_000))
-    assertTrue(request.sharedCut)
-    assertEquals(LaunchRequest.SHARE_LIMIT - 1, request.shared!!.length)
+    assertTrue(request.shareCut)
+    assertEquals(LaunchRequest.SHARE_LIMIT - 1, request.share!!.text.length)
   }
 }

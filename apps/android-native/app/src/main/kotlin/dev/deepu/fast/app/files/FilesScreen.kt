@@ -84,7 +84,7 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
     open.value.forEach(files::read)
   }
   LaunchedEffect(files) { refresh() }
-  Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
+  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
     AppBar(title = "Files", subtitle = remember(route) { listOfNotNull(route.project, route.branch).joinToString(" · ") }, onBack = onBack) {
       IconButton(Glyphs.Refresh, "Refresh", onClick = refresh)
     }

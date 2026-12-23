@@ -49,10 +49,10 @@ import dev.deepu.fast.app.ui.tap
 @Composable
 fun SettingsPage(title: String, subtitle: String?, onBack: () -> Unit, content: LazyListScope.() -> Unit) {
   val theme = Fast.theme
-  Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+  Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
     AppBar(title = title, subtitle = subtitle, onBack = onBack)
     LazyColumn(
-      Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+      Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       contentPadding = PaddingValues(bottom = theme.space.gutter * 2),
       content = content,
     )

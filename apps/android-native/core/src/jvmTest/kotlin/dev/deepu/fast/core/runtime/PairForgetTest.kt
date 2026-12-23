@@ -5,6 +5,7 @@ import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.Blobs
@@ -92,8 +93,9 @@ class PairForgetTest {
     }
   }
 
-  private suspend fun TestScope.paired(both: Boolean = false): Rig {
+  private suspend fun TestScope.paired(both: Boolean = false, ahead: AheadLimits = AheadLimits()): Rig {
     val rig = Rig(this)
+    rig.core.ahead = ahead
     rig.core.start()
     rig.core.pair()
     if (both) assertIs<PairResult.Paired>(rig.core.core.pair(rig.awayWorld.pairingLink))
@@ -171,12 +173,9 @@ class PairForgetTest {
   }
 
   private suspend fun TestScope.pairedWithWork(): Rig {
-    val rig = paired(both = true)
+    val rig = paired(both = true, ahead = AheadLimits(threads = 0, threadsMetered = 0))
     rig.core.storeDraft(rig.core.ref(1), "Still mine")
-    rig.core.core.newThread().apply {
-      receive("Shared")
-      close()
-    }
+    rig.core.core.share("shared", "Shared", emptyList())
     rig.core.pass(1_000)
     return rig
   }
@@ -188,7 +187,7 @@ class PairForgetTest {
     assertEquals(ForgetResult.Forgotten, whole.core.core.forget(home))
     val steps = whole.core.driver.stepped.drop(before).map { it.second }
     val stored = steps.indexOfFirst { it.startsWith("DELETE FROM registrations") }.let { from -> from + steps.drop(from).indexOf("COMMIT") }
-    assertTrue(steps.take(stored).any { it.contains("FROM images WHERE kind") }, steps.toString())
+    assertTrue(steps.take(stored).any { it.startsWith("INSERT OR REPLACE INTO launch_drafts") }, steps.toString())
     val dead = ArrayList<String>()
     for (step in 0..stored) {
       val rig = pairedWithWork()
@@ -370,10 +369,10 @@ class PairForgetTest {
   @Test
   fun anUnsentDraftOnAForgottenHostNeverMovesToAnother() = runTest {
     val kinds =
-      mapOf<String, Rig.(NewThreadHandle, CompletableDeferred<Unit>) -> Unit>(
+      mapOf<String, suspend Rig.(NewThreadHandle, CompletableDeferred<Unit>) -> Unit>(
         "a photo" to { draft, _ -> draft.attach(listOf(photo())) },
         "a photo still preparing" to { draft, ready -> draft.attach(listOf(photo(ready))) },
-        "shared text" to { draft, _ -> draft.receive("Shared") },
+        "shared text" to { draft, _ -> core.core.share("shared", "Shared", emptyList(), into = draft.draft) },
         "typed text" to { draft, _ -> draft.edit("Typed") },
       )
     val moved = ArrayList<String>()
@@ -395,7 +394,7 @@ class PairForgetTest {
       draft.close()
       rig.core.restart()
       rig.core.pass(1_000)
-      val again = rig.core.core.newThread()
+      val again = rig.core.core.newThread(draft.draft)
       rig.core.pass()
       assertTrue(again.model.value.text.isNotEmpty() || again.model.value.images.isNotEmpty(), kind)
       if (!blocked || again.model.value.host != null) moved += kind
@@ -408,18 +407,34 @@ class PairForgetTest {
   }
 
   @Test
-  fun aPhotoLeftByAnEarlierRunStaysPutWhenItsHostIsForgotten() = runTest {
+  fun aNewThreadStartsOnAComputerThatIsThereAfterTheLastUsedOneWasForgotten() = runTest {
     val rig = paired(both = true)
-    rig.core.core.newThread().apply {
-      attach(listOf(rig.photo()))
-      close()
+    rig.core.core.newThread().run {
+      pickHost(home)
+      leave()
     }
     rig.core.pass(1_000)
     rig.core.restart()
     rig.core.pass(1_000)
     assertEquals(ForgetResult.Forgotten, rig.core.core.forget(home))
     rig.core.pass(1_000)
-    val draft = rig.core.core.newThread()
+    assertEquals(away, rig.core.core.newThread().model.value.host)
+  }
+
+  @Test
+  fun aPhotoLeftByAnEarlierRunStaysPutWhenItsHostIsForgotten() = runTest {
+    val rig = paired(both = true)
+    val left = rig.core.core.newThread().run {
+      attach(listOf(rig.photo()))
+      close()
+      draft
+    }
+    rig.core.pass(1_000)
+    rig.core.restart()
+    rig.core.pass(1_000)
+    assertEquals(ForgetResult.Forgotten, rig.core.core.forget(home))
+    rig.core.pass(1_000)
+    val draft = rig.core.core.newThread(left)
     rig.core.pass()
     assertEquals(1, draft.model.value.images.size)
     assertNull(draft.model.value.host)

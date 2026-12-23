@@ -21,6 +21,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
@@ -29,6 +30,7 @@ import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.fakeSocketThread
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
@@ -131,7 +133,7 @@ class PairingFlowTest {
   fun aLinkFollowedInsideTheAppKeepsTheScreenItCameFromBehindIt() {
     pairNow()
     show()
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Pair a host") }
 
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = THREAD) }
@@ -144,7 +146,7 @@ class PairingFlowTest {
   fun backFromAThreadPairedForByItsLinkReturnsToTheScreenTheLinkWasFollowedFrom() {
     pairNow()
     show()
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Pair a host") }
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
     compose.waitUntil(WAIT_MS) { shows("Host not paired") }
@@ -271,6 +273,42 @@ class PairingFlowTest {
   }
 
   @Test
+  fun aPhoneWithACameraOffersToScanAndAsksForNothingToTypeUnlessToldTo() {
+    shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
+    show()
+    assertTrue(shows("Scan QR code"))
+    assertFalse(compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty())
+    tap("Type it instead")
+    pasteAndPair()
+    compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
+  }
+
+  @Test
+  fun aKnownAddressCanBeClearedAndWrittenAgain() {
+    pairNow()
+    shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
+    compose.runOnIdle { pairings.begin(AWAY) }
+    compose.setContent { FastThemeProvider { PairScreen(pairings, core.environments.value, { null }, onBack = null) } }
+    compose.onNode(hasContentDescription("Address")).assertTextEquals(AWAY)
+    compose.onNode(hasContentDescription("Address")).performTextClearance()
+    compose.onNode(hasContentDescription("Address")).performTextInput(FakeWorld.ORIGIN)
+    compose.onNode(hasContentDescription("Address")).assertTextEquals(FakeWorld.ORIGIN)
+  }
+
+  @Test
+  fun aScannedCodeAsksOnlyWhetherToPairAndCanStillBeEdited() {
+    shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
+    show()
+    compose.runOnIdle { pairings.offer(world.pairingLink, Pairings.Source.Scan) }
+    compose.waitUntil(WAIT_MS) { shows("The code goes to ${FakeWorld.ORIGIN}") }
+    assertFalse(compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty())
+    tap("Edit")
+    compose.onNode(hasContentDescription("Address")).assertTextEquals(FakeWorld.ORIGIN)
+    pressPair()
+    compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
+  }
+
+  @Test
   fun aRefusedCameraLeavesAWayToAllowItAndTheFormToTypeIn() {
     shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
     val refusing =
@@ -308,7 +346,7 @@ class PairingFlowTest {
   }
 
   @Composable
-  private fun Root() = FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches, automation = false) }
+  private fun Root() = FastThemeProvider { FastAppRoot(core, pairings, Shares(core, { null }, scope), mutableIntStateOf(0), launches, automation = false) }
 
   private fun show() {
     core
@@ -329,7 +367,7 @@ class PairingFlowTest {
 
   private fun back() = compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
 
-  private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty()
+  private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty() || shows("Pair with this host?")
 
   private fun shows(text: String, substring: Boolean = false) = compose.onAllNodes(hasText(text, substring)).fetchSemanticsNodes().isNotEmpty()
 

@@ -100,7 +100,7 @@ internal fun Notice(text: String, modifier: Modifier = Modifier, action: String?
 /** A line above files that are not quite what the host has. */
 @Composable
 internal fun TopNote(text: String) =
-  Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.fillMaxWidth().background(Fast.colors.header).padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2))
+  Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.fillMaxWidth().background(Fast.colors.screen).padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2))
 
 /**
  * What changed about the thread while its files are read, which can take long: it works in another folder now, or it or a
@@ -132,7 +132,7 @@ private fun ThreadLine(glyph: Glyph, tint: Color, words: String, isLowest: Boole
   Row(
     Modifier
       .fillMaxWidth()
-      .background(theme.colors.header)
+      .background(theme.colors.screen)
       .tap(onClick = onClick)
       .then(if (isLowest) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
       .heightIn(min = theme.size.touch)

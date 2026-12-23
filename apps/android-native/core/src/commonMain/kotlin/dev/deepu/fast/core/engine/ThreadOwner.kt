@@ -85,6 +85,8 @@ internal sealed interface ThreadMessage {
 
   data object WriteLost : ThreadMessage
 
+  class AskAgain(val listed: Seq) : ThreadMessage
+
   class Trim(val targetBytes: Long) : ThreadMessage
 
   data object TrimPresentation : ThreadMessage
@@ -100,6 +102,8 @@ internal sealed interface ThreadMessage {
   class Presented(val revision: Long, val proof: VisitProof?, val visible: StillVisible, val front: Long, val lease: Long) : ThreadMessage
 
   class Visited(val request: VisitRequest, val left: Boolean) : ThreadMessage
+
+  data object LeaveUnread : ThreadMessage
 
   class Front(val epoch: Long) : ThreadMessage
 
@@ -315,6 +319,10 @@ internal class ThreadOwner(
     post(ThreadMessage.WriteLost)
   }
 
+  fun askAgain(listed: Seq) {
+    post(ThreadMessage.AskAgain(listed))
+  }
+
   fun trim(targetBytes: Long) {
     post(ThreadMessage.Trim(targetBytes))
   }
@@ -333,6 +341,10 @@ internal class ThreadOwner(
 
   fun visited(request: VisitRequest, left: Boolean) {
     post(ThreadMessage.Visited(request, left))
+  }
+
+  fun leaveUnread() {
+    post(ThreadMessage.LeaveUnread)
   }
 
   fun cameToFront(epoch: Long) {
@@ -380,6 +392,7 @@ internal class ThreadOwner(
         visits.presented(message.proof, message.visible, message.front, message.lease)
       }
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
+      ThreadMessage.LeaveUnread -> visits.leaveUnread()
       is ThreadMessage.Front -> {
         visits.cameToFront(message.epoch)
         presenter?.cameToFront()
@@ -437,6 +450,7 @@ internal class ThreadOwner(
       is ThreadMessage.Encoded -> encoded(message)
       ThreadMessage.Flush -> flushAsked = true
       ThreadMessage.WriteLost -> writes.lost()
+      is ThreadMessage.AskAgain -> askAgain(message.listed, subscription.state)
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)
       ThreadMessage.TrimPresentation -> {
         val held = presenter
@@ -543,6 +557,7 @@ internal class ThreadOwner(
       }
       if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
     }
+    if (changes.any(Changes.Completed + Changes.Freshness) && freshness != Freshness.Syncing) parts.toEngine(EngineMessage.Answered(this))
     present(presentChanges, inPlace)
     if (flushAsked) {
       flushAsked = false
@@ -848,6 +863,12 @@ internal class ThreadOwner(
 
   private fun fillEnded(gen: Long, state: ThreadState, load: LoadState) {
     subscription.amend(gen, state.copy(timeline = state.timeline.copy(olderLoad = load)), Changes.Marked)
+  }
+
+  private fun askAgain(listed: Seq, held: ThreadState?) {
+    if (held == null || held.cursor >= listed || !subscription.isLive) return
+    report(StreamFault.FellBehind(listed.value, held.cursor.value))
+    subscription.refresh()
   }
 
   private fun trim(targetBytes: Long, held: ThreadState?) {

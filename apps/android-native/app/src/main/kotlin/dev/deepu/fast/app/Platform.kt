@@ -2,6 +2,8 @@ package dev.deepu.fast.app
 
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
+import android.net.TrafficStats
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.sqlite.SQLiteDriver
@@ -76,6 +78,7 @@ fun corePlatform(
     newId = { UUID.randomUUID().toString() },
     onError = { failure -> Log.e(TAG, "Core reported a failure", failure) },
     appBuild = appBuild,
+    receivedBytes = { TrafficStats.getUidRxBytes(Process.myUid()) },
     blobs = blobs,
   )
 }

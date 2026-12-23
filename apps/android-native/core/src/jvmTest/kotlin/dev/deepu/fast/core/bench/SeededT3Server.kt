@@ -68,6 +68,8 @@ private fun frameBytes(payloadSize: Int, masked: Boolean): Long =
 class SeededT3Server(
   @Volatile var simulateHostLatency: Boolean = false,
   val environmentId: String = "env-bench-1",
+  /** How long the host works on a whole thread before it answers. Null keeps the calibrated default for the forms asked for. */
+  private val threadSnapshotMs: Long? = null,
 ) : AutoCloseable {
   private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
   val port: Int = serverSocket.localPort
@@ -473,10 +475,14 @@ class SeededT3Server(
     return AutoCloseable { activeThreadStreams.remove(stream) }
   }
 
+  /** Every thread a client marked as read since the server started. */
+  internal val visited: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
   internal fun recordVisit(command: JsonObject) {
     val threadId = command.string("threadId") ?: return
     val visitedAt = command.string("visitedAt") ?: return
     synchronized(this) {
+      visited += threadId
       val t = threadData[threadId]
       val row = activeThreads[threadId]
       if (row != null && (row.string("lastVisitedAt") ?: "") < visitedAt) {
@@ -1192,7 +1198,7 @@ class SeededT3Server(
           val touched = LinkedHashMap<String, Long>()
           for ((seq, tid) in shellChangeLog) if (seq > afterSeq) touched[tid] = seq
           val vals = ArrayList<JsonElement>()
-          for ((tid, seq) in touched) {
+          for ((tid, seq) in touched.entries.sortedBy { it.value }) {
             val row = activeThreads[tid] ?: continue
             val item =
               JsonObject(
@@ -1372,7 +1378,7 @@ class SeededT3Server(
       }
 
       if (simulateHostLatency) {
-        preciseSleepMs(if (acceptDeferredWork && acceptDeferredTurns) 22 else 110)
+        preciseSleepMs(threadSnapshotMs ?: if (acceptDeferredWork && acceptDeferredTurns) 22 else 110)
       }
 
       val allItems = t.turnItems

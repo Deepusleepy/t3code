@@ -70,6 +70,62 @@ export const types: Record<string, TypePick> = {
     ["commandId", "threadId", "title", "regenerateTitle"],
     { commandId: "c-rename", threadId: "t1", title: 'Fix the "scroll" jank 😀' },
   ),
+  SettleThread: command(
+    "thread.settle",
+    ["commandId", "threadId", "expectedLatestRunId", "settledAt"],
+    {
+      commandId: "c-settle",
+      threadId: "t1",
+      expectedLatestRunId: "r1",
+      settledAt: "2026-12-15T08:00:00.000Z",
+    },
+  ),
+  UnsettleThread: {
+    ...command("thread.unsettle", ["commandId", "threadId", "reason", "restoreUnsettledAt"], {
+      commandId: "c-unsettle",
+      threadId: "t1",
+      reason: "user",
+      restoreUnsettledAt: null,
+    }),
+    present: ["restoreUnsettledAt"],
+    names: { reason: "TriageReason" },
+  },
+  SnoozeThread: command("thread.snooze", ["commandId", "threadId", "snoozedUntil"], {
+    commandId: "c-snooze",
+    threadId: "t1",
+    snoozedUntil: "9999-12-31T23:59:59.000Z",
+  }),
+  UnsnoozeThread: {
+    ...command("thread.unsnooze", ["commandId", "threadId", "reason"], {
+      commandId: "c-unsnooze",
+      threadId: "t1",
+      reason: "user",
+    }),
+    names: { reason: "TriageReason" },
+  },
+  PinThread: command("thread.pin", ["commandId", "threadId", "orderKey"], {
+    commandId: "c-pin",
+    threadId: "t1",
+    orderKey: "n",
+  }),
+  UnpinThread: command("thread.unpin", ["commandId", "threadId"], {
+    commandId: "c-unpin",
+    threadId: "t1",
+  }),
+  ReorderActiveThread: command("thread.active.reorder", ["commandId", "threadId", "orderKey"], {
+    commandId: "c-reorder",
+    threadId: "t1",
+    orderKey: "n",
+  }),
+  MarkThreadUnread: command("thread.mark-unread", ["commandId", "threadId"], {
+    commandId: "c-unread",
+    threadId: "t1",
+  }),
+  VisitThread: command("thread.visit", ["commandId", "threadId", "visitedAt"], {
+    commandId: "c-visit",
+    threadId: "t1",
+    visitedAt: "2026-12-15T08:00:00.000Z",
+  }),
   ArchivedQuery: {
     schema: ["orchestration.getArchivedShellSnapshot", "payload"],
     fields: ["compactShell", "compactIds"],
@@ -241,6 +297,41 @@ export const types: Record<string, TypePick> = {
     fields: ["projectId"],
     seed: { projectId: "p-scratch" },
   },
+  BranchQuery: {
+    schema: ["vcs.listRefs", "payload"],
+    fields: ["cwd", "query", "limit"],
+    seed: { cwd: "/work/app", query: "scroll", limit: 30 },
+  },
+  BranchList: {
+    schema: ["vcs.listRefs", "success"],
+    fields: [
+      "refs[].name",
+      "refs[].isRemote",
+      "refs[].current",
+      "refs[].isDefault",
+      "isRepo",
+      "hasPrimaryRemote",
+      "nextCursor",
+    ],
+    names: { "refs[]": "BranchRef" },
+    seed: {
+      refs: [
+        { name: "fix/scroll", current: true, isDefault: false, worktreePath: "/work/app" },
+        {
+          name: "origin/main",
+          isRemote: true,
+          remoteName: "origin",
+          current: false,
+          isDefault: true,
+          worktreePath: null,
+        },
+      ],
+      isRepo: true,
+      hasPrimaryRemote: true,
+      nextCursor: 2,
+      totalCount: 9,
+    },
+  },
   ReadProjectFile: {
     schema: ["projects.readFile", "payload"],
     fields: ["cwd", "relativePath", "allowMissing"],
@@ -296,7 +387,6 @@ export const types: Record<string, TypePick> = {
       "environment.serverVersion",
       "environment.capabilities.accessTokenRenewal",
       "environment.capabilities.attachmentUploads",
-      "environment.capabilities.worktreeLaunchWithoutBaseRef",
       "environment.capabilities.threadSettlement",
       "environment.capabilities.threadSnooze",
       "environment.capabilities.threadForceStop",
@@ -326,11 +416,13 @@ export const types: Record<string, TypePick> = {
       "settings.defaultModelSelection.options",
       "settings.defaultRuntimeMode",
       "settings.defaultThreadEnvMode",
+      "settings.newWorktreesStartFromOrigin",
       "settings.projectSettingsOverrides{}.defaultModelSelection.instanceId",
       "settings.projectSettingsOverrides{}.defaultModelSelection.model",
       "settings.projectSettingsOverrides{}.defaultModelSelection.options",
       "settings.projectSettingsOverrides{}.defaultRuntimeMode",
       "settings.projectSettingsOverrides{}.defaultThreadEnvMode",
+      "settings.projectSettingsOverrides{}.newWorktreesStartFromOrigin",
       "settings.projectSettingsOverrides{}.providerInstances{}.enabled",
       "managedPolicy.limits.maxRuntimeMode",
       "newProjectsRoot",
@@ -453,6 +545,51 @@ export const rpcs: Record<string, RpcPick> = {
     payload: "RenameThread",
     success: "Dispatched",
   },
+  settleThread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "SettleThread",
+    success: "Dispatched",
+  },
+  unsettleThread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "UnsettleThread",
+    success: "Dispatched",
+  },
+  snoozeThread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "SnoozeThread",
+    success: "Dispatched",
+  },
+  unsnoozeThread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "UnsnoozeThread",
+    success: "Dispatched",
+  },
+  pinThread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "PinThread",
+    success: "Dispatched",
+  },
+  unpinThread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "UnpinThread",
+    success: "Dispatched",
+  },
+  reorderActiveThread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "ReorderActiveThread",
+    success: "Dispatched",
+  },
+  markThreadUnread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "MarkThreadUnread",
+    success: "Dispatched",
+  },
+  visitThread: {
+    tag: "orchestration.dispatchCommand",
+    payload: "VisitThread",
+    success: "Dispatched",
+  },
   worktreeSetup: {
     tag: "subscribeWorktreeSetup",
     payload: "WorktreeSetupQuery",
@@ -483,6 +620,7 @@ export const rpcs: Record<string, RpcPick> = {
     payload: "SearchEntriesQuery",
     success: "FoundEntries",
   },
+  listBranches: { tag: "vcs.listRefs", payload: "BranchQuery", success: "BranchList" },
   readProjectFile: {
     tag: "projects.readFile",
     payload: "ReadProjectFile",

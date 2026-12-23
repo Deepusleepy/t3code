@@ -17,6 +17,7 @@ import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.fakeSocketThread
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
@@ -65,7 +66,7 @@ class SettingsFlowTest {
     val core = pairedCore()
     show(core)
     compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) }
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Connected", substring = true) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     compose.onAllNodes(hasSetTextAction())[0].performTextInput("Desk")
@@ -82,7 +83,7 @@ class SettingsFlowTest {
   fun forgettingTheOnlyHostTakesItOffThisPhone() {
     val core = pairedCore()
     show(core)
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this host"))
@@ -108,7 +109,7 @@ class SettingsFlowTest {
         override suspend fun finishForgetting() = finishes.removeFirst()
       }
     show(core)
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     val forget = {
@@ -163,7 +164,7 @@ class SettingsFlowTest {
 
   private fun show(core: T3Core) {
     val pairings = Pairings(core, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.waitForIdle()
   }
 

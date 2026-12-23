@@ -82,7 +82,7 @@ class HostFactsTest {
     assertIs<Startup.Ready>(core.startup.value)
     assertNull(rig.facts())
     val handle = core.newThread()
-    handle.receive("Shared before the first draw")
+    handle.edit("Shared before the first draw")
     firstFrame.complete(Unit)
     rig.settle()
     val cold = assertNotNull(rig.facts())

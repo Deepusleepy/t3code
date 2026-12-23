@@ -6,14 +6,17 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
 import dev.deepu.fast.core.actions.ArchivedHandle
+import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.auth.ProofKeys
+import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.facts.HostFacts
@@ -24,6 +27,8 @@ import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.newthread.NewThreadHandle
+import dev.deepu.fast.core.newthread.Shared
+import dev.deepu.fast.core.newthread.UnsentThread
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
@@ -52,16 +57,23 @@ interface T3Core {
   val actions: StateFlow<ActionsModel>
 
   /**
-   * Main-safe, never suspends, never throws. The list shows the result on its next frame, marked
-   * pending until the host accepts; a refusal puts the row back and the action says why. Null when
-   * the host is not open or the command would change nothing.
+   * Main-safe, never suspends, never throws. The list shows the result on its next frame. A host that cannot be reached
+   * gets it once it is back, also after a restart; Rename, Delete and the run commands fail instead. A refusal puts the row
+   * back and the action says why. Null when the host is not open or the command would change nothing. With [choices], what
+   * the user looked at when they chose, nothing happens to a thread that has something newer for them.
    */
-  fun perform(ref: ThreadRef, command: ThreadCommand): ActionId?
+  fun perform(ref: ThreadRef, command: ThreadCommand, choices: ThreadChoices? = null): ActionId?
 
-  /** Sends a failed action again under the same command id, so the host never applies it twice. */
+  /** Main-safe. Takes back the newest [ActionsModel.done], back to where the thread stood. Null when nothing has to go to the host for it. */
+  fun undo(id: ActionId): ActionId?
+
+  /** Main-safe. What the user can do with [ref] as the list shows it now, or null for a thread that is not in the list. */
+  fun choices(ref: ThreadRef): ThreadChoices?
+
+  /** Sends a failed action again, under the same command id unless the host refused it, so the host never applies it twice. */
   fun retryAction(id: ActionId)
 
-  /** Forgets a failed action or a result the user has read. An action still sending stays. */
+  /** Forgets a failed action, a result the user has read, or the [ActionsModel.done] they saw. An action still under way stays. */
   fun dismissAction(id: ActionId)
 
   /**
@@ -74,8 +86,30 @@ interface T3Core {
   /** Main-safe. Reads [environment]'s archived threads from the host once; [ArchivedHandle.close] it when the screen goes. */
   fun archived(environment: EnvironmentId): ArchivedHandle
 
-  /** The app's one new-thread draft. Main-safe and never suspends. Its model updates as host facts arrive. Before Ready it is an ended handle. */
-  fun newThread(): NewThreadHandle
+  /**
+   * Opens the new-thread draft [draft], or an empty one when there is none by that name or none is named. Main-safe and never
+   * suspends. Its model updates as host facts arrive. Before Ready it is an ended handle. A draft nobody has open that holds
+   * neither text nor images is not kept.
+   */
+  fun newThread(draft: String? = null): NewThreadHandle
+
+  /** The new threads this device holds that no screen shows and no host lists yet, latest first. */
+  val unsent: StateFlow<List<UnsentThread>>
+
+  /**
+   * Puts what another app shared into the draft [into], the one open in the window it came to, when that can take all of it, or
+   * else into a draft of its own named [id]. Answers once the text is stored. Handing over the same share again adds only what is
+   * missing. Null before Ready.
+   */
+  suspend fun share(id: String, text: String, images: List<ImageSource>, into: String? = null): Shared?
+
+  /** Starts a draft whose start failed again, as it was asked for. False when the draft has to be opened for that. */
+  fun startAgain(draft: String): Boolean
+
+  /** Hides a draft at once and removes it a little later, unless [bringBack] comes first. False when it is starting or gone. */
+  fun throwAway(draft: String): Boolean
+
+  fun bringBack(draft: String)
 
   /** Returns at once. The first call starts the core. Stored host facts wait for [firstFrame] when supplied. */
   fun start(firstFrame: Deferred<Unit>? = null)
@@ -135,7 +169,10 @@ interface T3Core {
 
   fun prefetch(ref: ThreadRef)
 
-  /** Main-safe and cheap. The user touched the screen, so a host on it that was not heard for a moment is checked now, and a lost one whose thread is open is tried again. */
+  /**
+   * Main-safe and cheap. The user touched the screen, so quiet background reads wait, a host on it that was not heard for a
+   * moment is checked now, and a lost one whose thread is open is tried again. Call it before [prefetch] for the same touch.
+   */
   fun touched()
 
   fun cancelPrefetch(ref: ThreadRef)
@@ -265,6 +302,10 @@ class CorePlatform(
   /** Names the installed app build. What was stored by another build's wire readers is asked for again. Read once, off the main thread. */
   val appBuild: () -> String,
   val bounds: EngineBounds = EngineBounds(),
+  /** Which threads are read before the user opens them, and how gently. */
+  val ahead: AheadLimits = AheadLimits(),
+  /** All bytes this app ever received, on any connection. It tells a big thread still arriving on a slow link from one that stopped. A constant means the platform cannot say. */
+  val receivedBytes: () -> Long = { 0 },
   /** Where image files are written and fetched. */
   val blobs: Blobs = Blobs.NONE,
 )

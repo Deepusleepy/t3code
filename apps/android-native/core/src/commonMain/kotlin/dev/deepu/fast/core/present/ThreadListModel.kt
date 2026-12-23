@@ -73,4 +73,4 @@ data class ThreadListRow(
 /** The host's snooze with no wake time: 9999-12-31T23:59:59.000Z or later. */
 fun isIndefiniteSnooze(untilEpochMs: Long): Boolean = untilEpochMs >= INDEFINITE_SNOOZE_MS
 
-private const val INDEFINITE_SNOOZE_MS = 253_402_300_799_000L
+const val INDEFINITE_SNOOZE_MS = 253_402_300_799_000L

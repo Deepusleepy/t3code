@@ -751,7 +751,7 @@ class SyncBenchmarkTest {
     appendLine()
   }
 
-  private companion object {
+  internal companion object {
     const val WARMUP_COLD_STARTS = 8
     const val ACK_SETTLE_NS = 3_000_000_000L
 

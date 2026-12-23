@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import dev.deepu.fast.app.images.ImagePrep
 import dev.deepu.fast.app.images.Pictures
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.T3Core
@@ -26,6 +27,8 @@ class FastApp : Application() {
     Pairings(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
   }
 
+  val shares: Shares by lazy(LazyThreadSafetyMode.NONE) { Shares(core, ::pictures, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) }
+
   @Volatile private var network: NetworkMonitor? = null
 
   private val picturesMade = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -44,7 +47,7 @@ class FastApp : Application() {
     }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
     if (BuildConfig.DEFAULT_CLIENT == "real") {
-      CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { 
+      CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
         network =
           NetworkMonitor.install(
             this@FastApp,

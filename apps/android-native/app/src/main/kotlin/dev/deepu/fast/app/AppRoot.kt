@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -19,8 +20,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,16 +36,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.actions.ArchivedScreen
+import dev.deepu.fast.app.actions.Bar
+import dev.deepu.fast.app.actions.BarButton
 import dev.deepu.fast.app.files.FileScreen
 import dev.deepu.fast.app.files.FilesScreen
+import dev.deepu.fast.app.home.HideDiscarded
 import dev.deepu.fast.app.home.HomeScreen
-import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.home.UnsentThreads
 import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.ReleaseWarmOnRouteChange
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.newthread.NewThreadScreen
-import dev.deepu.fast.app.newthread.SharedText
+import dev.deepu.fast.app.newthread.SHARE_STUCK
+import dev.deepu.fast.app.newthread.ShareWindow
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.settings.HostScreen
@@ -66,6 +74,7 @@ import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
 import dev.deepu.fast.core.runtime.T3Core
+import java.util.UUID
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
@@ -73,7 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: StateFlow<LaunchRequest>, automation: Boolean = BuildConfig.LAUNCH_AUTOMATION) {
+fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntState, launches: StateFlow<LaunchRequest>, automation: Boolean = BuildConfig.LAUNCH_AUTOMATION, window: ShareWindow = remember { ShareWindow() }) {
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
@@ -92,7 +101,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   val initial = remember { launches.value }
   val startThread = remember { if (initial.pairingUrl == null) AwaitedThread.of(initial)?.destination(core.environments.value) else null }
   val initialHandled = remember {
-    if (startThread != null || (initial.pairingUrl == null && initial.shared == null && initial.sharedImages.isEmpty() && AwaitedThread.of(initial) == null)) initial.seq else NO_LAUNCH_HANDLED
+    if (startThread != null || (initial.pairingUrl == null && AwaitedThread.of(initial) == null)) initial.seq else NO_LAUNCH_HANDLED
   }
   var handled by rememberSaveable { mutableLongStateOf(initialHandled) }
   val stack =
@@ -103,10 +112,8 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
     }
   var pendingSend by rememberSaveable(saver = PendingSend.Saver) { mutableStateOf(startThread?.let { PendingSend.of(it, initial.autoSend) }) }
   var awaited by rememberSaveable(saver = AwaitedThread.Saver) { mutableStateOf(null) }
-  var newThreadAfterPair by rememberSaveable { mutableStateOf(false) }
-  val shares = remember { SharedText() }
+  var draftAfterPair by rememberSaveable { mutableStateOf<String?>(null) }
   val intakeContext = LocalContext.current
-  val pictures = LocalPictures.current
   val holder = rememberSaveableStateHolder()
   val replaceAll: (make: (String) -> Route) -> Unit = { make ->
     stack.replaceAll(make).forEach(holder::removeState)
@@ -126,6 +133,14 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   fun openPairing(address: String, waiting: ThreadRef? = null) {
     pairings.begin(address)
     stack.push { id -> Route.Pair(id, waiting) }
+  }
+  fun write(draft: String, full: Boolean) {
+    val top = stack.top
+    if (top is Route.NewThread) {
+      if (top.draft == draft) return
+      pop()
+    }
+    stack.push { id -> Route.NewThread(id, draft, full) }
   }
   fun openLink(thread: ThreadRef, autoSend: String?) {
     pendingSend = PendingSend.of(thread, autoSend)
@@ -149,9 +164,9 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       return
     }
     replaceAll { id -> Route.Home(id) }
-    if (newThreadAfterPair) {
-      newThreadAfterPair = false
-      stack.push { id -> Route.NewThread(id) }
+    draftAfterPair?.let { draft ->
+      draftAfterPair = null
+      write(draft, full = true)
     }
   }
   ReleaseWarmOnRouteChange(warm, stack.top.id)
@@ -194,41 +209,33 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       if (request.seq <= handled) return@collect
       handled = request.seq
       val pairingUrl = request.pairingUrl
-      val shared = request.shared
       if (pairingUrl != null) {
         val readable = pairings.offer(pairingUrl, Pairings.Source.Link)
         val top = stack.top
         if (top !is Route.Pair) stack.push { id -> Route.Pair(id, (top as? Route.HostNotPaired)?.thread) }
         if (readable && automation) pairings.pair()
-      } else if (shared != null || request.sharedImages.isNotEmpty()) {
-        if (request.sharedCut) Toast.makeText(intakeContext, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
-        if (request.sharedImages.isNotEmpty()) {
-          pictures?.take(request.sharedImages) { sources -> core.newThread().run { attach(sources).also { close() } } }
-        }
-        if (shared != null) {
-          if (stack.top is Route.NewThread) {
-            shares.offer(shared)
-          } else {
-            core.newThread().apply {
-              receive(shared)
-              close()
-            }
-          }
-        }
-        if (stack.top !is Route.NewThread) {
-          if (core.environments.value.isNotEmpty()) {
-            stack.push { id -> Route.NewThread(id) }
-          } else {
-            newThreadAfterPair = true
-            if (stack.top !is Route.Pair) openPairing("")
-          }
-        }
       } else {
         val link = AwaitedThread.of(request) ?: return@collect
         val thread = link.destination(core.environments.value)
         awaited = if (thread == null) link else null
         if (thread != null) openLink(thread, link.autoSend)
       }
+    }
+  }
+  val onTop = (stack.top as? Route.NewThread)?.draft
+  SideEffect { window.writing = onTop }
+  val stuck by shares.isStuck.collectAsState(false)
+  val arrived by shares.arrived.collectAsState()
+  arrived?.takeIf { it.window == window.id }?.let { arrival ->
+    LaunchedEffect(arrival) {
+      val draft = arrival.draft
+      if (core.environments.value.isNotEmpty()) {
+        write(draft, full = true)
+      } else {
+        draftAfterPair = draft
+        if (stack.top !is Route.Pair) openPairing("")
+      }
+      shares.shown(arrival)
     }
   }
   val pendingAwaited = awaited
@@ -245,6 +252,8 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
+  val unsent = remember(core) { UnsentThreads(core, open = { draft -> write(draft, full = true) }, openThread = openThread) }
+  val leaveThread: (ThreadRef) -> Unit = { ref -> while (stack.routes.size > 1 && stack.top.within == ref) pop() }
   val leaveFiles: () -> Unit = { while (stack.routes.size > 1 && (stack.top is Route.Files || stack.top is Route.File)) pop() }
   val followFiles: (Workspace, ThreadFolder) -> Unit = { left, folder ->
     leaveFiles()
@@ -252,8 +261,10 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   }
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
-    val route = stack.top
-    holder.SaveableStateProvider(route.id) {
+    val writing = stack.top as? Route.NewThread
+    val route = if (writing == null) stack.top else stack.routes.last { it !is Route.NewThread }
+    var covered by remember(writing?.id) { mutableStateOf(writing?.full == true) }
+    if (writing == null || !covered) holder.SaveableStateProvider(route.id) {
       PerfMarks.begin("screen_compose")
       when (route) {
         is Route.Pair ->
@@ -267,7 +278,9 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onOpenUnsupported = openUnsupported,
             onPair = { openPairing("") },
             onOpenArchived = { stack.push { id -> Route.Archived(id) } },
-            onNewThread = { stack.push { id -> Route.NewThread(id) } },
+            unsent = unsent,
+            onTryShareAgain = if (stuck) shares::tryAgain else null,
+            onNewThread = { full -> write(UUID.randomUUID().toString(), full) },
             onSettings = { stack.push { id -> Route.Settings(id) } },
           )
         is Route.Thread ->
@@ -279,24 +292,11 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             autoSend = pendingSend?.takeIf { it.thread == route.ref }?.text,
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
-            onOpenUnsupported = openUnsupported,
+            onLeave = { leaveThread(route.ref) },
             onPush = stack::push,
             onOpenThread = openThread,
           )
-        is Route.NewThread ->
-          NewThreadScreen(
-            core,
-            warm,
-            route,
-            shares,
-            onBack = pop,
-            onStarted = { ref ->
-              if (stack.top == route) {
-                pop()
-                openThread(ref)
-              }
-            },
-          )
+        is Route.NewThread -> Unit
         is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
         is Route.HostNotPaired -> HostNotPairedScreen(onPair = { openPairing("", route.thread) }, onBack = pop)
         is Route.Archived -> ArchivedScreen(core, onBack = pop)
@@ -321,6 +321,33 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
         is Route.File -> FileScreen(core, route, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
       }
       PerfMarks.end()
+    }
+    if (writing != null) {
+      key(writing.id) {
+        holder.SaveableStateProvider(writing.id) {
+          PerfMarks.begin("screen_compose")
+          NewThreadScreen(
+            core,
+            writing,
+            isLeft = { stack.routes.none { it.id == writing.id } },
+            onTryShareAgain = if (stuck) shares::tryAgain else null,
+            onFull = { if (stack.top == writing) stack.change(writing.copy(full = true)) },
+            onCovered = { covered = true },
+            onDiscard = {
+              unsent.discard(writing.draft)
+              if (stack.top == writing) pop()
+            },
+            onBack = { if (stack.top.id == writing.id) pop() },
+          )
+          PerfMarks.end()
+        }
+      }
+    }
+    HideDiscarded(unsent)
+    if (stuck && stack.top is Route.Pair) {
+      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).padding(Fast.space.gutter), contentAlignment = Alignment.BottomCenter) {
+        Bar(SHARE_STUCK, Modifier) { BarButton("Try again", shares::tryAgain) }
+      }
     }
   }
 }
@@ -399,9 +426,9 @@ private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: 
 
 @Composable
 private fun HostNotPairedScreen(onPair: () -> Unit, onBack: () -> Unit) {
-  Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
+  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
     AppBar(title = "Thread unavailable", subtitle = null, onBack = onBack)
-    Box(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.navigationBars)) {
+    Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
       EmptyState(
         "Host not paired",
         "This link opens a thread on a host that is not paired with this phone. Pair that host and the thread opens.",

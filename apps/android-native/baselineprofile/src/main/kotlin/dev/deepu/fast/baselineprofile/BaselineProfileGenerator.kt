@@ -33,7 +33,7 @@ class BaselineProfileGenerator {
       killProcess()
       pressHome()
       startActivityAndWait()
-      check(device.wait(Until.hasObject(By.text("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
+      check(device.wait(Until.hasObject(By.desc("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
     }
   }
 
@@ -59,7 +59,7 @@ class BaselineProfileGenerator {
       killProcess()
       pressHome()
       startActivityAndWait()
-      check(device.wait(Until.hasObject(By.text("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
+      check(device.wait(Until.hasObject(By.desc("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
       Thread.sleep(500)
 
       swipeVertical(device, down = false)
@@ -74,7 +74,7 @@ class BaselineProfileGenerator {
         checkNotNull(target) { "No thread row found on HomeScreen" }.click()
       }
 
-      check(device.wait(Until.hasObject(By.desc("Files")), 15_000)) { "ThreadScreen did not open" }
+      check(device.wait(Until.hasObject(By.desc("Thread actions")), 15_000)) { "ThreadScreen did not open" }
       Thread.sleep(1_000)
 
       swipeVertical(device, down = true)
@@ -84,7 +84,7 @@ class BaselineProfileGenerator {
       if (!streamControlUrl.isNullOrBlank()) {
         if (!streamThreadUri.isNullOrBlank()) {
           openDeepLink(streamThreadUri)
-          check(device.wait(Until.hasObject(By.desc("Files")), 15_000)) { "Stream ThreadScreen did not open" }
+          check(device.wait(Until.hasObject(By.desc("Thread actions")), 15_000)) { "Stream ThreadScreen did not open" }
           Thread.sleep(500)
         }
         triggerControlPost(streamControlUrl)
@@ -102,13 +102,13 @@ class BaselineProfileGenerator {
 
       killProcess()
       startActivityAndWait()
-      check(device.wait(Until.hasObject(By.text("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
-      device.findObject(By.text("New thread")).click()
+      check(device.wait(Until.hasObject(By.desc("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
+      device.findObject(By.desc("New thread")).click()
       check(device.wait(Until.hasObject(By.text("What should the agent do?")), 10_000)) { "New thread did not open" }
       Thread.sleep(500)
       device.pressBack()
-      check(device.wait(Until.hasObject(By.text("Settings")), 10_000)) { "Back did not reach HomeScreen" }
-      device.findObject(By.text("Settings")).click()
+      check(device.wait(Until.hasObject(By.desc("Settings")), 10_000)) { "Back did not reach HomeScreen" }
+      device.findObject(By.desc("Settings")).click()
       check(device.wait(Until.hasObject(By.text("Hosts")), 10_000)) { "Settings did not open" }
       Thread.sleep(500)
       checkNotNull(device.findObject(By.textContains(" · "))) { "No host row in Settings" }.click()
@@ -123,9 +123,9 @@ class BaselineProfileGenerator {
     val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     context.startActivity(checkNotNull(context.packageManager.getLaunchIntentForPackage(PACKAGE_NAME)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    if (!device.wait(Until.hasObject(By.text("New thread")), 5_000)) {
+    if (!device.wait(Until.hasObject(By.desc("New thread")), 5_000)) {
       openDeepLink("deepufast://connections/new?pairingUrl=${Uri.encode(pairingUrl)}")
-      check(device.wait(Until.hasObject(By.text("New thread")), 30_000)) { "Pairing did not reach HomeScreen" }
+      check(device.wait(Until.hasObject(By.desc("New thread")), 30_000)) { "Pairing did not reach HomeScreen" }
       Thread.sleep(1_000)
     }
     device.executeShellCommand("am force-stop $PACKAGE_NAME")

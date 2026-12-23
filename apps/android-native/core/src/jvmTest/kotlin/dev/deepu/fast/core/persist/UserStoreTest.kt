@@ -5,6 +5,9 @@ import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.ImageSlot
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.SharedImage
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SubmitResult
@@ -16,6 +19,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
 class UserStoreTest {
@@ -236,6 +240,79 @@ class UserStoreTest {
     }
     val refused = assertFailsWith<UnsupportedDowngrade> { UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.take(1)) }
     assertEquals(UserStore.migrations.last().version, refused.found)
+  }
+
+  private class FromOneDraft(val drafts: List<StoredLaunchDraft>, val last: StoredLaunchLast?, val images: Map<String, List<String>>)
+
+  /** What this build makes of a file in the format that held one launch draft. [images] are its images' ids by the key they had. */
+  private suspend fun TestScope.fromOneDraft(draft: String?, vararg images: Pair<String, String>): FromOneDraft {
+    val temp = TempStorage()
+    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.takeWhile { it.version <= 12 }).close()
+    withConnection(temp.paths.user) { connection ->
+      connection.execSQL("INSERT INTO kept_actions(seq, id, env, action) VALUES (1, 'a1', 'e1', x'01')")
+      draft?.let { connection.execSQL("INSERT INTO launch_draft(slot, revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, last_instance, last_model, needs_host) VALUES (1, 7, $it)") }
+      images.forEachIndexed { ord, (key, id) ->
+        connection.execSQL("INSERT INTO images(id, kind, env, key, ord, name, mime, size, width, height, path, thumb, created_at) VALUES ('$id', 1, NULL, '$key', $ord, '$id.png', 'image/png', 1, 1, 1, 'own/$id', 'own/$id.thumb', 5)")
+      }
+    }
+    val (user, startup) = UserStore.open(BundledSQLiteDriver(), temp.paths.user, StandardTestDispatcher(testScheduler))
+    assertEquals(1, startup.threadActions.size, "a thread action waiting to be sent is still there")
+    val held = startup.launchDrafts.associate { row -> row.id to user.images(ImageSlot.Launch(row.id)).map { it.id } }
+    assertEquals(startup.launchDrafts.map { it.images }, held.values.map { it.size })
+    assertEquals(images.map { it.second }.toSet(), held.values.flatten().toSet(), "no image is left behind")
+    user.close()
+    return FromOneDraft(startup.launchDrafts, startup.launchLast, held)
+  }
+
+  @Test
+  fun theOneDraftOfTheLastFormatIsStillThereWithItsPicksAndImages() = runTest {
+    val held = fromOneDraft("'e1', 'p1', 0, 'codex', 'gpt', 'ApprovalRequired', 1, 'NewWorktree', 'Half a thought', 't-1', 'c-1', 'm-1', NULL, 'codex', 'gpt-last', 0", "" to "i1", "kept" to "i2")
+    val draft = held.drafts.single()
+    assertEquals(StoredLaunchDraft("t-1", "e1", "p1", false, "codex", "gpt", "ApprovalRequired", true, "NewWorktree", null, "Half a thought", "t-1", "c-1", "m-1", null, needsHost = false, tried = false, thrown = false, touchedAtMs = draft.touchedAtMs, images = 2), draft)
+    assertEquals(listOf("i1", "i2"), held.images["t-1"])
+    assertEquals(StoredLaunchLast("e1", "p1", false, "codex", "gpt-last"), held.last)
+  }
+
+  @Test
+  fun aLaunchThatWasOutInTheLastFormatStaysThatLaunchAndWhatWaitedBesideItBecomesADraft() = runTest {
+    val held = fromOneDraft("'e1', NULL, 1, NULL, NULL, NULL, NULL, NULL, 'Shared meanwhile', 't-1', 'c-1', 'm-1', '{\"commandId\":\"c-1\"}', NULL, NULL, 0", "" to "i1", "kept" to "i2")
+    val (out, waiting) = held.drafts.partition { it.sent != null }.let { (a, b) -> a.single() to b.single() }
+    assertEquals(listOf("t-1", "t-1", "c-1", "m-1", "{\"commandId\":\"c-1\"}", ""), listOf(out.id, out.threadId, out.commandId, out.messageId, out.sent, out.text))
+    assertEquals("Shared meanwhile" to "e1", waiting.text to waiting.environment)
+    assertTrue(waiting.scratch && waiting.id != out.id && waiting.threadId != out.threadId && waiting.commandId != out.commandId)
+    assertEquals(listOf(listOf("i1"), listOf("i2")), listOf(held.images[out.id], held.images[waiting.id]))
+  }
+
+  @Test
+  fun anEmptyDraftOfTheLastFormatLeavesOnlyWhereTheNextThreadStarts() = runTest {
+    val held = fromOneDraft("'e1', 'p1', 0, NULL, NULL, NULL, NULL, NULL, ' ', 't-1', 'c-1', 'm-1', NULL, 'codex', 'gpt', 0")
+    assertEquals(emptyList(), held.drafts)
+    assertEquals(StoredLaunchLast("e1", "p1", false, "codex", "gpt"), held.last)
+    assertEquals(null, fromOneDraft(null).last)
+  }
+
+  @Test
+  fun imagesTheLastFormatHeldWithoutADraftAndADraftWithoutAHostAreBothKept() = runTest {
+    assertEquals(listOf("i1", "i2"), fromOneDraft(null, "" to "i1", "kept" to "i2").images.values.single())
+    val homeless = fromOneDraft("NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, 'No home', 't-1', 'c-1', 'm-1', NULL, NULL, NULL, 1").drafts.single()
+    assertEquals(Triple("No home", null, true), Triple(homeless.text, homeless.environment, homeless.needsHost))
+  }
+
+  @Test
+  fun aShareIsKnownByItsTextAndEachImageUntilAMonthAfterItWasStored() = runTest {
+    val temp = TempStorage()
+    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.takeWhile { it.version <= 12 }).close()
+    val user = UserStore.open(BundledSQLiteDriver(), temp.paths.user, StandardTestDispatcher(testScheduler)).first
+    fun draft(id: String, atMs: Long) = StoredLaunchDraft(id, null, null, false, null, null, null, null, null, null, "Text", "t-$id", "c-$id", "m-$id", null, needsHost = false, tried = false, thrown = false, touchedAtMs = atMs)
+    fun image(id: String) = LocalImage(id, "$id.png", "image/png", 1, 1, 1, "own/$id", "own/$id.thumb")
+    assertNull(user.shared("s1"))
+    user.saveLaunchDraft(draft("d1", 5), setOf("s1"))
+    assertTrue(user.addImage(ImageSlot.Launch("d1"), image("i3"), 6, SharedImage("s1", 3) { null }))
+    assertEquals(StoredShare("d1", setOf(3)), user.shared("s1"))
+    user.saveLaunchDraft(draft("d2", 40L * 24 * 3_600_000), setOf("s2"))
+    assertNull(user.shared("s1"))
+    assertEquals(StoredShare("d2", emptySet()), user.shared("s2"))
+    user.close()
   }
 
   @Test
