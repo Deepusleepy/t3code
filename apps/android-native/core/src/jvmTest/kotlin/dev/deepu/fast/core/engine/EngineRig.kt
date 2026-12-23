@@ -20,10 +20,15 @@ import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.persist.CacheBudget
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
+import dev.deepu.fast.core.present.SubagentRow
+import dev.deepu.fast.core.present.SubagentStatus
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.runtime.Front
@@ -118,6 +123,21 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
     for (stream in streams) stream.end()
   }
 
+  /** A subagent at work, which every event the host ever sends says it still is once it [settlesUnseen]. */
+  fun startsSubagent() = happen(*subagent("running"))
+
+  fun settlesUnseen() {
+    val settled = subagent("completed").associateBy { it.long("sequence") }
+    happened.replaceAll { settled[it.long("sequence")] ?: it }
+  }
+
+  private fun subagent(status: String): Array<JsonObject> {
+    val lifecycle = Trace("lifecycle")
+    fun record(of: Long, from: String, at: Long) =
+      json(lifecycle.event(of).toString().replace("\"t1\"", "\"${id.value}\"").replace("\"status\":\"$from\"", "\"status\":\"$status\"")).at(at)
+    return arrayOf(record(66, "completed", SUBAGENT_AT), record(107, "idle", SUBAGENT_AT + 1))
+  }
+
   fun expected(): ThreadState {
     var state = decodeSnapshot(snapshot.toString(), id)
     for (event in happened) state = state.reduced(decodeThread(event.toString(), id), id)
@@ -128,6 +148,8 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
     if (shaped) stream.replay(JsonArray(listOf(JsonObject(mapOf("values" to JsonArray(values)))))) else stream.emit(values)
   }
 }
+
+internal const val SUBAGENT_AT = 61L
 
 /** What the real host leaves out for a client that takes deltas: ShellStream.ts, applyShellStreamWireOptions. One for each stream. */
 internal class ListDeltas(private val nowMs: () -> Long) {
@@ -321,6 +343,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   val portSubscribes = ArrayList<Pair<String, Boolean>>()
 
+  var budget = CacheBudget()
   var residents: Residents? = null
   var ahead: AheadLane? = null
 
@@ -391,7 +414,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     )
 
   suspend fun start(): EngineRig {
-    storage = temp.open(test.backgroundScope, disk, driver = driver)
+    storage = temp.open(test.backgroundScope, disk, driver = driver, budget = budget)
     owner = storage.user.registration(EnvironmentId(env))?.owner ?: storage.pair(env).owner
     feed = CacheFeed(storage.cacheEvents, test.backgroundScope + dispatcher)
     return open()
@@ -472,6 +495,12 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     return seen
   }
 
+  fun models(lease: ThreadLease): List<ThreadModel> {
+    val seen = ArrayList<ThreadModel>()
+    test.backgroundScope.launch(UnconfinedTestDispatcher(test.testScheduler)) { lease.model.collect { seen += it } }
+    return seen
+  }
+
   fun faultsOf(thread: ThreadId): List<StreamFault> = faults.filter { it.first == StreamKey.Thread(thread) }.map { it.second }
 
   fun assertQuiet() {
@@ -534,4 +563,12 @@ internal fun EnvironmentEngine.lease(thread: ThreadId): ThreadLease = assertNotN
 internal fun ThreadView.live(): ThreadState {
   assertEquals(ViewSource.Live, source)
   return assertIs<ThreadState>(state)
+}
+
+/** The page showed a subagent at work, was never empty since, and the first model that says it is current says the subagent is done. */
+internal fun List<ThreadModel>.assertSubagentSettlesInPlace() {
+  val told = dropWhile { it.rows.isEmpty() }.map { model -> model.status to model.rows.filterIsInstance<SubagentRow>().map { it.status } }
+  assertEquals(ThreadStatus.Syncing to listOf(SubagentStatus.Working), told.first { it.first != ThreadStatus.Paused }, "$told")
+  assertEquals(emptyList(), told.filter { it.second.size != 1 }, "$told")
+  assertEquals(ThreadStatus.Current to listOf(SubagentStatus.Done), told.first { it.first == ThreadStatus.Current }, "$told")
 }

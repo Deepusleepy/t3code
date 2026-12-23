@@ -49,6 +49,9 @@ internal interface StreamSpec<S : Any, V> {
   val resumesAcrossBuilds: Boolean
     get() = false
 
+  /** Whether [state] shows work the host can finish without an event, so events alone may leave it wrong. */
+  fun mayEndUnseen(state: S): Boolean = false
+
   fun payload(after: Seq, optIns: OptInSet): String
 
   fun decoder(): ChunkDecoder<V>
@@ -99,6 +102,10 @@ internal interface SubscriptionHost {
   fun elapsedMs(): Long
 
   fun storedBaseRefused() = Unit
+
+  /** Someone looks at the state, so it must be right and not only as new as the events say. */
+  val isWatched: Boolean
+    get() = false
 }
 
 @JvmInline
@@ -242,6 +249,9 @@ internal class Subscription<S : Any, V>(
   private var wanted = false
   private var durable = Seq.None
   private var restoredUnconfirmed = false
+
+  /** The state came from storage or from before an update of the host, and only events were added since. */
+  private var isCarriedOver = false
   private var attempt: Attempt<S, V>? = null
   private var stop: Stop? = null
   private var retryToken = NO_RETRY
@@ -413,6 +423,13 @@ internal class Subscription<S : Any, V>(
     return true
   }
 
+  /** Asks for the whole state when the one held may be wrong in a way no event tells. It stays in place until the answer replaces it. */
+  fun watched() {
+    if (attempt?.phase === Phase.Live && mayBeWrongUnseen()) rewindow()
+  }
+
+  private fun mayBeWrongUnseen(): Boolean = isCarriedOver && state?.let(spec::mayEndUnseen) == true
+
   fun recoverIfDiverged(): Boolean {
     if (freshness != DIVERGED) return false
     rewindow()
@@ -466,12 +483,12 @@ internal class Subscription<S : Any, V>(
     val known = info
     val after = resumeFrom(held, requested, known)
     val next = Attempt<S, V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown)
-    if (next.after.isKnown) next.phase = Phase.Resuming(if (held == null) ResumeBase.Loading else if (known == null) ResumeBase.Resident else ResumeBase.Proven)
+    if (next.after.isKnown) next.phase = Phase.Resuming(if (held == null) ResumeBase.Loading else ResumeBase.Resident)
     attempt = next
     next.handle = host.subscribe(next.id, spec.payload(next.after, requested))
     if (attempt !== next) return
     host.armDeadline(next.id, limits.progressMs)
-    if (held == null && next.after.isKnown) host.loadBase(next.id, baseGen, next.after)
+    if (held == null && next.after.isKnown) host.loadBase(next.id, baseGen, next.after) else prove(next)
   }
 
   private fun resumeFrom(held: S?, requested: OptInSet, known: ServerInfo?): Seq {
@@ -521,6 +538,7 @@ internal class Subscription<S : Any, V>(
         representation = current.requested
         receivedAtMs = host.nowMs()
         restoredUnconfirmed = false
+        isCarriedOver = false
         identity = info?.let { Identity.Known(it.build, it.migration) } ?: Identity.Awaiting(epoch)
         decodeFaultAt = null
         current.faulted = false
@@ -607,6 +625,7 @@ internal class Subscription<S : Any, V>(
       askFresh(current, mismatch)
       return
     }
+    if (stored != null || basis?.mismatch(known) != null) isCarriedOver = true
     if (stored != null) {
       state = stored.state
       baseGen++
@@ -644,6 +663,10 @@ internal class Subscription<S : Any, V>(
           val advanced = spec.withCursor(caughtUp, current.through)
           state = advanced
           progressed(advanced)
+        }
+        if (host.isWatched && mayBeWrongUnseen()) {
+          rewindow()
+          return
         }
       }
     }

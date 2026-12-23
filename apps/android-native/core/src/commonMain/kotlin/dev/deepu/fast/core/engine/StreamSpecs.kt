@@ -25,6 +25,8 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
   override val storesBase = true
   override val resumesAcrossBuilds = true
 
+  override fun mayEndUnseen(state: ThreadState): Boolean = state.deps.subagents.any { it.status.isActive }
+
   override fun payload(after: Seq, optIns: OptInSet): String = SubscribeWire.thread(thread, after, optIns)
 
   override fun decoder(): ChunkDecoder<ThreadStreamValue> = Decoder(ThreadStreamCodec(thread))

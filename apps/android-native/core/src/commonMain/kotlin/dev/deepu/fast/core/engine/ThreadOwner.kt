@@ -379,6 +379,7 @@ internal class ThreadOwner(
     when (message) {
       is ThreadMessage.Opened -> {
         subscription.renew()
+        subscription.watched()
         if (subscription.state == null && subscription.freshness != Freshness.Forbidden) preloadPaint()
         visits.opened(message.lease)
         val held = presenter ?: newPresenter()
@@ -614,6 +615,9 @@ internal class ThreadOwner(
     return created
   }
 
+  override val isWatched: Boolean
+    get() = isLeased
+
   override fun storedBaseRefused() = parts.toEngine(EngineMessage.BaseUnusable(thread))
 
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) =
@@ -626,7 +630,6 @@ internal class ThreadOwner(
       when {
         stored == null || state == null -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Absent, 0)
         state.meta.id != thread -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Resource, stored.resume.size.toLong())
-        isLeased && state.deps.subagents.any { it.status.isActive } -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Subagent, stored.resume.size.toLong())
         else -> ThreadMessage.BaseLoaded(attempt, baseGen, StoredBase(ModelBlobs.basis.decode(stored.basis), state), null, stored.resume.size.toLong())
       }
     }
