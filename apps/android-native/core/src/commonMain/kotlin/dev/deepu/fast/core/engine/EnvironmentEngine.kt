@@ -480,7 +480,7 @@ private constructor(
     return if (prefetched.compareAndSet(current, null)) current else null
   }
 
-  private fun initialPaintFreshness(): Freshness =
+  private fun linkFreshness(): Freshness =
     when (wire.state.value) {
       LinkState.Online, LinkState.Connecting -> Freshness.Syncing
       else -> Freshness.Stale(StaleReason.Offline)
@@ -489,7 +489,7 @@ private constructor(
   private fun preparePaint(thread: ThreadId, paint: Paint, modelOwner: Any): PreparedPaint {
     val label = labelOf(thread)
     val family = familyOf(thread)
-    val freshness = initialPaintFreshness()
+    val freshness = linkFreshness()
     val receipts = outbox.receipts.value.values.filter { it.thread == thread }
     val presenter = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars, parts.grant)
     var needsLane = false
@@ -513,7 +513,7 @@ private constructor(
       val created = owner == null
       val prepared = if (created) slot?.preparedOrNull() else null
       if (owner == null) {
-        owner = ThreadOwner(thread, parts, outbox, labelOf(thread), familyOf(thread), initialPaintFreshness(), prepared, slot?.modelOwner)
+        owner = newOwner(thread, prepared, slot?.modelOwner)
         if (slot?.isCancelled == false) owner.markPaintAsked()
         if (!threads.compareAndSet(current, current + (thread to owner))) {
           owner.discard()
@@ -663,6 +663,7 @@ private constructor(
     readMirror()
     scope.launch { outbox.receipts.collect { receipts -> mailbox.post(Call.Receipts(receipts)) } }
     scope.launch { outbox.awaited.collect { threads -> mailbox.post(Call.Awaited(threads)) } }
+    scope.launch { wire.state.collect { threads.load()?.values?.forEach { if (it.isLeased) it.post(ThreadMessage.LinkMoved) } } }
     wire.start()
     mailbox.post(Call.Lifecycle)
   }
@@ -786,11 +787,16 @@ private constructor(
     for (owner in admitted) owner.post(ThreadMessage.Receipts(outbox.receipts.value))
   }
 
+  private fun newOwner(thread: ThreadId, prepared: PreparedPaint? = null, modelOwner: Any? = null): ThreadOwner {
+    val label = labelOf(thread)
+    return ThreadOwner(thread, parts, outbox, ::linkFreshness, label, if (label == null) ThreadFamily.None else familyOf(thread), prepared, modelOwner)
+  }
+
   private fun ownerOf(thread: ThreadId): ThreadOwner? {
     while (true) {
       val current = threads.load() ?: return null
       current[thread]?.let { return it }
-      val owner = ThreadOwner(thread, parts, outbox)
+      val owner = newOwner(thread)
       if (threads.compareAndSet(current, current + (thread to owner))) return owner
       owner.discard()
     }
@@ -1042,8 +1048,9 @@ private constructor(
   private fun labelOf(thread: ThreadId): ThreadLabel? {
     val state = shellOwner.view.value.state ?: return null
     val summary = state.threads[thread.value] ?: return null
+    if (thread in forbidden.load() || summary.deletedAt.isPresent) return null
     val project = state.projects[summary.projectId.value]
-    return ThreadLabel(ChildAsks.titleOf(summary), project?.title, project?.workspaceRoot)
+    return ThreadLabel(summary.title, project?.title, project?.workspaceRoot)
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)

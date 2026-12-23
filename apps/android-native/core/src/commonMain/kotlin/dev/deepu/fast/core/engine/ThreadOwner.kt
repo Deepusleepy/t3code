@@ -72,6 +72,9 @@ internal sealed interface ThreadMessage {
 
   data object LoadOlder : ThreadMessage
 
+  /** The connection changed, which a thread that never had a stream shows as its own state. */
+  data object LinkMoved : ThreadMessage
+
   class FillLoaded(val gen: Long, val cursor: String, val page: HistoryPage, val chars: Int) : ThreadMessage
 
   class FillFailed(val gen: Long, val cursor: String, val reason: String, val form: OptIn?) : ThreadMessage
@@ -174,9 +177,9 @@ internal class ThreadOwner(
   val thread: ThreadId,
   parts: EngineParts,
   private val outbox: Outbox,
-  initialLabel: ThreadLabel? = null,
-  initialFamily: ThreadFamily = ThreadFamily.None,
-  private val initialFreshness: Freshness = Freshness.Stale(StaleReason.Paused),
+  private val linkFreshness: () -> Freshness,
+  initialLabel: ThreadLabel?,
+  initialFamily: ThreadFamily,
   initialPaint: PreparedPaint? = null,
   sharedModelOwner: Any? = null,
 ) :
@@ -311,6 +314,7 @@ internal class ThreadOwner(
         visits.opened(message.lease)
         val held = presenter ?: newPresenter()
         held.leased(published.value.state)
+        changed = true
       }
       ThreadMessage.Present -> presentAsked = false
       is ThreadMessage.Presented -> {
@@ -358,10 +362,12 @@ internal class ThreadOwner(
         presenter?.submitted(message.operation)
         message.refusal?.let { refused(message.operation, ActionKind.Send, it) }
       }
+      ThreadMessage.LinkMoved -> changed = true
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> {
         showPaint(message.paint)
         paintAnswered()
+        changed = true
       }
       is ThreadMessage.BaseLoaded -> {
         if (message.failure == BaseMismatch.Unreadable || message.failure == BaseMismatch.Resource) parts.toEngine(EngineMessage.BaseUnusable(thread))
@@ -483,6 +489,7 @@ internal class ThreadOwner(
       if (prev.state === nextState && prev.source == nextSource && prev.freshness == nextFreshness && prev.controls === controls.outcomes && prev.currentOn == subscription.currentOn) {
         if (presentChanges == Changes.Freshness) presentChanges = Changes.None
       } else {
+        if (prev.freshness != nextFreshness) presenter?.invalidate()
         published.value = ThreadView(++revision, nextState, nextSource, nextFreshness, controls.outcomes, subscription.currentOn)
       }
       if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
@@ -582,7 +589,11 @@ internal class ThreadOwner(
 
   private fun effectiveFreshness(): Freshness {
     val sub = subscription.freshness
-    return if (subscription.state == null && paint != null && isLeased && !attachedOnce && sub == Freshness.Stale(StaleReason.Paused)) initialFreshness else sub
+    return when {
+      subscription.state != null || attachedOnce || !isLeased || sub != Freshness.Stale(StaleReason.Paused) -> sub
+      paint == null && !paintAnswered -> Freshness.Syncing
+      else -> linkFreshness()
+    }
   }
 
   private fun showPaint(stored: Paint?) {

@@ -171,6 +171,7 @@ class EngineProofTest {
     rig.pass(200_000)
     val asks = thread.asks.size
     val again = rig.engine.lease(T1)
+    assertEquals("", again.model.value.header.title)
     rig.pass(1_000)
     assertEquals(Freshness.Forbidden, again.view.value.freshness)
     assertNull(again.view.value.state)
