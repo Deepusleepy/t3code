@@ -167,7 +167,8 @@ fun HomeScreen(
   if (shown) LaunchedEffect(shownThreads, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { shownThreads.follow() } }
   val list = shownThreads.model
   val notStarted = core.unsent.valueWhile(shown)
-  var menu by remember(shown) { mutableStateOf<OpenMenu?>(null) }
+  var menu by remember { mutableStateOf<OpenMenu?>(null) }
+  if (!shown) menu = null
   val openMenu: (ThreadRef) -> Unit = remember(core) { { ref -> menu = OpenMenu(ref, core.choices(ref), MenuStep.Choose) } }
   val swipes = remember(core, shownThreads) { RowSwipes(core, shownThreads) { ref, choices, step -> menu = OpenMenu(ref, choices, step) } }
   val act: (ThreadRef, ThreadCommand) -> Boolean =
@@ -284,12 +285,12 @@ fun HomeScreen(
           }
         }
         val opened = menu
-        val shown = opened?.let { list.rowOf(it.ref) }
-        if (opened != null && shown == null) LaunchedEffect(opened) { menu = null }
-        if (opened != null && shown != null) {
+        val openedRow = opened?.let { list.rowOf(it.ref) }
+        if (opened != null && openedRow == null) LaunchedEffect(opened) { menu = null }
+        if (opened != null && openedRow != null) {
           RowMenu(
-            shown.displayTitle(),
-            shown.title,
+            openedRow.displayTitle(),
+            openedRow.title,
             choices = opened.choices,
             onPick = { command ->
               core.perform(opened.ref, command, opened.choices)
