@@ -12327,8 +12327,6 @@ Ldev/deepu/fast/core/engine/ReadAhead$$ExternalSyntheticLambda0;
 SPLdev/deepu/fast/core/engine/ReadAhead$$ExternalSyntheticLambda0;-><init>(Ljava/util/Map;Ldev/deepu/fast/core/engine/ReadAhead;JLdev/deepu/fast/core/present/ChildAsks;Ljava/util/ArrayList;I)V
 SPLdev/deepu/fast/core/engine/ReadAhead$$ExternalSyntheticLambda0;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
 Ldev/deepu/fast/core/engine/ReadAhead$Ask;
-SPLdev/deepu/fast/core/engine/ReadAhead$Ask;-><init>(JJJLdev/deepu/fast/core/engine/ReadAhead$End;I)V
-SPLdev/deepu/fast/core/engine/ReadAhead$Ask;-><init>(JJJLdev/deepu/fast/core/engine/ReadAhead$End;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/engine/ReadAhead$Ask;->getEnd()Ldev/deepu/fast/core/engine/ReadAhead$End;
 PLdev/deepu/fast/core/engine/ReadAhead$Ask;->getThrough-pXYdvu4()J
 Ldev/deepu/fast/core/engine/ReadAhead$Companion;

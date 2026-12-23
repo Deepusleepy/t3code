@@ -59,11 +59,12 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
   }
 
   /** The last read of a thread. [stored] is what the cache held before it, and [fruitless] how many in a row brought nothing. */
-  private class Ask(val through: Seq, val stored: Seq, val atMs: Long, val end: End, val fruitless: Int)
+  private class Ask(val place: Place, val through: Seq, val stored: Seq, val atMs: Long, val end: End, val fruitless: Int)
 
-  private class Read(val rank: Int, val through: Seq, val stored: Seq, val startedAtMs: Long, var receivedBefore: Long, var checkAtMs: Long)
+  private class Read(val rank: Int, val place: Place, val through: Seq, val stored: Seq, val startedAtMs: Long, var receivedBefore: Long, var checkAtMs: Long)
 
   private enum class Place {
+    Waits,
     Likely,
     Calls,
     Rest,
@@ -73,14 +74,13 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
 
   private class Candidate(val thread: ThreadId, val rank: Int, val place: Place, val works: Boolean, val isKnownBehind: Boolean) {
     val isOnlyUnproven: Boolean
-      get() = !isKnownBehind && place != Place.Likely
+      get() = !isKnownBehind && place > Place.Likely
   }
 
   private val limits = lane.limits
   private val asks = HashMap<ThreadId, Ask>()
   private val reads = LinkedHashMap<ThreadId, Read>()
-  private val dropped = HashSet<ThreadId>()
-  private var isCacheFull = false
+  private val dropped = HashMap<ThreadId, Place>()
   private var room = 0
   private var restartedAt = Seq.None
   private var fruitlessInARow = 0
@@ -98,11 +98,11 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     if (room > before) look()
   }
 
-  /** The cache had no room for the copy of [thread]. Fetching it again would push out another or itself, so only the user opening it does. */
+  /** The cache had no room for the copy of [thread]. Fetching it again would push out another or itself, so only the user opening it or a better place does. */
   fun dropped(thread: ThreadId) {
-    if (asks[thread]?.end != End.Answered) return
-    dropped += thread
-    isCacheFull = true
+    val last = asks[thread]?.takeIf { it.end == End.Answered } ?: return
+    asks -= thread
+    dropped[thread] = last.place
   }
 
   fun look() {
@@ -171,7 +171,7 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
 
   private fun began(candidate: Candidate, cursor: Seq, now: Long) {
     val next = candidate.thread
-    val read = Read(candidate.rank, cursor, port.stored(next), now, lane.receivedBytes(), nextCheckAt(now, now))
+    val read = Read(candidate.rank, candidate.place, cursor, port.stored(next), now, lane.receivedBytes(), nextCheckAt(now, now))
     reads[next] = read
     wakeAt(read.checkAtMs)
     port.admitted(next)
@@ -183,7 +183,7 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     val read = reads.remove(done) ?: return
     val now = port.elapsedMs
     val before = asks[done]?.takeIf { it.stored == read.stored }?.fruitless ?: 0
-    asks[done] = Ask(read.through, read.stored, now, end, if (end == End.Answered) 0 else before + 1)
+    asks[done] = Ask(read.place, read.through, read.stored, now, end, if (end == End.Answered) 0 else before + 1)
     when (end) {
       End.Answered -> {
         fruitlessInARow = 0
@@ -238,14 +238,23 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     state.threads.forEach { consider(it, patches[it.id.value].orEmpty()) }
     for ((id, mine) in patches) if (state.threads[id] == null) consider(null, mine)
     active.sortWith(LIKELIEST_FIRST)
+    val isCacheFull = active.any { it.summary.id in dropped }
     return active
-      .mapIndexed { index, it -> it to if (index < limits.likely) Place.Likely else if (isAtWork(it.summary) || it.status in CALLS_FOR_USER) Place.Calls else Place.Rest }
+      .mapIndexed { index, it -> it to placeOf(it, index) }
       .sortedBy { (_, place) -> place }
       .take(lane.threads)
       .mapIndexed { rank, (it, place) -> Candidate(it.summary.id, rank, place, isAtWork(it.summary), isKnownBehind(it.summary.id)) }
-      .filter { it.thread !in dropped && !(isCacheFull && it.place == Place.Rest) }
+      .filter { candidate -> dropped[candidate.thread].let { it == null || candidate.place < it } && !(isCacheFull && candidate.place == Place.Rest) }
       .sortedByDescending { it.isKnownBehind }
   }
+
+  private fun placeOf(active: Active, index: Int): Place =
+    when {
+      active.status in WAITS_FOR_USER -> Place.Waits
+      index < limits.likely -> Place.Likely
+      isAtWork(active.summary) || active.status in CALLS_FOR_USER -> Place.Calls
+      else -> Place.Rest
+    }
 
   private fun isAtWork(summary: ThreadSummary): Boolean = summary.activityLive == true || summary.status.isActive || summary.backgroundTaskCount > 0
 
@@ -269,7 +278,7 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
   private companion object {
     const val NO_ALARM = -1L
     val WAITS_FOR_USER = setOf(RowStatus.Approval, RowStatus.Input, RowStatus.NeedsYou, RowStatus.Request)
-    val CALLS_FOR_USER = WAITS_FOR_USER + setOf(RowStatus.Done, RowStatus.Failed, RowStatus.Limited, RowStatus.Woke)
+    val CALLS_FOR_USER = setOf(RowStatus.Done, RowStatus.Failed, RowStatus.Limited, RowStatus.Woke)
     val LIKELIEST_FIRST = compareByDescending<Active> { it.status in WAITS_FOR_USER }.thenByDescending { it.summary.updatedAt.epochMs }
     const val MAX_DOUBLINGS = 20
   }
