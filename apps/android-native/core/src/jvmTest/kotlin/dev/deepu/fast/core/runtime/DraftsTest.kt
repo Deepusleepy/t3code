@@ -5,6 +5,7 @@ import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.Refusal
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -50,6 +51,18 @@ class DraftsTest {
     rig.pass(rig.bounds.draftSaveMs * 12)
     assertEquals("Don't lose me", rig.stored(ref).first?.text, "saved with the editor still open")
     rig.assertStoredAfterKill(ref, "Don't lose me", emptyList())
+  }
+
+  @Test
+  fun aMessageLongerThanAHostTakesStaysInTheComposerUntilItIsShortened() = runTest {
+    val rig = paired()
+    val screen = rig.screen(rig.ref(2))
+    rig.pass()
+    screen.type("a".repeat(120_001))
+    assertFalse(screen.send())
+    assertEquals(120_001, screen.field.length)
+    screen.type("a".repeat(120_000))
+    assertTrue(screen.send())
   }
 
   @Test

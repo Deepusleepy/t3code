@@ -32,6 +32,8 @@ import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.domain.RuntimeMode
 
 object Words {
+  const val MESSAGE_TOO_LONG = "A message holds 120,000 characters. Shorten it first."
+
   fun say(label: FeedLabel): String =
     when (label) {
       is FeedLabel.Said -> label.text
