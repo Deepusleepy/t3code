@@ -75,7 +75,7 @@ internal class Launcher(
   val scope: CoroutineScope,
   stored: List<StoredLaunchDraft>,
   last: StoredLaunchLast?,
-  registered: Set<EnvironmentId>?,
+  registered: Set<EnvironmentId>,
   val store: LaunchStore,
   val port: (EnvironmentId) -> HostPort?,
   val hosts: StateFlow<List<EnvironmentModel>>,
@@ -355,15 +355,15 @@ internal class Launcher(
     }
   }
 
-  private fun StoredLaunchLast?.restored(registered: Set<EnvironmentId>?): Last {
+  private fun StoredLaunchLast?.restored(registered: Set<EnvironmentId>): Last {
     val environment = this?.environment?.let(::EnvironmentId)
-    if (this == null || (environment != null && registered != null && environment !in registered)) return Last(null, null, null)
+    if (this == null || (environment != null && environment !in registered)) return Last(null, null, null)
     return Last(environment, pickOf(scratch, project), modelOf(instanceId, model))
   }
 
   private fun Last.stored() = StoredLaunchLast(environment?.value, (project as? ProjectPick.Existing)?.id?.value, project == ProjectPick.Scratch, model?.instanceId, model?.model)
 
-  private fun restored(stored: StoredLaunchDraft, registered: Set<EnvironmentId>?): LaunchDraft.State {
+  private fun restored(stored: StoredLaunchDraft, registered: Set<EnvironmentId>): LaunchDraft.State {
     var failure: RuntimeException? = null
     val sent =
       stored.sent?.let { text ->
@@ -402,7 +402,7 @@ internal class Launcher(
         sent != null -> LaunchPhase.Failed(LaunchFailure.Unconfirmed, null)
         else -> LaunchPhase.Editing
       }
-    val lost = unread == null && draft.environment != null && registered != null && draft.environment !in registered
+    val lost = unread == null && draft.environment != null && draft.environment !in registered
     val kept = if (lost) fresh(draft).copy(environment = null, project = null, model = null, lastModel = null, workspace = null, base = null, sent = null, needsHost = true) else draft
     return LaunchDraft.State(kept, if (lost) LaunchPhase.Editing else phase, thrown = stored.thrown)
   }

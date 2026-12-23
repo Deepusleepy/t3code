@@ -352,25 +352,18 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
-    val (registrations, facts, configCaches) = sql.startupRegistrations()
-    val staged = sql.query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
-    val operations = HashMap<EnvironmentId, List<StoredOperation>>(registrations.size * 2)
-    if (registrations.isNotEmpty()) {
-      for (reg in registrations) operations[reg.owner.env] = emptyList()
-      sql.queryWhole(OPERATION_COLUMNS, "outbox ORDER BY seq", row = ::operation).forEach { op ->
-        val held = operations[op.env]
-        val list = if (held is ArrayList<StoredOperation>) held else ArrayList<StoredOperation>(4).also { operations[op.env] = it }
-        list.add(op)
-      }
-    }
+    val hosts = sql.queryWhole("$REGISTRATION_COLUMNS, facts, config_cache", "registrations ORDER BY added_at, env") { Triple(registration(it), it.text(10), it.text(11)) }
+    val registrations = hosts.map { (registration) -> registration }
+    registered.store(registrations)
+    val operations = sql.queryWhole(OPERATION_COLUMNS, "outbox ORDER BY seq", row = ::operation).groupBy { it.env }
     return UserStartup(
       cacheStale = CACHE_STALE in meta,
       floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
       registrations = registrations,
-      staged = staged,
-      operations = operations,
-      facts = facts,
-      configCaches = configCaches,
+      staged = sql.stagedRefs(),
+      operations = registrations.associate { it.owner.env to operations[it.owner.env].orEmpty() },
+      facts = hosts.mapNotNull { (host, facts) -> facts?.let { host.owner.env to it } }.toMap(),
+      configCaches = hosts.mapNotNull { (host, _, cache) -> cache?.let { host.owner.env to it } }.toMap(),
       launchDrafts = sql.launchDrafts(),
       launchLast = sql.queryOne("SELECT env, project, scratch, instance, model FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4)) },
       threadActions = sql.queryWhole("action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
@@ -382,26 +375,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     onStore { exec("INSERT OR REPLACE INTO kept_actions(id, env, action) SELECT ?, env, ? FROM registrations WHERE env = ?", id, action, env.value) }
 
   internal suspend fun dropThreadActions(ids: List<String>) = onStore { exec("DELETE FROM kept_actions WHERE id IN (${ids.joinToString { "?" }})", *ids.toTypedArray()) }
-
-  private fun Sql.startupRegistrations(): Triple<List<Registration>, Map<EnvironmentId, String>, Map<EnvironmentId, String>> {
-    val regs = ArrayList<Registration>()
-    var facts: HashMap<EnvironmentId, String>? = null
-    var caches: HashMap<EnvironmentId, String>? = null
-    queryWhole("$REGISTRATION_COLUMNS, facts, config_cache", "registrations ORDER BY added_at, env") { row ->
-      val reg = registration(row)
-      regs.add(reg)
-      if (!row.isNull(10)) {
-        val map = facts ?: HashMap<EnvironmentId, String>().also { facts = it }
-        map[reg.owner.env] = row.getText(10)
-      }
-      if (!row.isNull(11)) {
-        val map = caches ?: HashMap<EnvironmentId, String>().also { caches = it }
-        map[reg.owner.env] = row.getText(11)
-      }
-    }
-    registered.store(regs)
-    return Triple(regs, facts ?: emptyMap(), caches ?: emptyMap())
-  }
 
   internal suspend fun launchDrafts(): List<StoredLaunchDraft> = onStore { launchDrafts() }
 
@@ -501,7 +474,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  internal suspend fun stagedRefs(): List<CredentialRef> = onStore { query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) } }
+  internal suspend fun stagedRefs(): List<CredentialRef> = onStore { stagedRefs() }
+
+  private fun Sql.stagedRefs() = query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
 
   internal suspend fun unstage(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 

@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.change
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
@@ -192,12 +193,8 @@ private constructor(
       suspend fun close() = withContext(serialReader + NonCancellable) { reader.close() }
     }
 
-    internal suspend fun openRaw(
-      driver: SQLiteDriver,
-      path: String,
-      deleteFiles: (String) -> Unit,
-      readerDispatcher: CoroutineDispatcher,
-    ): OpenedReader {
+    /** Opens only the reader. A file from another schema, or one SQLite cannot read, is deleted with its journal files and created afresh. */
+    internal suspend fun openRaw(driver: SQLiteDriver, path: String, deleteFiles: (String) -> Unit, readerDispatcher: CoroutineDispatcher): OpenedReader {
       val serialReader = readerDispatcher.limitedParallelism(1)
       return withContext(serialReader) {
         openReader(driver, path, serialReader) ?: run {
@@ -208,6 +205,7 @@ private constructor(
       }
     }
 
+    /** Rows of grants below [grants] are hidden at once and deleted by the writer. */
     internal fun attach(
       driver: SQLiteDriver,
       path: String,
@@ -217,29 +215,11 @@ private constructor(
       events: CacheEventStream,
       grants: GrantFloors,
       staleFlag: CacheStaleFlag,
-      budget: CacheBudget = CacheBudget(),
+      budget: CacheBudget,
     ): CacheStore =
       CacheStore(driver, path, opened.reader, opened.serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events, staleFlag).apply {
         for ((env, gen) in opened.oldest) if (gen < grants.floor(env)) retire(env, grants.floor(env))
       }
-
-    /**
-     * Opens only the reader. A file from another schema, one SQLite cannot read, or one a failed
-     * deletion marked stale is deleted with its journal files and created afresh. Rows of grants
-     * below [grants] are hidden at once and deleted by the writer.
-     */
-    suspend fun open(
-      driver: SQLiteDriver,
-      path: String,
-      deleteFiles: (String) -> Unit,
-      readerDispatcher: CoroutineDispatcher,
-      writerDispatcher: CoroutineDispatcher,
-      scope: CoroutineScope,
-      events: CacheEventStream,
-      grants: GrantFloors,
-      staleFlag: CacheStaleFlag,
-      budget: CacheBudget = CacheBudget(),
-    ): CacheStore = attach(driver, path, openRaw(driver, path, deleteFiles, readerDispatcher), writerDispatcher, scope, events, grants, staleFlag, budget)
 
     private fun openReader(driver: SQLiteDriver, path: String, serialReader: CoroutineDispatcher): OpenedReader? {
       val sql = runCatching { Sql(driver.open(path)) }.getOrNull() ?: return null
@@ -309,7 +289,7 @@ private constructor(
   private var flagRaised = false
 
   fun submit(change: CacheChange) {
-    if (change is CacheChange.Deletion) updateHidden { it.submitted(change.key) }
+    if (change is CacheChange.Deletion) hidden.change { it.submitted(change.key) }
     enqueue(Command.Change(change))
   }
 
@@ -322,7 +302,7 @@ private constructor(
    * read as gone and are deleted with the next write or at the next open.
    */
   fun retire(env: EnvironmentId, belowGen: Long): Deferred<Unit> {
-    updateHidden { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deletedUncommitted, it.deletingUnseen) }
+    hidden.change { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deletedUncommitted, it.deletingUnseen) }
     val done = CompletableDeferred<Unit>()
     enqueue(Command.Retire(env, belowGen, done))
     return done
@@ -378,20 +358,12 @@ private constructor(
 
   internal fun readShellAsync(owner: Owner, scope: CoroutineScope, onResult: (Result<StoredShell?>) -> Unit) {
     scope.launch(readerDispatcher) {
-      if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) {
-        onResult(Result.success(null))
-        return@launch
-      }
-      val row =
-        try {
-          reader.queryWhole("basis, state", "shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), Blob.adopt(it.getBlob(1))) }.firstOrNull()
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failure: Exception) {
-          onResult(Result.failure(failure))
-          return@launch
+      onResult(
+        runCatching {
+          if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) null
+          else reader.queryWhole("basis, state", "shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), Blob.adopt(it.getBlob(1))) }.firstOrNull()
         }
-      onResult(Result.success(row))
+      )
     }
   }
 
@@ -409,13 +381,6 @@ private constructor(
   }
 
   private suspend fun <T> read(block: Sql.() -> T): T = withContext(readerDispatcher) { reader.block() }
-
-  private inline fun updateHidden(change: (Hidden) -> Hidden) {
-    while (true) {
-      val current = hidden.load()
-      if (hidden.compareAndSet(current, change(current))) return
-    }
-  }
 
   private suspend fun runWriter() {
     try {
@@ -486,7 +451,7 @@ private constructor(
     val taken = accept(change, pending)
     if (change !is CacheChange.Deletion) return
     if (taken) unfinishedDeletions[change.key] = change
-    updateHidden { it.staged(change.key, taken) }
+    hidden.change { it.staged(change.key, taken) }
   }
 
   private fun accept(change: CacheChange, pending: MutableMap<CacheKey, CacheChange>): Boolean {
@@ -562,7 +527,7 @@ private constructor(
 
   private fun publishDeletions() {
     val deleted = unfinishedDeletions.keys.toSet()
-    if (hidden.load().deletedUncommitted != deleted) updateHidden { Hidden(it.retiredBelow, deleted, it.deletingUnseen) }
+    if (hidden.load().deletedUncommitted != deleted) hidden.change { Hidden(it.retiredBelow, deleted, it.deletingUnseen) }
   }
 
   private suspend fun markStale(failure: Exception) {
