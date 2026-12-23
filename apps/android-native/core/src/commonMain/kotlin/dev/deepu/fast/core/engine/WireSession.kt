@@ -115,7 +115,8 @@ private constructor(
 
   /**
    * What still has to be uploaded goes before a ping, and what is already on its way down goes before the answer. A host that
-   * sends large messages in parts is heard with each of them, and a part takes about as long as the first answer did.
+   * sends large messages in parts is heard with each of them, and a part takes about as long as the first answer did. An older
+   * host is not heard before the whole message is here, which on a slow network can be many times that.
    */
   @OptIn(ExperimentalCoroutinesApi::class)
   override val extraPatienceMs: Long
@@ -123,7 +124,7 @@ private constructor(
       val uploading = uploadMs(calls.load().values.sumOf { it.chars })
       if (streams.load().values.none { !it.caughtUp }) return uploading
       val splits = sawParts || (config.isCompleted && !config.isCancelled && config.getCompleted().ackWindow != null)
-      return uploading + if (splits) (2 * firstAnswerMs).coerceAtMost(WHOLE_MESSAGE_MS) else WHOLE_MESSAGE_MS
+      return uploading + if (splits) (2 * firstAnswerMs).coerceAtMost(WHOLE_MESSAGE_MOST_MS) else (40 * firstAnswerMs).coerceIn(WHOLE_MESSAGE_LEAST_MS, WHOLE_MESSAGE_MOST_MS)
     }
 
   private val config = CompletableDeferred<ServerInfo>()
@@ -149,7 +150,8 @@ private constructor(
     private const val MAX_PARTS_CHARS = 64 * 1024 * 1024
     internal const val MAX_AHEAD_CHARS = 4L * 1024 * 1024
     private const val UNCLAIMED_MS = 2_000L
-    private const val WHOLE_MESSAGE_MS = 10_000L
+    private const val WHOLE_MESSAGE_LEAST_MS = 5_000L
+    private const val WHOLE_MESSAGE_MOST_MS = 30_000L
     private const val QUICK_UPLOAD_CHARS = 1_024
     private const val SLOWEST_CHARS_PER_MS = 4
 
