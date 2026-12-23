@@ -26,7 +26,7 @@ The JVM suite uses two separate fakes by design:
 - `fakehost` (`FakeHost` / `FakeWorld`) runs in-memory on a deterministic virtual clock for unit tests, race tests, and heap retention (`RetentionBenchTest`).
 - `SeededT3Server` + `TcpShapingProxy` run real loopback TCP, RFC 6455 WebSocket framing, `permessage-deflate`, HTTP history, and calibrated network/host latency for `SyncBenchmarkTest` and `scripts/paired-bench.sh`.
 
-### Core pipeline and retention (`-PcoreOnly -Pbench=true :core:jvmTest`)
+### Core pipeline and retention (`-PcoreOnly :core:timedBench`)
 
 | Row | Benchmark | What it measures | Gate vs report | Current head |
 | --- | --- | --- | --- | --- |
@@ -35,8 +35,8 @@ The JVM suite uses two separate fakes by design:
 | Row 3 | `PresenterBenchTest` | Incremental decode + reduce + present of one tool item appended to 3,000 rows | Reports p50/p90/min and allocation; gates row key equivalence vs cold present | p50 302.6 µs, alloc 107.4 KB |
 | Row 4 | `PresenterBenchTest` | Cold present of 3,000 rows plus default 16-row markdown window | Reports p50/p90/min and allocation; gates exact window parse coverage | p50 2,098.3 µs, alloc 2,830.6 KB |
 | Row 7 | `RetentionBenchTest` | Live JVM heap delta across 2 hosts and 6 threads of 3,000 rich rows (1 foreground, 5 retained) after 3 forced GCs | Gates on reported <= 16 MB, markdown <= 864 KB, measured within 1.25x + 2 MB of reported, 0 overflows | 11.93 MB measured (12.10 MB reported, 157 KB markdown) |
-| Codec | `CodecPerfTest` | Raw `FrameSlicer` + `ThreadStreamCodec` + `ThreadReducer` throughput on heavy snapshots and 3,000-row deltas | Report-only microbenchmark | see `-Pbench=true` output |
-| Budgets | `DecodeBudgetTest` | Snapshot decode allocation <= 4 B per JSON byte | Gated in `-Pbench=true` (excluded from default unit test run to avoid JIT version flakes) | pass |
+| Codec | `CodecPerfTest` | Raw `FrameSlicer` + `ThreadStreamCodec` + `ThreadReducer` throughput on heavy snapshots and 3,000-row deltas | Report-only microbenchmark | see `:core:timedBench` output |
+| Budgets | `DecodeBudgetTest` | Snapshot decode allocation <= 4 B per JSON byte | Gated in `:core:timedBench` (excluded from default unit test run to avoid JIT version flakes) | pass |
 
 ### Paired sync and stream gate (`scripts/paired-bench.sh`)
 
@@ -53,7 +53,7 @@ Compares two commits (or `WORKTREE` against a base commit) in alternating worker
   - Exact count gates enforce `tcp`, `rpcs`, `streams`, `sqlWrites`, `sqlTxns`, and `decoded`.
 - **Gate proof:** Verified at this head with A/A (`RESULT: PASS`, 0/36 gated cells failing; row 1b `6.504` vs `6.597 ms`, client alloc `10.22` vs `10.13 MB`) and 5 targeted sabotage checks (+4 ms `S1` live, +0.25 MB `S3` client alloc, +1 `S1` SQL write, +2% `S3` wire bytes, +2 ms `S11` live — all 5 failed loudly on the exact regressed cell).
 
-### Time to current (`-PcoreOnly -Pbench=true :core:jvmTest --tests '*TimeToCurrentBenchTest'`)
+### Time to current (`-PcoreOnly :core:hostBench --tests '*TimeToCurrentBenchTest'`)
 
 How long the app shows something older than the host has. `core/build/bench/time-to-current.txt` holds the table.
 
@@ -67,7 +67,7 @@ How long the app shows something older than the host has. `core/build/bench/time
 
 On a device, `scripts/perf/phone-hour.ts` on the `perf/harness-2` branch measures the same thing to the drawn frame.
 
-### Taps after time away (`-PcoreOnly -Pbench=true :core:jvmTest --tests '*AheadBenchTest'`)
+### Taps after time away (`-PcoreOnly :core:hostBench --tests '*AheadBenchTest'`)
 
 What reading likely threads ahead gives a tap, and what it costs someone who never makes one. `core/build/bench/ahead-<network>-<ms>.txt` holds one table for each network and host.
 
