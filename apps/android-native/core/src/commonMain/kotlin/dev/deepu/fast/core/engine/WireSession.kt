@@ -112,6 +112,9 @@ private constructor(
   override var firstAnswerMs = 0L
     private set
 
+  override val isLoading: Boolean
+    get() = streams.load().values.any { !it.caughtUp }
+
   /**
    * What still has to be uploaded goes before a ping, and what is already on its way down goes before the answer. A host that
    * sends large messages in parts is heard with each of them. How long a part takes depends on how thin the network is, which a
@@ -121,7 +124,7 @@ private constructor(
   override val extraPatienceMs: Long
     get() {
       val uploading = uploadMs(calls.load().values.sumOf { it.chars })
-      if (streams.load().values.none { !it.caughtUp }) return uploading
+      if (!isLoading) return uploading
       val splits = config.isCompleted && !config.isCancelled && config.getCompleted().ackWindow != null
       return uploading + if (splits) PART_MS else (40 * firstAnswerMs).coerceIn(WHOLE_MESSAGE_LEAST_MS, WHOLE_MESSAGE_MOST_MS)
     }

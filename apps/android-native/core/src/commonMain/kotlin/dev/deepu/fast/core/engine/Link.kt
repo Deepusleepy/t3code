@@ -149,13 +149,16 @@ internal class Link(
     checks.trySend(Check(session, session.extraPatienceMs))
   }
 
-  /** The user acts, so what the screen says must be true now. Called for every touch, it does nothing while the host is being heard. */
+  /**
+   * The user acts, so what the screen says must be true now. Called for every touch, it does nothing while the host is being
+   * heard. While something loads, silence may only mean that the network is slow, and another session would start the load over.
+   */
   fun touched() {
     val session = held
     val now = nowMs()
     if (session == null) {
       if (isWatched && !pace.isHostsWait && now - pace.dialledAtMs >= bounds.retryMs) hurried.trySend(Unit)
-    } else if (now - session.heardAtMs >= bounds.touchQuietMs && touchPending.compareAndSet(expectedValue = false, newValue = true)) {
+    } else if (now - session.heardAtMs >= bounds.touchQuietMs && !session.isLoading && touchPending.compareAndSet(expectedValue = false, newValue = true)) {
       check()
     }
   }

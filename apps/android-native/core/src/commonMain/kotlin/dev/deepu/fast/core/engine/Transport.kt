@@ -79,6 +79,10 @@ interface SessionPort {
   val firstAnswerMs: Long
     get() = 0
 
+  /** Whether a stream still waits for what the host had when it was asked. */
+  val isLoading: Boolean
+    get() = false
+
   /** How much longer than usual an answer may take, for what this session is still carrying. */
   val extraPatienceMs: Long
     get() = 0
