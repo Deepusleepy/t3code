@@ -16,7 +16,7 @@ counts() {
   echo "($1)"
 }
 
-gradle :core:jvmTest --rerun :core:hostBench :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64 :app:testDebugUnitTest :app:compileDebugKotlin
+gradle :core:jvmTest --rerun :core:hostBench :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64 :app:testDebugUnitTest --rerun :app:compileDebugKotlin
 counts core/build/test-results/jvmTest
 counts core/build/test-results/hostBench
 counts app/build/test-results/testDebugUnitTest
