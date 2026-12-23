@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.thread
 
+import android.os.SystemClock
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -239,11 +240,14 @@ private const val END_OFFSET = 1_000_000
 private const val HISTORY_KEY = "history:"
 
 @Stable
-class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean) {
+class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean, private val nowMs: () -> Long) {
   internal var following = following
   private var items: TranscriptItems? = null
   private var headerCount = 0
   private var followedRow: FeedRow? = null
+  private var shownAtMs: Long? = null
+  private var caughtUp = false
+  private var asksForEnd = false
   private val sideways = HashMap<String, ScrollState>()
   internal var lastHeight = -1
   internal var lastIndex = -1
@@ -251,7 +255,7 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   val atEnd: Boolean by derivedStateOf { !list.canScrollForward }
 
   fun scrollToEnd() {
-    following = true
+    followNextAppend()
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
 
@@ -260,9 +264,10 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
 
   fun followNextAppend() {
     following = true
+    asksForEnd = true
   }
 
-  internal fun update(next: TranscriptItems, nextHeaderCount: Int) {
+  internal fun update(next: TranscriptItems, nextHeaderCount: Int, isCurrent: Boolean) {
     val previousHeaderCount = headerCount
     val previousLastIndex = lastIndex
     val previous = items
@@ -272,12 +277,21 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     lastIndex = next.count - 1 + nextHeaderCount
     val last = next.rows.lastOrNull() ?: return
     val endChanged = last !== followedRow || lastIndex != previousLastIndex
+    if (isLateNews(last)) following = false
     followedRow = last
+    if (shownAtMs == null) shownAtMs = nowMs()
+    if (isCurrent) caughtUp = true
     if (following) {
       if (endChanged) list.requestScrollToItem(lastIndex, END_OFFSET)
     } else if (changed) {
       keepReadingPosition(previous, next, previousHeaderCount)
     }
+  }
+
+  /** Whether [last] comes from an opened thread catching up after the reader had time to start reading, so going to it would take the page away. */
+  private fun isLateNews(last: FeedRow): Boolean {
+    val shownAt = shownAtMs ?: return false
+    return !caughtUp && !asksForEnd && followedRow?.key != last.key && nowMs() - shownAt > STARTS_READING_MS
   }
 
   private fun keepReadingPosition(previous: TranscriptItems?, next: TranscriptItems, previousHeaderCount: Int) {
@@ -302,13 +316,14 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   private companion object {
     /** A lazy list finds its first visible item again by key when it moved no further than this, without stopping a fling. */
     const val LIST_KEEPS_WITHIN = 100
+    const val STARTS_READING_MS = 250L
   }
 }
 
 @Composable
-fun rememberTranscriptHandle(): TranscriptHandle {
+fun rememberTranscriptHandle(nowMs: () -> Long = SystemClock::uptimeMillis): TranscriptHandle {
   val list = rememberLazyListState(Int.MAX_VALUE / 2, END_OFFSET)
-  return rememberSaveable(list, saver = Saver(save = { it.following }, restore = { TranscriptHandle(list, it) })) { TranscriptHandle(list, true) }
+  return rememberSaveable(list, saver = Saver(save = { it.following }, restore = { TranscriptHandle(list, it, nowMs) })) { TranscriptHandle(list, true, nowMs) }
 }
 
 @Composable
@@ -319,6 +334,7 @@ fun Transcript(
   actions: TranscriptActions,
   handle: TranscriptHandle,
   modifier: Modifier,
+  isCurrent: Boolean = true,
 ) {
   val list = handle.list
   val theme = Fast.theme
@@ -327,7 +343,7 @@ fun Transcript(
   if (live != null && live != held) SideEffect { held = live }
   val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
   val headerCount = if (older != OlderHistory.None) 1 else 0
-  SideEffect { handle.update(items, headerCount) }
+  SideEffect { handle.update(items, headerCount, isCurrent) }
   val currentLive by rememberUpdatedState(live)
   val currentItems by rememberUpdatedState(items)
   val currentHeaderCount by rememberUpdatedState(headerCount)

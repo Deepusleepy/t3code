@@ -105,6 +105,7 @@ import dev.deepu.fast.core.runtime.ChildRequests
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -168,13 +169,14 @@ fun ThreadScreen(
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
           Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
+              val statusWords = statusWords(model.status, hasContent = model.rows.isNotEmpty())
               AppBar(
                 title = model.header.title,
                 subtitle =
-                  remember(model.status, model.header) {
-                    Words.status(model.status) ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
+                  remember(statusWords, model.header) {
+                    statusWords ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
                   },
-                subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
+                subtitleAccent = statusWords != null && (model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering),
                 onBack = onBack,
               ) {
                 IconButton(Glyphs.Dots, "Thread actions", onClick = { menu = true })
@@ -184,7 +186,7 @@ fun ThreadScreen(
               Place(model.header, hostLabel)
               Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
-                Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
+                Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize(), isCurrent = model.status == ThreadStatus.Current)
                 ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
                 ActionBar(core, Modifier.align(Alignment.BottomCenter).padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
               }
@@ -256,6 +258,24 @@ private fun authorLine(core: T3Core, here: EnvironmentId, author: MessageAuthor)
       AuthorLine(Words.agent(listed?.ifBlank { null } ?: author.title), ref.takeIf { paired })
     }
   }
+
+/** What the thread says about being in step with its host. With a conversation on screen it says so only once catching up takes long enough to matter. */
+@Composable
+internal fun statusWords(status: ThreadStatus, hasContent: Boolean): String? {
+  val catchesUp = hasContent && status in CATCHING_UP
+  var isLate by remember(catchesUp) { mutableStateOf(false) }
+  if (catchesUp) {
+    LaunchedEffect(Unit) {
+      delay(CATCHES_UP_SILENTLY_MS)
+      isLate = true
+    }
+  }
+  return if (catchesUp && !isLate) null else Words.status(status)
+}
+
+private val CATCHING_UP = setOf(ThreadStatus.Opening, ThreadStatus.Syncing, ThreadStatus.Recovering, ThreadStatus.Retrying)
+
+internal const val CATCHES_UP_SILENTLY_MS = 1_500L
 
 @Composable
 private fun ThreadEmpty(status: ThreadStatus, modifier: Modifier) {

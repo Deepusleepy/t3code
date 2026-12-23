@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -105,6 +106,17 @@ sealed interface HomeItem {
 
   data class ShowMore(val count: Int, val loading: Boolean = false, val failed: Boolean = false) : HomeItem {
     override val key = "more"
+  }
+}
+
+/** Tells [onShown] which threads the list has on screen, whenever that changes. */
+@Composable
+internal fun ReportShownThreads(listState: LazyListState, items: List<HomeItem>, onShown: (List<ThreadRef>) -> Unit) {
+  val report by rememberUpdatedState(onShown)
+  LaunchedEffect(listState, items) {
+    val threads = HashMap<Any, ThreadRef>()
+    for (item in items) if (item is HomeItem.Thread && item.row.onHost) threads[item.key] = item.row.ref
+    snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { threads[it.key] } }.collect { report(it) }
   }
 }
 
@@ -184,6 +196,7 @@ fun HomeScreen(
     core.settledDemand(if (settledExpanded) settledLimit.intValue else 0)
   }
   val items = remember(list, shelves.value, settledLimit.intValue) { homeItems(list, shelves.value, settledLimit.intValue) }
+  ReportShownThreads(listState, items, core::shows)
   val anyTicking = remember(items) { items.any { it.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
