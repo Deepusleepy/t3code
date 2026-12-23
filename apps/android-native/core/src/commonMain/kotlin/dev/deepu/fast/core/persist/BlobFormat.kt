@@ -185,10 +185,10 @@ class BlobReader(blob: Blob, format: Int) {
     return (bits ushr 1) xor -(bits and 1)
   }
 
-  /** A length no larger than [max] and no larger than the bytes left, checked before anything is allocated for it. */
-  fun count(max: Int = Int.MAX_VALUE): Int {
+  /** A length no larger than the bytes left, checked before anything is allocated for it. */
+  fun count(): Int {
     val value = long()
-    if (value < 0 || value > max || value > buffer.size - position) failCount(value)
+    if (value < 0 || value > buffer.size - position) failCount(value)
     return value.toInt()
   }
 
@@ -256,8 +256,8 @@ class BlobReader(blob: Blob, format: Int) {
 
   fun <T : Any> nullable(read: BlobReader.() -> T): T? = if (bool()) read() else null
 
-  fun <T> list(max: Int = Int.MAX_VALUE, read: BlobReader.() -> T): List<T> {
-    val size = count(max)
+  fun <T> list(read: BlobReader.() -> T): List<T> {
+    val size = count()
     val out = ArrayList<T>(size)
     repeat(size) { out += read() }
     return out

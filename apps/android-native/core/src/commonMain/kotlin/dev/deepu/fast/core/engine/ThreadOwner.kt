@@ -38,6 +38,7 @@ import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.StoredPaint
 import dev.deepu.fast.core.reduce.Rejection
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
@@ -61,11 +62,11 @@ internal sealed interface ThreadMessage {
 
   data object Refused : ThreadMessage
 
-  class PaintLoaded(val paint: ThreadState?) : ThreadMessage
+  class PaintLoaded(val paint: Paint?) : ThreadMessage
 
   class PaintPrepared(val prepared: PreparedPaint) : ThreadMessage
 
-  class BaseLoaded(val attempt: Long, val gen: Long, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?, val bytes: Long) : ThreadMessage
+  class BaseLoaded(val ask: BaseAsk, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?) : ThreadMessage
 
   class Submit(val operation: OperationId, val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
 
@@ -146,8 +147,20 @@ private value class VisitLeases(val bits: Long) {
 
 private class VisitRefusal(val visit: Long, val model: OperationModel)
 
+/** What a stored thread shows before its host answers. [base] is there when that is the whole thread, so nothing has to be read again to resume it. */
+internal class Paint(val state: ThreadState, val base: StoredBase<ThreadState>?) {
+  companion object {
+    fun decode(stored: StoredPaint): Paint {
+      val state = ModelBlobs.thread.decode(stored.state)
+      return Paint(state, stored.base?.let { StoredBase(ModelBlobs.basis.decode(it.basis), state) })
+    }
+  }
+}
+
+internal class BaseAsk(val attempt: Long, val gen: Long, val seq: Seq)
+
 internal class PreparedPaint(
-  val state: ThreadState,
+  val paint: Paint,
   val freshness: Freshness,
   val project: ProjectLabel?,
   val family: ThreadFamily,
@@ -174,7 +187,7 @@ internal class ThreadOwner(
   private val viewed = AtomicBoolean(false)
   private val published =
     MutableStateFlow(
-      if (initialPaint != null) ThreadView(1, initialPaint.state, ViewSource.Paint, initialPaint.freshness, emptyMap(), Subscription.NO_SESSION)
+      if (initialPaint != null) ThreadView(1, initialPaint.paint.state, ViewSource.Paint, initialPaint.freshness, emptyMap(), Subscription.NO_SESSION)
       else ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION)
     )
   val view: StateFlow<ThreadView> = published.asStateFlow()
@@ -198,8 +211,10 @@ internal class ThreadOwner(
   private val visits = Visits(thread, parts.visitMarks, { parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
   private var revision = if (initialPaint != null) 1L else 0L
-  private var paint: ThreadState? = initialPaint?.state
+  private var paint: Paint? = initialPaint?.paint
   private val paintAsked = AtomicBoolean(initialPaint != null)
+  private var paintAnswered = initialPaint != null
+  private var baseAsked: BaseAsk? = null
   private var changed = false
   private var checkControls = false
   private var fillCursor: String? = null
@@ -269,9 +284,7 @@ internal class ThreadOwner(
 
   fun preloadPaint() {
     if (paintAsked.compareAndSet(false, true)) {
-      parts.storage.cache.readPaintAsync(parts.owner, thread, ModelBlobs.thread, actorScope, parts.onError) { state ->
-        post(ThreadMessage.PaintLoaded(state))
-      }
+      parts.storage.cache.readPaintAsync(parts.owner, thread, actorScope, parts.onError, Paint::decode) { post(ThreadMessage.PaintLoaded(it)) }
     }
   }
 
@@ -279,8 +292,8 @@ internal class ThreadOwner(
     paintAsked.store(true)
   }
 
-  fun deliverPaint(state: ThreadState?) {
-    deliverOffMain(ThreadMessage.PaintLoaded(state))
+  fun deliverPaint(paint: Paint?) {
+    deliverOffMain(ThreadMessage.PaintLoaded(paint))
   }
 
   fun deliverPreparedPaint(prepared: PreparedPaint) {
@@ -432,11 +445,17 @@ internal class ThreadOwner(
         message.refusal?.let { refused(message.operation, ActionKind.Send, it) }
       }
       ThreadMessage.Refused -> subscription.forbidden()
-      is ThreadMessage.PaintLoaded -> showPaint(message.paint)
-      is ThreadMessage.PaintPrepared -> adoptPrepared(message.prepared)
+      is ThreadMessage.PaintLoaded -> {
+        showPaint(message.paint)
+        paintAnswered()
+      }
+      is ThreadMessage.PaintPrepared -> {
+        adoptPrepared(message.prepared)
+        paintAnswered()
+      }
       is ThreadMessage.BaseLoaded -> {
         if (message.failure == BaseMismatch.Unreadable || message.failure == BaseMismatch.Resource) parts.toEngine(EngineMessage.BaseUnusable(thread))
-        subscription.baseLoaded(message.attempt, message.gen, message.base, message.failure)
+        subscription.baseLoaded(message.ask.attempt, message.ask.gen, message.base, message.failure)
       }
       is ThreadMessage.Submit -> submit(message.operation, message.intent, message.reply)
       is ThreadMessage.ControlAnswered -> {
@@ -547,7 +566,7 @@ internal class ThreadOwner(
     if (!changes.isEmpty || changed) {
       changed = false
       val live = subscription.state
-      val nextState = live ?: paint
+      val nextState = live ?: paint?.state
       val nextSource = if (live == null && paint != null) ViewSource.Paint else ViewSource.Live
       val nextFreshness = effectiveFreshness()
       val prev = published.value
@@ -620,18 +639,31 @@ internal class ThreadOwner(
 
   override fun storedBaseRefused() = parts.toEngine(EngineMessage.BaseUnusable(thread))
 
-  override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) =
+  override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) {
+    val ask = BaseAsk(attempt, baseGen, seq)
+    if (paintAsked.load() && !paintAnswered) baseAsked = ask else giveBase(ask)
+  }
+
+  private fun paintAnswered() {
+    paintAnswered = true
+    baseAsked?.let(::giveBase)
+    baseAsked = null
+  }
+
+  private fun giveBase(ask: BaseAsk) {
+    val shown = paint?.base?.takeIf { it.state.cursor == ask.seq }
+    if (shown != null) subscription.baseLoaded(ask.attempt, ask.gen, shown, null) else readBase(ask)
+  }
+
+  private fun readBase(ask: BaseAsk) =
     fetch({ failure ->
       if (failure !is BlobFormatException) parts.onError(failure)
-      ThreadMessage.BaseLoaded(attempt, baseGen, null, if (failure is BlobFormatException) BaseMismatch.Unreadable else BaseMismatch.Absent, 0)
+      ThreadMessage.BaseLoaded(ask, null, if (failure is BlobFormatException) BaseMismatch.Unreadable else BaseMismatch.Absent)
     }) {
-      val stored = parts.storage.cache.resumeBase(parts.owner, thread)
-      val state = stored?.let { ModelBlobs.thread.decode(it.resume) }
-      when {
-        stored == null || state == null -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Absent, 0)
-        state.meta.id != thread -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Resource, stored.resume.size.toLong())
-        else -> ThreadMessage.BaseLoaded(attempt, baseGen, StoredBase(ModelBlobs.basis.decode(stored.basis), state), null, stored.resume.size.toLong())
-      }
+      val stored = parts.storage.cache.resumeBase(parts.owner, thread) ?: return@fetch ThreadMessage.BaseLoaded(ask, null, BaseMismatch.Absent)
+      val state = ModelBlobs.thread.decode(stored.resume)
+      if (state.meta.id == thread) ThreadMessage.BaseLoaded(ask, StoredBase(ModelBlobs.basis.decode(stored.basis), state), null)
+      else ThreadMessage.BaseLoaded(ask, null, BaseMismatch.Resource)
     }
 
   private fun effectiveFreshness(): Freshness {
@@ -640,33 +672,33 @@ internal class ThreadOwner(
   }
 
   private fun adoptPrepared(prepared: PreparedPaint) {
-    if (prepared.state.meta.id != thread || subscription.state != null || subscription.isGone) return
+    if (prepared.paint.state.meta.id != thread || subscription.state != null || subscription.isGone) return
     if (presenter != null || !isLeased || project != prepared.project || family != prepared.family || threadReceipts != prepared.receipts || prepared.modelOwner !== modelOwner) {
-      showPaint(prepared.state)
+      showPaint(prepared.paint)
       return
     }
-    paint = prepared.state
+    paint = prepared.paint
     val freshness = effectiveFreshness()
     if (freshness != prepared.freshness) {
       changed = true
       paintArrived = true
-      newPresenter().leased(prepared.state)
+      newPresenter().leased(prepared.paint.state)
       return
     }
     prepared.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
     presenter = prepared.presenter
     if (prepared.needsLane) prepared.presenter.requestWindowApply()
-    published.value = ThreadView(++revision, paint, ViewSource.Paint, freshness, controls.outcomes, subscription.currentOn)
+    published.value = ThreadView(++revision, prepared.paint.state, ViewSource.Paint, freshness, controls.outcomes, subscription.currentOn)
     publish(prepared.model)
     reportPresentedBytes(prepared.presenter, force = false)
   }
 
-  private fun showPaint(stored: ThreadState?) {
-    if (stored == null || stored.meta.id != thread || subscription.state != null || subscription.isGone) return
+  private fun showPaint(stored: Paint?) {
+    if (stored == null || stored.state.meta.id != thread || subscription.state != null || subscription.isGone) return
     paint = stored
     changed = true
     paintArrived = true
-    if (isLeased && presenter == null) newPresenter().leased(stored)
+    if (isLeased && presenter == null) newPresenter().leased(stored.state)
   }
 
   private fun submit(operation: OperationId, intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {

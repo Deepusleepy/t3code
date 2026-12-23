@@ -19,7 +19,7 @@ class BlobFormatTest {
       .toBlob()
 
   private fun read(blob: Blob, format: Int = 1): Row =
-    BlobReader(blob, format).run { Row(string(), long(), nullable { string() }, list(max = 64) { string() }).also { end() } }
+    BlobReader(blob, format).run { Row(string(), long(), nullable { string() }, list { string() }).also { end() } }
 
   @Test
   fun everyUtf16SequenceRoundTripsIncludingALoneSurrogateLeftByTruncation() {
