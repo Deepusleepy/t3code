@@ -309,6 +309,22 @@ class CacheStoreTest {
   }
 
   @Test
+  fun aNewCopyOpenedLongerAgoThanEveryOtherIsTheOneThatDoesNotFit() = runTest {
+    val s = opened(CacheBudget(maxBytes = 2_500, maxThreads = 100))
+    s.cache.opened(s.owner, t1, atMs = 1_000)
+    s.cache.opened(s.owner, t2, atMs = 900)
+    s.cache.submit(base(s.owner, t1, 1, 1, paint = sized(1_000, 1), resume = bytes(1)))
+    s.cache.submit(base(s.owner, t2, 1, 1, paint = sized(1_000, 2), resume = bytes(1)))
+    s.cache.flush()
+    s.cache.opened(s.owner, t3, atMs = 100)
+    s.cache.submit(base(s.owner, t3, 1, 1, paint = sized(1_000, 3), resume = bytes(1)))
+    s.cache.flush()
+    assertTrue(s.cache.manifest(s.owner, t1) != null && s.cache.manifest(s.owner, t2) != null)
+    assertNull(s.cache.manifest(s.owner, t3))
+    s.storage.close()
+  }
+
+  @Test
   fun aPaintUpdateNeverRewritesTheResumeBlob() = runTest {
     val s = opened()
     s.cache.submit(base(s.owner, t1, revision = 1, seq = 1, paint = sized(8_000, 1), resume = sized(500_000, 2)))

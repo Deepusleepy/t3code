@@ -81,6 +81,7 @@ class FakeWorld(
 
   private val threads = LinkedHashMap<String, World>()
   private val threadStreams = ArrayList<Pair<String, HostStream>>()
+  private var heldThreads: ArrayList<HostStream>? = null
   private val shellStreams = ArrayList<HostStream>()
   private val shellLog = ArrayList<Pair<Long, String>>()
   private val withheldCards = HashSet<String>()
@@ -304,8 +305,17 @@ class FakeWorld(
       stream.emit(values)
     }
 
+  /** Threads asked for from now on hear nothing until [answerThreads]. */
+  fun holdThreads() = synchronized(this) { heldThreads = ArrayList() }
+
+  fun answerThreads() = synchronized(this) { heldThreads.also { heldThreads = null }.orEmpty().filter { it.open }.forEach(::subscribeThread) }
+
   private fun subscribeThread(stream: HostStream) =
     synchronized(this) {
+      heldThreads?.let { held ->
+        held += stream
+        return@synchronized
+      }
       val id = stream.request.payload.string("threadId")
       val world = threads[id]
       if (world == null) {

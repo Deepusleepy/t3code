@@ -101,7 +101,7 @@ class AppRootLaunchTest {
       seedScope.cancel()
     }
 
-    host.faults.delay(WAIT_MS) { it.tag == "Chunk" }
+    world.holdThreads()
     val core = T3Core(corePlatform(dir, vault, host, host, scope, { "test" }))
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
