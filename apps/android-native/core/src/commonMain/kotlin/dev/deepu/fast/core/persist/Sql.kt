@@ -76,23 +76,33 @@ internal class Sql(private val connection: SQLiteConnection) {
     run(sql, args) { if (it.step()) row(it) else null }
 
   /**
-   * The one row of [from] with [blob] whole, however large. [columns] start at position 2. Android
-   * hands a row over through a window of 2 MB and throws on a larger one, so a large blob comes in parts.
+   * Every row of [from] whole, however long a cell of it is. Android hands a row over through a window of 2 MB and throws on a
+   * larger one, so a long cell is left out of its row and comes in parts.
    */
-  fun <T> queryOneWithBlob(blob: String, columns: String, from: String, vararg args: Any?, row: (SQLiteStatement, Blob) -> T): T? {
-    val part = "SELECT length($blob), substr($blob, ?, $BLOB_PART_BYTES), $columns FROM $from"
-    var isWhole = true
-    val small =
-      queryOne(part, 1, *args) {
-        isWhole = it.getLong(0) <= BLOB_PART_BYTES
-        if (isWhole) row(it, Blob.adopt(it.getBlob(1))) else null
+  fun <T> queryWhole(columns: String, from: String, vararg args: Any?, row: (SQLiteStatement) -> T): List<T> {
+    val cells = columns.split(", ")
+    val sizes = cells.map { "CASE typeof($it) WHEN 'text' THEN length(CAST($it AS BLOB)) ELSE length($it) END" }
+    val most = PART_BYTES / cells.size
+    val select = "SELECT ${cells.indices.joinToString { "CASE WHEN ${sizes[it]} <= $most THEN ${cells[it]} END, ${sizes[it]}" }} FROM $from"
+    fun read(inParts: Boolean): List<T>? =
+      run(select, args) { statement ->
+        val out = ArrayList<T>()
+        while (statement.step()) {
+          val long = cells.indices.filter { statement.getLong(it * 2 + 1) > most }
+          if (long.isNotEmpty() && !inParts) return null
+          out.add(row(WholeRow(statement, long.associateWith { cell(cells[it], from, args, out.size, statement.getLong(it * 2 + 1).toInt()) })))
+        }
+        out
       }
-    if (isWhole) return small
-    return snapshot {
-      val whole = ByteArray(queryOne("SELECT length($blob) FROM $from", *args) { it.getLong(0).toInt() } ?: return null)
-      for (at in whole.indices step BLOB_PART_BYTES) queryOne(part, at + 1, *args) { it.getBlob(1).copyInto(whole, at) }
-      queryOne(part, 1, *args) { row(it, Blob.adopt(whole)) }
+    return read(inParts = false) ?: snapshot { checkNotNull(read(inParts = true)) }
+  }
+
+  private fun cell(column: String, from: String, args: Array<out Any?>, at: Int, size: Int): ByteArray {
+    val whole = ByteArray(size)
+    for (start in 0 until size step PART_BYTES) {
+      queryOne("SELECT substr(CAST($column AS BLOB), ?, $PART_BYTES) FROM $from LIMIT 1 OFFSET ?", start + 1, *args, at) { it.getBlob(0).copyInto(whole, start) }
     }
+    return whole
   }
 
   /** Android's driver turns every BEGIN into a write lock, which a read-only connection refuses. A savepoint is a plain read transaction. */
@@ -135,7 +145,18 @@ internal class Sql(private val connection: SQLiteConnection) {
   }
 }
 
-private const val BLOB_PART_BYTES = 1 shl 20
+/** A row of [Sql.queryWhole], where each cell stands beside its size and the [long] ones were read apart. */
+private class WholeRow(private val row: SQLiteStatement, private val long: Map<Int, ByteArray>) : SQLiteStatement by row {
+  override fun isNull(index: Int) = index !in long && row.isNull(index * 2)
+
+  override fun getLong(index: Int) = row.getLong(index * 2)
+
+  override fun getText(index: Int) = long[index]?.decodeToString() ?: row.getText(index * 2)
+
+  override fun getBlob(index: Int) = long[index] ?: row.getBlob(index * 2)
+}
+
+private const val PART_BYTES = 1 shl 20
 
 internal fun SQLiteStatement.text(column: Int): String? = if (isNull(column)) null else getText(column)
 
