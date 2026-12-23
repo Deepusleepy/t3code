@@ -100,7 +100,6 @@ internal class Link(
 
   @Volatile private var networkBecameAvailable = false
   @Volatile private var held: SessionPort? = null
-  @Volatile private var dialledAtMs = 0L
   private val touchPending = AtomicBoolean(false)
   private var heldSinceMs = 0L
   private var answersInMs = 0L
@@ -114,7 +113,7 @@ internal class Link(
     val before = job
     job = scope.launch {
       before?.join()
-      pace.askedAgain()
+      pace.startOver()
       try {
         run()
       } finally {
@@ -155,7 +154,7 @@ internal class Link(
     val session = held
     val now = nowMs()
     if (session == null) {
-      if (isWatched && !pace.isHostsWait && now - dialledAtMs >= bounds.retryMs) hurried.trySend(Unit)
+      if (isWatched && !pace.isHostsWait && now - pace.dialledAtMs >= bounds.retryMs) hurried.trySend(Unit)
     } else if (now - session.heardAtMs >= bounds.touchQuietMs && touchPending.compareAndSet(expectedValue = false, newValue = true)) {
       check()
     }
@@ -209,7 +208,7 @@ internal class Link(
 
   private fun begin(session: SessionPort) {
     held?.let(::abandon)
-    pace.reached()
+    pace.startOver()
     heldSinceMs = nowMs()
     answersInMs = session.firstAnswerMs
     held = session
@@ -305,7 +304,6 @@ internal class Link(
         }
         News.Dial -> if (networkAvailable) {
           if (old == null && !pace.isFailing) published.value = LinkState.Connecting
-          dialledAtMs = nowMs()
           pace.dialled()
           val claim = AtomicBoolean(false)
           isClaimed = claim

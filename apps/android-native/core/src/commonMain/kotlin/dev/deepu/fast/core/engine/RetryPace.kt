@@ -14,11 +14,13 @@ internal class RetryPace(private val bounds: EngineBounds, private val nowMs: ()
   private var failures = 0
   private var refusals = 0
   private var downSinceMs: Long? = null
-  private var dialledAtMs = 0L
   private var failedAtMs = 0L
 
   /** Whether the wait is one the host asked for, by refusing or by ending sessions as soon as they are up. */
   @Volatile var isHostsWait = false
+    private set
+
+  @Volatile var dialledAtMs = 0L
     private set
 
   /** Whether the last try failed, so another "connecting" would not be news. */
@@ -37,14 +39,15 @@ internal class RetryPace(private val bounds: EngineBounds, private val nowMs: ()
     if (downSinceMs == null) downSinceMs = dialledAtMs
   }
 
-  fun reached() {
+  /** A session is there, or the user is back or asks again. The next try goes at once, and those after it wait as the outage has earned. */
+  fun startOver() {
     failures = 0
     isHostsWait = false
   }
 
   /** The held session answered after all. */
   fun recovered() {
-    reached()
+    startOver()
     downSinceMs = null
   }
 
@@ -59,12 +62,6 @@ internal class RetryPace(private val bounds: EngineBounds, private val nowMs: ()
       refusals = 0
       downSinceMs = failedAtMs
     }
-  }
-
-  /** The user is back or asks again. The next try goes at once, and those after it wait as the outage has earned. */
-  fun askedAgain() {
-    failures = 0
-    isHostsWait = false
   }
 
   /** What was learned about the host on another network says nothing about this one. */

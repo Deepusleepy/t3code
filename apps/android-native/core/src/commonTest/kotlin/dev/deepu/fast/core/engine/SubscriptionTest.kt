@@ -171,16 +171,14 @@ class SubscriptionTest {
   }
 
   @Test
-  fun aResidentBaseResumesFromItsCursorAndHoldsReplayUntilTheHostIsKnown() {
+  fun aResidentBaseResumesFromItsCursorAndTakesTheReplay() {
     val machine = live()
     machine.sessionLost(1)
     assertEquals(Freshness.Stale(StaleReason.Offline), machine.freshness)
-    machine.attach(2, null)
+    machine.attach(2, info)
     assertEquals("after=5 forms=${shipped.bits}", host.payloads.last())
-    machine.values(host.attempt, listOf(Value.Add(6, 1), Value.Marker()))
-    assertEquals(Sum(Seq(5), 10), machine.state)
     assertEquals(Freshness.Syncing, machine.freshness)
-    machine.serverInfo(2, info)
+    machine.values(host.attempt, listOf(Value.Add(6, 1), Value.Marker()))
     assertEquals(Sum(Seq(6), 11), machine.state)
     assertEquals(Freshness.Current, machine.freshness)
     assertTrue(machine.isStorable)
@@ -188,18 +186,12 @@ class SubscriptionTest {
   }
 
   @Test
-  fun aHostThatBecameAnotherBuildGetsAFreshRequestAndItsReplayIsNeverApplied() {
+  fun aHostThatBecameAnotherBuildIsAskedFresh() {
     val machine = live()
     machine.sessionLost(1)
-    machine.attach(2, null)
-    val resumed = host.attempt
-    machine.values(resumed, listOf(Value.Add(6, 1), Value.Marker()))
-    machine.serverInfo(2, info.copy(build = "2.0.0"))
-    assertEquals(listOf<StreamFault>(StreamFault.BaseRefused(BaseMismatch.ServerIdentity)), host.faults)
-    assertEquals(listOf(resumed), host.cancelled.takeLast(1))
+    machine.attach(2, info.copy(build = "2.0.0"))
     assertEquals("after=-1 forms=${shipped.bits}", host.payloads.last())
     assertEquals(Sum(Seq(5), 10), machine.state)
-    assertFalse(machine.isStorable)
     machine.values(host.attempt, listOf(Value.Snapshot(9, 40), Value.Marker()))
     assertEquals(Sum(Seq(9), 40), machine.state)
     assertEquals("2.0.0", machine.basis()?.serverBuild)
@@ -223,14 +215,13 @@ class SubscriptionTest {
   }
 
   @Test
-  fun aColdThreadResumeKeepsAnEnrichmentThatArrivedBeforeProof() {
+  fun aColdThreadResumeKeepsAnEnrichmentThatArrivedBeforeItsBase() {
     val machine = machine()
     machine.durable(Seq(5))
-    machine.attach(1, null)
+    machine.attach(1, info)
     machine.values(host.attempt, listOf(Value.Detail, Value.Add(6, 1)))
     machine.baseLoaded(host.loads.single().first, host.loads.single().second, StoredBase(basis(), Sum(Seq(5), 10)), null)
-    machine.serverInfo(1, info)
-    assertEquals(Sum(Seq(5), 10), machine.state, "proven, and still holding what arrived")
+    assertEquals(Sum(Seq(5), 10), machine.state, "loaded, and still holding what arrived")
     machine.values(host.attempt, listOf(Value.Detail, Value.Marker()))
     assertEquals(Sum(Seq(6), 2011), machine.state)
     assertEquals(Freshness.Current, machine.freshness)
@@ -403,23 +394,20 @@ class SubscriptionTest {
 
   @Test
   fun aRefusedReplacementIsNotMadeCurrentByTheMarkerBehindIt() {
-    for (known in listOf(true, false)) {
-      val machine = live()
-      machine.sessionLost(1)
-      machine.attach(2, if (known) info else null)
-      assertTrue(host.payloads.last().startsWith("after=5"))
-      val asked = host.payloads.size
-      machine.values(host.attempt, listOf(Value.Snapshot(9, 99, valid = false), Value.Marker()))
-      if (!known) machine.serverInfo(2, info)
-      assertEquals(Sum(Seq(5), 10), machine.state)
-      assertEquals(Subscription.NO_SESSION, machine.currentOn, "known=$known")
-      assertTrue(machine.freshness != Freshness.Current, "known=$known")
-      assertFalse(machine.isStorable)
-      assertEquals(asked + 1, host.payloads.size, "known=$known")
-      assertTrue(host.payloads.last().startsWith("after=-1"))
-      machine.values(host.attempt, listOf(Value.Snapshot(9, 99), Value.Marker()))
-      assertEquals(2, machine.currentOn)
-    }
+    val machine = live()
+    machine.sessionLost(1)
+    machine.attach(2, info)
+    assertTrue(host.payloads.last().startsWith("after=5"))
+    val asked = host.payloads.size
+    machine.values(host.attempt, listOf(Value.Snapshot(9, 99, valid = false), Value.Marker()))
+    assertEquals(Sum(Seq(5), 10), machine.state)
+    assertEquals(Subscription.NO_SESSION, machine.currentOn)
+    assertTrue(machine.freshness != Freshness.Current)
+    assertFalse(machine.isStorable)
+    assertEquals(asked + 1, host.payloads.size)
+    assertTrue(host.payloads.last().startsWith("after=-1"))
+    machine.values(host.attempt, listOf(Value.Snapshot(9, 99), Value.Marker()))
+    assertEquals(2, machine.currentOn)
   }
 
   @Test
@@ -541,8 +529,7 @@ class SubscriptionTest {
   @Test
   fun aHostWithoutMarkersIsCurrentAfterItsFirstBatchAndIsAlwaysAskedFresh() {
     val machine = machine(Spec(marker = false))
-    machine.attach(1, null)
-    machine.serverInfo(1, info)
+    machine.attach(1, info)
     assertEquals(Freshness.Syncing, machine.freshness)
     assertEquals(host.attempt, host.deadlineFor)
     assertEquals(1, host.payloads.size)
@@ -555,62 +542,6 @@ class SubscriptionTest {
     machine.values(host.attempt, listOf(Value.Snapshot(6, 11)))
     assertEquals(Sum(Seq(6), 11), machine.state)
     assertEquals(Freshness.Current, machine.freshness)
-  }
-
-  @Test
-  fun aFirstBatchThatArrivesBeforeTheHostSaidItSendsNoMarkersStillCompletesOnce() {
-    val machine = machine(Spec(marker = false))
-    machine.attach(1, null)
-    machine.values(host.attempt, listOf(Value.Snapshot(5, 10)))
-    assertEquals(Freshness.Syncing, machine.freshness)
-    machine.serverInfo(1, info)
-    assertEquals(Freshness.Current, machine.freshness)
-    assertEquals(1, machine.completions)
-  }
-
-  @Test
-  fun aResumeBegunBeforeTheHostSaidItSendsNoMarkersIsAskedAgainFresh() {
-    val machine = live(Spec(marker = false))
-    machine.sessionLost(1)
-    machine.attach(2, null)
-    assertTrue(host.payloads.last().startsWith("after=5"))
-    machine.serverInfo(2, info)
-    assertTrue(host.payloads.last().startsWith("after=-1"))
-    assertEquals(Freshness.Syncing, machine.freshness)
-    assertTrue(host.faults.isEmpty())
-  }
-
-  @Test
-  fun aResumeAHostWithoutMarkersAnsweredBeforeItSaidSoIsAbandonedAndItsReplayIsNeverApplied() {
-    val machine = live(Spec(marker = false))
-    machine.sessionLost(1)
-    machine.attach(2, null)
-    assertTrue(host.payloads.last().startsWith("after=5"))
-    machine.values(host.attempt, listOf(Value.Add(6, 1)))
-    machine.serverInfo(2, info)
-    assertTrue(host.payloads.last().startsWith("after=-1"))
-    assertEquals(Sum(Seq(5), 10), machine.state)
-    assertEquals(Freshness.Syncing, machine.freshness)
-    assertEquals(Subscription.NO_SESSION, machine.currentOn)
-    machine.values(host.attempt, listOf(Value.Snapshot(7, 12)))
-    assertEquals(Freshness.Current, machine.freshness)
-    assertEquals(2, machine.currentOn)
-    assertTrue(host.faults.isEmpty())
-  }
-
-  @Test
-  fun aReplacementAHostWithoutMarkersSentBeforeItSaidSoStands() {
-    val machine = live(Spec(marker = false))
-    machine.sessionLost(1)
-    machine.attach(2, null)
-    val asked = host.payloads.size
-    machine.values(host.attempt, listOf(Value.Snapshot(7, 12)))
-    assertEquals(Freshness.Syncing, machine.freshness)
-    machine.serverInfo(2, info)
-    assertEquals(asked, host.payloads.size)
-    assertEquals(Sum(Seq(7), 12), machine.state)
-    assertEquals(Freshness.Current, machine.freshness)
-    assertEquals(2, machine.currentOn)
   }
 
   @Test
@@ -629,31 +560,6 @@ class SubscriptionTest {
     assertEquals(asked + 1, host.payloads.size)
     assertTrue(host.payloads.last().startsWith("after=-1"))
     assertFalse(machine.isStorable)
-  }
-
-  @Test
-  fun aSnapshotIsABaseOnlyOnceItsOwnSessionSaidWhichHostItCameFrom() {
-    val machine = machine()
-    machine.attach(1, null)
-    machine.values(host.attempt, listOf(Value.Snapshot(5, 10), Value.Marker()))
-    assertEquals(Freshness.Current, machine.freshness)
-    assertFalse(machine.isStorable)
-    assertNull(machine.basis())
-    machine.sessionLost(1)
-    machine.attach(2, info.copy(build = "2.0.0"))
-    assertFalse(machine.isStorable)
-    assertNull(machine.basis())
-    assertTrue(host.payloads.last().startsWith("after=-1"))
-
-    val host = Host()
-    val told = Subscription(Spec(), host, owner, forms, AttemptIds(), StreamLimits())
-    told.attach(1, null)
-    told.values(host.attempt, listOf(Value.Snapshot(5, 10), Value.Marker()))
-    told.takeChanges()
-    told.serverInfo(1, info)
-    assertTrue(told.isStorable)
-    assertEquals("1.0.0", told.basis()?.serverBuild)
-    assertTrue(told.takeChanges().any(Changes.Basis))
   }
 
   @Test
@@ -699,7 +605,6 @@ class SubscriptionTest {
     machine.deadline(old)
     machine.retry(999)
     machine.sessionLost(7)
-    machine.serverInfo(7, info.copy(build = "9"))
     machine.baseLoaded(host.attempt, machine.baseGen, null, BaseMismatch.Absent)
     assertTrue(machine.takeChanges().isEmpty)
     assertEquals(Sum(Seq(5), 10), machine.state)
@@ -758,7 +663,7 @@ class SubscriptionTest {
   fun enrichmentAppliesAtOnceWhileReplayIsStillHeld() {
     val machine = live()
     machine.sessionLost(1)
-    machine.attach(2, null)
+    machine.attach(2, info)
     machine.values(host.attempt, listOf(Value.Detail, Value.Add(6, 1)))
     assertEquals(Sum(Seq(5), 1010), machine.state)
   }
@@ -781,7 +686,7 @@ class SubscriptionTest {
   fun replayPastWhatOneAttemptMayHoldAsksFresh() {
     val machine = live(limits = StreamLimits(maxHeld = 2))
     machine.sessionLost(1)
-    machine.attach(2, null)
+    machine.attach(2, info)
     machine.values(host.attempt, listOf(Value.Add(6, 1), Value.Add(7, 1), Value.Add(8, 1)))
     assertIs<StreamFault.Overflow>(host.faults.single())
     assertEquals(Sum(Seq(5), 10), machine.state)

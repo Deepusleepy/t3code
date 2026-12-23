@@ -16,7 +16,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
     class Decoded<V>(val attempt: Long, val values: List<V>, val chars: Int) : Turn<V, Nothing>
 
-    class Attach(val session: SessionPort, val epoch: Long, val info: ServerInfo?, val durable: Seq?) : Turn<Nothing, Nothing>
+    class Attach(val session: SessionPort, val epoch: Long, val info: ServerInfo, val durable: Seq?) : Turn<Nothing, Nothing>
 
     data object Detach : Turn<Nothing, Nothing>
 
@@ -62,7 +62,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
         if (message is Turn.Own) this@StreamActor.undelivered(message.message, cause)
       }
     }
-  private class HeldAttach(val session: SessionPort, val epoch: Long, val info: ServerInfo?, val durable: Seq?)
+  private class HeldAttach(val session: SessionPort, val epoch: Long, val info: ServerInfo, val durable: Seq?)
 
   private var session: SessionPort? = null
   protected val activeSession: SessionPort?
@@ -84,7 +84,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     job.cancel()
   }
 
-  fun attach(session: SessionPort, epoch: Long, info: ServerInfo?, durable: Seq? = null) {
+  fun attach(session: SessionPort, epoch: Long, info: ServerInfo, durable: Seq? = null) {
     mailbox.deliverOffMain(Turn.Attach(session, epoch, info, durable))
   }
 
@@ -215,7 +215,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     subscription.nextPayload()?.let { turn.ask(StreamAsk(spec.tag, it)) }
   }
 
-  private fun attachNow(session: SessionPort, epoch: Long, info: ServerInfo?, durable: Seq?) {
+  private fun attachNow(session: SessionPort, epoch: Long, info: ServerInfo, durable: Seq?) {
     if (epoch != sessionEpoch) closeLane()
     this.session = session
     sessionEpoch = epoch

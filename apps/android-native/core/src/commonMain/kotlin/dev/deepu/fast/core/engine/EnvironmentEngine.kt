@@ -817,15 +817,16 @@ private constructor(
     if (trim && plan.trim != null) residents[plan.trim]?.owner?.trim(plan.trimToBytes)
     scheduleExpiry(plan.nextExpiryAtMs)
     wire.isWatched = residents.values.any { it.owner.isLeased }
-    val session = session
-    if (session != null && mirror.isLoaded) {
-      for (entry in residents.values) if (entry.owner.isLeased) stream(entry, session)
+    val session = session ?: return
+    val info = info ?: return
+    if (mirror.isLoaded) {
+      for (entry in residents.values) if (entry.owner.isLeased) stream(entry, session, info)
     }
-    if (attachShellAfterLeased && inFront && session != null) {
+    if (attachShellAfterLeased && inFront) {
       shellOwner.attach(session, epoch, info)
     }
-    if (session != null && mirror.isLoaded) {
-      for (entry in residents.values) if (!entry.owner.isLeased) stream(entry, session)
+    if (mirror.isLoaded) {
+      for (entry in residents.values) if (!entry.owner.isLeased) stream(entry, session, info)
     }
   }
 
@@ -847,7 +848,7 @@ private constructor(
     return entry.owner.thread == tapped.load() || (config.elapsedMs() < unstored.untilMs && mirror.durable(entry.owner.thread) == unstored.durable)
   }
 
-  private fun stream(entry: Entry, session: SessionPort) {
+  private fun stream(entry: Entry, session: SessionPort, info: ServerInfo) {
     val wanted = isWanted(entry)
     if (wanted && entry.attachedEpoch != epoch) {
       entry.attachedEpoch = epoch

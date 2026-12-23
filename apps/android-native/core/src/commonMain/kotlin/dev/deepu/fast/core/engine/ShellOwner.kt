@@ -391,7 +391,6 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
   private fun writeOnCatchUp() {
     when {
       subscription.isStorable -> if (unwritten || !rowHasBasis) write()
-      subscription.isAwaitingIdentity -> Unit
       unwritten || rowHasBasis -> write()
     }
   }

@@ -201,6 +201,8 @@ class WarmHandlesTest {
 
     override fun metered(metered: Boolean) = Unit
 
+    override fun touched() = Unit
+
     override fun trimMemory(pressure: MemoryPressure) = Unit
 
     override val facts: StateFlow<Map<EnvironmentId, HostFacts>>
@@ -261,8 +263,6 @@ class WarmHandlesTest {
     override fun rename(environment: EnvironmentId, nickname: String?) = error("not called")
 
     override fun prefetch(ref: ThreadRef) = Unit
-
-    override fun touched() = Unit
 
     override fun cancelPrefetch(ref: ThreadRef) = Unit
 
