@@ -21,6 +21,10 @@
   public static boolean isConfigured() return false;
 }
 
+-assumevalues class okhttp3.internal.platform.Platform$Companion {
+  public boolean isAndroid() return true;
+}
+
 -assumevalues class kotlinx.coroutines.DebugKt {
   static boolean getDEBUG() return false;
   static boolean getASSERTIONS_ENABLED() return false;

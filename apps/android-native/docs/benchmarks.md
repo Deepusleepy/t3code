@@ -19,6 +19,8 @@ Measured on `:app:assembleRelease -PfastClient=real` with `dexLayoutOptimization
 | Baseline profile (`baseline-prof.txt`) | 23,253 rules | 23,253 rules (0 dead) |
 | `EmojiCompat` strings in startup `classes.dex` | 7 | 0 |
 
+`verifyReleaseStartDex` runs in the gates and fails a shipping build whose `classes.dex` is over 2,100,000 bytes. It also fails when the startup layout is lost, because everything then lands in that one file.
+
 ## JVM core and paired sync benchmarks
 
 The JVM suite uses two separate fakes by design:

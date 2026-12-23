@@ -3,11 +3,13 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.Directory
+import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFile
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputFile
@@ -33,6 +35,28 @@ abstract class VerifyNoPerfMarksTask : DefaultTask() {
     reportFile.get().asFile.apply { parentFile.mkdirs() }.writeText("perfMarksLines=${hits.size}\n")
     if (hits.isNotEmpty()) {
       throw GradleException("PerfMarks survived R8 in a shipping release build:\n  ${hits.joinToString("\n  ")}")
+    }
+  }
+}
+
+abstract class VerifyStartDexTask : DefaultTask() {
+  @get:InputDirectory
+  @get:PathSensitive(PathSensitivity.RELATIVE)
+  abstract val apks: DirectoryProperty
+
+  @get:Input
+  abstract val maxBytes: Property<Long>
+
+  @get:OutputFile
+  abstract val reportFile: RegularFileProperty
+
+  @TaskAction
+  fun verify() {
+    val apk = apks.get().asFile.walk().single { it.extension == "apk" }
+    val size = ZipFile(apk).use { it.getEntry("classes.dex").size }
+    reportFile.get().asFile.apply { parentFile.mkdirs() }.writeText("startDexBytes=$size\n")
+    if (size > maxBytes.get()) {
+      throw GradleException("The start dex is $size bytes, over the limit of ${maxBytes.get()}. Every byte of it is read at a cold start.")
     }
   }
 }
