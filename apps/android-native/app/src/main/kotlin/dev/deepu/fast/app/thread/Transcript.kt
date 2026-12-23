@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.thread
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +32,7 @@ import dev.deepu.fast.app.ui.AssistantPiece
 import dev.deepu.fast.app.ui.AuthorLine
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ContextDivider
+import dev.deepu.fast.app.ui.CutBlock
 import dev.deepu.fast.app.ui.ErrorLine
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Notice
@@ -244,7 +244,7 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   private var items: TranscriptItems? = null
   private var headerCount = 0
   private var followedRow: FeedRow? = null
-  private val sideways = HashMap<String, ScrollState>()
+  private val cuts = HashMap<String, CutBlock>()
   internal var lastHeight = -1
   internal var lastIndex = -1
 
@@ -255,8 +255,7 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
 
-  /** The pieces of one cut code block or table scroll sideways together. */
-  internal fun sidewaysOf(row: String, block: Int): ScrollState = sideways.getOrPut("$block:$row") { ScrollState(0) }
+  internal fun cutOf(row: String, block: Int): CutBlock = cuts.getOrPut("$block:$row") { CutBlock() }
 
   fun followNextAppend() {
     following = true
@@ -392,7 +391,7 @@ fun Transcript(
       PerfMarksItem({ items.contentTypeOf(item) }) {
         if (pieces != null && row is AssistantMessageRow) {
           val at = items.pieceIndexOf(item)
-          AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), handle.sidewaysOf(row.key, pieces[at].block), actions)
+          AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), handle.cutOf(row.key, pieces[at].block), actions)
         } else {
           FeedRowView(row, next, expanded, actions)
         }
