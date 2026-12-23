@@ -43,8 +43,6 @@ internal interface StreamSpec<S : Any, V> {
 
   val schema: Int
 
-  val storesBase: Boolean
-
   fun payload(after: Seq, optIns: OptInSet): String
 
   fun decoder(): ChunkDecoder<V>
@@ -351,7 +349,7 @@ internal class Subscription<S : Any, V>(
         base == null -> failure ?: BaseMismatch.Absent
         !spec.owns(base.state) -> BaseMismatch.Resource
         spec.cursor(base.state) != current.after -> BaseMismatch.Sequence
-        else -> base.basis.mismatch(owner, current.requested, spec.schema, host.nowMs()) ?: info?.let(base.basis::mismatch)
+        else -> base.basis.mismatch(owner, current.requested, spec.schema) ?: info?.let(base.basis::mismatch)
       }
     if (mismatch != null || base == null) {
       askFresh(current, mismatch ?: BaseMismatch.Absent)
@@ -456,9 +454,9 @@ internal class Subscription<S : Any, V>(
 
   private fun resumeFrom(held: S?, requested: OptInSet, known: ServerInfo?): Seq {
     if (known != null && !spec.markerExpected(known)) return Seq.None
-    if (held == null) return if (spec.storesBase) durable else Seq.None
+    if (held == null) return durable
     val basis = basis()
-    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema, host.nowMs()) == null && (known == null || basis.mismatch(known) == null)
+    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema) == null && (known == null || basis.mismatch(known) == null)
     return if (resumable) spec.cursor(held) else Seq.None
   }
 

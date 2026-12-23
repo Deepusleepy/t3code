@@ -32,7 +32,7 @@ class SubscriptionTest {
     data class Gone(val seq: Long) : Value
   }
 
-  private class Spec(private val marker: Boolean = true, override val storesBase: Boolean = true) : StreamSpec<Sum, Value> {
+  private class Spec(private val marker: Boolean = true) : StreamSpec<Sum, Value> {
     override val key = StreamKey.Shell
     override val stream = OptInStream.Thread
     override val tag = "sum"
@@ -733,14 +733,5 @@ class SubscriptionTest {
     assertTrue(host.payloads.last().startsWith("after=-1"))
     assertEquals(Sum(Seq(5), 10), machine.state)
     assertFalse(machine.isStorable)
-  }
-
-  @Test
-  fun aStreamThatStoresNoBaseNeverResumesFromDisk() {
-    val machine = machine(Spec(storesBase = false))
-    machine.durable(Seq(5))
-    machine.attach(1, info)
-    assertTrue(host.payloads.single().startsWith("after=-1"))
-    assertTrue(host.loads.isEmpty())
   }
 }

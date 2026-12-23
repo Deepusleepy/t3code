@@ -41,8 +41,6 @@ import kotlinx.coroutines.launch
 internal sealed interface ShellMessage {
   class StoredLoaded(val read: Result<StoredShell?>) : ShellMessage
 
-  class BaseLoaded(val attempt: Long, val gen: Long) : ShellMessage
-
   data object Flush : ShellMessage
 
   data object WriteLost : ShellMessage
@@ -153,7 +151,6 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
   override fun receive(message: ShellMessage) {
     when (message) {
       is ShellMessage.StoredLoaded -> storedLoaded(message)
-      is ShellMessage.BaseLoaded -> subscription.baseLoaded(message.attempt, message.gen, stored, if (stored == null) BaseMismatch.Absent else null)
       ShellMessage.Flush -> flushAsked = true
       is ShellMessage.Receipts -> {
         unsent = message.receipts.mapNotNullTo(HashSet()) { receipt -> receipt.thread.value.takeIf { receipt.isUnsent } }
@@ -228,7 +225,7 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
     countsStale = countsBehind(state)
     if (basis == null) return
     stored = StoredBase(basis, state)
-    if (basis.mismatch(parts.owner, parts.forms.requested(ShellSpec.stream), ShellSpec.schema, parts.nowMs()) == null) subscription.durable(state.cursor)
+    if (basis.mismatch(parts.owner, parts.forms.requested(ShellSpec.stream), ShellSpec.schema) == null) subscription.durable(state.cursor)
   }
 
   override fun received(values: List<ShellStreamValue>, chars: Int) {

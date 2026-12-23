@@ -22,11 +22,13 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
   override val stream = OptInStream.Thread
   override val tag = SubscribeWire.THREAD
   override val schema = ModelBlobs.FORMAT
-  override val storesBase = true
 
   override fun payload(after: Seq, optIns: OptInSet): String = SubscribeWire.thread(thread, after, optIns)
 
-  override fun decoder(): ChunkDecoder<ThreadStreamValue> = Decoder(ThreadStreamCodec(thread))
+  override fun decoder(): ChunkDecoder<ThreadStreamValue> {
+    val codec = ThreadStreamCodec(thread)
+    return ChunkDecoder { text, start, end, out -> codec.decodeValues(text, start, end) { out.add(it) } }
+  }
 
   override fun classify(value: ThreadStreamValue): ValueKind =
     when (value) {
@@ -58,20 +60,6 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
   override fun terminal(state: ThreadState): Boolean = state.isDeleted
 
   override fun markerExpected(info: ServerInfo): Boolean = info.threadMarker
-
-  private class Decoder(private val codec: ThreadStreamCodec) : ChunkDecoder<ThreadStreamValue> {
-    private var out: MutableList<ThreadStreamValue>? = null
-    private val emit: (ThreadStreamValue) -> Unit = { value -> out!!.add(value) }
-
-    override fun decode(text: String, start: Int, end: Int, out: MutableList<ThreadStreamValue>) {
-      this.out = out
-      try {
-        codec.decodeValues(text, start, end, emit)
-      } finally {
-        this.out = null
-      }
-    }
-  }
 }
 
 internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
@@ -79,11 +67,13 @@ internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
   override val stream = OptInStream.Shell
   override val tag = SubscribeWire.SHELL
   override val schema = ModelBlobs.FORMAT
-  override val storesBase = true
 
   override fun payload(after: Seq, optIns: OptInSet): String = SubscribeWire.shell(after, optIns)
 
-  override fun decoder(): ChunkDecoder<ShellStreamValue> = Decoder(ShellStreamCodec())
+  override fun decoder(): ChunkDecoder<ShellStreamValue> {
+    val codec = ShellStreamCodec()
+    return ChunkDecoder { text, start, end, out -> codec.decodeValues(text, start, end) { out.add(it) } }
+  }
 
   override fun classify(value: ShellStreamValue): ValueKind =
     when (value) {
@@ -114,18 +104,4 @@ internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
   override fun terminal(state: ShellState): Boolean = false
 
   override fun markerExpected(info: ServerInfo): Boolean = info.shellMarker
-
-  private class Decoder(private val codec: ShellStreamCodec) : ChunkDecoder<ShellStreamValue> {
-    private var out: MutableList<ShellStreamValue>? = null
-    private val emit: (ShellStreamValue) -> Unit = { value -> out!!.add(value) }
-
-    override fun decode(text: String, start: Int, end: Int, out: MutableList<ShellStreamValue>) {
-      this.out = out
-      try {
-        codec.decodeValues(text, start, end, emit)
-      } finally {
-        this.out = null
-      }
-    }
-  }
 }
