@@ -81,6 +81,7 @@ class EngineListTest {
     rig.start()
     val lease = rig.engine.lease(unlisted)
     rig.pass(1_000)
+    rig.host.refuseUpgrades = 503
     rig.host.killAll()
     rig.pass(50)
     assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("held", emptyList(), SendMode.Auto, 1)))
@@ -91,4 +92,5 @@ class EngineListTest {
     assertEquals(ThreadListSection.Active, assertNotNull(rig.row(T1)).section)
     rig.assertQuiet()
   }
+
 }

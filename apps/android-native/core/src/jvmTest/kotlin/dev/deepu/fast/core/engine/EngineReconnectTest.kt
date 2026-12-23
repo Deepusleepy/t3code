@@ -262,6 +262,20 @@ class EngineReconnectTest {
   }
 
   @Test
+  fun aNewMessageWakesAHostThatIsBeingWaitedFor() = runTest {
+    val (rig, _, lease) = opened()
+    rig.host.refuseUpgrades = 429
+    rig.host.killAll()
+    rig.pass(40_000)
+    rig.host.refuseUpgrades = null
+    assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1)))
+    rig.pass(20)
+    assertEquals(LinkState.Online, rig.engine.link.value)
+    rig.pass(100)
+    assertEquals(listOf<String?>("hello"), rig.ledger.texts())
+  }
+
+  @Test
   fun aSlowAnswerKeepsTheSessionWhenNoOtherOpensFirst() = runTest {
     val (rig, _, lease) = opened()
     rig.host.faults.delay(600) { it.tag == "Pong" }

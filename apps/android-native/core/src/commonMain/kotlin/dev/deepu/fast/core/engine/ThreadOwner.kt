@@ -694,6 +694,7 @@ internal class ThreadOwner(
           post(ThreadMessage.SendDropped(operation, refusal))
         }
         stored.answer(reply, IntentResult::Sent)
+        parts.toEngine(EngineMessage.Hurry(this))
       }
       is ThreadIntent.Retry -> retry(intent, state, freshness, reply)
       else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
