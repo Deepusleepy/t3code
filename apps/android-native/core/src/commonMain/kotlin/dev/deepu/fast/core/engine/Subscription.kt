@@ -45,6 +45,13 @@ internal interface StreamSpec<S : Any, V> {
 
   val storesBase: Boolean
 
+  /** Whether the host's events alone keep a state right across an update of the host. Where a migration rewrites what the stream shows without an event, they do not. */
+  val resumesAcrossBuilds: Boolean
+    get() = false
+
+  /** Whether [state] shows work the host can finish without an event, so events alone may leave it wrong. */
+  fun mayEndUnseen(state: S): Boolean = false
+
   fun payload(after: Seq, optIns: OptInSet): String
 
   fun decoder(): ChunkDecoder<V>
@@ -95,6 +102,10 @@ internal interface SubscriptionHost {
   fun elapsedMs(): Long
 
   fun storedBaseRefused() = Unit
+
+  /** Someone looks at the state, so it must be right and not only as new as the events say. */
+  val isWatched: Boolean
+    get() = false
 }
 
 @JvmInline
@@ -223,6 +234,9 @@ internal class Subscription<S : Any, V>(
   private var wanted = false
   private var durable = Seq.None
   private var restoredUnconfirmed = false
+
+  /** The state came from storage or from before an update of the host, and only events were added since. */
+  private var isCarriedOver = false
   private var attempt: Attempt<V>? = null
   private var stop: Stop? = null
   private var retryToken = NO_RETRY
@@ -347,7 +361,7 @@ internal class Subscription<S : Any, V>(
         base == null -> failure ?: BaseMismatch.Absent
         !spec.owns(base.state) -> BaseMismatch.Resource
         spec.cursor(base.state) != current.after -> BaseMismatch.Sequence
-        else -> base.basis.mismatch(owner, current.requested, spec.schema, host.nowMs()) ?: info?.let(base.basis::mismatch)
+        else -> base.basis.mismatch(owner, current.requested, spec.schema, host.nowMs()) ?: info?.let { otherBuild(base.basis, it) }
       }
     if (mismatch != null || base == null) {
       askFresh(current, mismatch ?: BaseMismatch.Absent)
@@ -359,7 +373,8 @@ internal class Subscription<S : Any, V>(
     restoredUnconfirmed = true
     representation = base.basis.representation
     receivedAtMs = base.basis.receivedAtMs
-    identity = Identity(base.basis.serverBuild, base.basis.migration)
+    identity = info?.let { Identity(it.build, it.migration) }
+    isCarriedOver = true
     changes += Changes.Restored
     phase.isBaseHere = true
     tryComplete(current)
@@ -393,6 +408,13 @@ internal class Subscription<S : Any, V>(
     changes += kind
     return true
   }
+
+  /** Asks for the whole state when the one held may be wrong in a way no event tells. It stays in place until the answer replaces it. */
+  fun watched() {
+    if (attempt?.phase === Phase.Live && mayBeWrongUnseen()) rewindow()
+  }
+
+  private fun mayBeWrongUnseen(): Boolean = isCarriedOver && state?.let(spec::mayEndUnseen) == true
 
   fun recoverIfDiverged(): Boolean {
     if (freshness != DIVERGED) return false
@@ -433,9 +455,11 @@ internal class Subscription<S : Any, V>(
     if (!wanted || epoch == NO_SESSION || attempt != null || stop != null) return
     val held = state
     val requested = forms.requested(spec.stream)
-    val after = resumeFrom(held, requested, info)
+    val known = info
+    val after = resumeFrom(held, requested, known)
     val next = Attempt<V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown)
     if (next.after.isKnown) next.phase = Phase.Resuming(isBaseHere = held != null)
+    if (next.after.isKnown && held != null && known != null) carryOverTo(known)
     attempt = next
     next.handle = host.subscribe(next.id, spec.payload(next.after, requested))
     if (attempt !== next) return
@@ -447,7 +471,7 @@ internal class Subscription<S : Any, V>(
     if (known != null && !spec.markerExpected(known)) return Seq.None
     if (held == null) return if (spec.storesBase) durable else Seq.None
     val basis = basis()
-    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema, host.nowMs()) == null && (known == null || basis.mismatch(known) == null)
+    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema, host.nowMs()) == null && (known == null || otherBuild(basis, known) == null)
     return if (resumable) spec.cursor(held) else Seq.None
   }
 
@@ -490,6 +514,7 @@ internal class Subscription<S : Any, V>(
         representation = current.requested
         receivedAtMs = host.nowMs()
         restoredUnconfirmed = false
+        isCarriedOver = false
         identity = info?.let { Identity(it.build, it.migration) }
         decodeFaultAt = null
         current.faulted = false
@@ -561,6 +586,15 @@ internal class Subscription<S : Any, V>(
     changes += Changes.Cleared
   }
 
+  /** The state held goes on with [known], which may have been updated since. */
+  private fun carryOverTo(known: ServerInfo) {
+    if (basis()?.mismatch(known) == null) return
+    isCarriedOver = true
+    identity = Identity(known.build, known.migration)
+  }
+
+  private fun otherBuild(basis: CacheBasis, known: ServerInfo): BaseMismatch? = if (spec.resumesAcrossBuilds) null else basis.mismatch(known)
+
   private fun tryComplete(current: Attempt<V>) {
     if (!current.marked && !isWholeWithoutMarker(current)) return
     when (val phase = current.phase) {
@@ -583,6 +617,10 @@ internal class Subscription<S : Any, V>(
           val advanced = spec.withCursor(caughtUp, current.through)
           state = advanced
           progressed(advanced)
+        }
+        if (host.isWatched && mayBeWrongUnseen()) {
+          rewindow()
+          return
         }
       }
     }

@@ -679,7 +679,7 @@ private constructor(
 
   private fun Sql.deleteThread(owner: Owner, thread: ThreadId) = exec("DELETE FROM thread_meta WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value)
 
-  private class Victim(val key: CacheKey, val bytes: Long)
+  private class Victim(val key: CacheKey, val bytes: Long, val wasOpened: Boolean)
 
   private fun Sql.enforceBudget(fresh: Set<CacheKey>): List<CacheEvent> {
     val (threadBytes, count) = checkNotNull(queryOne("SELECT COALESCE(SUM(COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0)), 0), COUNT(*) FROM thread_meta WHERE $CACHED") { it.getLong(0) to it.getLong(1) })
@@ -688,11 +688,11 @@ private constructor(
     var overCount = count - budget.maxThreads
     if (overBytes <= 0 && overCount <= 0) return emptyList()
     val threads =
-      query("SELECT env, gen, thread, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0) FROM thread_meta WHERE $CACHED ORDER BY COALESCE(last_open, 0)") {
-        Victim(CacheKey(Owner(EnvironmentId(it.getText(0)), it.getLong(1)), CacheResource.Thread(ThreadId(it.getText(2)))), it.getLong(3))
+      query("SELECT env, gen, thread, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open IS NOT NULL FROM thread_meta WHERE $CACHED ORDER BY COALESCE(last_open, 0)") {
+        Victim(CacheKey(Owner(EnvironmentId(it.getText(0)), it.getLong(1)), CacheResource.Thread(ThreadId(it.getText(2)))), it.getLong(3), it.getLong(4) != 0L)
       }
-    val shells = query("SELECT env, gen, bytes FROM shell_cache ORDER BY bytes DESC") { Victim(CacheKey(Owner(EnvironmentId(it.getText(0)), it.getLong(1)), CacheResource.Shell), it.getLong(2)) }
-    val (older, newer) = (threads + shells).partition { it.key !in fresh }
+    val shells = query("SELECT env, gen, bytes FROM shell_cache ORDER BY bytes DESC") { Victim(CacheKey(Owner(EnvironmentId(it.getText(0)), it.getLong(1)), CacheResource.Shell), it.getLong(2), wasOpened = false) }
+    val (older, newer) = (threads + shells).partition { it.wasOpened || it.key !in fresh }
     val evicted = ArrayList<CacheEvent>()
     for (victim in older + newer) {
       if (overBytes <= 0 && overCount <= 0) break

@@ -101,6 +101,7 @@ class AppRootLaunchTest {
       seedScope.cancel()
     }
 
+    world.holdThreads()
     val core = T3Core(corePlatform(dir, vault, host, host, scope, { "test" }))
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
@@ -121,7 +122,6 @@ class AppRootLaunchTest {
     compose.waitForIdle()
     compose.mainClock.autoAdvance = false
 
-    host.faults.delay(WAIT_MS) { it.tag == "Chunk" }
     compose.onNode(hasText(title)).performTouchInput {
       down(center)
       advanceEventTime(10)

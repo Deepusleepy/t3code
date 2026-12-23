@@ -5,6 +5,7 @@ import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.net.obj
+import dev.deepu.fast.core.persist.CacheBudget
 import dev.deepu.fast.core.persist.manifest
 import dev.deepu.fast.core.present.RowEffect
 import dev.deepu.fast.core.present.RowPatch
@@ -86,6 +87,8 @@ class EngineAheadTest {
     return { inject(renamed(lifecycle.snapshot, id.value), HostWire.threadSynchronized) }
   }
 
+  private suspend fun EngineRig.stored(thread: HostThread): Boolean = storage.cache.manifest(owner, thread.id) != null
+
   private fun EngineRig.newestShown(lease: ThreadLease): Long = assertNotNull(lease.view.value.state).cursor.value
 
   private fun EngineRig.asked(): List<String> = threads.values.flatMap { thread -> thread.asks.map { thread.id.value } }
@@ -113,21 +116,36 @@ class EngineAheadTest {
   }
 
   @Test
-  fun theThreadsWaitingForTheUserComeFirstThenTheMostRecentAndPutAwayOnesNever() = runTest {
-    val rig = rig(AheadLimits(threads = 3))
+  fun everyActiveThreadIsReadOnceTheWaitingOnesFirstThenTheMostRecentAndPutAwayOnesNever() = runTest {
+    val rig = rig()
     val order = ArrayList<String>()
     rig.thread(lifecycle, 60)
-    rig.listed("old", minute = 1)
     rig.listed("asks", minute = 2, asks = true)
     rig.listed("settled", minute = 9, settled = true)
-    rig.listed("recent", minute = 8)
-    rig.listed("works", minute = 7, status = "running")
+    rig.listed("recent", minute = 59)
+    for (index in 1..30) rig.listed("a$index", minute = 50 - index)
+    for (thread in rig.threads.values) thread.answerSubscribe = { order += thread.id.value; false }
+    rig.start()
+    rig.pass(10_000)
+    assertEquals(listOf("asks", "recent", "a1", "a2", "a3"), order.take(5))
+    assertEquals(rig.threads.keys - "settled", order.toSet())
+    rig.pass(120_000)
+    assertEquals(order.toSet().size, order.size, "nothing moved, so nothing is asked again")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun afterTheLikelyThreadsComeTheOnesThatCallForTheUserThenTheRest() = runTest {
+    val rig = rig(AheadLimits(likely = 1))
+    val order = ArrayList<String>()
+    rig.thread(lifecycle, 60)
+    rig.listed("recent", minute = 59)
+    rig.listed("rest", minute = 58)
+    rig.listed("works", minute = 56, status = "running")
     for (thread in rig.threads.values) thread.answerSubscribe = { order += thread.id.value; false }
     rig.start()
     rig.pass(5_000)
-    assertEquals(listOf("asks", "recent", "works"), order)
-    rig.pass(120_000)
-    assertEquals(listOf("asks", "recent", "works"), order, "nothing moved, so nothing is asked again")
+    assertEquals(listOf("recent", "works", "rest"), order.take(3))
     rig.assertQuiet()
   }
 
@@ -172,61 +190,43 @@ class EngineAheadTest {
   }
 
   @Test
-  fun aTouchStopsAReadUntilTheScreenIsQuietButATapOnThatThreadKeepsTheAnswerOnItsWay() = runTest {
-    for (tapsIt in listOf(false, true)) {
-      val rig = rig()
-      rig.thread(lifecycle, 60)
-      val slow = rig.listed("a", minute = 5)
-      var held: (() -> Unit)? = null
-      slow.answerSubscribe = { stream ->
-        slow.answerSubscribe = null
-        held = { slow.inject(lifecycle.snapshot.let { json(it.toString().replace("\"t1\"", "\"a\"")) }, HostWire.threadSynchronized) }
-        stream.open
-      }
-      rig.start()
-      rig.pass(1_000)
-      assertEquals(1, slow.openStreams, "tapsIt=$tapsIt")
+  fun touchesNeverStopAReadAndATapOnThatThreadTakesTheAnswerOnItsWay() = runTest {
+    val rig = rig()
+    rig.thread(lifecycle, 60)
+    val slow = rig.listed("a", minute = 59)
+    val answer = slow.isHeldBack()
+    rig.start()
+    rig.pass(1_000)
+    repeat(10) {
       checkNotNull(rig.ahead).touched()
-      rig.engine.touched(isOnScreen = tapsIt)
-      if (tapsIt) {
-        rig.engine.prefetch(slow.id)
-        rig.pass(100)
-        val lease = rig.engine.lease(slow.id)
-        held!!()
-        rig.pass(100)
-        assertEquals(Freshness.Current, lease.view.value.freshness)
-        assertEquals(1, slow.asks.size, "the tap used the answer already on its way")
-        assertEquals(1, slow.openStreams, "and its stream is now the thread's own")
-      } else {
-        rig.pass(100)
-        assertEquals(0, slow.openStreams)
-        rig.pass(700)
-        assertEquals(1, slow.asks.size, "still quiet")
-        rig.pass(4_000)
-        assertEquals(2, slow.asks.size)
-      }
-      rig.assertQuiet()
-      rig.engine.close()
+      rig.pass(16)
     }
+    assertEquals(1, slow.openStreams)
+    rig.engine.prefetch(slow.id)
+    rig.pass(100)
+    val lease = rig.engine.lease(slow.id)
+    answer()
+    rig.pass(100)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(1, slow.asks.size)
+    assertEquals(1, slow.openStreams, "and its stream is now the thread's own")
+    rig.assertQuiet()
   }
 
   @Test
-  fun aHostThatDoesNotAnswerIsLeftAloneAndEveryReadIsFollowedByAsLongARest() = runTest {
+  fun aHostThatDoesNotAnswerIsAskedForFewerAndFewerThreadsAndForAllOfThemOnceItDoes() = runTest {
     val rig = rig()
     rig.thread(lifecycle, 60)
-    val silent = rig.listed("silent", minute = 9).also { it.answers = false }
-    val next = rig.listed("next", minute = 8)
+    for (index in 1..20) rig.listed("a$index", minute = 50 - index)
+    for (thread in rig.threads.values) thread.answers = false
     rig.start()
     rig.pass(2_900)
-    assertEquals(listOf("silent"), rig.asked(), "one at a time")
-    rig.pass(3_000)
-    assertEquals(listOf("silent"), rig.asked(), "three seconds of waiting buy three of rest")
-    rig.pass(1_000)
-    assertEquals(1, next.asks.size)
-    rig.pass(30_000)
-    assertEquals(1, silent.asks.size)
-    rig.pass(30_000)
-    assertEquals(2, silent.asks.size, "and the silent one gets another try after a minute")
+    assertEquals(2, rig.asked().size, "two at a time")
+    rig.pass(57_000)
+    assertTrue(rig.asked().size <= 10, "${rig.asked().size} in the first minute")
+    for (thread in rig.threads.values) thread.answers = true
+    rig.pass(120_000)
+    for (thread in rig.threads.values) assertNotNull(rig.storage.cache.manifest(rig.owner, thread.id)?.seq, thread.id.value)
     rig.assertQuiet()
   }
 
@@ -311,14 +311,148 @@ class EngineAheadTest {
   }
 
   @Test
-  fun aThreadReadAheadOutlivesOlderCopiesWhenTheCacheIsFull() = runTest {
+  fun aCacheTooSmallForAllKeepsTheLikeliestAndTheQueueStopsUntilTheUserOpensOne() = runTest {
+    val rig = rig()
+    rig.budget = CacheBudget(maxThreads = 7)
+    rig.thread(lifecycle, 60)
+    val likely = List(5) { rig.listed("likely$it", minute = 59 - it) }
+    val working = List(4) { rig.listed("works$it", minute = 40 - it, status = "running") }
+    for (index in 1..20) rig.listed("rest$index", minute = 30 - index)
+    rig.start()
+    rig.pass(60_000)
+    assertEquals(likely, likely.filter { rig.stored(it) })
+    assertEquals(working.take(2), working.filter { rig.stored(it) }, "then the likeliest of the others")
+    val before = rig.asked()
+    assertTrue(before.size <= 11, "nothing is started once a copy was dropped: $before")
+    val dropped = working.first { !rig.stored(it) && it.asks.isNotEmpty() }
+    repeat(5) { minute ->
+      dropped.moves(rig, 61L + minute, minute = 41 + minute, status = "running")
+      rig.pass(65_000)
+    }
+    assertEquals(before, rig.asked(), "a copy the cache has no room for is not fetched again")
+    dropped.moves(rig, 70, minute = 46, status = "running", asks = true)
+    rig.pass(65_000)
+    assertTrue(rig.stored(dropped), "one that starts waiting for the user has its room before the tap")
+    val lost = working.first { !rig.stored(it) && it.asks.isNotEmpty() }
+    rig.engine.lease(lost.id).also { rig.pass(3_000) }.release()
+    rig.pass(3_000)
+    assertTrue(rig.stored(lost), "one the user opened has its room")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aNewCopyDoesNotPushOutAThreadTheUserOpenedThisWeek() = runTest {
+    val rig = rig()
+    rig.budget = CacheBudget(maxThreads = 3)
+    rig.wallAheadMs = 30 * DAY_MS
+    val opened = rig.thread(lifecycle, 60)
+    rig.start()
+    rig.engine.lease(opened.id).also { rig.pass(3_000) }.release()
+    rig.wallAheadMs += 6 * DAY_MS
+    for (index in 1..6) rig.shell.happen(row("a$index", rig.nextRow, minute = 50 - index)).also { rig.thread(lifecycle, 60, ThreadId("a$index")) }
+    rig.pass(60_000)
+    assertTrue(rig.stored(opened))
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aTapOnABackgroundReadShowsTheNewestAndThenAWholeAnswerSettlesASubagentNoEventSettled() = runTest {
     val rig = rig()
     rig.thread(lifecycle, 60)
-    val ahead = rig.listed("a", minute = 5)
+    val parent = rig.listed("a", minute = 5)
+    parent.startsSubagent()
     rig.start()
-    rig.pass(3_000)
-    assertNotNull(rig.storage.cache.manifest(rig.owner, ahead.id)?.lastOpenMs, "a copy never marked as wanted is the first to go")
-    assertNull(rig.engine.owners.firstOrNull())
+    rig.pass(8_000)
+    parent.settlesUnseen()
+    parent.asks.clear()
+    parent.answerSubscribe = { stream ->
+      parent.answerSubscribe = null
+      stream.open
+    }
+    parent.happened += renamed(lifecycle.event(63), "a")
+    rig.shell.happen(row("a", 63, minute = 6))
+    rig.pass(1_000)
+    assertEquals(listOf<Long?>(62), parent.asks, "read in the background from where its copy ends")
+    val lease = rig.engine.lease(parent.id)
+    val models = rig.models(lease)
+    rig.pass(100)
+    assertEquals(1, parent.asks.size)
+    parent.inject(renamed(lifecycle.event(63), "a"), HostWire.threadSynchronized)
+    rig.pass(1_000)
+    models.assertSubagentSettlesInPlace()
+    assertEquals(listOf<Long?>(62, null), parent.asks)
+    assertSameThread(parent.expected(), lease.view.value.live())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aBackgroundReadOfAThreadWithASubagentStaysACatchUp() = runTest {
+    val rig = rig()
+    rig.thread(lifecycle, 60)
+    val parent = rig.listed("a", minute = 5)
+    parent.startsSubagent()
+    rig.start()
+    rig.pass(8_000)
+    parent.moves(rig, 63, minute = 6)
+    rig.pass(8_000)
+    assertEquals(listOf<Long?>(null, 62), parent.asks)
+    assertEquals(63, rig.storage.cache.manifest(rig.owner, parent.id)?.seq)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun eachHostReadsTwoAtATimeAndATouchLeavesOneOnBoth() = runTest {
+    val first = rig()
+    val second = EngineRig(this, env = "e2").also { it.ahead = first.ahead }
+    val both = listOf(first, second)
+    for (rig in both) {
+      rig.thread(lifecycle, 60)
+      for (index in 1..5) rig.listed("a$index", minute = 50 - index)
+      for (thread in rig.threads.values) thread.isHeldBack()
+      rig.start()
+    }
+    first.pass(1_000)
+    assertEquals(listOf(2, 2), both.map { rig -> rig.threads.values.sumOf { it.openStreams } })
+    for (rig in both) rig.engine.close()
+
+    checkNotNull(first.ahead).touched()
+    for (rig in both) {
+      for (thread in rig.threads.values) thread.isHeldBack()
+      rig.open()
+    }
+    first.pass(200)
+    assertEquals(listOf(1, 1), both.map { rig -> rig.threads.values.sumOf { it.openStreams } })
+    for (rig in both) rig.assertQuiet()
+  }
+
+  @Test
+  fun theQueueGoesOnByItselfOnceNothingIsInItsWay() = runTest {
+    class Way(val name: String, val metered: Boolean = false, val blocks: EngineRig.() -> (() -> Unit))
+    val ways =
+      listOf(
+        Way("Wi-Fi after metered data", metered = true) { { checkNotNull(ahead).metered(false).also { engine.networkKnown() } } },
+        Way("the stored copies known late") { disk.holding = true; { disk.release() } },
+        Way("the user left a thread that was still on its way") {
+          threads.getValue("t1").answers = false
+          val lease = engine.lease(ThreadId("t1"));
+          { lease.release() }
+        },
+      )
+    for (way in ways) {
+      val rig = rig(metered = way.metered)
+      rig.thread(lifecycle, 60)
+      val others = List(6) { rig.listed("a$it", minute = 50 - it) }
+      rig.start()
+      val clear = way.blocks(rig)
+      rig.pass(20_000)
+      val before = others.count { it.asks.isNotEmpty() }
+      assertTrue(before < 4, "${way.name}: $before asked while it is in the way")
+      clear()
+      rig.pass(5_000)
+      assertEquals(6, others.count { it.asks.isNotEmpty() }, way.name)
+      rig.assertQuiet()
+      rig.engine.close()
+    }
   }
 
   @Test
@@ -340,16 +474,17 @@ class EngineAheadTest {
   }
 
   @Test
-  fun aThreadThatTouchesKeepStoppingWaitsLongerEachTime() = runTest {
-    for ((metered, most) in listOf(false to 9, true to 5)) {
+  fun aThreadThatOtherOpensKeepStoppingWaitsLongerEachTime() = runTest {
+    for ((metered, most) in listOf(false to 10, true to 6)) {
       val rig = rig(metered = metered)
-      rig.thread(lifecycle, 60)
+      val other = rig.thread(lifecycle, 60)
       val slow = rig.listed("slow", minute = 9).also { it.answers = false }
       rig.start()
       repeat(200) {
-        rig.pass(2_900)
-        checkNotNull(rig.ahead).touched()
-        rig.engine.touched()
+        rig.pass(2_800)
+        val lease = rig.engine.lease(other.id)
+        rig.pass(100)
+        lease.release()
       }
       assertTrue(slow.asks.size in 3..most, "metered=$metered asked ${slow.asks.size} times in ten minutes")
       rig.assertQuiet()
@@ -410,7 +545,6 @@ class EngineAheadTest {
       rig.start()
       rig.pass(1_000)
       checkNotNull(rig.ahead).touched()
-      rig.engine.touched()
       rig.engine.prefetch(slow.id)
       answer()
       rig.pass(5_000)
@@ -500,7 +634,7 @@ class EngineAheadTest {
   fun aFingerThatMovesWhileAThreadIsReadStartsNoWorkOnEveryFrame() = runTest {
     val rig = rig()
     rig.thread(lifecycle, 60)
-    val slow = rig.listed("a", minute = 5).also { it.answers = false }
+    val slow = rig.listed("a", minute = 5).also { it.isHeldBack() }
     rig.start()
     rig.pass(1_000)
     rig.engine.prefetch(slow.id)
@@ -508,13 +642,12 @@ class EngineAheadTest {
     val before = rig.pool.ran
     repeat(120) {
       checkNotNull(rig.ahead).touched()
-      rig.engine.touched()
       rig.pass(8)
     }
-    assertTrue(rig.pool.ran - before < 12, "${rig.pool.ran - before} pieces of work for 120 frames")
+    assertTrue(rig.pool.ran - before < 30, "${rig.pool.ran - before} pieces of work for 120 frames")
     rig.engine.cancelPrefetch(slow.id)
     rig.pass(1)
-    assertTrue(rig.engine.owners.isEmpty(), "a finger that slid off the row stops the read")
+    assertEquals(1, slow.openStreams, "a finger that slid off the row leaves the read alone")
     rig.assertQuiet()
   }
 
@@ -563,5 +696,9 @@ class EngineAheadTest {
     rig.pass(10_000)
     assertEquals(listOf("back"), rig.asked())
     rig.assertQuiet()
+  }
+
+  private companion object {
+    const val DAY_MS = 24 * 3_600_000L
   }
 }

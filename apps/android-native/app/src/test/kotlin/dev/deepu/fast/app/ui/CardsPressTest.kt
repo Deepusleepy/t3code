@@ -273,6 +273,24 @@ class CardsPressTest {
   }
 
   @Test
+  fun stopIsOfferedOnlyOnceTheThreadIsCurrentAndTheRunStillGoes() {
+    onHost { world.ask(THREAD, emptyList()) }
+    for (finishes in listOf(false, true)) {
+      awaitNode(hasContentDescription("Stop"))
+      world.holdThreads()
+      host.killAll()
+      runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.status == ThreadStatus.Syncing && it.stop != null } } }
+      compose.waitForIdle()
+      compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
+      if (finishes) onHost { world.complete(THREAD) }
+      onHost { world.answerThreads() }
+      runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.status == ThreadStatus.Current } } }
+      compose.waitForIdle()
+      if (finishes) compose.onNode(hasContentDescription("Stop")).assertDoesNotExist() else compose.onNode(hasContentDescription("Stop")).assertExists()
+    }
+  }
+
+  @Test
   fun aSendHeldWhileOlderTextArrivesInTheFieldSendsNothing() {
     core.lateDrafts = true
     reopenTheScreen()

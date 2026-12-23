@@ -74,7 +74,7 @@ class EngineProofTest {
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals(Freshness.Current, lease.view.value.freshness)
-    rig.build = "0.9.1"
+    thread.poison = delta(61, 99, "x")
     thread.answerSubscribe = { stream ->
       val fresh = stream.request.payload.long("afterSequence") == null
       if (fresh) {
