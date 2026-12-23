@@ -14,6 +14,7 @@ import dev.deepu.fast.core.engine.ThreadLease
 import dev.deepu.fast.core.evidence.EvidenceHandle
 import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.outbox.AttachmentRef
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
@@ -72,7 +73,7 @@ internal class LiveHandle(
   }
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? {
-    if (!engineLive || (text.isBlank() && images.isEmpty()) || shown.offer == SendOffer.Unavailable) return null
+    if (!engineLive || (text.isBlank() && images.isEmpty()) || shown.offer == SendOffer.Unavailable || text.length > CommandWire.MAX_TEXT_CHARS) return null
     val now = this.images.value
     if (now.preparing > 0) return null
     val held = if (images.isEmpty()) emptySet() else now.images.mapTo(HashSet()) { it.id }

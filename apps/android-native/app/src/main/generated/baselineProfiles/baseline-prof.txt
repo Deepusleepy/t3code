@@ -15825,14 +15825,7 @@ PLdev/deepu/fast/app/ui/ComposableSingletons$AppBarKt$$ExternalSyntheticLambda0;
 PLdev/deepu/fast/app/ui/ComposerKt;->$r8$lambda$0CExxZOR99MLAUjscC9Mc0tZeM8(Landroidx/compose/runtime/MutableState;Landroidx/compose/foundation/text/input/TextFieldState;)Z
 PLdev/deepu/fast/app/ui/ComposerKt;->$r8$lambda$49rr_j_fNK6G4-SvE6Re4NPGoGw(Landroidx/compose/foundation/text/input/TextFieldState;)Z
 PLdev/deepu/fast/app/ui/ComposerKt;->$r8$lambda$WRD8oKaL1uCMa0sllor318PoGyM(Ldev/deepu/fast/app/theme/FastTheme;JLdev/deepu/fast/app/theme/Glyph;JLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer$lambda$36$lambda$35$lambda$12(Landroidx/compose/runtime/MutableState;)Ldev/deepu/fast/app/ui/Unsent;
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer$lambda$36$lambda$35$lambda$16$lambda$15(Landroidx/compose/runtime/MutableState;Landroidx/compose/foundation/text/input/TextFieldState;)Z
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer$lambda$36$lambda$35$lambda$17(Landroidx/compose/runtime/State;)Z
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer$lambda$36$lambda$35$lambda$34$lambda$26$lambda$25(Landroidx/compose/foundation/text/input/TextFieldState;)Z
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer$lambda$36$lambda$35$lambda$34$lambda$27(Landroidx/compose/runtime/State;)Z
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer$lambda$36$lambda$35$lambda$9(Landroidx/compose/runtime/MutableState;)Ldev/deepu/fast/app/ui/WaitingSend;
 PLdev/deepu/fast/app/ui/ComposerKt;->Composer(Landroidx/compose/foundation/text/input/TextFieldState;Landroidx/compose/runtime/IntState;Ldev/deepu/fast/core/present/ComposerModel;Ldev/deepu/fast/core/present/StopControl;Ldev/deepu/fast/app/actions/ForceStopOffer;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Ldev/deepu/fast/core/attach/HeldImages;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ZZLandroidx/compose/runtime/Composer;III)V
-PLdev/deepu/fast/app/ui/ComposerKt;->SendButton$lambda$41(Ldev/deepu/fast/app/theme/FastTheme;JLdev/deepu/fast/app/theme/Glyph;JLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 PLdev/deepu/fast/app/ui/ComposerKt;->SendButton(Ldev/deepu/fast/app/ui/SendSlot;ZLkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V
 PLdev/deepu/fast/app/ui/ComposerKt;->failed(Ldev/deepu/fast/core/present/StopControl;)Z
 PLdev/deepu/fast/app/ui/ComposerKt;->imagesNote(Ldev/deepu/fast/core/attach/HeldImages;Z)Ljava/lang/String;
