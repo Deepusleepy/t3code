@@ -263,7 +263,6 @@ private constructor(
       val sql = Sql(driver.open(path))
       try {
         sql.script("PRAGMA auto_vacuum=FULL")
-        sql.queryOne("PRAGMA journal_mode=WAL") {}
         sql.transaction {
           for (statement in create) script(statement)
           script("PRAGMA user_version=$SCHEMA")
@@ -711,10 +710,12 @@ private constructor(
     return evicted
   }
 
+  /** Sets WAL on every open: Android's driver puts the file back to a rollback journal each time it opens one, and reads then wait for saves. */
   private fun openWriter(): Sql {
     val sql = Sql(driver.open(path))
     try {
       sql.queryOne("PRAGMA busy_timeout=5000") {}
+      sql.queryOne("PRAGMA journal_mode=WAL") {}
       sql.script("PRAGMA synchronous=NORMAL")
       sql.queryOne("PRAGMA journal_size_limit=$WAL_KEPT_BYTES") {}
       return sql
