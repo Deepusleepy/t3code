@@ -90,12 +90,12 @@ class ThreadPresenterTest {
   fun onlyMarkdownRowsAmongTheLast16AreParsed() {
     val presenter = ThreadPresenter()
     val model = presenter.present(view(turns(40)), emptyList(), null, emptyList())
-    val window = model.rows.takeLast(ThreadPresenter.DEFAULT_WINDOW_ROWS)
+    val window = model.rows.takeLast(MarkdownWindow.DEFAULT_ROWS)
     val markdown = window.filterIsInstance<AssistantMessageRow>()
     assertTrue(markdown.isNotEmpty())
     for (row in markdown) assertIs<MdHeading>(assertNotNull(row.blocks, row.key).first())
     assertEquals(markdown.size, presenter.parsedRows)
-    val older = model.rows.dropLast(ThreadPresenter.DEFAULT_WINDOW_ROWS).filterIsInstance<AssistantMessageRow>()
+    val older = model.rows.dropLast(MarkdownWindow.DEFAULT_ROWS).filterIsInstance<AssistantMessageRow>()
     assertTrue(older.isNotEmpty())
     assertTrue(older.all { it.blocks == null })
   }

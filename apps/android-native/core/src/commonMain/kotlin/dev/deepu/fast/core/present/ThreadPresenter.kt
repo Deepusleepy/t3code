@@ -1,13 +1,9 @@
 package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.RunId
-import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.LoadState
-import dev.deepu.fast.core.domain.ItemStatus
-import dev.deepu.fast.core.domain.Run
-import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.DeltaTarget
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.TextChunks
@@ -36,8 +32,6 @@ import dev.deepu.fast.core.present.derive.FeedDeriver
 import dev.deepu.fast.core.present.derive.MessageAuthors
 import dev.deepu.fast.core.present.derive.RequestCards
 import dev.deepu.fast.core.present.derive.RowFactory
-import dev.deepu.fast.core.present.derive.WORKSPACE_PREPARATION_FAILURE_CODE
-import dev.deepu.fast.core.present.derive.WORKSPACE_PREPARATION_INPUT
 import dev.deepu.fast.core.present.derive.msOrNull
 
 internal sealed interface PresentStep {
@@ -66,21 +60,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var last: ThreadModel? = null
   private val submitting = LinkedHashMap<OperationId, MessageShown>()
   private val submittingControls = LinkedHashMap<OperationId, ControlCommand>()
-  private var proofRuns: RecordMap<Run>? = null
-  private var proofCompleted: Run? = null
-  private var summaryRuns: RecordMap<Run>? = null
-  private var summaryExecuting: Run? = null
-  private var summaryHasActive = false
-  private var summaryQueued: List<Run> = emptyList()
-  private var summaryRan: Run? = null
-  private var summaryLastSent = Timestamp.None
-  private var summaryStopped: Map<RunId, Run> = emptyMap()
-  private var setupRuns: RecordMap<Run>? = null
-  private var setupItems: RecordMap<TurnItem>? = null
-  private var setupEnded: Run? = null
-  private var interruptItems: RecordMap<TurnItem>? = null
-  private var interruptRun: RunId? = null
-  private var interruptUnresponsive = false
+  private var runSummary: RunSummary? = null
   private var derivedTimeline: Timeline? = null
   private var itemSlots = HashMap<String, ItemSlot>()
   private var foldedMessages = HashSet<String>()
@@ -302,8 +282,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   private fun patch(view: ThreadView): ThreadModel? {
-    val state = view.state ?: return null.also { needsDerive = true }
-    val prior = last ?: return null.also { needsDerive = true }
+    val state = view.state ?: return deriveInstead()
+    val prior = last ?: return deriveInstead()
     var next = rows
     for (at in 0 until dirtyCount) {
       val position = dirtyRows[at]
@@ -312,11 +292,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       when (val row = next[position]) {
         is AssistantMessageRow -> {
           val item = state.items[itemId] as? TurnItem.AssistantMessage
-          if (item == null) {
-            clearDirty()
-            needsDerive = true
-            return null
-          }
+          if (item == null) return deriveInstead()
           if (row.text === item.text) continue
           val key = row.key
           val blocks = window.patched(key, item.text, window.isWanted(key))
@@ -325,11 +301,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         }
         is ReasoningRow -> {
           val item = state.items[itemId] as? TurnItem.Reasoning
-          if (item == null) {
-            clearDirty()
-            needsDerive = true
-            return null
-          }
+          if (item == null) return deriveInstead()
           if (row.text === item.text) continue
           val preview =
             if (row.text.length >= ReasoningRow.PREVIEW_CHARS && item.text.length >= ReasoningRow.PREVIEW_CHARS) row.preview
@@ -340,11 +312,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         is WorkGroupRow -> {
           val item = state.items[itemId] as? TurnItem.Reasoning
           val current = row.entries.getOrNull(entryIndex)
-          if (item == null || current == null || current.itemId.value != itemId) {
-            clearDirty()
-            needsDerive = true
-            return null
-          }
+          if (item == null || current == null || current.itemId.value != itemId) return deriveInstead()
           val head = thoughtHead(item.text)
           val label = Activity.thoughtLabel(head)
           val detail = if (item.text.isEmpty) null else RowFactory.preview(item.text)
@@ -362,22 +330,24 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           }
           next = next.set(position, WorkGroupRow(row.key, row.foldKey, summary, row.live, row.failed, updatedEntries))
         }
-        else -> {
-          clearDirty()
-          needsDerive = true
-          return null
-        }
+        else -> return deriveInstead()
       }
     }
     clearDirty()
     if (next === rows) return null
     rows = next
     patches++
-    val model = ThreadModel(Revisions.next(), prior.status, prior.header, next, prior.older, prior.stop, prior.requests, prior.composer, prior.operations, prior.queue, prior.setup, owner, proofOf(view))
+    val model = prior.next(rows = next, proof = proofOf(view))
     last = model
     if (unreportedCount == unreported.size) unreported = unreported.copyOf(unreportedCount * 2)
     unreported[unreportedCount++] = model.revision
     return model
+  }
+
+  private fun deriveInstead(): ThreadModel? {
+    clearDirty()
+    needsDerive = true
+    return null
   }
 
   private fun thoughtHead(text: TextChunks): String =
@@ -448,23 +418,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     itemSlots = HashMap()
     foldedMessages = foldedMessagesAlsoShown()
     foldedItems = HashSet()
-    proofRuns = null
-    proofCompleted = null
-    summaryRuns = null
-    summaryExecuting = null
-    summaryHasActive = false
-    summaryRan = null
-    summaryLastSent = Timestamp.None
-    summaryStopped = emptyMap()
-    setupRuns = null
-    setupItems = null
-    setupEnded = null
+    runSummary = null
     derivedTimeline = null
-    lastMessageTarget = null
-    lastMessageRow = UNSLOTTED_ROW
-    lastItemTarget = null
-    lastItemSlot = null
-    clearDirty()
+    forgetTargets()
     return republish(next)
   }
 
@@ -479,11 +435,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     itemSlots = HashMap()
     foldedItems = HashSet()
     derivedTimeline = null
-    lastMessageTarget = null
-    lastMessageRow = UNSLOTTED_ROW
-    lastItemTarget = null
-    lastItemSlot = null
-    clearDirty()
+    forgetTargets()
     return republish(next)
   }
 
@@ -527,19 +479,18 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     for (at in 0 until rows.size) {
       val row = rows[at]
       index[row.key] = at
-      when (row) {
-        is ReasoningRow -> {
-          val id = row.itemId.value
-          if (id.isNotEmpty() && (items?.get(id) as? TurnItem.Reasoning)?.text === row.text) itemSlots[id] = ItemSlot.Row(at)
-        }
-        is WorkGroupRow -> {
-          for (ei in row.entries.indices) {
-            val e = row.entries[ei]
-            if (e.kind == WorkKind.Reasoning) itemSlots[e.itemId.value] = ItemSlot.Entry(at, ei)
-          }
-        }
-        else -> Unit
+      slot(row, at, items)
+    }
+  }
+
+  private fun slot(row: FeedRow, at: Int, items: RecordMap<TurnItem>?) {
+    when (row) {
+      is ReasoningRow -> {
+        val id = row.itemId.value
+        if (id.isNotEmpty() && (items?.get(id) as? TurnItem.Reasoning)?.text === row.text) itemSlots[id] = ItemSlot.Row(at)
       }
+      is WorkGroupRow -> row.entries.forEachIndexed { entry, it -> if (it.kind == WorkKind.Reasoning) itemSlots[it.itemId.value] = ItemSlot.Entry(at, entry) }
+      else -> Unit
     }
   }
 
@@ -547,9 +498,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val prior = last ?: return null
     if (next === rows) return null
     rows = next
-    val model = ThreadModel(Revisions.next(), prior.status, prior.header, next, prior.older, prior.stop, prior.requests, prior.composer, prior.operations, prior.queue, prior.setup, owner, prior.proof)
-    last = model
-    return model
+    return prior.next(rows = next).also { last = it }
   }
 
   private fun unslot() {
@@ -580,23 +529,27 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     unslotted = false
   }
 
+  private fun forgetTargets() {
+    lastMessageTarget = null
+    lastMessageRow = UNSLOTTED_ROW
+    lastItemTarget = null
+    lastItemSlot = null
+    clearDirty()
+  }
+
   fun present(view: ThreadView, receipts: Collection<Receipt>, project: ProjectLabel?, refusals: List<OperationModel>, family: ThreadFamily = ThreadFamily.None): ThreadModel {
     derives++
     needsDerive = false
     stale = false
     windowMoved = false
     windowTrimmed = false
-    clearDirty()
-    lastMessageTarget = null
-    lastMessageRow = UNSLOTTED_ROW
-    lastItemTarget = null
-    lastItemSlot = null
+    forgetTargets()
     val state = view.state
     val status = status(view.freshness, state)
     val shows = state != null && status != ThreadStatus.Forbidden && status != ThreadStatus.Deleted
     derivedTimeline = if (shows) state!!.timeline else null
     val blocked = status == ThreadStatus.Forbidden || status == ThreadStatus.Deleted
-    val paused = if (shows) paused(state!!) else emptySet()
+    val paused = if (shows) runs(state!!).paused else emptySet()
     val pending = pending(if (blocked) null else state, receipts, blocked, paused)
     val timeline = if (shows) visible(deriver.derive(state!!)) else emptyList()
     place(if (pending.rows.isEmpty()) timeline else timeline + pending.rows, if (shows) state else null)
@@ -628,16 +581,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         composer = if (family.takesMessages) composer(status, state, paused) else UNAVAILABLE,
         operations = operations,
         queue = queue,
-        setup = if (shows) setup(state!!) else null,
+        setup = if (shows) runs(state!!).setup(state) else null,
         owner = owner,
         proof = proofOf(view),
       )
     val prior = last
     if (prior != null && same(prior, model)) return prior
-    val published =
-      ThreadModel(Revisions.next(), model.status, model.header, model.rows, model.older, model.stop, model.requests, model.composer, model.operations, model.queue, model.setup, owner, model.proof)
-    last = published
-    return published
+    return model.next().also { last = it }
   }
 
   fun submitting(operation: OperationId, shown: MessageShown) {
@@ -699,13 +649,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   private fun label(state: ThreadState?, mode: SendMode): String? {
-    val run =
-      when (mode) {
-        is SendMode.Steer -> mode.run
-        is SendMode.Restart -> mode.run
-        SendMode.Auto, SendMode.Queue -> return null
-      }
-    val started = state?.runs?.get(run.value) ?: return null
+    if (state == null) return null
+    val started = mode.targetRun?.let { state.runs[it.value] } ?: return null
     val text = state.messages[started.userMessageId.value]?.text?.toString() ?: return null
     val line = text.trim().substringBefore('\n').trim()
     return if (line.length <= LABEL_CHARS) line else line.substring(0, LABEL_CHARS).trimEnd()
@@ -783,19 +728,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           out[position] = row
           renamed = out
         }
-        when (row) {
-          is ReasoningRow -> {
-            val id = row.itemId.value
-            if (id.isNotEmpty() && (items?.get(id) as? TurnItem.Reasoning)?.text === row.text) itemSlots[id] = ItemSlot.Row(position)
-          }
-          is WorkGroupRow -> {
-            for (ei in row.entries.indices) {
-              val entry = row.entries[ei]
-              if (entry.kind == WorkKind.Reasoning) itemSlots[entry.itemId.value] = ItemSlot.Entry(position, ei)
-            }
-          }
-          else -> Unit
-        }
+        slot(row, position, items)
       }
       rows = current.withTail(0, renamed ?: next)
       return
@@ -852,19 +785,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         tail = out
         placed = out
       }
-      when (row) {
-        is ReasoningRow -> {
-          val id = row.itemId.value
-          if (id.isNotEmpty() && (items?.get(id) as? TurnItem.Reasoning)?.text === row.text) itemSlots[id] = ItemSlot.Row(position)
-        }
-        is WorkGroupRow -> {
-          for (ei in row.entries.indices) {
-            val entry = row.entries[ei]
-            if (entry.kind == WorkKind.Reasoning) itemSlots[entry.itemId.value] = ItemSlot.Entry(position, ei)
-          }
-        }
-        else -> Unit
-      }
+      slot(row, position, items)
     }
     rows = current.withTail(first, placed)
   }
@@ -910,108 +831,16 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return Controls(all, byRequest, byRun, resume, byQueuedRun, settled ?: emptySet())
   }
 
-  private fun summarizeRuns(runs: RecordMap<Run>) {
-    if (runs === summaryRuns) return
-    var executing: Run? = null
-    var active = false
-    var completed: Run? = null
-    var queued: ArrayList<Run>? = null
-    var ran: Run? = null
-    var lastSent = Timestamp.None
-    var stopped: HashMap<RunId, Run>? = null
-    runs.forEach { run ->
-      if (!run.neverStarted) {
-        if (ran == null || run.ranAfter(ran!!)) ran = run
-        if (run.requestedAt > lastSent) lastSent = run.requestedAt
-      }
-      if (run.status == RunStatus.Failed || (run.status == RunStatus.Interrupted && run.preparesWorktree && !run.startedAt.isPresent)) (stopped ?: HashMap<RunId, Run>().also { stopped = it })[run.id] = run
-      if (run.status == RunStatus.Queued) (queued ?: ArrayList<Run>().also { queued = it }).add(run)
-      if (run.status.isActive) {
-        active = true
-        if (run.status.isExecuting && (executing == null || run.ordinal > executing!!.ordinal)) executing = run
-      } else if (run.status.isTerminal && (completed == null || run.ordinal > completed!!.ordinal)) {
-        completed = run
-      }
-    }
-    summaryRuns = runs
-    summaryExecuting = executing
-    summaryHasActive = active
-    summaryQueued = queued?.apply { sortWith(QUEUE_ORDER) } ?: emptyList()
-    summaryRan = ran
-    summaryLastSent = lastSent
-    summaryStopped = stopped ?: emptyMap()
-    proofRuns = runs
-    proofCompleted = completed
-  }
+  private fun runs(state: ThreadState): RunSummary = runSummary?.takeIf { it.runs === state.runs } ?: RunSummary(state.runs).also { runSummary = it }
 
   private fun stop(state: ThreadState, byRun: Map<String, OperationModel>): StopControl? {
-    summarizeRuns(state.runs)
-    val run = summaryExecuting ?: return null
-    return StopControl(run.id, run.startedAt.msOrNull(), byRun[run.id.value], unresponsive(state.items, run.id))
-  }
-
-  private fun setup(state: ThreadState): SetupModel? {
-    summarizeRuns(state.runs)
-    val executing = summaryExecuting
-    if (executing != null) {
-      return when {
-        executing.status == RunStatus.Preparing -> SetupModel(executing.id, SetupStage.Preparing, executing.preparesWorktree)
-        executing.preparesWorktree -> SetupModel(executing.id, SetupStage.Started, worktree = true)
-        else -> null
-      }
-    }
-    if (state.meta.archivedAt.isPresent) return null
-    val ended = endedSetup(state) ?: return null
-    val holdsTheQueue = ended.preparesWorktree && !ended.startedAt.isPresent && state.meta.worktreePath == null
-    val wentOnWithoutIt = summaryLastSent > ended.completedAt
-    if (wentOnWithoutIt && !holdsTheQueue) return null
-    return SetupModel(ended.id, if (ended.status == RunStatus.Failed) SetupStage.Failed else SetupStage.Stopped, ended.preparesWorktree, ended.completedAt.msOrNull())
-  }
-
-  /** The latest run the host can set up again. Any run may be it: a later message cancelled in the queue does not replace it. */
-  private fun endedSetup(state: ThreadState): Run? {
-    if (state.runs === setupRuns && state.items === setupItems) return setupEnded
-    var latest: Run? = null
-    if (summaryStopped.isNotEmpty()) {
-      state.items.forEach { item ->
-        val run = item.header.runId?.let(summaryStopped::get)
-        if (run != null && item.endsSetup(run.status) && (latest == null || run.ranAfter(latest!!))) latest = run
-      }
-    }
-    setupRuns = state.runs
-    setupItems = state.items
-    setupEnded = latest
-    return latest
-  }
-
-  private fun workspace(state: ThreadState): ThreadWorkspace {
-    if (state.meta.worktreePath != null) return ThreadWorkspace.Worktree
-    summarizeRuns(state.runs)
-    val run = summaryRan?.takeIf { it.preparesWorktree } ?: return ThreadWorkspace.Checkout
-    return when {
-      run.status.isExecuting -> ThreadWorkspace.WorktreeComing
-      (run.status == RunStatus.Failed || run.status == RunStatus.Interrupted) && !run.startedAt.isPresent -> ThreadWorkspace.WorktreeMissing
-      else -> ThreadWorkspace.Checkout
-    }
-  }
-
-  private fun TurnItem.endsSetup(status: RunStatus): Boolean =
-    if (status == RunStatus.Failed) this is TurnItem.Error && header.status == ItemStatus.Failed && code == WORKSPACE_PREPARATION_FAILURE_CODE
-    else this is TurnItem.CommandExecution && header.status == ItemStatus.Interrupted && input == WORKSPACE_PREPARATION_INPUT
-
-  private fun unresponsive(items: RecordMap<TurnItem>, run: RunId): Boolean {
-    if (items === interruptItems && run == interruptRun) return interruptUnresponsive
-    var latest: TurnItem.RunInterruptRequest? = null
-    items.forEach { if (it is TurnItem.RunInterruptRequest && it.header.runId == run && it.header.status != ItemStatus.Cancelled) latest = it }
-    interruptItems = items
-    interruptRun = run
-    interruptUnresponsive = latest?.unresponsiveAt?.isPresent == true
-    return interruptUnresponsive
+    val runs = runs(state)
+    val run = runs.executing ?: return null
+    return StopControl(run.id, run.startedAt.msOrNull(), byRun[run.id.value], runs.unresponsive(state.items))
   }
 
   private fun queue(state: ThreadState, controls: Controls): QueueModel {
-    summarizeRuns(state.runs)
-    val runs = summaryQueued
+    val runs = runs(state).queued
     if (runs.isEmpty()) return if (controls.resume == null) QueueModel.EMPTY else QueueModel(emptyList(), held = false, controls.resume)
     var held = false
     val messages = ArrayList<QueuedMessage>(runs.size)
@@ -1028,7 +857,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val meta = state?.meta ?: return ThreadHeader("", project?.title, null, null, family, projectRoot = project?.root)
     return ThreadHeader(
       meta.title, project?.title, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null }, family,
-      projectRoot = project?.root, branch = meta.branch, workspace = workspace(state), worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
+      projectRoot = project?.root, branch = meta.branch, workspace = runs(state).workspace(state.meta), worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
     )
   }
 
@@ -1042,44 +871,28 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     }
   }
 
-  private fun paused(state: ThreadState): Set<RunId> {
-    summarizeRuns(state.runs)
-    return if (summaryQueued.any { it.queueHeld }) summaryQueued.filter { it.queueHeld }.mapTo(HashSet()) { it.id } else emptySet()
-  }
-
   private fun composer(status: ThreadStatus, state: ThreadState?, paused: Set<RunId>): ComposerModel {
     if (status == ThreadStatus.Deleted || status == ThreadStatus.Forbidden || status == ThreadStatus.Failed || status == ThreadStatus.Unpaired) return UNAVAILABLE
     if (state == null) return SEND
-    summarizeRuns(state.runs)
-    val offer = if (summaryHasActive) SendOffer.Queue else SendOffer.Send
+    val offer = if (runs(state).hasActive) SendOffer.Queue else SendOffer.Send
     if (paused.isNotEmpty()) return ComposerModel(offer, paused)
     return if (offer == SendOffer.Send) SEND else QUEUE
   }
 
   private fun proof(session: Long, state: ThreadState): VisitProof {
-    summarizeRuns(state.runs)
-    val run = proofCompleted
+    val run = runs(state).completed
     val held = last?.proof
-    if (held != null && held.session == session && held.activityAt == state.activityAt && held.completedRun == run?.id && held.completedAt == (run?.completedAt ?: dev.deepu.fast.core.domain.Timestamp.None)) return held
-    return VisitProof(session, state.activityAt, run?.id, run?.completedAt ?: dev.deepu.fast.core.domain.Timestamp.None)
+    if (held != null && held.session == session && held.activityAt == state.activityAt && held.completedRun == run?.id && held.completedAt == (run?.completedAt ?: Timestamp.None)) return held
+    return VisitProof(session, state.activityAt, run?.id, run?.completedAt ?: Timestamp.None)
   }
 
   companion object {
-    const val DEFAULT_WINDOW_ROWS = MarkdownWindow.DEFAULT_ROWS
     const val LONG_FENCE_CHARS = 1_024
     private const val UNSLOTTED_ROW = -1
     private const val NO_ENTRY = -1
     private const val LABEL_CHARS = 60
     private val NO_PENDING = Pending(emptyList(), emptyList())
-    private val QUEUE_ORDER = compareBy<Run>({ it.queuePosition }, { it.ordinal })
     private const val FOLDED_ROW = -2
-
-    /** Queued messages can run out of order, so the host goes by when a run ended; one still going is the latest. */
-    private fun Run.ranAfter(other: Run): Boolean {
-      val end = completedAt.msOrNull() ?: Long.MAX_VALUE
-      val otherEnd = other.completedAt.msOrNull() ?: Long.MAX_VALUE
-      return if (end == otherEnd) ordinal > other.ordinal else end > otherEnd
-    }
 
     private fun sameIgnoringKey(held: FeedRow, row: FeedRow): Boolean = sameButBlocks(held, row, key = held.key)
 
@@ -1094,6 +907,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     private fun samePending(held: UserMessageRow, row: UserMessageRow, key: String): Boolean =
       held.key == key && held.foldKey == row.foldKey && held.messageId == row.messageId && held.text == row.text && held.attachments == row.attachments &&
         held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery
+
+    private fun ThreadModel.next(rows: List<FeedRow> = this.rows, proof: VisitProof? = this.proof) =
+      ThreadModel(Revisions.next(), status, header, rows, older, stop, requests, composer, operations, queue, setup, owner, proof)
 
     private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap(), null, emptyMap(), emptySet())
     private val NO_HEADER = ThreadHeader("", null, null, null)
