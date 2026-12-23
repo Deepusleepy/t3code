@@ -105,9 +105,9 @@ object ReplyPieces {
   const val LIST_ITEMS = 10
   const val LIST_CHARS = 900
 
-  /** One piece per block, for a reply still streaming. Null when it has one block or none. */
+  /** One piece per block, for a reply still streaming. */
   fun ofBlocks(blocks: List<MdBlock>?): List<ReplyPiece>? {
-    if (blocks == null || blocks.size < 2) return null
+    if (blocks.isNullOrEmpty()) return null
     return List(blocks.size, ::whole)
   }
 
@@ -159,12 +159,9 @@ object ReplyPieces {
       when {
         block is MdCode && (block.code.length > CODE_CHARS || block.code.count { it == '\n' } >= CODE_LINES) ->
           cut(PieceKind.Code, b, TextCuts.lineEnds(block.code, CODE_CHARS, CODE_LINES), pieces)
-        block is MdParagraph && block.text.text.length > TextCuts.MAX_CHARS -> cut(PieceKind.Paragraph, b, TextCuts.ends(block.text.text), pieces)
-        block is MdTable && block.rows.size > block.rowsAtOnce -> cut(PieceKind.Table, b, block.rowEnds(), pieces)
-        block is MdList && block.items.size > 1 -> {
-          val ends = block.itemEnds()
-          if (ends.size > 1) cut(PieceKind.List, b, ends, pieces) else pieces += whole(b)
-        }
+        block is MdParagraph && block.text.text.length > UNPARSED_SPLIT_CHARS -> cut(PieceKind.Paragraph, b, TextCuts.ends(block.text.text), pieces)
+        block is MdTable -> cutIfTall(PieceKind.Table, b, block.rowEnds(), pieces)
+        block is MdList -> cutIfTall(PieceKind.List, b, block.itemEnds(), pieces)
         else -> pieces += whole(b)
       }
     }
@@ -173,10 +170,10 @@ object ReplyPieces {
 
   private fun whole(b: Int) = ReplyPiece(PieceKind.Block, b, 0, 0, 0, ends = true)
 
-  private val MdTable.rowsAtOnce: Int
-    get() = maxOf(2, TABLE_CELLS / columns.coerceAtLeast(1))
-
-  private fun MdTable.rowEnds(): IntArray = rowsAtOnce.let { rowsAtOnce -> IntArray((rows.size + rowsAtOnce - 1) / rowsAtOnce) { minOf(rows.size, (it + 1) * rowsAtOnce) } }
+  private fun MdTable.rowEnds(): IntArray {
+    val rowsAtOnce = maxOf(2, TABLE_CELLS / columns.coerceAtLeast(1))
+    return IntArray((rows.size + rowsAtOnce - 1) / rowsAtOnce) { minOf(rows.size, (it + 1) * rowsAtOnce) }
+  }
 
   private fun MdList.itemEnds(): IntArray {
     val ends = ArrayList<Int>()
@@ -193,6 +190,10 @@ object ReplyPieces {
     }
     ends += items.size
     return ends.toIntArray()
+  }
+
+  private fun cutIfTall(kind: PieceKind, b: Int, ends: IntArray, out: MutableList<ReplyPiece>) {
+    if (ends.size > 1) cut(kind, b, ends, out) else out += whole(b)
   }
 
   private fun cut(kind: PieceKind, b: Int, ends: IntArray, out: MutableList<ReplyPiece>) =

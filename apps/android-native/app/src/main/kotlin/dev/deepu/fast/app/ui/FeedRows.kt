@@ -192,7 +192,7 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
 }
 
 @Composable
-fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, last: Boolean, final: Boolean, cut: CutBlock, actions: TranscriptActions) {
+fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, last: Boolean, final: Boolean, cutOf: (block: Int) -> CutBlock, actions: TranscriptActions) {
   val theme = Fast.theme
   val finished = last && final && !row.streaming
   Column(
@@ -208,7 +208,7 @@ fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, 
     if (blocks == null || piece.kind == PieceKind.Text) {
       Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body, theme.colors.foreground)
     } else {
-      MarkdownPiece(blocks, piece, theme.assistantMd, cut)
+      MarkdownPiece(blocks, piece, theme.assistantMd, cutOf)
     }
     if (finished) ReplyActions(row, actions)
   }

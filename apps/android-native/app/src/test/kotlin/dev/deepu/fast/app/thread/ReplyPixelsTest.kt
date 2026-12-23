@@ -23,6 +23,7 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.markdown.MarkdownParser
 import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.ReplyPieces
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -34,7 +35,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w412dp-h2000dp-420dpi")
+@Config(sdk = [34], qualifiers = "w412dp-h2800dp-420dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ReplyPixelsTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -44,6 +45,9 @@ class ReplyPixelsTest {
 
   private val table = "| Name | What **changed** | Time |\n| - | - | - |\n" + List(26) { "| **n$it** | ${"iiii ".repeat(it % 7)}${"W".repeat(it % 5)} | `${it * 37} ms` |" }.joinToString("\n")
 
+  private val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
+  private val sentence = "The parser keeps its place while **text** arrives. "
+
   @Test
   fun aReplyInPiecesLooksLikeTheWholeOne() {
     val replies =
@@ -52,9 +56,10 @@ class ReplyPixelsTest {
         "plain code" to "```\n$code\n```",
         "list" to "Before\n\n$list\n\nAfter",
         "table" to "Before\n\n$table\n\nAfter\n\n" + "More words about it. ".repeat(20),
+        "paragraph" to "Before\n\n" + sentence.repeat(70).trim() + "\n\nAfter",
+        "paragraph of lines" to List(28) { sentence.repeat(1 + it % 6).trim() }.joinToString("\n"),
         "mixed" to "## Done\n\nA **bold** claim with `code` and a [link](https://example.com).\n\n> quoted words\n\n---\n\n| a | b |\n| - | - |\n| 1 | two words |\n\n- one\n- two\n\n" + "More words about it. ".repeat(60),
       )
-    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
     var row by mutableStateOf(rowOf(replies.values.first()))
     var cut by mutableStateOf(false)
     var dark by mutableStateOf(false)
@@ -65,7 +70,7 @@ class ReplyPixelsTest {
           if (!cut || pieces == null) AssistantMessage(row, final = true, actions)
           else {
             val cuts = remember(row) { List(row.blocks!!.size) { CutBlock() } }
-            pieces.forEachIndexed { at, piece -> AssistantPiece(row, piece, first = at == 0, last = at == pieces.lastIndex, final = true, cuts[piece.block], actions) }
+            pieces.forEachIndexed { at, piece -> AssistantPiece(row, piece, first = at == 0, last = at == pieces.lastIndex, final = true, cuts::get, actions) }
           }
         }
       }
@@ -85,6 +90,38 @@ class ReplyPixelsTest {
       }
     }
     assertEquals(emptyList<String>(), problems)
+  }
+
+  @Test
+  fun codeScrolledSidewaysStaysThereWhenTheReplyFinishesAndEveryPieceReachesItsWidestLine() {
+    val lines = List(23) { "x".repeat(44) } + "漢".repeat(40) + "short" + List(23) { "y".repeat(43) } + "end"
+    val row = rowOf("```\n${lines.joinToString("\n")}\n```")
+    val streamed = ReplyPieces.ofBlocks(row.blocks)!!
+    val cut = row.pieces!!
+    assertTrue(cut.size > 1)
+    var shown by mutableStateOf(streamed)
+    var share by mutableStateOf(CutBlock())
+    compose.setContent {
+      FastThemeProvider {
+        Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+          shown.forEachIndexed { at, piece -> AssistantPiece(row, piece, first = at == 0, last = at == shown.lastIndex, final = true, { share }, actions) }
+        }
+      }
+    }
+    fun atTheEnd(): IntArray {
+      compose.waitForIdle()
+      compose.runOnIdle { share.sideways.dispatchRawDelta(100_000f) }
+      return pixels()
+    }
+    fun assertLooksLike(whole: IntArray, now: IntArray) = assertEquals(0, whole.indices.count { !looksLike(whole[it], now[it]) })
+    val whole = atTheEnd()
+    val place = share.sideways.value
+    assertTrue("$place", place > 0)
+    shown = cut
+    assertLooksLike(whole, pixels())
+    assertEquals(place, share.sideways.value)
+    share = CutBlock()
+    assertLooksLike(whole, atTheEnd())
   }
 
   private var width = 1

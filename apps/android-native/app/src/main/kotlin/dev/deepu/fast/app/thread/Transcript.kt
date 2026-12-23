@@ -25,6 +25,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import dev.deepu.fast.app.PerfMarksItem
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.AssistantMessage
@@ -238,13 +239,14 @@ private const val END_OFFSET = 1_000_000
 
 private const val HISTORY_KEY = "history:"
 
+private const val LOAD_OLDER_WITHIN_ROWS = 4
+
 @Stable
 class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean) {
   internal var following = following
   private var items: TranscriptItems? = null
   private var headerCount = 0
   private var followedRow: FeedRow? = null
-  private val cuts = HashMap<String, CutBlock>()
   internal var lastHeight = -1
   internal var lastIndex = -1
 
@@ -254,8 +256,6 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     following = true
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
-
-  internal fun cutOf(row: String, block: Int): CutBlock = cuts.getOrPut("$block:$row") { CutBlock() }
 
   fun followNextAppend() {
     following = true
@@ -325,6 +325,7 @@ fun Transcript(
   val live = remember(rows) { TranscriptItems.streamingSplitKey(rows) }
   if (live != null && live != held) SideEffect { held = live }
   val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
+  val cuts = remember(handle, LocalDensity.current) { HashMap<String, CutBlock>() }
   val headerCount = if (older != OlderHistory.None) 1 else 0
   SideEffect { handle.update(items, headerCount) }
   val currentLive by rememberUpdatedState(live)
@@ -360,7 +361,7 @@ fun Transcript(
   val canLoadOlder = older == OlderHistory.Available
   LaunchedEffect(list, canLoadOlder) {
     if (!canLoadOlder) return@LaunchedEffect
-    snapshotFlow { list.firstVisibleItemIndex < 4 }.distinctUntilChanged().filter { it }.collect { loadOlder() }
+    snapshotFlow { currentItems.rowIndexOf(list.firstVisibleItemIndex - currentHeaderCount) < LOAD_OLDER_WITHIN_ROWS }.distinctUntilChanged().filter { it }.collect { loadOlder() }
   }
   LazyColumn(
     state = list,
@@ -391,7 +392,7 @@ fun Transcript(
       PerfMarksItem({ items.contentTypeOf(item) }) {
         if (pieces != null && row is AssistantMessageRow) {
           val at = items.pieceIndexOf(item)
-          AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), handle.cutOf(row.key, pieces[at].block), actions)
+          AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), { block -> cuts.getOrPut("$block:${row.key}") { CutBlock() } }, actions)
         } else {
           FeedRowView(row, next, expanded, actions)
         }

@@ -17,7 +17,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +68,7 @@ import dev.deepu.fast.core.markdown.MdTable
 import dev.deepu.fast.core.present.PieceKind
 import dev.deepu.fast.core.present.ReplyPiece
 import dev.deepu.fast.core.present.ReplyPieces
+import java.lang.ref.WeakReference
 import kotlin.math.ceil
 
 fun MdInline.toAnnotated(palette: MdPalette, opensFiles: Boolean = false): AnnotatedString {
@@ -112,14 +116,14 @@ fun MarkdownBlocks(blocks: List<MdBlock>, palette: MdPalette, modifier: Modifier
 }
 
 @Composable
-fun MarkdownBlock(block: MdBlock, palette: MdPalette) {
+fun MarkdownBlock(block: MdBlock, palette: MdPalette, cut: CutBlock? = null) {
   when (block) {
     is MdParagraph -> InlineText(block.text, palette, Fast.type.body)
     is MdHeading -> Heading(block, palette)
-    is MdCode -> CodeBlock(block, palette)
+    is MdCode -> CodeBlock(block, palette, cut)
     is MdList -> MdListView(block, palette)
     is MdQuote -> Quote(block, palette)
-    is MdTable -> Table(block, palette)
+    is MdTable -> Table(block, palette, sideways = cut?.sideways ?: rememberScrollState())
     is MdRule -> Box(Modifier.fillMaxWidth().height(Fast.size.hairline).background(palette.rule))
     is MdImage -> ImagePlaceholder(block, palette)
   }
@@ -185,17 +189,17 @@ fun highlighted(code: String, spans: List<CodeSpan>, syntax: SyntaxColors): Anno
 }
 
 @Composable
-fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) {
+private fun CodeBlock(block: MdCode, palette: MdPalette, cut: CutBlock?) {
   val theme = Fast.theme
   val shape = theme.radius.codeShape
   Column(
-    modifier
+    Modifier
       .fillMaxWidth()
       .background(palette.codeBg, shape)
       .border(theme.size.hairline, palette.rule, shape)
   ) {
     CodeHeader(block, palette)
-    CodeText(block, palette, Modifier.padding(theme.space.codePad))
+    CodeText(block, palette, Modifier.padding(theme.space.codePad), cut)
   }
 }
 
@@ -233,10 +237,11 @@ private fun CodeHeader(block: MdCode, palette: MdPalette) {
 }
 
 @Composable
-private fun CodeText(block: MdCode, palette: MdPalette, codeModifier: Modifier, sideways: ScrollState = rememberScrollState()) {
+private fun CodeText(block: MdCode, palette: MdPalette, padding: Modifier, cut: CutBlock?) {
   val theme = Fast.theme
   val style = theme.type.code
-  Box(Modifier.fillMaxWidth().horizontalScroll(sideways)) {
+  val codeModifier = if (cut == null) padding else Modifier.sharesWidth(cut).then(padding)
+  Box(Modifier.fillMaxWidth().horizontalScroll(cut?.sideways ?: rememberScrollState())) {
     if (block.highlights.isEmpty()) {
       BasicText(block.code, codeModifier, style = style, color = { palette.codeText }, softWrap = false)
     } else {
@@ -246,32 +251,44 @@ private fun CodeText(block: MdCode, palette: MdPalette, codeModifier: Modifier, 
   }
 }
 
-/** What the pieces of one cut code block or table share, so they line up and scroll sideways together. */
+/** What the pieces of one code block or table share, so they line up and scroll sideways together. It outlives the parsed block and does not keep it. */
 @Stable
 class CutBlock {
   val sideways = ScrollState(0)
-  private var measuredFor: List<Any>? = null
-  private var widths = IntArray(0)
 
-  internal fun widths(vararg of: Any, measure: () -> IntArray): IntArray {
-    val wanted = of.asList()
-    if (measuredFor != wanted) {
-      widths = measure()
-      measuredFor = wanted
-    }
-    return widths
+  /** The code's width in every piece. It only grows: a narrower piece would pull the shared scroll back. */
+  internal var codeWidth by mutableIntStateOf(0)
+    private set
+
+  internal var columnWidths = IntArray(0)
+  private var measured = WeakReference<MdBlock>(null)
+
+  internal fun widen(width: Int) {
+    if (width > codeWidth) codeWidth = width
+  }
+
+  internal fun measureOnce(whole: MdBlock, measure: () -> Unit) {
+    if (measured.get() === whole) return
+    measure()
+    measured = WeakReference(whole)
   }
 }
 
+private fun Modifier.sharesWidth(cut: CutBlock): Modifier =
+  layout { measurable, constraints ->
+    val code = measurable.measure(constraints.copy(minWidth = cut.codeWidth))
+    cut.widen(code.width)
+    layout(code.width, code.height) { code.place(0, 0) }
+  }
+
 /** One piece of a long reply. A code block's pieces read as one block whose header copies all of it. */
 @Composable
-fun MarkdownPiece(blocks: List<MdBlock>, piece: ReplyPiece, palette: MdPalette, cut: CutBlock) {
+fun MarkdownPiece(blocks: List<MdBlock>, piece: ReplyPiece, palette: MdPalette, cutOf: (block: Int) -> CutBlock) {
   val part = remember(blocks, piece) { piece.slice(blocks) }
-  when (part) {
-    is MdCode -> if (piece.kind == PieceKind.Code) CodePiece(blocks[piece.block] as MdCode, part, piece, palette, cut) else CodeBlock(part, palette)
-    is MdTable -> if (piece.kind == PieceKind.Table) TablePiece(blocks[piece.block] as MdTable, part, piece, palette, cut) else Table(part, palette)
-    else -> MarkdownBlock(part, palette)
-  }
+  val cut = if (part is MdCode || part is MdTable) cutOf(piece.block) else null
+  if (cut != null && piece.kind == PieceKind.Code) CodePiece(blocks[piece.block] as MdCode, part as MdCode, piece, palette, cut)
+  else if (cut != null && piece.kind == PieceKind.Table) TablePiece(blocks[piece.block] as MdTable, part as MdTable, piece, palette, cut)
+  else MarkdownBlock(part, palette, cut)
 }
 
 @Composable
@@ -279,13 +296,11 @@ private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: M
   val theme = Fast.theme
   val measurer = rememberTextMeasurer(cacheSize = 0)
   val density = LocalDensity.current
-  val style = theme.type.code
-  val width =
-    cut.widths(whole, style, density) {
-      val longest = whole.code.lineSequence().maxBy { it.length }.take(ReplyPieces.CODE_CHARS)
-      intArrayOf(measurer.measure(longest, style, softWrap = false, maxLines = 1).size.width)
-    }
   val pad = theme.space.codePad
+  cut.measureOnce(whole) {
+    val longest = whole.code.lineSequence().maxBy { line -> line.sumOf { if (it < FIRST_WIDE) 1 else 2 } }.take(ReplyPieces.CODE_CHARS)
+    cut.widen(measurer.measure(longest, theme.type.code, softWrap = false, maxLines = 1).size.width + with(density) { pad.roundToPx() } * 2)
+  }
   val shape = theme.radius.codeShape
   val above = if (piece.part == 0) 0.dp else theme.radius.code
   val below = if (piece.ends) 0.dp else theme.radius.code
@@ -301,8 +316,8 @@ private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: M
     CodeText(
       part,
       palette,
-      Modifier.padding(start = pad, end = pad, top = if (piece.part == 0) pad else 0.dp, bottom = if (piece.ends) pad else 0.dp).widthIn(min = with(density) { width[0].toDp() }),
-      cut.sideways,
+      Modifier.padding(start = pad, end = pad, top = if (piece.part == 0) pad else 0.dp, bottom = if (piece.ends) pad else 0.dp),
+      cut,
     )
     if (piece.hidden > 0) {
       Txt("${"%,d".format(piece.hidden)} more characters on this line. Copy has them all.", theme.type.label, palette.codeLabel, Modifier.padding(start = pad, end = pad, bottom = pad))
@@ -310,13 +325,16 @@ private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: M
   }
 }
 
+/** Where characters as wide as two begin. */
+private const val FIRST_WIDE = '\u1100'
+
 /** Leaves out [above] and [below] of a frame drawn around this, where the pieces next to it go on. */
 private fun Modifier.cutAway(above: Dp, below: Dp): Modifier =
   if (above == 0.dp && below == 0.dp) this
   else
     clipToBounds().layout { measurable, constraints ->
       val frame = measurable.measure(constraints)
-      layout(frame.width, frame.height - above.roundToPx() - below.roundToPx()) { frame.place(0, -above.roundToPx()) }
+      layout(frame.width, (frame.height - above.roundToPx() - below.roundToPx()).coerceAtLeast(0)) { frame.place(0, -above.roundToPx()) }
     }
 
 @Composable
@@ -365,17 +383,17 @@ private fun TablePiece(whole: MdTable, part: MdTable, piece: ReplyPiece, palette
   val density = LocalDensity.current
   val fonts = LocalFontFamilyResolver.current
   val direction = LocalLayoutDirection.current
-  val widths =
-    cut.widths(whole, type, palette, density, direction) {
-      fun widthOf(cell: MdInline, palette: MdPalette, style: TextStyle) =
-        ceil(MultiParagraphIntrinsics(cell.toAnnotated(palette), resolveDefaults(style, direction), emptyList(), density, fonts).maxIntrinsicWidth).toInt()
+  cut.measureOnce(whole) {
+    fun widthOf(cell: MdInline, palette: MdPalette, style: TextStyle) =
+      ceil(MultiParagraphIntrinsics(cell.toAnnotated(palette), resolveDefaults(style, direction), emptyList(), density, fonts).maxIntrinsicWidth).toInt()
+    cut.columnWidths =
       IntArray(whole.columns) { column ->
         val named = whole.header.getOrNull(column)?.let { widthOf(it, palette.tableHeader, type.footnoteBold) } ?: 0
         val longest = whole.rows.mapNotNull { it.getOrNull(column) }.sortedByDescending { it.text.length }.take(CELLS_MEASURED)
         maxOf(named, longest.maxOfOrNull { widthOf(it, palette, type.footnote) } ?: 0) + with(density) { theme.space.tableCellPadH.roundToPx() } * 2
       }
-    }
-  Table(part, palette, piece, widths, cut.sideways)
+  }
+  Table(part, palette, piece, cut.columnWidths, cut.sideways)
 }
 
 /** Measuring this many of a column's longest cells finds its exact width in any table of up to so many rows. */

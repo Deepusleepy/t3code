@@ -56,7 +56,7 @@ class TranscriptCostTest {
     }.flatten()
 
   @Test
-  fun noFrameOfAScrollLaysOutMoreThanAPartOfAReply() {
+  fun noStepOfAScrollBringsInMoreNewTextThanAPartOfAReply() {
     var rows by mutableStateOf(emptyList<FeedRow>())
     lateinit var handle: TranscriptHandle
     val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
@@ -66,22 +66,22 @@ class TranscriptCostTest {
         Transcript(rows, OlderHistory.None, emptySet(), actions, handle, Modifier.size(412.dp, 700.dp))
       }
     }
-    fun texts() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes().associate { node -> node.id to node.config[SemanticsProperties.Text].sumOf { it.length } }
-    val worst =
+    fun charactersByTextNode() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes().associate { node -> node.id to node.config[SemanticsProperties.Text].sumOf { it.length } }
+    val mostNewTextNodesAndCharacters =
       shapes.mapValues { (_, blocks) ->
         rows = replies(blocks, 3)
         compose.waitForIdle()
         compose.runOnIdle { runBlocking { handle.list.scrollToItem(0) } }
         compose.waitForIdle()
-        var seen = texts()
+        var seen = charactersByTextNode()
         List(60) {
           compose.runOnIdle { handle.list.dispatchRawDelta(180f) }
-          val shown = texts()
-          val new = shown - seen.keys
+          val shown = charactersByTextNode()
+          val newNodes = shown - seen.keys
           seen = shown
-          new.size to new.values.sum()
-        }.let { frames -> frames.maxOf { it.first } to frames.maxOf { it.second } }
+          newNodes.size to newNodes.values.sum()
+        }.let { steps -> steps.maxOf { it.first } to steps.maxOf { it.second } }
       }
-    assertEquals(emptyMap<String, Pair<Int, Int>>(), worst.filterValues { (texts, chars) -> texts > 50 || chars > 1_200 })
+    assertEquals(emptyMap<String, Pair<Int, Int>>(), mostNewTextNodesAndCharacters.filterValues { (nodes, characters) -> nodes > 50 || characters > 1_200 })
   }
 }
