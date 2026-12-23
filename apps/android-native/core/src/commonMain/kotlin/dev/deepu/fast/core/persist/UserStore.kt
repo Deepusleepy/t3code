@@ -251,6 +251,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       )
 
     private const val NEXT_GEN = "next_gen"
+
+    /**
+     * As much of a draft as is read back. Android throws on a row over 2 MB, and drafts are read before the app can start.
+     * No host takes a message this long.
+     */
+    private const val DRAFT_TEXT = "substr(text, 1, 300000)"
     private const val LAUNCH_DRAFT_COLUMNS = "id, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, needs_host, tried, thrown, touched_at"
 
     /**
@@ -535,7 +541,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   suspend fun draft(env: EnvironmentId, thread: ThreadId): Draft? =
     onStore {
-      queryOne("SELECT revision, text, sent_revision, sent_op FROM drafts WHERE env = ? AND thread = ?", env.value, thread.value) { row ->
+      queryOne("SELECT revision, $DRAFT_TEXT, sent_revision, sent_op FROM drafts WHERE env = ? AND thread = ?", env.value, thread.value) { row ->
         Draft(row.getLong(0), row.text(1), row.long(2)?.let { SentRevision(it, OperationId(row.getText(3))) })
       }
     }
@@ -808,7 +814,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     )
 
   private fun Sql.launchDrafts(): List<StoredLaunchDraft> =
-    query("SELECT $LAUNCH_DRAFT_COLUMNS, base, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id) FROM launch_drafts ORDER BY touched_at, id") { row ->
+    query("SELECT ${LAUNCH_DRAFT_COLUMNS.replace(" text,", " $DRAFT_TEXT,")}, base, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id) FROM launch_drafts ORDER BY touched_at, id") { row ->
       StoredLaunchDraft(
         id = row.getText(0),
         environment = row.text(1),

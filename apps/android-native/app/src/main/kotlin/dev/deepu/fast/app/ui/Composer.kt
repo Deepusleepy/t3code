@@ -35,6 +35,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import androidx.compose.runtime.key
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
@@ -148,6 +149,8 @@ fun Composer(
           }
         }
       }
+      val tooLong by remember(text) { derivedStateOf { text.text.length > CommandWire.MAX_TEXT_CHARS } }
+      if (tooLong) Txt(Words.MESSAGE_TOO_LONG, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
       if (images.stored == StoredRead.Failed) UnreadImages(onRetryImages, notePadding)
       ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       Row(
@@ -189,7 +192,7 @@ fun Composer(
           unsent = null
           if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, seenClaims) else onSend()
         }
-        key(stop?.run, slot, seenClaims) { SendButton(slot, blocked = imagesNote != null, { if (claims.intValue == seenClaims) send() }) { if (stop != null) onStop(stop) } }
+        key(stop?.run, slot, seenClaims) { SendButton(slot, blocked = imagesNote != null || tooLong, { if (claims.intValue == seenClaims) send() }) { if (stop != null) onStop(stop) } }
       }
     }
   }

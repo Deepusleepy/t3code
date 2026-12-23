@@ -608,6 +608,21 @@ class LauncherTest {
   }
 
   @Test
+  fun aMessageLongerThanAHostTakesBlocksStartUntilItIsShortened() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    handle.edit("a".repeat(120_001))
+    rig.pass()
+    assertEquals(setOf(StartBlocker.MessageTooLong), handle.model.value.blockers)
+    handle.start()
+    rig.pass()
+    assertEquals(emptyList(), rig.ports.getValue(b).launches())
+    handle.edit("a".repeat(120_000))
+    rig.pass()
+    assertEquals(emptySet(), handle.model.value.blockers)
+  }
+
+  @Test
   fun imagesOnAHostThatTakesNoUploadsBlockStartAndNothingIsUploaded() = runTest {
     val rig = Rig(this, mapOf(b to LinkStatus.Online))
     rig.facts { it.copy(abilities = it.abilities.copy(attachments = false)) }
