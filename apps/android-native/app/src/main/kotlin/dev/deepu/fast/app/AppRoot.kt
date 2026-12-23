@@ -34,8 +34,10 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.actions.Bar
@@ -268,9 +270,9 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
     var covered by remember(writing?.id) { mutableStateOf(writing?.full == true) }
     val isInSight = writing == null || !covered
     val home = stack.routes.first() as? Route.Home
-    val homeBuilt = remember(home) { BooleanArray(1) }
-    if (home != null && route == home && isInSight) homeBuilt[0] = true
-    if (home != null && homeBuilt[0]) {
+    var homeBuilt by remember(home) { mutableStateOf(false) }
+    if (home != null && route == home && isInSight) homeBuilt = true
+    if (home != null && homeBuilt) {
       key(home.id) {
         holder.SaveableStateProvider(home.id) {
           val shown = route == home && isInSight
@@ -372,7 +374,10 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
 /** Keeps [content] built and measured while not [shown], out of sight, reach and hearing. */
 @Composable
 private fun Backstage(shown: Boolean, content: @Composable () -> Unit) {
-  Layout(content, if (shown) Modifier else Modifier.clearAndSetSemantics {}) { measurables, constraints ->
+  val focus = LocalFocusManager.current
+  var holdsFocus by remember { mutableStateOf(false) }
+  if (!shown) LaunchedEffect(Unit) { if (holdsFocus) focus.clearFocus() }
+  Layout(content, Modifier.onFocusChanged { holdsFocus = it.hasFocus }.then(if (shown) Modifier else Modifier.clearAndSetSemantics {})) { measurables, constraints ->
     val screens = measurables.map { it.measure(constraints) }
     layout(constraints.maxWidth, constraints.maxHeight) { if (shown) screens.forEach { it.place(0, 0) } }
   }

@@ -1,9 +1,13 @@
 package dev.deepu.fast.app.home
 
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.requestFocus
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.ui.CompositionCounts
 import org.junit.Assert.assertEquals
@@ -47,6 +51,27 @@ class HomeKeptTest {
     compose.mainClock.advanceTimeByFrame()
     assertTrue("the first frame is current", app.shows(RENAMED_TO))
     assertTrue("only rows that changed are composed, not ${counts["ThreadRow"] - whenHidden}", counts["ThreadRow"] - whenHidden <= 2)
+  }
+
+  @Test
+  fun aKeyPressedAgainAfterHomeIsLeftDoesNotReachIt() {
+    app.pair(OPENED)
+    app.show()
+    app.waitFor { app.shows(OPENED) }
+    compose.runOnIdle { compose.activity.window.decorView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)) }
+    val settings = compose.onNode(hasContentDescription("Settings") or hasText("Settings"))
+    settings.requestFocus()
+    settings.assertIsFocused()
+    fun enter() {
+      compose.runOnUiThread { for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) compose.activity.window.decorView.dispatchKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_ENTER)) }
+      compose.waitForIdle()
+    }
+    enter()
+    app.waitFor { !app.shows(OPENED) }
+    enter()
+    if (!app.shows(OPENED)) compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    compose.waitForIdle()
+    assertTrue("one Back leaves Settings", app.shows(OPENED))
   }
 
   private companion object {
