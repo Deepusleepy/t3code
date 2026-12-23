@@ -18,7 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * How long after the list goes live each likely thread is ready, on a virtual clock: round trips, the
  * host's work and the pauses between reads, exact and the same on every machine. It leaves out the
- * phone's own work. Run with `-Pbench=true --tests '*AheadPaceBenchTest'`.
+ * phone's own work. Run with `:core:timedBench --tests '*AheadPaceBenchTest'`.
  */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class AheadPaceBenchTest {
