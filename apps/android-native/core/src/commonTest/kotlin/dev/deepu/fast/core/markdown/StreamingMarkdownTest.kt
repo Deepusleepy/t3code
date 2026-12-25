@@ -19,6 +19,30 @@ class StreamingMarkdownTest {
   }
 
   @Test
+  fun aLinkCanFinishAfterManyUnmatchedBracketsAndComparisons() {
+    val log = "build \u001b[32mpassed\u001b[0m < 50 ms && ok\n".repeat(512)
+    val source = TextChunks.of(log + "See [run [42] failed at \\[](")
+    val before = assertNotNull(StreamingParser.parse(source))
+    val after = assertNotNull(StreamingParser.append(before, source.append("https://ci.test)")))
+    val reply = assertIs<MdParagraph>(after.blocks.single()).text
+    val prefix = log + "See "
+    assertEquals(prefix + "run [42] failed at [", reply.text)
+    assertEquals(listOf(InlineSpan(prefix.length, reply.text.length, InlineStyle.Link, "https://ci.test")), reply.spans)
+  }
+
+  @Test
+  fun aFenceAfterLongListContinuationsKeepsTheNextUnindentedLineOutsideTheList() {
+    val item = "build" + "\ncontinued".repeat(1_024)
+    val source = TextChunks.of("- $item\n  ~~~\n  inside")
+    val before = assertNotNull(StreamingParser.parse(source))
+    val after = assertNotNull(StreamingParser.append(before, source.append("\noutside")))
+    val blocks = assertIs<MdList>(after.blocks.first()).items.single().blocks
+    assertEquals(item, assertIs<MdParagraph>(blocks.first()).text.text)
+    assertEquals("inside", assertIs<MdCode>(blocks.last()).code)
+    assertEquals("outside", assertIs<MdParagraph>(after.blocks[1]).text.text)
+  }
+
+  @Test
   fun codeListAndTableRepliesStreamedACharacterAtATimeEqualAFullParseAtEveryPrefix() {
     for (fixture in listOf(CODE, LIST, TABLE, MIXED, TAILS)) streamEverywhere(fixture) { 1 }
   }
