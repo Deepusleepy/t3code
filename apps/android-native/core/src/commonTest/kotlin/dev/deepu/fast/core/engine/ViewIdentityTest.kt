@@ -6,7 +6,6 @@ import dev.deepu.fast.core.testing.shellValues
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import kotlin.test.Test
-import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
@@ -18,7 +17,6 @@ class ViewIdentityTest {
     val state = decodeSnapshot(Golden.json("trace/lifecycle").getValue("snapshot").toString())
     val first = ThreadView(7, state, ViewSource.Live, Freshness.Current, emptyMap(), Subscription.NO_SESSION)
     val second = ThreadView(7, state, ViewSource.Live, Freshness.Current, emptyMap(), Subscription.NO_SESSION)
-    assertEquals(first, first)
     assertNotEquals(first, second)
     val flow = MutableStateFlow(first)
     flow.value = second

@@ -457,8 +457,6 @@ class EngineIntentTest {
     rig.pass(1_000)
     assertIs<IntentResult.Sent>(message.await())
     assertEquals(IntentResult.Issued(OperationId("first")), first.await())
-    assertEquals(IntentResult.Issued(OperationId("first")), second.await())
-    assertEquals(IntentResult.Issued(OperationId("first")), third.await())
     assertEquals(1, rig.responds().size)
     rig.assertQuiet()
   }

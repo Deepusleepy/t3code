@@ -261,7 +261,6 @@ class SubscriptionTest {
 
   @Test
   fun aStoredBaseMustMatchTheRequestExactly() {
-    val day = 24L * 60 * 60 * 1000
     val cases =
       listOf(
         StoredBase(basis(), Sum(Seq(4), 10)) to BaseMismatch.Sequence,
