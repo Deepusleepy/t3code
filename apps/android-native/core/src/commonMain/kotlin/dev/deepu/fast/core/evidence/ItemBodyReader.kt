@@ -348,11 +348,7 @@ internal class LineBuilder {
   }
 
   fun build(): TextLines {
-    if (tones.isEmpty()) return TextLines.Empty
-    val joined = text.toString()
-    val starts = IntArray(tones.size)
-    var at = 1
-    for (i in joined.indices) if (joined[i] == '\n') starts[at++] = i + 1
-    return TextLines(joined, starts, ByteArray(tones.size) { tones[it].ordinal.toByte() })
+    var index = 0
+    return TextLines.of(text.toString()) { _, _, _ -> tones[index++] }
   }
 }
