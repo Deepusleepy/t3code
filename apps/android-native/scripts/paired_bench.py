@@ -1,9 +1,7 @@
 import argparse
-import glob
 import json
 import math
 import os
-import re
 import shutil
 import statistics as st
 import subprocess
@@ -34,8 +32,9 @@ GATED_SCENARIOS = [
     "S9_bg_6s_fg_resume",
     "S10_tap_top_after_600ms",
 ]
-GATED_SET = set(GATED_SCENARIOS)
 PROFILES = ["wifi-lan", "wifi-lan+host", "wan-relay+host"]
+PACED_STREAM = ("wifi-lan", "S11_stream_20kb")
+REQUIRED_CELLS = [(p, s) for p in PROFILES for s in GATED_SCENARIOS] + [PACED_STREAM]
 T995 = {1: 63.657, 2: 9.925, 3: 5.841, 4: 4.604, 5: 4.032, 6: 3.707, 7: 3.499, 8: 3.355, 9: 3.250}
 ABS_TIME_FLOOR_MS = {
     "fp": 0.50,
@@ -462,55 +461,67 @@ def pair_probe_check(
     return ok, ratio, f"{ref_u:.0f}x{ref_s:.2f}/{cand_u:.0f}x{cand_s:.2f}={ratio:.2f}x"
 
 
+def required_metrics(cell: tuple[str, str]) -> tuple[str, ...]:
+    common = ("live", "rx", "tx", "alloc")
+    if cell == PACED_STREAM:
+        return common
+    paint = () if cell[1] in ("S8_load_older_history", "S9_bg_6s_fg_resume") else ("fp",)
+    return common + paint + ("sqlMs", "tcp", "rpcs", "streams", "sqlWrites", "sqlTxns", "decoded")
+
+
 def evaluate_dir(
     out_dir: Path,
     probe_ratio_max: float,
     probe_spread_max: float,
     min_matched: int,
 ) -> tuple[bool, str, dict[tuple[str, str], int]]:
-    ref_files = sorted(glob.glob(str(out_dir / "sync-old-*.txt")), key=lambda p: int(re.search(r"-(\d+)\.txt$", p).group(1)))
-    cand_files = sorted(glob.glob(str(out_dir / "sync-new-*.txt")), key=lambda p: int(re.search(r"-(\d+)\.txt$", p).group(1)))
-    if not ref_files or not cand_files or len(ref_files) != len(cand_files):
-        return False, f"RESULT: FAIL\nmissing or unbalanced pair files: ref={len(ref_files)} cand={len(cand_files)}\n", {}
+    def attempts_for(side: str) -> dict[int, Path]:
+        files = {}
+        for path in out_dir.glob(f"sync-{side}-*.txt"):
+            number = path.stem.removeprefix(f"sync-{side}-")
+            if not number.isdecimal() or int(number) in files:
+                return {}
+            files[int(number)] = path
+        return files
 
-    models = {side: {network_model(Path(p)) for p in files} for side, files in (("ref", ref_files), ("cand", cand_files))}
+    ref_files = attempts_for("old")
+    cand_files = attempts_for("new")
+    if not ref_files or ref_files.keys() != cand_files.keys():
+        return False, f"RESULT: FAIL\nmissing or unbalanced attempts: ref={sorted(ref_files)} cand={sorted(cand_files)}\n", {}
+
+    models = {side: {network_model(p) for p in files.values()} for side, files in (("ref", ref_files), ("cand", cand_files))}
     if len(models["ref"] | models["cand"]) != 1:
         return False, f"RESULT: FAIL\nthe two sides were timed on different networks: ref={sorted(models['ref'])} cand={sorted(models['cand'])}\n", {}
 
-    attempts = len(ref_files)
-    ref_runs = [parse_raw_file(Path(p)) for p in ref_files]
-    cand_runs = [parse_raw_file(Path(p)) for p in cand_files]
-    ref_probes = []
-    cand_probes = []
-    for idx in range(1, attempts + 1):
-        rp = out_dir / f"probe-ref-{idx}.json"
-        cp = out_dir / f"probe-cand-{idx}.json"
-        ref_probes.append(json.loads(rp.read_text()) if rp.is_file() else None)
-        cand_probes.append(json.loads(cp.read_text()) if cp.is_file() else None)
+    def probe(side: str, attempt: int) -> dict | None:
+        path = out_dir / f"probe-{side}-{attempt}.json"
+        return json.loads(path.read_text()) if path.is_file() else None
 
-    keys = []
-    seen_keys = set()
-    for rr in ref_runs:
-        for k in rr:
-            if k not in seen_keys:
-                seen_keys.add(k)
-                keys.append(k)
+    attempts = len(ref_files)
+    by_cell = {}
+    for attempt in sorted(ref_files):
+        ref = parse_raw_file(ref_files[attempt])
+        cand = parse_raw_file(cand_files[attempt])
+        rp, cp = probe("ref", attempt), probe("cand", attempt)
+        for cell, old in ref.items():
+            if cell not in cand:
+                continue
+            new = cand[cell]
+            if cell in REQUIRED_CELLS:
+                for metric in required_metrics(cell):
+                    for side, row in (("reference", old), ("candidate", new)):
+                        if row[metric] is None or not math.isfinite(row[metric]):
+                            error = f"{cell[0]} {cell[1]} {metric}: missing or invalid {side} value in attempt {attempt}"
+                            return False, f"RESULT: FAIL\n{error}\n", {}
+            by_cell.setdefault(cell, []).append((attempt, old, new, rp, cp))
 
     med = lambda xs: st.median(xs)
     fails, lines, probe_notes = [], [], []
     matched_counts: dict[tuple[str, str], int] = {}
     row1b_summary = ""
 
-    for prof, name in keys:
-        pairs = []
-        for idx in range(attempts):
-            ro = ref_runs[idx].get((prof, name))
-            rn = cand_runs[idx].get((prof, name))
-            if ro is not None and rn is not None:
-                pairs.append((idx + 1, ro, rn, ref_probes[idx], cand_probes[idx]))
-        if not pairs:
-            continue
-
+    for cell, pairs in by_cell.items():
+        prof, name = cell
         o = [p[1] for p in pairs]
         n = [p[2] for p in pairs]
         matched_pairs, rejected = [], []
@@ -526,9 +537,9 @@ def evaluate_dir(
         if rejected:
             probe_notes.append(f"probe  {prof:16} {name:26} matched {len(matched_o)}/{len(pairs)}; rejected: {', '.join(rejected)}")
 
-        is_gated = name in GATED_SET
+        is_gated = name in GATED_SCENARIOS
         if len(matched_o) < min_matched:
-            if is_gated or name == "S11_stream_20kb":
+            if cell in REQUIRED_CELLS:
                 fails.append(f"{prof} {name} probe: insufficient probe-matched pairs {len(matched_o)}/{len(pairs)} (need >= {min_matched})")
             active_pairs = [(p[1], p[2], p[3], p[4]) for p in pairs]
         else:
@@ -611,7 +622,7 @@ def evaluate_dir(
             if not ok:
                 fails.append(f"S9 budget: live {lv} tcp {tc} alloc {al}")
 
-        if name == "S11_stream_20kb" and prof == "wifi-lan":
+        if cell == PACED_STREAM:
             ov, nv = get(ot, "live"), get(nt, "live")
             om, nm = med(ov), med(nv)
             diffs = [nv[i] - ov[i] for i in range(len(ov))]
@@ -634,7 +645,7 @@ def evaluate_dir(
         row.append(f"visits {med(get(o, 'visits')):g}/{med(get(n, 'visits')):g}")
         lines.append(f"{'gated ' if is_gated else 'report'} {prof:16} {name:26} " + "; ".join(row))
 
-    missing_gated = [(p, s) for p in PROFILES for s in GATED_SCENARIOS if (p, s) not in matched_counts]
+    missing_gated = [cell for cell in REQUIRED_CELLS if cell not in matched_counts]
     if missing_gated:
         fails.append(f"missing gated cells: {missing_gated}")
 
@@ -736,11 +747,10 @@ def main() -> int:
                         _, _, matched = evaluate_dir(out_dir, args.probe_ratio, args.probe_spread, args.min_matched)
                         if not matched:
                             break
-                        gated_counts = [matched.get((p, s), 0) for p in PROFILES for s in GATED_SCENARIOS]
-                        stream_count = matched.get(("wifi-lan", "S11_stream_20kb"), 0)
-                        min_g = min(gated_counts) if gated_counts else 0
+                        min_g = min(matched.get(cell, 0) for cell in REQUIRED_CELLS)
+                        stream_count = matched.get(PACED_STREAM, 0)
                         print(f"== attempt {attempt}/{max_attempts} matched: min_gated={min_g}/{args.rounds} stream={stream_count}/{args.rounds}", flush=True)
-                        if min_g >= args.rounds and stream_count >= args.rounds:
+                        if min_g >= args.rounds:
                             break
                 finally:
                     ref_worker.close()
