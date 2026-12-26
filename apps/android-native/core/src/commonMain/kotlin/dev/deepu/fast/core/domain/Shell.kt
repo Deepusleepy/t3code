@@ -71,6 +71,8 @@ data class ThreadSummary(
 
 /** The fields one `thread.patched` carried. A field it left out keeps the held value, so absent and null stay distinct. */
 interface ThreadPatch {
+  fun archivedAtOr(previous: Timestamp): Timestamp
+
   fun applyTo(base: ThreadSummary): ThreadSummary
 }
 

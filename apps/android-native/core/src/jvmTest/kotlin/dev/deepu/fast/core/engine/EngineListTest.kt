@@ -29,6 +29,64 @@ class EngineListTest {
   private val lifecycle = Trace("lifecycle")
   private val eightAm = 1_797_321_600_000L
 
+  @Test
+  fun replayingAnOldRemovalCannotEraseTheTimestampNeededToUndoAnArchive() = runTest {
+    val rig = EngineRig(this).start()
+    rig.pass()
+    val archive = Golden.values("shell/thread-archived-move").first()
+    val remove = Golden.values("shell/thread-removed").first()
+    val id = ThreadId("t1")
+    rig.shell.happen(archive.at(51))
+    rig.pass()
+    val stamp = assertNotNull(rig.engine.archivedAt(id))
+    rig.shell.happen(remove.at(50), remove.at(51))
+    rig.pass()
+    assertEquals(stamp, rig.engine.archivedAt(id))
+    rig.shell.happen(remove.at(52))
+    rig.pass()
+    assertNull(rig.engine.archivedAt(id))
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun archivePatchesKeepOmittedTimestampsAndReplaceExplicitOnesWithoutTheRow() = runTest {
+    val rig = EngineRig(this).start()
+    rig.pass()
+    val id = ThreadId("t1")
+    rig.shell.happen(Golden.values("shell/thread-archived-move").first().at(51))
+    rig.pass()
+    val stamp = assertNotNull(rig.engine.archivedAt(id))
+    fun patch(fields: String) = json("""{"kind":"thread.patched","sequence":52,"location":"archive","threadId":"t1","patch":$fields}""")
+    rig.shell.happen(patch("""{"title":"Renamed"}"""))
+    rig.pass()
+    assertEquals(stamp, rig.engine.archivedAt(id))
+    rig.shell.happen(patch("""{"archivedAt":"2026-01-01T00:00:00.000Z"}""").at(53))
+    rig.pass()
+    assertEquals(1_767_225_600_000L, rig.engine.archivedAt(id)?.epochMs)
+    rig.shell.happen(patch("""{"archivedAt":null}""").at(54))
+    rig.pass()
+    assertNull(rig.engine.archivedAt(id))
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun losingAccessClearsTheArchiveTimesWithTheList() = runTest {
+    val rig = EngineRig(this).start()
+    rig.pass()
+    val id = ThreadId("t1")
+    rig.shell.happen(Golden.values("shell/thread-archived-move").first().at(51))
+    rig.pass()
+    assertNotNull(rig.engine.archivedAt(id))
+    rig.shell.refusal = json("""{"_tag":"EnvironmentAuthorizationError"}""")
+    rig.host.killAll()
+    rig.pass(2_000)
+    assertEquals(Freshness.Forbidden, rig.engine.shell.value.freshness)
+    assertNull(rig.engine.shell.value.state)
+    assertNull(rig.engine.archivedAt(id))
+    rig.assertQuiet()
+  }
+
+
   private fun EngineRig.inbox(): Inbox = Inbox.empty().next(listOf(engine.hostThreads), wallMs())
 
   private fun EngineRig.row(thread: ThreadId): ThreadListRow? = inbox().model.rows.firstOrNull { it.ref.threadId == thread }

@@ -229,7 +229,6 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
   }
 
   override fun received(values: List<ShellStreamValue>, chars: Int) {
-    for (value in values) noteArchived(value)
     val held = subscription.state ?: stored?.state
     ListMoves.of(values, held?.cursor ?: Seq.None)?.let { parts.toEngine(EngineMessage.Listed(it)) }
     val older = held?.takeIf { it.olderSettled != null } ?: return
@@ -243,18 +242,34 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
     }
   }
 
-  private fun noteArchived(value: ShellStreamValue) {
+  private var pendingArchives: MutableMap<String, Timestamp>? = null
+
+  init {
+    subscription.onApplied = ::noteArchived
+  }
+
+  private fun noteArchived(before: ShellState?, value: ShellStreamValue) {
     when (value) {
-      is ShellStreamValue.Snapshot -> archivedAt = emptyMap()
+      is ShellStreamValue.Snapshot -> pendingArchives = if (archivedAt.isEmpty()) null else LinkedHashMap()
       is ShellStreamValue.ThreadUpdated -> noteArchived(value.thread.id.value, value.thread.archivedAt.takeIf { value.location != ShellLocation.Active })
-      is ShellStreamValue.ThreadPatched -> noteArchived(value.threadId.value, if (value.location == ShellLocation.Active) null else subscription.state?.threads?.get(value.threadId.value)?.let { value.patch.applyTo(it).archivedAt })
+      is ShellStreamValue.ThreadPatched -> {
+        val id = value.threadId.value
+        if (value.location == ShellLocation.Active) {
+          noteArchived(id, null)
+        } else {
+          val previous = before?.threads?.get(id)?.archivedAt ?: (pendingArchives ?: archivedAt)[id] ?: Timestamp.None
+          noteArchived(id, value.patch.archivedAtOr(previous))
+        }
+      }
       is ShellStreamValue.ThreadRemoved -> noteArchived(value.threadId.value, null)
       else -> Unit
     }
   }
 
   private fun noteArchived(id: String, at: Timestamp?) {
-    if (at != null && at.isPresent) archivedAt += id to at else if (id in archivedAt) archivedAt -= id
+    if ((at == null || !at.isPresent) && id !in (pendingArchives ?: archivedAt)) return
+    val next = pendingArchives ?: archivedAt.toMutableMap().also { pendingArchives = it }
+    if (at != null && at.isPresent) next[id] = at else next.remove(id)
   }
 
   private fun touch(held: ShellState, at: Seq, id: String, gone: Boolean) {
@@ -280,6 +295,8 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
 
   override fun turnEnded(changes: Changes, inPlace: Boolean) {
     if (changes.any(Changes.Cleared)) {
+      pendingArchives = null
+      archivedAt = emptyMap()
       paint = null
       stored = null
       unwritten = false
@@ -287,6 +304,11 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
       rowCursor = Seq.None
       paged.clear()
       parts.toEngine(EngineMessage.Write(CacheChange.ShellGone(parts.owner, parts.storage.cacheRevisions.next()), Seq.None))
+    } else {
+      pendingArchives?.let {
+        archivedAt = it
+        pendingArchives = null
+      }
     }
     val live = subscription.state
     if (changes.any(Changes.Replaced)) {
