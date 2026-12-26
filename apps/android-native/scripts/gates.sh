@@ -16,6 +16,8 @@ counts() {
   echo "($1)"
 }
 
+python3 -B -m unittest discover -s scripts -p test_paired_bench.py
+
 gradle :core:jvmTest --rerun :core:hostBench :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64 :app:testDebugUnitTest --rerun :app:compileDebugKotlin
 counts core/build/test-results/jvmTest
 counts core/build/test-results/hostBench
