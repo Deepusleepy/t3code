@@ -72,10 +72,13 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
 
   private class Active(val summary: ThreadSummary, val status: RowStatus)
 
-  private class Candidate(val thread: ThreadId, val rank: Int, val place: Place, val works: Boolean, val isKnownBehind: Boolean) {
-    val isOnlyUnproven: Boolean
-      get() = !isKnownBehind && place > Place.Likely
+  private enum class Priority {
+    Changed,
+    Normal,
+    Proof,
   }
+
+  private class Candidate(val thread: ThreadId, val rank: Int, val place: Place, val works: Boolean, val priority: Priority)
 
   private val limits = lane.limits
   private val asks = HashMap<ThreadId, Ask>()
@@ -122,12 +125,12 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     var soonest = Long.MAX_VALUE
     for (candidate in candidates(state, port.asks)) {
       if (candidate.thread in reads) continue
-      val dueAt = dueAtMs(candidate)?.let { if (candidate.isOnlyUnproven) maxOf(it, nextProofAtMs) else it } ?: continue
+      val dueAt = dueAtMs(candidate)?.let { if (candidate.priority == Priority.Proof) maxOf(it, nextProofAtMs) else it } ?: continue
       when {
         dueAt > now -> soonest = minOf(soonest, dueAt)
         reads.size >= lane.atOnce() -> return waitForTouch(now)
         port.begin(candidate.thread) -> {
-          if (candidate.isOnlyUnproven) nextProofAtMs = now + limits.proofMs
+          if (candidate.priority == Priority.Proof) nextProofAtMs = now + limits.proofMs
           began(candidate, state.cursor, now)
         }
       }
@@ -206,8 +209,14 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
     if (touchedMs > 0) wakeAt(now + touchedMs)
   }
 
-  /** The list named a later event, or there is no copy at all. Otherwise a copy is only not proven current. */
-  private fun isKnownBehind(thread: ThreadId): Boolean = port.stored(thread).let { !it.isKnown || positions.named(thread) > it }
+  private fun priorityOf(thread: ThreadId, place: Place): Priority {
+    val stored = port.stored(thread)
+    return when {
+      positions.named(thread) > stored -> Priority.Changed
+      !stored.isKnown || place <= Place.Likely -> Priority.Normal
+      else -> Priority.Proof
+    }
+  }
 
   /** When [candidate] should be asked for, or null while the stored copy is as new as the list. */
   private fun dueAtMs(candidate: Candidate): Long? {
@@ -248,9 +257,9 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
       .mapIndexed { index, it -> it to placeOf(it, index) }
       .sortedBy { (_, place) -> place }
       .take(lane.threads)
-      .mapIndexed { rank, (it, place) -> Candidate(it.summary.id, rank, place, isAtWork(it.summary), isKnownBehind(it.summary.id)) }
+      .mapIndexed { rank, (it, place) -> Candidate(it.summary.id, rank, place, isAtWork(it.summary), priorityOf(it.summary.id, place)) }
       .filter { candidate -> dropped[candidate.thread].let { it == null || candidate.place < it } && !(isCacheFull && candidate.place == Place.Rest) }
-      .sortedByDescending { it.isKnownBehind }
+      .sortedBy { it.priority }
   }
 
   private fun placeOf(active: Active, index: Int): Place =
