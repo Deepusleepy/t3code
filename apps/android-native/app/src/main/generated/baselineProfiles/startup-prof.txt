@@ -12107,7 +12107,7 @@ PLdev/deepu/fast/core/engine/ReadAhead;->$r8$lambda$krJT8xoPGHdJr6p-5j_Vk-pM9j0(
 SPLdev/deepu/fast/core/engine/ReadAhead;-><clinit>()V
 SPLdev/deepu/fast/core/engine/ReadAhead;-><init>(Ldev/deepu/fast/core/engine/AheadLane;Ldev/deepu/fast/core/engine/ListPositions;Ldev/deepu/fast/core/engine/ReadAhead$Port;)V
 PLdev/deepu/fast/core/engine/ReadAhead;->candidates$consider(Ldev/deepu/fast/core/engine/ReadAhead;JLdev/deepu/fast/core/present/ChildAsks;Ljava/util/ArrayList;Ldev/deepu/fast/core/domain/ThreadSummary;Ljava/util/List;)V
-PLdev/deepu/fast/core/engine/ReadAhead;->candidates$lambda$8(Ljava/util/Map;Ldev/deepu/fast/core/engine/ReadAhead;JLdev/deepu/fast/core/present/ChildAsks;Ljava/util/ArrayList;Ldev/deepu/fast/core/domain/ThreadSummary;)Lkotlin/Unit;
+PLdev/deepu/fast/core/engine/ReadAhead;->candidates$lambda$7(Ljava/util/Map;Ldev/deepu/fast/core/engine/ReadAhead;JLdev/deepu/fast/core/present/ChildAsks;Ljava/util/ArrayList;Ldev/deepu/fast/core/domain/ThreadSummary;)Lkotlin/Unit;
 PLdev/deepu/fast/core/engine/ReadAhead;->candidates(Ldev/deepu/fast/core/domain/ShellState;Ldev/deepu/fast/core/present/ChildAsks;)Ljava/util/List;
 PLdev/deepu/fast/core/engine/ReadAhead;->isPutAway(Ldev/deepu/fast/core/domain/ThreadSummary;J)Z
 SPLdev/deepu/fast/core/engine/ReadAhead;->look()V
@@ -12126,7 +12126,7 @@ PLdev/deepu/fast/core/engine/ReadAhead$End;->values()[Ldev/deepu/fast/core/engin
 Ldev/deepu/fast/core/engine/ReadAhead$Port;
 PLdev/deepu/fast/core/engine/ReadAhead$WhenMappings;-><clinit>()V
 PLdev/deepu/fast/core/engine/ReadAhead$candidates$$inlined$sortedBy$1;-><init>()V
-PLdev/deepu/fast/core/engine/ReadAhead$candidates$$inlined$sortedByDescending$1;-><init>()V
+PLdev/deepu/fast/core/engine/ReadAhead$candidates$$inlined$sortedBy$2;-><init>()V
 Ldev/deepu/fast/core/engine/ReadAhead$special$$inlined$compareByDescending$1;
 SPLdev/deepu/fast/core/engine/ReadAhead$special$$inlined$compareByDescending$1;-><init>()V
 Ldev/deepu/fast/core/engine/ReadAhead$special$$inlined$thenByDescending$1;
