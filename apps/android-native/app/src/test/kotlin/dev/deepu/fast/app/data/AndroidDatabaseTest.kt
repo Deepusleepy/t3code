@@ -5,8 +5,13 @@ import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.sqlite.execSQL
+import dev.deepu.fast.app.corePlatform
+import dev.deepu.fast.app.coreScope
+import dev.deepu.fast.app.fakeSocketThread
+import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.MessageCommand
@@ -17,10 +22,12 @@ import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
+import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
@@ -109,6 +116,41 @@ class AndroidDatabaseTest {
     assertEquals(listOf(payload, long), listOf(message.payload, (message.kind as OperationKind.Message).text))
     assertEquals(3_000_000, answer.shown?.size)
     storage.close()
+  }
+
+  @Test
+  fun theNewThreadComposerReopensTheEntireDraftBeyondTheAndroidRowWindow() = runBlocking {
+    open(this).close()
+    val drafts = mapOf("short" to "note", "large" to "é".repeat(1_200_000) + "end")
+    AndroidSQLiteDriver().open(userPath).use { db ->
+      for ((id, text) in drafts) {
+        db.prepare("INSERT INTO launch_drafts(id, scratch, text, thread, command, message, needs_host, tried, thrown, touched_at) VALUES (?1, 0, ?2, ?1, ?1, ?1, 0, 0, 0, 1)").use {
+          it.bindText(1, id)
+          it.bindText(2, text)
+          it.step()
+        }
+      }
+    }
+    val scope = coreScope()
+    val sockets = fakeSocketThread()
+    try {
+      val host = FakeHost(sockets)
+      val core = T3Core(corePlatform(folder.root, InMemoryVault(), host, host, scope, { "test" }))
+      core.startInFront()
+      for ((id, expected) in drafts) {
+        val composer = core.newThread(id)
+        try {
+          val restored = composer.model.value.text
+          assertEquals(expected.length, restored.length)
+          assertEquals(expected, restored)
+        } finally {
+          composer.close()
+        }
+      }
+    } finally {
+      scope.cancel()
+      sockets.cancel()
+    }
   }
 
   private val env = EnvironmentId("e1")
