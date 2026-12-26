@@ -14,6 +14,7 @@ import kotlin.test.assertEquals
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assume.assumeTrue
 
 /**
  * What a tap on a thread the user had not opened costs after a time away with agents at work, with and
@@ -21,7 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * user looks at the list, presses the second most recent one for 80 ms and lets go: that is when the
  * clock starts. Both ways run against the same host state.
  * Run with `:core:hostBench -PbenchRounds=n --tests '*AheadBenchTest'`. One round is a quick check of
- * two setups, cold. From two on every setup runs after a warmup, each its own test so they can run apart.
+ * the fast Wi-Fi setup, cold. From two on every setup runs after a warmup, each its own test so they can run apart.
  */
 class AheadBenchTest {
   private enum class Way(val title: String) {
@@ -73,7 +74,8 @@ class AheadBenchTest {
 
   private fun measure(profile: NetworkProfile, threadSnapshotMs: Long, quick: Boolean = false) {
     val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
-    if (rounds == 1 && !quick) return
+    require(rounds > 0) { "Set -PbenchRounds to a positive number" }
+    assumeTrue("Run with -PbenchRounds=2 or more to include the full matrix", quick || rounds > 1)
     val setup = Setup(profile, "$threadSnapshotMs ms", threadSnapshotMs)
     if (rounds > 1) runBlocking { suite(setup, rounds = 1, record = false) }
     runBlocking { suite(setup, rounds, record = true) }
@@ -150,9 +152,10 @@ class AheadBenchTest {
     }
 
     suspend fun run(way: Way, sentinel: String): Run {
+      server.awaitIdle(QUIET_MS, waitForDisconnect = true)
       server.resetStats()
       proxy.resetStats()
-      client().use { client ->
+      val result = client().use { client ->
         client.unmetered()
         val before = spent()
         client.start()
@@ -160,7 +163,6 @@ class AheadBenchTest {
         val liveNs = System.nanoTime()
         val ready = if (way == Way.Ready) awaitReady(client, liveNs) else emptyMap()
         if (way == Way.Never) delay(LOOK_MS)
-        server.awaitIdle(QUIET_MS)
         val after = spent()
         val reads = server.stats().subscribes.filter { it.stream == "thread" }
         val listBytes = proxy.stats().rxWireBytes
@@ -173,7 +175,6 @@ class AheadBenchTest {
         val newestMs = msSince(upNs)
         client.awaitThreadLive(TAPPED)
         val currentMs = msSince(upNs)
-        server.awaitIdle(QUIET_MS)
         val all = server.stats().subscribes.filter { it.stream == "thread" }
         val run =
           Run(
@@ -191,8 +192,10 @@ class AheadBenchTest {
             clientAllocMb = (after.allocated - before.allocated) / 1e6,
           )
         client.leave()
-        return run
+        run
       }
+      server.awaitIdle(QUIET_MS, waitForDisconnect = true)
+      return result
     }
 
     private suspend fun awaitReady(client: BenchClient, liveNs: Long): Map<ThreadRef, Double> {
@@ -228,7 +231,8 @@ class AheadBenchTest {
   private fun report(rounds: Int) = buildString {
     appendLine("### Taps after time away, $rounds rounds")
     appendLine("network\t${NetworkProfile.MODEL}")
-    appendLine("| Network | Host | Away | Way | First frame newest | Newest ms, median (worst) | Current ms, median (worst) | Tapped thread ready ms | All ready ms | Reads before tap (whole) | KB before tap | Reads after tap | KB after tap | Client CPU ms before tap | Client MB allocated before tap |")
+    appendLine("Open runs from press to current and includes concurrent reads. Earlier runs waited for the host to go idle.")
+    appendLine("| Network | Host | Away | Way | First frame newest | Newest ms, median (worst) | Current ms, median (worst) | Tapped thread ready ms | All ready ms | Thread replies before press (whole) | KB before press | Tapped thread replies during open | Total KB during open | Client CPU ms before press | Client MB allocated before press |")
     appendLine("| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for ((case, runs) in results) {
       fun median(of: (Run) -> Double) = runs.map(of).sorted()[runs.size / 2]

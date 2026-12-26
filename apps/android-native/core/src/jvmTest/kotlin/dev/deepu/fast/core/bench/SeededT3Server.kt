@@ -198,10 +198,10 @@ class SeededT3Server(
     return ackFrames.get() >= expected
   }
 
-  fun awaitIdle(quietMs: Long = 250) {
+  fun awaitIdle(quietMs: Long = 250, waitForDisconnect: Boolean = false) {
     val deadline = System.nanoTime() + 15_000_000_000L
-    while (framesInHand.get() > 0 || System.nanoTime() - lastFrameAtNs < quietMs * 1_000_000) {
-      check(System.nanoTime() < deadline) { "the server is still busy: ${framesInHand.get()} frames in hand" }
+    while (framesInHand.get() > 0 || (waitForDisconnect && socketIds.get() != closedSockets.size.toLong()) || System.nanoTime() - lastFrameAtNs < quietMs * 1_000_000) {
+      check(System.nanoTime() < deadline) { "the server is still busy: ${framesInHand.get()} frames in hand, ${socketIds.get() - closedSockets.size} open sockets" }
       Thread.sleep(5)
     }
   }

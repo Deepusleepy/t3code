@@ -10,14 +10,14 @@ The harness installs each APK's embedded baseline profile via Dex Metadata (`.dm
 
 Measured on `:app:assembleRelease -PfastClient=real` with `dexLayoutOptimization = true`, split startup and baseline profiles (`startup-prof.txt` + `baseline-prof.txt`), and R8 shrinking (`EmojiCompat` disabled at compile time to match manifest removal of `EmojiCompatInitializer`).
 
-| Artifact metric | Before (`be08afb421`) | Current (`fix/bench`) |
-| --- | ---: | ---: |
-| Hot startup `classes.dex` | 2,987,380 B (3,631 classes, single DEX) | 1,545,800 B (1,443 classes, -48.3%) |
-| Cold `classes2.dex` | n/a | 1,682,200 B (2,315 classes) |
-| Total shipping APK | 3,123,945 B (2.98 MB) | 3,369,763 B (3.21 MB; +246 KB dual-DEX pool overhead) |
-| Startup profile (`startup-prof.txt`) | missing | 14,778 rules (0 dead) |
-| Baseline profile (`baseline-prof.txt`) | 23,253 rules | 23,253 rules (0 dead) |
-| `EmojiCompat` strings in startup `classes.dex` | 7 | 0 |
+| Artifact metric                                |                   Before (`be08afb421`) |                                 Current (`fix/bench`) |
+| ---------------------------------------------- | --------------------------------------: | ----------------------------------------------------: |
+| Hot startup `classes.dex`                      | 2,987,380 B (3,631 classes, single DEX) |                   1,545,800 B (1,443 classes, -48.3%) |
+| Cold `classes2.dex`                            |                                     n/a |                           1,682,200 B (2,315 classes) |
+| Total shipping APK                             |                   3,123,945 B (2.98 MB) | 3,369,763 B (3.21 MB; +246 KB dual-DEX pool overhead) |
+| Startup profile (`startup-prof.txt`)           |                                 missing |                                 14,778 rules (0 dead) |
+| Baseline profile (`baseline-prof.txt`)         |                            23,253 rules |                                 23,253 rules (0 dead) |
+| `EmojiCompat` strings in startup `classes.dex` |                                       7 |                                                     0 |
 
 `verifyReleaseStartDex` runs in the gates and fails a shipping build whose `classes.dex` is over 2,100,000 bytes. It also fails when the startup layout is lost, because everything then lands in that one file.
 
@@ -30,14 +30,14 @@ The JVM suite uses two separate fakes by design:
 
 ### Core pipeline and retention (`-PcoreOnly :core:timedBench`)
 
-| Row | Benchmark | What it measures | Gate vs report | Current head |
-| --- | --- | --- | --- | --- |
-| Row 1 | `CoreTokenPerfTest` | End-to-end live 11-char token through router, `ThreadOwner`, and `ThreadPresenter` on a 3,000-row thread | Gates on 0 store writes, 0 mid-stream derives, 1 final derive, and catastrophe bounds (100/150 µs, 4,096 B/token) | burst p50 4.7 µs, paced p50 4.3 µs, 3,776 B/token |
-| Row 2 | `CoreTokenPerfTest` | Credit-2 backpressure with 120 Hz frame reporter on rich 20 KB reply and 16 KB open code fence | Gates on 1 derive before final, 0 errors/faults | 221 patches (rich), 181 patches (fence) |
-| Row 3 | `PresenterBenchTest` | Incremental decode + reduce + present of one tool item appended to 3,000 rows | Reports p50/p90/min and allocation; gates row key equivalence vs cold present | p50 302.6 µs, alloc 107.4 KB |
-| Row 4 | `PresenterBenchTest` | Cold present of 3,000 rows plus default 16-row markdown window | Reports p50/p90/min and allocation; gates exact window parse coverage | p50 2,098.3 µs, alloc 2,830.6 KB |
-| Row 7 | `RetentionBenchTest` | Live JVM heap delta across 2 hosts and 6 threads of 3,000 rich rows (1 foreground, 5 retained) after 3 forced GCs | Gates on reported <= 16 MB, markdown <= 864 KB, measured within 1.25x + 2 MB of reported, 0 overflows | 11.93 MB measured (12.10 MB reported, 157 KB markdown) |
-| Budgets | `DecodeBudgetTest` | Snapshot decode allocation <= 4 B per JSON byte | Gated in `:core:timedBench` (excluded from default unit test run to avoid JIT version flakes) | pass |
+| Row     | Benchmark            | What it measures                                                                                                  | Gate vs report                                                                                                    | Current head                                           |
+| ------- | -------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Row 1   | `CoreTokenPerfTest`  | End-to-end live 11-char token through router, `ThreadOwner`, and `ThreadPresenter` on a 3,000-row thread          | Gates on 0 store writes, 0 mid-stream derives, 1 final derive, and catastrophe bounds (100/150 µs, 4,096 B/token) | burst p50 4.7 µs, paced p50 4.3 µs, 3,776 B/token      |
+| Row 2   | `CoreTokenPerfTest`  | Credit-2 backpressure with 120 Hz frame reporter on rich 20 KB reply and 16 KB open code fence                    | Gates on 1 derive before final, 0 errors/faults                                                                   | 221 patches (rich), 181 patches (fence)                |
+| Row 3   | `PresenterBenchTest` | Incremental decode + reduce + present of one tool item appended to 3,000 rows                                     | Reports p50/p90/min and allocation; gates row key equivalence vs cold present                                     | p50 302.6 µs, alloc 107.4 KB                           |
+| Row 4   | `PresenterBenchTest` | Cold present of 3,000 rows plus default 16-row markdown window                                                    | Reports p50/p90/min and allocation; gates exact window parse coverage                                             | p50 2,098.3 µs, alloc 2,830.6 KB                       |
+| Row 7   | `RetentionBenchTest` | Live JVM heap delta across 2 hosts and 6 threads of 3,000 rich rows (1 foreground, 5 retained) after 3 forced GCs | Gates on reported <= 16 MB, markdown <= 864 KB, measured within 1.25x + 2 MB of reported, 0 overflows             | 11.93 MB measured (12.10 MB reported, 157 KB markdown) |
+| Budgets | `DecodeBudgetTest`   | Snapshot decode allocation <= 4 B per JSON byte                                                                   | Gated in `:core:timedBench` (excluded from default unit test run to avoid JIT version flakes)                     | pass                                                   |
 
 ### Paired sync and stream gate (`scripts/paired-bench.sh`)
 
@@ -76,7 +76,8 @@ What reading threads ahead gives a tap, and what it costs someone who never make
 - Each case runs three ways: never reading ahead, tapping once the read is done, and tapping the moment the list is live.
 - **First frame newest** counts the taps whose first model held everything the host had. **Newest ms** and **Current ms** run from the finger lifting.
 - The host takes 13, 200 or 1,000 ms to answer with a whole thread.
-- The columns before the tap are the cost of a tap that never comes: thread reads, bytes, client CPU and client allocation.
+- The columns before the press count thread replies prepared by the server, incoming bytes, client CPU and allocation while the list is open. During open, from the press until the tapped thread is current, the table counts replies for that thread and incoming bytes for all threads. Both can include work already in flight at the press.
+- Earlier runs waited for all server activity to stop before and after the tap. Rerun both sides of a comparison with the same measurement boundaries.
 - The case fails when a thread nobody opened is marked as read.
 - Without `-PbenchRounds` greater than 1 only the fast LAN host runs, so the gates stay short.
 - `SlowLinkBenchTest` prints what an hour with the list open downloads on a 0.5 Mbit/s link, on a virtual clock.
