@@ -47,6 +47,50 @@ class RecordMap<V : Any> private constructor(
     return RecordMap(base, keys as Array<String>, slots, values as Array<Any>, recentInBase + if (inBase) 1 else 0, size + if (inBase) 0 else 1)
   }
 
+  internal fun putAll(entries: Map<String, V>): RecordMap<V> {
+    if (entries.size <= FOLD_NEW_AT) {
+      var result = this
+      for ((id, value) in entries) result = result.put(id, value)
+      return result
+    }
+    val builder = Builder<V>(size + entries.size)
+    forEachEntry(builder::put)
+    for ((id, value) in entries) builder.put(id, value)
+    return builder.build()
+  }
+
+  internal inner class Removals {
+    private val removed = BooleanArray(base.size + recentKeys.size)
+    var remaining = size
+      private set
+
+    private fun slot(id: String): Int {
+      val recent = recentIndexOf(id)
+      return if (recent >= 0) base.size + recent else base.indexOf(id)
+    }
+
+    operator fun contains(id: String): Boolean {
+      val slot = slot(id)
+      return slot >= 0 && removed[slot]
+    }
+
+    fun remove(id: String): V? {
+      val slot = slot(id)
+      if (slot < 0 || removed[slot]) return null
+      removed[slot] = true
+      remaining--
+      return this@RecordMap[id]
+    }
+
+    fun build(): RecordMap<V> {
+      if (remaining == size) return this@RecordMap
+      if (remaining == 0) return empty()
+      val builder = Builder<V>(remaining)
+      forEachSlot { slot, key, value -> if (!removed[slot]) builder.put(key, value) }
+      return builder.build()
+    }
+  }
+
   fun remove(id: String): RecordMap<V> {
     if (get(id) == null) return this
     if (size == 1) return empty()
@@ -83,23 +127,27 @@ class RecordMap<V : Any> private constructor(
     }
   }
 
-  @Suppress("UNCHECKED_CAST")
   internal fun forEachEntry(action: (String, V) -> Unit) {
+    forEachSlot { _, key, value -> action(key, value) }
+  }
+
+  @Suppress("UNCHECKED_CAST")
+  private inline fun forEachSlot(action: (Int, String, V) -> Unit) {
     val baseKeys = base.keys
     val baseValues = base.values
     if (recentInBase == 0) {
-      for (i in baseKeys.indices) action(baseKeys[i], baseValues[i] as V)
+      for (i in baseKeys.indices) action(i, baseKeys[i], baseValues[i] as V)
     } else {
       for (i in baseKeys.indices) {
         val id = baseKeys[i]
         val at = recentIndexOf(id)
-        action(id, (if (at >= 0) recentValues[at] else baseValues[i]) as V)
+        if (at >= 0) action(base.size + at, id, recentValues[at] as V) else action(i, id, baseValues[i] as V)
       }
     }
     if (recentKeys.size > recentInBase) {
       for (at in recentKeys.indices) {
         val id = recentKeys[at]
-        if (base.indexOf(id) < 0) action(id, recentValues[at] as V)
+        if (base.indexOf(id) < 0) action(base.size + at, id, recentValues[at] as V)
       }
     }
   }

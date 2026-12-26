@@ -278,7 +278,7 @@ class EngineStoreTest {
     val merged = assertNotNull(views.firstOrNull { it.live().timeline.pages.size == 2 }, "the page was never merged").live()
     assertEquals(listOf("i-parent", "i-old-user", "i-old-agent", "i-old-command"), merged.timeline.pages[0].refs.map { it.item.value })
     assertNull(merged.timeline.pages[0].cursor)
-    assertNull(Residency.dropFarPage(merged))
+    assertNull(Residency.dropFarPages(merged, 0L))
     assertTrue(views.all { "i-parent" in rows(it) && it.live().deps.inherited["i-parent"] != null }, "the inherited parent was lost")
     assertEquals(listOf<Long?>(null, null), thread.asks)
     assertSameThread(thread.expected(), lease.view.value.live())
