@@ -50,10 +50,6 @@ internal class ScreenScript(
     handle.edit(text)
   }
 
-  fun typeUndelivered(text: String) {
-    field = text
-  }
-
   fun send(shown: ComposerModel = model.composer): Boolean {
     sent += handle.send(field, shown) ?: return false
     field = ""

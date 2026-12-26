@@ -6,7 +6,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ChunkedListTest {
@@ -73,7 +72,6 @@ class ChunkedListTest {
     assertEquals<List<Row>>(list, rows)
     assertFalse(list == list.plus(Row("extra")))
     assertTrue(ChunkedList.empty<Row>() == ChunkedList.of(emptyList<Row>()))
-    assertSame(list, list)
   }
 
   @Test

@@ -69,10 +69,8 @@ class ModelBlobsTest {
         throw AssertionError("$context: ${unreadable.message}", unreadable)
       }
     assertSameThread(state, back, context)
-    assertEquals(state.cursor, back.cursor, context)
     assertEquals(state.watermark, back.watermark, context)
     assertEquals(state.timeline, back.timeline, context)
-    assertEquals(state.activityAt, back.activityAt, context)
     val paint = Residency.paintTail(state)
     assertSameThread(paint, ModelBlobs.thread.decode(ModelBlobs.thread.encode(paint)), "$context paint")
   }

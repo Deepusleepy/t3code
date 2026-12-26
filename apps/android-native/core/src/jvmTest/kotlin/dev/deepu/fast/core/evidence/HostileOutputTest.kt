@@ -23,7 +23,7 @@ class HostileOutputTest {
 
   private fun fill(piece: String) = piece.repeat(HOST_LIMIT / piece.length)
 
-  private val outputs =
+  private fun outputs() =
     mapOf(
       "cursor far right" to fill("\u001b[9999C") + "x",
       "a far column on every line" to fill("\u001b[9999Gx\n"),
@@ -41,7 +41,7 @@ class HostileOutputTest {
 
   @Test
   fun commandOutputCannotGrowPastItsBounds() {
-    for ((label, output) in outputs) {
+    for ((label, output) in outputs()) {
       val item = """{"id":"i1","type":"command_execution","status":"failed","output":${JsonWriter.quote(output)}}"""
       val body = within("read once: $label") { assertNotNull(ItemBodyReader.read(item)).body }
       assertTrue(body.chars <= 1_500_000, "$label kept ${body.chars}")

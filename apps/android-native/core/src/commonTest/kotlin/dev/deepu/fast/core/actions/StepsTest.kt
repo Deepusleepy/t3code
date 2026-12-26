@@ -17,7 +17,6 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class StepsTest {
   private val shell: ShellState = shellValues("shell/two-projects-same-titles").fold(null as ShellState?) { state, value -> (ShellReducer.reduce(state, value) as? ShellReduction.Applied)?.state ?: state }!!
@@ -73,7 +72,6 @@ class StepsTest {
   fun aNewKeySortsAboveTheFirstAsEveryClientMakesIt() {
     val made = listOf(null to "n", "n" to "h", "b" to "an", "bc" to "b", "ab" to "aan", "0n" to "0h", "0b" to "0an")
     for ((first, key) in made) assertEquals(key, keyAbove(first), "$first")
-    for ((first, key) in made) if (first != null) assertTrue(key < first)
     for (corrupt in listOf("", "0", "na", "N", "n1")) assertNull(keyAbove(corrupt), corrupt)
   }
 
