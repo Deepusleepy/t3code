@@ -12,10 +12,6 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -153,13 +149,10 @@ class ReconnectBenchTest {
     }
   }
 
-  @OptIn(ExperimentalCoroutinesApi::class)
   @Test
-  fun realisticConfigColdRestartAndChangeReconnect() {
-    runBlocking {
+  fun realisticConfigColdRestartAndChangeReconnect() = runBlocking {
     val rounds = 5
-    val profiles = listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)
-    suspend fun measureProfile(profile: NetworkProfile) {
+    for (profile in listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)) {
       val server = SeededT3Server(simulateHostLatency = false)
       val proxy = TcpShapingProxy(server.port, profile)
       val sqlite = CountingSQLiteDriver(BundledSQLiteDriver())
@@ -260,13 +253,6 @@ class ReconnectBenchTest {
         dirLegacy.deleteRecursively()
         dirDigest.deleteRecursively()
       }
-    }
-    if (System.getProperty("fast.benchParallel") == "true") {
-      val pool = Dispatchers.Default.limitedParallelism(2)
-      profiles.map { profile -> async(pool) { measureProfile(profile) } }.awaitAll()
-    } else {
-      for (profile in profiles) measureProfile(profile)
-    }
     }
   }
 
