@@ -328,8 +328,9 @@ internal class GatedFills(private val inner: FillPort) : FillPort {
 }
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
-internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope), private val env: String = "e1", val driver: CountingDriver = CountingDriver()) {
+internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope), private val env: String = "e1") {
   val temp = TempStorage()
+  val driver = CountingDriver()
   val threads = LinkedHashMap<String, HostThread>()
   val shell = HostShell(Golden.values("shell/snapshot").first()) { test.testScheduler.currentTime }
   var build = "0.9.0"
@@ -412,12 +413,6 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
       threads[id.value] = thread
     }
   }
-
-  fun thread(id: ThreadId, snapshot: JsonObject, happened: List<JsonObject>, shaped: Boolean = false): HostThread =
-    HostThread(id, snapshot, shaped).also { thread ->
-      thread.happened += happened
-      threads[id.value] = thread
-    }
 
   fun config(): JsonObject =
     json(
