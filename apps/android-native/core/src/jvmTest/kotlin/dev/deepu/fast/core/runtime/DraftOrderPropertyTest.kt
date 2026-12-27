@@ -235,8 +235,8 @@ class DraftOrderPropertyTest {
 
   private inner class Lab(private val test: TestScope) {
     private val env = EnvironmentId("e1")
-    private val temp = TempStorage()
-    private val driver = CountingDriver()
+    private val temp = TempStorage(preMigrated = true)
+    private val driver = CountingDriver(fastSync = true)
     private val gate = Gate(StandardTestDispatcher(test.testScheduler))
     private lateinit var user: UserStore
     private lateinit var probe: UserStore
@@ -249,7 +249,7 @@ class DraftOrderPropertyTest {
       storage.close()
       grant = held(Owner(env, owner.gen))
       user = UserStore.open(driver, temp.paths.user, gate).first
-      probe = runBlocking(Dispatchers.IO) { UserStore.open(CountingDriver(), temp.paths.user, Dispatchers.IO).first }
+      probe = runBlocking(Dispatchers.IO) { UserStore.open(CountingDriver(fastSync = true), temp.paths.user, Dispatchers.IO).first }
     }
 
     suspend fun close() {

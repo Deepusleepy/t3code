@@ -7,12 +7,16 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import java.io.File
-import kotlinx.coroutines.CompletableDeferred
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 
-class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver()) : SQLiteDriver {
+class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver(), private val fastSync: Boolean = false) : SQLiteDriver {
   val opens = HashMap<String, Int>()
   val closes = HashMap<String, Int>()
   var writes = 0
@@ -47,7 +51,13 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
       }
 
       override fun prepare(sql: String): SQLiteStatement {
-        val statement = connection.prepare(sql)
+        val actualSql =
+          if (fastSync && (sql.equals("PRAGMA synchronous=FULL", ignoreCase = true) || sql.equals("PRAGMA synchronous=NORMAL", ignoreCase = true))) {
+            "PRAGMA synchronous=OFF"
+          } else {
+            sql
+          }
+        val statement = connection.prepare(actualSql)
         val verb = sql.trimStart().substringBefore(' ').uppercase()
         val isWrite = writeVerbs.any { verb == it }
         return object : SQLiteStatement by statement {
@@ -178,10 +188,18 @@ class MemoryVault : SecretVault {
   }
 }
 
-class TempStorage {
+class TempStorage(preMigrated: Boolean = false) {
   val dir: File = Files.createTempDirectory(runRoot.toPath(), "store").toFile()
   val paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path)
   private var keys = 0
+
+  init {
+    if (preMigrated) {
+      for (file in migratedTemplate.listFiles().orEmpty()) {
+        if (file.isFile) file.copyTo(File(dir, file.name))
+      }
+    }
+  }
 
   suspend fun open(
     scope: CoroutineScope,
@@ -194,6 +212,30 @@ class TempStorage {
   private companion object {
     val runRoot: File =
       Files.createTempDirectory("fast-persist").toFile().also { root -> Runtime.getRuntime().addShutdownHook(Thread { root.deleteRecursively() }) }
+
+    val migratedTemplate: File by lazy {
+      val template = Files.createTempDirectory(runRoot.toPath(), "migrated-template").toFile()
+      val templatePaths = StoragePaths(File(template, "user.db").path, File(template, "cache.db").path)
+      val scope = CoroutineScope(SupervisorJob())
+      try {
+        runBlocking {
+          val storage =
+            Storage.open(
+              BundledSQLiteDriver(),
+              templatePaths,
+              JvmDatabaseFiles,
+              MemoryVault(),
+              StorageDispatchers(Dispatchers.IO, Dispatchers.IO, Dispatchers.IO),
+              scope,
+              { "cred" },
+            )
+          storage.close()
+        }
+      } finally {
+        scope.cancel()
+      }
+      template
+    }
   }
 }
 

@@ -51,14 +51,14 @@ internal suspend fun TestScope.paired(): CoreRig {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope)) {
-  val temp = TempStorage()
+  val temp = TempStorage(preMigrated = true)
   val world = FakeWorld(host, test.backgroundScope)
   val vault = MemoryVault()
   var proofKeys: ProofKeys = SealedProofKeys(vault)
   var http: HttpTransport = host
   var sockets: WireSocketFactory = host
   var files: DatabaseFiles = JvmDatabaseFiles
-  val driver = CountingDriver()
+  val driver = CountingDriver(fastSync = true)
   val errors = ArrayList<Throwable>()
   var bounds = EngineBounds()
   var ahead = AheadLimits()
@@ -153,7 +153,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
 
   private fun <T> onDisk(read: suspend (UserStore) -> T): T =
     runBlocking(Dispatchers.IO) {
-      val user = UserStore.open(CountingDriver(), temp.paths.user, Dispatchers.IO).first
+      val user = UserStore.open(CountingDriver(fastSync = true), temp.paths.user, Dispatchers.IO).first
       try {
         read(user)
       } finally {
