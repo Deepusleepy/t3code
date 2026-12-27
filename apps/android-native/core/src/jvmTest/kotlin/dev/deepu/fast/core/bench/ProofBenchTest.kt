@@ -9,20 +9,25 @@ import java.nio.file.Files
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 
 class ProofBenchTest {
+  @OptIn(ExperimentalCoroutinesApi::class)
   @Test
   fun coldReconnectOverLanAndWan() = runBlocking {
-    val dir = Files.createTempDirectory("fast-routes").toFile()
-    try {
-      SeededT3Server().use { server ->
-        TcpShapingProxy(server.port).use { proxy ->
-          val vault = MemoryVault()
-          fun client() = BenchClient(BundledSQLiteDriver(), dir, vault, "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE", 0)
-          client().use { it.seed(SeedPlan(emptyList(), emptyMap())) }
-          for (profile in listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)) {
-            proxy.profile = profile
+    val profiles = listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)
+    suspend fun measureProfile(profile: NetworkProfile): String {
+      val dir = Files.createTempDirectory("fast-routes").toFile()
+      try {
+        return SeededT3Server().use { server ->
+          TcpShapingProxy(server.port, profile).use { proxy ->
+            val vault = MemoryVault()
+            fun client() = BenchClient(BundledSQLiteDriver(), dir, vault, "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE", 0)
+            client().use { it.seed(SeedPlan(emptyList(), emptyMap())) }
             val samples = List(5) {
               client().use { client ->
                 server.resetStats()
@@ -40,13 +45,21 @@ class ProofBenchTest {
                 online to wire.txWireBytes + wire.rxWireBytes
               }
             }
-            println("Route ${profile.name} cold to online n=${samples.size} median=${samples.map { it.first }.sorted()[2]}us through shell idle median=${samples.map { it.second }.sorted()[2]}B TCP payload")
+            "Route ${profile.name} cold to online n=${samples.size} median=${samples.map { it.first }.sorted()[2]}us through shell idle median=${samples.map { it.second }.sorted()[2]}B TCP payload"
           }
         }
+      } finally {
+        dir.deleteRecursively()
       }
-    } finally {
-      dir.deleteRecursively()
     }
+    val lines =
+      if (System.getProperty("fast.benchParallel") == "true") {
+        val pool = Dispatchers.Default.limitedParallelism(2)
+        profiles.map { profile -> async(pool) { measureProfile(profile) } }.awaitAll()
+      } else {
+        profiles.map { profile -> measureProfile(profile) }
+      }
+    lines.forEach(::println)
   }
 
   @Test

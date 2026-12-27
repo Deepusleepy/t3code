@@ -22,7 +22,9 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -63,22 +65,45 @@ class TimeToCurrentBenchTest {
     }
   }
 
+  private class SuiteOutcome(
+    val results: LinkedHashMap<Pair<String, String>, MutableList<Returned>> = LinkedHashMap(),
+    val failures: ArrayList<String> = ArrayList(),
+  )
+
   private val results = LinkedHashMap<Pair<String, String>, MutableList<Returned>>()
   private val failures = ArrayList<String>()
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   @Test
   fun measureTimeToCurrent() {
     val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
-    runBlocking { suite(NetworkProfile.WifiLan, record = false) }
+    val parallel = System.getProperty("fast.benchParallel") == "true"
     val networks = if (System.getProperty("fast.benchSlow") == "true") listOf(NetworkProfile.Slow) else listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)
-    repeat(rounds) { for (profile in networks) runBlocking { suite(profile, record = true) } }
+    val warmup = runBlocking { suite(NetworkProfile.WifiLan, record = false) }
+    failures += warmup.failures
+    val outcomes =
+      if (parallel && networks.size > 1) {
+        val pool = Dispatchers.Default.limitedParallelism(2)
+        List(rounds) {
+          runBlocking {
+            networks.map { profile -> async(pool) { suite(profile, record = true) } }.awaitAll()
+          }
+        }.flatten()
+      } else {
+        List(rounds) { networks.map { profile -> runBlocking { suite(profile, record = true) } } }.flatten()
+      }
+    for (outcome in outcomes) {
+      for ((key, runs) in outcome.results) results.getOrPut(key, ::ArrayList) += runs
+      failures += outcome.failures
+    }
     val report = report(rounds)
     File("build/bench").apply { mkdirs() }.resolve("time-to-current.txt").writeText(report)
     println(report)
     assertTrue(failures.isEmpty(), failures.joinToString("\n"))
   }
 
-  private suspend fun suite(profile: NetworkProfile, record: Boolean) {
+  private suspend fun suite(profile: NetworkProfile, record: Boolean): SuiteOutcome {
+    val outcome = SuiteOutcome()
     val dir = Files.createTempDirectory("fast-ttc").toFile()
     val vault = MemoryVault()
     val bounds = EngineBounds(backgroundGraceMs = GRACE_MS)
@@ -86,8 +111,8 @@ class TimeToCurrentBenchTest {
       fun client(bounds: EngineBounds) = BenchClient(BundledSQLiteDriver(), dir, vault, host.pairUrl, 0, bounds)
       suspend fun case(name: String, client: BenchClient, away: suspend () -> String) {
         val sentinel = away()
-        val returned = returnTo(client, host, sentinel, name) { client.lifecycle(BenchLifecycle.Foreground) }
-        if (record) results.getOrPut(profile.name to name, ::ArrayList) += returned
+        val returned = returnTo(client, host, sentinel, name, outcome.failures) { client.lifecycle(BenchLifecycle.Foreground) }
+        if (record) outcome.results.getOrPut(profile.name to name, ::ArrayList) += returned
       }
       try {
         client(bounds).use { it.seed(SeedPlan(listOf(host.thread), emptyMap())) }
@@ -107,12 +132,12 @@ class TimeToCurrentBenchTest {
             held.skip(9_000)
             host.work(SECONDS_10)
           }
-          inFront("network changed", held, host, profile, record) {
+          inFront("network changed", held, host, profile, record, outcome) {
             host.proxy.silenceOpenConnections()
             val sentinel = host.work(SECONDS_10)
             sentinel to { held.network(NetworkEvent.Available) }
           }
-          inFront("host restarted, 8 s down", held, host, profile, record) {
+          inFront("host restarted, 8 s down", held, host, profile, record, outcome) {
             host.proxy.refusing = true
             host.proxy.dropAll()
             val sentinel = host.work(SECONDS_10)
@@ -136,17 +161,17 @@ class TimeToCurrentBenchTest {
           case("back after 1 min, cursor pruned", away) { left(60_000, MINUTE_1).also { host.server.forgetEvents(host.thread.threadId.value) } }
           case("back after 5 min", away) { left(300_000, MINUTES_5) }
           case("back after 1 h", away) { left(3_600_000, HOUR_1) }
-          pushes(away, host, profile, record)
+          pushes(away, host, profile, record, outcome)
         }
         val overnight = host.work(DAY_1)
         BenchClient(BundledSQLiteDriver(), dir, vault, host.pairUrl, DAY_MS).use { morning ->
           host.proxy.dropAll()
           val returned =
-            returnTo(morning, host, overnight, "opened after a day") {
+            returnTo(morning, host, overnight, "opened after a day", outcome.failures) {
               morning.start()
               morning.open(host.thread)
             }
-          if (record) results.getOrPut(profile.name to "opened after a day", ::ArrayList) += returned
+          if (record) outcome.results.getOrPut(profile.name to "opened after a day", ::ArrayList) += returned
         }
         Host(profile, "env-slow", answerDelayed = true).use { slow ->
           client(bounds).use { both ->
@@ -167,15 +192,16 @@ class TimeToCurrentBenchTest {
         dir.deleteRecursively()
       }
     }
+    return outcome
   }
 
-  private suspend fun inFront(name: String, client: BenchClient, host: Host, profile: NetworkProfile, record: Boolean, happen: suspend () -> Pair<String, () -> Unit>) {
+  private suspend fun inFront(name: String, client: BenchClient, host: Host, profile: NetworkProfile, record: Boolean, outcome: SuiteOutcome, happen: suspend () -> Pair<String, () -> Unit>) {
     val (sentinel, start) = happen()
-    val returned = returnTo(client, host, sentinel, name) { start() }
-    if (record) results.getOrPut(profile.name to name, ::ArrayList) += returned
+    val returned = returnTo(client, host, sentinel, name, outcome.failures) { start() }
+    if (record) outcome.results.getOrPut(profile.name to name, ::ArrayList) += returned
   }
 
-  private suspend fun returnTo(client: BenchClient, host: Host, sentinel: String, name: String, start: suspend () -> Unit): Returned = coroutineScope {
+  private suspend fun returnTo(client: BenchClient, host: Host, sentinel: String, name: String, failures: MutableList<String>, start: suspend () -> Unit): Returned = coroutineScope {
     val shown = "Completed analysis for $sentinel."
     val holds = { model: ThreadModel -> model.rows.any { it is AssistantMessageRow && shown in it.text.toString() } }
     val from = System.nanoTime()
@@ -193,11 +219,11 @@ class TimeToCurrentBenchTest {
     val (rows, listMs) = list.await()
     delay(SETTLE_MS)
     watching?.cancelAndJoin()
-    compareWithFresh(client.awaitThread(host.thread, "settled") { it.status == ThreadStatus.Current }, thread, rows, host, name)
+    compareWithFresh(client.awaitThread(host.thread, "settled") { it.status == ThreadStatus.Current }, thread, rows, host, name, failures)
     Returned(threadMs, listMs, claims.totalMs(System.nanoTime()))
   }
 
-  private suspend fun compareWithFresh(settled: ThreadModel, stopped: ThreadModel, list: List<ThreadListRow>, host: Host, name: String) {
+  private suspend fun compareWithFresh(settled: ThreadModel, stopped: ThreadModel, list: List<ThreadListRow>, host: Host, name: String, failures: MutableList<String>) {
     val dir = Files.createTempDirectory("fast-ttc-fresh").toFile()
     try {
       BenchClient(BundledSQLiteDriver(), dir, MemoryVault(), "http://127.0.0.1:${host.server.port}/pair#token=BENCHCODE", 0).use { fresh ->
@@ -231,7 +257,7 @@ class TimeToCurrentBenchTest {
       else -> "${row::class.simpleName} ${row.key}"
     }
 
-  private suspend fun pushes(client: BenchClient, host: Host, profile: NetworkProfile, record: Boolean) {
+  private suspend fun pushes(client: BenchClient, host: Host, profile: NetworkProfile, record: Boolean, outcome: SuiteOutcome) {
     client.lifecycle(BenchLifecycle.Foreground)
     client.awaitThreadLive(host.thread)
     client.awaitLive()
@@ -240,11 +266,11 @@ class TimeToCurrentBenchTest {
       val sentinel = "push-$index-$from"
       host.server.mutateThread(host.thread.threadId.value, turns = 1, toolsPerTurn = 1, sentinel = sentinel)
       client.awaitThread(host.thread, sentinel) { model -> model.rows.any { it is AssistantMessageRow && "Completed analysis for $sentinel" in it.text.toString() } }
-      if (record) results.getOrPut(profile.name to PUSH, ::ArrayList) += Returned(elapsedMs(from), Double.NaN, Double.NaN)
+      if (record) outcome.results.getOrPut(profile.name to PUSH, ::ArrayList) += Returned(elapsedMs(from), Double.NaN, Double.NaN)
       delay(20)
     }
     val settled = client.awaitThread(host.thread, "settled") { it.status == ThreadStatus.Current }
-    compareWithFresh(settled, settled, client.awaitListOf(host.env, "settled") { true }, host, PUSH)
+    compareWithFresh(settled, settled, client.awaitListOf(host.env, "settled") { true }, host, PUSH, outcome.failures)
   }
 
   private fun report(rounds: Int) = buildString {

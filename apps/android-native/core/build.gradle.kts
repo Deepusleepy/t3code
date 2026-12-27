@@ -68,6 +68,10 @@ fun registerBench(name: String, what: String, select: TestFilter.() -> Unit) =
 
 registerBench("hostBench", "Benches over a seeded host. They mostly wait and gate on counts, so they can run beside other work.") {
   benchesOverSeededHost.forEach(::includeTestsMatching)
+}.configure {
+  val parallel = providers.gradleProperty("benchParallel").orNull == "true"
+  if (parallel) maxParallelForks = 2
+  systemProperty("fast.benchParallel", parallel.toString())
 }
 registerBench("timedBench", "Benches with time and memory limits. Run them alone.") {
   benches.forEach(::includeTestsMatching)
