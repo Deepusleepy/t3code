@@ -8,6 +8,7 @@ import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
@@ -249,22 +250,26 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   }
 
   inner class Connection internal constructor(val index: Int, val url: String, val headers: List<Pair<String, String>>, private val listener: WireListener) : WireSocket {
-    var open = false
+    @Volatile var open = false
       private set
 
-    private var ended = false
+    @Volatile private var ended = false
     private val link = slowLink?.invoke()
-    private val subscriptions = HashMap<String, HostStream>()
+    private val subscriptions = ConcurrentHashMap<String, HostStream>()
 
     internal fun accept() {
-      if (ended) return
-      open = true
+      synchronized(this) {
+        if (ended) return
+        open = true
+      }
       listener.onOpen()
     }
 
     internal fun refuse(code: Int) {
-      if (ended) return
-      ended = true
+      synchronized(this) {
+        if (ended) return
+        ended = true
+      }
       listener.onClosed(IOException("upgrade refused"), code)
     }
 
@@ -290,10 +295,14 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
     fun kill() = end(IOException("killed"))
 
     private fun end(failure: Throwable?) {
-      if (ended) return
-      ended = true
-      open = false
-      for (stream in subscriptions.values) stream.interrupted()
+      val toInterrupt =
+        synchronized(this) {
+          if (ended) return
+          ended = true
+          open = false
+          subscriptions.values.toList().also { subscriptions.clear() }
+        }
+      for (stream in toInterrupt) stream.interrupted()
       listener.onClosed(failure, null)
     }
 
@@ -356,7 +365,18 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
             else -> { values -> values }
           }
         val host = HostStream(request, this, shape)
-        subscriptions[id] = host
+        val registered =
+          synchronized(this) {
+            if (ended) false
+            else {
+              subscriptions[id] = host
+              true
+            }
+          }
+        if (!registered) {
+          host.interrupted()
+          return
+        }
         stream.open(host)
         return
       }

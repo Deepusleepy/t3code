@@ -50,18 +50,22 @@ class SeenThenChangedTest {
     pass(60_000)
   }
 
-  private fun CoreRig.tomorrow() = ThreadCommand.Snooze(wallAheadMs + 24L * 3_600_000)
+  private fun CoreRig.tomorrow() = tomorrowAt(wallAheadMs)
+
+  private fun tomorrowAt(nowMs: Long) = ThreadCommand.Snooze(nowMs + 24L * 3_600_000)
 
   private fun CoreRig.phases() = core.actions.value.actions.map { it.phase }
 
-  private fun CoreRig.cases(): List<Pair<Case, ThreadCommand>> =
-    news.flatMap { case -> listOf(ThreadCommand.Settle, tomorrow(), ThreadCommand.Archive).filterNot { it is ThreadCommand.Snooze && case.name == "another message of a guest" }.map { case to it } } + whileAtWork.map { it to tomorrow() }
+  private fun cases(nowMs: Long = DEFAULT_WALL_AHEAD_MS): List<Pair<Case, ThreadCommand>> {
+    val tomorrow = tomorrowAt(nowMs)
+    return news.flatMap { case -> listOf(ThreadCommand.Settle, tomorrow, ThreadCommand.Archive).filterNot { it is ThreadCommand.Snooze && case.name == "another message of a guest" }.map { case to it } } + whileAtWork.map { it to tomorrow }
+  }
 
   private val movedOn = ActionPhase.Failed(ActionFailure.MovedOn, null)
 
   @Test
   fun nothingGoesAwayForWhatTheUserHadNotSeenAtTheTouch() = runTest {
-    val commands = paired().cases()
+    val commands = cases()
     for ((case, command) in commands) {
       val rig = paired()
       val ref = rig.ref(1)
@@ -83,7 +87,7 @@ class SeenThenChangedTest {
 
   @Test
   fun whatWaitedForTheHostIsDroppedForTheSameReasonsAlsoAfterARestart() = runTest {
-    val commands = paired().cases()
+    val commands = cases()
     for (restarts in listOf(false, true)) {
       for ((case, command) in commands) {
         val rig = paired()
@@ -462,5 +466,9 @@ class SeenThenChangedTest {
     rig.pass(60_000)
     assertEquals(emptyList(), rig.sent())
     assertNull(rig.row(ref))
+  }
+
+  private companion object {
+    const val DEFAULT_WALL_AHEAD_MS = 1_765_780_000_000L + 41L * 24 * 3_600_000
   }
 }

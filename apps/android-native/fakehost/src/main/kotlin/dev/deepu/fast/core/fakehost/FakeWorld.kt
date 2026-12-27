@@ -4,6 +4,7 @@ import dev.deepu.fast.core.engine.ConfigDigest
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -217,23 +218,16 @@ class FakeWorld(
   fun itemCount(threadId: String): Int = synchronized(this) { threads.getValue(threadId).items.size }
 
   private fun seed(world: World, turns: Int) {
-    for (turn in 1..turns) {
-      val at = time(turn.toLong() * 60_000)
-      val run = "${world.id}-run-$turn"
-      val user = "${world.id}-um-$turn"
-      val assistant = "${world.id}-am-$turn"
-      val prompt = PROMPTS[(turn + world.id.length) % PROMPTS.size]
-      val answer = answers[(turn * 7 + world.id.length) % answers.size]
-      world.runs += run(run, world.id, turn.toLong(), "completed", at, user, at)
-      world.messages += message(user, world.id, run, "user", prompt, false, at)
-      world.messages += message(assistant, world.id, run, "assistant", answer, false, at)
-      world.items += userItem("${world.id}-ui-$turn", world.id, run, user, prompt, world.items.size + 1L, at)
-      world.items += assistantItem("${world.id}-ai-$turn", world.id, run, assistant, answer, world.items.size + 1L, at, streaming = false)
-      world.updatedAt = at
-      world.askedAt = at
-      world.lastText = answer
-    }
-    world.lastVisitedAt = if (world.id in UNREAD) time((turns - 1).toLong() * 60_000) else world.updatedAt
+    val seeded =
+      if (answers === ANSWERS) seededCache.computeIfAbsent(world.id to turns) { buildSeeded(world.id, turns, ANSWERS) }
+      else buildSeeded(world.id, turns, answers)
+    world.runs.addAll(seeded.runs)
+    world.messages.addAll(seeded.messages)
+    world.items.addAll(seeded.items)
+    world.updatedAt = seeded.updatedAt
+    world.askedAt = seeded.askedAt
+    world.lastText = seeded.lastText
+    world.lastVisitedAt = seeded.lastVisitedAt
     world.sequence = ++sequence
     world.base = world.sequence
   }
@@ -973,6 +967,45 @@ class FakeWorld(
     private const val LIVE_OFFSET_MS = 40L * 24 * 3_600_000
     private val BASE_TIME: String = time(0)
     private val EMPTY = JsonArray(emptyList())
+
+    private class Seeded(
+      val runs: List<JsonObject>,
+      val messages: List<JsonObject>,
+      val items: List<JsonObject>,
+      val updatedAt: String,
+      val askedAt: String,
+      val lastText: String,
+      val lastVisitedAt: String?,
+    )
+
+    private val seededCache = ConcurrentHashMap<Pair<String, Int>, Seeded>()
+
+    private fun buildSeeded(worldId: String, turns: Int, answers: List<String>): Seeded {
+      val runs = ArrayList<JsonObject>(turns)
+      val messages = ArrayList<JsonObject>(turns * 2)
+      val items = ArrayList<JsonObject>(turns * 2)
+      var updatedAt = BASE_TIME
+      var askedAt = BASE_TIME
+      var lastText = ""
+      for (turn in 1..turns) {
+        val at = time(turn.toLong() * 60_000)
+        val run = "$worldId-run-$turn"
+        val user = "$worldId-um-$turn"
+        val assistant = "$worldId-am-$turn"
+        val prompt = PROMPTS[(turn + worldId.length) % PROMPTS.size]
+        val answer = answers[(turn * 7 + worldId.length) % answers.size]
+        runs += run(run, worldId, turn.toLong(), "completed", at, user, at)
+        messages += message(user, worldId, run, "user", prompt, false, at)
+        messages += message(assistant, worldId, run, "assistant", answer, false, at)
+        items += userItem("$worldId-ui-$turn", worldId, run, user, prompt, items.size + 1L, at)
+        items += assistantItem("$worldId-ai-$turn", worldId, run, assistant, answer, items.size + 1L, at, streaming = false)
+        updatedAt = at
+        askedAt = at
+        lastText = answer
+      }
+      val lastVisitedAt = if (worldId in UNREAD) time((turns - 1).toLong() * 60_000) else updatedAt
+      return Seeded(runs, messages, items, updatedAt, askedAt, lastText, lastVisitedAt)
+    }
 
     private const val REPLY =
       "Here is what changed. The list now keeps its scroll anchor while new rows arrive, the composer holds its draft across a restart, " +

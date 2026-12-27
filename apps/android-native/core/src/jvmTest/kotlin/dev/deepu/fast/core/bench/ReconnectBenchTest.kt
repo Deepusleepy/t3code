@@ -9,6 +9,7 @@ import dev.deepu.fast.core.testing.Golden
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -123,7 +124,7 @@ class ReconnectBenchTest {
     vault: MemoryVault,
   ): Sample = runBlocking {
     proxy.awaitNoSockets()
-    server.awaitIdle()
+    server.awaitDrained()
     proxy.resetStats()
     server.resetStats()
     sqlite.reset()
@@ -161,17 +162,25 @@ class ReconnectBenchTest {
       val vaultLegacy = MemoryVault()
       val vaultDigest = MemoryVault()
       var label = "Studio Mac"
-      fun fullConfig() = realisticConfig(server.environmentId, label, includeCatalogs = true, compactProfiles = false)
+      val configCache = ConcurrentHashMap<Triple<String, Boolean, Boolean>, JsonObject>()
+      val digestCache = ConcurrentHashMap<Pair<String, Boolean>, String>()
+      fun cachedConfig(includeCatalogs: Boolean, compactProfiles: Boolean): JsonObject =
+        configCache.computeIfAbsent(Triple(label, includeCatalogs, compactProfiles)) {
+          realisticConfig(server.environmentId, label, includeCatalogs = includeCatalogs, compactProfiles = compactProfiles)
+        }
+      fun fullConfig() = cachedConfig(includeCatalogs = true, compactProfiles = false)
       fun compactSnapshotEvent(req: JsonObject): JsonObject {
         val omitCatalogs = req.bool("workspaceSnapshotsOnDemand") == true && req.bool("providerCatalogsOnDemand") == true && req.bool("providerCatalogDigests") == true
         val useProfiles = req.bool("modelCapabilityProfiles") == true
-        val canonical = realisticConfig(server.environmentId, label, includeCatalogs = !omitCatalogs, compactProfiles = false)
-        val digest = ConfigDigest.ofConfigJson(canonical.toString())
+        val digest =
+          digestCache.computeIfAbsent(label to omitCatalogs) {
+            checkNotNull(ConfigDigest.ofConfigJson(cachedConfig(includeCatalogs = !omitCatalogs, compactProfiles = false).toString()))
+          }
         val known = req.string("knownConfigDigest")
         if (known != null && known == digest) {
           return JsonObject(mapOf("version" to JsonPrimitive(1), "type" to JsonPrimitive("snapshotUnchanged")))
         }
-        val wireCfg = realisticConfig(server.environmentId, label, includeCatalogs = !omitCatalogs, compactProfiles = useProfiles)
+        val wireCfg = cachedConfig(includeCatalogs = !omitCatalogs, compactProfiles = useProfiles)
         return JsonObject(
           mapOf(
             "version" to JsonPrimitive(1),
@@ -255,17 +264,6 @@ class ReconnectBenchTest {
       }
     }
   }
-
-  private data class StaleReopenSample(
-    val paintMs: Double,
-    val liveMs: Double,
-    val cpuMs: Double,
-    val sqlMs: Double,
-    val sqlReads: Long,
-    val txBytes: Long,
-    val rxBytes: Long,
-    val allocKb: Double,
-  )
 
   private companion object {
     val NON_CLIENT =

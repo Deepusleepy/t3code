@@ -124,7 +124,7 @@ class CoreTokenPerfTest {
     check(workers.size == pools.size) { "every engine thread must exist before allocation is sampled" }
     val dispatchers = pools.mapValues { it.value.asCoroutineDispatcher() }
     val scope = CoroutineScope(SupervisorJob())
-    val host = DirectHost(HeavyThread.conversation(TURNS))
+    val host = DirectHost(CONVERSATION)
     val driver = CountingDriver()
     val errors = CopyOnWriteArrayList<Throwable>()
     val faults = CopyOnWriteArrayList<StreamFault>()
@@ -318,5 +318,6 @@ class CoreTokenPerfTest {
     const val REPORTED_PACE_NS = 500_000L
     val CONFIG: JsonObject =
       json("""{"environment":{"serverVersion":"0.9.0","databaseMigration":31,"capabilities":{}},"threadResumeCompletionMarker":true,"shellResumeCompletionMarker":true}""")
+    val CONVERSATION: JsonObject by lazy { HeavyThread.conversation(TURNS) }
   }
 }

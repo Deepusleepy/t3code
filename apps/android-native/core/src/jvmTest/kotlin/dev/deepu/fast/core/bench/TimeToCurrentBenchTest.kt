@@ -69,7 +69,7 @@ class TimeToCurrentBenchTest {
   @Test
   fun measureTimeToCurrent() {
     val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
-    runBlocking { suite(NetworkProfile.WifiLan, record = false) }
+    if (rounds > 1) runBlocking { suite(NetworkProfile.WifiLan, record = false) }
     val networks = if (System.getProperty("fast.benchSlow") == "true") listOf(NetworkProfile.Slow) else listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)
     repeat(rounds) { for (profile in networks) runBlocking { suite(profile, record = true) } }
     val report = report(rounds)
@@ -199,6 +199,8 @@ class TimeToCurrentBenchTest {
 
   private suspend fun compareWithFresh(settled: ThreadModel, stopped: ThreadModel, list: List<ThreadListRow>, host: Host, name: String) {
     val dir = Files.createTempDirectory("fast-ttc-fresh").toFile()
+    val simulatedLatency = host.server.simulateHostLatency
+    host.server.simulateHostLatency = false
     try {
       BenchClient(BundledSQLiteDriver(), dir, MemoryVault(), "http://127.0.0.1:${host.server.port}/pair#token=BENCHCODE", 0).use { fresh ->
         fresh.start(paired = false)
@@ -217,6 +219,7 @@ class TimeToCurrentBenchTest {
         if (missing.isNotEmpty() || extra != 0) failures += "$name: ${missing.size} of ${wantedList.size} list rows of a fresh client are missing or differ, first ${missing.firstOrNull()}, and $extra others are shown"
       }
     } finally {
+      host.server.simulateHostLatency = simulatedLatency
       dir.deleteRecursively()
     }
   }

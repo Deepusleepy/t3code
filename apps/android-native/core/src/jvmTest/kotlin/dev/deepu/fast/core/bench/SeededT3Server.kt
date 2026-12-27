@@ -206,6 +206,14 @@ class SeededT3Server(
     }
   }
 
+  fun awaitDrained() {
+    val deadline = System.nanoTime() + 15_000_000_000L
+    while (connections.isNotEmpty() || framesInHand.get() > 0) {
+      check(System.nanoTime() < deadline) { "the server is still busy: ${connections.size} connections, ${framesInHand.get()} frames in hand" }
+      Thread.sleep(5)
+    }
+  }
+
   private fun counter() = AtomicLong(0).also(counters::add)
 
   fun resetStats() {
@@ -577,6 +585,29 @@ class SeededT3Server(
   }
 
   private fun seedHeavyDataset() {
+    cachedDataset?.let { cached ->
+      projects.putAll(cached.projects)
+      activeThreads.putAll(cached.activeThreads)
+      archivedThreads.putAll(cached.archivedThreads)
+      for ((id, t) in cached.threadData) {
+        threadData[id] =
+          SeededThread(
+            id = t.id,
+            projectId = t.projectId,
+            title = t.title,
+            sequence = t.sequence,
+            runs = ArrayList(t.runs),
+            messages = ArrayList(t.messages),
+            subagents = ArrayList(t.subagents),
+            runtimeRequests = ArrayList(t.runtimeRequests),
+            turnItems = ArrayList(t.turnItems),
+            eventLog = ArrayList(),
+            updatedAt = t.updatedAt,
+            lastVisitedAt = t.lastVisitedAt,
+          )
+      }
+      return
+    }
     val baseMs = 1_765_700_000_000L
     for (p in 1..6) {
       val pid = "proj-$p"
@@ -732,6 +763,28 @@ class SeededT3Server(
       val turns = if (i <= 10) 5 else 2
       threadData[tid] = buildSeededThread(tid, "proj-${(i % 6) + 1}", "Active task #$i implementing feature module", turns = turns, toolsPerTurn = 4, reasoningPerTurn = 1, reasoningBytes = 800, subagentsPerTurn = 0, lastTurnHeavy = false)
     }
+    cachedDataset =
+      SeededDataset(
+        projects = LinkedHashMap(projects),
+        activeThreads = LinkedHashMap(activeThreads),
+        archivedThreads = LinkedHashMap(archivedThreads),
+        threadData =
+          threadData.mapValuesTo(LinkedHashMap()) { (_, t) ->
+            SeededThreadTemplate(
+              id = t.id,
+              projectId = t.projectId,
+              title = t.title,
+              sequence = t.sequence,
+              runs = t.runs.toList(),
+              messages = t.messages.toList(),
+              subagents = t.subagents.toList(),
+              runtimeRequests = t.runtimeRequests.toList(),
+              turnItems = t.turnItems.toList(),
+              updatedAt = t.updatedAt,
+              lastVisitedAt = t.lastVisitedAt,
+            )
+          },
+      )
   }
 
   private fun variedText(seed: Int, targetChars: Int): String {
@@ -2203,6 +2256,29 @@ class SeededT3Server(
     /** After every seeded activity, which ends near 11:26, and before the first mutation at 12:00. */
     const val READ_VISIT = "2025-12-15T11:50:00.000Z"
     private val ISO: java.time.format.DateTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC)
+
+    private class SeededThreadTemplate(
+      val id: String,
+      val projectId: String,
+      val title: String,
+      val sequence: Long,
+      val runs: List<JsonObject>,
+      val messages: List<JsonObject>,
+      val subagents: List<JsonObject>,
+      val runtimeRequests: List<JsonObject>,
+      val turnItems: List<JsonObject>,
+      val updatedAt: String,
+      val lastVisitedAt: String?,
+    )
+
+    private class SeededDataset(
+      val projects: Map<String, JsonObject>,
+      val activeThreads: Map<String, JsonObject>,
+      val archivedThreads: Map<String, JsonObject>,
+      val threadData: Map<String, SeededThreadTemplate>,
+    )
+
+    @Volatile private var cachedDataset: SeededDataset? = null
   }
 
   override fun close() {

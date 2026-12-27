@@ -9,3 +9,5 @@ import platform.Foundation.stringWithContentsOfFile
 @OptIn(ExperimentalForeignApi::class)
 actual fun readTestResource(path: String): String =
   requireNotNull(NSString.stringWithContentsOfFile("${NSBundle.mainBundle.resourcePath}/$path", NSUTF8StringEncoding, null)) { "missing test resource $path" }
+
+internal actual fun <K : Any, V : Any> goldenCache(): MutableMap<K, V> = HashMap()

@@ -27,12 +27,10 @@ class EvidenceTest {
 
   private fun ClientRequest.fields(vararg names: String) = names.map { payload[it]?.jsonPrimitive?.content }
 
-  private fun success(json: String) = Reply.Success(Json.parseToJsonElement(json))
-
   @Test
   fun aCommandsOutputIsAskedForOnceWhenItsRowOpensAndNeverBefore() = runTest {
     val rig = CoreRig(this)
-    rig.host.onCall(ITEM) { success("""{"item":{"id":"c1","type":"command_execution","status":"failed","updatedAt":"1970-01-01T00:00:01.000Z","input":"make","output":"no rule to make target"}}""") }
+    rig.host.onCall(ITEM) { Reply.Success(Json.parseToJsonElement("""{"item":{"id":"c1","type":"command_execution","status":"failed","updatedAt":"1970-01-01T00:00:01.000Z","input":"make","output":"no rule to make target"}}""")) }
     rig.start()
     rig.pair()
     val ref = rig.ref(0)
