@@ -12,7 +12,7 @@ import java.nio.file.Files
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 
-class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver()) : SQLiteDriver {
+class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver(), private val fastSync: Boolean = false) : SQLiteDriver {
   val opens = HashMap<String, Int>()
   val closes = HashMap<String, Int>()
   var writes = 0
@@ -47,7 +47,13 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
       }
 
       override fun prepare(sql: String): SQLiteStatement {
-        val statement = connection.prepare(sql)
+        val actualSql =
+          if (fastSync && (sql.equals("PRAGMA synchronous=FULL", ignoreCase = true) || sql.equals("PRAGMA synchronous=NORMAL", ignoreCase = true))) {
+            "PRAGMA synchronous=OFF"
+          } else {
+            sql
+          }
+        val statement = connection.prepare(actualSql)
         val verb = sql.trimStart().substringBefore(' ').uppercase()
         val isWrite = writeVerbs.any { verb == it }
         return object : SQLiteStatement by statement {
