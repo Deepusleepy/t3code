@@ -11,6 +11,7 @@ import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.ListProperty
+import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
@@ -26,9 +27,12 @@ import org.w3c.dom.Element
  * the license texts and NOTICE files found inside the libraries, and the app's own license. Records
  * are split by U+001E and fields by U+001F. A shipped library that declares no license fails the build.
  */
+@CacheableTask
 abstract class LicensesTask : DefaultTask() {
   /** [locatedModules] of the shipped runtime classpath. */
   @get:Internal abstract val libraries: ListProperty<String>
+
+  @get:Input abstract val libraryCoordinates: ListProperty<String>
 
   @get:InputFiles
   @get:PathSensitive(PathSensitivity.NAME_ONLY)
@@ -153,3 +157,7 @@ fun locatedModules(found: Set<ResolvedArtifactResult>): List<String> =
 /** The POM coordinates of each Maven module artifact in [found]. */
 fun pomCoordinates(found: Set<ResolvedArtifactResult>): List<String> =
   found.mapNotNull { artifact -> (artifact.id.componentIdentifier as? ModuleComponentIdentifier)?.let { "${it.group}:${it.module}:${it.version}@pom" } }
+
+/** Sorted `group:name:version` coordinates of each Maven module artifact in [found] for relocatable build cache keys. */
+fun sortedCoordinates(found: Set<ResolvedArtifactResult>): List<String> =
+  found.mapNotNull { artifact -> (artifact.id.componentIdentifier as? ModuleComponentIdentifier)?.let { "${it.group}:${it.module}:${it.version}" } }.distinct().sorted()
