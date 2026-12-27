@@ -4,7 +4,6 @@ import dev.deepu.fast.core.engine.ConfigDigest
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import java.time.Instant
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -218,58 +217,23 @@ class FakeWorld(
   fun itemCount(threadId: String): Int = synchronized(this) { threads.getValue(threadId).items.size }
 
   private fun seed(world: World, turns: Int) {
-    if (answers === ANSWERS) {
-      val cached =
-        SEEDED_CACHE.computeIfAbsent(world.id to turns) {
-          val runs = ArrayList<JsonObject>(turns)
-          val messages = ArrayList<JsonObject>(turns * 2)
-          val items = ArrayList<JsonObject>(turns * 2)
-          var updatedAt = BASE_TIME
-          var lastText = ""
-          for (turn in 1..turns) {
-            val at = time(turn.toLong() * 60_000)
-            val run = "${world.id}-run-$turn"
-            val user = "${world.id}-um-$turn"
-            val assistant = "${world.id}-am-$turn"
-            val prompt = PROMPTS[(turn + world.id.length) % PROMPTS.size]
-            val answer = ANSWERS[(turn * 7 + world.id.length) % ANSWERS.size]
-            runs += run(run, world.id, turn.toLong(), "completed", at, user, at)
-            messages += message(user, world.id, run, "user", prompt, false, at)
-            messages += message(assistant, world.id, run, "assistant", answer, false, at)
-            items += userItem("${world.id}-ui-$turn", world.id, run, user, prompt, items.size + 1L, at)
-            items += assistantItem("${world.id}-ai-$turn", world.id, run, assistant, answer, items.size + 1L, at, streaming = false)
-            updatedAt = at
-            lastText = answer
-          }
-          val lastVisitedAt = if (world.id in UNREAD) time((turns - 1).toLong() * 60_000) else updatedAt
-          SeededThread(runs, messages, items, updatedAt, lastText, lastVisitedAt)
-        }
-      world.runs.addAll(cached.runs)
-      world.messages.addAll(cached.messages)
-      world.items.addAll(cached.items)
-      world.updatedAt = cached.updatedAt
-      world.askedAt = cached.updatedAt
-      world.lastText = cached.lastText
-      world.lastVisitedAt = cached.lastVisitedAt
-    } else {
-      for (turn in 1..turns) {
-        val at = time(turn.toLong() * 60_000)
-        val run = "${world.id}-run-$turn"
-        val user = "${world.id}-um-$turn"
-        val assistant = "${world.id}-am-$turn"
-        val prompt = PROMPTS[(turn + world.id.length) % PROMPTS.size]
-        val answer = answers[(turn * 7 + world.id.length) % answers.size]
-        world.runs += run(run, world.id, turn.toLong(), "completed", at, user, at)
-        world.messages += message(user, world.id, run, "user", prompt, false, at)
-        world.messages += message(assistant, world.id, run, "assistant", answer, false, at)
-        world.items += userItem("${world.id}-ui-$turn", world.id, run, user, prompt, world.items.size + 1L, at)
-        world.items += assistantItem("${world.id}-ai-$turn", world.id, run, assistant, answer, world.items.size + 1L, at, streaming = false)
-        world.updatedAt = at
-        world.askedAt = at
-        world.lastText = answer
-      }
-      world.lastVisitedAt = if (world.id in UNREAD) time((turns - 1).toLong() * 60_000) else world.updatedAt
+    for (turn in 1..turns) {
+      val at = time(turn.toLong() * 60_000)
+      val run = "${world.id}-run-$turn"
+      val user = "${world.id}-um-$turn"
+      val assistant = "${world.id}-am-$turn"
+      val prompt = PROMPTS[(turn + world.id.length) % PROMPTS.size]
+      val answer = answers[(turn * 7 + world.id.length) % answers.size]
+      world.runs += run(run, world.id, turn.toLong(), "completed", at, user, at)
+      world.messages += message(user, world.id, run, "user", prompt, false, at)
+      world.messages += message(assistant, world.id, run, "assistant", answer, false, at)
+      world.items += userItem("${world.id}-ui-$turn", world.id, run, user, prompt, world.items.size + 1L, at)
+      world.items += assistantItem("${world.id}-ai-$turn", world.id, run, assistant, answer, world.items.size + 1L, at, streaming = false)
+      world.updatedAt = at
+      world.askedAt = at
+      world.lastText = answer
     }
+    world.lastVisitedAt = if (world.id in UNREAD) time((turns - 1).toLong() * 60_000) else world.updatedAt
     world.sequence = ++sequence
     world.base = world.sequence
   }
@@ -985,17 +949,6 @@ class FakeWorld(
   private fun now(): String = time(LIVE_OFFSET_MS + ++clock * 1_000)
 
   companion object {
-    private class SeededThread(
-      val runs: List<JsonObject>,
-      val messages: List<JsonObject>,
-      val items: List<JsonObject>,
-      val updatedAt: String,
-      val lastText: String,
-      val lastVisitedAt: String?,
-    )
-
-    private val SEEDED_CACHE = ConcurrentHashMap<Pair<String, Int>, SeededThread>()
-
     const val ENVIRONMENT = "fake-env"
     const val LABEL = "Fake host"
     const val ORIGIN = "http://fake.t3.local"
