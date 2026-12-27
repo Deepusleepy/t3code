@@ -49,6 +49,8 @@ internal suspend fun TestScope.paired(): CoreRig {
   return rig
 }
 
+internal const val DEFAULT_WALL_AHEAD_MS = 1_765_780_000_000L + 41L * 24 * 3_600_000
+
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope)) {
   val temp = TempStorage()
@@ -64,7 +66,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   var ahead = AheadLimits()
   var blobs: Blobs = Blobs.NONE
   var appBuild = "build-1"
-  var wallAheadMs = 1_765_780_000_000L + 41L * 24 * 3_600_000
+  var wallAheadMs = DEFAULT_WALL_AHEAD_MS
   private val dispatcher = StandardTestDispatcher(test.testScheduler)
   val pool = CountedDispatcher(dispatcher)
   val turns = HeldDispatcher(pool)

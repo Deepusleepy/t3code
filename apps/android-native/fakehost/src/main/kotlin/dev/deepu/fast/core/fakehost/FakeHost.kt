@@ -8,7 +8,6 @@ import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +51,7 @@ fun interface StreamHandler {
  * exit follows the last acknowledgement.
  */
 class HostStream internal constructor(val request: ClientRequest, private val connection: FakeHost.Connection, private val shape: (List<JsonElement>) -> List<JsonElement>) {
-  var open = true
+  @Volatile var open = true
     private set
 
   var acks = 0
@@ -255,7 +254,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
 
     @Volatile private var ended = false
     private val link = slowLink?.invoke()
-    private val subscriptions = ConcurrentHashMap<String, HostStream>()
+    private val subscriptions = HashMap<String, HostStream>()
 
     internal fun accept() {
       synchronized(this) {
@@ -345,8 +344,8 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
       val requestId = (frame["requestId"] as? JsonPrimitive)?.content
       when ((frame["_tag"] as? JsonPrimitive)?.content) {
         "Ping" -> send(null, "Pong", HostWire.PONG)
-        "Ack" -> subscriptions[requestId]?.acknowledged()
-        "Interrupt" -> subscriptions.remove(requestId)?.interrupted()
+        "Ack" -> synchronized(this) { subscriptions[requestId] }?.acknowledged()
+        "Interrupt" -> synchronized(this) { subscriptions.remove(requestId) }?.interrupted()
         "Request" -> request(frame)
       }
     }
@@ -365,19 +364,11 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
             else -> { values -> values }
           }
         val host = HostStream(request, this, shape)
-        val registered =
-          synchronized(this) {
-            if (ended) false
-            else {
-              subscriptions[id] = host
-              true
-            }
-          }
-        if (!registered) {
-          host.interrupted()
-          return
+        synchronized(this) {
+          if (!open) return
+          subscriptions[id] = host
         }
-        stream.open(host)
+        if (host.open) stream.open(host)
         return
       }
       when (val reply = calls[tag]?.handle(request) ?: Reply.Die("Unknown request tag: $tag")) {

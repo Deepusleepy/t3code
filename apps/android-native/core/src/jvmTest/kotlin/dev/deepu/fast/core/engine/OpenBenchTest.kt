@@ -204,22 +204,19 @@ class OpenBenchTest {
       val rows = ids.mapIndexed { index, id -> row(id, LISTED_AT, minute = 59 - index, works = index < WORKING).getValue("thread") }
       rig.shell.snapshot = JsonObject(rig.shell.snapshot + ("snapshot" to JsonObject(list + mapOf("snapshotSequence" to JsonPrimitive(LISTED_AT), "threads" to JsonArray(rows)))))
       for (id in ids) {
-        val template = THREAD_TEMPLATES.getValue(id)
-        rig.threads[id.value] =
-          HostThread(id, template.base).apply {
-            answerSubscribe = { stream ->
-              val after = stream.request.payload.long("afterSequence")
-              val missed = events.getValue(id).filter { it.long("sequence")!! > (after ?: 0) }
-              val whole = after == null || missed.size > REPLAYED
-              read(stream, if (whole) host.snapshotMs else RESUME_MS) {
-                if (whole) wholes++ else catchUps++
-                val now = events.getValue(id)
-                stream.emit((if (whole) template.fullPrefix + now else now.filter { it.long("sequence")!! > after!! }) + HostWire.threadSynchronized)
-                open += id to stream
-              }
-              true
-            }
+        val template = TEMPLATES.getValue(id)
+        rig.thread(template.seed).answerSubscribe = { stream ->
+          val after = stream.request.payload.long("afterSequence")
+          val missed = events.getValue(id).filter { it.long("sequence")!! > (after ?: 0) }
+          val whole = after == null || missed.size > REPLAYED
+          read(stream, if (whole) host.snapshotMs else RESUME_MS) {
+            if (whole) wholes++ else catchUps++
+            val now = events.getValue(id)
+            stream.emit((if (whole) template.prefix + now else now.filter { it.long("sequence")!! > after!! }) + HostWire.threadSynchronized)
+            open += id to stream
           }
+          true
+        }
       }
       for (worker in 0 until WORKING) test.backgroundScope.launch {
         delay(phaseMs + worker * EVENT_MS / WORKING)
@@ -260,8 +257,8 @@ class OpenBenchTest {
       val made = events.getValue(id)
       val at = ++sequence
       val says = made.size % 6 == 5
-      val template = THREAD_TEMPLATES.getValue(id)
-      val golden = if (says) template.saysEvent else template.otherEvent
+      val template = TEMPLATES.getValue(id)
+      val golden = if (says) template.says else template.other
       val event = golden.obj("event")!!
       val item = JsonObject(event.obj("payload")!! + mapOf("id" to JsonPrimitive("i$at"), "ordinal" to JsonPrimitive(1_000 + at)) + if (says) mapOf("messageId" to JsonPrimitive("m$at"), "text" to JsonPrimitive("Step $at")) else emptyMap())
       val value = JsonObject(golden + mapOf("sequence" to JsonPrimitive(at), "event" to JsonObject(event + mapOf("id" to JsonPrimitive("e$at"), "payload" to item))))
@@ -320,15 +317,15 @@ class OpenBenchTest {
         "settledAt" to JsonNull,
         "pendingRuntimeRequest" to JsonNull,
       )
-    return JsonObject(SHELL_ROW_GOLDEN + ("thread" to JsonObject(SHELL_ROW_THREAD + changed))).at(at)
+    return JsonObject(SHELL_ROW + ("thread" to JsonObject(SHELL_ROW.obj("thread")!! + changed))).at(at)
   }
 
-  private class ThreadTemplate(
-    val base: JsonObject,
-    val fullPrefix: List<JsonObject>,
-    val saysEvent: JsonObject,
-    val otherEvent: JsonObject,
-  )
+  private class Template(trace: Trace, id: ThreadId) {
+    val seed = ThreadSeed(trace, 60, id)
+    val prefix = listOf(seed.snapshot) + seed.events
+    val says = seed.events.single { it.long("sequence") == 43L }
+    val other = seed.events.single { it.long("sequence") == 49L }
+  }
 
   private companion object {
     val LAN = Net("LAN", oneWayMs = 6)
@@ -354,25 +351,7 @@ class OpenBenchTest {
     const val LIFTED_MS = 80L
 
     val THREAD_IDS = List(THREADS) { ThreadId("a${it + 1}") }
-    val SHELL_ROW_GOLDEN: JsonObject by lazy { Golden.values("shell/thread-updated").first() }
-    val SHELL_ROW_THREAD: JsonObject by lazy { SHELL_ROW_GOLDEN.obj("thread")!! }
-    val THREAD_TEMPLATES: Map<ThreadId, ThreadTemplate> by lazy {
-      val lifecycle = Trace("lifecycle")
-      val baseText = lifecycle.snapshot.toString()
-      val beforeTexts = lifecycle.through(60).map { it.toString() }
-      val saysText = lifecycle.event(43).toString()
-      val otherText = lifecycle.event(49).toString()
-      THREAD_IDS.associateWith { id ->
-        val replacement = "\"${id.value}\""
-        val base = json(baseText.replace("\"t1\"", replacement))
-        val before = beforeTexts.map { json(it.replace("\"t1\"", replacement)) }
-        ThreadTemplate(
-          base = base,
-          fullPrefix = listOf(base) + before,
-          saysEvent = json(saysText.replace("\"t1\"", replacement)),
-          otherEvent = json(otherText.replace("\"t1\"", replacement)),
-        )
-      }
-    }
+    val SHELL_ROW = Golden.values("shell/thread-updated").first()
+    val TEMPLATES = Trace("lifecycle").let { trace -> THREAD_IDS.associateWith { Template(trace, it) } }
   }
 }

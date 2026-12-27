@@ -50,16 +50,12 @@ class SeenThenChangedTest {
     pass(60_000)
   }
 
-  private fun CoreRig.tomorrow() = tomorrowAt(wallAheadMs)
-
-  private fun tomorrowAt(nowMs: Long) = ThreadCommand.Snooze(nowMs + 24L * 3_600_000)
+  private fun tomorrow(nowMs: Long = DEFAULT_WALL_AHEAD_MS) = ThreadCommand.Snooze(nowMs + 24L * 3_600_000)
 
   private fun CoreRig.phases() = core.actions.value.actions.map { it.phase }
 
-  private fun cases(nowMs: Long = DEFAULT_WALL_AHEAD_MS): List<Pair<Case, ThreadCommand>> {
-    val tomorrow = tomorrowAt(nowMs)
-    return news.flatMap { case -> listOf(ThreadCommand.Settle, tomorrow, ThreadCommand.Archive).filterNot { it is ThreadCommand.Snooze && case.name == "another message of a guest" }.map { case to it } } + whileAtWork.map { it to tomorrow }
-  }
+  private fun cases(): List<Pair<Case, ThreadCommand>> =
+    news.flatMap { case -> listOf(ThreadCommand.Settle, tomorrow(), ThreadCommand.Archive).filterNot { it is ThreadCommand.Snooze && case.name == "another message of a guest" }.map { case to it } } + whileAtWork.map { it to tomorrow() }
 
   private val movedOn = ActionPhase.Failed(ActionFailure.MovedOn, null)
 
@@ -422,7 +418,7 @@ class SeenThenChangedTest {
         rig.pass()
         var silent = true
         rig.host.faults.drop { silent && it.tag == "Exit" && it.text.contains("\"sequence\"") }
-        val id = assertNotNull(rig.core.perform(ref, rig.tomorrow()))
+        val id = assertNotNull(rig.core.perform(ref, tomorrow(rig.wallAheadMs)))
         rig.pass(500)
         assertEquals(listOf("thread.snooze"), rig.sent(), told)
         rig.offline()
@@ -466,9 +462,5 @@ class SeenThenChangedTest {
     rig.pass(60_000)
     assertEquals(emptyList(), rig.sent())
     assertNull(rig.row(ref))
-  }
-
-  private companion object {
-    const val DEFAULT_WALL_AHEAD_MS = 1_765_780_000_000L + 41L * 24 * 3_600_000
   }
 }

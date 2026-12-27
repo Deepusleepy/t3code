@@ -61,6 +61,14 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+internal class ThreadSeed(trace: Trace, through: Long, val id: ThreadId) {
+  private fun renamed(value: JsonObject): JsonObject = if (id.value == "t1") value else json(value.toString().replace("\"t1\"", "\"${id.value}\""))
+
+  val snapshot = renamed(trace.snapshot)
+  val events = trace.through(through).map(::renamed)
+  val current = if (events.size == trace.events.size) renamed(trace.expected) else null
+}
+
 internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, private val shaped: Boolean = false) {
   val happened = ArrayList<JsonObject>()
 
@@ -405,14 +413,14 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     host.onHttp { request -> pages(request) }
   }
 
-  fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread {
-    fun renamed(value: JsonObject): JsonObject = if (id.value == "t1") value else json(value.toString().replace("\"t1\"", "\"${id.value}\""))
-    return HostThread(id, renamed(trace.snapshot), shaped).also { thread ->
-      for (event in trace.through(through)) thread.happened += renamed(event)
-      if (thread.happened.size == trace.events.size) thread.current = renamed(trace.expected)
-      threads[id.value] = thread
+  fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread = thread(ThreadSeed(trace, through, id), shaped)
+
+  fun thread(seed: ThreadSeed, shaped: Boolean = false): HostThread =
+    HostThread(seed.id, seed.snapshot, shaped).also { thread ->
+      thread.happened += seed.events
+      thread.current = seed.current
+      threads[seed.id.value] = thread
     }
-  }
 
   fun config(): JsonObject =
     json(

@@ -84,12 +84,16 @@ class FakeHostTest {
     val session = session(host)
     val plain = session.values("orchestration.subscribeThread", json("""{"threadId":"t1"}"""), 1)
     assertEquals(listOf<JsonElement>(snapshot), plain)
+    val unbounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true}"""), 1)
+    assertEquals(listOf<JsonElement>(snapshot), unbounded)
     val compact = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true,"requestCompletionMarker":true}"""), 2)
     val projection = (compact[0] as JsonObject)["projection"] as JsonObject
     assertEquals(JsonArray(listOf("t1", "p1", "r1", "a1", "i1", "m1").map(::JsonPrimitive)), (compact[0] as JsonObject)["ids"])
     assertEquals(json("""{"id":0,"projectId":1,"title":"x"}"""), projection["thread"])
     assertEquals(json("""{"id":4,"runId":2,"item":{"id":4,"messageId":5}}"""), (projection["turnItems"] as JsonArray)[0])
     assertEquals(HostWire.threadSynchronized, compact[1])
+    val bounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true}"""), 1)
+    assertEquals(compact.take(1), bounded)
     session.close()
   }
 
@@ -200,18 +204,6 @@ class FakeHostTest {
     val session = session(host)
     val replayed = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","requestCompletionMarker":true}"""), recorded.size)
     assertEquals(recorded, replayed)
-    session.close()
-  }
-
-  @Test
-  fun compactIdsApplyOnlyToABoundedSnapshot() = runTest {
-    val host = FakeHost(backgroundScope)
-    host.onStream("orchestration.subscribeThread") { it.emit(snapshot) }
-    val session = session(host)
-    val unbounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true}"""), 1)
-    assertEquals(listOf<JsonElement>(snapshot), unbounded)
-    val bounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true}"""), 1)
-    assertEquals(JsonArray(listOf("t1", "p1", "r1", "a1", "i1", "m1").map(::JsonPrimitive)), (bounded[0] as JsonObject)["ids"])
     session.close()
   }
 
