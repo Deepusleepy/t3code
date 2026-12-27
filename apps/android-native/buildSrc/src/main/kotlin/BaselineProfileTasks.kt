@@ -8,7 +8,6 @@ import org.gradle.api.file.RegularFile
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
-import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
@@ -22,7 +21,6 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 
-@CacheableTask
 abstract class VerifyNoPerfMarksTask : DefaultTask() {
   @get:InputFile
   @get:PathSensitive(PathSensitivity.NONE)
@@ -41,7 +39,6 @@ abstract class VerifyNoPerfMarksTask : DefaultTask() {
   }
 }
 
-@CacheableTask
 abstract class VerifyStartDexTask : DefaultTask() {
   @get:InputDirectory
   @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -64,7 +61,6 @@ abstract class VerifyStartDexTask : DefaultTask() {
   }
 }
 
-@CacheableTask
 abstract class VerifyBaselineProfileTask : DefaultTask() {
   @get:InputFiles
   @get:PathSensitive(PathSensitivity.RELATIVE)

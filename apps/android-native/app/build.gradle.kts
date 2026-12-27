@@ -50,9 +50,7 @@ android {
   }
   testOptions {
     unitTests.isIncludeAndroidResources = true
-    unitTests.all {
-      it.maxParallelForks = 2
-    }
+    unitTests.all { it.maxParallelForks = 2 }
   }
   kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
   androidResources {
@@ -153,7 +151,6 @@ val pruneReleaseBaselineProfile =
     bootClasspath.set(androidComponents.sdkComponents.bootClasspath)
     reportFile.set(layout.buildDirectory.file("intermediates/baseline_profile_verify/release-pruned.txt"))
     outputs.upToDateWhen { false }
-    outputs.cacheIf { false }
   }
 
 androidComponents {
@@ -200,7 +197,6 @@ androidComponents {
     licensePoms.dependencies.addAllLater(coordinates.map { all -> all.map(project.dependencies::create) })
     writeLicenses.configure {
       libraries.set(shipped.resolvedArtifacts.map(::locatedModules))
-      libraryCoordinates.set(shipped.resolvedArtifacts.map(::sortedCoordinates))
       libraryFiles.from(shipped.artifactFiles)
     }
   }
