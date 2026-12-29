@@ -14,6 +14,7 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RuntimeRequest
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter
@@ -31,8 +32,11 @@ sealed interface SendMode {
   /** A separate turn after the active one, never a steer. */
   data object Queue : SendMode
 
+  /** To the running agent, whatever run that is when it lands, or a turn of its own when none runs. */
+  data object SteerNow : SendMode
+
   /** Into the run the user saw. */
-  data class Steer(val run: RunId) : SendMode {
+  data class Steer(val run: RunId, val checkedOn: Long? = null) : SendMode {
     override val targetRun: RunId
       get() = run
   }
@@ -71,7 +75,8 @@ data class MessageShown(val messageId: MessageId, val text: String, val attachme
 sealed interface ControlCommand {
   val thread: ThreadId
 
-  data class Stop(override val thread: ThreadId, val run: RunId) : ControlCommand
+  /** [leftBehind]: [run] ended and what it left running is stopped, never the run itself. The wire form is the same. */
+  data class Stop(override val thread: ThreadId, val run: RunId, val leftBehind: Boolean = false) : ControlCommand
 
   data class Respond(override val thread: ThreadId, val request: RuntimeRequestId, val decision: ApprovalDecision, val feedback: String?) : ControlCommand
 
@@ -84,23 +89,33 @@ sealed interface ControlCommand {
 
   /** Takes [run] out of the queue before it starts. */
   data class CancelQueued(override val thread: ThreadId, val run: RunId) : ControlCommand
+
+  data class SendQueued(override val thread: ThreadId, val run: RunId, val into: RunId?) : ControlCommand
+
+  data class MoveQueued(override val thread: ThreadId, val run: RunId, val before: RunId?) : ControlCommand
+
+  /** Rewrites the queued [run]'s message. [attachments] are all it keeps; null leaves them as they are. */
+  data class EditQueued(override val thread: ThreadId, val run: RunId, val text: String, val attachments: List<AttachmentRef>?) : ControlCommand
 }
 
 internal data class ControlKey(val thread: ThreadId, val on: On, val target: String) {
-  enum class On { Run, Request, Queue, QueuedRun }
+  enum class On { Run, Background, Request, Queue, QueuedRun }
 
   val freedWhenSettled: Boolean
-    get() = on == On.Queue
+    get() = on == On.Queue || on == On.QueuedRun
 
   companion object {
     fun of(command: ControlCommand): ControlKey =
       when (command) {
-        is ControlCommand.Stop -> ControlKey(command.thread, On.Run, command.run.value)
+        is ControlCommand.Stop -> ControlKey(command.thread, if (command.leftBehind) On.Background else On.Run, command.run.value)
         is ControlCommand.Respond -> ControlKey(command.thread, On.Request, command.request.value)
         is ControlCommand.Answer -> ControlKey(command.thread, On.Request, command.request.value)
         is ControlCommand.Dismiss -> ControlKey(command.thread, On.Request, command.request.value)
         is ControlCommand.ResumeQueue -> ControlKey(command.thread, On.Queue, "")
         is ControlCommand.CancelQueued -> ControlKey(command.thread, On.QueuedRun, command.run.value)
+        is ControlCommand.SendQueued -> ControlKey(command.thread, On.QueuedRun, command.run.value)
+        is ControlCommand.MoveQueued -> ControlKey(command.thread, On.QueuedRun, command.run.value)
+        is ControlCommand.EditQueued -> ControlKey(command.thread, On.QueuedRun, command.run.value)
       }
   }
 }
@@ -187,6 +202,10 @@ object CommandWire {
           appendDispatchMode("start_immediately", null)
           append(",\"deliveryIntent\":\"auto\"")
         }
+        SendMode.SteerNow -> {
+          appendDispatchMode("start_immediately", null)
+          append(",\"deliveryIntent\":\"steer\"")
+        }
         SendMode.Queue -> {
           appendDispatchMode("queue_after_active", null)
           append(",\"explicitQueue\":true")
@@ -239,21 +258,53 @@ object CommandWire {
       is ControlCommand.ResumeQueue -> base("queue.resume", commandId, command.thread) {}
       is ControlCommand.CancelQueued ->
         base("queued-run.cancel", commandId, command.thread) {
-          append(",\"runId\":")
-          JsonWriter.quote(this, command.run.value)
+          appendMember("runId", command.run.value)
+        }
+      is ControlCommand.SendQueued ->
+        if (command.into == null) base("queued-run.start", commandId, command.thread) { appendMember("runId", command.run.value) }
+        else {
+          base("queued-message.promote-to-steer", commandId, command.thread) {
+            appendMember("queuedRunId", command.run.value)
+            appendMember("targetRunId", command.into.value)
+          }
+        }
+      is ControlCommand.MoveQueued ->
+        base("queued-run.reorder", commandId, command.thread) {
+          appendMember("runId", command.run.value)
+          if (command.before == null) append(",\"beforeRunId\":null") else appendMember("beforeRunId", command.before.value)
+        }
+      is ControlCommand.EditQueued ->
+        base("queued-run.edit", commandId, command.thread) {
+          appendMember("runId", command.run.value)
+          appendMember("text", command.text)
+          if (command.attachments != null) {
+            append(",\"attachments\":")
+            appendAttachments(command.attachments)
+          }
         }
     }
 
+  internal val SESSION_REDIRECT = Blob.adopt(byteArrayOf(2))
+  private val BACKGROUND_STOP = Blob.adopt(byteArrayOf(1))
+
+  internal fun stopContext(command: ControlCommand): Blob? =
+    if (command is ControlCommand.Stop && command.leftBehind) BACKGROUND_STOP else null
+
   /** A stored control, or null unless [control] writes exactly [payload] for it. */
-  internal fun readControl(payload: String, commandId: String): ControlCommand? =
+  internal fun readControl(payload: String, commandId: String, context: Blob? = null): ControlCommand? =
     try {
       val r = JsonReader(payload)
       val fields = HashMap<String, String>()
       var answers: Map<String, AnswerValue>? = null
+      var attachments: List<AttachmentRef>? = null
       r.beginObject()
       while (true) {
         val key = r.nextKeyString() ?: break
-        if (key == "answers") answers = readAnswers(r) else if (r.isString()) fields[key] = r.readString() else r.skipValue()
+        when (key) {
+          "answers" -> answers = readAnswers(r)
+          "attachments" -> attachments = readAttachments(r)
+          else -> if (r.isString()) fields[key] = r.readString() else r.skipValue()
+        }
       }
       val thread = ThreadId(fields["threadId"].orEmpty())
       val run = RunId(fields["runId"].orEmpty())
@@ -261,10 +312,14 @@ object CommandWire {
       val decision = ApprovalDecision.entries.firstOrNull { it.wire == fields["decision"] }
       val command =
         when (fields["type"]) {
-          "run.interrupt" -> ControlCommand.Stop(thread, run)
+          "run.interrupt" -> ControlCommand.Stop(thread, run, leftBehind = context == BACKGROUND_STOP)
           "thread.user-input.dismiss" -> ControlCommand.Dismiss(thread, request)
           "queue.resume" -> ControlCommand.ResumeQueue(thread)
           "queued-run.cancel" -> ControlCommand.CancelQueued(thread, run)
+          "queued-run.start" -> ControlCommand.SendQueued(thread, run, null)
+          "queued-message.promote-to-steer" -> ControlCommand.SendQueued(thread, RunId(fields["queuedRunId"].orEmpty()), RunId(fields["targetRunId"].orEmpty()))
+          "queued-run.reorder" -> ControlCommand.MoveQueued(thread, run, fields["beforeRunId"]?.let(::RunId))
+          "queued-run.edit" -> fields["text"]?.takeIf { it.isNotBlank() }?.let { ControlCommand.EditQueued(thread, run, it, attachments) }
           "runtime-request.respond" -> answers?.let { ControlCommand.Answer(thread, request, it) } ?: decision?.let { ControlCommand.Respond(thread, request, it, fields["feedback"]) }
           else -> null
         }
@@ -335,7 +390,12 @@ object CommandWire {
       val intoRun = run?.takeIf { deliveryIntent == null && explicitQueue == null }
       val mode =
         when (modeType) {
-          "start_immediately" -> SendMode.Auto.takeIf { run == null && deliveryIntent == "auto" && explicitQueue == null }
+          "start_immediately" -> when {
+            run != null || explicitQueue != null -> null
+            deliveryIntent == "auto" -> SendMode.Auto
+            deliveryIntent == "steer" -> SendMode.SteerNow
+            else -> null
+          }
           "queue_after_active" -> SendMode.Queue.takeIf { run == null && deliveryIntent == null && explicitQueue == true }
           "steer_active" -> intoRun?.let(SendMode::Steer)
           "restart_active" -> intoRun?.let(SendMode::Restart)
@@ -448,6 +508,11 @@ object CommandWire {
       rest()
       append('}')
     }
+
+  private fun StringBuilder.appendMember(name: String, value: String) {
+    append(",\"").append(name).append("\":")
+    JsonWriter.quote(this, value)
+  }
 
   private fun StringBuilder.appendDispatchMode(type: String, target: RunId?) {
     append("{\"type\":")

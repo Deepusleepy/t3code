@@ -255,7 +255,7 @@ internal class Inside(val atWork: Boolean, val delegatedAtWork: Boolean) {
       val open = ArrayDeque(listOf(thread.value))
       while (open.isNotEmpty()) for (child in below[open.removeFirst()].orEmpty()) if (child.id != thread && found.put(child.id.value, child) == null) open += child.id.value
       val delegated = below[thread.value].orEmpty().any { it.lineage.kind == LineageKind.Subagent && !it.createdByProvider && isAtWork(it) }
-      return Inside(found.values.any { isAtWork(it) || it.backgroundTaskCount > 0 }, delegated)
+      return Inside(found.values.any { isAtWork(it) || it.backgroundTasks.isNotEmpty() }, delegated)
     }
   }
 }

@@ -4,8 +4,13 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.ImageSlot
+import dev.deepu.fast.core.engine.CacheBasis
+import dev.deepu.fast.core.engine.OptInSet
 import dev.deepu.fast.core.engine.Residency
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.net.Blobs
@@ -23,6 +28,7 @@ import kotlinx.coroutines.async
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -216,11 +222,21 @@ class StorageTest {
   }
 
   @Test
-  fun everythingTheBuildOnThePhoneStoredIsStillThereAfterTheUpdate() = runTest {
+  fun upgradingFromVersion14KeepsUserDataAndReplacesOnlyTheOldCache() = runTest {
     val temp = TempStorage().also { it.holdsWhatThePhoneHolds() }
     val dispatcher = StandardTestDispatcher(testScheduler)
-    val startup = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher).also { it.first.close() }.second
+    val (user, previous) = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher)
+    assertTrue(previous.queuedEdits.isEmpty())
+    assertFalse(previous.queuesFollowUps)
+    val ref = ThreadRef(env, thread)
+    val edit = QueuedEdit(RunId("r1"), "New wording\n漢字", setOf("first", "third"))
+    user.keepQueuedEdit(ref, edit)
+    user.queuesFollowUps(true)
+    user.close()
     val storage = temp.open(backgroundScope, dispatcher)
+    val startup = storage.takeStartup()
+    assertEquals(mapOf(ref to edit), startup.queuedEdits)
+    assertTrue(startup.queuesFollowUps)
     val host = assertNotNull(storage.user.registration(env))
     assertEquals(listOf("Workshop PC", "Desk", "http://192.168.1.20:3773"), listOf(host.label, host.nickname, host.preferred))
     assertEquals(listOf("https://pc.example:3773", "http://192.168.1.20:3773"), host.routes)
@@ -242,11 +258,19 @@ class StorageTest {
     assertEquals(listOf("local-1"), storage.user.images(ImageSlot.Sent(env, "m-1")).map { it.id })
 
     val state = decodeSnapshot(Golden.json("trace/window").getValue("snapshot").toString())
-    assertEquals(Residency.paintTail(state), ModelBlobs.thread.decode(assertNotNull(storage.cache.paint(host.owner, thread))))
+    val list = (ShellReducer.reduce(null, shellValues("shell/snapshot").first()) as ShellReduction.Applied).state
+    val old = assertNotNull(storage.cache.resumeBase(host.owner, thread))
+    assertFailsWith<BlobFormatException> { ModelBlobs.thread.decode(old.resume) }
+    assertFailsWith<BlobFormatException> { ModelBlobs.thread.decode(assertNotNull(storage.cache.paint(host.owner, thread))) }
+    assertFailsWith<BlobFormatException> { ModelBlobs.shell.decode(assertNotNull(storage.cache.shell(host.owner)).state) }
+    val paint = Residency.paintTail(state)
+    storage.cache.submit(CacheChange.ThreadBase(host.owner, thread, 1, ModelBlobs.basis.encode(CacheBasis(host.owner, "test", null, OptInSet.None, ModelBlobs.FORMAT, 0)), state.cursor.value, ModelBlobs.thread.encode(paint), ModelBlobs.thread.encode(state)))
+    storage.cache.submit(CacheChange.Shell(host.owner, 2, null, ModelBlobs.shell.encode(list)))
+    storage.cache.flush()
+    assertEquals(paint, ModelBlobs.thread.decode(assertNotNull(storage.cache.paint(host.owner, thread))))
     val base = assertNotNull(storage.cache.resumeBase(host.owner, thread))
     assertEquals(state.cursor.value, base.seq)
     assertEquals(state, ModelBlobs.thread.decode(base.resume))
-    val list = (ShellReducer.reduce(null, shellValues("shell/snapshot").first()) as ShellReduction.Applied).state
     assertEquals(list, ModelBlobs.shell.decode(assertNotNull(storage.cache.shell(host.owner)).state))
     storage.close()
   }

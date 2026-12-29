@@ -28,6 +28,12 @@ import dev.deepu.fast.core.present.WorkAction
 import dev.deepu.fast.core.present.mayHaveLanded
 import dev.deepu.fast.core.runtime.ChildAnswer
 import kotlin.math.roundToLong
+import dev.deepu.fast.core.present.QueuedMessage
+import dev.deepu.fast.core.present.RunningWork
+import dev.deepu.fast.core.present.RunningKind
+import dev.deepu.fast.core.present.FollowUp
+import dev.deepu.fast.core.present.SendOffer
+import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.domain.RuntimeMode
 
@@ -314,7 +320,10 @@ object Words {
       DecisionSummary.Stop -> "Stop"
       DecisionSummary.Dismiss -> "Dismissed"
       DecisionSummary.ResumeQueue -> "Resume queue"
-      DecisionSummary.CancelQueued -> "Cancel queued message"
+      DecisionSummary.CancelQueued -> "Take out of the queue"
+      DecisionSummary.SendQueued -> "Send now"
+      DecisionSummary.MoveQueued -> "Move in the queue"
+      is DecisionSummary.EditQueued -> summary.text
       is DecisionSummary.Respond -> (summary.label ?: choice(summary.choice)) + (summary.feedback?.let { ": $it" } ?: "")
       is DecisionSummary.Answer -> summary.answers.joinToString("; ") { it.choices.joinToString(", ").ifEmpty { "No answer" } }
     }
@@ -327,7 +336,10 @@ object Words {
       ActionKind.Answer -> "Answer"
       ActionKind.Dismiss -> "Dismissal"
       ActionKind.ResumeQueue -> "Resume queue"
-      ActionKind.CancelQueued -> "Cancel queued message"
+      ActionKind.CancelQueued -> "Take out of the queue"
+      ActionKind.SendQueued -> "Send now"
+      ActionKind.MoveQueued -> "Move in the queue"
+      ActionKind.EditQueued -> "Edit of a queued message"
       ActionKind.Unreadable -> "Saved action this version can't read"
     }
 
@@ -363,11 +375,13 @@ object Words {
 
   fun refusal(refusal: Refusal): String =
     when (refusal) {
+      Refusal.Offline -> "Offline. Reconnect to change the queue."
       Refusal.NotCurrent -> "The thread changed; check it and try again"
       Refusal.ThreadDeleted -> "This thread was deleted"
       Refusal.Forbidden -> "No access to this thread"
       Refusal.RunEnded -> "The run already ended"
       Refusal.RunNotExecuting -> "The run is not running"
+      Refusal.AgentBusy -> "The agent is still stopping"
       Refusal.UnknownRequest -> "The host no longer has this request"
       Refusal.RequestClosed -> "This request was already answered"
       Refusal.RequestChanged -> "This request changed; check it again"
@@ -387,13 +401,62 @@ object Words {
     return if (queue.held) "Queue paused · $what" else what
   }
 
+  fun queuedLine(message: QueuedMessage): String = message.text.trim().substringBefore('\n').ifEmpty { if (message.images.size == 1) "1 photo" else if (message.images.isEmpty()) "Queued message" else "${message.images.size} photos" }
+
+  fun running(works: List<RunningWork>): String? {
+    if (works.isEmpty()) return null
+    works.singleOrNull()?.let { return it.label ?: runningKind(it.kind, 1) }
+    return RunningKind.entries.mapNotNull { kind -> works.count { it.kind == kind }.takeIf { it > 0 }?.let { runningKind(kind, it) } }.joinToString(" · ")
+  }
+
+  fun runningKind(kind: RunningKind, count: Int): String {
+    val one =
+      when (kind) {
+        RunningKind.Command -> "command"
+        RunningKind.Watch -> "watch"
+        RunningKind.Subagent -> "subagent"
+        RunningKind.Task -> "task"
+      }
+    return if (count == 1) "1 $one" else if (kind == RunningKind.Watch) "$count watches" else "$count ${one}s"
+  }
+
+  fun placeholder(composer: ComposerModel): String =
+    when (composer.offer) {
+      SendOffer.Send, SendOffer.Unavailable -> "Ask anything"
+      SendOffer.Steer -> "Steer or queue a follow-up"
+      SendOffer.Queue -> "Queue a follow-up"
+      SendOffer.Redirect -> "Type to decline and redirect"
+      SendOffer.Answer -> "Type your answer"
+    }
+
+  fun offer(offer: SendOffer): String =
+    when (offer) {
+      SendOffer.Send, SendOffer.Unavailable -> "Send"
+      SendOffer.Steer -> "Send to the agent now"
+      SendOffer.Queue -> "Send later"
+      SendOffer.Redirect -> "Decline and send"
+      SendOffer.Answer -> "Send as the answer"
+    }
+
+  fun offerDetail(offer: SendOffer): String? =
+    when (offer) {
+      SendOffer.Queue -> "It waits until the agent is done"
+      else -> null
+    }
+
+  fun followUp(followUp: FollowUp): String =
+    when (followUp) {
+      FollowUp.Steer -> "Messages go to it right away. Hold Send to queue one."
+      FollowUp.Queue -> "Messages wait until it is done. Hold Send to send one right away."
+    }
+
   fun forget(operation: OperationModel): String = if (operation.mayHaveLanded) "Forget" else "Discard"
 
   fun releases(count: Int): String = if (count == 1) "Sending also starts 1 paused message" else "Sending also starts $count paused messages"
 
   fun target(mode: SendMode, label: String?): String? =
     when (mode) {
-      SendMode.Auto -> null
+      SendMode.Auto, SendMode.SteerNow -> null
       SendMode.Queue -> "Queued"
       is SendMode.Steer -> "Steers " + (label ?: "the running reply")
       is SendMode.Restart -> "Restarts " + (label ?: "the running reply")

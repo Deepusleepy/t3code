@@ -1878,7 +1878,7 @@ private fun summary(id: ThreadId, project: ProjectId, instance: String, model: S
     pendingGuestMessageCount = 0,
     preview = null,
     latestUserMessageAt = Timestamp.None,
-    backgroundTaskCount = 0,
+    backgroundTasks = emptyList(),
     backgroundTaskNeedsUser = false,
     itemCount = 0,
     createdAt = updated,

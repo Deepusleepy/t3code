@@ -8,10 +8,15 @@ import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.MessageCommand
+import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
+import dev.deepu.fast.core.persist.NewSubmission
+import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.pair
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.testing.T1
@@ -120,6 +125,38 @@ class EngineGateTest {
     assertTrue(tapped.isCompleted, "the caller is still waiting")
     assertNotEquals(seen.shown, again.shown())
     assertEquals(0, rig.sent("runtime-request.respond"), "${tapped.await()}")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aNewApprovalDuringStoragePreventsTheSteerFromLeaving() = runTest {
+    val (rig, thread, lease) = current(through = 70)
+    val tapped = tapBehindStorage(rig, lease, ThreadIntent.Send("redirect", emptyList(), SendMode.Steer(r1), 2))
+    thread.happen(lifecycle.event(113))
+    rig.pass(100)
+    assertNotNull(lease.shown())
+    rig.disk.release()
+    rig.pass(2_000)
+    val operation = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(tapped.await()).result).operation.id
+    assertIs<ReceiptStatus.Withheld>(rig.engine.receipts.value[operation]?.status)
+    assertEquals(listOf<String?>("earlier"), rig.ledger.texts())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRestoredSteerWithARecordedAttemptDoesNotBypassANewApproval() = runTest {
+    val (rig, thread) = current(through = 70)
+    val id = OperationId("redirect")
+    val command = MessageCommand(T1, "Use staging", emptyList(), SendMode.Steer(r1))
+    val payload = CommandWire.message(command, "command", "message")
+    val grant = rig.storage.hold(rig.owner)
+    rig.storage.user.submit(NewSubmission(id, grant, T1, "message", command.text, 1, "command", payload, 1, firstAttemptAtMs = 1))
+    grant.release()
+    thread.happen(lifecycle.event(113))
+    rig.restart()
+    rig.pass(5_000)
+    assertEquals(ReceiptStatus.Unconfirmed(OverReason.RequestChanged), rig.engine.receipts.value[id]?.status)
+    assertEquals(0, rig.sent("message.dispatch"))
     rig.assertQuiet()
   }
 

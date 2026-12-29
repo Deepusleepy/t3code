@@ -5,11 +5,14 @@ import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.evidence.EvidenceHandle
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ApprovalChoice
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.QueueModel
@@ -21,8 +24,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * One open thread, bound to one engine for life. Nothing throws and nothing suspends; outcomes are
- * data in [model].
+ * One open thread, bound to one engine for life. Outcomes are data in [model].
  *
  * The newest handle of a thread owns its draft. Opening the thread again turns [send], [edit] and
  * [claim] on every earlier handle into no-ops for good ([send] and [claim] return null), even after
@@ -33,6 +35,8 @@ import kotlinx.coroutines.flow.StateFlow
 interface ThreadHandle {
   val ref: ThreadRef
   val model: StateFlow<ThreadModel>
+
+  val editing: StateFlow<QueuedEdit?>
 
   /** Goes up each time core holds text the field can take: the stored draft at open, a send that was not accepted, or older text a settled send no longer holds back. It never goes down. */
   val unclaimed: StateFlow<Int>
@@ -51,9 +55,21 @@ interface ThreadHandle {
   /**
    * A new operation. [text] is exactly what the field shows at the tap and [images] what the composer showed; either may be
    * empty, not both. Images go only to a host that takes uploads, never while more are being made ready, and only while they fit
-   * one message together. Null: nothing was taken, keep the field.
+   * one message together. Null: nothing was taken, keep the field. [offer] is one of [shown]'s, never [SendOffer.Answer], which
+   * is a [ThreadAction.Answer]. Use [redirect] for [SendOffer.Redirect]. With
+   * [keepsDraft] the text did not come from the field, so the stored draft stays as it is.
    */
-  fun send(text: String, shown: ComposerModel, images: List<LocalImage> = emptyList()): OperationId?
+  fun send(text: String, shown: ComposerModel, images: List<LocalImage> = emptyList(), offer: SendOffer = shown.offer, keepsDraft: Boolean = false): OperationId?
+
+  suspend fun redirect(text: String, shown: ComposerModel, card: ApprovalCard, images: List<LocalImage>, unchanged: () -> Boolean): Boolean
+
+  fun answerFromBox(action: ThreadAction.Answer, text: String): OperationId?
+
+  val returnedAnswers: StateFlow<Map<OperationId, String>>
+
+  fun dismissAnswer(id: OperationId)
+
+  fun recoverEdit(operation: OperationModel): Boolean
 
   /** A tap on a stop or a card. Core decides whether it is a new operation, the same one again, or nothing; the outcome shows in [model]. */
   fun act(action: ThreadAction)
@@ -66,6 +82,8 @@ interface ThreadHandle {
 
   /** The field's text, saved as the draft. */
   fun edit(text: String)
+
+  fun revise(edit: QueuedEdit?)
 
   /** Puts the text core holds after the last unsettled send in front of [field] and returns the new field text. Null: there was none, keep the field. Text older than an unsettled send waits for it, so the draft stays in the order it was written. */
   fun claim(field: String): String?
@@ -103,6 +121,12 @@ sealed interface ThreadAction {
 
   /** Takes [message] out of the queue before it starts. */
   class CancelQueued(val message: QueuedMessage) : ThreadAction
+
+  class SendQueued(val queue: QueueModel, val message: QueuedMessage) : ThreadAction
+
+  class MoveQueued(val message: QueuedMessage, val before: QueuedMessage?) : ThreadAction
+
+  class EditQueued(val message: QueuedMessage, val edit: QueuedEdit) : ThreadAction
 }
 
 private fun Map<String, AnswerValue>.snapshot(): Map<String, AnswerValue> =

@@ -2,6 +2,7 @@ package dev.deepu.fast.core.outbox
 
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
@@ -10,7 +11,7 @@ import dev.deepu.fast.core.net.RpcFailed
 import kotlinx.coroutines.Deferred
 
 sealed interface DispatchOutcome {
-  data object Accepted : DispatchOutcome
+  data class Accepted(val sequence: Seq = Seq.None) : DispatchOutcome
 
   /** The host proved it committed nothing, so the next attempt must be a new command. */
   data class Refused(val reason: String) : DispatchOutcome
@@ -37,7 +38,7 @@ sealed interface Departure {
    * run of the thread when a message from this device arrives; [pausedSeen] are the paused runs the composer showed when the
    * user sent it, or null once it may already have reached the host, when nothing it would start can hold it back.
    */
-  data class Message(override val thread: ThreadId, val run: RunId?, val pausedSeen: Set<RunId>? = emptySet()) : Departure
+  data class Message(override val thread: ThreadId, val run: RunId?, val pausedSeen: Set<RunId>? = emptySet(), val steer: Boolean = false) : Departure
 
   /** A stop or a decision. [shown] is the request as the user saw it when deciding; a stop names its run and has none. */
   data class Control(val command: ControlCommand, val shown: RequestShown?) : Departure {
@@ -116,6 +117,7 @@ enum class OverReason(val endsWhatItActedOn: Boolean) {
   UnknownRequest(true),
   RequestClosed(true),
   RequestChanged(false),
+  SessionChanged(false),
 
   /** A decision: the thread holds the request but not the card that says what it asks. */
   PromptNotShown(false),
@@ -126,8 +128,9 @@ enum class OverReason(val endsWhatItActedOn: Boolean) {
   /** A resume: nothing in the queue is held any more. */
   NothingHeld(true),
 
-  /** A cancel: the run left the queue, started or ended. */
   NotQueued(true),
+
+  AgentBusy(false),
 }
 
 sealed interface GateAnswer {
@@ -156,10 +159,9 @@ fun interface CommandPort {
   fun dispatch(payload: String): Deferred<DispatchOutcome>
 }
 
-internal inline fun dispatchOutcome(call: () -> Unit): DispatchOutcome =
+internal inline fun dispatchOutcome(call: () -> Seq): DispatchOutcome =
   try {
-    call()
-    DispatchOutcome.Accepted
+    DispatchOutcome.Accepted(call())
   } catch (notSent: RequestNotSent) {
     DispatchOutcome.NotSent
   } catch (lost: ConnectionLost) {

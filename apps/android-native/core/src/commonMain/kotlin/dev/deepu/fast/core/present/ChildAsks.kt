@@ -3,6 +3,7 @@ package dev.deepu.fast.core.present
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.BackgroundTask
 import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RequestKind
@@ -25,9 +26,9 @@ data class ParentLink(val ref: ThreadRef, val title: String, val kind: ChildKind
 
 /**
  * Where a thread sits among its relatives: the thread it lives inside, and the children below it that wait on the user.
- * A subagent its provider runs by itself takes no messages ([takesMessages] is false).
+ * A subagent its provider runs by itself takes no messages ([takesMessages] is false). [leftRunning] is what goes on after its last turn.
  */
-data class ThreadFamily(val parent: ParentLink?, val asking: List<AskingChild>, val takesMessages: Boolean = true) {
+data class ThreadFamily(val parent: ParentLink?, val asking: List<AskingChild>, val takesMessages: Boolean = true, val leftRunning: List<BackgroundTask> = emptyList()) {
   companion object {
     val None = ThreadFamily(null, emptyList())
   }
@@ -59,7 +60,7 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
       else held[parentId.value]?.let { ParentLink(ThreadRef(environment, parentId), titleOf(it), parentKind) }
     val takesMessages = parentKind != ChildKind.Subagent || !self.createdByProvider
     val asking = askersBelow[thread.value]?.map { AskingChild(ThreadRef(environment, it.thread.id), titleOf(it.thread), it.kind, it.request.ask) }
-    return ThreadFamily(parent, asking.orEmpty(), takesMessages)
+    return ThreadFamily(parent, asking.orEmpty(), takesMessages, self?.backgroundTasks.orEmpty())
   }
 
   /** The threads whose own ask differs from [before]. */

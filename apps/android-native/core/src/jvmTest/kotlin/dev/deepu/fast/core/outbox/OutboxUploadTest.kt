@@ -45,7 +45,7 @@ class OutboxUploadTest {
     outbox.connect(
       { payload ->
         sent += payload
-        backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { DispatchOutcome.Accepted }
+        backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { DispatchOutcome.Accepted() }
       },
       1,
     )

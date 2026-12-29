@@ -270,7 +270,7 @@ internal class ReadAhead(private val lane: AheadLane, private val positions: Lis
       else -> Place.Rest
     }
 
-  private fun isAtWork(summary: ThreadSummary): Boolean = summary.activityLive == true || summary.status.isActive || summary.backgroundTaskCount > 0
+  private fun isAtWork(summary: ThreadSummary): Boolean = summary.activityLive == true || summary.status.isActive || summary.backgroundTasks.isNotEmpty()
 
   private fun isPutAway(summary: ThreadSummary, nowMs: Long): Boolean {
     val until = summary.snoozedUntil.epochMs

@@ -32,14 +32,20 @@ internal class RunSummary(val runs: RecordMap<Run>) {
   /** Queued runs the host holds back until the user resumes them. */
   val paused: Set<RunId>
 
-  private var ran: Run? = null
+  var ran: Run? = null
+    private set
   private var lastSent = Timestamp.None
   private val stopped = HashMap<RunId, Run>()
 
   private var setupItems: RecordMap<TurnItem>? = null
   private var setupEnded: Run? = null
   private var interruptItems: RecordMap<TurnItem>? = null
-  private var interruptUnresponsive = false
+  var interruptUnresponsive = false
+    private set
+  var interruptRequested = false
+    private set
+  var runWork: List<RunningWork> = emptyList()
+    private set
 
   init {
     val waiting = ArrayList<Run>()
@@ -106,16 +112,36 @@ internal class RunSummary(val runs: RecordMap<Run>) {
     }
   }
 
-  /** Whether [executing] was asked to stop and did not answer. */
-  fun unresponsive(items: RecordMap<TurnItem>): Boolean {
-    if (items === interruptItems) return interruptUnresponsive
-    val run = executing?.id
+  fun scanRun(items: RecordMap<TurnItem>) {
+    if (items === interruptItems) return
+    val run = executing?.id ?: return
     var latest: TurnItem.RunInterruptRequest? = null
-    items.forEach { if (it is TurnItem.RunInterruptRequest && it.header.runId == run && it.header.status != ItemStatus.Cancelled) latest = it }
+    var work: ArrayList<RunningWork>? = null
+    items.forEach { item ->
+      if (item.header.runId != run) return@forEach
+      if (item is TurnItem.RunInterruptRequest) {
+        if (item.header.status != ItemStatus.Cancelled) latest = item
+      } else if (item.header.status == ItemStatus.Running || item.header.status == ItemStatus.Waiting) {
+        workOf(item)?.let { (work ?: ArrayList<RunningWork>().also { work = it }).add(it) }
+      }
+    }
     interruptItems = items
+    interruptRequested = latest != null
     interruptUnresponsive = latest?.unresponsiveAt?.isPresent == true
-    return interruptUnresponsive
+    val now: List<RunningWork> = work ?: emptyList()
+    if (now != runWork) runWork = now
   }
+
+  private fun workOf(item: TurnItem): RunningWork? =
+    when (item) {
+      is TurnItem.CommandExecution -> RunningWork(item.header.id.value, RunningKind.Command, FeedLabels.compact(item.description ?: item.input), item.header.startedAt.msOrNull(), null, needsUser = false)
+      is TurnItem.Subagent ->
+        RunningWork(
+          item.header.id.value, RunningKind.Subagent, FeedLabels.compact(item.header.title?.let(FeedLabels::formatSubagentTitle) ?: item.prompt), item.header.startedAt.msOrNull(), item.childThreadId,
+          needsUser = false,
+        )
+      else -> null
+    }
 
   private companion object {
     val QUEUE_ORDER = compareBy<Run>({ it.queuePosition }, { it.ordinal })

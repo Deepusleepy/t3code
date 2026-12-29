@@ -1,0 +1,16 @@
+{
+  "type": "queued-run.edit",
+  "commandId": "cmd-queue-1",
+  "threadId": "t1",
+  "runId": "r2",
+  "text": "Look",
+  "attachments": [
+    {
+      "type": "image",
+      "id": "a1",
+      "name": "one.png",
+      "mimeType": "image/png",
+      "sizeBytes": 12
+    }
+  ]
+}

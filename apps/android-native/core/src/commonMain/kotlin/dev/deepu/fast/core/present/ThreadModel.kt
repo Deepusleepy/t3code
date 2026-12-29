@@ -1,6 +1,8 @@
 package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.domain.FullAccessOverride
 import dev.deepu.fast.core.domain.PushHooks
@@ -22,6 +24,7 @@ class ThreadModel internal constructor(
   val rows: List<FeedRow>,
   val older: OlderHistory,
   val stop: StopControl?,
+  val running: List<RunningWork>,
   val requests: List<RequestCard>,
   val composer: ComposerModel,
   val operations: List<OperationModel>,
@@ -80,10 +83,26 @@ enum class OlderHistory { None, Available, Loading, Failed }
 
 /**
  * [startedAtEpochMs] is null until the host sends the run's start, and no timer shows. [unresponsive] is true once the
- * host gave up waiting for the provider to confirm a stop of this run; only the host can force it to end.
+ * host gave up waiting for the provider to confirm a stop of this run; only the host can force it to end. [requested]: the
+ * host was asked to stop it, by any device, and the agent has not stopped yet. [leftBehind]: [run] ended, and the stop ends
+ * what it left running.
  */
 @ConsistentCopyVisibility
-data class StopControl internal constructor(val run: RunId, val startedAtEpochMs: Long?, val operation: OperationModel?, val unresponsive: Boolean = false)
+data class StopControl internal constructor(
+  val run: RunId,
+  val startedAtEpochMs: Long?,
+  val operation: OperationModel?,
+  val unresponsive: Boolean = false,
+  val requested: Boolean = false,
+  val leftBehind: Boolean = false,
+) {
+  val isUnderWay: Boolean
+    get() = requested || (operation != null && operation.mayHaveLanded && !operation.canRetry)
+}
+
+enum class RunningKind { Command, Watch, Subagent, Task }
+
+data class RunningWork(val key: String, val kind: RunningKind, val label: String?, val startedAtEpochMs: Long?, val thread: ThreadId?, val needsUser: Boolean)
 
 /**
  * The workspace the host prepares for [run] before its agent starts. [worktree] is false when the host checks the project's own
@@ -108,29 +127,78 @@ enum class SetupStage {
     get() = this == Failed || this == Stopped
 }
 
-/** [releasesHeld] is how many held queued messages a send starts too: the host lets the held queue go with the next message the user sends. */
+/**
+ * What a send can do now. [offers] has one entry at least, the host's own default first. [releasesHeld] is how many held queued
+ * messages a send that starts or joins the queue starts too: the host lets the held queue go with it. [answers] is the question
+ * the box is the answer field of, and [redirects] are the approvals a [SendOffer.Redirect] declines.
+ */
 @ConsistentCopyVisibility
-data class ComposerModel internal constructor(val offer: SendOffer, internal val paused: Set<RunId> = emptySet()) {
+data class ComposerModel internal constructor(
+  val offers: List<SendOffer>,
+  internal val paused: Set<RunId> = emptySet(),
+  val answers: QuestionCard? = null,
+  val redirects: List<ApprovalCard> = emptyList(),
+) {
+  internal constructor(offer: SendOffer, paused: Set<RunId> = emptySet()) : this(listOf(offer), paused)
+
+  val offer: SendOffer
+    get() = offers.first()
+
   val releasesHeld: Int
     get() = paused.size
+
+  fun messageOffer(followUp: FollowUp): SendOffer =
+    if (offer == SendOffer.Answer || offer == SendOffer.Redirect) SendOffer.Queue else offerFor(followUp)
+
+  fun offerFor(followUp: FollowUp): SendOffer = if (offer == SendOffer.Steer && followUp == FollowUp.Queue && SendOffer.Queue in offers) SendOffer.Queue else offer
 }
+
+enum class FollowUp { Steer, Queue }
 
 /**
  * The thread's queue: messages the host took that wait for a run of their own, in the host's order. [held] is true while
- * the host keeps the queue from starting; [resume] is the live request to let it go.
+ * the host keeps the queue from starting; [resume] is the live request to let it go. A message sent now goes to the agent
+ * working in [into], or is the next turn when that is null; while [stopping] none can go.
  */
 @ConsistentCopyVisibility
-data class QueueModel internal constructor(val messages: List<QueuedMessage>, val held: Boolean, val resume: OperationModel?) {
-  internal companion object {
+data class QueueModel internal constructor(val messages: List<QueuedMessage>, val held: Boolean, val resume: OperationModel?, val into: RunId? = null, val stopping: Boolean = false) {
+  companion object {
     val EMPTY = QueueModel(emptyList(), held = false, resume = null)
   }
 }
 
-/** One queued message in its writer's own words. [author] is null for the user's own. [cancel] is the live request to take it out of the queue. */
 @ConsistentCopyVisibility
-data class QueuedMessage internal constructor(val run: RunId, val messageId: String, val text: String, val author: MessageAuthor?, val held: Boolean, val cancel: OperationModel?)
+data class QueuedMessage internal constructor(
+  val run: RunId,
+  val messageId: String,
+  val text: String,
+  val author: MessageAuthor?,
+  val held: Boolean,
+  val operation: OperationModel?,
+  val images: List<AttachmentChip> = emptyList(),
+  val model: String? = null,
+) {
+  fun rewrite(): QueuedEdit = QueuedEdit(run, (operation?.decision as? DecisionSummary.EditQueued)?.text ?: text)
 
-enum class SendOffer { Send, Queue, Unavailable }
+  val canEdit: Boolean
+    get() = author !is MessageAuthor.Guest
+
+  val isLeaving: Boolean
+    get() = operation != null && operation.mayHaveLanded && !operation.canRetry && (operation.kind == ActionKind.CancelQueued || operation.kind == ActionKind.SendQueued)
+}
+
+enum class SendOffer {
+  Send,
+
+  Steer,
+
+  Queue,
+
+  Redirect,
+
+  Answer,
+  Unavailable,
+}
 
 @ConsistentCopyVisibility
 data class OperationModel internal constructor(
@@ -164,6 +232,13 @@ sealed interface DecisionSummary {
 
   data object CancelQueued : DecisionSummary
 
+  data object SendQueued : DecisionSummary
+
+  data object MoveQueued : DecisionSummary
+
+  @ConsistentCopyVisibility
+  data class EditQueued internal constructor(val run: RunId, val text: String) : DecisionSummary
+
   /** [label] is the host's words for the choice, or null when the app names [choice] itself. */
   @ConsistentCopyVisibility
   data class Respond internal constructor(val choice: ChoiceKind, val label: String?, val feedback: String?) : DecisionSummary
@@ -176,7 +251,7 @@ sealed interface DecisionSummary {
 @ConsistentCopyVisibility
 data class AnsweredPrompt internal constructor(val prompt: String?, val choices: List<String>)
 
-enum class ActionKind { Send, Stop, Respond, Answer, Dismiss, ResumeQueue, CancelQueued, Unreadable }
+enum class ActionKind { Send, Stop, Respond, Answer, Dismiss, ResumeQueue, CancelQueued, SendQueued, MoveQueued, EditQueued, Unreadable }
 
 /**
  * What became of an operation, as far as this device can prove. Each phase says one thing about whether the
@@ -218,6 +293,7 @@ enum class OperationPhase(val mayHaveLanded: Boolean) {
 }
 
 enum class Refusal {
+  Offline,
   NotCurrent,
   ThreadDeleted,
   Forbidden,
@@ -230,6 +306,8 @@ enum class Refusal {
   NotAnswerable,
   NothingHeld,
   NotQueued,
+
+  AgentBusy,
   Unpaired,
   StaleDraft,
   Storage,

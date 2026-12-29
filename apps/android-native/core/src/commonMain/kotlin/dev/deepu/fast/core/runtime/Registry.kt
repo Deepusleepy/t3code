@@ -70,6 +70,7 @@ import dev.deepu.fast.core.persist.StoredShare
 import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
+import dev.deepu.fast.core.present.FollowUp
 import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.Inbox
 import dev.deepu.fast.core.present.SetupModel
@@ -156,6 +157,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private class Stores(
     val storage: Storage,
     val drafts: Drafts,
+    val edits: QueuedEdits,
     val feed: CacheFeed,
     val job: CompletableJob,
     val images: ImageService,
@@ -202,6 +204,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val listNews = Channel<Unit>(Channel.CONFLATED)
   @Volatile private var settledWanted = 0
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
+  private val followUps = MutableStateFlow(FollowUp.Steer)
+  override val followUp: StateFlow<FollowUp> = followUps.asStateFlow()
   private val factsByEnv = MutableStateFlow<Map<EnvironmentId, HostFacts>>(emptyMap())
   private val actionsState = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
   private val threadActions = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ThreadActions(scope, ::actionHost, platform.newId, platform.nowMs, ::firstPinKey, Shelf(), actionsState) }
@@ -314,6 +318,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
     if (event == AppLifecycle.Background) stores.load()?.let { held ->
       held.drafts.flushAll()
+      held.edits.flush()
       held.launcherOrNull()?.flush()
     }
   }
@@ -373,8 +378,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val host = hosts.value.byEnv[ref.environmentId] ?: return ended(ref, ThreadStatus.Unpaired)
     val engine = host.engine ?: return ended(ref, ThreadStatus.Failed)
     val lease = engine.open(ref.threadId) ?: return ended(ref, ThreadStatus.Unpaired)
-    val bind = stores.load()?.drafts?.bind(ref)
-    if (bind == null) {
+    val held = stores.load()
+    val bind = held?.drafts?.bind(ref)
+    if (held == null || bind == null) {
       lease.release()
       return ended(ref, ThreadStatus.Unpaired)
     }
@@ -386,7 +392,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           ItemBodies(port, scope, platform.dispatchers.engine.decode, streams)
         }
       }
-    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images, { factsByEnv.value[env]?.abilities?.attachments == true }, bodies)
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, held.images, { factsByEnv.value[env]?.abilities?.attachments == true }, bodies, held.edits, engine.receipts)
   }
 
   override val childAnswers: StateFlow<List<ChildAnswer>>
@@ -436,6 +442,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   override fun files(workspace: Workspace): WorkspaceFiles = stores.load()?.takeIf { hosts.value.byEnv[workspace.environment] != null }?.files?.open(workspace) ?: ClosedFiles(workspace)
+
+  override fun followUp(followUp: FollowUp) {
+    val held = stores.load() ?: return
+    followUps.value = followUp
+    scope.launch { guarded { held.storage.user.queuesFollowUps(followUps.value == FollowUp.Queue) } }
+  }
 
   override fun addToDraft(ref: ThreadRef, text: String): Boolean {
     val bind = stores.load()?.drafts?.bind(ref) ?: return false
@@ -547,8 +559,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
     val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError)
+    followUps.value = if (stored.queuesFollowUps) FollowUp.Queue else FollowUp.Steer
     stores.store(
-      Stores(storage, drafts, feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
+      Stores(storage, drafts, QueuedEdits(stored.queuedEdits, storage.user::keepQueuedEdit, storesScope, platform.bounds.draftSaveMs, platform.onError), feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
         Launcher(
           storesScope, launches, lastLaunch?.takeIf { last -> stores.load()?.forgotten.orEmpty().none { it.value == last.environment } }, hosts.value.byEnv.keys, launchStore(storage.user), ::port, environments, facts,
           { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch,
@@ -784,6 +797,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     launcher?.hostGone(env, leaving)
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     answers.hostGone(env)
+    held.edits.hostGone(env)
     swap(hosts.value.byEnv - env)
     held.filesOrNull()?.forget(env)
     guarded { held.images.forget(env) }

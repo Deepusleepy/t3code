@@ -2,6 +2,10 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.auth.Grant
+import dev.deepu.fast.core.domain.BackgroundKind
+import dev.deepu.fast.core.domain.BackgroundTask
+import dev.deepu.fast.core.domain.ResponseCapability
+import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.DeltaTarget
@@ -559,13 +563,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val controls = if (blocked) NO_CONTROLS else controls(receipts, outcomes)
     val current = status == ThreadStatus.Current
     val requests = if (shows) cards.derive(state!!, current) { controls.byRequest[it.value] } else emptyList()
-    val stop = if (shows) stop(state!!, controls.byRun) else null
-    val queue = if (shows) queue(state!!, controls) else QueueModel.EMPTY
+    val stop = if (shows) stop(state!!, controls.byRun, family.leftRunning) else null
+    val running = if (shows) running(state!!, family.leftRunning) else emptyList()
+    val queue = if (shows) queue(state!!, controls, stop) else QueueModel.EMPTY
     val homed = HashSet<OperationId>()
     for (card in requests) card.operation?.let { homed.add(it.id) }
     stop?.operation?.let { homed.add(it.id) }
     if (queue.held) queue.resume?.let { homed.add(it.id) }
-    for (message in queue.messages) message.cancel?.let { homed.add(it.id) }
+    for (message in queue.messages) message.operation?.let { homed.add(it.id) }
     val operations = ArrayList<OperationModel>(refusals)
     operations.addAll(pending.others)
     for (operation in controls.all) if (operation.id !in homed && operation.id !in controls.settled) operations.add(operation)
@@ -577,8 +582,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         rows = rows,
         older = if (shows) older(state) else OlderHistory.None,
         stop = stop,
+        running = running,
         requests = requests,
-        composer = if (family.takesMessages) composer(status, state, paused) else UNAVAILABLE,
+        composer = if (family.takesMessages) composer(status, state, paused, stop, requests) else UNAVAILABLE,
         operations = operations,
         queue = queue,
         setup = if (shows) runs(state!!).setup(state) else null,
@@ -662,7 +668,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   private fun same(a: ThreadModel, b: ThreadModel): Boolean =
-    a.status == b.status && a.header == b.header && a.rows === b.rows && a.older == b.older && a.stop == b.stop && a.requests === b.requests &&
+    a.status == b.status && a.header == b.header && a.rows === b.rows && a.older == b.older && a.stop == b.stop && a.running == b.running && a.requests === b.requests &&
       a.composer == b.composer && a.operations == b.operations && a.queue == b.queue && a.setup == b.setup && sameProof(a.proof, b.proof)
 
   private fun sameProof(a: VisitProof?, b: VisitProof?): Boolean =
@@ -797,6 +803,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val resume: OperationModel?,
     val byQueuedRun: Map<String, OperationModel>,
     val settled: Set<OperationId>,
+    val moves: List<ControlCommand.MoveQueued>,
   )
 
   private fun controls(receipts: Collection<Receipt>, outcomes: Map<OperationId, ControlOutcome>): Controls {
@@ -807,6 +814,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     var resume: OperationModel? = null
     val byQueuedRun = HashMap<String, OperationModel>()
     var settled: HashSet<OperationId>? = null
+    var moves: ArrayList<ControlCommand.MoveQueued>? = null
     fun place(model: OperationModel, command: ControlCommand?) {
       all.add(model)
       when (command) {
@@ -816,6 +824,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         is ControlCommand.Dismiss -> byRequest[command.request.value] = model
         is ControlCommand.ResumeQueue -> if (model.phase != OperationPhase.Sent && model.phase != OperationPhase.Over) resume = model
         is ControlCommand.CancelQueued -> byQueuedRun[command.run.value] = model
+        is ControlCommand.SendQueued -> if (model.phase != OperationPhase.Sent) byQueuedRun[command.run.value] = model
+        is ControlCommand.MoveQueued -> {
+          if (model.phase != OperationPhase.Sent) byQueuedRun[command.run.value] = model
+          if (model.phase.isUnderWay) (moves ?: ArrayList<ControlCommand.MoveQueued>().also { moves = it }).add(command)
+        }
+        is ControlCommand.EditQueued -> if (model.phase != OperationPhase.Sent) byQueuedRun[command.run.value] = model
         null -> {}
       }
     }
@@ -828,30 +842,81 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       place(model, (kind as? OperationKind.Control)?.command)
     }
     for ((id, command) in submittingControls) place(Operations.submitting(id, Operations.kindOf(command)), command)
-    return Controls(all, byRequest, byRun, resume, byQueuedRun, settled ?: emptySet())
+    return Controls(all, byRequest, byRun, resume, byQueuedRun, settled ?: emptySet(), moves ?: emptyList())
   }
 
   private fun runs(state: ThreadState): RunSummary = runSummary?.takeIf { it.runs === state.runs } ?: RunSummary(state.runs).also { runSummary = it }
 
-  private fun stop(state: ThreadState, byRun: Map<String, OperationModel>): StopControl? {
-    val runs = runs(state)
-    val run = runs.executing ?: return null
-    return StopControl(run.id, run.startedAt.msOrNull(), byRun[run.id.value], runs.unresponsive(state.items))
+  private fun stop(state: ThreadState, byRun: Map<String, OperationModel>, leftRunning: List<BackgroundTask>): StopControl? {
+    val summary = runs(state)
+    val run = summary.executing
+    if (run == null) {
+      val ended = summary.ran?.takeIf { it.status.isTerminal } ?: return null
+      if (leftRunning.none { it.kind != BackgroundKind.PullRequestWatch }) return null
+      return StopControl(ended.id, null, byRun[ended.id.value]?.takeIf { it.phase != OperationPhase.Over && it.phase != OperationPhase.Sent }, leftBehind = true)
+    }
+    summary.scanRun(state.items)
+    return StopControl(run.id, run.startedAt.msOrNull(), byRun[run.id.value], summary.interruptUnresponsive, summary.interruptRequested)
   }
 
-  private fun queue(state: ThreadState, controls: Controls): QueueModel {
-    val runs = runs(state).queued
+  private fun running(state: ThreadState, leftRunning: List<BackgroundTask>): List<RunningWork> {
+    val summary = runs(state)
+    val run = summary.executing
+    if (run != null) {
+      summary.scanRun(state.items)
+      return summary.runWork
+    }
+    if (leftRunning.isEmpty()) return emptyList()
+    return leftRunning.map { task ->
+      val kind =
+        when (task.kind) {
+          BackgroundKind.Command -> RunningKind.Command
+          BackgroundKind.Monitor, BackgroundKind.PullRequestWatch -> RunningKind.Watch
+          BackgroundKind.Subagent -> RunningKind.Subagent
+          BackgroundKind.Task -> RunningKind.Task
+        }
+      RunningWork(task.id, kind, task.label, null, task.childThread, task.needsUser)
+    }
+  }
+
+  private fun queue(state: ThreadState, controls: Controls, stop: StopControl?): QueueModel {
+    val summary = runs(state)
+    val runs = summary.queued
+    val into = summary.executing?.id
+    val stopping = into != null && stop?.isUnderWay == true
     if (runs.isEmpty()) return if (controls.resume == null) QueueModel.EMPTY else QueueModel(emptyList(), held = false, controls.resume)
     var held = false
     val messages = ArrayList<QueuedMessage>(runs.size)
     for (run in runs) {
-      held = held || run.queueHeld
       val id = run.userMessageId.value
-      val written = state.messages[id]?.let(MessageAuthors::of)
-      messages.add(QueuedMessage(run.id, id, written?.text.orEmpty(), written?.author, run.queueHeld, controls.byQueuedRun[run.id.value]))
+      val message = state.messages[id]
+      if (message?.automatic == true) continue
+      held = held || run.queueHeld
+      val written = message?.let(MessageAuthors::of)
+      val images = message?.attachments.orEmpty().map { AttachmentChip(it.id, it.name, it.mimeType, it.isImage, it.sizeBytes) }
+      val model = run.queuedModel?.takeIf { it != state.meta.model && message?.followsThreadModel != true }
+      val operation = controls.byQueuedRun[run.id.value]
+      val rewritten = (operation?.decision as? DecisionSummary.EditQueued)?.text?.takeIf { operation.phase.isUnderWay }
+      messages.add(QueuedMessage(run.id, id, rewritten ?: written?.text.orEmpty(), written?.author, run.queueHeld, operation, images, model))
     }
-    return QueueModel(messages, held, controls.resume)
+    for (move in controls.moves) messages.moved(move)
+    return QueueModel(messages, held, controls.resume, into, stopping)
   }
+
+  private fun MutableList<QueuedMessage>.moved(move: ControlCommand.MoveQueued) {
+    val from = indexOfFirst { it.run == move.run }
+    if (from < 0 || (move.before != null && none { it.run == move.before })) return
+    val message = removeAt(from)
+    val before = indexOfFirst { it.run == move.before }
+    if (before < 0) add(message) else add(before, message)
+  }
+
+  private val OperationPhase.isUnderWay: Boolean
+    get() =
+      when (this) {
+        OperationPhase.Sending, OperationPhase.Waiting, OperationPhase.Resending, OperationPhase.Checking, OperationPhase.NoReply, OperationPhase.Held -> true
+        OperationPhase.Sent, OperationPhase.NotSent, OperationPhase.Rejected, OperationPhase.Over, OperationPhase.Refused -> false
+      }
 
   private fun header(state: ThreadState?, label: ThreadLabel?, family: ThreadFamily): ThreadHeader {
     val meta = state?.meta ?: return listed(label, family)
@@ -871,12 +936,29 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     }
   }
 
-  private fun composer(status: ThreadStatus, state: ThreadState?, paused: Set<RunId>): ComposerModel {
+  private fun composer(status: ThreadStatus, state: ThreadState?, paused: Set<RunId>, stop: StopControl?, requests: List<RequestCard>): ComposerModel {
     if (status == ThreadStatus.Deleted || status == ThreadStatus.Forbidden || status == ThreadStatus.Failed || status == ThreadStatus.Unpaired) return UNAVAILABLE
     if (state == null) return SEND
-    val offer = if (runs(state).hasActive) SendOffer.Queue else SendOffer.Send
-    if (paused.isNotEmpty()) return ComposerModel(offer, paused)
-    return if (offer == SendOffer.Send) SEND else QUEUE
+    val summary = runs(state)
+    val executing = summary.executing != null
+    val offers =
+      when {
+        !summary.hasActive -> SENDS
+        !executing || stop?.isUnderWay == true -> QUEUES
+        else -> STEERS
+      }
+    if (executing && offers === STEERS && requests.isNotEmpty()) requestComposer(requests, paused)?.let { return it }
+    return ComposerModel(offers, paused)
+  }
+
+  private fun requestComposer(requests: List<RequestCard>, paused: Set<RunId>): ComposerModel? {
+    val asked = requests.filterIsInstance<QuestionCard>().filter { it.shown.request.capability is ResponseCapability.Live && it.operation?.mayHaveLanded != true }
+    if (asked.isNotEmpty()) {
+      val only = asked.singleOrNull()?.takeIf { requests.size == 1 && it.answerable && it.prompts.singleOrNull()?.let { prompt -> prompt.allowsCustom && !prompt.multiple } == true }
+      return if (only == null) ComposerModel(QUEUES, paused) else ComposerModel(ANSWERS, paused, answers = only)
+    }
+    val declinable = requests.filterIsInstance<ApprovalCard>().filter { card -> card.answerable && card.choices.any { it.kind == ChoiceKind.Decline } }
+    return if (declinable.isEmpty()) null else ComposerModel(REDIRECTS, paused, redirects = declinable)
   }
 
   private fun proof(session: Long, state: ThreadState): VisitProof {
@@ -909,24 +991,28 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery
 
     private fun ThreadModel.next(rows: List<FeedRow> = this.rows, proof: VisitProof? = this.proof) =
-      ThreadModel(Revisions.next(), status, header, rows, older, stop, requests, composer, operations, queue, setup, owner, proof)
+      ThreadModel(Revisions.next(), status, header, rows, older, stop, running, requests, composer, operations, queue, setup, owner, proof)
 
-    private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap(), null, emptyMap(), emptySet())
+    private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap(), null, emptyMap(), emptySet(), emptyList())
     private val NO_HEADER = ThreadHeader("", null, null, null)
     private val SEND = ComposerModel(SendOffer.Send)
-    private val QUEUE = ComposerModel(SendOffer.Queue)
+    private val SENDS = listOf(SendOffer.Send)
+    private val STEERS = listOf(SendOffer.Steer, SendOffer.Queue)
+    private val QUEUES = listOf(SendOffer.Queue)
+    private val ANSWERS = listOf(SendOffer.Answer, SendOffer.Queue)
+    private val REDIRECTS = listOf(SendOffer.Redirect, SendOffer.Queue)
     private val UNAVAILABLE = ComposerModel(SendOffer.Unavailable)
 
     fun ended(prior: ThreadModel): ThreadModel =
-      ThreadModel(Revisions.next(), ThreadStatus.Unpaired, prior.header, prior.rows, OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, null, prior.owner, null)
+      ThreadModel(Revisions.next(), ThreadStatus.Unpaired, prior.header, prior.rows, OlderHistory.None, null, emptyList(), emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, null, prior.owner, null)
 
     private fun listed(label: ThreadLabel?, family: ThreadFamily) = ThreadHeader(label?.title.orEmpty(), label?.project, null, null, family, projectRoot = label?.root)
 
     fun unbound(status: ThreadStatus): ThreadModel =
-      ThreadModel(Revisions.next(), status, NO_HEADER, emptyList(), OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, null, Any(), null)
+      ThreadModel(Revisions.next(), status, NO_HEADER, emptyList(), OlderHistory.None, null, emptyList(), emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, null, Any(), null)
 
     fun opening(owner: Any, label: ThreadLabel?, family: ThreadFamily): ThreadModel =
-      ThreadModel(0, ThreadStatus.Opening, listed(label, family), emptyList(), OlderHistory.None, null, emptyList(), SEND, emptyList(), QueueModel.EMPTY, null, owner, null)
+      ThreadModel(0, ThreadStatus.Opening, listed(label, family), emptyList(), OlderHistory.None, null, emptyList(), emptyList(), SEND, emptyList(), QueueModel.EMPTY, null, owner, null)
 
     fun status(freshness: Freshness, state: ThreadState?): ThreadStatus =
       when (freshness) {

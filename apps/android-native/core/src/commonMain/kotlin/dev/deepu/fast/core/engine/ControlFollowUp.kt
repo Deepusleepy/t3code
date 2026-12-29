@@ -2,7 +2,9 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.outbox.ControlKey
 import dev.deepu.fast.core.outbox.ControlResult
 import dev.deepu.fast.core.outbox.OperationKind
@@ -49,6 +51,7 @@ internal class ControlFollowUp(private val thread: ThreadId, private val grant: 
   private val open = LinkedHashMap<OperationId, Open>()
   private val submitted = HashMap<ControlKey, OperationId>()
   private var keyed: Map<ControlKey, Receipt> = emptyMap()
+  private var hasStops = false
 
   var outcomes: Map<OperationId, ControlOutcome> = emptyMap()
     private set
@@ -56,10 +59,12 @@ internal class ControlFollowUp(private val thread: ThreadId, private val grant: 
   fun receipts(receipts: Map<OperationId, Receipt>, completions: Long): Boolean {
     submitted.values.removeAll { it in receipts }
     var nextKeyed: HashMap<ControlKey, Receipt>? = null
+    hasStops = false
     for (receipt in receipts.values) {
       val kind = receipt.kind as? OperationKind.Control ?: continue
       val key = ControlKey.of(kind.command)
       if (receipt.thread != thread || (key.freedWhenSettled && isSettled(receipt))) continue
+      if (key.on == ControlKey.On.Run || key.on == ControlKey.On.Background) hasStops = true
       (nextKeyed ?: HashMap<ControlKey, Receipt>().also { nextKeyed = it })[key] = receipt
     }
     keyed = nextKeyed ?: emptyMap()
@@ -106,8 +111,24 @@ internal class ControlFollowUp(private val thread: ThreadId, private val grant: 
     return moved
   }
 
+  fun retireStops(state: ThreadState, retire: (OperationId) -> Unit) {
+    if (!hasStops) return
+    for ((key, receipt) in keyed) {
+      if (key.on != ControlKey.On.Run && key.on != ControlKey.On.Background) continue
+      val run = state.runs[key.target] ?: continue
+      if (key.on == ControlKey.On.Background) {
+        if (run.status.isExecuting) retire(receipt.id)
+        continue
+      }
+      if (run.status.isTerminal || (run.status.isExecuting && receipt.acceptedAt.isKnown && state.cursor > receipt.acceptedAt &&
+          state.items.any { it is TurnItem.RunInterruptRequest && it.header.runId == run.id && it.header.status == ItemStatus.Cancelled })) {
+        retire(receipt.id)
+      }
+    }
+  }
+
   val isEmpty: Boolean
-    get() = open.isEmpty()
+    get() = open.isEmpty() && !hasStops
 
   fun holder(key: ControlKey): Holder? {
     val known = keyed[key]

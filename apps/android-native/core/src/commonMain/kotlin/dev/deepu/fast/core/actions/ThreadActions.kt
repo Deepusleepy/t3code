@@ -320,7 +320,7 @@ internal class ThreadActions(
       title = row.title,
       lead = lead,
       leadBlock = if (lead == ThreadCommand.Settle) block(Step.Settle()) else null,
-      leadStakes = if (lead == ThreadCommand.Settle) stakes(Stake.Work to (row.backgroundTaskCount > 0), Stake.Question to (row.pendingRequest?.blocking == false), Stake.ChildQuestion to (ask != null), Stake.GuestMessage to guest) else emptySet(),
+      leadStakes = if (lead == ThreadCommand.Settle) stakes(Stake.Work to (row.backgroundTasks.isNotEmpty()), Stake.Question to (row.pendingRequest?.blocking == false), Stake.ChildQuestion to (ask != null), Stake.GuestMessage to guest) else emptySet(),
       snooze = !settled || snoozed,
       snoozeBlock = block(Step.Snooze(Timestamp(Long.MAX_VALUE))),
       snoozeHides = asks,
@@ -329,7 +329,7 @@ internal class ThreadActions(
       archiveBlock = block(Step.Archive),
       archiveStakes =
         stakes(
-          Stake.Work to (row.backgroundTaskCount > 0), Stake.Question to (row.pendingRequest != null), Stake.ChildQuestion to (ask != null), Stake.QueuedMessage to (Pace.of(row) == Pace.Queued),
+          Stake.Work to (row.backgroundTasks.isNotEmpty()), Stake.Question to (row.pendingRequest != null), Stake.ChildQuestion to (ask != null), Stake.QueuedMessage to (Pace.of(row) == Pace.Queued),
           Stake.GuestLink to (guest || host.engine.guestLinkUntil(ref.threadId).epochMs > now),
         ),
       deleteStakes = deleteStakes(row, inside),
@@ -340,7 +340,7 @@ internal class ThreadActions(
 
   private fun stakes(vararg all: Pair<Stake, Boolean>): Set<Stake> = all.mapNotNullTo(LinkedHashSet()) { (stake, there) -> stake.takeIf { there } }
 
-  private fun deleteStakes(row: ThreadSummary, inside: Inside): Set<Stake> = stakes(Stake.Work to (Pace.of(row) != Pace.Rests || row.backgroundTaskCount > 0 || inside.atWork))
+  private fun deleteStakes(row: ThreadSummary, inside: Inside): Set<Stake> = stakes(Stake.Work to (Pace.of(row) != Pace.Rests || row.backgroundTasks.isNotEmpty() || inside.atWork))
 
   private fun askOf(ref: ThreadRef, host: ActionHost): ChildAsk? = host.engine.hostThreads.childAsks().of(ref.threadId)
 

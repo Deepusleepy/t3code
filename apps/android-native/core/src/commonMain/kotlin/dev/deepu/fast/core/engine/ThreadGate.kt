@@ -2,6 +2,8 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.RequestStatus
+import dev.deepu.fast.core.domain.ResponseCapability
 import dev.deepu.fast.core.outbox.Departure
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.OverReason
@@ -27,6 +29,7 @@ internal object ThreadGate {
   private fun message(view: ThreadView?, departure: Departure.Message, session: Long): GateAnswer {
     val run = departure.run
     if (run != null) intoRun(view, run, session).let { if (it != GateAnswer.Go) return it }
+    if (departure.steer && view?.state?.requests?.any { it.status == RequestStatus.Pending && it.capability is ResponseCapability.Live } == true) return GateAnswer.Over(OverReason.RequestChanged)
     val seen = departure.pausedSeen ?: return GateAnswer.Go
     if (view?.freshness == Freshness.Forbidden || view?.freshness == Freshness.Deleted) return GateAnswer.Go
     val gaveUp = view?.freshness is Freshness.Failed
@@ -58,7 +61,7 @@ internal object ThreadGate {
 
   private fun refused(refusal: Refusal): GateAnswer =
     when (refusal) {
-      Refusal.NotCurrent -> NOT_CURRENT
+      Refusal.Offline, Refusal.NotCurrent -> NOT_CURRENT
       Refusal.Forbidden -> DENIED
       else -> GateAnswer.Over(checkNotNull(over(refusal)) { "$refusal is the runtime's to give, never a thread's" })
     }
@@ -75,6 +78,7 @@ internal object ThreadGate {
       Refusal.NotAnswerable -> OverReason.NotAnswerable
       Refusal.NothingHeld -> OverReason.NothingHeld
       Refusal.NotQueued -> OverReason.NotQueued
-      Refusal.NotCurrent, Refusal.Forbidden, Refusal.Unpaired, Refusal.StaleDraft, Refusal.Storage, Refusal.EarlierAnswer -> null
+      Refusal.AgentBusy -> OverReason.AgentBusy
+      Refusal.Offline, Refusal.NotCurrent, Refusal.Forbidden, Refusal.Unpaired, Refusal.StaleDraft, Refusal.Storage, Refusal.EarlierAnswer -> null
     }
 }

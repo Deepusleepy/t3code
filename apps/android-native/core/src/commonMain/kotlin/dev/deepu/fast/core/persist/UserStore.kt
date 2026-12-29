@@ -4,7 +4,9 @@ import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageSlot
@@ -12,6 +14,7 @@ import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.attach.SharedImage
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.routesPairedAt
+import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.OverReason
@@ -57,6 +60,8 @@ internal class UserStartup(
   val launchDrafts: List<StoredLaunchDraft>,
   val launchLast: StoredLaunchLast?,
   val threadActions: List<Blob>,
+  val queuedEdits: Map<ThreadRef, QueuedEdit>,
+  val queuesFollowUps: Boolean,
 )
 
 /**
@@ -157,6 +162,7 @@ class NewSubmission(
   val remainder: DraftRemainder? = null,
   /** Composer images the message takes, which move to it in the same commit. */
   val images: List<String> = emptyList(),
+  val shown: Blob? = null,
 )
 
 /** A launch the host made from [draft]: the draft images that went up as [uploadIds] now belong to its first message [messageId] on [env], in that order. */
@@ -248,6 +254,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         Migration(12, listOf("CREATE TABLE kept_actions(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, env TEXT NOT NULL, action BLOB NOT NULL)")),
         Migration(13, manyLaunchDrafts()),
         Migration(14, listOf("ALTER TABLE launch_drafts ADD COLUMN base TEXT")),
+        Migration(15, listOf("CREATE TABLE queued_edits(env TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, text TEXT NOT NULL, dropped TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID")),
       )
 
     private const val NEXT_GEN = "next_gen"
@@ -281,6 +288,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     private const val CACHE_STALE = "cache_stale"
     private const val REGISTRATION_COLUMNS = "env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname"
     private const val LONG_IN_REGISTRATION = "label, descriptor, nickname"
+    private const val QUEUES_FOLLOW_UPS = "queues_follow_ups"
+    private const val DROPPED_SEPARATOR = "\n"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
     private const val LONG_IN_OPERATION = "text, payload, reason, shown"
@@ -369,12 +378,35 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       launchDrafts = sql.launchDrafts(),
       launchLast = sql.queryOne("SELECT env, project, scratch, instance, model FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4)) },
       threadActions = sql.queryWhole("action", "action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
+      queuedEdits =
+        sql.queryWhole("env, thread, run, text, dropped", "text, dropped", "queued_edits") {
+          val dropped = it.getText(4).split(DROPPED_SEPARATOR).filterTo(LinkedHashSet(), String::isNotEmpty)
+          ThreadRef(EnvironmentId(it.getText(0)), ThreadId(it.getText(1))) to QueuedEdit(RunId(it.getText(2)), it.getText(3), dropped)
+        }.toMap(),
+      queuesFollowUps = QUEUES_FOLLOW_UPS in meta,
     )
   }
 
   /** Keeps [action] until [dropThreadActions]. A host that is not paired keeps none. */
   internal suspend fun keepThreadAction(id: String, env: EnvironmentId, action: Blob) =
     onStore { exec("INSERT OR REPLACE INTO kept_actions(id, env, action) SELECT ?, env, ? FROM registrations WHERE env = ?", id, action, env.value) }
+
+  internal suspend fun keepQueuedEdit(ref: ThreadRef, edit: QueuedEdit?) =
+    onStore {
+      if (edit == null) {
+        exec("DELETE FROM queued_edits WHERE env = ? AND thread = ?", ref.environmentId.value, ref.threadId.value)
+      } else {
+        exec(
+          "INSERT OR REPLACE INTO queued_edits(env, thread, run, text, dropped) SELECT env, ?, ?, ?, ? FROM registrations WHERE env = ?",
+          ref.threadId.value, edit.run.value, edit.text, edit.dropped.joinToString(DROPPED_SEPARATOR), ref.environmentId.value,
+        )
+      }
+    }
+
+  internal suspend fun queuesFollowUps(queues: Boolean) =
+    onStore {
+      if (queues) exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO NOTHING", QUEUES_FOLLOW_UPS) else exec("DELETE FROM meta WHERE key = ?", QUEUES_FOLLOW_UPS)
+    }
 
   internal suspend fun dropThreadActions(ids: List<String>) = onStore { exec("DELETE FROM kept_actions WHERE id IN (${ids.joinToString { "?" }})", *ids.toTypedArray()) }
 
@@ -495,6 +527,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
         exec("DELETE FROM kept_actions WHERE env = ?", env.value)
+        exec("DELETE FROM queued_edits WHERE env = ?", env.value)
         exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) SELECT path, 0 FROM images WHERE env = ? UNION SELECT thumb, 0 FROM images WHERE env = ?", env.value, env.value)
         if (registration != null && fetched != null) exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) VALUES (?, 1)", fetched(registration))
         exec("DELETE FROM images WHERE env = ?", env.value)
@@ -568,8 +601,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           if (held != submission.images.size) return@transaction SubmitResult.Stale
         }
         exec(
-          "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
-          submission.id.value, env, thread, submission.grant.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
+          "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at, shown) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?, ?)",
+          submission.id.value, env, thread, submission.grant.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs, submission.shown,
         )
         submission.images.forEachIndexed { index, id ->
           exec("UPDATE images SET kind = $SENT, key = ?, ord = ? WHERE id = ? AND kind = $COMPOSER AND env = ? AND key = ?", submission.messageId, index, id, env, thread)

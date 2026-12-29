@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.BackgroundKind
 import dev.deepu.fast.core.domain.Attachment
 import dev.deepu.fast.core.domain.Attempt
 import dev.deepu.fast.core.domain.AttemptStatus
@@ -107,6 +108,8 @@ internal object WireTokens {
   val notLoaded = Tokens(false, "not_loaded" to true).ignoring("active", "archived", "closed", "error", "idle")
   val subagent = Tokens(false, "subagent" to true).ignoring("fork")
   val byProvider = Tokens(false, "provider" to true).ignoring("web", "mobile", "mcp", "server")
+  val backgroundKind =
+    Tokens(BackgroundKind.Task, "command" to BackgroundKind.Command, "monitor" to BackgroundKind.Monitor, "subagent" to BackgroundKind.Subagent, "background_task" to BackgroundKind.Task)
   val liveActivity = Tokens(false, "preparing" to true, "starting" to true, "running" to true, "waiting" to true)
 }
 
@@ -206,11 +209,12 @@ internal object RunKeys : KeyTable("run") {
   val queuePosition = key("queuePosition")
   val queueHeld = key("queueHeld")
   val workspacePreparation = key("workspacePreparation")
+  val modelSelection = required("modelSelection")
 
   init {
     skip(
       "activeAttemptId", "checkpointId", "contextHandoffId", "delegatedCompletion", "delegatedTaskId", "explicitQueue",
-      "freshContext", "manualContinuationOfRunId", "modelSelection", "output", "outputSchema", "providerThreadId",
+      "freshContext", "manualContinuationOfRunId", "output", "outputSchema", "providerThreadId",
       "restartCancelledBackgroundWork", "restartContinuationOfRunId", "rootNodeId", "sourcePlanRef",
       "steerWhenReadyRunId", "usageLimitContinuationOfRunId", "workStartedAt",
     )
@@ -255,9 +259,12 @@ internal object MessageKeys : KeyTable("message") {
   val linkedSender = key("linkedSender")
   val scheduledTaskId = key("scheduledTaskId")
   val context = key("context")
+  val delegatedCompletion = key("delegatedCompletion")
+  val notification = key("notification")
+  val followsThreadSelection = key("followsThreadSelection")
 
   init {
-    skip("delegatedCompletion", "followsThreadSelection", "idleCompaction", "mediaSizes", "nodeId", "notification", "workflowScript")
+    skip("idleCompaction", "mediaSizes", "nodeId", "workflowScript")
   }
 }
 
@@ -558,6 +565,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var queuePosition = 0
     var queueHeld = false
     var preparesWorktree = false
+    var model: String? = null
     r.readMembers(RunKeys) { key ->
       when (key) {
         RunKeys.id -> id = id()
@@ -572,9 +580,10 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         RunKeys.queuePosition -> queuePosition = if (r.readNull()) 0 else r.readCount().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         RunKeys.queueHeld -> queueHeld = r.readBoolean()
         RunKeys.workspacePreparation -> r.readMembers(WorkspacePreparationKeys) { preparesWorktree = WireTokens.preparesWorktree.readFrom(r) }
+        RunKeys.modelSelection -> model = modelSelection()
       }
     }
-    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree)
+    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree, model)
   }
 
   fun attempt(): Attempt {
@@ -610,6 +619,8 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var linked: LinkedSender? = null
     var scheduledTaskId: String? = null
     var guest: GuestAuthor? = null
+    var automatic = false
+    var followsThreadModel = false
     r.readMembers(MessageKeys) { key ->
       when (key) {
         MessageKeys.id -> id = id()
@@ -627,10 +638,16 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         MessageKeys.linkedSender -> linked = linkedSenderOrNull()
         MessageKeys.scheduledTaskId -> scheduledTaskId = idOrNull()
         MessageKeys.context -> guest = contextGuestOrNull()
+        MessageKeys.delegatedCompletion, MessageKeys.notification ->
+          if (!r.readNull()) {
+            automatic = true
+            r.skipValue()
+          }
+        MessageKeys.followsThreadSelection -> followsThreadModel = !r.readNull() && r.readBoolean()
       }
     }
     val sender = MessageSender.of(senderThreadId, linked, scheduledTaskId, guest)
-    return Message(MessageId(id), runId?.let(::RunId), role, text, !streaming, attachments, createdAt, updatedAt, MessageOrigin.of(role, createdBy, creationSource, sender))
+    return Message(MessageId(id), runId?.let(::RunId), role, text, !streaming, attachments, createdAt, updatedAt, MessageOrigin.of(role, createdBy, creationSource, sender), automatic, followsThreadModel)
   }
 
   fun linkedSenderOrNull(): LinkedSender? {

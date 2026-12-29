@@ -653,7 +653,7 @@ class OutboxTest {
       settle()
       rig.outbox.disconnect()
     }
-    val healthy = CountingPort(replying { DispatchOutcome.Accepted })
+    val healthy = CountingPort(replying { DispatchOutcome.Accepted() })
     rig.outbox.connect(healthy, SESSION)
     settle()
     for (outcome in outcomes) outcome.complete(DispatchOutcome.NotSent)
@@ -686,7 +686,7 @@ class OutboxTest {
       replying {
         commitsBeforeWire = (driver.commits["user.db"] ?: 0) - before
         attemptsOnDisk = rig.storage.user.operations(env).single().attempts
-        DispatchOutcome.Accepted
+        DispatchOutcome.Accepted()
       },
       rig.gen,
     )
@@ -702,7 +702,7 @@ class OutboxTest {
     val rig = rig(driver = driver)
     val id = rig.outbox.message("queued", 1)
     driver.failNextWrite = AssertionError("outbox bug")
-    rig.outbox.connect(CountingPort(replying { DispatchOutcome.Accepted }), SESSION)
+    rig.outbox.connect(CountingPort(replying { DispatchOutcome.Accepted() }), SESSION)
     settle()
     assertTrue(withTimeout(10_000) { rig.outbox.discard(rig.outbox.seen(id)).await() }, "the outbox still answers after an error")
     assertEquals(listOf("outbox bug"), rig.errors.map { it.message })
@@ -714,14 +714,14 @@ class OutboxTest {
     val before = rig(driver = driver)
     val id = before.outbox.message("queued", 1)
     driver.failNextWrite = java.io.IOException("disk full")
-    before.outbox.connect(CountingPort(replying { DispatchOutcome.Accepted }), SESSION)
+    before.outbox.connect(CountingPort(replying { DispatchOutcome.Accepted() }), SESSION)
     settle()
     val receipt = before.outbox.receipts.value.getValue(id)
     assertEquals(ReceiptStatus.Saved to WaitReason.Storage, receipt.status to receipt.waitingOn)
     assertEquals(OperationPhase.Waiting to false, Operations.describe(receipt, null)!!.let { it.phase to it.mayHaveLanded })
     before.outbox.close()
     val after = rig(before.storage)
-    after.outbox.connect(CountingPort(replying { DispatchOutcome.Accepted }), SESSION)
+    after.outbox.connect(CountingPort(replying { DispatchOutcome.Accepted() }), SESSION)
     after.outbox.awaitStatus(id, ReceiptStatus.Accepted)
   }
 
@@ -750,7 +750,7 @@ class OutboxTest {
     val asked = ArrayList<Pair<Departure, Long>>()
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
-    val rig = rig(gate = { departure, session -> if (departure == Departure.Message(t1, RunId("r1"))) (asked.add(departure to session)).let { answer } else GateAnswer.Go })
+    val rig = rig(gate = { departure, session -> if (departure == Departure.Message(t1, RunId("r1"), steer = true)) (asked.add(departure to session)).let { answer } else GateAnswer.Go })
     val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
     val behind = rig.outbox.message("behind", 2)
     val elsewhere = rig.outbox.message("elsewhere", 1, t2)
@@ -760,7 +760,7 @@ class OutboxTest {
     settle()
     assertEquals(listOf<String?>("elsewhere"), ledger.texts())
     assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Saved), listOf(rig.outbox.status(steer), rig.outbox.status(behind)))
-    assertEquals(setOf<Pair<Departure, Long>>(Departure.Message(t1, RunId("r1")) to SESSION), asked.toSet())
+    assertEquals(setOf<Pair<Departure, Long>>(Departure.Message(t1, RunId("r1"), steer = true) to SESSION), asked.toSet())
     assertEquals(WaitReason.ThreadNotCurrent, rig.outbox.receipts.value.getValue(steer).waitingOn)
     assertEquals(setOf(t1), rig.outbox.awaited.value)
     answer = GateAnswer.Go
@@ -897,7 +897,7 @@ class OutboxTest {
 
   @Test
   fun aProvenReplyStillSettlesAMessageThatWasCalledUnconfirmed() = runTest {
-    for (reply in listOf(DispatchOutcome.Accepted, DispatchOutcome.Refused("OrchestratorCommandRejectedError"))) {
+    for (reply in listOf(DispatchOutcome.Accepted(), DispatchOutcome.Refused("OrchestratorCommandRejectedError"))) {
       var answer: GateAnswer = GateAnswer.Go
       val arrived = CompletableDeferred<DispatchOutcome>()
       val temp = TempStorage()
@@ -1061,7 +1061,7 @@ class OutboxTest {
     val writes = ArrayList<Pair<Int, Int>>()
     val errors = ArrayList<Throwable>()
     val outbox = Outbox.open(storage.hold(Owner(env, gen)), storage.user, backgroundScope + counted, { testScheduler.currentTime }, errors::add, { _, _ -> GateAnswer.Go.also { answeredAt = counted.ran } })
-    val replies = ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"), DispatchOutcome.Accepted, DispatchOutcome.Refused("OrchestratorCommandRejectedError"), DispatchOutcome.Accepted, DispatchOutcome.Accepted))
+    val replies = ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"), DispatchOutcome.Accepted(), DispatchOutcome.Refused("OrchestratorCommandRejectedError"), DispatchOutcome.Accepted(), DispatchOutcome.Accepted()))
     val port = CommandPort {
       writes += answeredAt to counted.ran
       answeredAt = -1
@@ -1274,7 +1274,7 @@ class OutboxTest {
     val disk = HeldDispatcher(StandardTestDispatcher(testScheduler))
     val storage = TempStorage().open(backgroundScope, disk)
     val rig = rig(storage, gate = { departure, _ -> if (departure is Departure.Control && !open) GateAnswer.Wait(WaitReason.ThreadNotCurrent) else GateAnswer.Go })
-    val port = CountingPort(replying { DispatchOutcome.Accepted })
+    val port = CountingPort(replying { DispatchOutcome.Accepted() })
     rig.outbox.connect(port, SESSION)
     settle()
     disk.holding = true
@@ -1390,7 +1390,7 @@ class OutboxTest {
     before.storage.pair("e1")
     val after = rig(before.storage)
     val sent = ArrayList<String?>()
-    after.outbox.connect(replying { payload -> sent += json(payload).string("commandId"); DispatchOutcome.Accepted }, SESSION)
+    after.outbox.connect(replying { payload -> sent += json(payload).string("commandId"); DispatchOutcome.Accepted() }, SESSION)
     settle()
     val receipt = after.outbox.receipts.value.getValue(allow)
     assertEquals(ReceiptStatus.Held(HoldReason.OlderGrant, ReceiptStatus.Uncertain), receipt.status)

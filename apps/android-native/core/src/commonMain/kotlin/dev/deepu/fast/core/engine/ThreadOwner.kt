@@ -13,6 +13,7 @@ import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
+import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
@@ -476,6 +477,7 @@ internal class ThreadOwner(
     val freshness = subscription.freshness
     if (checkControls && (freshness == Freshness.Current || freshness == Freshness.Deleted)) {
       checkControls = false
+      if (!controls.isEmpty) subscription.state?.let { controls.retireStops(it, outbox::retireStop) }
       if (!controls.isEmpty && controls.resolve(subscription.state, freshness, subscription.completions, outbox::superseded)) changed = true
     }
     var presentChanges = changes
@@ -611,7 +613,7 @@ internal class ThreadOwner(
     val refusal = ThreadIntents.refusal(intent, state, freshness, parts.grant)
     subscription.recoverIfDiverged()
     if (refusal != null) {
-      ThreadIntents.kindOf(intent)?.let { kind -> refused(operation, kind, refusal) }
+      ThreadIntents.kindOf(intent)?.let { kind -> refused(operation, kind, refusal, ThreadIntents.words(intent)) }
       reply.complete(IntentResult.Refused(refusal))
       return
     }
@@ -640,9 +642,9 @@ internal class ThreadOwner(
     }
   }
 
-  private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal) {
+  private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal, words: DecisionSummary? = null) {
     val visit = VisitLeases(leases.load()).visitOfANewRefusal
-    showRefusals((visitRefusals + VisitRefusal(visit, Operations.refused(operation, kind, refusal))).takeLast(MAX_REFUSALS))
+    showRefusals((visitRefusals + VisitRefusal(visit, Operations.refused(operation, kind, refusal, words))).takeLast(MAX_REFUSALS))
   }
 
   private fun showRefusals(next: List<VisitRefusal>) {

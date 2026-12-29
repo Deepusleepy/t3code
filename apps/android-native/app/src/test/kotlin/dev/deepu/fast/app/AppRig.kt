@@ -62,10 +62,10 @@ class AppRig(private val compose: AndroidComposeTestRule<ActivityScenarioRule<Co
 
   fun refOf(title: String): ThreadRef = core.threads.value.rows.first { it.title == title }.ref
 
-  fun show(counts: CompositionCounts? = null, core: T3Core = this.core) {
+  fun show(counts: CompositionCounts? = null, core: T3Core = this.core, dark: Boolean = false) {
     compose.setContent {
       CompositionLocalProvider(LocalCompositionCountsForTests provides counts) {
-        FastThemeProvider { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) }
+        FastThemeProvider(dark) { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) }
       }
     }
   }

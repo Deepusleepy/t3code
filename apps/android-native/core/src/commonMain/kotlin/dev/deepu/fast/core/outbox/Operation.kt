@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.outbox
 
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredOperation
 
@@ -71,7 +72,7 @@ sealed interface ReceiptStatus {
  * [attempt] names the operation's latest dispatch, 0 before any. [waitingOn] is why the operation was kept on this device the last time it could have left, or null when nothing held it.
  * [armed] is a refused message the user sent again that goes on its own once the gate lets it. Its status stays [ReceiptStatus.Rejected] until it leaves.
  */
-data class Receipt(val id: OperationId, val thread: ThreadId, val kind: OperationKind, val status: ReceiptStatus, val waitingOn: WaitReason? = null, val attempt: Long = 0, val armed: Boolean = false)
+data class Receipt(val id: OperationId, val thread: ThreadId, val kind: OperationKind, val status: ReceiptStatus, val waitingOn: WaitReason? = null, val attempt: Long = 0, val armed: Boolean = false, val acceptedAt: Seq = Seq.None)
 
 sealed interface SubmitResult {
   data class Submitted(val operation: StoredOperation) : SubmitResult
