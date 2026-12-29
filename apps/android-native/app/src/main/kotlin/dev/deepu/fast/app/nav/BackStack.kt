@@ -20,6 +20,11 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
     routes = routes + make(newId())
   }
 
+  /** Puts [route] in the place of the top one, which has the same id. */
+  fun change(route: Route) {
+    routes = routes.dropLast(1) + route
+  }
+
   fun replaceAll(make: (id: String) -> Route): List<String> {
     val dropped = routes.map(Route::id)
     routes = listOf(make(newId()))

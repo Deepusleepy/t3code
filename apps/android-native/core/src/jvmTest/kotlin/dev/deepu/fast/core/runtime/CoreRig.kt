@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.auth.SealedProofKeys
+import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.engine.CountedDispatcher
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
@@ -14,6 +15,7 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.Draft
@@ -22,9 +24,8 @@ import dev.deepu.fast.core.persist.MemoryVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.UserStore
-import dev.deepu.fast.core.present.ComposerModel
-import dev.deepu.fast.core.present.ThreadModel
-import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.present.ThreadListRow
+import dev.deepu.fast.core.present.ThreadListSection
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -33,13 +34,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
+
+internal suspend fun TestScope.paired(): CoreRig {
+  val rig = CoreRig(this)
+  rig.start()
+  rig.pair()
+  rig.pass()
+  return rig
+}
+
+internal const val DEFAULT_WALL_AHEAD_MS = 1_765_780_000_000L + 41L * 24 * 3_600_000
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope)) {
@@ -53,9 +63,10 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   val driver = CountingDriver()
   val errors = ArrayList<Throwable>()
   var bounds = EngineBounds()
+  var ahead = AheadLimits()
   var blobs: Blobs = Blobs.NONE
   var appBuild = "build-1"
-  var wallAheadMs = 1_765_780_000_000L + 41L * 24 * 3_600_000
+  var wallAheadMs = DEFAULT_WALL_AHEAD_MS
   private val dispatcher = StandardTestDispatcher(test.testScheduler)
   val pool = CountedDispatcher(dispatcher)
   val turns = HeldDispatcher(pool)
@@ -85,6 +96,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       onError = errors::add,
       appBuild = { appBuild },
       bounds = bounds,
+      ahead = ahead,
       blobs = blobs,
     )
 
@@ -124,10 +136,22 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
 
   fun settle() = test.runCurrent()
 
-  fun screen(ref: ThreadRef, editFirst: Boolean = true): ScreenScript = screenOn(core.thread(ref), editFirst)
+  fun row(ref: ThreadRef): ThreadListRow? = core.threads.value.rows.firstOrNull { it.ref == ref }
 
-  fun screenOn(handle: ThreadHandle, editFirst: Boolean = true): ScreenScript =
-    ScreenScript(handle, CoroutineScope(test.backgroundScope.coroutineContext + UnconfinedTestDispatcher(test.testScheduler)), editFirst = editFirst)
+  fun section(ref: ThreadRef): ThreadListSection? = row(ref)?.section
+
+  fun sent(): List<String?> = world.ledger.committed.values.map { it.string("type") }.filter { it != "thread.visit" }
+
+  fun offline() {
+    host.refuseUpgrades = 503
+    host.killAll()
+    pass()
+  }
+
+  fun screen(ref: ThreadRef): ScreenScript = screenOn(core.thread(ref))
+
+  fun screenOn(handle: ThreadHandle): ScreenScript =
+    ScreenScript(handle, CoroutineScope(test.backgroundScope.coroutineContext + UnconfinedTestDispatcher(test.testScheduler)))
 
   private fun <T> onDisk(read: suspend (UserStore) -> T): T =
     runBlocking(Dispatchers.IO) {

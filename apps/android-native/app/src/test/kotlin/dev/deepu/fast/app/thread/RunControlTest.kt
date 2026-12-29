@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -38,7 +39,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
-/** The text box while the agent works, on the whole app. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi")
@@ -53,7 +53,7 @@ class RunControlTest {
 
   private fun open(dark: Boolean = false) {
     rig.pair(title)
-    rig.show(dark)
+    rig.show(dark = dark)
     rig.waitFor(title)
     compose.onNode(hasText(title)).performClick()
     rig.waitFor { shown(hasTestTag(TEXT_BOX)) }
@@ -152,6 +152,7 @@ class RunControlTest {
     rig.world.askOne(thread, "q2", "Which tag?")
     rig.waitFor("Type your answer")
     box.performTextInput("v3")
+    assertTrue(rig.shows("Answers"))
     tap("Send as the answer")
     assertEquals("""{"answer":"v3"}""", awaitSent("runtime-request.respond")["answers"].toString())
     box.assert(hasText(""))
@@ -162,9 +163,9 @@ class RunControlTest {
     open()
     rig.world.ask(thread, listOf("rq" to "Run rm -rf build?"), feedback = true)
     rig.waitFor("Type to decline and redirect")
-    assertTrue(rig.shows("Declines"))
     assertFalse("the box takes the words, so the card has no second field", rig.shows("Decline with feedback"))
     box.performTextInput("Use the clean task")
+    assertTrue(rig.shows("Declines"))
     tap("Decline and send")
     assertEquals("decline", awaitSent("runtime-request.respond").string("decision"))
     assertEquals("Use the clean task", awaitSent("message.dispatch").string("text"))
@@ -185,6 +186,28 @@ class RunControlTest {
     assertEquals("Update the README", awaitSent("queued-run.edit").string("text"))
     rig.waitFor("Update the README")
     box.assert(hasText("my own message"))
+  }
+
+  @Test
+  fun offlineEditsStayInTheBoxUntilTheUserSavesAfterReconnecting() {
+    open()
+    rig.world.work(thread)
+    rig.world.queue(thread, listOf("Update the docs"), paused = false)
+    rig.waitFor("Update the docs")
+    compose.onNode(hasText("Update the docs")).performClick()
+    rig.waitFor("Editing a queued message")
+    box.performTextReplacement("Update the README")
+    rig.host.refuseUpgrades = 503
+    rig.host.killAll()
+    rig.waitFor("Offline. Reconnect to save this edit.")
+    compose.onNode(hasContentDescription("Save")).assertIsNotEnabled()
+    box.assert(hasText("Update the README"))
+    rig.host.refuseUpgrades = null
+    rig.core.network(dev.deepu.fast.core.runtime.NetworkEvent.Available)
+    rig.waitFor("Editing a queued message")
+    assertTrue(sent("queued-run.edit").isEmpty())
+    tap("Save")
+    assertEquals("Update the README", awaitSent("queued-run.edit").string("text"))
   }
 
   @Test

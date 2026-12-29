@@ -2,6 +2,9 @@ package dev.deepu.fast.app
 
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
+import android.net.TrafficStats
+import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.sqlite.SQLiteDriver
@@ -58,6 +61,7 @@ fun corePlatform(
   proofKeys: ProofKeys = SealedProofKeys(vault),
   blobs: Blobs = Blobs.NONE,
   driver: SQLiteDriver = AndroidSQLiteDriver(),
+  screenOn: () -> Boolean = { false },
 ): CorePlatform {
   dir.mkdirs()
   return CorePlatform(
@@ -76,7 +80,9 @@ fun corePlatform(
     newId = { UUID.randomUUID().toString() },
     onError = { failure -> Log.e(TAG, "Core reported a failure", failure) },
     appBuild = appBuild,
+    receivedBytes = { TrafficStats.getUidRxBytes(Process.myUid()) },
     blobs = blobs,
+    screenOn = screenOn,
   )
 }
 
@@ -100,6 +106,7 @@ fun realCore(app: Application): T3Core {
         scope = coreScope(),
         appBuild = installedBuild(app),
         blobs = FileBlobs(transport::okHttp, imageDir(app), File(app.cacheDir, "images")),
+        screenOn = { app.getSystemService(PowerManager::class.java)?.isInteractive == true },
       )
     )
   return object : T3Core by core {

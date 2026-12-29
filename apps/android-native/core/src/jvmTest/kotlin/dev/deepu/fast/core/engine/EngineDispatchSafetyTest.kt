@@ -180,10 +180,10 @@ class EngineDispatchSafetyTest {
       rig.host.killAll()
       rig.pass(50)
     }
+    thread.refusal = json("""{"_tag":"EnvironmentAuthorizationError"}""")
     val steer = lease.send("for r1", SendMode.Steer(r1), 1)
     rig.pass(100)
     if (mayHaveLeft) rig.host.killAll()
-    thread.refusal = json("""{"_tag":"EnvironmentAuthorizationError"}""")
     rig.pass(2_000)
     assertEquals(Freshness.Forbidden, lease.view.value.freshness)
     assertEquals(WaitReason.AccessDenied, rig.engine.receipts.value[steer]?.waitingOn, "the receipt says what the message waits on")
@@ -253,7 +253,7 @@ class EngineDispatchSafetyTest {
     rig.pass(1_000)
     rig.host.killAll()
     thread.happen(lifecycle.event(73))
-    rig.host.faults.delay(2_000) { it.connection == 1 && it.tag == "Chunk" }
+    rig.host.faults.delay(2_000) { it.connection == 1 && it.tag == "Chunk" && !it.text.contains("serverVersion") }
     rig.pass(1_000)
     assertEquals(Freshness.Syncing, lease.view.value.freshness)
     lease.submit(ThreadIntent.Send("faster", emptyList(), SendMode.Steer(r1), 1))

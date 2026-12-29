@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.persist
 
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import kotlin.test.Test
@@ -48,19 +47,72 @@ class CacheStoreTest {
     return Opened(storage, storage.pair("e1").owner, driver, temp)
   }
 
-  private fun base(owner: Owner, thread: ThreadId, revision: Long, seq: Long, paint: Blob = bytes(revision.toInt()), resume: Blob = bytes(revision.toInt(), 0)) =
+  private fun base(owner: Owner, thread: ThreadId, revision: Long, seq: Long, paint: Blob? = bytes(revision.toInt()), resume: Blob = bytes(revision.toInt(), 0)) =
     CacheChange.ThreadBase(owner, thread, revision, bytes(7), seq, paint, resume)
 
   @Test
-  fun aPaintUpdateKeepsThePreviousCompleteBaseAndItsCursor() = runTest {
+  fun aBaseWithoutAPartToShowFirstIsStoredOnceCountedOnceAndShownWhole() = runTest {
     val s = opened()
-    s.cache.submit(base(s.owner, t1, revision = 1, seq = 40, resume = bytes(4, 0)))
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 2, bytes(5, 5)))
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 40, paint = sized(1_000, 1), resume = sized(3_000, 2)))
     s.cache.flush()
-    val resume = s.cache.resumeBase(s.owner, t1)!!
-    assertEquals(40, resume.seq)
-    assertEquals(bytes(4, 0), resume.resume)
-    assertEquals(bytes(5, 5), s.cache.paint(s.owner, t1))
+    assertEquals(StoredPart(sized(1_000, 1), null), s.cache.paint(s.owner, t1, ::StoredPart))
+    s.cache.submit(base(s.owner, t1, revision = 2, seq = 41, paint = null, resume = sized(3_000, 3)))
+    s.cache.flush()
+    assertEquals(StoredPart(sized(3_000, 3), 41), s.cache.paint(s.owner, t1, ::StoredPart))
+    assertEquals(3_001L, s.cache.manifest(s.owner, t1)?.bytes)
+    s.storage.close()
+  }
+
+  private data class StoredPart(val state: Blob, val resumesAt: Long?) {
+    constructor(paint: StoredPaint) : this(paint.state, paint.base?.seq)
+  }
+
+  @Test
+  fun aBaseThatCannotBeResumedIsStillShown() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 40, paint = null, resume = bytes(4)))
+    s.cache.submit(base(s.owner, t2, revision = 1, seq = 40, paint = bytes(5), resume = bytes(6)))
+    s.cache.flush()
+    for (thread in listOf(t1, t2)) s.cache.submit(CacheChange.ThreadUnresumable(s.owner, thread, 2))
+    s.cache.flush()
+    for ((thread, shown) in listOf(t1 to bytes(4), t2 to bytes(5))) {
+      assertEquals(StoredPart(shown, null), s.cache.paint(s.owner, thread, ::StoredPart))
+      assertNull(s.cache.resumeBase(s.owner, thread))
+      assertNull(s.cache.manifest(s.owner, thread)?.seq)
+      assertEquals(shown.size.toLong(), s.cache.manifest(s.owner, thread)?.bytes)
+    }
+    s.storage.close()
+  }
+
+  @Test
+  fun aNewerBaseStillWaitingForTheDiskIsShownWhenItCannotBeResumed() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 40, paint = null, resume = bytes(4)))
+    s.cache.submit(base(s.owner, t2, revision = 1, seq = 40, paint = bytes(5), resume = bytes(6)))
+    s.cache.flush()
+    s.cache.submit(base(s.owner, t1, revision = 2, seq = 41, paint = null, resume = sized(3, 7)))
+    s.cache.submit(base(s.owner, t2, revision = 2, seq = 41, paint = sized(2, 8), resume = bytes(9)))
+    s.cache.submit(base(s.owner, t3, revision = 2, seq = 41, paint = null, resume = bytes(10)))
+    for (revision in 3L..4L) for (thread in listOf(t1, t2, t3)) s.cache.submit(CacheChange.ThreadUnresumable(s.owner, thread, revision))
+    s.cache.flush()
+    for ((thread, shown) in listOf(t1 to sized(3, 7), t2 to sized(2, 8), t3 to bytes(10))) {
+      assertEquals(StoredPart(shown, null), s.cache.paint(s.owner, thread, ::StoredPart))
+      assertNull(s.cache.resumeBase(s.owner, thread))
+      assertEquals(shown.size.toLong(), s.cache.manifest(s.owner, thread)?.bytes)
+    }
+    s.storage.close()
+  }
+
+  @Test
+  fun aStoredModelLargerThanAnAndroidRowWindowReadsBackWhole() = runTest {
+    val s = opened()
+    val large = Blob.adopt(ByteArray(5 * 1024 * 1024 + 3) { (it * 31).toByte() })
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 40, paint = large, resume = large))
+    s.cache.submit(CacheChange.Shell(s.owner, 2, bytes(9), large))
+    s.cache.flush()
+    assertEquals(large, s.cache.paint(s.owner, t1))
+    assertEquals(large, s.cache.resumeBase(s.owner, t1)?.resume)
+    assertEquals(large, s.cache.shell(s.owner)?.state)
     s.storage.close()
   }
 
@@ -69,8 +121,8 @@ class CacheStoreTest {
     val s = opened()
     val key = CacheKey(s.owner, CacheResource.Thread(t1))
     s.cache.submit(base(s.owner, t1, revision = 1, seq = 10))
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 2, bytes(2)))
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 3, bytes(3)))
+    s.cache.submit(base(s.owner, t1, 2, 2, paint = bytes(2)))
+    s.cache.submit(base(s.owner, t1, 3, 3, paint = bytes(3)))
     s.cache.flush()
     assertEquals(listOf<CacheEvent>(CacheEvent.Durable(key, 3)), s.events)
     assertEquals(bytes(3), s.cache.paint(s.owner, t1))
@@ -78,17 +130,17 @@ class CacheStoreTest {
   }
 
   @Test
-  fun aDeletionFencesLateCommitsAndLatePaint() = runTest {
+  fun aDeletionFencesLateCommits() = runTest {
     val s = opened()
     s.cache.submit(base(s.owner, t1, revision = 5, seq = 10))
     s.cache.flush()
     s.cache.submit(CacheChange.ThreadDeleted(s.owner, t1, 6))
     s.cache.submit(base(s.owner, t1, revision = 4, seq = 9))
     s.cache.flush()
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 5, bytes(1)))
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 7, bytes(1)))
+    s.cache.submit(base(s.owner, t1, 5, 5))
+    s.cache.submit(CacheChange.ThreadUnresumable(s.owner, t1, 7))
     s.cache.flush()
-    assertNull(s.cache.paint(s.owner, t1), "late paint never brings a deleted thread back")
+    assertNull(s.cache.paint(s.owner, t1), "a late write never brings a deleted thread back")
     assertNull(s.cache.manifest(s.owner, t1))
     s.storage.close()
   }
@@ -167,7 +219,7 @@ class CacheStoreTest {
     before = s.driver.writes
     s.cache.opened(s.owner, t1, 3)
     s.cache.submit(base(s.owner, t1, 1, 50))
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 2, bytes(9)))
+    s.cache.submit(base(s.owner, t1, 2, 2, paint = bytes(9)))
     s.cache.flush()
     assertTrue(s.driver.writes - before <= 5, "resume wrote ${s.driver.writes - before} statements")
     s.storage.close()
@@ -188,10 +240,10 @@ class CacheStoreTest {
 
         override fun decode(blob: Blob) = BlobReader(blob, 2).run { string().also { end() } }
       }
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 1, v1.encode("old layout")))
+    s.cache.submit(base(s.owner, t1, 1, 1, paint = v1.encode("old layout")))
     s.cache.flush()
-    assertEquals("old layout", s.cache.paint(s.owner, t1, v1))
-    assertNull(s.cache.paint(s.owner, t1, v2))
+    assertEquals("old layout", s.cache.paint(s.owner, t1) { v1.decode(it.state) })
+    assertNull(s.cache.paint(s.owner, t1) { v2.decode(it.state) })
     assertTrue(s.events.any { it is CacheEvent.Unreadable && it.key == CacheKey(s.owner, CacheResource.Thread(t1)) })
     s.storage.close()
   }
@@ -205,10 +257,10 @@ class CacheStoreTest {
     s.cache.flush()
     val boom = AssertionError("writer bug")
     s.driver.failNextWrite = boom
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 2, bytes(2)))
+    s.cache.submit(base(s.owner, t1, 2, 2, paint = bytes(2)))
     assertEquals("writer bug", runCatching { withTimeout(10_000) { s.cache.flush() } }.exceptionOrNull()?.message)
     assertEquals("writer bug", runCatching { withTimeout(10_000) { s.cache.flush() } }.exceptionOrNull()?.message)
-    assertEquals("writer bug", runCatching { s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 3, bytes(3))) }.exceptionOrNull()?.message)
+    assertEquals("writer bug", runCatching { s.cache.submit(base(s.owner, t1, 3, 3, paint = bytes(3))) }.exceptionOrNull()?.message)
     assertEquals(listOf<Throwable>(boom), handled)
   }
 
@@ -216,7 +268,7 @@ class CacheStoreTest {
   fun eventsWaitForTheirReaderWithoutHoldingUpWrites() = runTest {
     val s = opened()
     for (revision in 1L..3L) {
-      s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, revision, bytes(revision.toInt())))
+      s.cache.submit(base(s.owner, t1, revision, revision, paint = bytes(revision.toInt())))
       s.cache.flush()
     }
     assertEquals(bytes(3), s.cache.paint(s.owner, t1))
@@ -296,17 +348,18 @@ class CacheStoreTest {
   }
 
   @Test
-  fun aPaintUpdateNeverRewritesTheResumeBlob() = runTest {
-    val s = opened()
-    s.cache.submit(base(s.owner, t1, revision = 1, seq = 1, paint = sized(8_000, 1), resume = sized(500_000, 2)))
+  fun aNewCopyOpenedLongerAgoThanEveryOtherIsTheOneThatDoesNotFit() = runTest {
+    val s = opened(CacheBudget(maxBytes = 2_500, maxThreads = 100))
+    s.cache.opened(s.owner, t1, atMs = 1_000)
+    s.cache.opened(s.owner, t2, atMs = 900)
+    s.cache.submit(base(s.owner, t1, 1, 1, paint = sized(1_000, 1), resume = bytes(1)))
+    s.cache.submit(base(s.owner, t2, 1, 1, paint = sized(1_000, 2), resume = bytes(1)))
     s.cache.flush()
-    val wal = File(s.temp.paths.cache + "-wal")
-    val before = wal.length()
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 2, sized(8_001, 3)))
+    s.cache.opened(s.owner, t3, atMs = 100)
+    s.cache.submit(base(s.owner, t3, 1, 1, paint = sized(1_000, 3), resume = bytes(1)))
     s.cache.flush()
-    val grew = wal.length() - before
-    assertTrue(grew < 64 * 1024, "an 8 KB paint update wrote $grew WAL bytes")
-    assertEquals(sized(500_000, 2), s.cache.resumeBase(s.owner, t1)?.resume)
+    assertTrue(s.cache.manifest(s.owner, t1) != null && s.cache.manifest(s.owner, t2) != null)
+    assertNull(s.cache.manifest(s.owner, t3))
     s.storage.close()
   }
 
@@ -350,7 +403,7 @@ class CacheStoreTest {
     s.cache.flush()
     s.cache.submit(base(s.owner, t1, revision = 3, seq = 300))
     s.cache.flush()
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 4, bytes(4)))
+    s.cache.submit(CacheChange.ThreadUnresumable(s.owner, t1, 4))
     s.cache.flush()
     assertNull(s.cache.resumeBase(s.owner, t1), "only a committed base may bring the thread back")
     assertNull(s.cache.paint(s.owner, t1))
@@ -470,7 +523,7 @@ class CacheStoreTest {
   @Test
   fun anUnreadEventStreamStaysBounded() = runTest {
     val s = opened(CacheBudget(maxThreads = 10_000))
-    for (index in 0 until 3_000) s.cache.submit(CacheChange.ThreadPaint(s.owner, ThreadId("t$index"), 1, bytes(1)))
+    for (index in 0 until 3_000) s.cache.submit(base(s.owner, ThreadId("t$index"), 1, 1, paint = bytes(1)))
     s.cache.flush()
     val events = s.events
     assertTrue(events.size <= 1_025, "an unread stream held ${events.size} events")
@@ -498,7 +551,7 @@ class CacheStoreTest {
       it.execSQL("DROP TRIGGER no_delete")
       it.execSQL("DROP TRIGGER no_replace")
     }
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 4, bytes(4)))
+    s.cache.submit(CacheChange.ThreadUnresumable(s.owner, t1, 4))
     s.cache.opened(s.owner, t2, 1)
     s.cache.flush()
     assertEquals(0L, rows(s.temp.paths.cache, t1), "the deletion never committed although a later write went through")

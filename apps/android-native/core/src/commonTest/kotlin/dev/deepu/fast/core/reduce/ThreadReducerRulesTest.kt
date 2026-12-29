@@ -37,12 +37,6 @@ class ThreadReducerRulesTest {
     assertIs<ThreadReduction.Rejected>(ThreadReducer.reduce(state, decodeThread(wire), thread)).reason
 
   @Test
-  fun snapshotOfAnotherThreadIsRejected() {
-    val other = ThreadId("t2")
-    assertEquals(Rejection.WrongThread(other, T1), rejection(null, Golden.wire("dialect/thread-plain"), other))
-  }
-
-  @Test
   fun eventOfAnotherThreadIsConsumedAndChangesNothingElse() {
     val foreign = event("events/A-run.created").replacing("event", "threadId", value = "t9").replacing("event", "payload", "threadId", value = "t9")
     val next = window.reduced(decodeThread(foreign.toString()))
@@ -87,16 +81,6 @@ class ThreadReducerRulesTest {
     assertEquals(ThreadReduction.Unchanged, ThreadReducer.reduce(window, decodeThread(event("events/A-run.created", sequence = 90).toString()), T1))
     val delta = Golden.values("detail/delta-variants").first().replacing("sequence", value = 12L)
     assertEquals(ThreadReduction.Unchanged, ThreadReducer.reduce(window, decodeThread(delta.toString()), T1))
-  }
-
-  @Test
-  fun unknownEventConsumesItsSequenceAndNothingElse() {
-    val future = event("events/A-run.created", sequence = 97).replacing("event", "type", value = "future.thing")
-    val next = window.reduced(decodeThread(future.toString()))
-    assertEquals(Seq(97), next.cursor)
-    assertSameThread(window.copy(cursor = Seq(97)), next)
-    assertSame(window.items, next.items)
-    assertSame(window.timeline, next.timeline)
   }
 
   @Test

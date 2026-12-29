@@ -65,6 +65,8 @@ class FeedDeriverTest {
     val rows = derive("settled-turn.json")
     val visible = rows.visibleRows()
     assertEquals(listOf("m1", "run-fold:r1", "m3"), visible.map { it.key }, rows.describe())
+    val asked = assertIs<UserMessageRow>(rows.first())
+    assertEquals("Fix the flaky scroll test" to FeedFixtures.BASE_MS, asked.text to asked.sentAtEpochMs)
 
     val fold = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
     assertEquals(FoldKind.Worked, fold.kind)
@@ -197,13 +199,6 @@ class FeedDeriverTest {
     assertEquals(listOf(FeedLabel.Said("Code Reviewer") to SubagentStatus.Working, FeedLabel.Said("tester") to SubagentStatus.Done), agents.map { it.title to it.status }, rows.describe())
     val thinking = assertIs<ReasoningRow>(rows.last())
     assertEquals(FeedLabel.WaitingOn(1), thinking.summary)
-  }
-
-  @Test
-  fun userRowsCarryTextAndSendTime() {
-    val user = assertIs<UserMessageRow>(derive("settled-turn.json").first())
-    assertEquals("Fix the flaky scroll test", user.text)
-    assertEquals(FeedFixtures.BASE_MS, user.sentAtEpochMs)
   }
 
   @Test

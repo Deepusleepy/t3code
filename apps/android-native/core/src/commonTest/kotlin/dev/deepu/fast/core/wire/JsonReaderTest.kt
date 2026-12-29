@@ -5,7 +5,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -55,7 +54,6 @@ class JsonReaderTest {
     assertTrue(reader.readNull())
     assertTrue(reader.nextElement())
     assertFalse(reader.readNull())
-    assertNull(null as String?)
     assertEquals("s", reader.readStringOrNull())
     assertFalse(reader.nextElement())
   }
@@ -106,8 +104,8 @@ class JsonReaderTest {
     assertEquals(0, read("\"1970-01-01T00:00:00.000Z\"").epochMs)
     assertEquals(Timestamp.None, read("null"))
     assertFalse(read("null").isPresent)
-    assertTrue(read("\"yesterday\"").isMalformed)
-    assertTrue(read("\"2026-13-45T99:00:00Z\"").isMalformed)
+    assertEquals(Timestamp.MALFORMED, read("\"yesterday\"").epochMs)
+    assertEquals(Timestamp.MALFORMED, read("\"2026-13-45T99:00:00Z\"").epochMs)
     assertFalse(read("\"yesterday\"").isPresent)
   }
 

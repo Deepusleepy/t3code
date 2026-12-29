@@ -15,6 +15,7 @@ import dev.deepu.fast.core.engine.ThreadLease
 import dev.deepu.fast.core.evidence.EvidenceHandle
 import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.outbox.AttachmentRef
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
@@ -30,6 +31,7 @@ import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,7 +78,7 @@ internal class LiveHandle(
   }
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>, offer: SendOffer, keepsDraft: Boolean): OperationId? {
-    if (!engineLive || (text.isBlank() && images.isEmpty()) || offer !in shown.offers) return null
+    if (!engineLive || (text.isBlank() && images.isEmpty()) || offer !in shown.offers || text.length > CommandWire.MAX_TEXT_CHARS) return null
     val mode =
       when (offer) {
         SendOffer.Send -> SendMode.Auto
@@ -108,6 +110,7 @@ internal class LiveHandle(
     return null
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   override fun act(action: ThreadAction) {
     if (!engineLive) return
     val operation = OperationId(newId())
@@ -128,7 +131,12 @@ internal class LiveHandle(
             action.message.operation,
           )
       }
-    lease.submit(operation, intent)
+    val result = lease.submit(operation, intent)
+    if (action is ThreadAction.EditQueued) {
+      result.invokeOnCompletion { failure ->
+        if (failure == null && result.getCompleted() == IntentResult.Issued(operation)) edits.saved(ref, action.edit)
+      }
+    }
   }
 
   override fun retry(operation: OperationModel) {

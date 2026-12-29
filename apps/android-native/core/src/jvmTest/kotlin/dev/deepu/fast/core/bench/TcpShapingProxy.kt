@@ -31,6 +31,7 @@ data class NetworkProfile(
     val Loopback = NetworkProfile("loopback", oneWayDelayMs = 0, downMbps = 0.0, upMbps = 0.0)
     val WifiLan = NetworkProfile("wifi-lan", oneWayDelayMs = 6, downMbps = 80.0, upMbps = 40.0)
     val WanRelay = NetworkProfile("wan-relay", oneWayDelayMs = 35, downMbps = 20.0, upMbps = 8.0, handshakeRoundTrips = 2)
+    val Slow = NetworkProfile("slow", oneWayDelayMs = 300, downMbps = 0.128, upMbps = 0.128, handshakeRoundTrips = 2)
   }
 }
 

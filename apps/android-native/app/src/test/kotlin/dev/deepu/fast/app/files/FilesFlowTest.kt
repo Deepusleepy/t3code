@@ -32,7 +32,10 @@ import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.pairNow
+import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.LightTheme
 import dev.deepu.fast.app.ui.MarkdownBlocks
@@ -50,9 +53,6 @@ import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.findIn
 import dev.deepu.fast.core.markdown.MarkdownParser
 import dev.deepu.fast.core.net.FileBlobs
-import dev.deepu.fast.core.runtime.AppLifecycle
-import dev.deepu.fast.core.runtime.PairResult
-import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.cancel
@@ -394,7 +394,7 @@ class FilesFlowTest {
     core = pairedCore()
     launches.value = LaunchRequest(1, thread = core.threads.value.rows.first().ref)
     val pairings = Pairings(core, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, Shares(core, { null }, scope), mutableIntStateOf(0), launches) } }
     browse()
   }
 
@@ -459,7 +459,7 @@ class FilesFlowTest {
     val (parent, child) = core.threads.value.rows.map { it.ref }
     world.nest(child.threadId.value, parent.threadId.value)
     launches.value = LaunchRequest(1, thread = child)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), mutableIntStateOf(0), launches) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), launches) } }
     compose.waitUntil(WAIT_MS) { core.threads.value.rows.none { it.ref == child } }
     waitFor("Thread actions", description = true)
     compose.waitForIdle()
@@ -473,15 +473,9 @@ class FilesFlowTest {
   private fun pairedCore(): T3Core {
     val dir = File(compose.activity.filesDir, "files").apply { deleteRecursively() }
     val core = T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, { "test" }, elapsedMs = { SystemClock.elapsedRealtime() + aheadMs }, blobs = FileBlobs({ world.attachments.transport }, File(dir, "images"), File(dir, "image-cache"))))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking {
-      withTimeout(WAIT_MS) {
-        core.startup.first { it is Startup.Ready }
-        check(core.pair(world.pairingLink) is PairResult.Paired)
-        core.threads.first { it.rows.isNotEmpty() }
-      }
-    }
+    core.startInFront()
+    core.pairNow(world)
+    runBlocking { withTimeout(WAIT_MS) { core.threads.first { it.rows.isNotEmpty() } } }
     return core
   }
 

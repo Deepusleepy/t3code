@@ -116,7 +116,6 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
   images.firstOrNull { it.id == viewing }?.let { image -> key(image.id) { ImageViewer({ image.path }, onClose = { viewing = null }) } }
 }
 
-/** The images of a queued message as it is rewritten, each with a way to take it out. */
 @Composable
 fun QueuedImageTray(messageId: String, chips: List<AttachmentChip>, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
   if (chips.isEmpty()) return
@@ -133,7 +132,6 @@ fun QueuedImageTray(messageId: String, chips: List<AttachmentChip>, onRemove: (S
   }
 }
 
-/** One image of a message that waits on the host. It opens full screen on a tap. */
 @Composable
 fun QueuedThumb(messageId: String, chip: AttachmentChip, size: Dp, modifier: Modifier = Modifier) {
   val pictures = LocalPictures.current ?: return

@@ -20,10 +20,15 @@ import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.persist.CacheBudget
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
+import dev.deepu.fast.core.present.SubagentRow
+import dev.deepu.fast.core.present.SubagentStatus
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.runtime.Front
@@ -45,6 +50,7 @@ import kotlinx.coroutines.Delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -54,6 +60,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+
+internal class ThreadSeed(trace: Trace, through: Long, val id: ThreadId) {
+  private fun renamed(value: JsonObject): JsonObject = if (id.value == "t1") value else json(value.toString().replace("\"t1\"", "\"${id.value}\""))
+
+  val snapshot = renamed(trace.snapshot)
+  val events = trace.through(through).map(::renamed)
+  val current = if (events.size == trace.events.size) renamed(trace.expected) else null
+}
 
 internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, private val shaped: Boolean = false) {
   val happened = ArrayList<JsonObject>()
@@ -117,6 +131,21 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
     for (stream in streams) stream.end()
   }
 
+  /** A subagent at work, which every event the host ever sends says it still is once it [settlesUnseen]. */
+  fun startsSubagent() = happen(*subagent("running"))
+
+  fun settlesUnseen() {
+    val settled = subagent("completed").associateBy { it.long("sequence") }
+    happened.replaceAll { settled[it.long("sequence")] ?: it }
+  }
+
+  private fun subagent(status: String): Array<JsonObject> {
+    val lifecycle = Trace("lifecycle")
+    fun record(of: Long, from: String, at: Long) =
+      json(lifecycle.event(of).toString().replace("\"t1\"", "\"${id.value}\"").replace("\"status\":\"$from\"", "\"status\":\"$status\"")).at(at)
+    return arrayOf(record(66, "completed", SUBAGENT_AT), record(107, "idle", SUBAGENT_AT + 1))
+  }
+
   fun expected(): ThreadState {
     var state = decodeSnapshot(snapshot.toString(), id)
     for (event in happened) state = state.reduced(decodeThread(event.toString(), id), id)
@@ -128,7 +157,60 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
   }
 }
 
-internal class HostShell(private val snapshot: JsonObject) {
+internal const val SUBAGENT_AT = 61L
+
+/** What the real host leaves out for a client that takes deltas: ShellStream.ts, applyShellStreamWireOptions. One for each stream. */
+internal class ListDeltas(private val nowMs: () -> Long) {
+  private class Sent(val thread: JsonObject, val atMs: Long)
+
+  private val sent = HashMap<String, Sent>()
+
+  fun of(values: List<JsonElement>): List<JsonElement> = values.mapNotNull { value -> delta(value as JsonObject) }
+
+  /** A resume names each thread once, by its last row. */
+  fun replayed(values: List<JsonElement>): List<JsonElement> {
+    val last = values.withIndex().mapNotNull { (index, value) -> threadOf(value as JsonObject)?.let { it.string("id") to index } }.toMap()
+    return of(values.filterIndexed { index, value -> threadOf(value as JsonObject)?.let { last[it.string("id")] == index } ?: true })
+  }
+
+  private fun threadOf(value: JsonObject): JsonObject? = if (value.string("kind") == "thread.updated") value.obj("thread") else null
+
+  private fun delta(value: JsonObject): JsonObject? {
+    if (value.string("kind") == "snapshot") {
+      sent.clear()
+      for (thread in value.obj("snapshot")!!["threads"] as? JsonArray ?: JsonArray(emptyList())) remember(thread as JsonObject)
+    }
+    if (value.string("kind") == "thread.removed") sent -= value.string("threadId")!!
+    val thread = threadOf(value) ?: return value
+    val id = thread.string("id")!!
+    if (value.string("location") != "active") {
+      sent -= id
+      return value
+    }
+    val before = sent[id]
+    val patch = before?.thread?.let { was -> if (was.keys.all(thread::containsKey)) thread.filter { (key, now) -> was[key] != now } else null }
+    if (before == null || patch == null || patch.size > MAX_PATCH_FIELDS) {
+      remember(thread)
+      return value
+    }
+    if (nowMs() - before.atMs < UNCHANGED_RESEND_MS && (patch.keys - "updatedAt").isEmpty()) return null
+    remember(thread)
+    val sequence = value.getValue("sequence")
+    if (patch.isEmpty()) return JsonObject(mapOf("kind" to JsonPrimitive("cursor"), "sequence" to sequence))
+    return JsonObject(mapOf("kind" to JsonPrimitive("thread.patched"), "sequence" to sequence, "location" to value.getValue("location"), "threadId" to JsonPrimitive(id), "patch" to JsonObject(patch)))
+  }
+
+  private fun remember(thread: JsonObject) {
+    sent[thread.string("id")!!] = Sent(thread, nowMs())
+  }
+
+  private companion object {
+    const val UNCHANGED_RESEND_MS = 5_000L
+    const val MAX_PATCH_FIELDS = 12
+  }
+}
+
+internal class HostShell(var snapshot: JsonObject, private val nowMs: () -> Long) {
   val happened = ArrayList<JsonObject>()
   val asks = ArrayList<Long?>()
 
@@ -139,7 +221,7 @@ internal class HostShell(private val snapshot: JsonObject) {
   var refusal: JsonObject? = null
 
   var answers = true
-  private val streams = ArrayList<HostStream>()
+  private val streams = LinkedHashMap<HostStream, ListDeltas>()
 
   fun subscribed(stream: HostStream) {
     val after = stream.request.payload.long("afterSequence")
@@ -149,10 +231,11 @@ internal class HostShell(private val snapshot: JsonObject) {
       stream.fail(error)
       return
     }
-    streams.removeAll { !it.open }
-    streams += stream
+    streams.keys.removeAll { !it.open }
+    val deltas = ListDeltas(nowMs)
+    streams[stream] = deltas
     val values = ArrayList<JsonElement>()
-    if (after == null) {
+    if (after == null || after > newest) {
       values += snapshot
       values += happened
     } else {
@@ -163,15 +246,17 @@ internal class HostShell(private val snapshot: JsonObject) {
         return
       }
     }
-    values += marker()
-    stream.emit(values)
+    stream.emit(deltas.replayed(values) + marker())
   }
+
+  private val newest: Long
+    get() = maxOf(happened.lastOrNull()?.long("sequence") ?: snapshot.obj("snapshot")!!.long("snapshotSequence")!!, through ?: 0)
 
   fun marker(): JsonObject = HostWire.shellSynchronized(through)
 
   fun happen(vararg events: JsonObject) {
     happened += events
-    for (stream in streams) if (stream.open) stream.emit(events.toList())
+    for ((stream, deltas) in streams) if (stream.open) deltas.of(events.toList()).takeIf { it.isNotEmpty() }?.let(stream::emit)
   }
 
   fun expected(): ShellState {
@@ -225,6 +310,11 @@ internal fun longThread(rows: Int, thread: ThreadId): Pair<JsonObject, List<Json
 
 internal fun JsonObject.at(sequence: Long): JsonObject = JsonObject(this + ("sequence" to JsonPrimitive(sequence)))
 
+internal fun textDelta(sequence: Long, offset: Int, chunk: String, done: Boolean = false, id: String = "m2", mirror: String? = "i2"): JsonObject =
+  json(
+    """{"kind":"text-delta","sequence":$sequence,"target":"${if (mirror == null) "turn-item" else "message"}","id":"$id",${mirror?.let { "\"mirrorItemId\":\"$it\"," } ?: ""}"offset":$offset,"chunk":${JsonPrimitive(chunk)},"done":$done,"occurredAt":"2026-12-15T08:00:00.000Z"}"""
+  )
+
 internal fun json(text: String): JsonObject = WireJson.parseToJsonElement(text) as JsonObject
 
 internal class GatedFills(private val inner: FillPort) : FillPort {
@@ -250,7 +340,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   val temp = TempStorage()
   val driver = CountingDriver()
   val threads = LinkedHashMap<String, HostThread>()
-  val shell = HostShell(Golden.values("shell/snapshot").first())
+  val shell = HostShell(Golden.values("shell/snapshot").first()) { test.testScheduler.currentTime }
   var build = "0.9.0"
   var migration = 31
   var ackWindow: Int? = null
@@ -266,13 +356,20 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   val portSubscribes = ArrayList<Pair<String, Boolean>>()
 
+  var budget = CacheBudget()
   var residents: Residents? = null
+  var ahead: AheadLane? = null
+
+  /** Round trip plus the host's own work for every thread subscribe. */
+  var threadAnswerMs = 0L
 
   var wallAheadMs = 0L
 
   fun wallMs(): Long = test.testScheduler.currentTime + wallAheadMs
   private var front = Front(inFront = true, epoch = 0)
   private var networkAvailable = true
+  var metered = false
+  var screenOn = false
   lateinit var storage: Storage
   lateinit var owner: Owner
   lateinit var engine: EnvironmentEngine
@@ -303,19 +400,27 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
         }
       stream.emit(event)
     }
-    host.onStream(SubscribeWire.THREAD) { stream -> threads.getValue(stream.request.payload.string("threadId")!!).subscribed(stream) }
+    host.onStream(SubscribeWire.THREAD) { stream ->
+      val thread = threads.getValue(stream.request.payload.string("threadId")!!)
+      if (threadAnswerMs == 0L) thread.subscribed(stream)
+      else
+        test.backgroundScope.launch(dispatcher) {
+          delay(threadAnswerMs)
+          if (stream.open) thread.subscribed(stream)
+        }
+    }
     host.onStream(SubscribeWire.SHELL) { stream -> shell.subscribed(stream) }
     host.onHttp { request -> pages(request) }
   }
 
-  fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread {
-    fun renamed(value: JsonObject): JsonObject = if (id.value == "t1") value else json(value.toString().replace("\"t1\"", "\"${id.value}\""))
-    return HostThread(id, renamed(trace.snapshot), shaped).also { thread ->
-      for (event in trace.through(through)) thread.happened += renamed(event)
-      if (thread.happened.size == trace.events.size) thread.current = renamed(trace.expected)
-      threads[id.value] = thread
+  fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread = thread(ThreadSeed(trace, through, id), shaped)
+
+  fun thread(seed: ThreadSeed, shaped: Boolean = false): HostThread =
+    HostThread(seed.id, seed.snapshot, shaped).also { thread ->
+      thread.happened += seed.events
+      thread.current = seed.current
+      threads[seed.id.value] = thread
     }
-  }
 
   fun config(): JsonObject =
     json(
@@ -324,7 +429,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     )
 
   suspend fun start(): EngineRig {
-    storage = temp.open(test.backgroundScope, disk, driver = driver)
+    storage = temp.open(test.backgroundScope, disk, driver = driver, budget = budget)
     owner = storage.user.registration(EnvironmentId(env))?.owner ?: storage.pair(env).owner
     feed = CacheFeed(storage.cacheEvents, test.backgroundScope + dispatcher)
     return open()
@@ -366,6 +471,9 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           elapsedMs = elapsed,
           front = { front },
           network = { networkAvailable },
+          metered = { metered },
+          screenOn = { screenOn },
+          ahead = ahead,
           residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,
@@ -401,6 +509,12 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   fun watch(lease: ThreadLease): List<ThreadView> {
     val seen = ArrayList<ThreadView>()
     test.backgroundScope.launch(UnconfinedTestDispatcher(test.testScheduler)) { lease.view.collect { seen += it } }
+    return seen
+  }
+
+  fun models(lease: ThreadLease): List<ThreadModel> {
+    val seen = ArrayList<ThreadModel>()
+    test.backgroundScope.launch(UnconfinedTestDispatcher(test.testScheduler)) { lease.model.collect { seen += it } }
     return seen
   }
 
@@ -448,8 +562,8 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
 }
 
 private class LoggedConnector(private val inner: SessionConnector, private val log: MutableList<Pair<String, Boolean>>) : SessionConnector {
-  override suspend fun connect(ackWindow: Int): SessionPort {
-    val port = inner.connect(ackWindow)
+  override suspend fun connect(ackWindow: Int, opened: (ask: (StreamAsk) -> Unit) -> Unit, claim: () -> Boolean): SessionPort {
+    val port = inner.connect(ackWindow, opened, claim)
     return object : SessionPort by port {
       override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
         log += tag to port.ended.isCompleted
@@ -466,4 +580,12 @@ internal fun EnvironmentEngine.lease(thread: ThreadId): ThreadLease = assertNotN
 internal fun ThreadView.live(): ThreadState {
   assertEquals(ViewSource.Live, source)
   return assertIs<ThreadState>(state)
+}
+
+/** The page showed a subagent at work, was never empty since, and the first model that says it is current says the subagent is done. */
+internal fun List<ThreadModel>.assertSubagentSettlesInPlace() {
+  val told = dropWhile { it.rows.isEmpty() }.map { model -> model.status to model.rows.filterIsInstance<SubagentRow>().map { it.status } }
+  assertEquals(ThreadStatus.Syncing to listOf(SubagentStatus.Working), told.first { it.first != ThreadStatus.Paused }, "$told")
+  assertEquals(emptyList(), told.filter { it.second.size != 1 }, "$told")
+  assertEquals(ThreadStatus.Current to listOf(SubagentStatus.Done), told.first { it.first == ThreadStatus.Current }, "$told")
 }

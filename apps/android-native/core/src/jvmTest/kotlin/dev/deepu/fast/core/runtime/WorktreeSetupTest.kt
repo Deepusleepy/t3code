@@ -37,14 +37,6 @@ import kotlinx.serialization.json.JsonNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WorktreeSetupTest {
-  private suspend fun TestScope.paired(): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
-    return rig
-  }
-
   private fun report(phase: String, script: String, percent: Int? = null, tail: String = "", error: String? = null, startedAt: Long = 0) =
     Json.parseToJsonElement(
       """{"threadId":"thread-1","phase":"$phase","startedAt":"${Instant.ofEpochMilli(startedAt)}","endedAt":null,"branch":"b","baseRef":"main","worktreePath":"/w",
@@ -93,6 +85,20 @@ class WorktreeSetupTest {
     rig.pass(50)
     assertTrue(!streams.last().open)
     assertTrue(rig.errors.isEmpty(), rig.errors.toString())
+  }
+
+  @Test
+  fun aSetupStillGoingDoesNotHideADeadConnection() = runTest {
+    val rig = paired()
+    rig.host.onStream("subscribeWorktreeSetup") { it.emit(report("running", "pending")) }
+    watch(rig, ArrayList())
+    rig.screen(rig.ref(1))
+    rig.pass(5_000)
+    val before = rig.host.connections.size
+    rig.host.faults.drop { it.connection < before }
+    rig.core.touched()
+    rig.pass(300)
+    assertEquals(before + 1, rig.host.connections.size)
   }
 
   @Test

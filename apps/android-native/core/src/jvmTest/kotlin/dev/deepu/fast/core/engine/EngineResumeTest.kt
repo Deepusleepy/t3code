@@ -20,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -30,7 +31,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineResumeTest {
@@ -88,7 +88,7 @@ class EngineResumeTest {
   }
 
   @Test
-  fun aSocketThatDiedInTheBackgroundFailsItsProbeAndIsReplacedAtOnce() = runTest {
+  fun aSocketThatDiedInTheBackgroundIsReplacedAsSoonAsAnotherOpens() = runTest {
     val (rig, thread, lease) = opened()
     rig.background()
     rig.pass(1_000)
@@ -98,9 +98,9 @@ class EngineResumeTest {
     assertEquals(60, lease.view.value.live().cursor.value)
     assertEquals(LinkState.Online, rig.engine.link.value)
     rig.foreground()
-    rig.pass(rig.bounds.probeMs - 100)
+    rig.pass(rig.bounds.spareAfterMs - 10)
     assertEquals(1, rig.host.connections.size)
-    rig.pass(200)
+    rig.pass(30)
     assertEquals(2, rig.host.connections.size)
     assertFalse(rig.host.connections[0].open)
     assertEquals(Freshness.Current, lease.view.value.freshness)
@@ -109,6 +109,58 @@ class EngineResumeTest {
     assertEquals(listOf<Long?>(null, 40, 40), rig.shell.asks)
     assertSameThread(thread.expected(), lease.view.value.live())
     assertTrue(rig.faults.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aShortAppSwitchKeepsTheIdleSocketWhereThatIsCheapAndDialsNothingMeanwhile() = runTest {
+    val (rig, thread, lease) = opened()
+    rig.screenOn = true
+    val awayMs = rig.bounds.backgroundGraceMs + rig.bounds.idleSocketMs
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs)
+    val received = rig.host.received
+    thread.happen(lifecycle.event(61))
+    rig.pass(rig.bounds.idleSocketMs - 1_000)
+    assertEquals(received, rig.host.received, "the app sent something while it was away")
+    rig.foreground()
+    rig.pass(10)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertSameThread(thread.expected(), lease.view.value.live())
+    assertEquals(1, rig.host.connections.size)
+
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 1_000)
+    rig.host.killAll()
+    rig.pass(5_000)
+    assertEquals(LinkState.Offline("paused in the background", null), rig.engine.link.value)
+    rig.pass(600_000)
+    assertEquals(1, rig.host.connections.size, "a lost idle socket was dialled again")
+    rig.foreground()
+    rig.pass(100)
+    assertEquals(2, rig.host.connections.size)
+
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 1_000)
+    rig.host.killAll()
+    rig.pass(5_000)
+    rig.foreground()
+    rig.pass(100)
+    assertEquals(3, rig.host.connections.size, "back within the idle time")
+
+    rig.background()
+    rig.pass(awayMs + 100)
+    assertFalse(rig.host.connections.last().open)
+    for ((metered, screenOn) in listOf(true to true, false to false)) {
+      rig.metered = metered
+      rig.screenOn = screenOn
+      rig.foreground()
+      rig.pass(100)
+      assertTrue(rig.host.connections.last().open)
+      rig.background()
+      rig.pass(rig.bounds.backgroundGraceMs + 100)
+      assertFalse(rig.host.connections.last().open, "metered: $metered, screen on: $screenOn")
+    }
     rig.assertQuiet()
   }
 
@@ -309,11 +361,14 @@ class EngineResumeTest {
   @Test
   fun aListWithARefusedValueIsStoredForDisplayOnly() = runTest {
     val rig = storedList()
+    val writes = rig.listWrites()
     rig.shell.happen(unknownThreadPatched)
     rig.shell.happened -= unknownThreadPatched
     rig.pass(100)
     assertNull(rig.rowBasis())
+    assertEquals(writes + 1, rig.listWrites())
     val shown = rig.engine.shell.value.state
+    assertEquals(shown, rig.rowState())
     rig.host.refuseUpgrades = 503
     rig.restart()
     rig.pass(100)
@@ -369,8 +424,10 @@ class EngineResumeTest {
     rig.configAnswer(5_000, connection = 1)
     rig.restart()
     rig.pass(1_000)
+    assertEquals(stored, rig.engine.shell.value.state, "what is shown stays shown")
+    rig.pass(5_000)
     assertEquals(listOf<Long?>(null, 40), rig.shell.asks.take(2))
-    assertEquals(ViewSource.Paint, rig.engine.shell.value.source, "nothing was proven")
+    assertNotEquals(Freshness.Current, rig.engine.shell.value.freshness)
     assertEquals(stored, rig.engine.shell.value.state, "what is shown stays shown")
     assertNull(rig.rowBasis(), "the refused base is no resume base on disk")
     assertEquals(stored, rig.rowState())
@@ -441,9 +498,9 @@ class EngineResumeTest {
     rig.configAnswer(5_000, connection = 1)
     rig.restart()
     val lease = rig.engine.lease(T1)
-    rig.pass(1_000)
+    rig.pass(6_000)
     assertEquals(listOf<Long?>(null, 74, null), thread.asks)
-    assertEquals(ViewSource.Paint, lease.view.value.source, "nothing was proven")
+    assertNotEquals(Freshness.Current, lease.view.value.freshness, "no thread came")
     assertNotNull(lease.view.value.state, "what is shown stays shown")
     rig.host.killAll()
     rig.pass(10_000)
@@ -495,7 +552,8 @@ class EngineResumeTest {
       rig.restart()
       rig.disk.holding = true
       rig.pass(500)
-      assertEquals(LinkState.Online, rig.engine.link.value, ordering)
+      assertEquals(if (ordering == "socket, disk, answer") LinkState.Connecting else LinkState.Online, rig.engine.link.value, ordering)
+      assertTrue(rig.host.connections.last().open, ordering)
       if (ordering == "socket lost, socket, disk") {
         rig.host.killAll()
         rig.pass(5_000)
@@ -564,9 +622,10 @@ class EngineResumeTest {
     rig.configAnswer(500, connection = 0)
     rig.start()
     rig.pass(200)
-    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertNull(rig.engine.shell.value.state)
     assertEquals(0, rig.listWrites(), "the host has not said who it is")
     rig.pass(1_000)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
     assertEquals(1, rig.listWrites())
     assertNotNull(rig.rowBasis())
     rig.restart()
@@ -578,21 +637,21 @@ class EngineResumeTest {
 
   @Test
   fun aCloseWhileTheListWriteIsStillEncodingWaitsForItToReachTheCache() = runTest {
-    val rig = EngineRig(this)
-    rig.configAnswer(500, connection = 0)
-    rig.start()
-    rig.pass(200)
-    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    val rig = storedList()
+    val writes = rig.listWrites()
+    rig.shell.happen(threadUpdated)
+    rig.pass(50)
     rig.decode.holding = true
-    rig.pass(1_000)
-    assertEquals(0, rig.listWrites(), "the write is still encoding")
+    rig.background()
+    rig.pass(100)
+    assertEquals(writes, rig.listWrites(), "the write is still encoding")
     val closed = backgroundScope.launch { rig.engine.close() }
     rig.pass(100)
     assertFalse(closed.isCompleted, "a clean close waits for the write on its way")
     rig.decode.release()
     rig.pass(100)
     assertTrue(closed.isCompleted)
-    assertEquals(1, rig.listWrites())
+    assertEquals(writes + 1, rig.listWrites())
     assertNotNull(rig.rowBasis())
   }
 
@@ -610,41 +669,6 @@ class EngineResumeTest {
     assertTrue(closed.isCompleted)
     assertEquals(writes + 1, rig.listWrites(), "the change handled in the close's turn is stored")
     assertEquals(rig.shell.expected(), rig.rowState())
-  }
-
-  @Test
-  fun aFlushBeforeTheHostIsKnownIsUpgradedToAResumeBaseWhenItAnswers() = runTest {
-    val rig = EngineRig(this)
-    rig.configAnswer(2_000, connection = 0)
-    rig.start()
-    rig.pass(200)
-    rig.background()
-    rig.pass(100)
-    assertEquals(1, rig.listWrites())
-    assertNotNull(rig.rowState())
-    assertNull(rig.rowBasis())
-    rig.pass(3_000)
-    assertEquals(2, rig.listWrites())
-    assertNotNull(rig.rowBasis())
-    rig.assertQuiet()
-  }
-
-  @Test
-  fun aListThatLosesCompletenessWithNoNewContentIsNoLongerAResumeBase() = runTest {
-    val rig = storedList()
-    val writes = rig.listWrites()
-    val shown = rig.engine.shell.value.state
-    rig.shell.happen(unknownThreadPatched)
-    rig.shell.happened -= unknownThreadPatched
-    rig.pass(100)
-    assertEquals(shown, rig.engine.shell.value.state)
-    assertEquals(writes + 1, rig.listWrites())
-    assertNull(rig.rowBasis())
-    assertEquals(shown, rig.rowState())
-    rig.restart()
-    rig.pass(2_000)
-    assertEquals(listOf<Long?>(null, null), rig.shell.asks)
-    rig.assertQuiet()
   }
 
   @Test

@@ -48,22 +48,18 @@ import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.QueuedMessage
 import kotlin.math.roundToInt
 
-/** What a person can do with the messages that wait. */
 class QueueActions(
   val onResume: () -> Unit,
-  val onEdit: (QueuedMessage) -> Unit,
+  val onEdit: ((QueuedMessage) -> Unit)?,
   val onSendNow: (QueuedMessage) -> Unit,
   val onRemove: (QueuedMessage) -> Unit,
-  /** Puts the first in front of the second, or last. */
-  val onMove: (QueuedMessage, QueuedMessage?) -> Unit,
+  val onMove: (QueuedMessage, QueuedMessage?) -> Boolean,
   val onRetry: (OperationModel) -> Unit,
   val onDiscard: (OperationModel) -> Unit,
 )
 
-/** [message] let go at another place: in front of [before], or last. [order] is the queue then. */
 internal class Drop(val message: QueuedMessage, val before: QueuedMessage?, val order: List<QueuedMessage>)
 
-/** Null when [steps] rows from where the message of [run] is, it is still there. */
 internal fun List<QueuedMessage>.drop(run: RunId, steps: Int): Drop? {
   val from = indexOfFirst { it.run == run }
   if (from < 0) return null
@@ -117,8 +113,7 @@ private fun QueuedMessages(queue: QueueModel, maxHeight: Dp, author: @Composable
                 },
                 onDragEnd = {
                   shown.drop(run, (offset / rowPx).roundToInt())?.let { drop ->
-                    shown = drop.order
-                    act.onMove(drop.message, drop.before)
+                    if (act.onMove(drop.message, drop.before)) shown = drop.order
                   }
                   dragged = null
                 },
@@ -161,11 +156,9 @@ private fun QueuedMessages(queue: QueueModel, maxHeight: Dp, author: @Composable
   }
 }
 
-/** On the way with nothing to say about it. */
 private val OperationModel.isQuiet: Boolean
   get() = phase == OperationPhase.Sending || phase == OperationPhase.Sent
 
-/** How many rows [index] steps aside while the row at [from] is held over [to]. */
 private fun makesRoom(index: Int, from: Int, to: Int): Int =
   when (index) {
     in from + 1..to -> -1
@@ -185,7 +178,7 @@ private fun QueuedRow(message: QueuedMessage, sends: Boolean, author: @Composabl
     Column(
       Modifier
         .weight(1f)
-        .clickable(interactionSource = null, indication = null, enabled = message.canEdit && !message.isLeaving, onClickLabel = "Edit", role = Role.Button) { actions.onEdit(message) }
+        .clickable(interactionSource = null, indication = null, enabled = actions.onEdit != null && message.canEdit && !message.isLeaving, onClickLabel = "Edit", role = Role.Button) { actions.onEdit?.invoke(message) }
         .fillMaxHeight(),
       verticalArrangement = Arrangement.Center,
     ) {

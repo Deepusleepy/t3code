@@ -30,6 +30,10 @@ class ShownThreads(private val live: StateFlow<ThreadListModel>) {
       holders.toList().forEach(RowHolder::letGo)
     }
 
+  fun catchUp() {
+    if (holders.isEmpty()) model = live.value
+  }
+
   /** False when the list stands still and [row] changed behind it. */
   fun isCurrent(row: ThreadListRow): Boolean = holders.isEmpty() || live.value.rowOf(row.ref) == row
 

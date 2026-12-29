@@ -1,15 +1,10 @@
 package dev.deepu.fast.core.net
 
 data class Liveness(
-  val idleBeforePingMs: Long = 30_000,
-  val pingEveryMs: Long = 10_000,
-  val inboundTimeoutMs: Long = 40_000,
-  val pongGraceMs: Long = 8_000,
   val openTimeoutMs: Long = 15_000,
+  /** How long an open socket may take to say which host it is. */
+  val configTimeoutMs: Long = 15_000,
   val replyTimeoutMs: Long = 30_000,
-  /** A command sent after this much silence from the host also pings it, so a dead socket is found while the user waits. */
-  val actionProbeAfterMs: Long = 5_000,
-  val actionProbeMs: Long = 1_500,
 )
 
 sealed interface SessionEnd {

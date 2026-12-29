@@ -129,6 +129,7 @@ private fun SessionPort.reports(thread: ThreadId, onUnreadable: (WireFault) -> U
           break
         }
       emit(latest)
+      stream.caughtUp()
       stream.ack()
     }
   } finally {

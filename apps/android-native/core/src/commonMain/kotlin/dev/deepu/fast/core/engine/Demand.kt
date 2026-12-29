@@ -19,6 +19,9 @@ enum class DemandLevel {
    * and subscribed with no screen open, for as long as the message waits.
    */
   Awaited,
+
+  /** Read quietly so its stored copy is current before the user opens it. Leaves as soon as it caught up, so it never counts against the others. */
+  Ahead,
 }
 
 internal class Resident(val thread: ThreadId, val level: DemandLevel, val idleSinceMs: Long, val bytes: Long)

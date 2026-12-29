@@ -5,19 +5,11 @@ import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.Refusal
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
 class DraftsTest {
-  private suspend fun TestScope.paired(): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
-    return rig
-  }
-
   private fun CoreRig.assertStoredAfterKill(ref: ThreadRef, draft: String?, outbox: List<String>) {
     kill()
     val (stored, sent) = stored(ref)
@@ -50,6 +42,18 @@ class DraftsTest {
     rig.pass(rig.bounds.draftSaveMs * 12)
     assertEquals("Don't lose me", rig.stored(ref).first?.text, "saved with the editor still open")
     rig.assertStoredAfterKill(ref, "Don't lose me", emptyList())
+  }
+
+  @Test
+  fun aMessageLongerThanAHostTakesStaysInTheComposerUntilItIsShortened() = runTest {
+    val rig = paired()
+    val screen = rig.screen(rig.ref(2))
+    rig.pass()
+    screen.type("a".repeat(120_001))
+    assertFalse(screen.send())
+    assertEquals(120_001, screen.field.length)
+    screen.type("a".repeat(120_000))
+    assertTrue(screen.send())
   }
 
   @Test
@@ -278,17 +282,18 @@ class DraftsTest {
     assertEquals(emptyList(), rig.driver.stepped.drop(before).filter { (file, sql) -> file.startsWith("user") && sql.contains("drafts") && !sql.trimStart().startsWith("SELECT") })
   }
 
-  private fun reopeningBeforeTheStoredDraftIsRead(editFirst: Boolean) = runTest {
+  @Test
+  fun reopeningBeforeTheStoredDraftIsReadKeepsWhatWasTyped() = runTest {
     val rig = paired()
     val ref = rig.ref(2)
     rig.storeDraft(ref, "Stored plan")
     rig.restart()
     rig.registry.holding = true
-    val first = rig.screen(ref, editFirst)
+    val first = rig.screen(ref)
     rig.pass()
     first.type("Typed before the read")
     first.leave()
-    val second = rig.screen(ref, editFirst)
+    val second = rig.screen(ref)
     rig.pass()
     rig.registry.release()
     rig.settle()
@@ -297,12 +302,6 @@ class DraftsTest {
     rig.pass(rig.bounds.draftSaveMs * 2)
     assertEquals("Stored plan\n\nTyped before the read", rig.stored(ref).first?.text)
   }
-
-  @Test
-  fun reopeningBeforeTheStoredDraftIsReadKeepsWhatWasTyped() = reopeningBeforeTheStoredDraftIsRead(editFirst = true)
-
-  @Test
-  fun reopeningBeforeTheStoredDraftIsReadKeepsWhatWasTypedWhenTheClaimRunsFirst() = reopeningBeforeTheStoredDraftIsRead(editFirst = false)
 
   @Test
   fun aSendAFailedReadReturnedAndTheFieldClaimedSurvivesAReopenBeforeTheNextRead() = runTest {
@@ -393,13 +392,14 @@ class DraftsTest {
     assertEquals("Stored plan\n\nStill typing", rig.stored(ref).first?.text)
   }
 
-  private fun aSecondBindOnALiveEditor(editFirst: Boolean) = runTest {
+  @Test
+  fun aSecondBindOnALiveEditorTakesItsTextOnceAndTheOldEditorChangesNothing() = runTest {
     val rig = paired()
     val ref = rig.ref(2)
-    val first = rig.screen(ref, editFirst)
+    val first = rig.screen(ref)
     rig.pass()
     first.type("Only once")
-    val second = rig.screen(ref, editFirst)
+    val second = rig.screen(ref)
     rig.pass()
     assertEquals("Only once", second.field, "the newest bind takes the text")
     assertEquals("Only once", first.field, "the editor it replaced claims nothing")
@@ -410,12 +410,6 @@ class DraftsTest {
     assertEquals("Only once, then more", rig.stored(ref).first?.text)
     second.leave()
   }
-
-  @Test
-  fun aSecondBindOnALiveEditorTakesItsTextOnceAndTheOldEditorChangesNothing() = aSecondBindOnALiveEditor(editFirst = true)
-
-  @Test
-  fun aSecondBindOnALiveEditorTakesItsTextOnceWhenTheClaimRunsFirst() = aSecondBindOnALiveEditor(editFirst = false)
 
   @Test
   fun aPassiveSecondHandleLeavesTheTextWhereItWasForTheNextScreen() = runTest {

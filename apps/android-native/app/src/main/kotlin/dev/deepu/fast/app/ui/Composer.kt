@@ -49,6 +49,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import androidx.compose.runtime.key
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.AttachmentChip
@@ -58,19 +59,18 @@ import dev.deepu.fast.app.images.UnreadImages
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.StoredRead
 
-/** A queued message as the box rewrites it. [text] is not the draft, which stays as it was. [taken] means it waits no more, so only a new message can carry the words. */
 class QueuedRewrite(
   val text: TextFieldState,
   val messageId: String?,
   val images: List<AttachmentChip>,
   val taken: Boolean,
+  val unavailable: String?,
   val onDropImage: (String) -> Unit,
   val onSave: () -> Unit,
   val onSend: () -> Unit,
   val onClose: () -> Unit,
 )
 
-/** A tap of Send while the draft's images were still being read, with what it showed. */
 private class WaitingSend(val text: String, val composer: ComposerModel, val offer: SendOffer, val claims: Int)
 
 /** Why a [WaitingSend] sent nothing. It stands while the field still shows [text]. */
@@ -123,7 +123,8 @@ fun Composer(
       var waiting by remember(text) { mutableStateOf<WaitingSend?>(null) }
       var unsent by remember(text) { mutableStateOf<Unsent?>(null) }
       if (rewrite != null) {
-        if (rewrite.taken) Txt("This message no longer waits. Your words are kept here.", type.labelMedium, colors.warningForeground, notePadding, maxLines = 3)
+        if (rewrite.unavailable != null) Txt(rewrite.unavailable, type.labelMedium, colors.warningForeground, notePadding, maxLines = 3)
+        else if (rewrite.taken) Txt("This message no longer waits. Your words are kept here.", type.labelMedium, colors.warningForeground, notePadding, maxLines = 3)
         else Txt("Editing a queued message", type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 1)
         if (rewrite.messageId != null) QueuedImageTray(rewrite.messageId, rewrite.images, rewrite.onDropImage, Modifier.padding(bottom = theme.space.unit * 2))
       } else {
@@ -146,6 +147,8 @@ fun Composer(
         ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       }
       val field = rewrite?.text ?: text
+      val tooLong by remember(field) { derivedStateOf { field.text.length > CommandWire.MAX_TEXT_CHARS } }
+      if (tooLong) Txt(Words.MESSAGE_TOO_LONG, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
       Row(
         Modifier
           .fillMaxWidth()
@@ -169,17 +172,17 @@ fun Composer(
           keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
           decorator = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
-              if (field.text.isEmpty()) Txt(if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 1)
+              if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 2)
               inner()
             }
           },
         )
-        if (rewrite == null) BoxCaption(offer, modelName)
         val hasText by remember(field) { derivedStateOf { field.text.isNotBlank() } }
+        if (rewrite == null && (hasText || (offer != SendOffer.Redirect && offer != SendOffer.Answer))) BoxCaption(offer, modelName)
         if (rewrite != null) {
           key(rewrite.taken) {
-            if (rewrite.taken) SendButton(SendOffer.Send, enabled = hasText && offer != SendOffer.Unavailable, emptyList()) { rewrite.onSend() }
-            else SendButton(null, enabled = hasText, emptyList()) { rewrite.onSave() }
+            if (rewrite.taken) SendButton(SendOffer.Send, enabled = hasText && !tooLong && offer != SendOffer.Unavailable, emptyList()) { rewrite.onSend() }
+            else SendButton(null, enabled = hasText && !tooLong && rewrite.unavailable == null, emptyList()) { rewrite.onSave() }
           }
         } else {
           val seenClaims = claims.intValue
@@ -187,7 +190,7 @@ fun Composer(
           key(offer, seenClaims) {
             SendButton(
               offer,
-              enabled = offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
+              enabled = !tooLong && offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
               others = composer.offers.filter { it != offer },
             ) { chosen ->
               if (claims.intValue == seenClaims) {
@@ -202,21 +205,22 @@ fun Composer(
   }
 }
 
-/** Names the text box apart from the fields of the cards above it. */
 const val TEXT_BOX = "text-box"
 
-/** Beside Send: the model that will read the message, or what else the message does. */
 @Composable
 private fun BoxCaption(offer: SendOffer, modelName: String?) {
   val theme = Fast.theme
   val declines = offer == SendOffer.Redirect
-  val caption = if (declines) "Declines" else modelName ?: return
+  val caption = when (offer) {
+    SendOffer.Redirect -> "Declines"
+    SendOffer.Answer -> "Answers"
+    else -> modelName ?: return
+  }
   Box(Modifier.heightIn(min = theme.size.composerRow).padding(start = theme.space.unit * 2).widthIn(max = theme.size.modelNameMaxWidth), contentAlignment = Alignment.Center) {
     Txt(caption, theme.type.label, if (declines) theme.colors.warningForeground else theme.colors.foregroundMuted, maxLines = 1)
   }
 }
 
-/** One tap takes [offer]; holding it shows the [others]. A null [offer] saves what the box rewrites. */
 @Composable
 private fun SendButton(offer: SendOffer?, enabled: Boolean, others: List<SendOffer>, onSend: (SendOffer) -> Unit) {
   countComposition("SendButton")
@@ -253,7 +257,6 @@ private fun SendButton(offer: SendOffer?, enabled: Boolean, others: List<SendOff
 
 private fun SendOffer.glyph(): Glyph = if (this == SendOffer.Queue) Glyphs.Queue else Glyphs.ArrowUp
 
-/** Over the button, without taking the keyboard away. */
 @Composable
 private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (SendOffer) -> Unit) {
   val theme = Fast.theme
@@ -282,10 +285,8 @@ private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (S
   }
 }
 
-/** [isProblem] keeps Send off. */
 private class ImagesNote(val text: String, val isProblem: Boolean)
 
-/** What the user must know about the composer's images now, or null. */
 private fun imagesNote(images: HeldImages, takesImages: Boolean, offer: SendOffer): ImagesNote? =
   when {
     images.preparing > 0 -> ImagesNote(if (images.preparing == 1) "Preparing an image…" else "Preparing ${images.preparing} images…", isProblem = false)

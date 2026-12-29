@@ -64,7 +64,7 @@ class ItemHeader private constructor(
   ) : this(
     flags = packFlags(status, declined, ordinal, startedAt, updatedAt, completedAt),
     startedAtMs = startedAt.epochMs,
-    updatedDelta = packUpdatedDelta(startedAt, updatedAt),
+    updatedDelta = TimeDelta.pack(startedAt, updatedAt),
     rawId = id.value,
     rawRunId = runId?.value,
     extras =
@@ -75,8 +75,8 @@ class ItemHeader private constructor(
           title != null ||
           deferred != null ||
           ordinal !in 0L..MAX_INLINE_ORDINAL ||
-          updatedMode(startedAt, updatedAt) == MODE_EXTRAS ||
-          completedMode(startedAt, updatedAt, completedAt) == MODE_EXTRAS
+          TimeDelta.mode(startedAt, updatedAt) == TimeDelta.EXTRAS ||
+          completedMode(startedAt, updatedAt, completedAt) == COMPLETED_IN_EXTRAS
       ) {
         Extras(nodeId, providerTurnId, parentItemId?.value, title, deferred, ordinal, updatedAt.epochMs, completedAt.epochMs)
       } else {
@@ -115,20 +115,14 @@ class ItemHeader private constructor(
     get() = Timestamp(startedAtMs)
 
   val updatedAt: Timestamp
-    get() =
-      when ((flags ushr UPDATED_SHIFT) and MODE_MASK) {
-        MODE_SAME_STARTED -> Timestamp(startedAtMs)
-        MODE_DELTA -> Timestamp(startedAtMs + updatedDelta.toLong())
-        MODE_ABSENT_OR_MALFORMED -> Timestamp(if (updatedDelta == 0) Timestamp.ABSENT else Timestamp.MALFORMED)
-        else -> Timestamp(extras!!.updatedAtMs)
-      }
+    get() = TimeDelta.unpack((flags ushr UPDATED_SHIFT) and TimeDelta.MODE_MASK, startedAtMs, updatedDelta, extras?.updatedAtMs ?: 0L)
 
   val completedAt: Timestamp
     get() =
-      when ((flags ushr COMPLETED_SHIFT) and MODE_MASK) {
-        MODE_SAME_STARTED -> Timestamp(startedAtMs)
-        MODE_SAME_UPDATED -> updatedAt
-        MODE_ABSENT -> Timestamp.None
+      when ((flags ushr COMPLETED_SHIFT) and TimeDelta.MODE_MASK) {
+        COMPLETED_AT_START -> Timestamp(startedAtMs)
+        COMPLETED_AT_UPDATE -> updatedAt
+        COMPLETED_NEVER -> Timestamp.None
         else -> Timestamp(extras!!.completedAtMs)
       }
 
@@ -172,22 +166,7 @@ class ItemHeader private constructor(
       deferred == other.deferred
   }
 
-  override fun hashCode(): Int {
-    var result = rawId.hashCode()
-    result = 31 * result + (rawRunId?.hashCode() ?: 0)
-    result = 31 * result + (nodeId?.hashCode() ?: 0)
-    result = 31 * result + (providerTurnId?.hashCode() ?: 0)
-    result = 31 * result + (parentItemId?.hashCode() ?: 0)
-    result = 31 * result + ordinal.hashCode()
-    result = 31 * result + status.hashCode()
-    result = 31 * result + (title?.hashCode() ?: 0)
-    result = 31 * result + startedAtMs.hashCode()
-    result = 31 * result + updatedAt.hashCode()
-    result = 31 * result + completedAt.hashCode()
-    result = 31 * result + declined.hashCode()
-    result = 31 * result + (deferred?.hashCode() ?: 0)
-    return result
-  }
+  override fun hashCode(): Int = rawId.hashCode()
 
   override fun toString(): String =
     "ItemHeader(id=$id, runId=$runId, nodeId=$nodeId, providerTurnId=$providerTurnId, parentItemId=$parentItemId, ordinal=$ordinal, status=$status, title=$title, startedAt=$startedAt, updatedAt=$updatedAt, completedAt=$completedAt, declined=$declined, deferred=$deferred)"
@@ -198,42 +177,22 @@ class ItemHeader private constructor(
     const val DECLINED_BIT = 1 shl 4
     const val UPDATED_SHIFT = 5
     const val COMPLETED_SHIFT = 7
-    const val MODE_MASK = 0x3
     const val ORDINAL_SHIFT = 9
     const val ORDINAL_MASK = 0x3FFFFF
     const val ORDINAL_EXTRAS = ORDINAL_MASK
     const val MAX_INLINE_ORDINAL = (ORDINAL_EXTRAS - 1).toLong()
 
-    const val MODE_SAME_STARTED = 0
-    const val MODE_DELTA = 1
-    const val MODE_SAME_UPDATED = 1
-    const val MODE_ABSENT_OR_MALFORMED = 2
-    const val MODE_ABSENT = 2
-    const val MODE_EXTRAS = 3
-
-    fun updatedMode(startedAt: Timestamp, updatedAt: Timestamp): Int {
-      if (updatedAt == startedAt) return MODE_SAME_STARTED
-      if (!updatedAt.isPresent) return MODE_ABSENT_OR_MALFORMED
-      if (startedAt.isPresent) {
-        val diff = updatedAt.epochMs - startedAt.epochMs
-        if (diff in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && startedAt.epochMs + diff == updatedAt.epochMs) return MODE_DELTA
-      }
-      return MODE_EXTRAS
-    }
-
-    fun packUpdatedDelta(startedAt: Timestamp, updatedAt: Timestamp): Int =
-      when (updatedMode(startedAt, updatedAt)) {
-        MODE_DELTA -> (updatedAt.epochMs - startedAt.epochMs).toInt()
-        MODE_ABSENT_OR_MALFORMED -> if (updatedAt.epochMs == Timestamp.ABSENT) 0 else 1
-        else -> 0
-      }
+    const val COMPLETED_AT_START = 0
+    const val COMPLETED_AT_UPDATE = 1
+    const val COMPLETED_NEVER = 2
+    const val COMPLETED_IN_EXTRAS = 3
 
     fun completedMode(startedAt: Timestamp, updatedAt: Timestamp, completedAt: Timestamp): Int =
       when {
-        completedAt == startedAt -> MODE_SAME_STARTED
-        completedAt == updatedAt -> MODE_SAME_UPDATED
-        completedAt == Timestamp.None -> MODE_ABSENT
-        else -> MODE_EXTRAS
+        completedAt == startedAt -> COMPLETED_AT_START
+        completedAt == updatedAt -> COMPLETED_AT_UPDATE
+        completedAt == Timestamp.None -> COMPLETED_NEVER
+        else -> COMPLETED_IN_EXTRAS
       }
 
     fun packFlags(
@@ -247,7 +206,7 @@ class ItemHeader private constructor(
       val ord = if (ordinal in 0L..MAX_INLINE_ORDINAL) ordinal.toInt() else ORDINAL_EXTRAS
       return (status.ordinal and STATUS_MASK) or
         (if (declined) DECLINED_BIT else 0) or
-        (updatedMode(startedAt, updatedAt) shl UPDATED_SHIFT) or
+        (TimeDelta.mode(startedAt, updatedAt) shl UPDATED_SHIFT) or
         (completedMode(startedAt, updatedAt, completedAt) shl COMPLETED_SHIFT) or
         (ord shl ORDINAL_SHIFT)
     }
@@ -457,19 +416,7 @@ sealed interface TurnItem {
           sender == other.sender &&
           attachments == other.attachments)
 
-    override fun hashCode(): Int {
-      var result = header.hashCode()
-      result = 31 * result + rawMessageId.hashCode()
-      result = 31 * result + text.hashCode()
-      result = 31 * result + attachments.hashCode()
-      result = 31 * result + inputIntent.hashCode()
-      result = 31 * result + createdBy.hashCode()
-      result = 31 * result + creationSource.hashCode()
-      result = 31 * result + freshContext.hashCode()
-      result = 31 * result + (modelSwitchTo?.hashCode() ?: 0)
-      result = 31 * result + (sender?.hashCode() ?: 0)
-      return result
-    }
+    override fun hashCode(): Int = header.hashCode()
 
     override fun toString(): String =
       "UserMessage(header=$header, messageId=$messageId, text=$text, attachments=$attachments, inputIntent=$inputIntent, createdBy=$createdBy, creationSource=$creationSource, freshContext=$freshContext, modelSwitchTo=$modelSwitchTo, sender=$sender)"
@@ -569,13 +516,7 @@ sealed interface TurnItem {
     override fun equals(other: Any?): Boolean =
       this === other || (other is AssistantMessage && header == other.header && rawMessageId == other.rawMessageId && packed == other.packed && text == other.text)
 
-    override fun hashCode(): Int {
-      var result = header.hashCode()
-      result = 31 * result + rawMessageId.hashCode()
-      result = 31 * result + text.hashCode()
-      result = 31 * result + packed
-      return result
-    }
+    override fun hashCode(): Int = header.hashCode()
 
     override fun toString(): String =
       "AssistantMessage(header=$header, messageId=$messageId, text=$text, streaming=$streaming, phase=$phase, asyncDelivery=$asyncDelivery, attachmentCount=$attachmentCount)"

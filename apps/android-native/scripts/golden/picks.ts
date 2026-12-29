@@ -1,5 +1,5 @@
-// The plain lane's wire types. Each type names the upstream schema it narrows and the fields this
-// client reads or sends; plain.ts emits the Kotlin type, reader, writer and golden fixture from it.
+// Each pick narrows an upstream schema for a Kotlin payload writer or success reader and its fixture.
+// The device keeps `stored` types as wire text, so they need both a reader and a writer.
 // A path step ending in [] walks into an array, one ending in {} into a record's values. `as` overrides a
 // field the schema leaves untyped. `present` lists optional nullable fields whose explicit null is a value.
 
@@ -10,6 +10,7 @@ export type TypePick = {
   names?: Record<string, string>;
   as?: Record<string, "string" | "raw">;
   present?: string[];
+  stored?: true;
   seed: unknown;
 };
 
@@ -228,6 +229,7 @@ export const types: Record<string, TypePick> = {
   },
   LaunchThread: {
     schema: ["orchestration.launchThread", "payload"],
+    stored: true,
     fields: [
       "commandId",
       "creationSource",
@@ -297,6 +299,41 @@ export const types: Record<string, TypePick> = {
     fields: ["projectId"],
     seed: { projectId: "p-scratch" },
   },
+  BranchQuery: {
+    schema: ["vcs.listRefs", "payload"],
+    fields: ["cwd", "query", "limit"],
+    seed: { cwd: "/work/app", query: "scroll", limit: 30 },
+  },
+  BranchList: {
+    schema: ["vcs.listRefs", "success"],
+    fields: [
+      "refs[].name",
+      "refs[].isRemote",
+      "refs[].current",
+      "refs[].isDefault",
+      "isRepo",
+      "hasPrimaryRemote",
+      "nextCursor",
+    ],
+    names: { "refs[]": "BranchRef" },
+    seed: {
+      refs: [
+        { name: "fix/scroll", current: true, isDefault: false, worktreePath: "/work/app" },
+        {
+          name: "origin/main",
+          isRemote: true,
+          remoteName: "origin",
+          current: false,
+          isDefault: true,
+          worktreePath: null,
+        },
+      ],
+      isRepo: true,
+      hasPrimaryRemote: true,
+      nextCursor: 2,
+      totalCount: 9,
+    },
+  },
   ReadProjectFile: {
     schema: ["projects.readFile", "payload"],
     fields: ["cwd", "relativePath", "allowMissing"],
@@ -346,13 +383,13 @@ export const types: Record<string, TypePick> = {
   },
   HostConfig: {
     schema: ["server.getConfig", "success"],
+    stored: true,
     fields: [
       "environment.environmentId",
       "environment.label",
       "environment.serverVersion",
       "environment.capabilities.accessTokenRenewal",
       "environment.capabilities.attachmentUploads",
-      "environment.capabilities.worktreeLaunchWithoutBaseRef",
       "environment.capabilities.threadSettlement",
       "environment.capabilities.threadSnooze",
       "environment.capabilities.threadForceStop",
@@ -382,11 +419,13 @@ export const types: Record<string, TypePick> = {
       "settings.defaultModelSelection.options",
       "settings.defaultRuntimeMode",
       "settings.defaultThreadEnvMode",
+      "settings.newWorktreesStartFromOrigin",
       "settings.projectSettingsOverrides{}.defaultModelSelection.instanceId",
       "settings.projectSettingsOverrides{}.defaultModelSelection.model",
       "settings.projectSettingsOverrides{}.defaultModelSelection.options",
       "settings.projectSettingsOverrides{}.defaultRuntimeMode",
       "settings.projectSettingsOverrides{}.defaultThreadEnvMode",
+      "settings.projectSettingsOverrides{}.newWorktreesStartFromOrigin",
       "settings.projectSettingsOverrides{}.providerInstances{}.enabled",
       "managedPolicy.limits.maxRuntimeMode",
       "newProjectsRoot",
@@ -442,7 +481,9 @@ export const types: Record<string, TypePick> = {
     fields: ["resource._tag", "resource.attachmentId"],
     names: { resource: "AttachmentResource" },
     as: { "resource._tag": "string" },
-    seed: { resource: { _tag: "attachment", attachmentId: "t1-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11" } },
+    seed: {
+      resource: { _tag: "attachment", attachmentId: "t1-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11" },
+    },
   },
   HostFileUrlQuery: {
     schema: ["assets.createUrl", "payload"],
@@ -450,7 +491,12 @@ export const types: Record<string, TypePick> = {
     names: { resource: "HostFileResource" },
     as: { "resource._tag": "string", "resource.disposition": "string" },
     seed: {
-      resource: { _tag: "media-file", threadId: "t1", path: "src/data.json", disposition: "attachment" },
+      resource: {
+        _tag: "media-file",
+        threadId: "t1",
+        path: "src/data.json",
+        disposition: "attachment",
+      },
     },
   },
   AssetUrl: {
@@ -482,7 +528,12 @@ export const types: Record<string, TypePick> = {
     schema: ["orchestration.subscribeCommandOutput", "success"],
     fields: ["kind", "text", "truncated", "running"],
     as: { kind: "string" },
-    seed: { kind: "append", text: "\u001b[32m✓\u001b[0m 12 passed\r\n", truncated: true, running: true },
+    seed: {
+      kind: "append",
+      text: "\u001b[32m✓\u001b[0m 12 passed\r\n",
+      truncated: true,
+      running: true,
+    },
   },
 };
 
@@ -584,10 +635,15 @@ export const rpcs: Record<string, RpcPick> = {
     payload: "SearchEntriesQuery",
     success: "FoundEntries",
   },
+  listBranches: { tag: "vcs.listRefs", payload: "BranchQuery", success: "BranchList" },
   readProjectFile: {
     tag: "projects.readFile",
     payload: "ReadProjectFile",
     success: "ProjectFile",
   },
-  getTurnItem: { tag: "orchestration.getTurnItem", payload: "TurnItemQuery", success: "TurnItemAnswer" },
+  getTurnItem: {
+    tag: "orchestration.getTurnItem",
+    payload: "TurnItemQuery",
+    success: "TurnItemAnswer",
+  },
 };

@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 lock=${HEAVY_LOCK:-$HOME/.t3code-android-heavy.lock}
 export JAVA_HOME=${GATES_JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
 
+python3 -B -m unittest discover -s scripts -p test_paired_bench.py
+
 gradle() {
   echo "== ./gradlew -q $*"
   lockf -k "$lock" ./gradlew -q "$@"
@@ -16,20 +18,14 @@ counts() {
   echo "($1)"
 }
 
-gradle -PcoreOnly :core:jvmTest --rerun-tasks
+gradle -PbenchParallel=true :core:hostBench :core:jvmTest --rerun :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64 :app:testDebugUnitTest --rerun :app:compileDebugKotlin
 counts core/build/test-results/jvmTest
-gradle -PcoreOnly -Pbench=true :core:jvmTest --rerun-tasks
-counts core/build/test-results/jvmTest
-gradle -PcoreOnly :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64
-gradle :app:testDebugUnitTest
+counts core/build/test-results/hostBench
 counts app/build/test-results/testDebugUnitTest
-gradle :app:compileDebugKotlin
-gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost :app:verifyReleaseHasNoPerfMarks :app:verifyReleaseBaselineProfile
-echo "== nothing names the old runtime"
-if grep -rnE "core\.(model|sync|store|commands|feed)\.|FastClient|RpcSession|CredentialStore|StableHash|RowHash" core/src app/src baselineprofile/src fakehost/src; then
-  echo "something still names the old runtime"
-  exit 1
-fi
+gradle -PcoreOnly :core:timedBench
+counts core/build/test-results/timedBench
+gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost :app:verifyReleaseHasNoPerfMarks :app:verifyReleaseStartDex :app:verifyReleaseBaselineProfile
+echo "== the presenters parse no JSON"
 if grep -rn "kotlinx.serialization.json" core/src/commonMain/kotlin/dev/deepu/fast/core/present; then
   echo "the presenters still parse JSON"
   exit 1

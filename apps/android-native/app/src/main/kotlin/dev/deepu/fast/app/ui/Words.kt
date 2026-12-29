@@ -2,6 +2,7 @@ package dev.deepu.fast.app.ui
 
 import dev.deepu.fast.core.domain.FullAccessOverride
 import dev.deepu.fast.core.domain.PushHooks
+import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.AskingChild
@@ -20,7 +21,6 @@ import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RequestType
 import dev.deepu.fast.core.present.RunFoldRow
-import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.ThreadWorkspace
@@ -38,6 +38,8 @@ import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.domain.RuntimeMode
 
 object Words {
+  const val MESSAGE_TOO_LONG = "A message holds 120,000 characters. Shorten it first."
+
   fun say(label: FeedLabel): String =
     when (label) {
       is FeedLabel.Said -> label.text
@@ -373,6 +375,7 @@ object Words {
 
   fun refusal(refusal: Refusal): String =
     when (refusal) {
+      Refusal.Offline -> "Offline. Reconnect to change the queue."
       Refusal.NotCurrent -> "The thread changed; check it and try again"
       Refusal.ThreadDeleted -> "This thread was deleted"
       Refusal.Forbidden -> "No access to this thread"
@@ -400,7 +403,6 @@ object Words {
 
   fun queuedLine(message: QueuedMessage): String = message.text.trim().substringBefore('\n').ifEmpty { if (message.images.size == 1) "1 photo" else if (message.images.isEmpty()) "Queued message" else "${message.images.size} photos" }
 
-  /** What runs, in the fewest words that say it: its own name when it is alone, else how many of each. Null when nothing does. */
   fun running(works: List<RunningWork>): String? {
     if (works.isEmpty()) return null
     works.singleOrNull()?.let { return it.label ?: runningKind(it.kind, 1) }
@@ -452,12 +454,11 @@ object Words {
 
   fun releases(count: Int): String = if (count == 1) "Sending also starts 1 paused message" else "Sending also starts $count paused messages"
 
-  fun target(target: SendTarget, label: String?): String? =
-    when (target) {
-      SendTarget.Auto -> null
-      SendTarget.Queue -> "Queued"
-      SendTarget.Now -> null
-      is SendTarget.Steer -> "Steers " + (label ?: "the running reply")
-      is SendTarget.Restart -> "Restarts " + (label ?: "the running reply")
+  fun target(mode: SendMode, label: String?): String? =
+    when (mode) {
+      SendMode.Auto, SendMode.SteerNow -> null
+      SendMode.Queue -> "Queued"
+      is SendMode.Steer -> "Steers " + (label ?: "the running reply")
+      is SendMode.Restart -> "Restarts " + (label ?: "the running reply")
     }
 }

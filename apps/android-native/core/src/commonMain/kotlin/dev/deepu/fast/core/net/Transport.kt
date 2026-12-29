@@ -34,6 +34,8 @@ data class HttpRequest(
   val contentType: String? = null,
   /** How long to try each address behind the host's name, or null for as long as the transport usually does. */
   val connectTimeoutMs: Long? = null,
+  /** Sent just before a socket to the same host opens, so the transport keeps its connection for that socket. */
+  val opensSession: Boolean = false,
 ) {
   override fun toString() = "HttpRequest($method)"
 }

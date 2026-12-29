@@ -107,6 +107,8 @@ class BaselineProfileGenerator {
       check(device.wait(Until.hasObject(By.text("What should the agent do?")), 10_000)) { "New thread did not open" }
       Thread.sleep(500)
       device.pressBack()
+      val keyboardTookBack = !device.wait(Until.hasObject(By.desc("Settings")), 2_000)
+      if (keyboardTookBack) device.pressBack()
       check(device.wait(Until.hasObject(By.desc("Settings")), 10_000)) { "Back did not reach HomeScreen" }
       device.findObject(By.desc("Settings")).click()
       check(device.wait(Until.hasObject(By.text("Hosts")), 10_000)) { "Settings did not open" }

@@ -21,9 +21,6 @@ value class Timestamp(val epochMs: Long) : Comparable<Timestamp> {
   val isPresent: Boolean
     get() = epochMs > MALFORMED
 
-  val isMalformed: Boolean
-    get() = epochMs == MALFORMED
-
   fun orElse(fallback: Timestamp): Timestamp = if (isPresent) this else fallback
 
   override fun compareTo(other: Timestamp): Int = epochMs.compareTo(other.epochMs)

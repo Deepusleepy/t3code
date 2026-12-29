@@ -8,6 +8,7 @@ import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.FollowUp
 import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.QueuedMessage
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RunningKind
 import dev.deepu.fast.core.present.SendOffer
 import kotlin.test.Test
@@ -23,7 +24,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** What a person can do with a run and its queue, against a host that keeps upstream's rules. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RunControlTest {
   private class Open(val rig: CoreRig, val ref: ThreadRef) {
@@ -53,12 +53,6 @@ class RunControlTest {
     val ref = rig.ref(1)
     prepare(rig, ref.threadId.value)
     return Open(rig, ref).also { rig.pass() }
-  }
-
-  private fun CoreRig.offline() {
-    host.refuseUpgrades = 503
-    host.killAll()
-    pass()
   }
 
   private fun CoreRig.online() {
@@ -141,6 +135,7 @@ class RunControlTest {
     open.rig.pass()
     assertEquals(listOf("a", "b"), open.words())
     assertEquals(listOf(ActionKind.MoveQueued to OperationPhase.Refused), open.model.operations.map { it.kind to it.phase })
+    assertEquals(Refusal.Offline, open.model.operations.single().refusal)
     open.rig.online()
     assertEquals(listOf("a", "b"), open.words())
     assertTrue(open.sent().isEmpty())
@@ -153,12 +148,17 @@ class RunControlTest {
       rig.world.queue(id, listOf("a"), paused = false)
     }
     open.screen.type("a message of its own")
-    open.screen.handle.revise(open.queue.single().rewrite().copy(text = "a, half reword"))
+    val message = open.queue.single()
+    val edit = message.rewrite().copy(text = "a, half reword")
+    open.screen.handle.revise(edit)
+    open.rig.offline()
+    open.act(ThreadAction.EditQueued(message, edit))
     open.rig.pass(1_000)
     open.rig.restart()
     val back = open.rig.screen(open.ref)
     open.rig.pass(1_000)
-    assertEquals("a, half reword", back.handle.editing.value?.text)
+    assertEquals(edit, back.handle.editing.value)
+    assertTrue(open.sent().isEmpty())
     assertEquals("a message of its own", back.field)
     back.handle.revise(null)
     open.rig.pass(1_000)

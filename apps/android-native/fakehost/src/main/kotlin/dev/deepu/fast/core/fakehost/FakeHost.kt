@@ -51,7 +51,7 @@ fun interface StreamHandler {
  * exit follows the last acknowledgement.
  */
 class HostStream internal constructor(val request: ClientRequest, private val connection: FakeHost.Connection, private val shape: (List<JsonElement>) -> List<JsonElement>) {
-  var open = true
+  @Volatile var open = true
     private set
 
   var acks = 0
@@ -114,6 +114,22 @@ class HostStream internal constructor(val request: ClientRequest, private val co
   }
 }
 
+/** A narrow network as one connection sees it: what is sent waits until everything sent before it on that connection has passed. */
+class SlowLink(private val downBytesPerMs: Int, private val upBytesPerMs: Int, private val nowMs: () -> Long) {
+  private var downFreeAtMs = 0L
+  private var upFreeAtMs = 0L
+
+  internal fun down(bytes: Int): Long {
+    downFreeAtMs = maxOf(downFreeAtMs, nowMs()) + bytes / downBytesPerMs
+    return downFreeAtMs - nowMs()
+  }
+
+  internal fun up(bytes: Int): Long {
+    upFreeAtMs = maxOf(upFreeAtMs, nowMs()) + bytes / upBytesPerMs
+    return upFreeAtMs - nowMs()
+  }
+}
+
 /**
  * A scripted T3 host on the test's virtual clock. It speaks the RPC wire (requests, chunks, acks,
  * exits, ping and pong) on sockets and answers HTTP. Every frame in either direction takes
@@ -125,6 +141,12 @@ class HostStream internal constructor(val request: ClientRequest, private val co
  */
 class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTransport {
   var latencyMs: Long = 1
+
+  /** With it a socket also takes the two round trips of a real one to open, and every frame the time its bytes need. Each socket gets its own, so a new one is not held up by what an older one still carries. */
+  var slowLink: (() -> SlowLink)? = null
+
+  /** Whether a client that asks for it gets large messages in parts, as every host since late 2026 does. */
+  var splitsFrames = true
   val faults = Faults()
   private val calls = HashMap<String, CallHandler>()
   private val streams = HashMap<String, StreamHandler>()
@@ -182,7 +204,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket {
     val connection = synchronized(this) { Connection(connectionList.size, url, headers, listener).also { connectionList += it } }
     scope.launch {
-      delay(latencyMs)
+      delay(if (slowLink == null) latencyMs else 4 * latencyMs)
       val refusal = if (startingUp) 503 else refuseUpgrades
       if (refusal != null) connection.refuse(refusal) else connection.accept()
     }
@@ -198,6 +220,10 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
       delay(latencyMs)
       response
     }
+
+  private companion object {
+    const val PART_CHARS = 48 * 1024
+  }
 
   class Faults {
     var killAtServerFrame: Int? = null
@@ -223,21 +249,26 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   }
 
   inner class Connection internal constructor(val index: Int, val url: String, val headers: List<Pair<String, String>>, private val listener: WireListener) : WireSocket {
-    var open = false
+    @Volatile var open = false
       private set
 
-    private var ended = false
+    @Volatile private var ended = false
+    private val link = slowLink?.invoke()
     private val subscriptions = HashMap<String, HostStream>()
 
     internal fun accept() {
-      if (ended) return
-      open = true
+      synchronized(this) {
+        if (ended) return
+        open = true
+      }
       listener.onOpen()
     }
 
     internal fun refuse(code: Int) {
-      if (ended) return
-      ended = true
+      synchronized(this) {
+        if (ended) return
+        ended = true
+      }
       listener.onClosed(IOException("upgrade refused"), code)
     }
 
@@ -248,8 +279,9 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
         return false
       }
       onClientWrite?.invoke(text)
+      val passes = link?.up(text.length) ?: 0
       scope.launch {
-        delay(latencyMs)
+        delay(latencyMs + passes)
         if (open) receive(text)
       }
       return true
@@ -262,10 +294,14 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
     fun kill() = end(IOException("killed"))
 
     private fun end(failure: Throwable?) {
-      if (ended) return
-      ended = true
-      open = false
-      for (stream in subscriptions.values) stream.interrupted()
+      val toInterrupt =
+        synchronized(this) {
+          if (ended) return
+          ended = true
+          open = false
+          subscriptions.values.toList().also { subscriptions.clear() }
+        }
+      for (stream in toInterrupt) stream.interrupted()
       listener.onClosed(failure, null)
     }
 
@@ -281,9 +317,13 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
         return
       }
       if (faults.dropped(frame)) return
-      scope.launch {
-        delay(latencyMs + faults.extraDelay(frame))
-        if (!ended) listener.onMessage(text)
+      val messages = if (splitsFrames && "frameParts=1" in url) text.chunked(PART_CHARS) else listOf(text)
+      for ((at, message) in messages.withIndex()) {
+        val passes = link?.down(message.length) ?: 0
+        scope.launch {
+          delay(latencyMs + faults.extraDelay(frame) + passes)
+          if (!ended) listener.onMessage(if (at < messages.lastIndex) "\u001e$message" else message)
+        }
       }
     }
 
@@ -304,8 +344,8 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
       val requestId = (frame["requestId"] as? JsonPrimitive)?.content
       when ((frame["_tag"] as? JsonPrimitive)?.content) {
         "Ping" -> send(null, "Pong", HostWire.PONG)
-        "Ack" -> subscriptions[requestId]?.acknowledged()
-        "Interrupt" -> subscriptions.remove(requestId)?.interrupted()
+        "Ack" -> synchronized(this) { subscriptions[requestId] }?.acknowledged()
+        "Interrupt" -> synchronized(this) { subscriptions.remove(requestId) }?.interrupted()
         "Request" -> request(frame)
       }
     }
@@ -324,8 +364,11 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
             else -> { values -> values }
           }
         val host = HostStream(request, this, shape)
-        subscriptions[id] = host
-        stream.open(host)
+        synchronized(this) {
+          if (!open) return
+          subscriptions[id] = host
+        }
+        if (host.open) stream.open(host)
         return
       }
       when (val reply = calls[tag]?.handle(request) ?: Reply.Die("Unknown request tag: $tag")) {

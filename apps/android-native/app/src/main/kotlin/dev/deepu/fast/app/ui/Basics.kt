@@ -3,6 +3,7 @@ package dev.deepu.fast.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -69,12 +70,17 @@ fun Pressable(
   enabled: Boolean = true,
   fadeWhenDisabled: Boolean = true,
   label: String? = null,
+  onLongClick: (() -> Unit)? = null,
+  longClickLabel: String? = null,
   content: @Composable () -> Unit,
 ) {
   Box(
     modifier
       .then(if (!enabled && fadeWhenDisabled) Modifier.alpha(Fast.motion.disabledAlpha) else Modifier)
-      .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+      .then(
+        if (onLongClick == null) Modifier.clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+        else Modifier.combinedClickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onLongClickLabel = longClickLabel, onLongClick = onLongClick, onClick = onClick)
+      )
       .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
     contentAlignment = Alignment.Center,
   ) {
@@ -154,12 +160,20 @@ class Ticker(val now: State<Long>, val coarse: State<Long>)
 val LocalTicker = staticCompositionLocalOf<Ticker> { error("No ticker") }
 
 @Composable
-fun ProvideTicker(periodMs: Long, content: @Composable () -> Unit) {
+fun ProvideTicker(periodMs: Long, running: Boolean = true, content: @Composable () -> Unit) {
   val now = remember { mutableLongStateOf(System.currentTimeMillis()) }
   val coarse = remember { mutableLongStateOf(now.longValue) }
   val coarsePeriod = Fast.motion.relativeTimeTickMs
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  LaunchedEffect(periodMs, lifecycle) {
+  remember(running) {
+    val current = System.currentTimeMillis()
+    if (running && current > now.longValue) {
+      now.longValue = current
+      coarse.longValue = current
+    }
+  }
+  LaunchedEffect(periodMs, lifecycle, running) {
+    if (!running) return@LaunchedEffect
     var first = true
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
       if (first) {

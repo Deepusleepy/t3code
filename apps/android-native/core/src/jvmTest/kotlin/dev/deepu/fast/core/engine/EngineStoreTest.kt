@@ -32,7 +32,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -183,40 +182,25 @@ class EngineStoreTest {
   }
 
   @Test
-  fun aCloseQueuedBehindAChangeInTheSameTurnStoresThatChange() = runTest {
-    val rig = EngineRig(this)
-    val thread = rig.thread(lifecycle, through = 74)
-    rig.start()
-    rig.engine.lease(T1)
-    rig.pass(2_000)
-    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
-    rig.owners.holding = true
-    thread.happen(lifecycle.event(75))
-    rig.pass(50)
-    val closed = backgroundScope.launch { rig.engine.close() }
-    rig.testRunCurrent()
-    rig.owners.release()
-    rig.pass(1_000)
-    assertTrue(closed.isCompleted)
-    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, "the change handled in the close's turn is stored")
-  }
-
-  @Test
-  fun aFlushQueuedBehindAChangeInTheSameTurnStoresThatChange() = runTest {
-    val rig = EngineRig(this)
-    val thread = rig.thread(lifecycle, through = 74)
-    rig.start()
-    rig.engine.lease(T1)
-    rig.pass(2_000)
-    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
-    rig.owners.holding = true
-    thread.happen(lifecycle.event(75))
-    rig.pass(50)
-    rig.background()
-    rig.testRunCurrent()
-    rig.owners.release()
-    rig.testRunCurrent()
-    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, "going behind stores the change handled in the flush's turn, without waiting for quiet")
+  fun aCloseOrAFlushQueuedBehindAChangeInTheSameTurnStoresThatChange() = runTest {
+    for (closes in listOf(true, false)) {
+      val rig = EngineRig(this)
+      val thread = rig.thread(lifecycle, through = 74)
+      rig.start()
+      rig.engine.lease(T1)
+      rig.pass(2_000)
+      assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+      rig.owners.holding = true
+      thread.happen(lifecycle.event(75))
+      rig.pass(50)
+      val closed = if (closes) backgroundScope.launch { rig.engine.close() } else null.also { rig.background() }
+      rig.testRunCurrent()
+      rig.owners.release()
+      if (closes) rig.pass(1_000) else rig.testRunCurrent()
+      assertTrue(closed?.isCompleted ?: true)
+      assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, if (closes) "the change handled in the close's turn is stored" else "going behind stores it without waiting for quiet")
+      if (!closes) rig.engine.close()
+    }
   }
 
   @Test
@@ -294,7 +278,7 @@ class EngineStoreTest {
     val merged = assertNotNull(views.firstOrNull { it.live().timeline.pages.size == 2 }, "the page was never merged").live()
     assertEquals(listOf("i-parent", "i-old-user", "i-old-agent", "i-old-command"), merged.timeline.pages[0].refs.map { it.item.value })
     assertNull(merged.timeline.pages[0].cursor)
-    assertNull(Residency.dropFarPage(merged))
+    assertNull(Residency.dropFarPages(merged, 0L))
     assertTrue(views.all { "i-parent" in rows(it) && it.live().deps.inherited["i-parent"] != null }, "the inherited parent was lost")
     assertEquals(listOf<Long?>(null, null), thread.asks)
     assertSameThread(thread.expected(), lease.view.value.live())
@@ -483,27 +467,8 @@ class EngineStoreTest {
     rig.bounds = bounds
     rig.residents = residents
     val threadId = ThreadId(HeavyThread.THREAD)
-    val medium = "# Heading\n\n" + "Rich markdown paragraph with **bold** and `code()`. ".repeat(60)
-    val base = HeavyThread.conversation(24)
-    val projection = base.getValue("projection") as JsonObject
-    fun fillText(list: JsonArray): JsonArray =
-      JsonArray(
-        list.map { element ->
-          val obj = element as JsonObject
-          val isAsst = (obj["role"] as? JsonPrimitive)?.content == "assistant" || (obj["type"] as? JsonPrimitive)?.content == "assistant_message"
-          if (isAsst) JsonObject(obj + ("text" to JsonPrimitive(medium))) else obj
-        }
-      )
-    val visible =
-      JsonArray(
-        (projection.getValue("visibleTurnItems") as JsonArray).map { element ->
-          val obj = element as JsonObject
-          val item = obj["item"] as? JsonObject
-          if ((item?.get("type") as? JsonPrimitive)?.content == "assistant_message") {
-            JsonObject(obj + ("item" to JsonObject(item + ("text" to JsonPrimitive(medium)))))
-          } else obj
-        }
-      )
+    val snapshot = richConversation()
+    val projection = snapshot.getValue("projection") as JsonObject
     val runs =
       JsonArray(
         (projection.getValue("runs") as JsonArray).map { element ->
@@ -511,19 +476,7 @@ class EngineStoreTest {
           JsonObject(obj + ("status" to JsonPrimitive("completed")))
         }
       )
-    val snapshot =
-      JsonObject(
-        base +
-          ("projection" to
-            JsonObject(
-              projection +
-                ("runs" to runs) +
-                ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
-                ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
-                ("visibleTurnItems" to visible)
-            ))
-      )
-    rig.threads[threadId.value] = HostThread(threadId, snapshot)
+    rig.threads[threadId.value] = HostThread(threadId, JsonObject(snapshot + ("projection" to JsonObject(projection + ("runs" to runs)))))
     rig.start()
     val first = rig.engine.lease(threadId)
     rig.pass(2_000)
@@ -570,21 +523,7 @@ class EngineStoreTest {
     var sequence = first.view.value.live().cursor.value
     var text = first.view.value.live().messages["m2"]!!.text.toString()
     fun sendDelta(chunk: String) {
-      host.happen(
-        JsonObject(
-          mapOf(
-            "kind" to JsonPrimitive("text-delta"),
-            "sequence" to JsonPrimitive(++sequence),
-            "target" to JsonPrimitive("message"),
-            "id" to JsonPrimitive("m2"),
-            "mirrorItemId" to JsonPrimitive("i2"),
-            "offset" to JsonPrimitive(text.length),
-            "chunk" to JsonPrimitive(chunk),
-            "done" to JsonPrimitive(false),
-            "occurredAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
-          )
-        )
-      )
+      host.happen(textDelta(++sequence, text.length, chunk))
       text += chunk
       rig.pass(100)
     }
@@ -615,38 +554,7 @@ class EngineStoreTest {
     val visitFrame = Regex("""\"type\":\"thread\.visit\",\"commandId\":\"[^\"]*\",\"threadId\":\"[^\"]*\",\"visitedAt\":\"([^\"]+)\"""")
     rig.host.onClientWrite = { frame -> visitFrame.findAll(frame).forEach { visits += it.groupValues[1] } }
     val threadId = ThreadId(HeavyThread.THREAD)
-    val medium = "# Heading\n\n" + "Rich markdown paragraph with **bold** and `code()`. ".repeat(60)
-    val base = HeavyThread.conversation(24)
-    val projection = base.getValue("projection") as JsonObject
-    fun fillText(list: JsonArray): JsonArray =
-      JsonArray(
-        list.map { element ->
-          val obj = element as JsonObject
-          val isAsst = (obj["role"] as? JsonPrimitive)?.content == "assistant" || (obj["type"] as? JsonPrimitive)?.content == "assistant_message"
-          if (isAsst) JsonObject(obj + ("text" to JsonPrimitive(medium))) else obj
-        }
-      )
-    val visible =
-      JsonArray(
-        (projection.getValue("visibleTurnItems") as JsonArray).map { element ->
-          val obj = element as JsonObject
-          val item = obj["item"] as? JsonObject
-          if ((item?.get("type") as? JsonPrimitive)?.content == "assistant_message") {
-            JsonObject(obj + ("item" to JsonObject(item + ("text" to JsonPrimitive(medium)))))
-          } else obj
-        }
-      )
-    val snapshot =
-      JsonObject(
-        base +
-          ("projection" to
-            JsonObject(
-              projection +
-                ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
-                ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
-                ("visibleTurnItems" to visible)
-            ))
-      )
+    val snapshot = richConversation()
     val host = HostThread(threadId, snapshot)
     rig.threads[threadId.value] = host
     rig.start()
@@ -661,7 +569,7 @@ class EngineStoreTest {
     assertEquals(1, visits.size, "initial view sends one visit")
     val initialProof = assertNotNull(first.model.value.proof)
     val later = "2026-12-15T09:30:00.000Z"
-    val lastRun = (projection.getValue("runs") as JsonArray).last() as JsonObject
+    val lastRun = ((snapshot.getValue("projection") as JsonObject).getValue("runs") as JsonArray).last() as JsonObject
     val nextSequence = snapshot.long("snapshotSequence")!! + 1
     val completion =
       lifecycle
@@ -708,6 +616,40 @@ class EngineStoreTest {
     rig.bounds = bounds
     rig.residents = residents
     val threadId = ThreadId(HeavyThread.THREAD)
+    val snapshot = richConversation()
+    val host = HostThread(threadId, snapshot)
+    rig.threads[threadId.value] = host
+    rig.start()
+    val first = rig.engine.lease(threadId)
+    rig.pass(2_000)
+    val rows = first.model.value.rows
+    first.viewport(rows[0].key, rows[rows.lastIndex].key)
+    rig.pass(500)
+    assertTrue(first.model.value.rows.count { it is AssistantMessageRow && it.blocks != null } > 8)
+    first.presented(first.model.value)
+    rig.pass(100)
+    val derivesBefore = first.presenterWork.first
+    val initialText = first.view.value.live().messages[HeavyThread.STREAMING_MESSAGE]!!.text.toString()
+    var sequence = first.view.value.live().cursor.value
+    first.release()
+    rig.pass(500)
+    val owner = rig.engine.owners.single()
+    assertTrue(owner.model.value.rows.count { it is AssistantMessageRow && it.blocks != null } <= 8)
+    assertEquals(0, owner.presenterLookupCount, "retaining drops foreground lookup maps")
+    val chunk = " streamed-while-retained"
+    host.happen(textDelta(++sequence, initialText.length, chunk, id = HeavyThread.STREAMING_MESSAGE, mirror = HeavyThread.STREAMING_ITEM))
+    rig.pass(200)
+    assertEquals(0, owner.presenterLookupCount, "a delta while retained must not rebuild foreground lookup maps")
+    val reopened = rig.engine.lease(threadId)
+    rig.pass(200)
+    assertTrue(reopened.presenterWork.first > derivesBefore, "reopening after a retained delta must derive")
+    val reopenedRow = reopened.model.value.rows.filterIsInstance<AssistantMessageRow>().single { it.messageId.value == HeavyThread.STREAMING_MESSAGE }
+    assertEquals(initialText + chunk, reopenedRow.text.toString(), "reopened model must show the delta skipped while retained")
+    reopened.release()
+    rig.assertQuiet()
+  }
+
+  private fun richConversation(): JsonObject {
     val medium = "# Heading\n\n" + "Rich markdown paragraph with **bold** and `code()`. ".repeat(60)
     val base = HeavyThread.conversation(24)
     val projection = base.getValue("projection") as JsonObject
@@ -729,60 +671,15 @@ class EngineStoreTest {
           } else obj
         }
       )
-    val snapshot =
-      JsonObject(
-        base +
-          ("projection" to
-            JsonObject(
-              projection +
-                ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
-                ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
-                ("visibleTurnItems" to visible)
-            ))
-      )
-    val host = HostThread(threadId, snapshot)
-    rig.threads[threadId.value] = host
-    rig.start()
-    val first = rig.engine.lease(threadId)
-    rig.pass(2_000)
-    val rows = first.model.value.rows
-    first.viewport(rows[0].key, rows[rows.lastIndex].key)
-    rig.pass(500)
-    assertTrue(first.model.value.rows.count { it is AssistantMessageRow && it.blocks != null } > 8)
-    first.presented(first.model.value)
-    rig.pass(100)
-    val derivesBefore = first.presenterWork.first
-    val initialText = first.view.value.live().messages[HeavyThread.STREAMING_MESSAGE]!!.text.toString()
-    var sequence = first.view.value.live().cursor.value
-    first.release()
-    rig.pass(500)
-    val owner = rig.engine.owners.single()
-    assertTrue(owner.model.value.rows.count { it is AssistantMessageRow && it.blocks != null } <= 8)
-    assertEquals(0, owner.presenterLookupCount, "retaining drops foreground lookup maps")
-    val chunk = " streamed-while-retained"
-    host.happen(
-      JsonObject(
-        mapOf(
-          "kind" to JsonPrimitive("text-delta"),
-          "sequence" to JsonPrimitive(++sequence),
-          "target" to JsonPrimitive("message"),
-          "id" to JsonPrimitive(HeavyThread.STREAMING_MESSAGE),
-          "mirrorItemId" to JsonPrimitive(HeavyThread.STREAMING_ITEM),
-          "offset" to JsonPrimitive(initialText.length),
-          "chunk" to JsonPrimitive(chunk),
-          "done" to JsonPrimitive(false),
-          "occurredAt" to JsonPrimitive("2026-12-15T08:05:00.000Z"),
-        )
-      )
+    return JsonObject(
+      base +
+        ("projection" to
+          JsonObject(
+            projection +
+              ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
+              ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
+              ("visibleTurnItems" to visible)
+          ))
     )
-    rig.pass(200)
-    assertEquals(0, owner.presenterLookupCount, "a delta while retained must not rebuild foreground lookup maps")
-    val reopened = rig.engine.lease(threadId)
-    rig.pass(200)
-    assertTrue(reopened.presenterWork.first > derivesBefore, "reopening after a retained delta must derive")
-    val reopenedRow = reopened.model.value.rows.filterIsInstance<AssistantMessageRow>().single { it.messageId.value == HeavyThread.STREAMING_MESSAGE }
-    assertEquals(initialText + chunk, reopenedRow.text.toString(), "reopened model must show the delta skipped while retained")
-    reopened.release()
-    rig.assertQuiet()
   }
 }

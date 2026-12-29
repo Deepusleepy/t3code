@@ -92,8 +92,8 @@ internal class WriteBehind(
       var failure: Exception? = null
       try {
         val resume = ModelBlobs.thread.encode(state)
-        val tail = Residency.paintTail(state)
-        val paint = if (tail === state) resume else ModelBlobs.thread.encode(tail)
+        val newest = Residency.paintTail(state).takeIf { it !== state }?.let(ModelBlobs.thread::encode)
+        val paint = newest?.takeIf { it.size < resume.size / 2 }
         val change = CacheChange.ThreadBase(parts.owner, thread, revision, ModelBlobs.basis.encode(basis), state.cursor.value, paint, resume)
         bytes = resume.size.toLong()
         parts.toEngine(EngineMessage.Write(change, state.cursor))

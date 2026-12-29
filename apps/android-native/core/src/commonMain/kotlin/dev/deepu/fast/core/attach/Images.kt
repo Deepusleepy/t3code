@@ -29,10 +29,13 @@ data class LocalImage(
   val thumbPath: String,
 )
 
-/** One picked or shared image the app makes ready only when core asks: read, downscaled and written, or null when it cannot be. */
+/** One picked or shared image the app makes ready only when core asks: read, downscaled and written. Null when it can never be; it throws when this device could not write it now. */
 fun interface ImageSource {
   suspend fun prepare(): PreparedImage?
 }
+
+/** The image at [index] of the share [share]. The store records which of them it holds. */
+internal class SharedImage(val share: String, val index: Int, source: ImageSource) : ImageSource by source
 
 /** What became of one pick or share. [noRoom] did not fit in the message; [notKept] found no draft to go to or could not be saved; [unusable] could not be read or breaks [ImageRules]. */
 data class Intake(val added: Int, val noRoom: Int, val notKept: Int, val unusable: Int) {
@@ -66,14 +69,11 @@ data class HeldImages(val images: List<LocalImage>, val preparing: Int, val stor
   }
 }
 
-/** Where an image waits: a thread's composer, the new-thread draft, images kept for the next draft, or the message that took it. */
+/** Where an image waits: a thread's composer, a new-thread draft, or the message that took it. */
 sealed interface ImageSlot {
   data class Composer(val env: EnvironmentId, val thread: ThreadId) : ImageSlot
 
-  data object Launch : ImageSlot
-
-  /** Images that arrived while a new-thread launch was out. They join the draft once it is open again. */
-  data object Kept : ImageSlot
+  data class Launch(val draft: String) : ImageSlot
 
   data class Sent(val env: EnvironmentId, val messageId: String) : ImageSlot
 }

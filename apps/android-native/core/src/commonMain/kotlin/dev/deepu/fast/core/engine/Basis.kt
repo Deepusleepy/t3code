@@ -98,7 +98,7 @@ data class CacheBasis(
   val receivedAtMs: Long,
 ) {
   /** Null when a state on this basis may take replay asked for with [requested]. Server identity is checked apart, once it is known; the host's log decides whether replay is still possible. */
-  fun mismatch(owner: Owner, requested: OptInSet, schema: Int, nowMs: Long): BaseMismatch? =
+  fun mismatch(owner: Owner, requested: OptInSet, schema: Int): BaseMismatch? =
     when {
       this.owner != owner -> BaseMismatch.Owner
       this.schema != schema -> BaseMismatch.Schema
@@ -119,6 +119,5 @@ enum class BaseMismatch {
   Schema,
   Representation,
   Sequence,
-  Age,
   ServerIdentity,
 }

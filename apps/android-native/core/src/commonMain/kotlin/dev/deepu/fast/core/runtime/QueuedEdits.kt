@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** The queued message each thread's user is rewriting. It stands at once and is on disk [saveDelayMs] later, so neither a closed screen nor a killed app loses it. */
 @OptIn(ExperimentalAtomicApi::class)
 internal class QueuedEdits(
   atOpen: Map<ThreadRef, QueuedEdit>,
@@ -44,6 +43,10 @@ internal class QueuedEdits(
     if (slot.value == edit) return
     slot.value = edit
     changed.trySend(ref)
+  }
+
+  fun saved(ref: ThreadRef, edit: QueuedEdit) {
+    if (slot(ref).compareAndSet(edit, null)) changed.trySend(ref)
   }
 
   fun flush() {

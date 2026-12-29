@@ -22,10 +22,7 @@ import kotlinx.coroutines.test.runTest
 
 class ChildAnswersTest {
   private suspend fun TestScope.asking(requests: List<String> = listOf("rq-child")): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+    val rig = paired()
     rig.world.nest(rig.child.threadId.value, rig.parent.threadId.value)
     rig.world.ask(rig.child.threadId.value, requests.map { it to "Run ls?" })
     rig.pass(1_000)
@@ -62,10 +59,7 @@ class ChildAnswersTest {
 
   @Test
   fun anOpenParentShowsItsChildsRequestWhileHomeIsHidden() = runTest {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+    val rig = paired()
     rig.world.nest(rig.child.threadId.value, rig.parent.threadId.value)
     val parent = rig.screen(rig.parent)
     rig.pass(1_000)

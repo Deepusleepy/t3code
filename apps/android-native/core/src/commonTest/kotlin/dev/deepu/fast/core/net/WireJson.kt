@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 
 val WireJson: Json = Json {
@@ -25,15 +24,9 @@ fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 
 fun JsonObject.array(key: String): JsonArray? = this[key] as? JsonArray
 
-fun JsonElement.stringOrNull(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-
 fun JsonObject.with(key: String, value: JsonElement): JsonObject {
   val copy = LinkedHashMap<String, JsonElement>(size + 1)
   copy.putAll(this)
   copy[key] = value
   return JsonObject(copy)
 }
-
-fun jsonObjectOf(vararg pairs: Pair<String, JsonElement>): JsonObject = JsonObject(linkedMapOf(*pairs))
-
-fun String.toJson(): JsonPrimitive = JsonPrimitive(this)

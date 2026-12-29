@@ -91,7 +91,6 @@ fun ApprovalCardView(
   onRespond: (ApprovalChoice, feedback: String?) -> Unit,
   onRetry: (OperationModel) -> Unit,
   onDiscard: (OperationModel) -> Unit,
-  /** The text box declines it in words. */
   boxRedirects: Boolean = false,
 ) {
   val theme = Fast.theme
@@ -243,7 +242,6 @@ fun QuestionCardView(
   onDismiss: () -> Unit,
   onRetry: (OperationModel) -> Unit,
   onDiscard: (OperationModel) -> Unit,
-  /** The text box is where its own words go. */
   boxAnswers: Boolean = false,
 ) {
   val theme = Fast.theme
@@ -388,7 +386,6 @@ fun WaitingCardView(card: WaitingCard, owner: String?, onRetry: (OperationModel)
 fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) =
   OutcomeLine("${Words.operation(operation)} · ${Words.phase(operation)}", 2, operation, { onRetry(operation) }, { onDiscard(operation) }, unlessDiscardable = null)
 
-/** An edit that came after the message had left the queue. [onKeep] takes its words back to the box. */
 @Composable
 fun LateEditLine(operation: OperationModel, edit: DecisionSummary.EditQueued, onKeep: () -> Unit) {
   val theme = Fast.theme

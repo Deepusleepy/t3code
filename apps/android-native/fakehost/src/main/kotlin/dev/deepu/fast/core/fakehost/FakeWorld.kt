@@ -59,7 +59,6 @@ class FakeWorld(
     var guestLinkUntil: String? = null
     var background: List<JsonObject> = emptyList()
 
-    /** The provider takes its time to stop, so a stopped run goes on until [stopped]. */
     var stopsSlowly = false
 
     /** Runs the list never names, such as the host's own compaction of an idle thread. */
@@ -84,6 +83,7 @@ class FakeWorld(
 
   private val threads = LinkedHashMap<String, World>()
   private val threadStreams = ArrayList<Pair<String, HostStream>>()
+  private var heldThreads: ArrayList<HostStream>? = null
   private val shellStreams = ArrayList<HostStream>()
   private val shellLog = ArrayList<Pair<Long, String>>()
   private val withheldCards = HashSet<String>()
@@ -99,14 +99,35 @@ class FakeWorld(
   /** Answers `orchestration.launchThread` in place of the host when it returns a reply. */
   @Volatile var launchScript: ((ClientRequest) -> Reply?)? = null
 
+  /** Why the host's orchestrator turns a launch down. A command id it refused once is refused for good. */
+  @Volatile var launchRefusal: String? = null
+  private val refusedLaunches = HashMap<String, String>()
+
+  /** Whether the host makes the thread and then fails to read it back, so it answers a launch it accepted with an error. */
+  @Volatile var launchFailsAfterMaking = false
+  private val deletedThreads = HashSet<String>()
+
+  /** Another device deletes [threadId]. Its id stays taken, and a repeat of the launch that made it is an error. */
+  fun deleteThread(threadId: String) =
+    synchronized(this) {
+      threads.remove(threadId)
+      deletedThreads += threadId
+    }
+
   /** The name discovery gives the host. A pairing after a change stores the new one. */
   @Volatile var label: String = LABEL
+
+  /** Whether the host's settings start new threads in a new worktree. */
+  @Volatile var startsInWorktree = false
 
   /** Images clients put on this host, and the routes that take and serve them. */
   val attachments = FakeAttachments(this, System::currentTimeMillis)
 
   /** What stands in the projects' folders on this host. */
   val files = FakeFiles(this, attachments)
+
+  /** Which of those folders are Git repositories, and their branches. */
+  val git = FakeGit(this)
 
   init {
     for ((index, title) in TITLES.withIndex()) {
@@ -126,6 +147,7 @@ class FakeWorld(
     host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
     attachments.register(host)
     files.register(host)
+    git.register(host)
   }
 
   /** Threads launched so far, by the command id that made each. A repeat of a command id made none. */
@@ -135,15 +157,19 @@ class FakeWorld(
   private fun launchThread(input: JsonObject): Reply =
     synchronized(this) {
       val commandId = input.string("commandId")!!
-      launches[commandId]?.let { return@synchronized launchReply(it, resumed = true) }
+      launches[commandId]?.let { made ->
+        return@synchronized if (made in deletedThreads) launchError(input, "resolve-project", str("Project identity changed.")) else launchReply(made, resumed = true)
+      }
+      refusedLaunches[commandId]?.let { why -> return@synchronized launchError(input, "create-thread", cause("OrchestratorCommandPreviouslyRejectedError", why)) }
+      git.refusal("/work/${input.string("projectId")}", input["workspaceStrategy"] as JsonObject)?.let { (name, why) -> return@synchronized launchError(input, name, why) }
+      launchRefusal?.let { why ->
+        refusedLaunches[commandId] = why
+        return@synchronized launchError(input, "create-thread", cause("OrchestratorCommandRejectedError", why))
+      }
       val threadId = input.string("threadId") ?: "thread-${threads.size + 1}"
-      if (threadId in threads) {
-        return@synchronized Reply.Fail(
-          obj(
-            "_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(commandId), "projectId" to str(input.string("projectId")!!),
-            "message" to str("Thread $threadId already exists."), "threadIdTaken" to JsonPrimitive(true),
-          )
-        )
+      if (threadId in threads || threadId in deletedThreads) {
+        refusedLaunches[commandId] = "Thread $threadId already exists."
+        return@synchronized launchError(input, "create-thread", cause("OrchestratorThreadAlreadyExistsError", "Thread $threadId already exists."), "threadIdTaken" to JsonPrimitive(true))
       }
       val world = World(threadId, input.string("projectId")!!, input.string("title")!!)
       world.sequence = ++sequence
@@ -154,8 +180,24 @@ class FakeWorld(
       launches[commandId] = threadId
       val message = input["initialMessage"] as? JsonObject
       if (message != null) reply(world, message.string("messageId") ?: "$threadId-um-1", message.string("text").orEmpty(), attachments.claim(threadId, message["attachments"])) else shellChanged(world)
-      launchReply(threadId, resumed = false)
+      if (launchFailsAfterMaking) launchError(input, "create-thread", cause("OrchestratorProjectionError", "Could not read the thread.")) else launchReply(threadId, resumed = false)
     }
+
+  private fun launchError(input: JsonObject, operation: String, why: JsonElement, vararg more: Pair<String, JsonPrimitive>): Reply {
+    val commandId = input.string("commandId")!!
+    val failed = JsonObject(cause("ThreadLaunchError", "Thread launch $commandId failed during $operation.") + ("cause" to why))
+    return Reply.Fail(
+      obj("_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(commandId), "projectId" to str(input.string("projectId")!!), "message" to str("Failed to launch thread"), "cause" to failed, *more)
+    )
+  }
+
+  /** A check that failed before the host made anything, as upstream wraps it. */
+  private fun launchError(input: JsonObject, name: String, why: String): Reply =
+    Reply.Fail(
+      obj("_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(input.string("commandId")!!), "projectId" to str(input.string("projectId")!!), "message" to str(why), "cause" to cause(name, why))
+    )
+
+  private fun cause(name: String, message: String): JsonObject = obj("name" to str(name), "message" to str(message))
 
   private fun launchReply(threadId: String, resumed: Boolean): Reply =
     Reply.Success(
@@ -229,7 +271,7 @@ class FakeWorld(
         obj(
           "defaultModelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
           "defaultRuntimeMode" to str("full-access"),
-          "defaultThreadEnvMode" to str("local"),
+          "defaultThreadEnvMode" to str(if (startsInWorktree) "worktree" else "local"),
         ),
       "directEndpoints" to JsonArray(listOf(obj("kind" to str("lan"), "httpBaseUrl" to str(ORIGIN)))),
       "threadResumeCompletionMarker" to JsonPrimitive(true),
@@ -265,8 +307,17 @@ class FakeWorld(
       stream.emit(values)
     }
 
+  /** Threads asked for from now on hear nothing until [answerThreads]. */
+  fun holdThreads() = synchronized(this) { heldThreads = ArrayList() }
+
+  fun answerThreads() = synchronized(this) { heldThreads.also { heldThreads = null }.orEmpty().filter { it.open }.forEach(::subscribeThread) }
+
   private fun subscribeThread(stream: HostStream) =
     synchronized(this) {
+      heldThreads?.let { held ->
+        held += stream
+        return@synchronized
+      }
       val id = stream.request.payload.string("threadId")
       val world = threads[id]
       if (world == null) {
@@ -453,7 +504,6 @@ class FakeWorld(
     }
   }
 
-  /** Why the host refuses a stop, a steer or a change to the queue, as its planner says it. */
   private fun blockedRun(world: World, command: JsonObject): String? {
     val id = command.string("runId") ?: command.string("queuedRunId")
     val run = run(world, id)
@@ -519,7 +569,6 @@ class FakeWorld(
 
   private fun leaveQueue(world: World, run: JsonObject) = record(world, "run.updated", JsonObject(run + mapOf("status" to str("cancelled"), "queuePosition" to JsonNull, "completedAt" to str(now()))))
 
-  /** The host asks the provider to stop [id] and keeps the queue from starting meanwhile. A finished run is stopped for what it left behind. */
   private fun stop(world: World, id: String, hold: Boolean) {
     if (world.activeRun == null) {
       if (run(world, id)?.string("status") == "preparing") {
@@ -535,10 +584,8 @@ class FakeWorld(
     if (!world.stopsSlowly) interrupt(world) else shellChanged(world)
   }
 
-  /** From now on a stop on [threadId] is asked for and the run goes on until [stopped]. */
   fun stopSlowly(threadId: String) = synchronized(this) { threads.getValue(threadId).stopsSlowly = true }
 
-  /** The provider confirms the stop [threadId] waits for. */
   fun stopped(threadId: String) = synchronized(this) { interrupt(threads.getValue(threadId)) }
 
   /** Upstream's delivery of one message: a turn of its own when idle, else queued when the user asked for that, else to the running agent. */
@@ -664,10 +711,8 @@ class FakeWorld(
       shellChanged(world)
     }
 
-  /** The agent on [threadId] runs [input], or is done with it when [over]. */
   fun command(threadId: String, input: String, over: Boolean = false) = liveItem(threadId, "command_execution", input, over, mapOf("input" to str(input)))
 
-  /** The agent on [threadId] has a subagent on [title], which works in [child]. */
   fun subagent(threadId: String, title: String, child: String, over: Boolean = false) =
     liveItem(
       threadId, "subagent", title, over,
@@ -692,7 +737,6 @@ class FakeWorld(
       record(world, "turn-item.updated", JsonObject(item + fields))
     }
 
-  /** Starts a turn on [threadId] that waits on one question, which takes one of [choices] or words of the user's own. */
   fun askOne(threadId: String, id: String, question: String, choices: List<String> = listOf("main", "develop")) =
     synchronized(this) {
       val world = threads.getValue(threadId)

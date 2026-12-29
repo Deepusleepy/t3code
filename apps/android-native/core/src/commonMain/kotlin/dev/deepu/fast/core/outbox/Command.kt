@@ -15,7 +15,6 @@ import dev.deepu.fast.core.domain.RuntimeRequest
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.present.AttachmentChip
-import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter
 import dev.deepu.fast.core.wire.KeyTable
@@ -68,8 +67,8 @@ sealed interface AnswerValue {
 /** A durable message send. The outbox assigns its message and command ids. */
 data class MessageCommand(val thread: ThreadId, val text: String, val attachments: List<AttachmentRef>, val mode: SendMode)
 
-/** A stored message as its row shows it, read from the payload that will be sent: its text, its files and the reply it goes to. */
-data class MessageShown(val messageId: MessageId, val text: String, val attachments: List<AttachmentChip>, val target: SendTarget, val createdAtMs: Long)
+/** A stored message as its row shows it, read from the payload that will be sent: its text, its files and how it joins the thread. */
+data class MessageShown(val messageId: MessageId, val text: String, val attachments: List<AttachmentChip>, val mode: SendMode, val createdAtMs: Long)
 
 /** Commands about the live state the user saw. They are sent only on a session their thread is current on and never replayed on their own. */
 sealed interface ControlCommand {
@@ -90,10 +89,8 @@ sealed interface ControlCommand {
   /** Takes [run] out of the queue before it starts. */
   data class CancelQueued(override val thread: ThreadId, val run: RunId) : ControlCommand
 
-  /** Sends the queued [run] on now: to the agent working in [into], or as the next turn when null. */
   data class SendQueued(override val thread: ThreadId, val run: RunId, val into: RunId?) : ControlCommand
 
-  /** Puts the queued [run] in front of [before], or last when null. */
   data class MoveQueued(override val thread: ThreadId, val run: RunId, val before: RunId?) : ControlCommand
 
   /** Rewrites the queued [run]'s message. [attachments] are all it keeps; null leaves them as they are. */
@@ -180,6 +177,10 @@ data class RequestRecord(val shown: RequestShown, val item: TurnItem?)
 /** `orchestration.dispatchCommand` payloads, byte-stable for a given command and ids. */
 object CommandWire {
   const val DISPATCH = "orchestration.dispatchCommand"
+
+  /** The host refuses a message with more characters. */
+  const val MAX_TEXT_CHARS = 120_000
+
   private const val IMAGE = ImageRules.WIRE_TYPE
 
   fun message(command: MessageCommand, commandId: String, messageId: String): String =
@@ -282,339 +283,120 @@ object CommandWire {
         }
     }
 
-  internal fun readControl(payload: String, commandId: String): ControlCommand? {
-    val r = JsonReader(payload)
-    val parsed =
-      try {
-        if (!r.isObject()) return null
-        val members = LinkedHashMap<String, String>()
-        var type: String? = null
-        var cmdId: String? = null
-        var threadId: String? = null
-        var runId: String? = null
-        var holdQueue: Boolean? = null
-        var requestId: String? = null
-        var decisionWire: String? = null
-        var feedback: String? = null
-        var hasFeedback = false
-        var answers: Map<String, AnswerValue>? = null
-        var hasAnswers = false
-        var queuedRunId: String? = null
-        var targetRunId: String? = null
-        var beforeRunId: String? = null
-        var text: String? = null
-        var attachments: List<AttachmentRef>? = null
-        r.beginObject()
-        while (true) {
-          val key = r.nextKeyString() ?: break
-          when (key) {
-            "type" -> {
-              if (!r.isString()) return null
-              type = r.readString()
-              members[key] = ""
-            }
-            "commandId" -> {
-              if (!r.isString()) return null
-              cmdId = r.readString()
-              members[key] = ""
-            }
-            "threadId" -> {
-              if (!r.isString()) return null
-              threadId = r.readString()
-              members[key] = ""
-            }
-            "runId" -> {
-              if (!r.isString()) return null
-              runId = r.readString()
-              members[key] = ""
-            }
-            "queuedRunId", "targetRunId", "text" -> {
-              if (!r.isString()) return null
-              val value = r.readString()
-              when (key) {
-                "queuedRunId" -> queuedRunId = value
-                "targetRunId" -> targetRunId = value
-                else -> text = value
-              }
-              members[key] = ""
-            }
-            "beforeRunId" -> {
-              if (!r.readNull()) {
-                if (!r.isString()) return null
-                beforeRunId = r.readString()
-              }
-              members[key] = ""
-            }
-            "attachments" -> {
-              if (!r.isArray()) return null
-              attachments = readAttachments(r)
-              members[key] = ""
-            }
-            "holdQueue" -> {
-              if (!r.isBoolean()) return null
-              holdQueue = r.readBoolean()
-              members[key] = ""
-            }
-            "requestId" -> {
-              if (!r.isString()) return null
-              requestId = r.readString()
-              members[key] = ""
-            }
-            "decision" -> {
-              if (!r.isString()) return null
-              decisionWire = r.readString()
-              members[key] = ""
-            }
-            "feedback" -> {
-              if (!r.isString()) return null
-              feedback = r.readString()
-              hasFeedback = true
-              members[key] = ""
-            }
-            "answers" -> {
-              hasAnswers = true
-              if (!r.isObject()) return null
-              val map = LinkedHashMap<String, AnswerValue>()
-              r.beginObject()
-              while (true) {
-                val ak = r.nextKeyString() ?: break
-                map[ak] = readAnswerValue(r) ?: return null
-              }
-              answers = map
-              members[key] = ""
-            }
-            else -> return null
-          }
+  /** A stored control, or null unless [control] writes exactly [payload] for it. */
+  internal fun readControl(payload: String, commandId: String): ControlCommand? =
+    try {
+      val r = JsonReader(payload)
+      val fields = HashMap<String, String>()
+      var answers: Map<String, AnswerValue>? = null
+      var attachments: List<AttachmentRef>? = null
+      r.beginObject()
+      while (true) {
+        val key = r.nextKeyString() ?: break
+        when (key) {
+          "answers" -> answers = readAnswers(r)
+          "attachments" -> attachments = readAttachments(r)
+          else -> if (r.isString()) fields[key] = r.readString() else r.skipValue()
         }
-        r.expectEnd()
-        if (cmdId != commandId) return null
-        val thread = threadId?.let(::ThreadId) ?: return null
-        when (type) {
-          "run.interrupt" -> {
-            if (members.size != 5 || runId == null || holdQueue != true) return null
-            ControlCommand.Stop(thread, RunId(runId))
-          }
-          "thread.user-input.dismiss" -> {
-            if (members.size != 4 || requestId == null) return null
-            ControlCommand.Dismiss(thread, RuntimeRequestId(requestId))
-          }
-          "queue.resume" -> {
-            if (members.size != 3) return null
-            ControlCommand.ResumeQueue(thread)
-          }
-          "queued-run.cancel" -> {
-            if (members.size != 4 || runId == null) return null
-            ControlCommand.CancelQueued(thread, RunId(runId))
-          }
-          "queued-run.start" -> {
-            if (members.size != 4 || runId == null) return null
-            ControlCommand.SendQueued(thread, RunId(runId), null)
-          }
-          "queued-message.promote-to-steer" -> {
-            if (members.size != 5) return null
-            ControlCommand.SendQueued(thread, RunId(queuedRunId ?: return null), RunId(targetRunId ?: return null))
-          }
-          "queued-run.reorder" -> {
-            if (members.size != 5 || runId == null || "beforeRunId" !in members) return null
-            ControlCommand.MoveQueued(thread, RunId(runId), beforeRunId?.let(::RunId))
-          }
-          "queued-run.edit" -> {
-            if (members.size != (if (attachments == null) 5 else 6) || runId == null) return null
-            ControlCommand.EditQueued(thread, RunId(runId), text?.takeIf { it.isNotBlank() } ?: return null, attachments)
-          }
-          "runtime-request.respond" -> {
-            val req = requestId?.let(::RuntimeRequestId) ?: return null
-            if (hasAnswers) {
-              val ans = answers ?: return null
-              if (members.size != 5) return null
-              for (v in ans.values) if (v is AnswerValue.Multi && v.values.size != v.values.distinct().size) return null
-              ControlCommand.Answer(thread, req, ans)
-            } else {
-              val decision = ApprovalDecision.entries.firstOrNull { it.wire == decisionWire } ?: return null
-              val expectedSize = if (hasFeedback) 6 else 5
-              if (members.size != expectedSize) return null
-              if (hasFeedback && feedback.isNullOrBlank()) return null
-              ControlCommand.Respond(thread, req, decision, feedback)
-            }
-          }
+      }
+      val thread = ThreadId(fields["threadId"].orEmpty())
+      val run = RunId(fields["runId"].orEmpty())
+      val request = RuntimeRequestId(fields["requestId"].orEmpty())
+      val decision = ApprovalDecision.entries.firstOrNull { it.wire == fields["decision"] }
+      val command =
+        when (fields["type"]) {
+          "run.interrupt" -> ControlCommand.Stop(thread, run)
+          "thread.user-input.dismiss" -> ControlCommand.Dismiss(thread, request)
+          "queue.resume" -> ControlCommand.ResumeQueue(thread)
+          "queued-run.cancel" -> ControlCommand.CancelQueued(thread, run)
+          "queued-run.start" -> ControlCommand.SendQueued(thread, run, null)
+          "queued-message.promote-to-steer" -> ControlCommand.SendQueued(thread, RunId(fields["queuedRunId"].orEmpty()), RunId(fields["targetRunId"].orEmpty()))
+          "queued-run.reorder" -> ControlCommand.MoveQueued(thread, run, fields["beforeRunId"]?.let(::RunId))
+          "queued-run.edit" -> fields["text"]?.takeIf { it.isNotBlank() }?.let { ControlCommand.EditQueued(thread, run, it, attachments) }
+          "runtime-request.respond" -> answers?.let { ControlCommand.Answer(thread, request, it) } ?: decision?.let { ControlCommand.Respond(thread, request, it, fields["feedback"]) }
           else -> null
         }
-      } catch (_: WireFault) {
-        null
-      }
-    return parsed
-  }
+      command?.takeIf { control(it, commandId) == payload }
+    } catch (_: WireFault) {
+      null
+    }
 
-  private fun readAnswerValue(r: JsonReader): AnswerValue? {
-    return when {
-      r.isString() -> AnswerValue.Single(r.readString())
-      r.isArray() -> {
-        val list = ArrayList<String>()
-        r.beginArray()
-        while (r.nextElement()) {
-          if (!r.isString()) return null
-          list.add(r.readString())
+  private fun readAnswers(r: JsonReader): Map<String, AnswerValue> {
+    val answers = LinkedHashMap<String, AnswerValue>()
+    r.beginObject()
+    while (true) {
+      val question = r.nextKeyString() ?: return answers
+      answers[question] =
+        if (r.isString()) {
+          AnswerValue.Single(r.readString())
+        } else {
+          r.beginArray()
+          AnswerValue.Multi(buildList { while (r.nextElement()) add(r.readString()) })
         }
-        AnswerValue.Multi(list)
-      }
-      else -> null
     }
   }
 
-  internal fun shown(command: MessageCommand, messageId: String, createdAtMs: Long): MessageShown {
-    val target =
-      when (val mode = command.mode) {
-        SendMode.Auto -> SendTarget.Auto
-        SendMode.Queue -> SendTarget.Queue
-        SendMode.SteerNow -> SendTarget.Now
-        is SendMode.Steer -> SendTarget.Steer(mode.run)
-        is SendMode.Restart -> SendTarget.Restart(mode.run)
-      }
-    return MessageShown(MessageId(messageId), command.text, command.attachments.mapIndexed { index, it -> AttachmentChip(it.id, it.name, it.mimeType, it.type == IMAGE, it.sizeBytes, index) }, target, createdAtMs)
-  }
+  internal fun shown(command: MessageCommand, messageId: String, createdAtMs: Long): MessageShown =
+    MessageShown(MessageId(messageId), command.text, chips(command.attachments), command.mode, createdAtMs)
 
-  internal fun readMessage(payload: String, createdAtMs: Long): MessageShown? =
-    readMessageInternal(payload, createdAtMs, expectedThread = null, expectedCommandId = null, expectedMessageId = null)
+  private fun chips(refs: List<AttachmentRef>) = refs.mapIndexed { index, it -> AttachmentChip(it.id, it.name, it.mimeType, it.type == IMAGE, it.sizeBytes, index) }
 
-  internal fun readMessage(payload: String, createdAtMs: Long, thread: ThreadId, commandId: String, messageId: String): MessageShown? =
-    readMessageInternal(payload, createdAtMs, thread.value, commandId, messageId)
-
-  private fun readMessageInternal(payload: String, createdAtMs: Long, expectedThread: String?, expectedCommandId: String?, expectedMessageId: String?): MessageShown? {
-    val r = JsonReader(payload)
+  internal fun readMessage(payload: String, createdAtMs: Long): MessageShown? {
     return try {
-      if (!r.isObject()) return null
+      val r = JsonReader(payload)
       var type: String? = null
       var threadId: String? = null
       var commandId: String? = null
       var messageId: String? = null
       var text: String? = null
-      var attachments: List<AttachmentChip> = emptyList()
-      var hasDispatchMode = false
+      var attachments: List<AttachmentRef> = emptyList()
       var modeType: String? = null
-      var modeTargetRun: String? = null
-      var modeKeyCount = 0
+      var run: RunId? = null
       var deliveryIntent: String? = null
-      var hasDeliveryIntent = false
       var explicitQueue: Boolean? = null
-      var hasExplicitQueue = false
       r.beginObject()
       while (true) {
-        val key = r.nextKey(MessageWireKeys)
-        if (key == JsonReader.END) break
-        when (key) {
-          MessageWireKeys.type -> type = if (r.isString()) r.readString() else null.also { r.skipValue() }
-          MessageWireKeys.threadId -> threadId = if (r.isString()) r.readString() else null.also { r.skipValue() }
-          MessageWireKeys.commandId -> commandId = if (r.isString()) r.readString() else null.also { r.skipValue() }
-          MessageWireKeys.messageId -> messageId = if (r.isString()) r.readString() else null.also { r.skipValue() }
-          MessageWireKeys.text -> text = if (r.isString()) r.readString() else null.also { r.skipValue() }
-          MessageWireKeys.attachments -> {
-            if (!r.isArray()) return null
-            val list = ArrayList<AttachmentChip>()
-            r.beginArray()
-            while (r.nextElement()) list.add(readAttachmentChip(r, list.size) ?: return null)
-            attachments = list
-          }
+        when (r.nextKey(MessageWireKeys)) {
+          JsonReader.END -> break
+          MessageWireKeys.type -> type = r.readString()
+          MessageWireKeys.threadId -> threadId = r.readString()
+          MessageWireKeys.commandId -> commandId = r.readString()
+          MessageWireKeys.messageId -> messageId = r.readString()
+          MessageWireKeys.text -> text = r.readString()
+          MessageWireKeys.attachments -> attachments = readAttachments(r)
           MessageWireKeys.dispatchMode -> {
-            if (!r.isObject()) return null
-            hasDispatchMode = true
-            modeKeyCount = 0
             r.beginObject()
             while (true) {
-              val mk = r.nextKeyString() ?: break
-              modeKeyCount++
-              when (mk) {
-                "type" -> modeType = if (r.isString()) r.readString() else null.also { r.skipValue() }
-                "targetRunId" -> modeTargetRun = if (r.isString()) r.readString() else null.also { r.skipValue() }
-                else -> r.skipValue()
+              when (r.nextKeyString() ?: break) {
+                "type" -> modeType = r.readString()
+                "targetRunId" -> run = RunId(r.readString())
+                else -> return null
               }
             }
           }
-          MessageWireKeys.deliveryIntent -> {
-            hasDeliveryIntent = true
-            deliveryIntent = if (r.isString()) r.readString() else null.also { r.skipValue() }
-          }
-          MessageWireKeys.explicitQueue -> {
-            hasExplicitQueue = true
-            explicitQueue = if (r.isBoolean()) r.readBoolean() else null.also { r.skipValue() }
-          }
+          MessageWireKeys.deliveryIntent -> deliveryIntent = r.readString()
+          MessageWireKeys.explicitQueue -> explicitQueue = r.readBoolean()
           else -> r.skipValue()
         }
       }
       r.expectEnd()
-      if (type != "message.dispatch") return null
-      if (threadId == null || commandId == null || messageId == null) return null
-      if (expectedThread != null && threadId != expectedThread) return null
-      if (expectedCommandId != null && commandId != expectedCommandId) return null
-      if (expectedMessageId != null && messageId != expectedMessageId) return null
-      val validText = text?.takeIf { it.isNotBlank() || attachments.isNotEmpty() } ?: return null
-      if (!hasDispatchMode) return null
-      val run = modeTargetRun?.let(::RunId)
-      if (modeKeyCount != (if (run == null) 1 else 2)) return null
-      val target =
+      val intoRun = run?.takeIf { deliveryIntent == null && explicitQueue == null }
+      val mode =
         when (modeType) {
-          "start_immediately" ->
-            when {
-              run != null || hasExplicitQueue || !hasDeliveryIntent -> return null
-              deliveryIntent == "auto" -> SendTarget.Auto
-              deliveryIntent == "steer" -> SendTarget.Now
-              else -> return null
-            }
-          "queue_after_active" -> if (run == null && !hasDeliveryIntent && hasExplicitQueue && explicitQueue == true) SendTarget.Queue else return null
-          "steer_active" -> if (run != null && !hasDeliveryIntent && !hasExplicitQueue) SendTarget.Steer(run) else return null
-          "restart_active" -> if (run != null && !hasDeliveryIntent && !hasExplicitQueue) SendTarget.Restart(run) else return null
-          else -> return null
-        }
-      MessageShown(MessageId(messageId), validText, attachments, target, createdAtMs)
-    } catch (_: WireFault) {
-      null
-    }
-  }
-
-  private fun readAttachmentChip(r: JsonReader, at: Int): AttachmentChip? {
-    if (!r.isObject()) return null
-    var type: String? = null
-    var id: String? = null
-    var name: String? = null
-    var mimeType: String? = null
-    var sizeBytes: Long? = null
-    r.beginObject()
-    while (true) {
-      val key = r.nextKey(AttachmentKeys)
-      if (key == JsonReader.END) break
-      when (key) {
-        AttachmentKeys.type -> type = if (r.isString()) r.readString() else null.also { r.skipValue() }
-        AttachmentKeys.id -> id = if (r.isString()) r.readString() else null.also { r.skipValue() }
-        AttachmentKeys.name -> name = if (r.isString()) r.readString() else null.also { r.skipValue() }
-        AttachmentKeys.mimeType -> mimeType = if (r.isString()) r.readString() else null.also { r.skipValue() }
-        AttachmentKeys.sizeBytes -> sizeBytes = r.readWholeOrNull()
-        else -> r.skipValue()
-      }
-    }
-    if (sizeBytes == null || type == null || id == null || name == null || mimeType == null) return null
-    return AttachmentChip(id, name, mimeType, type == IMAGE, sizeBytes, at)
-  }
-
-  internal fun targetRun(payload: String): RunId? {
-    val r = JsonReader(payload)
-    return try {
-      if (!r.isObject()) return null
-      var runId: String? = null
-      r.beginObject()
-      while (true) {
-        val key = r.nextKey(TargetRunRootKeys)
-        if (key == JsonReader.END) break
-        if (key == TargetRunRootKeys.dispatchMode && r.isObject()) {
-          r.beginObject()
-          while (true) {
-            val mk = r.nextKey(TargetRunModeKeys)
-            if (mk == JsonReader.END) break
-            if (mk == TargetRunModeKeys.targetRunId && r.isString()) runId = r.readString() else r.skipValue()
+          "start_immediately" -> when {
+            run != null || explicitQueue != null -> null
+            deliveryIntent == "auto" -> SendMode.Auto
+            deliveryIntent == "steer" -> SendMode.SteerNow
+            else -> null
           }
-        } else {
-          r.skipValue()
+          "queue_after_active" -> SendMode.Queue.takeIf { run == null && deliveryIntent == null && explicitQueue == true }
+          "steer_active" -> intoRun?.let(SendMode::Steer)
+          "restart_active" -> intoRun?.let(SendMode::Restart)
+          else -> null
         }
-      }
-      runId?.let(::RunId)
+      if (type != "message.dispatch" || threadId == null || commandId == null || messageId == null || mode == null || text == null) null
+      else if (attachments.any { it.type.isEmpty() || it.id.isEmpty() } || (text.isBlank() && attachments.isEmpty())) null
+      else MessageShown(MessageId(messageId), text, chips(attachments), mode, createdAtMs)
     } catch (_: WireFault) {
       null
     }
@@ -787,20 +569,4 @@ private object MessageWireKeys : KeyTable("messageCommand") {
   val dispatchMode = key("dispatchMode")
   val deliveryIntent = key("deliveryIntent")
   val explicitQueue = key("explicitQueue")
-}
-
-private object AttachmentKeys : KeyTable("attachment") {
-  val type = key("type")
-  val id = key("id")
-  val name = key("name")
-  val mimeType = key("mimeType")
-  val sizeBytes = key("sizeBytes")
-}
-
-private object TargetRunRootKeys : KeyTable("messageCommand") {
-  val dispatchMode = key("dispatchMode")
-}
-
-private object TargetRunModeKeys : KeyTable("dispatchMode") {
-  val targetRunId = key("targetRunId")
 }

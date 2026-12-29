@@ -7,12 +7,6 @@ data class QuestionDraft(val selected: List<String> = emptyList(), val custom: S
 
 /** The host's rules for answering a question card's prompts: what counts as selected, and when a set of drafts is a complete answer. */
 object QuestionAnswers {
-  fun seed(prompts: List<QuestionPrompt>, drafts: Map<String, QuestionDraft>): Map<String, QuestionDraft> {
-    val seeds = prompts.filter { it.allowsCustom && it.initial is AnswerValue.Single && it.id !in drafts }
-    if (seeds.isEmpty()) return drafts
-    return drafts + seeds.associate { it.id to QuestionDraft(custom = (it.initial as AnswerValue.Single).value) }
-  }
-
   fun isSelected(prompt: QuestionPrompt, draft: QuestionDraft?, value: String): Boolean {
     if (prompt.allowsCustom && !draft?.custom?.trim().isNullOrEmpty()) return false
     val resolved = resolveChoice(prompt, value) ?: return false

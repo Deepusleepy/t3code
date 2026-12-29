@@ -39,7 +39,6 @@ import dev.deepu.fast.core.present.RunningKind
 import dev.deepu.fast.core.present.RunningWork
 import dev.deepu.fast.core.present.StopControl
 
-/** A command shorter than this is work the transcript already shows, so the quiet line never flickers through one. */
 private const val COMMAND_WORTH_SAYING_MS = 5_000L
 
 private fun RunningWork.isWorthSaying(nowEpochMs: Long): Boolean {
@@ -55,7 +54,6 @@ private fun worthSaying(running: List<RunningWork>): List<RunningWork> {
   return shown
 }
 
-/** The quiet line on the box: how long the agent has worked, what runs under it or after it, and Stop, whatever the box holds. */
 @Composable
 fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boolean, onStop: (StopControl) -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
   countComposition("RunCapsule")
@@ -124,7 +122,6 @@ private fun StopButton(stop: StopControl, onStop: (StopControl) -> Unit) {
   }
 }
 
-/** Why the last Stop did not end the run, and the way that remains. */
 @Composable
 fun StopNote(stop: StopControl?, forceStop: ForceStopOffer, modifier: Modifier = Modifier) {
   val note =
@@ -149,7 +146,6 @@ fun StopNote(stop: StopControl?, forceStop: ForceStopOffer, modifier: Modifier =
 
 fun StopControl.failed(): Boolean = operation?.canRetry == true
 
-/** Everything that runs, with the one Stop the host has: it ends the run, or all that a finished run left behind. */
 @Composable
 fun RunningSheet(stop: StopControl?, running: List<RunningWork>, threadOf: (RunningWork) -> ThreadRef?, warm: WarmHandles, onOpenThread: (ThreadRef) -> Unit, onStop: (StopControl) -> Unit, onClose: () -> Unit) {
   val shown = worthSaying(running)
@@ -188,7 +184,6 @@ private fun RunningKind.glyph(): Glyph =
     RunningKind.Task -> Glyphs.Clock
   }
 
-/** A panel over the bottom of the screen. A tap beside it or back puts it away. */
 @Composable
 fun Sheet(onClose: () -> Unit, content: @Composable () -> Unit) {
   val theme = Fast.theme

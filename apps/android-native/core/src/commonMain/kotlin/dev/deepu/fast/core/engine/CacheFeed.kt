@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.change
 import dev.deepu.fast.core.persist.CacheEvent
 import dev.deepu.fast.core.persist.CacheEventStream
 import kotlin.concurrent.atomics.AtomicReference
@@ -22,17 +23,11 @@ class CacheFeed(private val events: CacheEventStream, scope: CoroutineScope) {
   }
 
   internal fun listen(owner: Owner, listener: (CacheEvent) -> Unit) {
-    while (true) {
-      val current = listeners.load()
-      if (listeners.compareAndSet(current, current + (owner to listener))) return
-    }
+    listeners.change { it + (owner to listener) }
   }
 
   internal fun leave(owner: Owner) {
-    while (true) {
-      val current = listeners.load()
-      if (listeners.compareAndSet(current, current - owner)) return
-    }
+    listeners.change { it - owner }
   }
 
   private fun route(event: CacheEvent) {

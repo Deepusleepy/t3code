@@ -1,10 +1,12 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.evidence.JsonTree
 import dev.deepu.fast.core.facts.RouteHint
 import dev.deepu.fast.core.facts.RouteKind
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.runtime.AppLifecycle
@@ -42,8 +44,9 @@ class ConfigDigestTest {
   @Test
   fun digestsMatchUpstreamServerConfigSnapshotDigestAcrossGoldenTransientAndCompactShapes() {
     val goldenRaw = Golden.text("plain/HostConfig")
-    assertEquals("e1e5fbf0960b2011", ConfigDigest.canonicalJsonDigest(goldenRaw))
-    assertEquals("f7daef6c11374949", ConfigDigest.ofConfigJson(goldenRaw))
+    assertEquals("51883560ea8e54b8", ConfigDigest.canonicalDigest(assertNotNull(JsonTree.parse(goldenRaw))))
+    assertEquals("aae7c035076d7370", ConfigDigest.ofConfigJson(goldenRaw))
+    assertEquals("20a7a85649452b81", ConfigDigest.ofConfigJson("""{"environment":{"serverVersion":"1"},"a":"\ud83d\ude00 \ud800 \n\u0001\udc00\""}"""), "half a surrogate pair is escaped as JSON.stringify does")
 
     val golden = WireJson.parseToJsonElement(goldenRaw) as JsonObject
     val providers = golden["providers"] as JsonArray
@@ -65,7 +68,7 @@ class ConfigDigestTest {
               ),
           )
       )
-    assertEquals("f7daef6c11374949", ConfigDigest.ofConfigJson(withTransient.toString()))
+    assertEquals("aae7c035076d7370", ConfigDigest.ofConfigJson(withTransient.toString()))
 
     val optionDescriptors =
       JsonArray(
@@ -116,7 +119,7 @@ class ConfigDigestTest {
             "modelCapabilityProfiles" to JsonObject(mapOf("p0" to optionDescriptors)),
           )
       )
-    assertEquals("c915d261d3589a40", ConfigDigest.ofConfigJson(compactWire.toString(), compact = true))
+    assertEquals("ec9c04f18c187849", ConfigDigest.ofConfigJson(compactWire.toString(), compact = true))
   }
 
   @Test
@@ -191,7 +194,7 @@ class ConfigDigestTest {
     rig.pair()
     rig.pass()
     assertEquals(RouteState.WrongHost, rig.core.host(env)!!.model.value.routes.single().state)
-    assertEquals(0, rig.host.requestsFor(SubscribeWire.SHELL).size)
+    assertEquals(null, rig.core.facts.value[env])
   }
 
   @Test
@@ -428,17 +431,18 @@ class ConfigDigestTest {
 
     rig.core.lifecycle(AppLifecycle.Background)
     rig.pass(2_000)
+    val open = rig.ref(0).threadId.value
     val beforeResume = rig.host.requests.size
     rig.core.lifecycle(AppLifecycle.Foreground)
     rig.pass()
-    val resumeTags = rig.host.requests.drop(beforeResume).map { it.tag }.filter { it == SubscribeWire.THREAD || it == SubscribeWire.SHELL }
+    val resumeTags = rig.host.requests.drop(beforeResume).filter { it.tag == SubscribeWire.SHELL || it.payload.string("threadId") == open }.map { it.tag }
     assertEquals(listOf(SubscribeWire.THREAD, SubscribeWire.SHELL), resumeTags)
 
     val beforeReconnect = rig.host.requests.size
     rig.host.killAll()
     rig.pass(30_000)
     val reconnectReqs = rig.host.requests.drop(beforeReconnect)
-    val reconnectTags = reconnectReqs.map { it.tag }.filter { it == SubscribeWire.THREAD || it == SubscribeWire.SHELL }
+    val reconnectTags = reconnectReqs.filter { it.tag == SubscribeWire.SHELL || it.payload.string("threadId") == open }.map { it.tag }
     assertEquals(listOf(SubscribeWire.THREAD, SubscribeWire.SHELL), reconnectTags, "all=${reconnectReqs.map { "${it.connection}:${it.id}:${it.tag}" }}")
 
     screen.leave()

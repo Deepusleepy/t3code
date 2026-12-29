@@ -6,7 +6,6 @@ import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
-import dev.deepu.fast.core.auth.Credential
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import java.nio.file.Files
@@ -92,6 +91,12 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
             return row
           }
 
+          override fun getBlob(index: Int): ByteArray =
+            statement.getBlob(index).also { check(it.size < ANDROID_ROW_WINDOW_BYTES) { "Row too big to fit into CursorWindow" } }
+
+          override fun getText(index: Int): String =
+            statement.getText(index).also { check(it.length < ANDROID_ROW_WINDOW_BYTES / 2) { "Row too big to fit into CursorWindow" } }
+
           override fun reset() {
             counted = false
             statement.reset()
@@ -101,6 +106,8 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
     }
   }
 }
+
+private const val ANDROID_ROW_WINDOW_BYTES = 2 * 1024 * 1024
 
 fun withConnection(path: String, block: (SQLiteConnection) -> Unit) {
   val connection = BundledSQLiteDriver().open(path)

@@ -30,6 +30,7 @@ import dev.deepu.fast.core.actions.ActionFailure
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ActionState
+import dev.deepu.fast.core.actions.ActionsModel
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.delay
@@ -50,7 +51,7 @@ fun ActionBar(core: T3Core, modifier: Modifier = Modifier, only: ThreadRef? = nu
     Bar(words, modifier) { if (done.canUndo) BarButton("Undo") { core.undo(done.id) } }
     return
   }
-  val action = model.actions.lastOrNull { (only == null || it.ref == only) && it.needsWords(inThread = only != null) } ?: return
+  val action = model.worded(only).lastOrNull() ?: return
   val phase = action.phase
   if (phase is ActionPhase.Failed && phase.reason.isOnThePhone) HideAfterReading(core, action.id, hasButton = false)
   Bar(ActionWords.line(action), modifier) {
@@ -61,6 +62,11 @@ fun ActionBar(core: T3Core, modifier: Modifier = Modifier, only: ThreadRef? = nu
     if (phase is ActionPhase.Stopped) BarButton("OK") { core.dismissAction(action.id) }
   }
 }
+
+private fun ActionsModel.worded(only: ThreadRef?): List<ActionState> = actions.filter { (only == null || it.ref == only) && it.needsWords(inThread = only != null) }
+
+/** All that [ActionBar] has to say outside a thread. It says the first. */
+internal fun ActionsModel.told(): List<ActionId> = listOfNotNull(done?.id) + worded(only = null).map { it.id }.asReversed()
 
 /** A row already shows what moves it. The open thread has its own place for its runs. */
 private fun ActionState.needsWords(inThread: Boolean): Boolean {
@@ -86,7 +92,7 @@ private fun HideAfterReading(core: T3Core, id: ActionId, hasButton: Boolean) {
 }
 
 @Composable
-private fun Bar(text: String, modifier: Modifier, buttons: @Composable () -> Unit) {
+internal fun Bar(text: String, modifier: Modifier, buttons: @Composable () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   Row(
@@ -107,7 +113,7 @@ private fun Bar(text: String, modifier: Modifier, buttons: @Composable () -> Uni
 }
 
 @Composable
-private fun BarButton(label: String, onClick: () -> Unit) {
+internal fun BarButton(label: String, onClick: () -> Unit) {
   val theme = Fast.theme
   Txt(label, theme.type.footnoteBold, theme.colors.primaryText, Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(vertical = theme.space.unit * 3), maxLines = 1)
 }

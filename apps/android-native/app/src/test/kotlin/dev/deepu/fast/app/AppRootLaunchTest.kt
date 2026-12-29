@@ -4,13 +4,13 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
@@ -24,8 +24,6 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.runtime.AppLifecycle
-import dev.deepu.fast.core.runtime.PairResult
-import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
@@ -77,12 +75,10 @@ class AppRootLaunchTest {
     val newestMessage: String
     try {
       val seed = T3Core(corePlatform(dir, vault, host, host, seedScope, { "test" }))
-      seed.start()
-      seed.lifecycle(AppLifecycle.Foreground)
+      seed.startInFront()
+      seed.pairNow(world)
       runBlocking {
         withTimeout(WAIT_MS) {
-          seed.startup.first { it is Startup.Ready }
-          check(seed.pair(world.pairingLink) is PairResult.Paired)
           val row = seed.threads.first { it.rows.isNotEmpty() }.rows.first()
           seededRef = row.ref
           title = checkNotNull(row.title)
@@ -93,22 +89,17 @@ class AppRootLaunchTest {
           handle.close()
           seed.lifecycle(AppLifecycle.Background)
           val cacheFile = File(dir, "cache.db")
-          while (!hasCachedPaint(cacheFile, seededRef.threadId.value)) kotlinx.coroutines.delay(10)
+          while (!isStored(cacheFile, seededRef.threadId.value)) kotlinx.coroutines.delay(10)
         }
       }
     } finally {
       seedScope.cancel()
     }
 
+    world.holdThreads()
     val core = T3Core(corePlatform(dir, vault, host, host, scope, { "test" }))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking {
-      withTimeout(WAIT_MS) {
-        core.startup.first { it is Startup.Ready }
-        core.threads.first { list -> list.rows.any { it.ref == seededRef } }
-      }
-    }
+    core.startInFront()
+    runBlocking { withTimeout(WAIT_MS) { core.threads.first { list -> list.rows.any { it.ref == seededRef } } } }
     val launches = MutableStateFlow(LaunchRequest(1))
     var openedHandle: ThreadHandle? = null
     val observed =
@@ -116,11 +107,10 @@ class AppRootLaunchTest {
         override fun thread(ref: ThreadRef) = core.thread(ref).also { openedHandle = it }
       }
     val pairings = Pairings(observed, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(observed, pairings, mutableIntStateOf(0), launches) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(observed, pairings, noShares(observed), mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
     compose.mainClock.autoAdvance = false
 
-    host.faults.delay(WAIT_MS) { it.tag == "Chunk" }
     compose.onNode(hasText(title)).performTouchInput {
       down(center)
       advanceEventTime(10)
@@ -136,18 +126,18 @@ class AppRootLaunchTest {
     assertEquals(ThreadStatus.Syncing, opened.model.value.status)
   }
 
-  private fun hasCachedPaint(file: File, threadId: String): Boolean {
+  private fun isStored(file: File, threadId: String): Boolean {
     if (!file.exists()) return false
     return runCatching {
       android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
-        db.rawQuery("SELECT 1 FROM thread_paint WHERE thread = ? LIMIT 1", arrayOf(threadId)).use { it.moveToFirst() }
+        db.rawQuery("SELECT 1 FROM thread_meta WHERE thread = ? AND seq IS NOT NULL", arrayOf(threadId)).use { it.moveToFirst() }
       }
     }.getOrDefault(false)
   }
 
   private fun framesToMessages(tap: Boolean) {
     val core = readyCore()
-    pair(core)
+    core.pairNow(world)
     val row = runBlocking { withTimeout(WAIT_MS) { core.threads.first { it.rows.isNotEmpty() }.rows.first() } }
     val launches = MutableStateFlow(LaunchRequest(1))
     var opened: ThreadHandle? = null
@@ -156,7 +146,7 @@ class AppRootLaunchTest {
         override fun thread(ref: ThreadRef) = core.thread(ref).also { opened = it }
       }
     val pairings = Pairings(observed, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(observed, pairings, mutableIntStateOf(0), launches) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(observed, pairings, noShares(observed), mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
     compose.mainClock.autoAdvance = false
     if (tap) {
@@ -193,10 +183,10 @@ class AppRootLaunchTest {
     val core = readyCore()
     val launches = MutableStateFlow(LaunchRequest(1, fakeThreadId = THREAD, autoSend = "hello"))
     val pairings = Pairings(core, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
 
-    pair(core)
+    core.pairNow(world)
     compose.waitUntil(WAIT_MS) { dispatched().isNotEmpty() }
     assertEquals(listOf(THREAD to "hello"), dispatched())
   }
@@ -207,12 +197,12 @@ class AppRootLaunchTest {
     val launches = MutableStateFlow(LaunchRequest(1, fakeThreadId = THREAD, autoSend = "hello"))
     val restore = StateRestorationTester(compose)
     val pairings = Pairings(core, scope)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches) } }
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
 
     launches.value = LaunchRequest(1)
     restore.emulateSavedInstanceStateRestore()
-    pair(core)
+    core.pairNow(world)
     compose.waitUntil(WAIT_MS) { dispatched().isNotEmpty() }
     assertEquals(listOf(THREAD to "hello"), dispatched())
   }
@@ -220,11 +210,11 @@ class AppRootLaunchTest {
   @Test
   fun aLinkToAThreadOnAHostThatIsNotPairedSaysSoAndKeepsSayingItAfterRecreation() {
     val core = readyCore()
-    pair(core)
+    core.pairNow(world)
     val elsewhere = ThreadRef(EnvironmentId("env-elsewhere"), ThreadId("thread-elsewhere"))
     val restore = StateRestorationTester(compose)
     val pairings = Pairings(core, scope)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, thread = elsewhere))) } }
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, thread = elsewhere))) } }
     compose.waitUntil(WAIT_MS) { shows(HOST_NOT_PAIRED) }
 
     restore.emulateSavedInstanceStateRestore()
@@ -242,7 +232,7 @@ class AppRootLaunchTest {
     val core = readyCore(held)
     val restore = StateRestorationTester(compose)
     val pairings = Pairings(core, scope)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.onNode(hasContentDescription("Address")).performTextInput(world.pairingLink)
     compose.onNode(hasText("Pair")).performScrollTo().performClick()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
@@ -263,10 +253,10 @@ class AppRootLaunchTest {
       host.execute(request)
     }
     val core = readyCore(held)
-    pair(core)
+    core.pairNow(world)
     val pairings = Pairings(core, scope)
     val restore = StateRestorationTester(compose)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.onNode(hasContentDescription("Pair a host")).performClick()
     exchange = CompletableDeferred()
     compose.onNode(hasContentDescription("Address")).performTextInput(world.pairingLink)
@@ -292,7 +282,7 @@ class AppRootLaunchTest {
     val core = readyCore(held)
     val pairings = Pairings(core, scope)
     val restore = StateRestorationTester(compose)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.onNode(hasContentDescription("Address")).performTextInput(world.pairingLink)
     compose.onNode(hasText("Pair")).performScrollTo().performClick()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
@@ -303,34 +293,14 @@ class AppRootLaunchTest {
     assertEquals(false, shows("Pairing…"))
   }
 
-  @Test
-  fun textSharedFromAnotherAppStartsOneThreadThatOpensShowingIt() {
-    val core = readyCore()
-    pair(core)
-    runBlocking { withTimeout(WAIT_MS) { core.facts.first { facts -> facts.values.any { it.providers.isNotEmpty() } } } }
-    val pairings = Pairings(core, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, shared = SHARED))) } }
-    compose.waitUntil(WAIT_MS) { shows("New thread") && shows(SHARED) && compose.onAllNodes(hasText("Start") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-
-    compose.onNode(hasText("Start")).performClick()
-    compose.waitUntil(WAIT_MS) { !shows("New thread") && shows(SHARED) }
-    assertEquals(1, world.launched.size)
-    val opened = core.thread(ThreadRef(core.environments.value.single().id, ThreadId(world.launched.values.single())))
-    val rows = runBlocking { withTimeout(WAIT_MS) { opened.model.first { it.rows.isNotEmpty() } }.rows }
-    opened.close()
-    assertEquals(listOf(SHARED), rows.filterIsInstance<UserMessageRow>().map { it.text })
-  }
+  private fun noShares(core: T3Core) = Shares(core, { null }, scope)
 
   private fun readyCore(http: HttpTransport = host): T3Core {
     val dir = File(compose.activity.filesDir, "launch").apply { deleteRecursively() }
     val core = T3Core(corePlatform(dir, InMemoryVault(), host, http, scope, { "test" }))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    core.startInFront()
     return core
   }
-
-  private fun pair(core: T3Core) = runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
 
   private fun shows(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
 
@@ -339,7 +309,6 @@ class AppRootLaunchTest {
 
   private companion object {
     const val THREAD = "thread-3"
-    const val SHARED = "Summarize the release notes I just shared"
     const val HOST_NOT_PAIRED = "Host not paired"
     const val PAIR_PROMPT = "Paste the pairing link as the address, or type both."
     const val WAIT_MS = 15_000L

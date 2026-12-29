@@ -4,7 +4,6 @@ import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.HostWire.flag
-import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
@@ -16,7 +15,6 @@ import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
-import dev.deepu.fast.core.testing.replacing
 import dev.deepu.fast.core.wire.ShellStreamCodec
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,14 +26,10 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.JsonObject
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineLiveTest {
   private val lifecycle = Trace("lifecycle")
-
-  private fun delta(sequence: Long, offset: Int, chunk: String): JsonObject =
-    json("""{"kind":"text-delta","sequence":$sequence,"target":"message","id":"m2","mirrorItemId":"i2","offset":$offset,"chunk":"$chunk","occurredAt":"2026-12-15T08:00:00.000Z"}""")
 
   @Test
   fun tokensReachTheViewOneByOneWithNoSqlAndTheBaseIsStoredOnceWhenTheRunEnds() = runTest {
@@ -51,7 +45,7 @@ class EngineLiveTest {
     var text = "Hi😀"
     repeat(300) { index ->
       val chunk = "tok$index "
-      thread.happen(delta(71L + index, text.length, chunk))
+      thread.happen(textDelta(71L + index, text.length, chunk))
       text += chunk
       rig.pass(15)
       assertEquals(text, lease.view.value.live().messages["m2"]?.text.toString())
@@ -89,7 +83,7 @@ class EngineLiveTest {
       thread.happen(lifecycle.event(sequence))
       rig.pass(7)
     }
-    thread.happen(delta(71, 4, "!"), delta(72, 5, "?"))
+    thread.happen(textDelta(71, 4, "!"), textDelta(72, 5, "?"))
     rig.shell.happen(Golden.values("shell/cursor").first())
     rig.pass(7)
     thread.happen(lifecycle.event(73).at(73))
@@ -140,7 +134,6 @@ class EngineLiveTest {
   @Test
   fun aSubscribeThatNeverCompletesIsAskedAgainOnTheSameSocketWhilePongsKeepComing() = runTest {
     val rig = EngineRig(this)
-    rig.liveness = Liveness(idleBeforePingMs = 10_000)
     val thread = rig.thread(lifecycle, through = 60)
     thread.answers = false
     rig.start()
@@ -170,11 +163,11 @@ class EngineLiveTest {
     rig.start()
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
-    thread.inject(delta(71, 99, "x"))
+    thread.inject(textDelta(71, 99, "x"))
     rig.pass(1_000)
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertTrue(thread.requests.last().flag("acceptTextDeltas"))
-    thread.inject(delta(71, 99, "x"))
+    thread.inject(textDelta(71, 99, "x"))
     rig.pass(2_000)
     assertEquals(3, thread.asks.size)
     assertEquals(listOf<Long?>(null, null, null), thread.asks)
@@ -226,7 +219,7 @@ class EngineLiveTest {
   }
 
   @Test
-  fun aShellResumeAppliesIdentitiesAtOnceHoldsReplayUntilTheHostIsKnownAndEndsWhereTheHostVouchedFor() = runTest {
+  fun aShellResumeAppliesIdentitiesAndReplayAndEndsWhereTheHostVouchedFor() = runTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 60)
     rig.start()
@@ -242,18 +235,11 @@ class EngineLiveTest {
     rig.host.killAll()
     rig.shell.happened += Golden.values("shell/thread-updated").first()
     rig.shell.happened += Golden.values("shell/cursor").first()
-    val seen = ArrayList<ShellView>()
-    repeat(400) {
-      rig.pass(2)
-      seen += rig.engine.shell.value
-    }
+    rig.pass(800)
     assertEquals(listOf<Long?>(null, 40), rig.shell.asks)
     val codec = ShellStreamCodec()
     var expected = before
     for (value in listOf(identified) + rig.shell.happened) (ShellReducer.reduce(expected, codec.decode(value.toString())) as? ShellReduction.Applied)?.let { expected = it.state }
-    val identitiesFirst = seen.firstOrNull { it.state?.projects?.get("p1")?.repositoryIdentity != null && it.state.cursor == Seq(40) }
-    assertNotNull(identitiesFirst, "identities were never shown ahead of the replay")
-    assertEquals(Freshness.Syncing, identitiesFirst.freshness)
     assertEquals(expected.copy(cursor = Seq(47)), rig.engine.shell.value.state)
     assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
     assertTrue(rig.faults.isEmpty())

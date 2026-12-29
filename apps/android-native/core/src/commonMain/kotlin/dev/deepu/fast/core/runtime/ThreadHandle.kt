@@ -36,7 +36,6 @@ interface ThreadHandle {
   val ref: ThreadRef
   val model: StateFlow<ThreadModel>
 
-  /** The queued message the user is rewriting here, apart from the draft. It outlives this handle and the app. */
   val editing: StateFlow<QueuedEdit?>
 
   /** Goes up each time core holds text the field can take: the stored draft at open, a send that was not accepted, or older text a settled send no longer holds back. It never goes down. */
@@ -74,7 +73,6 @@ interface ThreadHandle {
   /** The field's text, saved as the draft. */
   fun edit(text: String)
 
-  /** What [editing] is from now on. Null puts it away without changing the message. */
   fun revise(edit: QueuedEdit?)
 
   /** Puts the text core holds after the last unsettled send in front of [field] and returns the new field text. Null: there was none, keep the field. Text older than an unsettled send waits for it, so the draft stays in the order it was written. */
@@ -114,13 +112,10 @@ sealed interface ThreadAction {
   /** Takes [message] out of the queue before it starts. */
   class CancelQueued(val message: QueuedMessage) : ThreadAction
 
-  /** Sends [message] on now, the way [queue] showed: to the agent at work, or as the next turn. */
   class SendQueued(val queue: QueueModel, val message: QueuedMessage) : ThreadAction
 
-  /** Puts [message] in front of [before], or last. */
   class MoveQueued(val message: QueuedMessage, val before: QueuedMessage?) : ThreadAction
 
-  /** Rewrites [message] to what [edit] says. */
   class EditQueued(val message: QueuedMessage, val edit: QueuedEdit) : ThreadAction
 }
 

@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.ui
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableFloatStateOf
@@ -7,6 +8,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -40,7 +42,8 @@ import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.newthread.NewThreadScreen
-import dev.deepu.fast.app.newthread.SharedText
+import dev.deepu.fast.app.pairNow
+import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.core.EnvironmentId
@@ -60,29 +63,25 @@ import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
-import dev.deepu.fast.core.runtime.AppLifecycle
-import dev.deepu.fast.core.runtime.PairResult
-import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
-import java.io.IOException
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -97,7 +96,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class CardsPressTest {
-  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+  @OptIn(ExperimentalTestApi::class)
+  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
 
   private val scope = coreScope()
   private val socketThread = fakeSocketThread()
@@ -111,6 +111,7 @@ class CardsPressTest {
   private val restoration = StateRestorationTester(compose)
   private var away = false
   private var newThread = false
+  private var draft = ""
   private val store = GatedStore()
   private val vault = InMemoryVault()
   private var process: Job? = null
@@ -129,7 +130,7 @@ class CardsPressTest {
       val shownOn = core
       FastThemeProvider {
         CompositionLocalProvider(LocalCompositionCountsForTests provides counts, LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)) {
-          if (newThread) NewThreadScreen(shownOn, WarmHandles(shownOn), Route.NewThread("2"), SharedText(), {}, {})
+          if (newThread) NewThreadScreen(shownOn, Route.NewThread("2", draft, full = true), { away }, null, {}, {}, {}, { away = true })
           else ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {}, { openedThreads += it }, {})
         }
       }
@@ -139,24 +140,20 @@ class CardsPressTest {
   private fun pairedCore(name: String): ScreenCore {
     File(compose.activity.filesDir, name).deleteRecursively()
     val core = startedCore(name)
-    runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
+    core.pairNow(world)
     return core
   }
 
   private fun startedCore(name: String): ScreenCore {
     val job = Job(scope.coroutineContext[Job]).also { process = it }
     val core = ScreenCore(T3Core(corePlatform(File(compose.activity.filesDir, name), vault, host, host, CoroutineScope(scope.coroutineContext + job), { "test" }, nowMs = ::realMs, elapsedMs = ::realMs, driver = store)))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    core.startInFront()
     return core
   }
 
-  /** The device's own database, whose reads of a composer's images can be held, and which can refuse to delete any. */
+  /** The device's own database, whose reads of a composer's images can be held. */
   private class GatedStore(private val real: SQLiteDriver = AndroidSQLiteDriver()) : SQLiteDriver {
     @Volatile var held: CountDownLatch? = null
-    @Volatile var refusesDeletes = false
-    val draftSaves = AtomicInteger()
 
     override fun open(fileName: String): SQLiteConnection {
       val connection = real.open(fileName)
@@ -166,8 +163,7 @@ class CardsPressTest {
           return object : SQLiteStatement by statement {
             override fun step(): Boolean {
               if (sql.startsWith("SELECT") && "FROM images WHERE kind = ?" in sql) held?.await()
-              if (refusesDeletes && sql.startsWith("DELETE FROM images")) throw IOException("disk full")
-              return statement.step().also { if (sql.startsWith("INSERT INTO launch_draft")) draftSaves.incrementAndGet() }
+              return statement.step()
             }
           }
         }
@@ -179,14 +175,13 @@ class CardsPressTest {
   private fun coldNewThread(text: String, photo: Boolean) {
     leaveTheScreen()
     core.newThread().apply {
+      this@CardsPressTest.draft = draft
       edit(text)
       if (photo) runBlocking { withTimeout(WAIT_MS) { check(attach(listOf(ImageSource { PreparedImage("photo", "thumb", "old.png", "image/png", 10, 4, 4) })).await().added == 1) } }
       runBlocking { withTimeout(WAIT_MS) { model.first { it.canStart && it.images.isNotEmpty() == photo } } }
       close()
     }
-    val saves = store.draftSaves.get()
-    core.lifecycle(AppLifecycle.Background)
-    compose.waitUntil(WAIT_MS) { store.draftSaves.get() > saves }
+    compose.waitUntil(WAIT_MS) { storedText(draft) == text }
     runBlocking { process!!.cancelAndJoin() }
     store.held = CountDownLatch(1)
     core = startedCore("cards-press")
@@ -194,6 +189,11 @@ class CardsPressTest {
     showTheScreen()
     awaitNode(hasText("Start") and isEnabled())
   }
+
+  private fun storedText(draft: String): String? =
+    SQLiteDatabase.openDatabase(File(compose.activity.filesDir, "cards-press/user.db").path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+      db.rawQuery("SELECT text FROM launch_drafts WHERE id = ?", arrayOf(draft)).use { if (it.moveToFirst()) it.getString(0) else null }
+    }
 
   private fun read() {
     store.held!!.countDown()
@@ -239,9 +239,12 @@ class CardsPressTest {
   }
 
   @After
-  fun close() {
-    scope.cancel()
-    socketThread.cancel()
+  fun close() = runBlocking {
+    store.held?.countDown()
+    withTimeout(WAIT_MS) {
+      scope.coroutineContext.job.cancelAndJoin()
+      socketThread.coroutineContext.job.cancelAndJoin()
+    }
   }
 
   @Test
@@ -272,6 +275,26 @@ class CardsPressTest {
     compose.onNode(hasContentDescription("Stop")).performClick()
     awaitSent(INTERRUPT)
     assertEquals(1, count(INTERRUPT), "the released press stopped nothing ahead of the fresh tap")
+  }
+
+  @Test
+  fun stopIsOfferedOnlyOnceTheThreadIsCurrentAndTheRunStillGoes() {
+    onHost { world.ask(THREAD, emptyList()) }
+    for (finishes in listOf(false, true)) {
+      awaitNode(hasContentDescription("Stop"))
+      onHost {
+        world.holdThreads()
+        host.killAll()
+      }
+      runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.status == ThreadStatus.Syncing && it.stop != null } } }
+      compose.waitForIdle()
+      compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
+      if (finishes) onHost { world.complete(THREAD) }
+      onHost { world.answerThreads() }
+      runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.status == ThreadStatus.Current } } }
+      compose.waitForIdle()
+      if (finishes) compose.onNode(hasContentDescription("Stop")).assertDoesNotExist() else compose.onNode(hasContentDescription("Stop")).assertExists()
+    }
   }
 
   @Test
@@ -407,29 +430,10 @@ class CardsPressTest {
     leaveTheScreen()
     read()
     showTheScreen()
-    runBlocking { withTimeout(WAIT_MS) { core.newThread().model.first { it.canStart } } }
+    runBlocking { withTimeout(WAIT_MS) { core.newThread(draft).model.first { it.canStart } } }
     compose.waitForIdle()
     compose.onNode(hasSetTextAction()).assert(hasText("only words"))
     assertEquals(0, launches())
-  }
-
-  @Test
-  fun clearOnAColdStartEmptiesTheDraftOrKeepsAllOfItAndSaysSo() {
-    coldNewThread("old words", photo = true)
-    store.refusesDeletes = true
-    compose.onNode(hasText("Clear")).performClick()
-    read()
-    awaitNode(hasText("This phone could not clear the draft", substring = true))
-    awaitNode(hasContentDescription("Remove old.png"))
-    compose.onNode(hasSetTextAction()).assert(hasText("old words"))
-
-    store.refusesDeletes = false
-    compose.onNode(hasText("Clear")).performClick()
-    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Remove old.png") or hasText("old words")).fetchSemanticsNodes().isEmpty() }
-    compose.onNode(hasSetTextAction()).performTextInput("new words")
-    reopenTheScreen()
-    compose.onNode(hasSetTextAction()).assert(hasText("new words"))
-    compose.onNode(hasContentDescription("Remove old.png")).assertDoesNotExist()
   }
 
   private fun showImages(held: HeldImages) = compose.runOnIdle { (screen as LateImages).images.value = held }
@@ -523,6 +527,7 @@ class CardsPressTest {
     }
     awaitNode(hasText("Deploy to staging?"))
     compose.onNode(hasText("Run ls?")).assertDoesNotExist()
+    awaitNode(hasText("Allow"))
     compose.onNode(hasText("Allow")).performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<Pair<String?, String?>>(CHILD to "rq-new"), responses().map { it.string("threadId") to it.string("requestId") })
@@ -655,11 +660,13 @@ class CardsPressTest {
       world.ask(CHILD, listOf("rq-offline" to "Run ls?"))
     }
     awaitNode(hasText("Allow"))
-    host.refuseUpgrades = UNAVAILABLE
-    host.killAll()
+    onHost {
+      host.refuseUpgrades = UNAVAILABLE
+      host.killAll()
+    }
     awaitNode(hasText("Offline. You can answer once it reconnects."))
     compose.onNode(hasText("Allow")).assertDoesNotExist()
-    host.refuseUpgrades = null
+    onHost { host.refuseUpgrades = null }
     awaitNode(hasText("Allow"))
   }
 
@@ -738,12 +745,14 @@ class CardsPressTest {
     compose.onNode(hasText("Decline with feedback")).performScrollTo().performClick()
     compose.onNode(cardField).performScrollTo().performTextInput("use staging")
 
-    host.refuseUpgrades = UNAVAILABLE
-    host.killAll()
+    onHost {
+      host.refuseUpgrades = UNAVAILABLE
+      host.killAll()
+    }
     awaitStatus { it != ThreadStatus.Current }
     compose.waitForIdle()
     compose.onNode(hasText("Send feedback")).assertDoesNotExist()
-    host.refuseUpgrades = null
+    onHost { host.refuseUpgrades = null }
     awaitStatus { it == ThreadStatus.Current }
     awaitNode(hasText("Allow"))
     compose.onNode(cardField).assert(hasText("use staging"))
@@ -756,7 +765,7 @@ class CardsPressTest {
   @Test
   fun answersOnAnUnchangedQuestionOutliveRestoringOnAFreshCore() {
     onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A")) }
-    answerCardA()
+    answerCardA(listOf("api", "web"))
 
     restoreOnAFreshCore()
     awaitNode(hasText("Card A"))
@@ -764,7 +773,7 @@ class CardsPressTest {
 
     compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
     awaitSent(RESPOND)
-    assertEquals(listOf("""{"targets":["web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
+    assertEquals(listOf("""{"targets":["api","web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
   }
 
   @Test
@@ -907,9 +916,9 @@ class CardsPressTest {
 
   private fun author(fields: String) = Json.parseToJsonElement(fields) as JsonObject
 
-  private fun answerCardA() {
+  private fun answerCardA(targets: List<String> = listOf("web")) {
     awaitNode(hasText("Card A"))
-    compose.onNode(hasText("web")).performScrollTo().performClick()
+    for (target in targets) compose.onNode(hasText(target)).performScrollTo().performClick()
     compose.onNode(cardField).performScrollTo().performTextInput("feature/x")
     compose.onNode(cardField).assert(hasText("feature/x"))
   }

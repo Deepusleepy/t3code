@@ -55,7 +55,6 @@ sealed interface ThreadIntent {
   /** [run] is the queued run the user took out. [seen] is its cancel operation as the queue showed it. */
   data class CancelQueued(val run: RunId, val seen: OperationModel? = null) : ThreadIntent
 
-  /** [into] is the run that worked when the user asked, or null when none did. */
   data class SendQueued(val run: RunId, val into: RunId?, val seen: OperationModel? = null) : ThreadIntent
 
   data class MoveQueued(val run: RunId, val before: RunId?, val seen: OperationModel? = null) : ThreadIntent
@@ -155,7 +154,6 @@ internal object ThreadIntents {
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
-  /** What the user wrote for [intent] and would lose with it. A refused message stays in the draft. */
   fun words(intent: ThreadIntent): DecisionSummary? = (intent as? ThreadIntent.EditQueued)?.let { DecisionSummary.EditQueued(it.run, it.text) }
 
   fun shown(intent: ThreadIntent): RequestShown? =
@@ -205,13 +203,16 @@ internal object ThreadIntents {
     }
   }
 
+  private fun queueRefusal(freshness: Freshness): Refusal =
+    if (freshness is Freshness.Stale && (freshness.reason == StaleReason.Offline || freshness.reason == StaleReason.Retrying)) Refusal.Offline else Refusal.NotCurrent
+
   private fun resume(state: ThreadState?, freshness: Freshness): Refusal? {
-    if (freshness != Freshness.Current || state == null) return Refusal.NotCurrent
+    if (freshness != Freshness.Current || state == null) return queueRefusal(freshness)
     return if (state.runs.any { it.queueHeld }) null else Refusal.NothingHeld
   }
 
   private fun queued(run: RunId, state: ThreadState?, freshness: Freshness): Refusal? {
-    if (freshness != Freshness.Current || state == null) return Refusal.NotCurrent
+    if (freshness != Freshness.Current || state == null) return queueRefusal(freshness)
     return if (state.runs[run.value]?.status == RunStatus.Queued) null else Refusal.NotQueued
   }
 

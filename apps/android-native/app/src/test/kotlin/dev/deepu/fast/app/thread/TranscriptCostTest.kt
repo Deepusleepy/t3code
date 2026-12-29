@@ -1,0 +1,87 @@
+package dev.deepu.fast.app.thread
+
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.AuthorLine
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.markdown.MarkdownParser
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.OlderHistory
+import dev.deepu.fast.core.present.UserMessageRow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-420dpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class TranscriptCostTest {
+  @get:Rule val compose = createComposeRule()
+
+  private val words = "the agent read the file and changed how the parser keeps its place while text arrives ".repeat(4)
+  private fun paragraph(n: Int) = "Paragraph **$n** " + words.take(220) + "`code$n`."
+  private fun list(n: Int, size: Int) = List(size) { "- item $n.$it " + words.take(110) }.joinToString("\n")
+  private fun code(n: Int, lines: Int) = "```kotlin\n" + List(lines) { "val value${n}_$it = compute(\"$it\", $n)" }.joinToString("\n") + "\n```"
+  private fun table(n: Int, rows: Int) = "| Name | What | Before | After | Note |\n| --- | --- | --- | --- | --- |\n" + List(rows) { "| cell $n.$it | reads the file | $it ms | ${it / 2} ms | fine |" }.joinToString("\n")
+
+  private val shapes =
+    mapOf(
+      "3.9 KB reply" to listOf("## Done", paragraph(1), list(1, 6), paragraph(2), code(1, 15), "## Next", paragraph(3), paragraph(4), list(2, 5), paragraph(5), paragraph(6)),
+      "code 60" to listOf(paragraph(1), code(1, 60), paragraph(2)),
+      "table 28" to listOf(paragraph(1), table(1, 28), paragraph(2)),
+      "list 28" to listOf(paragraph(1), list(1, 28), paragraph(2)),
+    )
+
+  private fun replies(blocks: List<String>, times: Int): List<FeedRow> =
+    List(times) { n ->
+      val text = blocks.joinToString("\n\n")
+      listOf(UserMessageRow("u$n", null, MessageId("u$n"), "Go on", emptyList(), 0, Delivery.Sent), AssistantMessageRow("a$n", null, MessageId("a$n"), TextChunks.of(text), MarkdownParser.parse(text), false))
+    }.flatten()
+
+  @Test
+  fun noStepOfAScrollBringsInMoreNewTextThanAPartOfAReply() {
+    var rows by mutableStateOf(emptyList<FeedRow>())
+    lateinit var handle: TranscriptHandle
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
+    compose.setContent {
+      FastThemeProvider {
+        handle = rememberTranscriptHandle()
+        Transcript(rows, OlderHistory.None, emptySet(), actions, handle, Modifier.size(412.dp, 700.dp))
+      }
+    }
+    fun charactersByTextNode() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes().associate { node -> node.id to node.config[SemanticsProperties.Text].sumOf { it.length } }
+    val mostNewTextNodesAndCharacters =
+      shapes.mapValues { (_, blocks) ->
+        rows = replies(blocks, 3)
+        compose.waitForIdle()
+        compose.runOnIdle { runBlocking { handle.list.scrollToItem(0) } }
+        compose.waitForIdle()
+        var seen = charactersByTextNode()
+        List(60) {
+          compose.runOnIdle { handle.list.dispatchRawDelta(180f) }
+          val shown = charactersByTextNode()
+          val newNodes = shown - seen.keys
+          seen = shown
+          newNodes.size to newNodes.values.sum()
+        }.let { steps -> steps.maxOf { it.first } to steps.maxOf { it.second } }
+      }
+    assertEquals(emptyMap<String, Pair<Int, Int>>(), mostNewTextNodesAndCharacters.filterValues { (nodes, characters) -> nodes > 50 || characters > 1_200 })
+  }
+}

@@ -29,16 +29,12 @@ class PairingLinkTest {
   }
 
   @Test
-  fun qrDeepLinkUnwrapsInnerLink() {
-    val target = ok("t3code://pair?pairingUrl=https%3A%2F%2Fdev.example.test%2F%23token%3DPAIR")
-    assertEquals("https://dev.example.test", target.origin.value)
-    assertEquals("PAIR", target.code)
-  }
-
-  @Test
   fun onlyOneWrapperOfAPairingAppIsOpenedAndNeverAnEndlessOne() {
+    val secure = "https://dev.example.test/#token=PAIR"
+    assertEquals(ok(secure), ok("t3code://pair?pairingUrl=" + PairingLinks.formEncode(secure)))
     val inner = "pairingUrl=http%3A%2F%2F192.168.1.20%3A3773%2Fpair%23token%3DPAIR"
-    for (wrapper in listOf("t3code://pair", "t3code-dev://pair/", "t3nitro://pair", "deepufast://connections")) assertEquals("PAIR", ok("$wrapper?$inner").code)
+    val expected = PairingTarget(Origin("http", "192.168.1.20", 3773), "PAIR")
+    for (wrapper in listOf("t3code://pair", "t3code-dev://pair/", "t3nitro://pair", "deepufast://connections")) assertEquals(expected, ok("$wrapper?$inner"))
     assertIs<PairingParse.Invalid>(PairingLinks.parse("evil://pair?$inner"))
     assertIs<PairingParse.Invalid>(PairingLinks.parse("t3code://threads?$inner"))
     assertIs<PairingParse.Invalid>(PairingLinks.parse("t3code://pair?pairingUrl=" + PairingLinks.formEncode("t3code://pair?$inner")))

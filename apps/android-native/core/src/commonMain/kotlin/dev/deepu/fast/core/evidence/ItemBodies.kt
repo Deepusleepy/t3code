@@ -335,6 +335,7 @@ internal class ItemBodies(
                   val frames = framesOf(now.values)
                   if (!frames.isNullOrEmpty()) screen = live
                   frames?.forEach(live::apply)
+                  handle.caughtUp()
                   handle.ack()
                   heard = heard || !frames.isNullOrEmpty()
                   last = if (frames == null) Heard.Refused else if (frames.any { !it.running }) Heard.Finished else null

@@ -2,6 +2,8 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.net.obj
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.present.Inbox
 import dev.deepu.fast.core.present.RowStatus
@@ -26,6 +28,64 @@ import kotlinx.serialization.json.JsonObject
 class EngineListTest {
   private val lifecycle = Trace("lifecycle")
   private val eightAm = 1_797_321_600_000L
+
+  @Test
+  fun replayingAnOldRemovalCannotEraseTheTimestampNeededToUndoAnArchive() = runTest {
+    val rig = EngineRig(this).start()
+    rig.pass()
+    val archive = Golden.values("shell/thread-archived-move").first()
+    val remove = Golden.values("shell/thread-removed").first()
+    val id = ThreadId("t1")
+    rig.shell.happen(archive.at(51))
+    rig.pass()
+    val stamp = assertNotNull(rig.engine.archivedAt(id))
+    rig.shell.happen(remove.at(50), remove.at(51))
+    rig.pass()
+    assertEquals(stamp, rig.engine.archivedAt(id))
+    rig.shell.happen(remove.at(52))
+    rig.pass()
+    assertNull(rig.engine.archivedAt(id))
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun archivePatchesKeepOmittedTimestampsAndReplaceExplicitOnesWithoutTheRow() = runTest {
+    val rig = EngineRig(this).start()
+    rig.pass()
+    val id = ThreadId("t1")
+    rig.shell.happen(Golden.values("shell/thread-archived-move").first().at(51))
+    rig.pass()
+    val stamp = assertNotNull(rig.engine.archivedAt(id))
+    fun patch(fields: String) = json("""{"kind":"thread.patched","sequence":52,"location":"archive","threadId":"t1","patch":$fields}""")
+    rig.shell.happen(patch("""{"title":"Renamed"}"""))
+    rig.pass()
+    assertEquals(stamp, rig.engine.archivedAt(id))
+    rig.shell.happen(patch("""{"archivedAt":"2026-01-01T00:00:00.000Z"}""").at(53))
+    rig.pass()
+    assertEquals(1_767_225_600_000L, rig.engine.archivedAt(id)?.epochMs)
+    rig.shell.happen(patch("""{"archivedAt":null}""").at(54))
+    rig.pass()
+    assertNull(rig.engine.archivedAt(id))
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun losingAccessClearsTheArchiveTimesWithTheList() = runTest {
+    val rig = EngineRig(this).start()
+    rig.pass()
+    val id = ThreadId("t1")
+    rig.shell.happen(Golden.values("shell/thread-archived-move").first().at(51))
+    rig.pass()
+    assertNotNull(rig.engine.archivedAt(id))
+    rig.shell.refusal = json("""{"_tag":"EnvironmentAuthorizationError"}""")
+    rig.host.killAll()
+    rig.pass(2_000)
+    assertEquals(Freshness.Forbidden, rig.engine.shell.value.freshness)
+    assertNull(rig.engine.shell.value.state)
+    assertNull(rig.engine.archivedAt(id))
+    rig.assertQuiet()
+  }
+
 
   private fun EngineRig.inbox(): Inbox = Inbox.empty().next(listOf(engine.hostThreads), wallMs())
 
@@ -81,6 +141,7 @@ class EngineListTest {
     rig.start()
     val lease = rig.engine.lease(unlisted)
     rig.pass(1_000)
+    rig.host.refuseUpgrades = 503
     rig.host.killAll()
     rig.pass(50)
     assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("held", emptyList(), SendMode.Auto, 1)))
@@ -90,5 +151,23 @@ class EngineListTest {
     assertNull(row.title)
     assertEquals(ThreadListSection.Active, assertNotNull(rig.row(T1)).section)
     rig.assertQuiet()
+  }
+
+  @Test
+  fun whatStillArrivesForAnAskThatWasGivenUpTouchesNothing() = runTest {
+    val rig = EngineRig(this)
+    rig.start()
+    rig.pass(1_000)
+    rig.owners.holding = true
+    val unreadable = Golden.values("shell/snapshot-required").first()
+    rig.shell.happen(*Array(rig.limits.rejections + 1) { unreadable })
+    rig.pass(10)
+    val moved = Golden.values("shell/thread-archived-move").first()
+    rig.shell.happen(moved)
+    rig.pass(10)
+    rig.owners.release()
+    rig.testRunCurrent()
+    assertEquals(2, rig.portSubscribes.count { it.first == SubscribeWire.SHELL })
+    assertNull(rig.engine.archivedAt(ThreadId(assertNotNull(moved.obj("thread")?.string("id")))))
   }
 }

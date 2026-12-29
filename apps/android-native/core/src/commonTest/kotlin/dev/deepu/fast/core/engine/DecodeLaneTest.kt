@@ -37,11 +37,14 @@ class DecodeLaneTest {
   }
 
   private class Handle : StreamHandle {
+    override val heardAtMs = 0L
     var acks = 0
 
     override fun ack() {
       acks++
     }
+
+    override fun caughtUp() = Unit
 
     override fun cancel() = Unit
   }

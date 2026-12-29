@@ -3,18 +3,13 @@ package dev.deepu.fast.core.persist
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
-/** A value stored by a code that never changes, so reordering or adding entries cannot change what old blobs decode to. */
-interface StableCode {
-  val code: Int
-}
-
 /** The blob is from another format version, truncated, or not a blob. Cached data like this is a miss, not an error. */
 class BlobFormatException(message: String) : IllegalArgumentException(message)
 
 /**
  * Writes the compact binary form behind cache blobs: a header naming [format], then zigzag varints,
- * strings that round-trip every UTF-16 sequence (lone surrogates included), stable codes, and one
- * nullable rule for every type. Bump [format] whenever any codec's layout changes.
+ * strings that round-trip every UTF-16 sequence (lone surrogates included), and one nullable rule for
+ * every type. Bump [format] whenever any codec's layout changes.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class BlobWriter(private val format: Int, capacity: Int = 256) {
@@ -44,8 +39,6 @@ class BlobWriter(private val format: Int, capacity: Int = 256) {
     require(value >= 0) { "negative count" }
     long(value.toLong())
   }
-
-  fun code(value: StableCode) = int(value.code)
 
   fun string(value: String) {
     val len = value.length
@@ -192,20 +185,11 @@ class BlobReader(blob: Blob, format: Int) {
     return (bits ushr 1) xor -(bits and 1)
   }
 
-  /** A length no larger than [max] and no larger than the bytes left, checked before anything is allocated for it. */
-  fun count(max: Int = Int.MAX_VALUE): Int {
+  /** A length no larger than the bytes left, checked before anything is allocated for it. */
+  fun count(): Int {
     val value = long()
-    if (value < 0 || value > max || value > buffer.size - position) failCount(value)
+    if (value < 0 || value > buffer.size - position) failCount(value)
     return value.toInt()
-  }
-
-  fun <E : StableCode> code(entries: List<E>): E {
-    val code = int()
-    for (index in entries.indices) {
-      val entry = entries[index]
-      if (entry.code == code) return entry
-    }
-    failCode(code)
   }
 
   fun string(): String {
@@ -272,8 +256,8 @@ class BlobReader(blob: Blob, format: Int) {
 
   fun <T : Any> nullable(read: BlobReader.() -> T): T? = if (bool()) read() else null
 
-  fun <T> list(max: Int = Int.MAX_VALUE, read: BlobReader.() -> T): List<T> {
-    val size = count(max)
+  fun <T> list(read: BlobReader.() -> T): List<T> {
+    val size = count()
     val out = ArrayList<T>(size)
     repeat(size) { out += read() }
     return out
@@ -292,8 +276,6 @@ class BlobReader(blob: Blob, format: Int) {
   private fun fail(message: String): Nothing = throw BlobFormatException(message)
 
   private fun failCount(value: Long): Nothing = throw BlobFormatException("count $value out of bounds")
-
-  private fun failCode(code: Int): Nothing = throw BlobFormatException("unknown code $code")
 
   private fun failTrailing(): Nothing = throw BlobFormatException("${buffer.size - position} trailing bytes")
 }

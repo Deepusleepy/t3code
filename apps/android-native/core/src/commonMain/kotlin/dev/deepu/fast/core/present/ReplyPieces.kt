@@ -37,8 +37,7 @@ enum class PieceKind {
 
 /**
  * One list item's worth of a long reply. [part] counts pieces within one block, or text pieces of an
- * unparsed reply. [ends] is true on the last piece of its block. [widest] is what the block's pieces
- * share so they line up: a code block's longest line, or a table's longest cell in each column.
+ * unparsed reply. [ends] is true on the last piece of its block.
  */
 class ReplyPiece internal constructor(
   val kind: PieceKind,
@@ -47,7 +46,6 @@ class ReplyPiece internal constructor(
   val from: Int,
   val to: Int,
   val ends: Boolean,
-  val widest: List<String> = emptyList(),
 ) {
   /** Characters at the end of a code line too long to lay out, which this piece does not draw. */
   val hidden: Int
@@ -95,24 +93,27 @@ class ReplyPiece internal constructor(
 }
 
 /**
- * How a finished reply is laid out as list items, so no single item asks the list to measure more than a
- * few screens. Short replies stay one item.
+ * How a finished reply is laid out as list items, so the list never lays out more than one block in a
+ * frame, or a part of a tall one. Short replies stay one item.
  */
 object ReplyPieces {
-  const val SPLIT_CHARS = 4_000
+  const val SPLIT_CHARS = 1_000
+  const val UNPARSED_SPLIT_CHARS = 4_000
   const val CODE_CHARS = 4_000
-  const val TABLE_ROWS = 30
-  const val LIST_ITEMS = 30
+  const val CODE_LINES = 24
+  const val TABLE_CELLS = 24
+  const val LIST_ITEMS = 10
+  const val LIST_CHARS = 900
 
-  /** One piece per block, for a reply still streaming. Null when it has one block or none. */
+  /** One piece per block, for a reply still streaming. */
   fun ofBlocks(blocks: List<MdBlock>?): List<ReplyPiece>? {
-    if (blocks == null || blocks.size < 2) return null
-    return List(blocks.size) { ReplyPiece(PieceKind.Block, it, 0, 0, 0, ends = true) }
+    if (blocks.isNullOrEmpty()) return null
+    return List(blocks.size, ::whole)
   }
 
   /** Null when the reply draws as one item. */
   fun of(text: TextChunks, blocks: List<MdBlock>?): List<ReplyPiece>? {
-    if (text.length < SPLIT_CHARS) return null
+    if (text.length < if (blocks == null) UNPARSED_SPLIT_CHARS else SPLIT_CHARS) return null
     val pieces = if (blocks == null) ofText(text.toString()) else ofParsed(blocks)
     return pieces.takeIf { it.size > 1 || it.any { piece -> piece.hidden > 0 } }
   }
@@ -156,39 +157,47 @@ object ReplyPieces {
     val pieces = ArrayList<ReplyPiece>(blocks.size)
     blocks.forEachIndexed { b, block ->
       when {
-        block is MdCode && (block.code.length > CODE_CHARS || block.code.count { it == '\n' } > TextCuts.MAX_LINES) ->
-          cut(PieceKind.Code, b, TextCuts.lineEnds(block.code, CODE_CHARS), pieces, listOf(block.code.lineSequence().maxBy { it.length }.take(CODE_CHARS)))
-        block is MdParagraph && block.text.text.length > TextCuts.MAX_CHARS -> cut(PieceKind.Paragraph, b, TextCuts.ends(block.text.text), pieces)
-        block is MdTable && block.rows.size > TABLE_ROWS -> counted(PieceKind.Table, b, block.rows.size, TABLE_ROWS, pieces, block.widest())
-        block is MdList && block.items.size > LIST_ITEMS -> counted(PieceKind.List, b, block.items.size, LIST_ITEMS, pieces)
-        else -> pieces += ReplyPiece(PieceKind.Block, b, 0, 0, 0, ends = true)
+        block is MdCode && (block.code.length > CODE_CHARS || block.code.count { it == '\n' } >= CODE_LINES) ->
+          cut(PieceKind.Code, b, TextCuts.lineEnds(block.code, CODE_CHARS, CODE_LINES), pieces)
+        block is MdParagraph && block.text.text.length > UNPARSED_SPLIT_CHARS -> cut(PieceKind.Paragraph, b, TextCuts.ends(block.text.text), pieces)
+        block is MdTable -> cutIfTall(PieceKind.Table, b, block.rowEnds(), pieces)
+        block is MdList -> cutIfTall(PieceKind.List, b, block.itemEnds(), pieces)
+        else -> pieces += whole(b)
       }
     }
     return pieces
   }
 
-  private fun MdTable.widest(): List<String> {
-    val longest = header.mapTo(ArrayList()) { it.text }
-    for (row in rows) {
-      row.forEachIndexed { column, cell ->
-        if (column == longest.size) longest += cell.text else if (cell.text.length > longest[column].length) longest[column] = cell.text
+  private fun whole(b: Int) = ReplyPiece(PieceKind.Block, b, 0, 0, 0, ends = true)
+
+  private fun MdTable.rowEnds(): IntArray {
+    val rowsAtOnce = maxOf(2, TABLE_CELLS / columns.coerceAtLeast(1))
+    return IntArray((rows.size + rowsAtOnce - 1) / rowsAtOnce) { minOf(rows.size, (it + 1) * rowsAtOnce) }
+  }
+
+  private fun MdList.itemEnds(): IntArray {
+    val ends = ArrayList<Int>()
+    var start = 0
+    var chars = 0L
+    items.forEachIndexed { at, item ->
+      val size = item.blocks.sumOf(::sizeOf)
+      if (at > start && (at - start == LIST_ITEMS || chars + size > LIST_CHARS)) {
+        ends += at
+        start = at
+        chars = 0
       }
+      chars += size
     }
-    return longest
+    ends += items.size
+    return ends.toIntArray()
   }
 
-  private fun cut(kind: PieceKind, b: Int, ends: IntArray, out: MutableList<ReplyPiece>, widest: List<String> = emptyList()) =
-    ends.forEachIndexed { part, end -> out += ReplyPiece(kind, b, part, if (part == 0) 0 else ends[part - 1], end, ends = part == ends.lastIndex, widest) }
-
-  private fun counted(kind: PieceKind, b: Int, size: Int, per: Int, out: MutableList<ReplyPiece>, widest: List<String> = emptyList()) {
-    var from = 0
-    var part = 0
-    while (from < size) {
-      val to = minOf(size, from + per)
-      out += ReplyPiece(kind, b, part++, from, to, ends = to == size, widest)
-      from = to
-    }
+  private fun cutIfTall(kind: PieceKind, b: Int, ends: IntArray, out: MutableList<ReplyPiece>) {
+    if (ends.size > 1) cut(kind, b, ends, out) else out += whole(b)
   }
+
+  private fun cut(kind: PieceKind, b: Int, ends: IntArray, out: MutableList<ReplyPiece>) =
+    ends.forEachIndexed { part, end -> out += ReplyPiece(kind, b, part, if (part == 0) 0 else ends[part - 1], end, ends = part == ends.lastIndex) }
 
   private fun ofText(text: String): List<ReplyPiece> {
     val ends = TextCuts.ends(text)

@@ -125,6 +125,7 @@ import dev.deepu.fast.core.runtime.ChildRequests
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -189,13 +190,14 @@ fun ThreadScreen(
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
           Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
+              val statusWords = statusWords(model.status, hasContent = model.rows.isNotEmpty())
               AppBar(
                 title = model.header.title,
                 subtitle =
-                  remember(model.status, model.header) {
-                    Words.status(model.status) ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
+                  remember(statusWords, model.header) {
+                    statusWords ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
                   },
-                subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
+                subtitleAccent = statusWords != null && (model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering),
                 onBack = onBack,
               ) {
                 IconButton(Glyphs.Dots, "Thread actions", onClick = { menu = true })
@@ -204,8 +206,8 @@ fun ThreadScreen(
                 .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
               Place(model.header, hostLabel)
               Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
-                Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
+                if (model.rows.isEmpty()) ThreadEmpty(model.status, isLoaded = model.header.isLoaded, Modifier.align(Alignment.Center))
+                Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize(), isCurrent = model.status == ThreadStatus.Current)
                 ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
                 ActionBar(core, Modifier.align(Alignment.BottomCenter).padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
               }
@@ -215,8 +217,9 @@ fun ThreadScreen(
           val env = route.ref.environmentId
           val attachments by remember(core, env) { core.facts.map { it[env]?.abilities?.attachments == true }.distinctUntilChanged() }
             .collectAsState(core.facts.value[env]?.abilities?.attachments == true)
+          val stop = model.stop?.takeIf { model.status == ThreadStatus.Current }
           BottomPanels(
-            model.requests, model.status, model.operations, model.queue, model.composer, model.stop, model.running, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
+            model.requests, model.status, model.operations, model.queue, model.composer, stop, model.running, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
             modelName = model.header.model,
             onShowRunning = remember { { showsRunning = true } },
             attachments = attachments,
@@ -231,7 +234,7 @@ fun ThreadScreen(
         PresentedMark(handle, model, fronts)
         if (showsRunning) {
           RunningSheet(
-            model.stop, model.running,
+            model.stop?.takeIf { model.status == ThreadStatus.Current }, model.running,
             threadOf = { work -> work.thread?.let { ThreadRef(route.ref.environmentId, it) } },
             warm = warm,
             onOpenThread = { ref ->
@@ -293,13 +296,32 @@ private fun authorLine(core: T3Core, here: EnvironmentId, author: MessageAuthor)
     }
   }
 
+/** What the thread says about being in step with its host. With a conversation on screen it says so only once catching up takes long enough to matter. */
 @Composable
-private fun ThreadEmpty(status: ThreadStatus, modifier: Modifier) {
+internal fun statusWords(status: ThreadStatus, hasContent: Boolean): String? {
+  val catchesUp = hasContent && status in CATCHING_UP
+  var isLate by remember(catchesUp) { mutableStateOf(false) }
+  if (catchesUp) {
+    LaunchedEffect(Unit) {
+      delay(CATCHES_UP_SILENTLY_MS)
+      isLate = true
+    }
+  }
+  return if (catchesUp && !isLate) null else Words.status(status)
+}
+
+private val CATCHING_UP = setOf(ThreadStatus.Opening, ThreadStatus.Syncing, ThreadStatus.Recovering, ThreadStatus.Retrying)
+
+internal const val CATCHES_UP_SILENTLY_MS = 1_500L
+
+@Composable
+private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modifier) {
   when (status) {
     ThreadStatus.Opening, ThreadStatus.Syncing, ThreadStatus.Retrying, ThreadStatus.Recovering ->
       EmptyState("Loading messages", "Reading this conversation from the environment.", modifier)
     ThreadStatus.Current, ThreadStatus.Paused, ThreadStatus.Offline ->
-      EmptyState("No conversation yet", "Ask the agent to inspect the repo, run a command, or continue the active thread.", modifier)
+      if (isLoaded) EmptyState("No conversation yet", "Ask the agent to inspect the repo, run a command, or continue the active thread.", modifier)
+      else EmptyState("Messages not cached", "Reconnect this environment to load the conversation.", modifier)
     ThreadStatus.Deleted, ThreadStatus.Forbidden, ThreadStatus.Failed, ThreadStatus.Unpaired ->
       EmptyState(Words.status(status).orEmpty(), "Go back to the thread list.", modifier)
   }
@@ -413,13 +435,16 @@ private fun BottomPanels(
                 actions =
                   QueueActions(
                     onResume = { handle.act(ThreadAction.ResumeQueue(queue)) },
-                    onEdit = { message ->
+                    onEdit = if (editing != null) null else { message ->
                       handle.revise(message.rewrite())
                       focusNow = message.run
                     },
                     onSendNow = { message -> handle.act(ThreadAction.SendQueued(queue, message)) },
                     onRemove = { message -> handle.act(ThreadAction.CancelQueued(message)) },
-                    onMove = { message, before -> handle.act(ThreadAction.MoveQueued(message, before)) },
+                    onMove = { message, before ->
+                      handle.act(ThreadAction.MoveQueued(message, before))
+                      status == ThreadStatus.Current
+                    },
                     onRetry = handle::retry,
                     onDiscard = handle::discard,
                   ),
@@ -509,7 +534,6 @@ private fun BottomPanels(
   }
 }
 
-/** What the screen shows of it apart from the field, so a key press reaches only the field. */
 private fun QueuedEdit.withoutWords() = copy(text = "")
 
 @Composable
@@ -526,12 +550,20 @@ private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, statu
     messageId = message?.messageId,
     images = message?.images.orEmpty().filter { it.id !in editing.dropped },
     taken = taken,
+    unavailable = when (status) {
+      ThreadStatus.Current -> null
+      ThreadStatus.Offline, ThreadStatus.Retrying -> "Offline. Reconnect to save this edit."
+      else -> "Wait for the queue to reconnect before saving."
+    },
     onDropImage = { id -> handle.revise(editing.copy(text = text.text.toString(), dropped = editing.dropped + id)) },
     onSave = {
       if (message != null) {
         val edit = QueuedEdit(run, text.text.toString(), editing.dropped)
-        if (edit != QueuedEdit(run, message.text)) handle.act(ThreadAction.EditQueued(message, edit))
-        handle.revise(null)
+        if (edit == QueuedEdit(run, message.text)) handle.revise(null)
+        else {
+          handle.revise(edit)
+          handle.act(ThreadAction.EditQueued(message, edit))
+        }
       }
     },
     onSend = {
@@ -542,7 +574,6 @@ private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, statu
   )
 }
 
-/** The words the box last sent as an answer, put back when the host did not take them. */
 private class AnsweredInBox {
   var question by mutableStateOf<String?>(null)
   var words = ""
@@ -570,7 +601,6 @@ private fun rememberAnsweredInBox(field: TextFieldState, requests: List<RequestC
   return answered
 }
 
-/** [text] as the whole answer to the one question asked, or null when it asks for more. */
 private fun QuestionCard.inWords(text: String): Map<String, AnswerValue>? {
   val prompt = prompts.singleOrNull() ?: return null
   return QuestionAnswers.build(prompts, mapOf(prompt.id to QuestionAnswers.setCustom(prompt, QuestionDraft(emptyList(), null), text.trim())))

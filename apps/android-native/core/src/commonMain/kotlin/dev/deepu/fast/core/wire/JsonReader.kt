@@ -121,6 +121,8 @@ internal inline fun JsonReader.readMembers(keys: KeyTable, member: (key: Int) ->
   keys.checkRequired(seen)
 }
 
+internal fun JsonReader.stringOrSkipped(): String? = if (isString()) readString() else null.also { skipValue() }
+
 /** A cache of recently read strings, so an id repeated across records is one object. */
 class StringPool(private val initialCapacity: Int = 256, private val grow: Boolean = false) {
   private var entries: Array<String?>? = null

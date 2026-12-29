@@ -23,8 +23,6 @@ data class EnvironmentDescriptor(
 ) {
   fun capability(name: String): Boolean = capabilities[name] == "true"
 
-  fun capabilityInt(name: String): Int? = capabilities[name]?.toIntOrNull()
-
   companion object {
     fun encodeJson(d: EnvironmentDescriptor): String =
       buildString(256) {

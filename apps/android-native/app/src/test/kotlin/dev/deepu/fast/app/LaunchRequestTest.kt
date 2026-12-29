@@ -25,8 +25,8 @@ class LaunchRequestTest {
   fun styledTextFromAnotherAppIsTakenAsPlainText() {
     val styled = SpannableString("Fix the login bug").apply { setSpan(StyleSpan(1), 0, 3, 0) }
     val request = share(styled)
-    assertEquals("Fix the login bug", request.shared)
-    assertFalse(request.sharedCut)
+    assertEquals("Fix the login bug", request.share?.text)
+    assertFalse(request.shareCut)
   }
 
   @Test
@@ -34,6 +34,8 @@ class LaunchRequestTest {
     val link = Intent(Intent.ACTION_VIEW, Uri.parse("t3code://pair?pairingUrl=http%3A%2F%2Fhost%2Fpair%23token%3Dused"))
     assertEquals("http://host/pair#token=used", LaunchRequest.from(link, 1).pairingUrl)
     assertFalse("used" in LaunchRequest.from(link, 1).toString())
+    val thread = link.data!!.buildUpon().authority("threads").path("x").build()
+    assertNull(LaunchRequest.from(Intent(Intent.ACTION_VIEW, thread), 2).pairingUrl)
     assertNull(LaunchRequest.from(link.addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY), 2).pairingUrl)
   }
 
@@ -46,7 +48,7 @@ class LaunchRequestTest {
   @Test
   fun aHugeShareIsCutAtIntakeAndSaysSo() {
     val request = share("a".repeat(LaunchRequest.SHARE_LIMIT - 1) + "\uD83D\uDE00" + "b".repeat(10_000))
-    assertTrue(request.sharedCut)
-    assertEquals(LaunchRequest.SHARE_LIMIT - 1, request.shared!!.length)
+    assertTrue(request.shareCut)
+    assertEquals(LaunchRequest.SHARE_LIMIT - 1, request.share!!.text.length)
   }
 }

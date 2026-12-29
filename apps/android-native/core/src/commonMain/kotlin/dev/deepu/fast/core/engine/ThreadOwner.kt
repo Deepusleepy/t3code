@@ -6,24 +6,14 @@ import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
-import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadStreamValue
-import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
-import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.DecisionSummary
-import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.Operations
-import dev.deepu.fast.core.present.PresentStep
-import dev.deepu.fast.core.present.ProjectLabel
-import dev.deepu.fast.core.present.Refusal
-import dev.deepu.fast.core.present.ThreadFamily
-import dev.deepu.fast.core.present.ThreadModel
-import dev.deepu.fast.core.present.ThreadPresenter
-import dev.deepu.fast.core.present.VisitProof
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
@@ -39,6 +29,17 @@ import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.StoredPaint
+import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.Operations
+import dev.deepu.fast.core.present.PresentStep
+import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.ThreadFamily
+import dev.deepu.fast.core.present.ThreadLabel
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadPresenter
+import dev.deepu.fast.core.present.VisitProof
 import dev.deepu.fast.core.reduce.Rejection
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
@@ -62,17 +63,18 @@ internal sealed interface ThreadMessage {
 
   data object Refused : ThreadMessage
 
-  class PaintLoaded(val paint: ThreadState?) : ThreadMessage
+  class PaintLoaded(val paint: Paint?) : ThreadMessage
 
-  class PaintPrepared(val prepared: PreparedPaint) : ThreadMessage
-
-  class BaseLoaded(val attempt: Long, val gen: Long, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?, val bytes: Long) : ThreadMessage
+  class BaseLoaded(val ask: BaseAsk, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?) : ThreadMessage
 
   class Submit(val operation: OperationId, val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
 
   class ControlAnswered(val key: ControlKey, val operation: OperationId, val kind: ActionKind, val result: ControlResult?) : ThreadMessage
 
   data object LoadOlder : ThreadMessage
+
+  /** The connection changed, which a thread that never had a stream shows as its own state. */
+  data object LinkMoved : ThreadMessage
 
   class FillLoaded(val gen: Long, val cursor: String, val page: HistoryPage, val chars: Int) : ThreadMessage
 
@@ -85,6 +87,8 @@ internal sealed interface ThreadMessage {
   data object Flush : ThreadMessage
 
   data object WriteLost : ThreadMessage
+
+  class AskAgain(val listed: Seq) : ThreadMessage
 
   class Trim(val targetBytes: Long) : ThreadMessage
 
@@ -112,7 +116,7 @@ internal sealed interface ThreadMessage {
 
   class Parsed(val key: String, val source: TextChunks, val doc: StreamingMarkdown?) : ThreadMessage
 
-  class Project(val label: ProjectLabel?) : ThreadMessage
+  class Label(val label: ThreadLabel?) : ThreadMessage
 
   class Family(val family: ThreadFamily) : ThreadMessage
 
@@ -145,10 +149,22 @@ private value class VisitLeases(val bits: Long) {
 
 private class VisitRefusal(val visit: Long, val model: OperationModel)
 
+/** What a stored thread shows before its host answers. [base] is there when that is the whole thread, so nothing has to be read again to resume it. */
+internal class Paint(val state: ThreadState, val base: StoredBase<ThreadState>?) {
+  companion object {
+    fun decode(stored: StoredPaint): Paint {
+      val state = ModelBlobs.thread.decode(stored.state)
+      return Paint(state, stored.base?.let { StoredBase(ModelBlobs.basis.decode(it.basis), state) })
+    }
+  }
+}
+
+internal class BaseAsk(val attempt: Long, val gen: Long, val seq: Seq)
+
 internal class PreparedPaint(
-  val state: ThreadState,
+  val paint: Paint,
   val freshness: Freshness,
-  val project: ProjectLabel?,
+  val label: ThreadLabel?,
   val family: ThreadFamily,
   val receipts: List<Receipt>,
   val modelOwner: Any,
@@ -162,9 +178,9 @@ internal class ThreadOwner(
   val thread: ThreadId,
   parts: EngineParts,
   private val outbox: Outbox,
-  initialProject: ProjectLabel? = null,
-  initialFamily: ThreadFamily = ThreadFamily.None,
-  private val initialFreshness: Freshness = Freshness.Stale(StaleReason.Paused),
+  private val linkFreshness: () -> Freshness,
+  initialLabel: ThreadLabel?,
+  initialFamily: ThreadFamily,
   initialPaint: PreparedPaint? = null,
   sharedModelOwner: Any? = null,
 ) :
@@ -173,20 +189,20 @@ internal class ThreadOwner(
   private val viewed = AtomicBoolean(false)
   private val published =
     MutableStateFlow(
-      if (initialPaint != null) ThreadView(1, initialPaint.state, ViewSource.Paint, initialPaint.freshness, emptyMap(), Subscription.NO_SESSION)
+      if (initialPaint != null) ThreadView(1, initialPaint.paint.state, ViewSource.Paint, initialPaint.freshness, emptyMap(), Subscription.NO_SESSION)
       else ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION)
     )
   val view: StateFlow<ThreadView> = published.asStateFlow()
 
   val modelOwner = initialPaint?.modelOwner ?: sharedModelOwner ?: Any()
-  private val models = MutableStateFlow(initialPaint?.model ?: ThreadPresenter.opening(modelOwner))
+  private val models = MutableStateFlow(initialPaint?.model ?: ThreadPresenter.opening(modelOwner, initialLabel, initialFamily))
   val model: StateFlow<ThreadModel> = models.asStateFlow()
   private var presenter: ThreadPresenter? = initialPaint?.presenter
   private var allFast = true
   private var presentAsked = false
   private var paintArrived = false
   private var attachedOnce = false
-  private var project: ProjectLabel? = initialPaint?.project ?: initialProject
+  private var label: ThreadLabel? = initialPaint?.label ?: initialLabel
   private var family: ThreadFamily = initialPaint?.family ?: initialFamily
   private var threadReceipts: List<Receipt> = initialPaint?.receipts ?: emptyList()
   private var visitRefusals: List<VisitRefusal> = emptyList()
@@ -197,8 +213,10 @@ internal class ThreadOwner(
   private val visits = Visits(thread, parts.visitMarks, { parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
   private var revision = if (initialPaint != null) 1L else 0L
-  private var paint: ThreadState? = initialPaint?.state
+  private var paint: Paint? = initialPaint?.paint
   private val paintAsked = AtomicBoolean(initialPaint != null)
+  private var paintAnswered = initialPaint != null
+  private var baseAsked: BaseAsk? = null
   private var changed = false
   private var checkControls = false
   private var fillCursor: String? = null
@@ -212,7 +230,7 @@ internal class ThreadOwner(
 
   init {
     if (initialPaint != null) {
-      initialPaint.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+      parseOffTurn(initialPaint.presenter)
       if (initialPaint.needsLane) initialPaint.presenter.requestWindowApply()
     }
   }
@@ -262,15 +280,9 @@ internal class ThreadOwner(
     }
   }
 
-  fun opened(lease: Long) {
-    post(ThreadMessage.Opened(lease))
-  }
-
   fun preloadPaint() {
     if (paintAsked.compareAndSet(false, true)) {
-      parts.storage.cache.readPaintAsync(parts.owner, thread, ModelBlobs.thread, actorScope, parts.onError) { state ->
-        post(ThreadMessage.PaintLoaded(state))
-      }
+      parts.storage.cache.readPaintAsync(parts.owner, thread, actorScope, parts.onError, Paint::decode) { post(ThreadMessage.PaintLoaded(it)) }
     }
   }
 
@@ -278,20 +290,12 @@ internal class ThreadOwner(
     paintAsked.store(true)
   }
 
-  fun deliverPaint(state: ThreadState?) {
-    deliverOffMain(ThreadMessage.PaintLoaded(state))
-  }
-
-  fun deliverPreparedPaint(prepared: PreparedPaint) {
-    deliverOffMain(ThreadMessage.PaintPrepared(prepared))
+  fun deliverPaint(paint: Paint?) {
+    deliverOffMain(ThreadMessage.PaintLoaded(paint))
   }
 
   override fun onAttached() {
     attachedOnce = true
-  }
-
-  fun refused() {
-    post(ThreadMessage.Refused)
   }
 
   fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> {
@@ -302,82 +306,16 @@ internal class ThreadOwner(
 
   fun freshOperation(): OperationId = OperationId(outbox.freshId())
 
-  fun unsent(operation: OperationId, refusal: Refusal) {
-    post(ThreadMessage.SendDropped(operation, refusal))
-  }
-
-  fun loadOlder() {
-    post(ThreadMessage.LoadOlder)
-  }
-
-  fun flush() {
-    post(ThreadMessage.Flush)
-  }
-
-  fun writeLost() {
-    post(ThreadMessage.WriteLost)
-  }
-
-  fun trim(targetBytes: Long) {
-    post(ThreadMessage.Trim(targetBytes))
-  }
-
-  fun trimPresentation() {
-    post(ThreadMessage.TrimPresentation)
-  }
-
-  fun receipts(receipts: Map<OperationId, Receipt>) {
-    post(ThreadMessage.Receipts(receipts))
-  }
-
-  fun presented(revision: Long, proof: VisitProof?, visible: StillVisible, front: Long, lease: Long) {
-    post(ThreadMessage.Presented(revision, proof, visible, front, lease))
-  }
-
-  fun visited(request: VisitRequest, left: Boolean) {
-    post(ThreadMessage.Visited(request, left))
-  }
-
-  fun leaveUnread() {
-    post(ThreadMessage.LeaveUnread)
-  }
-
-  fun cameToFront(epoch: Long) {
-    post(ThreadMessage.Front(epoch))
-  }
-
-  fun viewport(first: String, last: String) {
-    post(ThreadMessage.Viewport(first, last))
-  }
-
-  fun folds(toggled: Set<String>) {
-    post(ThreadMessage.Folds(toggled))
-  }
-
-  fun project(label: ProjectLabel?) {
-    post(ThreadMessage.Project(label))
-  }
-
-  fun family(family: ThreadFamily) {
-    post(ThreadMessage.Family(family))
-  }
-
-  fun retained() {
-    post(ThreadMessage.Retained)
-  }
-
-  fun retire(stored: CompletableDeferred<Unit>?, unwritten: Unwritten) {
-    post(ThreadMessage.Retire(stored, unwritten))
-  }
-
   override fun receive(message: ThreadMessage) {
     when (message) {
       is ThreadMessage.Opened -> {
         subscription.renew()
+        subscription.watched()
         if (subscription.state == null && subscription.freshness != Freshness.Forbidden) preloadPaint()
         visits.opened(message.lease)
         val held = presenter ?: newPresenter()
         held.leased(published.value.state)
+        changed = true
       }
       ThreadMessage.Present -> presentAsked = false
       is ThreadMessage.Presented -> {
@@ -401,9 +339,9 @@ internal class ThreadOwner(
           if (isLeased) reportPresentedBytes(held, force = false)
         }
       }
-      is ThreadMessage.Project ->
-        if (message.label != project) {
-          project = message.label
+      is ThreadMessage.Label ->
+        if (message.label != label) {
+          label = message.label
           presenter?.invalidate()
         }
       is ThreadMessage.Family ->
@@ -425,12 +363,16 @@ internal class ThreadOwner(
         presenter?.submitted(message.operation)
         message.refusal?.let { refused(message.operation, ActionKind.Send, it) }
       }
+      ThreadMessage.LinkMoved -> changed = true
       ThreadMessage.Refused -> subscription.forbidden()
-      is ThreadMessage.PaintLoaded -> showPaint(message.paint)
-      is ThreadMessage.PaintPrepared -> adoptPrepared(message.prepared)
+      is ThreadMessage.PaintLoaded -> {
+        showPaint(message.paint)
+        paintAnswered()
+        changed = true
+      }
       is ThreadMessage.BaseLoaded -> {
         if (message.failure == BaseMismatch.Unreadable || message.failure == BaseMismatch.Resource) parts.toEngine(EngineMessage.BaseUnusable(thread))
-        subscription.baseLoaded(message.attempt, message.gen, message.base, message.failure)
+        subscription.baseLoaded(message.ask.attempt, message.ask.gen, message.base, message.failure)
       }
       is ThreadMessage.Submit -> submit(message.operation, message.intent, message.reply)
       is ThreadMessage.ControlAnswered -> {
@@ -445,6 +387,7 @@ internal class ThreadOwner(
       is ThreadMessage.Encoded -> encoded(message)
       ThreadMessage.Flush -> flushAsked = true
       ThreadMessage.WriteLost -> writes.lost()
+      is ThreadMessage.AskAgain -> askAgain(message.listed, subscription.state)
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)
       ThreadMessage.TrimPresentation -> {
         val held = presenter
@@ -540,17 +483,19 @@ internal class ThreadOwner(
     if (!changes.isEmpty || changed) {
       changed = false
       val live = subscription.state
-      val nextState = live ?: paint
+      val nextState = live ?: paint?.state
       val nextSource = if (live == null && paint != null) ViewSource.Paint else ViewSource.Live
       val nextFreshness = effectiveFreshness()
       val prev = published.value
       if (prev.state === nextState && prev.source == nextSource && prev.freshness == nextFreshness && prev.controls === controls.outcomes && prev.currentOn == subscription.currentOn) {
         if (presentChanges == Changes.Freshness) presentChanges = Changes.None
       } else {
+        if (prev.freshness != nextFreshness) presenter?.invalidate()
         published.value = ThreadView(++revision, nextState, nextSource, nextFreshness, controls.outcomes, subscription.currentOn)
       }
       if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
     }
+    if (changes.any(Changes.Completed + Changes.Freshness) && freshness != Freshness.Syncing) parts.toEngine(EngineMessage.Answered(this))
     present(presentChanges, inPlace)
     if (flushAsked) {
       flushAsked = false
@@ -564,7 +509,7 @@ internal class ThreadOwner(
     val held = presenter ?: return
     val fast = allFast
     allFast = true
-    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, project, refusals, family)) {
+    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, label, refusals, family)) {
       is PresentStep.Publish -> {
         publish(step.model)
         reportPresentedBytes(held, force = false)
@@ -602,60 +547,62 @@ internal class ThreadOwner(
 
   private fun newPresenter(): ThreadPresenter {
     val created = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars, parts.grant)
-    created.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+    parseOffTurn(created)
     presenter = created
     return created
   }
 
+  private fun parseOffTurn(presenter: ThreadPresenter) {
+    presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+  }
+
+  override val isWatched: Boolean
+    get() = isLeased
+
   override fun storedBaseRefused() = parts.toEngine(EngineMessage.BaseUnusable(thread))
 
-  override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) =
+  override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) {
+    val ask = BaseAsk(attempt, baseGen, seq)
+    if (paintAsked.load() && !paintAnswered) baseAsked = ask else giveBase(ask)
+  }
+
+  private fun paintAnswered() {
+    paintAnswered = true
+    baseAsked?.let(::giveBase)
+    baseAsked = null
+  }
+
+  private fun giveBase(ask: BaseAsk) {
+    val shown = paint?.base?.takeIf { it.state.cursor == ask.seq }
+    if (shown != null) subscription.baseLoaded(ask.attempt, ask.gen, shown, null) else readBase(ask)
+  }
+
+  private fun readBase(ask: BaseAsk) =
     fetch({ failure ->
       if (failure !is BlobFormatException) parts.onError(failure)
-      ThreadMessage.BaseLoaded(attempt, baseGen, null, if (failure is BlobFormatException) BaseMismatch.Unreadable else BaseMismatch.Absent, 0)
+      ThreadMessage.BaseLoaded(ask, null, if (failure is BlobFormatException) BaseMismatch.Unreadable else BaseMismatch.Absent)
     }) {
-      val stored = parts.storage.cache.resumeBase(parts.owner, thread)
-      val state = stored?.let { ModelBlobs.thread.decode(it.resume) }
-      when {
-        stored == null || state == null -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Absent, 0)
-        state.meta.id != thread -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Resource, stored.resume.size.toLong())
-        else -> ThreadMessage.BaseLoaded(attempt, baseGen, StoredBase(ModelBlobs.basis.decode(stored.basis), state), null, stored.resume.size.toLong())
-      }
+      val stored = parts.storage.cache.resumeBase(parts.owner, thread) ?: return@fetch ThreadMessage.BaseLoaded(ask, null, BaseMismatch.Absent)
+      val state = ModelBlobs.thread.decode(stored.resume)
+      if (state.meta.id == thread) ThreadMessage.BaseLoaded(ask, StoredBase(ModelBlobs.basis.decode(stored.basis), state), null)
+      else ThreadMessage.BaseLoaded(ask, null, BaseMismatch.Resource)
     }
 
   private fun effectiveFreshness(): Freshness {
     val sub = subscription.freshness
-    return if (subscription.state == null && paint != null && isLeased && !attachedOnce && sub == Freshness.Stale(StaleReason.Paused)) initialFreshness else sub
+    return when {
+      subscription.state != null || attachedOnce || !isLeased || sub != Freshness.Stale(StaleReason.Paused) -> sub
+      paint == null && !paintAnswered -> Freshness.Syncing
+      else -> linkFreshness()
+    }
   }
 
-  private fun adoptPrepared(prepared: PreparedPaint) {
-    if (prepared.state.meta.id != thread || subscription.state != null || subscription.isGone) return
-    if (presenter != null || !isLeased || project != prepared.project || family != prepared.family || threadReceipts != prepared.receipts || prepared.modelOwner !== modelOwner) {
-      showPaint(prepared.state)
-      return
-    }
-    paint = prepared.state
-    val freshness = effectiveFreshness()
-    if (freshness != prepared.freshness) {
-      changed = true
-      paintArrived = true
-      newPresenter().leased(prepared.state)
-      return
-    }
-    prepared.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
-    presenter = prepared.presenter
-    if (prepared.needsLane) prepared.presenter.requestWindowApply()
-    published.value = ThreadView(++revision, paint, ViewSource.Paint, freshness, controls.outcomes, subscription.currentOn)
-    publish(prepared.model)
-    reportPresentedBytes(prepared.presenter, force = false)
-  }
-
-  private fun showPaint(stored: ThreadState?) {
-    if (stored == null || stored.meta.id != thread || subscription.state != null || subscription.isGone) return
+  private fun showPaint(stored: Paint?) {
+    if (stored == null || stored.state.meta.id != thread || subscription.state != null || subscription.isGone) return
     paint = stored
     changed = true
     paintArrived = true
-    if (isLeased && presenter == null) newPresenter().leased(stored)
+    if (isLeased && presenter == null) newPresenter().leased(stored.state)
   }
 
   private fun submit(operation: OperationId, intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {
@@ -687,6 +634,7 @@ internal class ThreadOwner(
           post(ThreadMessage.SendDropped(operation, refusal))
         }
         stored.answer(reply, IntentResult::Sent)
+        parts.toEngine(EngineMessage.Hurry(this))
       }
       is ThreadIntent.Retry -> retry(intent, state, freshness, reply)
       else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
@@ -858,15 +806,21 @@ internal class ThreadOwner(
     subscription.amend(gen, state.copy(timeline = state.timeline.copy(olderLoad = load)), Changes.Marked)
   }
 
+  private fun askAgain(listed: Seq, held: ThreadState?) {
+    if (held == null || held.cursor >= listed || !subscription.isLive) return
+    report(StreamFault.FellBehind(listed.value, held.cursor.value))
+    subscription.refresh()
+  }
+
   private fun trim(targetBytes: Long, held: ThreadState?) {
-    var state = held ?: return
-    var bytes = approxBytes
-    while (bytes > targetBytes) {
-      val smaller = Residency.dropFarPage(state) ?: break
-      bytes = HeapCost.stateBytes(smaller)
-      state = smaller
+    if (held == null || approxBytes <= targetBytes) return
+    val state = Residency.dropFarPages(held, targetBytes) ?: held
+    val bytes = HeapCost.stateBytes(state)
+    if (state !== held) {
+      if (subscription.amend(subscription.baseGen, state, Changes.Amended)) measured(bytes)
+    } else if (bytes != approxBytes) {
+      measured(bytes)
     }
-    if (state !== held && subscription.amend(subscription.baseGen, state, Changes.Amended)) measured(bytes)
     if (bytes > targetBytes && Residency.holdsHistory(state)) subscription.rewindow()
   }
 

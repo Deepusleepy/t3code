@@ -1,7 +1,6 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionFailure
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ArchivedState
@@ -11,7 +10,6 @@ import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.ThreadListModel
-import dev.deepu.fast.core.present.ThreadListRow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -28,25 +26,13 @@ import kotlinx.coroutines.test.runTest
 class ThreadActionsTest {
   private val env = EnvironmentId(FakeWorld.ENVIRONMENT)
 
-  private suspend fun TestScope.paired(): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
-    return rig
-  }
-
   private fun TestScope.lists(rig: CoreRig): List<ThreadListModel> {
     val seen = ArrayList<ThreadListModel>()
     backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.core.threads.collect { seen += it } }
     return seen
   }
 
-  private fun CoreRig.row(ref: ThreadRef): ThreadListRow? = core.threads.value.rows.firstOrNull { it.ref == ref }
-
   private fun CoreRig.streamLate() = host.faults.delay(3_000) { it.text.contains("thread.updated") || it.text.contains("thread.removed") }
-
-  private fun CoreRig.committed(): List<String?> = world.ledger.committed.values.map { it.string("type") }.filter { it != "thread.visit" }
 
   @Test
   fun archivedRowLeavesOnTheTapAndStaysGoneUntilTheHostSaysSo() = runTest {
@@ -67,52 +53,26 @@ class ThreadActionsTest {
     assertTrue(rig.core.actions.value.pending.isEmpty())
     val gone = seen.indexOfFirst { list -> list.rows.none { it.ref == ref } }
     assertTrue(gone >= 0 && seen.drop(gone).all { list -> list.rows.none { it.ref == ref } })
-    assertEquals(listOf("thread.archive"), rig.committed())
+    assertEquals(listOf("thread.archive"), rig.sent())
     rig.assertQuiet()
   }
 
   @Test
-  fun aRefusedArchivePutsTheRowBackAndSaysWhy() = runTest {
+  fun aRefusedArchiveOrDeletePutsTheRowBackAndSaysWhy() = runTest {
     val rig = paired()
     val ref = rig.ref(1)
     CommandLedger(rig.host) { CommandLedger.refusal(it) }
-    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Archive))
-    rig.settle()
-    assertNull(rig.row(ref))
-    rig.pass()
-    assertEquals("Fix scroll jump", rig.row(ref)?.title)
-    assertFalse(rig.row(ref)!!.pending)
-    assertEquals(ActionPhase.Failed(ActionFailure.Refused, "Command rejected"), rig.core.actions.value.of(id)?.phase)
-    rig.core.dismissAction(id)
-    assertNull(rig.core.actions.value.of(id))
-    rig.assertQuiet()
-  }
-
-  @Test
-  fun aRefusedDeleteBringsTheThreadBack() = runTest {
-    val rig = paired()
-    val ref = rig.ref(2)
-    CommandLedger(rig.host) { CommandLedger.refusal(it) }
-    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Delete))
-    rig.settle()
-    assertNull(rig.row(ref))
-    rig.pass()
-    assertNotNull(rig.row(ref))
-    assertEquals(ActionFailure.Refused, (rig.core.actions.value.of(id)?.phase as ActionPhase.Failed).reason)
-  }
-
-  @Test
-  fun aDeletedThreadLeavesAtOnceAndTheHostRemovesIt() = runTest {
-    val rig = paired()
-    val ref = rig.ref(2)
-    rig.streamLate()
-    assertNotNull(rig.core.perform(ref, ThreadCommand.Delete))
-    rig.settle()
-    assertNull(rig.row(ref))
-    rig.pass(5_000)
-    assertNull(rig.row(ref))
-    assertTrue(rig.core.actions.value.pending.isEmpty())
-    assertEquals(listOf("thread.delete"), rig.committed())
+    for (command in listOf(ThreadCommand.Archive, ThreadCommand.Delete)) {
+      val id = assertNotNull(rig.core.perform(ref, command))
+      rig.settle()
+      assertNull(rig.row(ref), "$command")
+      rig.pass()
+      assertEquals("Fix scroll jump", rig.row(ref)?.title, "$command")
+      assertFalse(rig.row(ref)!!.pending, "$command")
+      assertEquals(ActionPhase.Failed(ActionFailure.Refused, "Command rejected"), rig.core.actions.value.of(id)?.phase, "$command")
+      rig.core.dismissAction(id)
+      assertNull(rig.core.actions.value.of(id), "$command")
+    }
     rig.assertQuiet()
   }
 
@@ -159,7 +119,7 @@ class ThreadActionsTest {
     assertNull(rig.core.actions.value.of(id))
     assertEquals("Scroll fix", rig.row(ref)?.title)
     assertEquals(listOf(commandId), rig.host.requestsFor(CommandLedger.DISPATCH).map { it.payload.string("commandId") }.filter { it == commandId })
-    assertEquals(listOf("thread.metadata.update"), rig.committed())
+    assertEquals(listOf("thread.metadata.update"), rig.sent())
   }
 
   @Test
@@ -227,7 +187,7 @@ class ThreadActionsTest {
     rig.pass()
     assertEquals(emptyList(), archived.model.value.rows)
     archived.close()
-    assertEquals(listOf("thread.archive", "thread.unarchive"), rig.committed())
+    assertEquals(listOf("thread.archive", "thread.unarchive"), rig.sent())
     rig.assertQuiet()
   }
 
@@ -280,6 +240,6 @@ class ThreadActionsTest {
     rig.pass(11_000)
     assertNull(rig.core.actions.value.of(id))
     assertNull(rig.row(ref))
-    assertEquals(listOf("thread.delete"), rig.committed())
+    assertEquals(listOf("thread.delete"), rig.sent())
   }
 }

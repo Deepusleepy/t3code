@@ -16,13 +16,15 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
     class Decoded<V>(val attempt: Long, val values: List<V>, val chars: Int) : Turn<V, Nothing>
 
-    class Attach(val session: SessionPort, val epoch: Long, val info: ServerInfo?, val durable: Seq?) : Turn<Nothing, Nothing>
+    class Attach(val session: SessionPort, val epoch: Long, val info: ServerInfo, val durable: Seq?) : Turn<Nothing, Nothing>
 
     data object Detach : Turn<Nothing, Nothing>
 
     class SessionLost(val epoch: Long) : Turn<Nothing, Nothing>
 
-    class Info(val epoch: Long, val info: ServerInfo) : Turn<Nothing, Nothing>
+    class Ask(val ask: (StreamAsk) -> Unit, val durable: Seq?) : Turn<Nothing, Nothing>
+
+    class Doubted(val epoch: Long, val isDoubted: Boolean) : Turn<Nothing, Nothing>
 
     class Undecodable(val attempt: Long, val detail: String, val form: OptIn?) : Turn<Nothing, Nothing>
 
@@ -60,13 +62,13 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
         if (message is Turn.Own) this@StreamActor.undelivered(message.message, cause)
       }
     }
-  private class HeldAttach(val session: SessionPort, val epoch: Long, var info: ServerInfo?, val durable: Seq?)
 
   private var session: SessionPort? = null
   protected val activeSession: SessionPort?
     get() = session
   private var sessionEpoch = Subscription.NO_SESSION
-  private var heldAttach: HeldAttach? = null
+  private var heldAttach: Turn.Attach? = null
+  private var heldAsk: Turn.Ask? = null
   private var lane: DecodeLane<V>? = null
   private var laneAttempt = NO_ATTEMPT
   private var deadlineAttempt = NO_ATTEMPT
@@ -75,13 +77,17 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private var deadlineTimer: Job? = null
   private var retryTimer: Job? = null
   @Volatile private var live = false
+
+  /** See [Subscription.servedOn]. */
+  @Volatile var servedOn = Subscription.NO_SESSION
+    private set
   private var ending: M? = null
 
   fun discard() {
     job.cancel()
   }
 
-  fun attach(session: SessionPort, epoch: Long, info: ServerInfo?, durable: Seq? = null) {
+  fun attach(session: SessionPort, epoch: Long, info: ServerInfo, durable: Seq? = null) {
     mailbox.deliverOffMain(Turn.Attach(session, epoch, info, durable))
   }
 
@@ -93,11 +99,16 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     mailbox.post(Turn.SessionLost(epoch))
   }
 
-  fun serverInfo(epoch: Long, info: ServerInfo) {
-    mailbox.post(Turn.Info(epoch, info))
+  /** A socket opened whose host is not known yet. What this stream would ask it goes out now, and is taken over once it is attached. */
+  fun askAhead(ask: (StreamAsk) -> Unit, durable: Seq? = null) {
+    mailbox.post(Turn.Ask(ask, durable))
   }
 
-  protected fun post(message: M): Boolean = mailbox.post(Turn.Own(message))
+  fun doubted(epoch: Long, isDoubted: Boolean) {
+    mailbox.post(Turn.Doubted(epoch, isDoubted))
+  }
+
+  fun post(message: M): Boolean = mailbox.post(Turn.Own(message))
 
   protected fun deliverOffMain(message: M): Boolean = mailbox.deliverOffMain(Turn.Own(message))
 
@@ -121,9 +132,11 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     get() = false
 
   protected fun releaseAttach() {
+    heldAsk?.let(::askNow)
+    heldAsk = null
     val held = heldAttach ?: return
     heldAttach = null
-    attachNow(held.session, held.epoch, held.info, held.durable)
+    attachNow(held)
   }
 
   protected abstract fun receive(message: M)
@@ -167,15 +180,13 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   private fun dispatch(message: Turn<V, M>) {
     when (message) {
-      is Turn.Decoded -> {
+      is Turn.Decoded -> if (subscription.isOn(message.attempt)) {
         received(message.values, message.chars)
         subscription.values(message.attempt, message.values)
         if (message.attempt == laneAttempt) lane?.applied(message.chars)
       }
       is Turn.Own -> receive(message.message)
-      is Turn.Attach ->
-        if (holdsAttach) heldAttach = HeldAttach(message.session, message.epoch, message.info, message.durable)
-        else attachNow(message.session, message.epoch, message.info, message.durable)
+      is Turn.Attach -> if (holdsAttach) heldAttach = message else attachNow(message)
       Turn.Detach -> {
         heldAttach = null
         dropStream()
@@ -188,10 +199,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
         }
         subscription.sessionLost(message.epoch)
       }
-      is Turn.Info -> {
-        heldAttach?.let { if (it.epoch == message.epoch) it.info = message.info }
-        subscription.serverInfo(message.epoch, message.info)
-      }
+      is Turn.Ask -> if (holdsAttach) heldAsk = message else askNow(message)
+      is Turn.Doubted -> if (message.epoch == sessionEpoch) subscription.isDoubted = message.isDoubted
       is Turn.Undecodable -> subscription.undecodable(message.attempt, message.detail, message.form)
       is Turn.Overflowed -> subscription.overflow(message.attempt, message.pendingChars)
       is Turn.Ended -> subscription.ended(message.attempt, message.end)
@@ -200,15 +209,25 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     }
     val nowLive = subscription.isLive
     if (nowLive != live) live = nowLive
+    val nowServedOn = subscription.servedOn
+    if (nowServedOn != servedOn) {
+      servedOn = nowServedOn
+      if (nowServedOn != Subscription.NO_SESSION) parts.toEngine(EngineMessage.Served)
+    }
   }
 
-  private fun attachNow(session: SessionPort, epoch: Long, info: ServerInfo?, durable: Seq?) {
-    if (epoch != sessionEpoch) closeLane()
-    this.session = session
-    sessionEpoch = epoch
-    durable?.let(subscription::durable)
+  private fun askNow(turn: Turn.Ask) {
+    turn.durable?.let(subscription::durable)
+    subscription.nextPayload()?.let { turn.ask(StreamAsk(spec.tag, it)) }
+  }
+
+  private fun attachNow(turn: Turn.Attach) {
+    if (turn.epoch != sessionEpoch) closeLane()
+    session = turn.session
+    sessionEpoch = turn.epoch
+    turn.durable?.let(subscription::durable)
     onAttached()
-    subscription.attach(epoch, info)
+    subscription.attach(turn.epoch, turn.info)
   }
 
   private fun later(afterMs: Long, message: Turn<V, M>): Job =

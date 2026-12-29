@@ -15,10 +15,7 @@ class HostSettingsTest {
 
   @Test
   fun aNicknameShowsAtOnceAndOutlivesARestartAndPairingAgain() = runTest {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+    val rig = paired()
     rig.core.rename(env, "  Studio \n Mac  ")
     rig.settle()
     assertEquals("Studio Mac" to FakeWorld.LABEL, rig.shown())
@@ -34,10 +31,7 @@ class HostSettingsTest {
 
   @Test
   fun aBlankNicknameGoesBackToTheHostsOwnLabelForGood() = runTest {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+    val rig = paired()
     rig.core.rename(env, "Laptop")
     rig.pass()
     rig.core.rename(env, "   ")

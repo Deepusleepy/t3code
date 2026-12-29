@@ -9,6 +9,7 @@ import dev.deepu.fast.core.runtime.NetworkEvent
 internal class NetworkMonitor(
   private val manager: ConnectivityManager,
   private val onEvent: (NetworkEvent) -> Unit,
+  private val onMetered: (Boolean) -> Unit,
 ) {
   private val lock = Any()
   private var active: Network? = null
@@ -27,6 +28,9 @@ internal class NetworkMonitor(
           }
         if (emit) onEvent(NetworkEvent.Available)
       }
+
+      override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+        onMetered(!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
 
       override fun onLost(network: Network) {
         val event =
@@ -86,9 +90,9 @@ internal class NetworkMonitor(
   }
 
   companion object {
-    fun install(context: Context, onEvent: (NetworkEvent) -> Unit): NetworkMonitor? {
+    fun install(context: Context, onEvent: (NetworkEvent) -> Unit, onMetered: (Boolean) -> Unit): NetworkMonitor? {
       val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-      return NetworkMonitor(manager, onEvent).also(NetworkMonitor::start)
+      return NetworkMonitor(manager, onEvent, onMetered).also(NetworkMonitor::start)
     }
   }
 }

@@ -234,8 +234,10 @@ internal class BlockParser(private val lines: List<String>, private val blockSta
     return count >= 3
   }
 
-  private fun isQuote(line: String, indent: Int = indentOf(line)): Boolean =
-    indent <= 3 && indent < line.length && line[indent] == '>'
+  private fun isQuote(line: String): Boolean {
+    val indent = indentOf(line)
+    return indent <= 3 && indent < line.length && line[indent] == '>'
+  }
 
   private fun stripQuote(line: String): String {
     val indent = indentOf(line)
@@ -320,6 +322,7 @@ internal class BlockParser(private val lines: List<String>, private val blockSta
     while (marker != null) {
       val itemLines = ArrayList<String>(4)
       itemLines.add(marker.content)
+      var uncheckedLine = 0
       var cursor = index + 1
       while (cursor < lines.size) {
         val line = lines[cursor]
@@ -333,7 +336,8 @@ internal class BlockParser(private val lines: List<String>, private val blockSta
           cursor++
           continue
         }
-        if (!isBlank(itemLines.last()) && !startsBlock(line) && !lastLineIsFenceOpen(itemLines)) {
+        if (!isBlank(itemLines.last()) && !startsBlock(line) && !lastLineIsFenceOpen(itemLines, uncheckedLine)) {
+          uncheckedLine = itemLines.size
           itemLines.add(line.trimStart())
           cursor++
           continue
@@ -367,9 +371,9 @@ internal class BlockParser(private val lines: List<String>, private val blockSta
     return index
   }
 
-  private fun lastLineIsFenceOpen(itemLines: List<String>): Boolean {
+  private fun lastLineIsFenceOpen(itemLines: List<String>, from: Int): Boolean {
     var open: Fence? = null
-    for (i in itemLines.indices) {
+    for (i in from until itemLines.size) {
       val line = itemLines[i]
       val current = open
       if (current == null) {

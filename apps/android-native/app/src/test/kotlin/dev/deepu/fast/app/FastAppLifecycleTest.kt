@@ -4,7 +4,10 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.TypedValue
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import dev.deepu.fast.core.runtime.AppLifecycle
@@ -12,6 +15,7 @@ import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.NetworkEvent
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,6 +23,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -54,14 +59,19 @@ class FastAppLifecycleTest {
 
   @Test
   @Config(sdk = [34], application = FastApp::class)
-  fun aSwitchToDarkModeRedrawsTheSystemBarIconsForTheNewTheme() {
+  fun aSwitchToDarkModeKeepsTheScreenAndRedrawsItsBarsAndBackground() {
     RuntimeEnvironment.setQualifiers("notnight")
     val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
     fun lightIcons() = screen.get().window.let { WindowCompat.getInsetsController(it, it.decorView).isAppearanceLightStatusBars }
     assertEquals(true, lightIcons())
+    val before = screen.get()
     val dark = Configuration(screen.get().resources.configuration).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
     screen.configurationChange(dark)
+    assertSame("the screen is not built again", before, screen.get())
     assertEquals("dark bars need light icons", false, lightIcons())
+    val isLight = TypedValue().also { before.theme.resolveAttribute(android.R.attr.isLightTheme, it, true) }.data != 0
+    assertEquals("the phone's own dialogs follow", false, isLight)
+    assertEquals(before.getColor(R.color.window_background), (before.window.decorView.background as ColorDrawable).color)
     screen.pause().stop().destroy()
   }
 
@@ -80,7 +90,8 @@ class FastAppLifecycleTest {
   fun networkMonitorReportsOfflineAndAvailableTransitions() {
     val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     val events = ArrayList<NetworkEvent>()
-    val monitor = NetworkMonitor(cm, events::add)
+    val metered = ArrayList<Boolean>()
+    val monitor = NetworkMonitor(cm, events::add, metered::add)
     monitor.start()
     try {
       val shadow = Shadows.shadowOf(cm)
@@ -92,6 +103,11 @@ class FastAppLifecycleTest {
       assertEquals(NetworkEvent.Unavailable, events.last())
       callback.onAvailable(active)
       assertEquals(NetworkEvent.Available, events.last())
+      val network = ShadowNetworkCapabilities.newInstance()
+      callback.onCapabilitiesChanged(active, network)
+      Shadows.shadowOf(network).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+      callback.onCapabilitiesChanged(active, network)
+      assertEquals(listOf(true, false), metered)
     } finally {
       monitor.stop()
     }

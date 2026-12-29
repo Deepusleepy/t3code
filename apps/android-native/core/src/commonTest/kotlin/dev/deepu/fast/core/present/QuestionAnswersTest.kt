@@ -43,11 +43,8 @@ class QuestionAnswersTest {
   }
 
   @Test
-  fun initialAnswersSeedTheDraftAndKeepWhitespace() {
+  fun anAnswerThePromptCameWithKeepsItsWhitespace() {
     val q = prompt(choices = emptyList(), initial = AnswerValue.Single("  keep  "))
-    val drafts = QuestionAnswers.seed(listOf(q), emptyMap())
-    assertEquals(AnswerValue.Single("  keep  "), QuestionAnswers.resolve(q, drafts.getValue("q")))
-    assertEquals(drafts, QuestionAnswers.seed(listOf(q), drafts))
-    assertTrue(QuestionAnswers.seed(listOf(q.copy(allowsCustom = false)), emptyMap()).isEmpty())
+    assertEquals(AnswerValue.Single("  keep  "), QuestionAnswers.resolve(q, QuestionDraft(custom = "  keep  ")))
   }
 }

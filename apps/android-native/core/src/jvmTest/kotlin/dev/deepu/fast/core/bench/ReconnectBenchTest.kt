@@ -1,7 +1,6 @@
 package dev.deepu.fast.core.bench
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.engine.ConfigDigest
 import dev.deepu.fast.core.net.bool
 import dev.deepu.fast.core.net.string
@@ -256,17 +255,6 @@ class ReconnectBenchTest {
       }
     }
   }
-
-  private data class StaleReopenSample(
-    val paintMs: Double,
-    val liveMs: Double,
-    val cpuMs: Double,
-    val sqlMs: Double,
-    val sqlReads: Long,
-    val txBytes: Long,
-    val rxBytes: Long,
-    val allocKb: Double,
-  )
 
   private companion object {
     val NON_CLIENT =

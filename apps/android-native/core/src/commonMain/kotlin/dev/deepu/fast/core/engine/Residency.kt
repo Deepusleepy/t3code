@@ -3,6 +3,7 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.HistoryPage
+import dev.deepu.fast.core.domain.ItemRef
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.Page
@@ -36,55 +37,103 @@ internal object Residency {
 
   fun holdsHistory(state: ThreadState): Boolean = state.timeline.pages.size > 1
 
-  fun dropFarPage(state: ThreadState): ThreadState? {
+  fun dropFarPages(state: ThreadState, targetBytes: Long): ThreadState? {
     val pages = state.timeline.pages
-    if (pages.size < 2) return null
-    val far = pages[0]
-    val cursor = far.cursor ?: return null
-    val refs = far.refs
-    val droppedItems = HashSet<String>(refs.size * 2)
-    var droppedInherited: HashSet<String>? = null
-    var droppedMessages: HashSet<String>? = null
-    var droppedSubagents: HashSet<String>? = null
-    val ownThread = state.meta.id
-    for (index in refs.indices) {
-      val ref = refs[index]
-      val id = ref.item.value
-      if (!(ref.isLocal && ref.source == ownThread)) {
-        (droppedInherited ?: HashSet<String>().also { droppedInherited = it }).add(id)
-        continue
-      }
-      val item = state.items[id] ?: continue
-      if (awaitsUser(state, item)) return null
-      droppedItems.add(id)
-      when (item) {
-        is TurnItem.UserMessage -> (droppedMessages ?: HashSet<String>().also { droppedMessages = it }).add(item.messageId.value)
-        is TurnItem.AssistantMessage -> (droppedMessages ?: HashSet<String>().also { droppedMessages = it }).add(item.messageId.value)
-        is TurnItem.Subagent -> (droppedSubagents ?: HashSet<String>().also { droppedSubagents = it }).add(item.subagentId)
-        else -> Unit
-      }
+    if (pages.size < 2 || pages.first().cursor == null || protectsRequest(state, pages.first())) return null
+    var bytes = HeapCost.rawBytes(state)
+    if (HeapCost.withHeadroom(bytes) <= targetBytes) return null
+    val items = state.items.Removals()
+    val inherited = state.deps.inherited.Removals()
+    val messages = state.messages.Removals()
+    val subagents = state.deps.subagents.Removals()
+    var count = 0
+
+    fun removeMessage(id: String) {
+      val message = messages.remove(id) ?: return
+      bytes -= HeapCost.messageBytes(message) + HeapCost.removedRecordBytes(messages.remaining)
     }
-    val items = state.items.removeAll(droppedItems)
-    val inherited = if (droppedInherited == null) state.deps.inherited else state.deps.inherited.removeAll(droppedInherited)
-    val messages = if (droppedMessages == null) state.messages else state.messages.removeAll(droppedMessages)
-    val subagents = if (droppedSubagents == null) state.deps.subagents else state.deps.subagents.removeAll(droppedSubagents)
+
+    fun unsharedBytes(records: RecordMap<TurnItem>, dropped: RecordMap<TurnItem>.Removals): Long {
+      var extra = 0L
+      records.forEachEntry { id, item ->
+        val messageId = when (item) {
+          is TurnItem.UserMessage -> item.messageId.value
+          is TurnItem.AssistantMessage -> item.messageId.value
+          else -> return@forEachEntry
+        }
+        if (messageId in messages && id !in dropped) {
+          extra += HeapCost.itemBytes(item, RecordMap.empty()) - HeapCost.itemBytes(item, state.messages)
+        }
+      }
+      return extra
+    }
+
+    fun withinBudget(): Boolean {
+      if (HeapCost.withHeadroom(bytes) > targetBytes) return false
+      if (messages.remaining == state.messages.size) return true
+      val extra = unsharedBytes(state.items, items) + unsharedBytes(state.deps.inherited, inherited)
+      return HeapCost.withHeadroom(bytes + extra) <= targetBytes
+    }
+
+    while (count < pages.lastIndex) {
+      val page = pages[count]
+      if (count > 0 && (page.cursor == null || protectsRequest(state, page))) break
+      bytes -= HeapCost.pageBytes(page.size)
+      for (index in 0 until page.size) {
+        val id = page.itemIdAt(index)
+        if (!page.isLocalAt(index) || page.sourceAt(index) != state.meta.id.value) {
+          val item = inherited.remove(id) ?: continue
+          bytes -= HeapCost.itemBytes(item, state.messages) + HeapCost.removedRecordBytes(inherited.remaining)
+          continue
+        }
+        val item = items.remove(id) ?: continue
+        bytes -= HeapCost.itemBytes(item, state.messages) + HeapCost.removedRecordBytes(items.remaining)
+        when (item) {
+          is TurnItem.UserMessage -> removeMessage(item.messageId.value)
+          is TurnItem.AssistantMessage -> removeMessage(item.messageId.value)
+          is TurnItem.Subagent -> if (subagents.remove(item.subagentId) != null) {
+            bytes -= HeapCost.SUBAGENT_BYTES + HeapCost.removedRecordBytes(subagents.remaining)
+          }
+          else -> Unit
+        }
+      }
+      count++
+      if (withinBudget()) break
+    }
+    if (count == 0) return null
     return state.copy(
-      items = items,
-      messages = messages,
-      deps = state.deps.copy(subagents = subagents, inherited = inherited),
-      timeline = Timeline(cursor, LoadState.Idle, pages.subList(1, pages.size).toList(), state.timeline.gap),
+      items = items.build(),
+      messages = messages.build(),
+      deps = state.deps.copy(subagents = subagents.build(), inherited = inherited.build()),
+      timeline = Timeline(pages[count - 1].cursor, LoadState.Idle, pages.drop(count), state.timeline.gap),
     )
   }
 
+  private fun protectsRequest(state: ThreadState, page: Page): Boolean {
+    if (state.requests.isEmpty) return false
+    for (index in 0 until page.size) {
+      if (!page.isLocalAt(index) || page.sourceAt(index) != state.meta.id.value) continue
+      val item = state.items[page.itemIdAt(index)] ?: continue
+      if (awaitsUser(state, item)) return true
+    }
+    return false
+  }
+
   fun paintTail(state: ThreadState, rows: Int = PAINT_ROWS): ThreadState {
-    val all = state.timeline.refs()
+    val pages = state.timeline.pages
+    val size = pages.sumOf { it.size }
     if (
-      all.size <= rows && !state.timeline.isPartial && state.deps.attempts.isEmpty && state.deps.checkpoints.isEmpty && state.deps.plans.isEmpty &&
+      size <= rows && !state.timeline.isPartial && state.deps.attempts.isEmpty && state.deps.checkpoints.isEmpty && state.deps.plans.isEmpty &&
         state.runs.size <= rows && state.requests.isEmpty
     ) {
       return state
     }
-    val tail = if (all.size <= rows) all else all.subList(all.size - rows, all.size).toList()
+    val tail = ArrayList<ItemRef>(minOf(size, rows))
+    var skip = (size - rows).coerceAtLeast(0)
+    for (page in pages) {
+      for (index in skip until page.size) tail.add(page.refs[index])
+      skip = (skip - page.size).coerceAtLeast(0)
+    }
     val items = LinkedHashMap<String, TurnItem>(tail.size * 2)
     val inherited = LinkedHashMap<String, TurnItem>()
     val messages = LinkedHashMap<String, Message>()

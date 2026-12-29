@@ -37,7 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
@@ -50,13 +52,16 @@ import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+private const val START_WITHIN_MS = 5_000L
 
 fun canScan(context: Context): Boolean = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
 
 /** Looks for a pairing QR code. [onText] gives why a code it read is no pairing code, or null once one is taken. */
 @Composable
-fun ScanPane(onText: (String) -> String?, onClose: () -> Unit) {
+fun ScanPane(onText: (String) -> String?, onType: () -> Unit, onClose: () -> Unit) {
   val theme = Fast.theme
   val context = LocalContext.current
   val activity = LocalActivity.current
@@ -88,7 +93,7 @@ fun ScanPane(onText: (String) -> String?, onClose: () -> Unit) {
       contentAlignment = Alignment.Center,
     ) {
       if (allowed) {
-        if (resumed) Scanner(onText, onClose)
+        if (resumed) Scanner(onText, onType)
       } else if (asked) {
         EmptyState("The camera is off for this app", "Allow it to scan the code, or type the address and code instead.", Modifier.verticalScroll(rememberScrollState())) {
           Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
@@ -97,7 +102,7 @@ fun ScanPane(onText: (String) -> String?, onClose: () -> Unit) {
             } else {
               FastButton("Allow camera", ButtonTone.Primary, onClick = { permission.launch(Manifest.permission.CAMERA) })
             }
-            FastButton("Type it instead", ButtonTone.Secondary, onClick = onClose)
+            FastButton("Type it instead", ButtonTone.Secondary, onClick = onType)
           }
         }
       }
@@ -111,7 +116,7 @@ private fun openAppSettings(activity: Activity) =
   activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
 
 @Composable
-private fun Scanner(onText: (String) -> String?, onClose: () -> Unit) {
+private fun Scanner(onText: (String) -> String?, onType: () -> Unit) {
   val theme = Fast.theme
   val context = LocalContext.current
   val currentOnText by rememberUpdatedState(onText)
@@ -136,20 +141,28 @@ private fun Scanner(onText: (String) -> String?, onClose: () -> Unit) {
     EmptyState("The camera could not start", "Another app may be using it. Try again, or type the address and code instead.", Modifier.verticalScroll(rememberScrollState())) {
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
         FastButton("Try again", ButtonTone.Primary, onClick = { tries++ })
-        FastButton("Type it instead", ButtonTone.Secondary, onClick = onClose)
+        FastButton("Type it instead", ButtonTone.Secondary, onClick = onType)
       }
     }
     return
   }
   val shown = camera ?: return
+  val view = LocalView.current
+  var started by remember(shown, tries) { mutableStateOf(false) }
+  LaunchedEffect(shown, tries) {
+    delay(START_WITHIN_MS)
+    if (!started) failed = true
+  }
   val displayDegrees = remember(LocalConfiguration.current) { (context.display?.rotation ?: 0) * 90 }
   Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.cardGap)) {
     key(shown, tries) {
       AndroidExternalSurface(
-        Modifier.weight(1f, fill = false).aspectRatio(shown.aspect(displayDegrees)).semantics { contentDescription = "Camera" },
+        // A SurfaceView makes its surface just before a frame is drawn, and nothing else on this still screen asks for one.
+        Modifier.weight(1f, fill = false).aspectRatio(shown.aspect(displayDegrees)).onPlaced { view.postInvalidateOnAnimation() }.semantics { contentDescription = "Camera" },
         surfaceSize = IntSize(shown.frame.width, shown.frame.height),
       ) {
         onSurface { surface, _, _ ->
+          started = true
           try {
             shown.watch(surface) { text ->
               refusal = currentOnText(text)
@@ -164,7 +177,7 @@ private fun Scanner(onText: (String) -> String?, onClose: () -> Unit) {
       }
     }
     Txt(
-      refusal ?: "Point the camera at the code in Settings › Sharing & access on the host, or the one t3 pair prints.",
+      refusal ?: "Point the camera at the QR code on your computer.",
       theme.type.footnote,
       if (refusal != null) theme.colors.dangerForeground else theme.colors.foregroundMuted,
       Modifier.padding(horizontal = theme.space.gutter).padding(bottom = theme.space.gutter),

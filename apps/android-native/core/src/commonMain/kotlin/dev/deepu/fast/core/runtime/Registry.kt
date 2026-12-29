@@ -18,7 +18,7 @@ import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageService
-import dev.deepu.fast.core.attach.ImageSlot
+import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
@@ -33,6 +33,7 @@ import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.allows
 import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.engine.AheadLane
 import dev.deepu.fast.core.engine.CacheFeed
 import dev.deepu.fast.core.engine.ConfigMemory
 import dev.deepu.fast.core.engine.EngineConfig
@@ -41,7 +42,6 @@ import dev.deepu.fast.core.engine.HostRoutes
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
-import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.facts.FactsFeed
 import dev.deepu.fast.core.facts.HostFacts
@@ -52,13 +52,21 @@ import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.newthread.EndedNewThread
+import dev.deepu.fast.core.newthread.LaunchDraft
+import dev.deepu.fast.core.newthread.LaunchStore
 import dev.deepu.fast.core.newthread.Launcher
 import dev.deepu.fast.core.newthread.NewThreadHandle
+import dev.deepu.fast.core.newthread.Shared
+import dev.deepu.fast.core.newthread.UnsentThread
 import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.persist.CredentialRef
+import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.StoredLaunchDraft
+import dev.deepu.fast.core.persist.StoredLaunchLast
 import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.persist.StoredShare
 import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
@@ -182,11 +190,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private var observing = false
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
   private val networkAvailable = AtomicBoolean(true)
+  private val isMetered = AtomicBoolean(true)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
   private val vault = PairedVault(platform.vault, platform.proofKeys)
   private val http by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { EnvironmentHttp(PairingTransport(platform.http)) }
   internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
+  private val ahead = AheadLane(platform.elapsedMs, platform.ahead, platform.receivedBytes)
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
   private val inbox = AtomicReference(Inbox.empty())
@@ -216,6 +226,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   private fun firstPinKey(): String? = engines.mapNotNull { it.hostThreads.firstPinKey() }.minOrNull()
+
+  private val unsentThreads = MutableStateFlow<List<UnsentThread>>(emptyList())
+  override val unsent: StateFlow<List<UnsentThread>> = unsentThreads.asStateFlow()
 
   private val answers = ChildAnswers(scope, platform.newId) { env -> hosts.value.byEnv[env]?.engine?.takeIf { startups.value is Startup.Ready } }
 
@@ -315,6 +328,20 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in hosts.value.byEnv.values) host.engine?.networkChanged()
   }
 
+  override fun metered(metered: Boolean) {
+    isMetered.store(metered)
+    ahead.metered(metered)
+    for (host in hosts.value.byEnv.values) host.engine?.networkKnown()
+  }
+
+  /** The screen shows either one host's thread or the list, which holds every host. A lost host is looked for only with its thread open. */
+  override fun touched() {
+    ahead.touched()
+    val known = hosts.value.byEnv.values
+    val isThreadOpen = known.any { it.engine?.isWatched == true }
+    for (host in known) host.engine?.let { if (!isThreadOpen || it.isWatched) it.touched() }
+  }
+
   override fun trimMemory(pressure: MemoryPressure) {
     stores.load()?.filesOrNull()?.trim(folders = pressure == MemoryPressure.Low)
     for (host in hosts.value.byEnv.values) {
@@ -377,9 +404,18 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun dismissAnswer(answer: ChildAnswer) = answers.dismiss(answer)
 
-  override fun newThread(): NewThreadHandle {
-    if (startups.value !is Startup.Ready) return EndedNewThread()
-    return stores.load()?.launcher?.open() ?: EndedNewThread()
+  private fun launcher(): Launcher? = if (startups.value is Startup.Ready) stores.load()?.launcher else null
+
+  override fun newThread(draft: String?): NewThreadHandle = launcher()?.open(draft) ?: EndedNewThread(draft.orEmpty())
+
+  override suspend fun share(id: String, text: String, images: List<ImageSource>, into: String?): Shared? = launcher()?.share(id, text, images, into)
+
+  override fun startAgain(draft: String): Boolean = launcher()?.startAgain(draft) == true
+
+  override fun throwAway(draft: String): Boolean = launcher()?.throwAway(draft) == true
+
+  override fun bringBack(draft: String) {
+    launcher()?.bringBack(draft)
   }
 
   override fun prefetch(ref: ThreadRef) {
@@ -515,53 +551,35 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         startups.value = Startup.Failed(StartupFailure.StorageUnopenable)
         return
       }
-    val readAtOpen = storage.takeOperationsReadAtOpen()
-    val factsAtOpen = storage.takeFactsReadAtOpen()
-    val configCachesAtOpen = storage.takeConfigCachesReadAtOpen()
-    val read =
-      try {
-        storage.user.registrations()
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Throwable) {
-        platform.onError(failure)
-        null
-      }
-    val registrations = read.orEmpty()
-    val kept = storage.takeThreadActionsReadAtOpen().mapNotNull { blob -> guarded { KeptActions.decode(blob) } }
+    val stored = storage.takeStartup()
+    val launches = stored.launchDrafts
+    val lastLaunch = stored.launchLast
+    val kept = stored.threadActions.mapNotNull { blob -> guarded { KeptActions.decode(blob) } }
     if (kept.isNotEmpty()) threadActions.value.restore(kept)
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
     val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError)
-    followUps.value = if (storage.queuesFollowUpsAtOpen) FollowUp.Queue else FollowUp.Steer
+    followUps.value = if (stored.queuesFollowUps) FollowUp.Queue else FollowUp.Steer
     stores.store(
-      Stores(storage, drafts, QueuedEdits(storage.queuedEditsAtOpen, storage.user::keepQueuedEdit, storesScope, platform.bounds.draftSaveMs, platform.onError), feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
+      Stores(storage, drafts, QueuedEdits(stored.queuedEdits, storage.user::keepQueuedEdit, storesScope, platform.bounds.draftSaveMs, platform.onError), feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
         Launcher(
-          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim, clears -> storage.user.saveLaunchDraft(draft, claim, clears) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
-          platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
+          storesScope, launches, lastLaunch?.takeIf { last -> stores.load()?.forgotten.orEmpty().none { it.value == last.environment } }, hosts.value.byEnv.keys, launchStore(storage.user), ::port, environments, facts,
+          { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
     )
     val installed =
-      when (registrations.size) {
-        0 -> emptyList()
-        1 -> {
-          val reg = registrations[0]
-          val env = reg.owner.env
-          listOf(install(reg, storage, feed, readAtOpen[env], configCachesAtOpen[env], env in factsAtOpen))
-        }
-        else ->
-          registrations.map { registration ->
-            val env = registration.owner.env
-            scope.async { install(registration, storage, feed, readAtOpen[env], configCachesAtOpen[env], env in factsAtOpen) }
-          }.awaitAll()
-      }
+      stored.registrations.map { registration ->
+        val env = registration.owner.env
+        scope.async { install(registration, storage, feed, stored.operations[env], stored.configCaches[env], env in stored.facts) }
+      }.awaitAll()
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
+    if (launches.isNotEmpty()) stores.load()?.launcher
     startups.value = Startup.Ready
     startObserving()
-    for (host in installed) begin(host, storage, factsAtOpen, firstFrame)
+    for (host in installed) begin(host, storage, stored.facts, firstFrame)
     for (env in kept.mapTo(LinkedHashSet()) { it.ref.environmentId }) threadActions.value.resume(env)
     storesScope.launch {
       warm.join()
@@ -614,6 +632,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             operationsReadAtOpen = readAtOpen,
             grant = grant,
             network = networkAvailable::load,
+            metered = isMetered::load,
+            screenOn = platform.screenOn,
+            ahead = ahead,
             uploader = images?.uploader(env) ?: Uploader.NONE,
             threadsChanged = { listNews.trySend(Unit) },
             patches = actionsState.value.listPatches(env),
@@ -758,17 +779,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private suspend fun forgotten(env: EnvironmentId): ForgetResult {
     val held = stores.load() ?: return ForgetResult.Failed
-    val seen = environments.value
-    var launcher = held.launcherOrNull()
-    var holdsImages = false
-    var leaving: Launcher.Leaving? = null
-    launcher?.stay(env)
+    val launcher = held.launcherOrNull()
+    var leaving = emptyList<LaunchDraft.Leaving>()
     try {
       hosts.value.byEnv[env]?.engine?.close()
-      holdsImages = LAUNCH_SLOTS.any { held.storage.user.images(it).isNotEmpty() }
-      if (launcher == null && (holdsImages || held.storage.launchDraftAtOpen != null)) launcher = held.launcher
-      leaving = launcher?.leaving(env, holdsImages, seen)
-      held.storage.forgetHost(env, leaving?.stored) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
+      leaving = launcher?.leaving(env).orEmpty()
+      held.storage.forgetHost(env, leaving.map { it.stored }) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
@@ -778,7 +794,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
     held.forgotten += env
     for (slot in held.drafts.close(env)) slot.end()
-    launcher?.hostGone(env, holdsImages, leaving, seen)
+    launcher?.hostGone(env, leaving)
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     answers.hostGone(env)
     held.edits.hostGone(env)
@@ -803,6 +819,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           }
           answers.clear()
           swap(emptyMap())
+          unsentThreads.value = emptyList()
           held.storage.fullReset(platform.fileExists, platform.blobs, platform.onError)
         } finally {
           held.job.cancel()
@@ -819,6 +836,21 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, vault, platform.blobs, platform.onError)
+
+  private fun launchStore(user: UserStore): LaunchStore =
+    object : LaunchStore {
+      override suspend fun save(draft: StoredLaunchDraft, shares: Set<String>) = user.saveLaunchDraft(draft, shares)
+
+      override suspend fun shared(id: String): StoredShare? = user.shared(id)
+
+      override suspend fun saveLast(last: StoredLaunchLast) = user.saveLaunchLast(last)
+
+      override suspend fun markThrown(draft: String, thrown: Boolean) = user.markThrown(draft, thrown)
+
+      override suspend fun drop(draft: String) = user.dropLaunchDraft(draft)
+
+      override suspend fun launched(draft: String, claim: LaunchClaim?, rest: StoredLaunchDraft): Int = user.launched(draft, claim, rest)
+    }
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
@@ -856,7 +888,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
 
   private companion object {
-    val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
     fun model(host: Host, link: LinkState?): EnvironmentModel {
       val session = host.auth?.session ?: SessionModel.Renewing
       val routes = host.routes?.model?.value

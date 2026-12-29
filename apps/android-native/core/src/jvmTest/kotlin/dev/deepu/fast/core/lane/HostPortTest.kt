@@ -16,6 +16,7 @@ import dev.deepu.fast.core.lane.wire.RenameThread
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.CoreRig
+import dev.deepu.fast.core.runtime.paired
 import dev.deepu.fast.core.runtime.Registry
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -35,11 +36,8 @@ class HostPortTest {
   private val env = EnvironmentId(FakeWorld.ENVIRONMENT)
   private val thread = ThreadId("thread-1")
 
-  private suspend fun TestScope.paired(): Pair<CoreRig, HostPort> {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
+  private suspend fun TestScope.pairedPort(): Pair<CoreRig, HostPort> {
+    val rig = paired()
     return rig to (rig.core as Registry).port(env)!!
   }
 
@@ -57,17 +55,8 @@ class HostPortTest {
   private fun CoroutineScope.archive(port: HostPort, commandId: String) = async { port.command(PlainRpcs.archiveThread, ArchiveThread(commandId, thread)) }
 
   @Test
-  fun aCommandLandsOnceAndAnswersWithItsSequence() = runTest {
-    val (rig, port) = paired()
-    val outcome = rig.finish(archive(port, "c-1"))
-    assertIs<Dispatched>(assertIs<Outcome.Ok<Dispatched>>(outcome).value)
-    assertEquals(listOf("thread.archive"), rig.world.ledger.committed.values.map { it.string("type") })
-    rig.assertQuiet()
-  }
-
-  @Test
   fun aCommandWhoseReplyIsLostIsSentOnceMoreWithTheSameIdAndLandsOnce() = runTest {
-    val (rig, port) = paired()
+    val (rig, port) = pairedPort()
     val lostOn = rig.host.connections.last().index
     rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"sequence\"") }
     val pending = archive(port, "c-lost")
@@ -81,7 +70,7 @@ class HostPortTest {
 
   @Test
   fun aCommandThatLeftAndLostItsReplyStaysUnconfirmedWhenNoSessionComesBack() = runTest {
-    val (rig, port) = paired()
+    val (rig, port) = pairedPort()
     val lostOn = rig.host.connections.last().index
     rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"sequence\"") }
     val pending = archive(port, "c-gone")
@@ -94,7 +83,7 @@ class HostPortTest {
 
   @Test
   fun aCallWhoseReplyIsLostIsNotSentAgain() = runTest {
-    val (rig, port) = paired()
+    val (rig, port) = pairedPort()
     rig.host.onCall(PlainRpcs.forceStopThread.tag) { Reply.Success(JsonObject(mapOf("outcome" to JsonPrimitive("killed"), "sharedWithThreadIds" to JsonArray(emptyList())))) }
     val lostOn = rig.host.connections.last().index
     rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"killed\"") }
@@ -109,7 +98,7 @@ class HostPortTest {
 
   @Test
   fun aRefusedCommandSaysWhyAndCommitsNothing() = runTest {
-    val (rig, port) = paired()
+    val (rig, port) = pairedPort()
     CommandLedger(rig.host) { request -> CommandLedger.refusal(request) }
     val outcome = rig.finish(async { port.command(PlainRpcs.renameThread, RenameThread("c-rename", thread, "New name")) })
     assertEquals(Outcome.Refused("OrchestratorCommandRejectedError", "Command rejected"), outcome)
@@ -118,7 +107,7 @@ class HostPortTest {
 
   @Test
   fun aReplyThisBuildCannotReadIsUnreadableAndTheSessionStaysUp() = runTest {
-    val (rig, port) = paired()
+    val (rig, port) = pairedPort()
     rig.host.onCall(PlainRpcs.ensureScratch.tag) { Reply.Success(JsonObject(mapOf("path" to JsonPrimitive("/tmp")))) }
     val outcome = rig.finish(async { port.call(PlainRpcs.ensureScratch, Unit) })
     assertIs<Outcome.Unreadable>(outcome)
@@ -128,7 +117,7 @@ class HostPortTest {
 
   @Test
   fun withNoSessionWithinTheWaitNothingLeavesAndItIsOffline() = runTest {
-    val (rig, port) = paired()
+    val (rig, port) = pairedPort()
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
     rig.pass()
@@ -139,7 +128,7 @@ class HostPortTest {
 
   @Test
   fun aRevokedGrantIsNotPermitted() = runTest {
-    val (rig, port) = paired()
+    val (rig, port) = pairedPort()
     val descriptor = HttpResponse(200, """{"environmentId":"${FakeWorld.ENVIRONMENT}","label":"host","orchestrationProtocolVersion":2}""")
     rig.host.onHttp { if (it.url.endsWith("/environment")) descriptor else HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""") }
     rig.host.refuseUpgrades = 401

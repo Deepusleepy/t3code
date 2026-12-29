@@ -58,7 +58,7 @@ internal object ThreadGate {
 
   private fun refused(refusal: Refusal): GateAnswer =
     when (refusal) {
-      Refusal.NotCurrent -> NOT_CURRENT
+      Refusal.Offline, Refusal.NotCurrent -> NOT_CURRENT
       Refusal.Forbidden -> DENIED
       else -> GateAnswer.Over(checkNotNull(over(refusal)) { "$refusal is the runtime's to give, never a thread's" })
     }
@@ -76,6 +76,6 @@ internal object ThreadGate {
       Refusal.NothingHeld -> OverReason.NothingHeld
       Refusal.NotQueued -> OverReason.NotQueued
       Refusal.AgentBusy -> OverReason.AgentBusy
-      Refusal.NotCurrent, Refusal.Forbidden, Refusal.Unpaired, Refusal.StaleDraft, Refusal.Storage, Refusal.EarlierAnswer -> null
+      Refusal.Offline, Refusal.NotCurrent, Refusal.Forbidden, Refusal.Unpaired, Refusal.StaleDraft, Refusal.Storage, Refusal.EarlierAnswer -> null
     }
 }

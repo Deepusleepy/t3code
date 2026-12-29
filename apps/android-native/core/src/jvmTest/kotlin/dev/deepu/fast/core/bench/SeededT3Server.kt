@@ -40,12 +40,9 @@ data class ServerStats(
   val getTurnItemCalls: Long,
   val ackFrames: Long,
   val pingFrames: Long,
-  val interruptFrames: Long,
   val rawDecodedWsTxBytes: Long,
   val rawDecodedHttpTxBytes: Long,
-  val compressedWsTxBytes: Long,
   val wsTxFrameHeaderBytes: Long,
-  val deflateNegotiatedCount: Long,
   val configRpcs: Long,
   val configTxBytes: Long,
   val configRxBytes: Long,
@@ -68,6 +65,8 @@ private fun frameBytes(payloadSize: Int, masked: Boolean): Long =
 class SeededT3Server(
   @Volatile var simulateHostLatency: Boolean = false,
   val environmentId: String = "env-bench-1",
+  /** How long the host works on a whole thread before it answers. Null keeps the calibrated default for the forms asked for. */
+  private val threadSnapshotMs: Long? = null,
 ) : AutoCloseable {
   private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
   val port: Int = serverSocket.localPort
@@ -85,27 +84,25 @@ class SeededT3Server(
     val send: (List<JsonElement>) -> Unit,
   )
 
-  private val wsUpgrades = AtomicLong(0)
-  private val httpRequests = AtomicLong(0)
-  private val subscribeShellCalls = AtomicLong(0)
-  private val subscribeThreadCalls = AtomicLong(0)
-  private val dispatchCommandCalls = AtomicLong(0)
-  private val getOlderSettledCalls = AtomicLong(0)
-  private val getTurnItemCalls = AtomicLong(0)
-  private val ackFrames = AtomicLong(0)
-  private val pingFrames = AtomicLong(0)
-  private val interruptFrames = AtomicLong(0)
-  private val rawDecodedWsTxBytes = AtomicLong(0)
-  private val rawDecodedHttpTxBytes = AtomicLong(0)
-  private val compressedWsTxBytes = AtomicLong(0)
-  private val wsTxFrameHeaderBytes = AtomicLong(0)
-  private val deflateNegotiatedCount = AtomicLong(0)
-  private val configRpcs = AtomicLong(0)
-  private val configTxBytes = AtomicLong(0)
-  private val configRxBytes = AtomicLong(0)
-  private val configDecodedBytes = AtomicLong(0)
-  private val visitCommands = AtomicLong(0)
-  private val chunkFrames = AtomicLong(0)
+  private val counters = ArrayList<AtomicLong>()
+  private val wsUpgrades = counter()
+  private val httpRequests = counter()
+  private val subscribeShellCalls = counter()
+  private val subscribeThreadCalls = counter()
+  private val dispatchCommandCalls = counter()
+  private val getOlderSettledCalls = counter()
+  private val getTurnItemCalls = counter()
+  private val ackFrames = counter()
+  private val pingFrames = counter()
+  private val rawDecodedWsTxBytes = counter()
+  private val rawDecodedHttpTxBytes = counter()
+  private val wsTxFrameHeaderBytes = counter()
+  private val configRpcs = counter()
+  private val configTxBytes = counter()
+  private val configRxBytes = counter()
+  private val configDecodedBytes = counter()
+  private val visitCommands = counter()
+  private val chunkFrames = counter()
   private val streamChunks = ConcurrentHashMap<String, AtomicLong>()
   private val streamAcks = ConcurrentHashMap<String, AtomicLong>()
   private val streamTags = ConcurrentHashMap<String, String>()
@@ -201,38 +198,20 @@ class SeededT3Server(
     return ackFrames.get() >= expected
   }
 
-  fun awaitIdle(quietMs: Long = 250) {
+  fun awaitIdle(quietMs: Long = 250, waitForDisconnect: Boolean = false) {
     val deadline = System.nanoTime() + 15_000_000_000L
-    while (framesInHand.get() > 0 || System.nanoTime() - lastFrameAtNs < quietMs * 1_000_000) {
-      check(System.nanoTime() < deadline) { "the server is still busy: ${framesInHand.get()} frames in hand" }
+    while (framesInHand.get() > 0 || (waitForDisconnect && socketIds.get() != closedSockets.size.toLong()) || System.nanoTime() - lastFrameAtNs < quietMs * 1_000_000) {
+      check(System.nanoTime() < deadline) { "the server is still busy: ${framesInHand.get()} frames in hand, ${socketIds.get() - closedSockets.size} open sockets" }
       Thread.sleep(5)
     }
   }
 
+  private fun counter() = AtomicLong(0).also(counters::add)
+
   fun resetStats() {
     acksAtReset = streamAcks.values.sumOf { it.get() }
     inFlightAtReset = inFlightAtInterrupt()
-    wsUpgrades.set(0)
-    httpRequests.set(0)
-    subscribeShellCalls.set(0)
-    subscribeThreadCalls.set(0)
-    dispatchCommandCalls.set(0)
-    getOlderSettledCalls.set(0)
-    getTurnItemCalls.set(0)
-    ackFrames.set(0)
-    pingFrames.set(0)
-    interruptFrames.set(0)
-    rawDecodedWsTxBytes.set(0)
-    rawDecodedHttpTxBytes.set(0)
-    compressedWsTxBytes.set(0)
-    wsTxFrameHeaderBytes.set(0)
-    deflateNegotiatedCount.set(0)
-    configRpcs.set(0)
-    configTxBytes.set(0)
-    configRxBytes.set(0)
-    configDecodedBytes.set(0)
-    visitCommands.set(0)
-    chunkFrames.set(0)
+    counters.forEach { it.set(0) }
     windowsSinceReset.clear()
     subscribes.clear()
   }
@@ -248,12 +227,9 @@ class SeededT3Server(
       getTurnItemCalls = getTurnItemCalls.get(),
       ackFrames = ackFrames.get(),
       pingFrames = pingFrames.get(),
-      interruptFrames = interruptFrames.get(),
       rawDecodedWsTxBytes = rawDecodedWsTxBytes.get(),
       rawDecodedHttpTxBytes = rawDecodedHttpTxBytes.get(),
-      compressedWsTxBytes = compressedWsTxBytes.get(),
       wsTxFrameHeaderBytes = wsTxFrameHeaderBytes.get(),
-      deflateNegotiatedCount = deflateNegotiatedCount.get(),
       configRpcs = configRpcs.get(),
       configTxBytes = configTxBytes.get(),
       configRxBytes = configRxBytes.get(),
@@ -334,62 +310,47 @@ class SeededT3Server(
       for (turn in 0 until turns) {
         val runIdx = t.runs.size + 1
         val runId = "$threadId-run-$runIdx"
-        val ts = isoAt(1_765_800_000_000L + (++appSequence) * 1000L)
+        val ts = isoAt(1_765_800_000_000L + (appSequence + 1) * 1000L)
         val runStatus = if (addApproval && turn == turns - 1) "waiting" else "completed"
         val run = makeRun(runId, t.id, runIdx.toLong(), runStatus, ts, "$threadId-um-$runIdx")
         t.runs.add(run)
-        t.sequence = appSequence
-        t.eventLog.add(appSequence to wrapEvent(appSequence, "run.created", t.id, ts, run))
+        log(t, "run.created", ts, run)
 
         val userMsgId = "$threadId-um-$runIdx"
         val userText = "Follow up turn $turn for $sentinel"
         val userMsg = makeMessage(userMsgId, t.id, runId, "user", userText, false, ts)
         t.messages.add(userMsg)
-        appSequence++
-        t.sequence = appSequence
-        t.eventLog.add(appSequence to wrapEvent(appSequence, "message.updated", t.id, ts, userMsg))
+        log(t, "message.updated", ts, userMsg)
 
         val userItem = makeUserItem("$threadId-ui-$runIdx", t.id, runId, userMsgId, userText, ord++, ts)
         t.turnItems.add(userItem)
-        appSequence++
-        t.sequence = appSequence
-        t.eventLog.add(appSequence to wrapEvent(appSequence, "turn-item.updated", t.id, ts, userItem))
+        log(t, "turn-item.updated", ts, userItem)
 
         for (k in 0 until toolsPerTurn) {
           val cmdItem = makeCommandItem("$threadId-cmd-$runIdx-$k", t.id, runId, "rg -n 'pattern_$k' apps/server/src", ord++, ts)
           t.turnItems.add(cmdItem)
-          appSequence++
-          t.sequence = appSequence
-          t.eventLog.add(appSequence to wrapEvent(appSequence, "turn-item.updated", t.id, ts, cmdItem))
+          log(t, "turn-item.updated", ts, cmdItem)
         }
 
         if (addApproval && turn == turns - 1) {
           val reqId = "$threadId-req-$runIdx"
           val req = makeApprovalRequest(reqId, t.id, runId, ts)
           t.runtimeRequests.add(req)
-          appSequence++
-          t.sequence = appSequence
-          t.eventLog.add(appSequence to wrapEvent(appSequence, "runtime-request.updated", t.id, ts, req))
+          log(t, "runtime-request.updated", ts, req)
 
           val reqItem = makeApprovalItem("$threadId-req-item-$runIdx", t.id, runId, reqId, ord++, ts)
           t.turnItems.add(reqItem)
-          appSequence++
-          t.sequence = appSequence
-          t.eventLog.add(appSequence to wrapEvent(appSequence, "turn-item.updated", t.id, ts, reqItem))
+          log(t, "turn-item.updated", ts, reqItem)
         } else {
           val asstMsgId = "$threadId-am-$runIdx"
           val asstText = if (turn == turns - 1) "Completed analysis for $sentinel. Verified all invariants and updated state." else "Step $turn done for $sentinel."
           val asstMsg = makeMessage(asstMsgId, t.id, runId, "assistant", asstText, false, ts)
           t.messages.add(asstMsg)
-          appSequence++
-          t.sequence = appSequence
-          t.eventLog.add(appSequence to wrapEvent(appSequence, "message.updated", t.id, ts, asstMsg))
+          log(t, "message.updated", ts, asstMsg)
 
           val asstItem = makeAssistantItem("$threadId-ai-$runIdx", t.id, runId, asstMsgId, asstText, ord++, ts)
           t.turnItems.add(asstItem)
-          appSequence++
-          t.sequence = appSequence
-          t.eventLog.add(appSequence to wrapEvent(appSequence, "turn-item.updated", t.id, ts, asstItem))
+          log(t, "turn-item.updated", ts, asstItem)
         }
         t.updatedAt = ts
       }
@@ -473,10 +434,14 @@ class SeededT3Server(
     return AutoCloseable { activeThreadStreams.remove(stream) }
   }
 
+  /** Every thread a client marked as read since the server started. */
+  internal val visited: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
   internal fun recordVisit(command: JsonObject) {
     val threadId = command.string("threadId") ?: return
     val visitedAt = command.string("visitedAt") ?: return
     synchronized(this) {
+      visited += threadId
       val t = threadData[threadId]
       val row = activeThreads[threadId]
       if (row != null && (row.string("lastVisitedAt") ?: "") < visitedAt) {
@@ -596,12 +561,6 @@ class SeededT3Server(
       push(t, t.eventLog.takeLast(3).map { it.second }, t.eventLog.takeLast(3).map { it.second })
     }
 
-    private fun log(t: SeededThread, type: String, at: String, payload: JsonObject) {
-      val sequence = ++appSequence
-      t.sequence = sequence
-      t.eventLog.add(sequence to wrapEvent(sequence, type, t.id, at, payload))
-    }
-
     private fun push(t: SeededThread, whole: List<JsonElement>, deltas: List<JsonElement>) {
       for (sub in activeThreadStreams) {
         if (sub.threadId != t.id) continue
@@ -609,6 +568,12 @@ class SeededT3Server(
         runCatching { sub.send(values) }
       }
     }
+  }
+
+  private fun log(t: SeededThread, type: String, at: String, payload: JsonObject) {
+    val sequence = ++appSequence
+    t.sequence = sequence
+    t.eventLog.add(sequence to wrapEvent(sequence, type, t.id, at, payload))
   }
 
   private fun seedHeavyDataset() {
@@ -959,7 +924,6 @@ class SeededT3Server(
     val key = headers["sec-websocket-key"] ?: return
     val accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()))
     val wantDeflate = headers["sec-websocket-extensions"]?.contains("permessage-deflate", ignoreCase = true) == true
-    if (wantDeflate) deflateNegotiatedCount.incrementAndGet()
 
     val resp =
       buildString {
@@ -974,13 +938,15 @@ class SeededT3Server(
     output.flush()
 
     val socketId = socketIds.incrementAndGet()
-    socketWindows[socketId] = parseQuery(target.substringAfter('?', "")).get("ackWindow")?.toIntOrNull() ?: 1
+    val asked = parseQuery(target.substringAfter('?', ""))
+    socketWindows[socketId] = asked["ackWindow"]?.toIntOrNull() ?: 1
+    val partChars = if (asked["frameParts"] == "1") FRAME_PART_CHARS else Int.MAX_VALUE
     windowsSinceReset.add(socketWindows.getValue(socketId))
     val writeLock = Any()
     val deflater = if (wantDeflate) Deflater(Deflater.DEFAULT_COMPRESSION, true) else null
     val inflater = if (wantDeflate) Inflater(true) else null
 
-    fun sendWsText(text: String): Long {
+    fun sendMessage(text: String): Long {
       val raw = text.toByteArray(Charsets.UTF_8)
       rawDecodedWsTxBytes.addAndGet(raw.size.toLong())
       synchronized(writeLock) {
@@ -989,11 +955,16 @@ class SeededT3Server(
           if (compress) {
             deflateMessage(deflater!!, raw)
           } else raw
-        compressedWsTxBytes.addAndGet(payload.size.toLong())
         writeWsFrame(output, opcode = 0x1, rsv1 = compress, payload = payload)
         return frameBytes(payload.size, masked = false)
       }
     }
+
+    fun sendWsText(text: String): Long =
+      synchronized(writeLock) {
+        val parts = text.chunked(partChars)
+        parts.withIndex().sumOf { (index, part) -> sendMessage(if (index < parts.lastIndex) "\u001e$part" else part) }
+      }
 
     fun chunkFrame(requestId: String, values: List<JsonElement>): String =
       JsonObject(
@@ -1064,7 +1035,6 @@ class SeededT3Server(
                     frame.string("requestId")?.let { streamAcks.computeIfAbsent("$socketId/$it") { AtomicLong(0) }.incrementAndGet() }
                   }
                   "Interrupt" -> {
-                    interruptFrames.incrementAndGet()
                     val targetId = frame.string("requestId")
                     if (targetId != null) {
                       interruptedStreams.add("$socketId/$targetId")
@@ -1184,7 +1154,7 @@ class SeededT3Server(
           val touched = LinkedHashMap<String, Long>()
           for ((seq, tid) in shellChangeLog) if (seq > afterSeq) touched[tid] = seq
           val vals = ArrayList<JsonElement>()
-          for ((tid, seq) in touched) {
+          for ((tid, seq) in touched.entries.sortedBy { it.value }) {
             val row = activeThreads[tid] ?: continue
             val item =
               JsonObject(
@@ -1364,7 +1334,7 @@ class SeededT3Server(
       }
 
       if (simulateHostLatency) {
-        preciseSleepMs(if (acceptDeferredWork && acceptDeferredTurns) 22 else 110)
+        preciseSleepMs(threadSnapshotMs ?: if (acceptDeferredWork && acceptDeferredTurns) 22 else 110)
       }
 
       val allItems = t.turnItems
@@ -1406,18 +1376,7 @@ class SeededT3Server(
           compactedItems.map { dedupeItemBody(it, msgTextById, subById) }
         } else compactedItems
 
-      val visibleRows =
-        finalItems.mapIndexed { idx, item ->
-          JsonObject(
-            mapOf(
-              "position" to JsonPrimitive(idx),
-              "visibility" to JsonPrimitive("local"),
-              "sourceThreadId" to JsonPrimitive(t.id),
-              "sourceItemId" to JsonPrimitive(item.string("id")!!),
-              "item" to item,
-            )
-          )
-        }
+      val visibleRows = visibleRows(t.id, finalItems)
 
       val turnItemsOut = if (acceptCompactTurnItems) emptyList<JsonObject>() else finalItems
 
@@ -1558,18 +1517,7 @@ class SeededT3Server(
         val subs = (if (compactItemBodies) t.subagents.map(::compactSubagentRecord) else t.subagents).filter { it.string("id") in subIds }
         val subById = subs.associateBy { it.string("id")!! }
         val finalItems = if (dedupeBodies) compacted.map { dedupeItemBody(it, emptyMap(), subById) } else compacted
-        val rows =
-          finalItems.mapIndexed { idx, item ->
-            JsonObject(
-              mapOf(
-                "position" to JsonPrimitive(idx),
-                "visibility" to JsonPrimitive("local"),
-                "sourceThreadId" to JsonPrimitive(t.id),
-                "sourceItemId" to JsonPrimitive(item.string("id")!!),
-                "item" to item,
-              )
-            )
-          }
+        val rows = visibleRows(t.id, finalItems)
         val pageMap =
           linkedMapOf<String, JsonElement>(
             "snapshotSequence" to JsonPrimitive(t.sequence),
@@ -1606,18 +1554,7 @@ class SeededT3Server(
       val msgById = msgs.associate { it.string("id")!! to (it.string("text") ?: "") }
       val subById = subs.associateBy { it.string("id")!! }
       val finalItems = if (dedupeBodies) compacted.map { dedupeItemBody(it, msgById, subById) } else compacted
-      val rows =
-        finalItems.mapIndexed { idx, item ->
-          JsonObject(
-            mapOf(
-              "position" to JsonPrimitive(idx),
-              "visibility" to JsonPrimitive("local"),
-              "sourceThreadId" to JsonPrimitive(t.id),
-              "sourceItemId" to JsonPrimitive(item.string("id")!!),
-              "item" to item,
-            )
-          )
-        }
+      val rows = visibleRows(t.id, finalItems)
       var pageObj =
         JsonObject(
           mapOf(
@@ -2001,102 +1938,88 @@ class SeededT3Server(
       )
     )
 
-  private fun makeUserItem(id: String, threadId: String, runId: String, msgId: String, text: String, ord: Long, ts: String) =
+  private fun visibleRows(threadId: String, items: List<JsonObject>): List<JsonObject> =
+    items.mapIndexed { index, item ->
+      JsonObject(
+        mapOf(
+          "position" to JsonPrimitive(index),
+          "visibility" to JsonPrimitive("local"),
+          "sourceThreadId" to JsonPrimitive(threadId),
+          "sourceItemId" to JsonPrimitive(item.string("id")!!),
+          "item" to item,
+        )
+      )
+    }
+
+  private fun item(
+    id: String,
+    threadId: String,
+    runId: String,
+    ord: Long,
+    ts: String,
+    vararg body: Pair<String, JsonElement>,
+    title: String? = null,
+    status: String = "completed",
+    nodeId: String? = null,
+  ) =
     JsonObject(
       mapOf(
         "id" to JsonPrimitive(id),
         "threadId" to JsonPrimitive(threadId),
         "runId" to JsonPrimitive(runId),
-        "nodeId" to JsonNull,
+        "nodeId" to JsonPrimitive(nodeId),
         "providerThreadId" to JsonPrimitive("pth-$threadId"),
         "providerTurnId" to JsonPrimitive("pturn-$runId"),
         "nativeItemRef" to JsonNull,
         "parentItemId" to JsonNull,
         "ordinal" to JsonPrimitive(ord),
-        "status" to JsonPrimitive("completed"),
-        "title" to JsonNull,
+        "status" to JsonPrimitive(status),
+        "title" to JsonPrimitive(title),
         "startedAt" to JsonPrimitive(ts),
-        "completedAt" to JsonPrimitive(ts),
+        "completedAt" to if (status == "completed") JsonPrimitive(ts) else JsonNull,
         "updatedAt" to JsonPrimitive(ts),
-        "createdBy" to JsonPrimitive("user"),
-        "creationSource" to JsonPrimitive("web"),
-        "type" to JsonPrimitive("user_message"),
-        "messageId" to JsonPrimitive(msgId),
-        "text" to JsonPrimitive(text),
-        "attachments" to JsonArray(emptyList()),
-        "inputIntent" to JsonPrimitive("turn_start"),
+        *body,
       )
+    )
+
+  private fun makeUserItem(id: String, threadId: String, runId: String, msgId: String, text: String, ord: Long, ts: String) =
+    item(
+      id, threadId, runId, ord, ts,
+      "createdBy" to JsonPrimitive("user"),
+      "creationSource" to JsonPrimitive("web"),
+      "type" to JsonPrimitive("user_message"),
+      "messageId" to JsonPrimitive(msgId),
+      "text" to JsonPrimitive(text),
+      "attachments" to JsonArray(emptyList()),
+      "inputIntent" to JsonPrimitive("turn_start"),
     )
 
   private fun makeAssistantItem(id: String, threadId: String, runId: String, msgId: String, text: String, ord: Long, ts: String, streaming: Boolean = false) =
-    JsonObject(
-      mapOf(
-        "id" to JsonPrimitive(id),
-        "threadId" to JsonPrimitive(threadId),
-        "runId" to JsonPrimitive(runId),
-        "nodeId" to JsonNull,
-        "providerThreadId" to JsonPrimitive("pth-$threadId"),
-        "providerTurnId" to JsonPrimitive("pturn-$runId"),
-        "nativeItemRef" to JsonNull,
-        "parentItemId" to JsonNull,
-        "ordinal" to JsonPrimitive(ord),
-        "status" to JsonPrimitive(if (streaming) "running" else "completed"),
-        "title" to JsonNull,
-        "startedAt" to JsonPrimitive(ts),
-        "completedAt" to if (streaming) JsonNull else JsonPrimitive(ts),
-        "updatedAt" to JsonPrimitive(ts),
-        "type" to JsonPrimitive("assistant_message"),
-        "messageId" to JsonPrimitive(msgId),
-        "text" to JsonPrimitive(text),
-        "streaming" to JsonPrimitive(streaming),
-        "phase" to JsonPrimitive("final_answer"),
-      )
+    item(
+      id, threadId, runId, ord, ts,
+      "type" to JsonPrimitive("assistant_message"),
+      "messageId" to JsonPrimitive(msgId),
+      "text" to JsonPrimitive(text),
+      "streaming" to JsonPrimitive(streaming),
+      "phase" to JsonPrimitive("final_answer"),
+      status = if (streaming) "running" else "completed",
     )
 
   private fun makeCommandItem(id: String, threadId: String, runId: String, command: String, ord: Long, ts: String) =
-    JsonObject(
-      mapOf(
-        "id" to JsonPrimitive(id),
-        "threadId" to JsonPrimitive(threadId),
-        "runId" to JsonPrimitive(runId),
-        "nodeId" to JsonNull,
-        "providerThreadId" to JsonPrimitive("pth-$threadId"),
-        "providerTurnId" to JsonPrimitive("pturn-$runId"),
-        "nativeItemRef" to JsonNull,
-        "parentItemId" to JsonNull,
-        "ordinal" to JsonPrimitive(ord),
-        "status" to JsonPrimitive("completed"),
-        "title" to JsonPrimitive("Run shell command"),
-        "startedAt" to JsonPrimitive(ts),
-        "completedAt" to JsonPrimitive(ts),
-        "updatedAt" to JsonPrimitive(ts),
-        "type" to JsonPrimitive("command_execution"),
-        "input" to JsonPrimitive(command),
-        "exitCode" to JsonPrimitive(0),
-      )
+    item(
+      id, threadId, runId, ord, ts,
+      "type" to JsonPrimitive("command_execution"),
+      "input" to JsonPrimitive(command),
+      "exitCode" to JsonPrimitive(0),
+      title = "Run shell command",
     )
 
   private fun makeReasoningItem(id: String, threadId: String, runId: String, text: String, ord: Long, ts: String) =
-    JsonObject(
-      mapOf(
-        "id" to JsonPrimitive(id),
-        "threadId" to JsonPrimitive(threadId),
-        "runId" to JsonPrimitive(runId),
-        "nodeId" to JsonNull,
-        "providerThreadId" to JsonPrimitive("pth-$threadId"),
-        "providerTurnId" to JsonPrimitive("pturn-$runId"),
-        "nativeItemRef" to JsonNull,
-        "parentItemId" to JsonNull,
-        "ordinal" to JsonPrimitive(ord),
-        "status" to JsonPrimitive("completed"),
-        "title" to JsonNull,
-        "startedAt" to JsonPrimitive(ts),
-        "completedAt" to JsonPrimitive(ts),
-        "updatedAt" to JsonPrimitive(ts),
-        "type" to JsonPrimitive("reasoning"),
-        "text" to JsonPrimitive(text),
-        "streaming" to JsonPrimitive(false),
-      )
+    item(
+      id, threadId, runId, ord, ts,
+      "type" to JsonPrimitive("reasoning"),
+      "text" to JsonPrimitive(text),
+      "streaming" to JsonPrimitive(false),
     )
 
   private fun makeSubagentRecord(id: String, threadId: String, runId: String, title: String, prompt: String, result: String, ts: String) =
@@ -2118,30 +2041,17 @@ class SeededT3Server(
     )
 
   private fun makeSubagentItem(id: String, threadId: String, runId: String, subId: String, title: String, prompt: String, result: String, ord: Long, ts: String) =
-    JsonObject(
-      mapOf(
-        "id" to JsonPrimitive(id),
-        "threadId" to JsonPrimitive(threadId),
-        "runId" to JsonPrimitive(runId),
-        "nodeId" to JsonPrimitive(subId),
-        "providerThreadId" to JsonPrimitive("pth-$threadId"),
-        "providerTurnId" to JsonPrimitive("pturn-$runId"),
-        "nativeItemRef" to JsonNull,
-        "parentItemId" to JsonNull,
-        "ordinal" to JsonPrimitive(ord),
-        "status" to JsonPrimitive("completed"),
-        "title" to JsonPrimitive(title),
-        "startedAt" to JsonPrimitive(ts),
-        "completedAt" to JsonPrimitive(ts),
-        "updatedAt" to JsonPrimitive(ts),
-        "type" to JsonPrimitive("subagent"),
-        "subagentId" to JsonPrimitive(subId),
-        "origin" to JsonPrimitive("provider_native"),
-        "childThreadId" to JsonPrimitive("$subId-child"),
-        "prompt" to JsonPrimitive(prompt),
-        "result" to JsonPrimitive(result),
-        "providerInstanceId" to JsonPrimitive("codex"),
-      )
+    item(
+      id, threadId, runId, ord, ts,
+      "type" to JsonPrimitive("subagent"),
+      "subagentId" to JsonPrimitive(subId),
+      "origin" to JsonPrimitive("provider_native"),
+      "childThreadId" to JsonPrimitive("$subId-child"),
+      "prompt" to JsonPrimitive(prompt),
+      "result" to JsonPrimitive(result),
+      "providerInstanceId" to JsonPrimitive("codex"),
+      title = title,
+      nodeId = subId,
     )
 
   private fun makeApprovalRequest(id: String, threadId: String, runId: String, ts: String) =
@@ -2162,34 +2072,21 @@ class SeededT3Server(
     )
 
   private fun makeApprovalItem(id: String, threadId: String, runId: String, reqId: String, ord: Long, ts: String) =
-    JsonObject(
-      mapOf(
-        "id" to JsonPrimitive(id),
-        "threadId" to JsonPrimitive(threadId),
-        "runId" to JsonPrimitive(runId),
-        "nodeId" to JsonNull,
-        "providerThreadId" to JsonPrimitive("pth-$threadId"),
-        "providerTurnId" to JsonPrimitive("pturn-$runId"),
-        "nativeItemRef" to JsonNull,
-        "parentItemId" to JsonNull,
-        "ordinal" to JsonPrimitive(ord),
-        "status" to JsonPrimitive("waiting"),
-        "title" to JsonPrimitive("Approve shell command"),
-        "startedAt" to JsonPrimitive(ts),
-        "completedAt" to JsonNull,
-        "updatedAt" to JsonPrimitive(ts),
-        "type" to JsonPrimitive("approval_request"),
-        "requestId" to JsonPrimitive(reqId),
-        "requestKind" to JsonPrimitive("command"),
-        "prompt" to JsonPrimitive("rm -rf build/cache"),
-        "options" to
-          JsonArray(
-            listOf(
-              JsonObject(mapOf("decision" to JsonPrimitive("accept"), "label" to JsonPrimitive("Allow"))),
-              JsonObject(mapOf("decision" to JsonPrimitive("decline"), "label" to JsonPrimitive("Decline"))),
-            )
-          ),
-      )
+    item(
+      id, threadId, runId, ord, ts,
+      "type" to JsonPrimitive("approval_request"),
+      "requestId" to JsonPrimitive(reqId),
+      "requestKind" to JsonPrimitive("command"),
+      "prompt" to JsonPrimitive("rm -rf build/cache"),
+      "options" to
+        JsonArray(
+          listOf(
+            JsonObject(mapOf("decision" to JsonPrimitive("accept"), "label" to JsonPrimitive("Allow"))),
+            JsonObject(mapOf("decision" to JsonPrimitive("decline"), "label" to JsonPrimitive("Decline"))),
+          )
+        ),
+      title = "Approve shell command",
+      status = "waiting",
     )
 
   private fun wrapEvent(seq: Long, type: String, threadId: String, occurredAt: String, payload: JsonObject) =
@@ -2296,6 +2193,7 @@ class SeededT3Server(
   private fun isoAt(epochMs: Long): String = ISO.format(java.time.Instant.ofEpochMilli(epochMs))
 
   companion object {
+    const val FRAME_PART_CHARS = 48 * 1024
     const val DERIVE_THREAD = "t-derive-3000"
 
     private fun preciseSleepMs(ms: Long) = waitUntil(System.nanoTime() + ms * 1_000_000L)

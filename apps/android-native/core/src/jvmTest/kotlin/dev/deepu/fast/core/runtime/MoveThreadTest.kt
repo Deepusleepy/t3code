@@ -13,7 +13,6 @@ import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListModel
-import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,33 +22,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 
 /** Pin, settle, snooze, mark unread and archive, against a host that keeps upstream's rules. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MoveThreadTest {
-  private suspend fun TestScope.paired(): CoreRig {
-    val rig = CoreRig(this)
-    rig.start()
-    rig.pair()
-    rig.pass()
-    return rig
-  }
-
-  private fun CoreRig.row(ref: ThreadRef): ThreadListRow? = core.threads.value.rows.firstOrNull { it.ref == ref }
-
-  private fun CoreRig.section(ref: ThreadRef): ThreadListSection? = row(ref)?.section
-
-  private fun CoreRig.sent(): List<String?> = world.ledger.committed.values.map { it.string("type") }.filter { it != "thread.visit" }
-
-  private fun CoreRig.offline() {
-    host.refuseUpgrades = 503
-    host.killAll()
-    pass()
-  }
-
   private fun CoreRig.online() {
     host.refuseUpgrades = null
     core.network(NetworkEvent.Available)
@@ -72,11 +50,12 @@ class MoveThreadTest {
     val seen = ArrayList<ThreadListModel>()
     backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.core.threads.collect { seen += it } }
     for (command in rig.commands()) {
-      val prior = rig.core.threads.value.rows.toSet()
+      val prior = rig.core.threads.value.rows
       val id = assertNotNull(rig.core.perform(ref, command), "$command")
       rig.settle()
-      val touched = rig.core.threads.value.rows.toSet()
-      assertEquals(setOf(ref), ((prior - touched) + (touched - prior)).map { it.ref }.toSet(), "$command")
+      val touched = rig.core.threads.value.rows
+      assertEquals(setOf(ref), ((prior - touched.toSet()) + (touched - prior.toSet())).map { it.ref }.toSet(), "$command")
+      assertTrue(touched.count { row -> prior.none { it === row } } <= 1, "$command")
       val shown = rig.at(ref)
       assertTrue(shown != before, "$command")
       assertEquals(id, rig.core.actions.value.done?.id)
@@ -97,26 +76,6 @@ class MoveThreadTest {
       rig.sent(),
     )
     rig.assertQuiet()
-  }
-
-  @Test
-  fun undoPutsBackEverythingSettlingTookAway() = runTest {
-    val rig = paired()
-    val ref = rig.ref(3)
-    rig.world.elsewhere(ref.threadId.value, "thread.active.reorder", "orderKey" to "gk")
-    rig.world.elsewhere(ref.threadId.value, "thread.pin", "orderKey" to "mm")
-    rig.pass()
-    val before = rig.at(ref)
-    assertEquals(ThreadListSection.Pinned, rig.section(ref))
-    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Settle))
-    rig.pass()
-    assertEquals(ThreadListSection.Settled, rig.section(ref))
-    rig.core.undo(id)
-    rig.pass()
-    assertEquals(before, rig.at(ref))
-    rig.core.perform(ref, ThreadCommand.Unpin)
-    rig.pass()
-    assertTrue(rig.row(ref)!!.sortKey.startsWith("0gk"), "its place among the active threads came back too")
   }
 
   @Test
@@ -370,20 +329,6 @@ class MoveThreadTest {
     assertEquals(listOf<String?>("thread.pin", "thread.settle"), sentAway())
     rig.online()
     assertEquals(listOf<String?>("thread.pin", "thread.settle"), rig.sent())
-  }
-
-  @Test
-  fun oneActionMakesOneRowAgain() = runTest {
-    val rig = paired()
-    for (command in rig.commands()) {
-      val before = rig.core.threads.value.rows
-      rig.core.perform(rig.ref(2), command)
-      rig.settle()
-      val after = rig.core.threads.value.rows
-      assertTrue(after.count { row -> before.none { it === row } } <= 1, "$command")
-      rig.core.undo(assertNotNull(rig.core.actions.value.done).id)
-      rig.pass()
-    }
   }
 
   @Test

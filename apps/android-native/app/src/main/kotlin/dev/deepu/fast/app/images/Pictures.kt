@@ -83,12 +83,27 @@ class Pictures(
 
   /** Hands [uris] to [into] as one batch, made ready only as core asks, and tells the user what did not make it once it is done. */
   fun take(uris: List<Uri>, into: (List<ImageSource>) -> Deferred<Intake>) {
-    if (uris.isEmpty()) return
-    val intake = into(uris.map { uri -> ImageSource { (prep?.prepare(uri) as? ImagePrep.Result.Ready)?.image } })
-    telling.launch {
-      val done = intake.await()
-      intakeWords(done)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    if (uris.isNotEmpty()) report(into(sources(uris)))
+  }
+
+  fun sources(uris: List<Uri>): List<ImageSource> =
+    uris.map { uri ->
+      ImageSource {
+        when (val result = prep?.prepare(uri)) {
+          is ImagePrep.Result.Ready -> result.image
+          ImagePrep.Result.NoSpace -> throw IOException("no space left for an image")
+          ImagePrep.Result.Unusable, null -> null
+        }
+      }
     }
+
+  /** Tells the user what did not make it, once [intake] is done. */
+  fun report(intake: Deferred<Intake>) {
+    telling.launch { tell(intake.await()) }
+  }
+
+  fun tell(intake: Intake) {
+    intakeWords(intake)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
   }
 
   fun trim() {

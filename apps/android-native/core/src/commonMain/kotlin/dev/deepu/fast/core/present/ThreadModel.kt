@@ -57,7 +57,11 @@ data class ThreadHeader(
   val worktreePath: String? = null,
   val runtime: RuntimeMode? = null,
   val plan: Boolean = false,
-)
+) {
+  /** Whether this device has read the thread at all, which one with no messages has too. */
+  val isLoaded: Boolean
+    get() = runtime != null
+}
 
 enum class ThreadWorkspace {
   /** The project's own folder. */
@@ -72,7 +76,8 @@ enum class ThreadWorkspace {
   Worktree,
 }
 
-data class ProjectLabel(val title: String, val root: String)
+/** What the thread list says about a thread, which is all there is until the thread itself is read. */
+data class ThreadLabel(val title: String, val project: String?, val root: String?)
 
 enum class OlderHistory { None, Available, Loading, Failed }
 
@@ -91,17 +96,12 @@ data class StopControl internal constructor(
   val requested: Boolean = false,
   val leftBehind: Boolean = false,
 ) {
-  /** On its way, so another tap would do nothing. */
   val isUnderWay: Boolean
     get() = requested || (operation != null && operation.mayHaveLanded && !operation.canRetry)
 }
 
 enum class RunningKind { Command, Watch, Subagent, Task }
 
-/**
- * Work that goes on now, under the run at work or left by the last one. [label] is the host's words for it. [thread] is the
- * thread that does it, when it has its own.
- */
 data class RunningWork(val key: String, val kind: RunningKind, val label: String?, val startedAtEpochMs: Long?, val thread: ThreadId?, val needsUser: Boolean)
 
 /**
@@ -147,11 +147,9 @@ data class ComposerModel internal constructor(
   val releasesHeld: Int
     get() = paused.size
 
-  /** The offer a plain tap takes for someone whose messages [followUp] while an agent works. */
   fun offerFor(followUp: FollowUp): SendOffer = if (offer == SendOffer.Steer && followUp == FollowUp.Queue && SendOffer.Queue in offers) SendOffer.Queue else offer
 }
 
-/** What a message sent while the agent works does, unless the user picks otherwise for that message. */
 enum class FollowUp { Steer, Queue }
 
 /**
@@ -166,10 +164,6 @@ data class QueueModel internal constructor(val messages: List<QueuedMessage>, va
   }
 }
 
-/**
- * One queued message in its writer's own words. [author] is null for the user's own. [model] is the model it was given when that
- * is not the thread's. [operation] is the live request to change it, send it now or take it out.
- */
 @ConsistentCopyVisibility
 data class QueuedMessage internal constructor(
   val run: RunId,
@@ -181,10 +175,8 @@ data class QueuedMessage internal constructor(
   val images: List<AttachmentChip> = emptyList(),
   val model: String? = null,
 ) {
-  /** Where rewriting it starts: from the rewrite the host has not taken, when there is one. */
   fun rewrite(): QueuedEdit = QueuedEdit(run, (operation?.decision as? DecisionSummary.EditQueued)?.text ?: text)
 
-  /** The host lets nobody rewrite a guest's words. */
   val canEdit: Boolean
     get() = author !is MessageAuthor.Guest
 
@@ -193,19 +185,14 @@ data class QueuedMessage internal constructor(
 }
 
 enum class SendOffer {
-  /** A turn of its own, now. */
   Send,
 
-  /** To the agent at work. */
   Steer,
 
-  /** A turn of its own once the agent is done. */
   Queue,
 
-  /** Declines the approvals that wait and tells the agent what to do instead. */
   Redirect,
 
-  /** Answers the question that waits. */
   Answer,
   Unavailable,
 }
@@ -303,6 +290,7 @@ enum class OperationPhase(val mayHaveLanded: Boolean) {
 }
 
 enum class Refusal {
+  Offline,
   NotCurrent,
   ThreadDeleted,
   Forbidden,
@@ -316,7 +304,6 @@ enum class Refusal {
   NothingHeld,
   NotQueued,
 
-  /** An agent works again, so a queued message cannot be the next turn. */
   AgentBusy,
   Unpaired,
   StaleDraft,

@@ -40,10 +40,17 @@ type Field = {
   present: boolean;
 };
 
-type Def = { name: string; fields: Field[]; constants: [string, string][]; signature: string };
+type Directions = { reads: boolean; writes: boolean };
+
+type Def = Directions & {
+  name: string;
+  fields: Field[];
+  constants: [string, string][];
+  signature: string;
+};
 
 const defs = new Map<string, Def>();
-const enumDefs = new Map<string, Set<string>>();
+const enumDefs = new Map<string, { values: Set<string>; reads: boolean }>();
 
 function fail(message: string): never {
   throw Error(message);
@@ -108,6 +115,11 @@ function classify(
   if (known.every((node) => node.type === "boolean")) return { shape: { k: "boolean" }, nullable };
   return fail(path + ": mixed or unsupported schema " + JSON.stringify(known).slice(0, 200));
 }
+
+const directionsOf = (pick: any): Directions => ({
+  reads: pick.stored === true || pick.schema[1] === "success",
+  writes: pick.stored === true || pick.schema[1] === "payload",
+});
 
 type Tree = Map<string, Tree | true>;
 
@@ -224,7 +236,15 @@ function build(
   const existing = defs.get(name);
   if (existing && existing.signature !== signature)
     fail(name + " is named twice with different fields");
-  defs.set(name, { name, fields, constants, signature });
+  const { reads, writes } = directionsOf(pick);
+  defs.set(name, {
+    name,
+    fields,
+    constants,
+    signature,
+    reads: reads || existing?.reads === true,
+    writes: writes || existing?.writes === true,
+  });
   return name;
 }
 
@@ -246,9 +266,11 @@ function scalarType(
       return "String";
     case "enum": {
       const name = enumName(key, path, pick);
-      const values = enumDefs.get(name) ?? new Set<string>();
-      shape.values.forEach((value) => values.add(value));
-      enumDefs.set(name, values);
+      const existing = enumDefs.get(name);
+      enumDefs.set(name, {
+        values: new Set([...(existing?.values ?? []), ...shape.values]),
+        reads: directionsOf(pick).reads || existing?.reads === true,
+      });
       return name;
     }
     default:
@@ -356,13 +378,19 @@ function writeExpr(shape: Shape, value: string, type: string, item?: string): st
 }
 
 function emitDef(def: Def): string {
-  const lines: string[] = [];
   const ctor = def.fields
     .map((field) => "  val " + field.name + ": " + kotlinType(field) + defaultOf(field) + ",")
     .join("\n");
-  lines.push(
+  const members = [def.writes ? emitWriter(def) : "", def.reads ? emitReader(def) : ""];
+  return [
     "internal data class " + def.name + "(" + (def.fields.length ? "\n" + ctor + "\n" : "") + ") {",
-  );
+    members.filter(Boolean).join("\n\n"),
+    "}",
+  ].join("\n");
+}
+
+function emitWriter(def: Def): string {
+  const lines: string[] = [];
   lines.push("  fun write(out: StringBuilder) {");
   lines.push("    out.append('{')");
   for (const [key, value] of def.constants)
@@ -403,7 +431,11 @@ function emitDef(def: Def): string {
   }
   lines.push("    out.append('}')");
   lines.push("  }");
-  lines.push("");
+  return lines.join("\n");
+}
+
+function emitReader(def: Def): string {
+  const lines: string[] = [];
   lines.push("  companion object {");
   lines.push("    fun read(r: JsonReader): " + def.name + " {");
   for (const field of def.fields)
@@ -459,17 +491,22 @@ function emitDef(def: Def): string {
     lines.push("    }");
   }
   lines.push("  }");
-  lines.push("}");
   return lines.join("\n");
 }
 
-function emitEnum(name: string, values: Set<string>): string {
-  const sorted = [...values];
-  const members = sorted.map((value) => "  " + pascal(value) + '("' + value + '"),').join("\n");
+function emitEnum(name: string, values: Set<string>, reads: boolean): string {
+  const members = [...values].map((value) => "  " + pascal(value) + '("' + value + '")');
+  if (reads) members.push('  Unknown("")');
   return [
     "internal enum class " + name + "(val wire: String) {",
-    members,
-    '  Unknown("");',
+    members.join(",\n") + ";",
+    ...(reads ? emitEnumReader(name, values) : []),
+    "}",
+  ].join("\n");
+}
+
+function emitEnumReader(name: string, values: Set<string>): string[] {
+  return [
     "",
     "  companion object {",
     "    fun read(r: JsonReader): " + name + " {",
@@ -480,11 +517,10 @@ function emitEnum(name: string, values: Set<string>): string {
     "",
     '  private object Tokens : KeyTable("' + name + '") {',
     "    init {",
-    ...sorted.map((value) => '      key("' + value + '")'),
+    ...[...values].map((value) => '      key("' + value + '")'),
     "    }",
     "  }",
-    "}",
-  ].join("\n");
+  ];
 }
 
 function project(value: any, def: Def): any {
@@ -599,7 +635,8 @@ const cases: string[] = [];
 for (const [name, { def, schema, side, full }] of roots) {
   const pruned = project(full, def);
   if (side === "payload") encode(schema, pruned);
-  NodeFS.writeFileSync(NodePath.join(fixtures, name + ".json"), JSON.stringify(full) + "\n");
+  if (def.reads)
+    NodeFS.writeFileSync(NodePath.join(fixtures, name + ".json"), JSON.stringify(full) + "\n");
   NodeFS.writeFileSync(
     NodePath.join(fixtures, name + ".pruned.json"),
     JSON.stringify(pruned) + "\n",
@@ -608,10 +645,10 @@ for (const [name, { def, schema, side, full }] of roots) {
     '  PlainCase("' +
       name +
       '", ' +
-      name +
-      "::read, " +
-      name +
-      "::write, " +
+      (def.reads ? name + "::read" : "null") +
+      ", " +
+      (def.writes ? name + "::write" : "null") +
+      ", " +
       kotlinValue(pruned, { k: "object", nodes: [] }, name) +
       "),",
   );
@@ -679,7 +716,10 @@ const main = [
   "",
   defsText,
   "",
-  ...[...enumDefs.entries()].flatMap(([name, values]) => [emitEnum(name, values), ""]),
+  ...[...enumDefs.entries()].flatMap(([name, { values, reads }]) => [
+    emitEnum(name, values, reads),
+    "",
+  ]),
   "private fun StringBuilder.key(name: String) {",
   "  if (this[length - 1] != '{') append(',')",
   '  append(\'"\').append(name).append("\\":")',

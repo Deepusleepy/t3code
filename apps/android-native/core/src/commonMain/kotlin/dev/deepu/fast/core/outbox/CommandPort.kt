@@ -126,10 +126,8 @@ enum class OverReason(val endsWhatItActedOn: Boolean) {
   /** A resume: nothing in the queue is held any more. */
   NothingHeld(true),
 
-  /** A change to a queued run: it left the queue, started or ended. */
   NotQueued(true),
 
-  /** Starting a queued run as the next turn: an agent works again. */
   AgentBusy(false),
 }
 

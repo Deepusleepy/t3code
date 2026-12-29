@@ -1,19 +1,19 @@
 package dev.deepu.fast.core.fakehost
 
+import dev.deepu.fast.core.engine.ConfigMemory
+import dev.deepu.fast.core.engine.StreamAsk
 import dev.deepu.fast.core.engine.StreamEnd
 import dev.deepu.fast.core.engine.StreamHandle
 import dev.deepu.fast.core.engine.StreamSink
 import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.Liveness
-import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.testing.Golden
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -84,13 +84,89 @@ class FakeHostTest {
     val session = session(host)
     val plain = session.values("orchestration.subscribeThread", json("""{"threadId":"t1"}"""), 1)
     assertEquals(listOf<JsonElement>(snapshot), plain)
+    val unbounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true}"""), 1)
+    assertEquals(listOf<JsonElement>(snapshot), unbounded)
     val compact = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true,"requestCompletionMarker":true}"""), 2)
     val projection = (compact[0] as JsonObject)["projection"] as JsonObject
     assertEquals(JsonArray(listOf("t1", "p1", "r1", "a1", "i1", "m1").map(::JsonPrimitive)), (compact[0] as JsonObject)["ids"])
     assertEquals(json("""{"id":0,"projectId":1,"title":"x"}"""), projection["thread"])
     assertEquals(json("""{"id":4,"runId":2,"item":{"id":4,"messageId":5}}"""), (projection["turnItems"] as JsonArray)[0])
     assertEquals(HostWire.threadSynchronized, compact[1])
+    val bounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true}"""), 1)
+    assertEquals(compact.take(1), bounded)
     session.close()
+  }
+
+  @Test
+  fun aStreamAskedForBeforeTheHostProvedItselfHandsOverOnlyWhatThePairedHostSaid() = runTest {
+    for (answering in listOf("paired", "other")) {
+      val host = FakeHost(backgroundScope)
+      host.onStream("subscribeServerConfig") { it.emit(json("""{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"$answering","serverVersion":"0.9.0"}}}""")) }
+      host.onStream("orchestration.subscribeShell") { stream -> for (n in 0 until 3) stream.emit(JsonPrimitive(n)) }
+      host.faults.delay(80) { it.text.contains("environmentId") }
+      val session = asking(host, "orchestration.subscribeShell")
+      testScheduler.advanceTimeBy(60)
+      runCurrent()
+      assertEquals(1, host.sent.count { it.tag == "Chunk" && !it.text.contains("environmentId") }, "the stream was not answered before the config")
+      assertFalse(session.info.isCompleted)
+      testScheduler.advanceTimeBy(60)
+      runCurrent()
+      assertEquals(answering == "paired", session.info.isCompleted && !session.info.isCancelled)
+      if (answering == "paired") {
+        val received = Received()
+        session.subscribe("orchestration.subscribeShell", "{}", received)
+        assertEquals<List<JsonElement>>(listOf(JsonPrimitive(0)), received.values)
+        assertEquals(1, host.requestsFor("orchestration.subscribeShell").size)
+      }
+      session.close()
+    }
+  }
+
+  @Test
+  fun whatWasAskedForTooEarlyAndIsNotWantedAfterAllIsCalledOff() = runTest {
+    val host = FakeHost(backgroundScope)
+    host.onStream("subscribeServerConfig") { it.emit(json("""{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"paired","serverVersion":"0.9.0"}}}""")) }
+    host.onStream("orchestration.subscribeShell") { stream -> for (n in 0 until 3) stream.emit(JsonPrimitive(n)) }
+    val session = asking(host, "orchestration.subscribeShell")
+    session.info.await()
+    val received = Received()
+    session.subscribe("orchestration.subscribeShell", """{"other":1}""", received)
+    testScheduler.advanceTimeBy(3_000)
+    runCurrent()
+    assertEquals<List<JsonElement>>(listOf(JsonPrimitive(0)), received.values)
+    assertEquals(1, host.sent.count { it.tag == "Exit" })
+    session.close()
+  }
+
+  @Test
+  fun aHostThatIsNotKnownYetCannotFillTheMemory() = runTest {
+    val host = FakeHost(backgroundScope)
+    host.onStream("subscribeServerConfig") {}
+    val big = JsonPrimitive("x".repeat(1_000_000))
+    host.onStream("orchestration.subscribeShell") { stream -> stream.emit(big) }
+    val session = asking(host, *Array(6) { "orchestration.subscribeShell" })
+    testScheduler.advanceTimeBy(1_000)
+    runCurrent()
+    assertFalse(session.info.isCompleted)
+    assertFalse(session.ended.isCompleted)
+    assertEquals(6, host.sent.count { it.tag == "Exit" })
+    session.close()
+  }
+
+  private suspend fun TestScope.asking(host: FakeHost, vararg tags: String): WireSession {
+    val session = WireSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, configMemory = ConfigMemory("paired", "app"))
+    for (tag in tags) session.askAhead(StreamAsk(tag, "{}"))
+    return session
+  }
+
+  private class Received : StreamSink {
+    val values = ArrayList<JsonElement>()
+
+    override fun chunk(text: String, start: Int, end: Int) {
+      values.addAll(WireJson.parseToJsonElement(text.substring(start, end)) as JsonArray)
+    }
+
+    override fun ended(end: StreamEnd) = Unit
   }
 
   @Test
@@ -120,24 +196,6 @@ class FakeHostTest {
   }
 
   @Test
-  fun extraDelayReordersRepliesAndADropLosesOne() = runTest {
-    val host = FakeHost(backgroundScope)
-    host.onCall("echo") { Reply.Success(it.payload) }
-    host.faults.delay(500) { it.tag == "Exit" && it.text.contains("\"first\"") }
-    host.faults.drop { it.text.contains("\"lost\"") }
-    val session = session(host, Liveness(replyTimeoutMs = 2_000))
-    val order = ArrayList<String>()
-    val first = async { session.call("echo", json("""{"v":"first"}""")).also { order += "first" } }
-    val second = async { session.call("echo", json("""{"v":"second"}""")).also { order += "second" } }
-    first.await()
-    second.await()
-    assertEquals(listOf("second", "first"), order)
-    assertFailsWith<ReplyTimeout> { session.call("echo", json("""{"v":"lost"}""")) }
-    assertEquals(3, host.requestsFor("echo").size)
-    session.close()
-  }
-
-  @Test
   fun recordedFramesReplayUnderTheNewSubscription() = runTest {
     val trace = Golden.json("detail/trace-stream")["chunks"] as JsonArray
     val recorded = trace.filter { (it as JsonObject)["_tag"] == JsonPrimitive("Chunk") }.flatMap { ((it as JsonObject)["values"] as JsonArray).toList() }
@@ -146,18 +204,6 @@ class FakeHostTest {
     val session = session(host)
     val replayed = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","requestCompletionMarker":true}"""), recorded.size)
     assertEquals(recorded, replayed)
-    session.close()
-  }
-
-  @Test
-  fun compactIdsApplyOnlyToABoundedSnapshot() = runTest {
-    val host = FakeHost(backgroundScope)
-    host.onStream("orchestration.subscribeThread") { it.emit(snapshot) }
-    val session = session(host)
-    val unbounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true}"""), 1)
-    assertEquals(listOf<JsonElement>(snapshot), unbounded)
-    val bounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true}"""), 1)
-    assertEquals(JsonArray(listOf("t1", "p1", "r1", "a1", "i1", "m1").map(::JsonPrimitive)), (bounded[0] as JsonObject)["ids"])
     session.close()
   }
 

@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.domain
 
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -9,38 +10,50 @@ import kotlin.test.assertTrue
 
 class RecordMapTest {
   @Test
-  fun updatesLeaveEarlierVersionsUntouched() {
-    var map = RecordMap.empty<String>()
-    val versions = ArrayList<RecordMap<String>>()
-    for (index in 0 until 200) {
-      map = map.put("id$index", "v$index")
-      versions.add(map)
+  fun everyOperationReadsLikeALinkedHashMapAndLeavesEarlierVersionsAsTheyWere() {
+    val colliding = listOf("AaAa", "AaBB", "BBAa", "BBBB")
+    assertEquals(1, colliding.map { it.hashCode() }.toSet().size)
+    for (size in listOf(0, 2, RecordMap.RECENT_CAP, RecordMap.RECENT_CAP + 72, 600)) {
+      val random = Random(size)
+      val ids = colliding + List(size + 40) { "k$it" }
+      val model = LinkedHashMap((0 until size).associate { "k$it" to it })
+      var map = RecordMap.owning(LinkedHashMap(model))
+      val versions = arrayListOf(map to model.toMap())
+      repeat(1_500) { step ->
+        val id = ids.random(random)
+        when (random.nextInt(20)) {
+          in 0..13 -> {
+            model[id] = step
+            map = map.put(id, step)
+          }
+          in 14..18 -> {
+            model.remove(id)
+            map = map.remove(id)
+          }
+          else -> {
+            val gone = List(random.nextInt(8)) { ids.random(random) }.toSet()
+            model.keys.removeAll(gone)
+            map = map.removeAll(gone)
+          }
+        }
+        assertEquals(model[id], map[id], "size $size step $step")
+        if (step % 25 == 0) versions += map to model.toMap()
+      }
+      for ((held, expected) in versions) assertReads(expected, held, ids)
     }
-    assertEquals(200, map.size)
-    versions.forEachIndexed { index, held ->
-      assertEquals(index + 1, held.size)
-      assertEquals("v$index", held["id$index"])
-      assertNull(held["id${index + 1}"])
-    }
-    val replaced = map.put("id7", "new")
-    assertEquals("v7", map["id7"])
-    assertEquals("new", replaced["id7"])
-    assertEquals(200, replaced.size)
   }
 
-  @Test
-  fun iterationFollowsFirstInsertionAndSeesTheLatestValue() {
-    var map = RecordMap.empty<String>()
-    for (index in 0 until 80) map = map.put("id$index", "v$index")
-    map = map.put("id3", "changed").put("id79", "last")
-    val seen = ArrayList<String>()
-    map.forEach { seen.add(it) }
-    assertEquals(80, seen.size)
-    assertEquals("changed", seen[3])
-    assertEquals("last", seen[79])
-    assertEquals((0 until 80).map { "id$it" }, map.toMap().keys.toList())
-    assertTrue(map.any { it == "changed" })
-    assertFalse(map.any { it == "v3" })
+  private fun assertReads(expected: Map<String, Int>, held: RecordMap<Int>, ids: List<String>) {
+    assertEquals(expected.size, held.size)
+    assertEquals(expected.toList(), held.toMap().toList())
+    val seen = ArrayList<Int>()
+    held.forEach { seen += it }
+    assertEquals(expected.values.toList(), seen)
+    for (id in ids) {
+      assertEquals(expected[id], held[id])
+      assertEquals(id in expected, id in held)
+    }
+    assertEquals(expected.values.any { it % 7 == 3 }, held.any { it % 7 == 3 })
   }
 
   @Test
@@ -54,105 +67,11 @@ class RecordMapTest {
     assertFalse("a" in removed)
     assertTrue("a" in built)
     assertSame(removed, removed.remove("missing"))
+    assertSame(built, built.removeAll(emptySet()))
+    assertSame(built, built.removeAll(setOf("missing", "gone")))
+    assertSame(RecordMap.empty(), built.removeAll(setOf("a", "b", "extra")))
+    assertSame(RecordMap.empty(), removed.remove("b"))
     assertSame(RecordMap.empty<Int>(), RecordMap.owning(emptyMap<String, Int>()))
-  }
-
-  @Test
-  fun removeAndReinsertPreservesInsertionOrderAcrossBaseAndOverlay() {
-    var map = RecordMap.owning(linkedMapOf("a" to 1, "b" to 2, "c" to 3))
-    map = map.put("d", 4).remove("a").put("a", 10).put("b", 20)
-    assertEquals(listOf("b", "c", "d", "a"), map.toMap().keys.toList())
-    val values = ArrayList<Int>()
-    map.forEach { values.add(it) }
-    assertEquals(listOf(20, 3, 4, 10), values)
-    assertTrue(map.any { it == 10 })
-    assertFalse(map.any { it == 1 })
-    assertEquals(4, map.size)
-
-    val removedOverlay = map.remove("d").put("d", 40)
-    assertEquals(listOf("b", "c", "a", "d"), removedOverlay.toMap().keys.toList())
-    assertEquals(40, removedOverlay["d"])
-    assertEquals(4, map["d"])
-  }
-
-  @Test
-  fun removingTheLastRecordGivesTheCanonicalEmptyMap() {
-    var map = RecordMap.owning(LinkedHashMap((0 until 256).associate { "k$it" to it }))
-    for (i in 0 until 256) map = map.put("k$i", -i)
-    for (i in 0 until 256) map = map.remove("k$i")
-    assertSame(RecordMap.empty(), map)
-    assertSame(RecordMap.empty(), RecordMap.empty<Int>().put("a", 1).remove("a"))
-  }
-
-  @Test
-  fun hashCollisionsAndLargeOverlaysStayPersistent() {
-    val colliding = listOf("AaAa", "AaBB", "BBAa", "BBBB")
-    assertEquals(1, colliding.map { it.hashCode() }.toSet().size)
-    var map = RecordMap.empty<Int>()
-    colliding.forEachIndexed { index, key -> map = map.put(key, index) }
-    colliding.forEachIndexed { index, key -> assertEquals(index, map[key]) }
-    val updated = map.put("AaBB", 99).remove("BBAa")
-    assertEquals(1, map["AaBB"])
-    assertEquals(2, map["BBAa"])
-    assertEquals(99, updated["AaBB"])
-    assertNull(updated["BBAa"])
-    assertEquals(3, updated.size)
-
-    var large = RecordMap.owning(linkedMapOf("seed-0" to -1, "seed-1" to -2))
-    for (i in 0 until 600) large = large.put("k-$i", i)
-    for (i in 0 until 600 step 3) large = large.put("k-$i", i * 10)
-    for (i in 0 until 600 step 5) large = large.remove("k-$i")
-    assertEquals(602 - 120, large.size)
-    assertEquals(-1, large["seed-0"])
-    for (i in 0 until 600) {
-      val expected =
-        when {
-          i % 5 == 0 -> null
-          i % 3 == 0 -> i * 10
-          else -> i
-        }
-      assertEquals(expected, large["k-$i"])
-    }
-  }
-
-  @Test
-  fun recentLayerUpdatesThroughFullCapacityPreserveOrderAndProbes() {
-    val keys = RecordMap.RECENT_CAP + 72
-    val base = RecordMap.owning(LinkedHashMap((0 until keys).associate { "k$it" to it }))
-    var map = base
-    for (i in 0 until RecordMap.RECENT_CAP) map = map.put("k$i", i + 1000)
-    for (i in 0 until RecordMap.RECENT_CAP) assertEquals(i + 1000, map["k$i"])
-    assertEquals(keys, map.size)
-    assertEquals(RecordMap.RECENT_CAP, map["k${RecordMap.RECENT_CAP}"])
-    val seen = ArrayList<Int>(keys)
-    map.forEach { seen.add(it) }
-    assertEquals((0 until keys).map { if (it < RecordMap.RECENT_CAP) it + 1000 else it }, seen)
-    assertTrue(map.any { it == 1000 })
-    assertTrue(map.any { it == 1000 + RecordMap.RECENT_CAP - 1 })
-    assertFalse(map.any { it == 0 })
-    assertEquals(0, base["k0"])
-
-    val folded = map.put("k${RecordMap.RECENT_CAP}", 9999)
-    assertEquals(9999, folded["k${RecordMap.RECENT_CAP}"])
-    assertEquals(1000 + RecordMap.RECENT_CAP - 1, folded["k${RecordMap.RECENT_CAP - 1}"])
-    assertEquals(RecordMap.RECENT_CAP, map["k${RecordMap.RECENT_CAP}"])
-  }
-
-  @Test
-  fun removeAllPreservesOrderAndPersistenceAcrossBaseAndRecentLayer() {
-    val base = RecordMap.owning(linkedMapOf("a" to 1, "b" to 2, "c" to 3, "d" to 4))
-    val withRecent = base.put("b", 20).put("e", 5).put("f", 6)
-    assertSame(withRecent, withRecent.removeAll(emptySet()))
-    assertSame(withRecent, withRecent.removeAll(setOf("missing-1", "missing-2")))
-    assertSame(RecordMap.empty(), withRecent.removeAll(setOf("a", "b", "c", "d", "e", "f", "extra")))
-
-    val trimmed = withRecent.removeAll(setOf("a", "d", "e", "missing"))
-    assertEquals(listOf("b", "c", "f"), trimmed.toMap().keys.toList())
-    assertEquals(listOf(20, 3, 6), trimmed.toMap().values.toList())
-    assertEquals(3, trimmed.size)
-    assertEquals(6, withRecent.size)
-    assertEquals(1, withRecent["a"])
-    assertEquals(5, withRecent["e"])
   }
 
   @Test
@@ -172,5 +91,103 @@ class RecordMapTest {
     }
     assertTrue(previous.forEachPutSince(previous) { error("no ids for the same map") })
     assertFalse(previous.remove("id1").forEachPutSince(previous) { })
+  }
+
+  @Test
+  fun putAllPreservesOrderAcrossSmallLargeOverlappingAndDirtyRecentMaps() {
+    val colliding = listOf("AaAa", "AaBB", "BBAa", "BBBB")
+    val initial = LinkedHashMap<String, Int>()
+    for (i in 0 until 20) initial["b$i"] = i
+    for ((i, key) in colliding.withIndex()) initial[key] = 100 + i
+    val base = RecordMap.owning(LinkedHashMap(initial))
+    val dirtyModel = LinkedHashMap(initial)
+    var dirty = base
+    for (i in 0 until 5) {
+      dirtyModel["b$i"] = 500 + i
+      dirty = dirty.put("b$i", 500 + i)
+    }
+    for (i in 0 until 6) {
+      dirtyModel["r$i"] = 600 + i
+      dirty = dirty.put("r$i", 600 + i)
+    }
+    assertSame(dirty, dirty.putAll(emptyMap()))
+
+    val smallBatch = linkedMapOf("b1" to 901, "r2" to 902, "AaBB" to 903, "s1" to 904, "s2" to 905)
+    val smallExpected = LinkedHashMap(dirtyModel).apply { putAll(smallBatch) }
+    val afterSmall = dirty.putAll(smallBatch)
+    assertReads(smallExpected, afterSmall, (smallExpected.keys + listOf("missing")).toList())
+    assertReads(dirtyModel, dirty, (dirtyModel.keys + listOf("s1", "s2")).toList())
+
+    val largeBatch = LinkedHashMap<String, Int>()
+    largeBatch["b2"] = 1002
+    largeBatch["r3"] = 1003
+    largeBatch["BBAa"] = 1004
+    for (i in 0 until RecordMap.FOLD_NEW_AT + 16) largeBatch["n$i"] = 2000 + i
+    val largeExpected = LinkedHashMap(dirtyModel).apply { putAll(largeBatch) }
+    val afterLarge = dirty.putAll(largeBatch)
+    assertReads(largeExpected, afterLarge, (largeExpected.keys + listOf("missing")).toList())
+    assertReads(dirtyModel, dirty, (dirtyModel.keys + listOf("n0", "n1")).toList())
+
+    val fromEmpty = RecordMap.empty<Int>().putAll(largeBatch)
+    assertReads(largeBatch, fromEmpty, (largeBatch.keys + listOf("missing")).toList())
+  }
+
+  @Test
+  fun removalsPreserveOrderHandleDuplicatesAndDirtyRecentEntriesAndLeaveEarlierVersionsUnchanged() {
+    val colliding = listOf("AaAa", "AaBB", "BBAa", "BBBB")
+    val baseModel = LinkedHashMap<String, Int>()
+    for (i in 0 until 12) baseModel["b$i"] = i
+    for ((i, key) in colliding.withIndex()) baseModel[key] = 100 + i
+    val folded = RecordMap.owning(LinkedHashMap(baseModel))
+
+    val newRecentModel = LinkedHashMap(baseModel)
+    var newRecent = folded
+    for (i in 0 until 4) {
+      newRecentModel["r$i"] = 200 + i
+      newRecent = newRecent.put("r$i", 200 + i)
+    }
+
+    val overwriteOnlyModel = LinkedHashMap(baseModel)
+    var overwriteOnly = folded
+    for (key in listOf("b0", "b5", "AaBB")) {
+      overwriteOnlyModel[key] = 300
+      overwriteOnly = overwriteOnly.put(key, 300)
+    }
+
+    val mixedModel = LinkedHashMap(overwriteOnlyModel)
+    var mixed = overwriteOnly
+    for (i in 0 until 4) {
+      mixedModel["m$i"] = 400 + i
+      mixed = mixed.put("m$i", 400 + i)
+    }
+
+    val cases = listOf(folded to baseModel, newRecent to newRecentModel, overwriteOnly to overwriteOnlyModel, mixed to mixedModel)
+    for ((map, model) in cases) {
+      val untouched = map.Removals()
+      assertNull(untouched.remove("missing"))
+      assertFalse("missing" in untouched)
+      assertEquals(model.size, untouched.remaining)
+      assertSame(map, untouched.build())
+
+      val removals = map.Removals()
+      val drop = listOf("b0", "b5", "AaBB", "BBBB", "r1", "m2", "missing").filter { it in model }
+      val expected = LinkedHashMap(model)
+      for (key in drop) {
+        assertFalse(key in removals)
+        assertEquals(expected.remove(key), removals.remove(key))
+        assertTrue(key in removals)
+        assertNull(removals.remove(key))
+      }
+      assertEquals(expected.size, removals.remaining)
+      val built = removals.build()
+      assertReads(expected, built, (model.keys + listOf("missing")).toList())
+      assertReads(model, map, (model.keys + listOf("missing")).toList())
+
+      val clearAll = map.Removals()
+      for (key in model.keys) assertEquals(model[key], clearAll.remove(key))
+      assertEquals(0, clearAll.remaining)
+      assertSame(RecordMap.empty<Int>(), clearAll.build())
+      assertReads(model, map, model.keys.toList())
+    }
   }
 }
