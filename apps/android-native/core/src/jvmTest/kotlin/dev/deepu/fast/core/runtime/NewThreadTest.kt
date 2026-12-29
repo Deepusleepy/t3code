@@ -5,6 +5,10 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.fakehost.ClientRequest
 import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.fakehost.HostStream
+import dev.deepu.fast.core.fakehost.HostWire
+import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.newthread.LaunchFailure
@@ -25,6 +29,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -355,10 +360,18 @@ class NewThreadTest {
     assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, "Could not read the thread."), failed.phase)
     handle.edit("Run this once, please")
     handle.close()
+    val initial = rig.host.sent.first { it.tag == "Chunk" && "\"projects\":" in it.text && "\"snapshotSequence\":" in it.text }
+    lateinit var replay: HostStream
+    rig.host.onStream("orchestration.subscribeShell") { replay = it }
     rig.restart()
     rig.pass()
     rig.world.launchFailsAfterMaking = false
     assertTrue(rig.core.startAgain(handle.draft))
+    rig.pass(1_000)
+    assertEquals(1, rig.launches().size)
+    val cursor = replay.request.payload.long("afterSequence")
+    if (cursor == null) replay.replay(JsonArray(listOf(WireJson.parseToJsonElement(initial.text))))
+    else replay.emit(HostWire.shellSynchronized(cursor))
     rig.pass(1_000)
     assertEquals(1, rig.world.launched.size)
     val sent = rig.launches().map { it.payload }

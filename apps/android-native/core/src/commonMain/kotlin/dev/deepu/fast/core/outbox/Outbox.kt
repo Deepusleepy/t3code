@@ -245,6 +245,7 @@ private constructor(
           op.refunds = 1
           refundsDue = true
         }
+        publish()
       }
       result
     }
