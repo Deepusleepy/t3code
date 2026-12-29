@@ -2,7 +2,9 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.outbox.ControlKey
 import dev.deepu.fast.core.outbox.ControlResult
 import dev.deepu.fast.core.outbox.OperationKind
@@ -113,8 +115,15 @@ internal class ControlFollowUp(private val thread: ThreadId, private val grant: 
     if (!hasStops) return
     for ((key, receipt) in keyed) {
       if (key.on != ControlKey.On.Run && key.on != ControlKey.On.Background) continue
-      val status = state.runs[key.target]?.status ?: continue
-      if (key.on == ControlKey.On.Run && status.isTerminal || key.on == ControlKey.On.Background && status.isExecuting) retire(receipt.id)
+      val run = state.runs[key.target] ?: continue
+      if (key.on == ControlKey.On.Background) {
+        if (run.status.isExecuting) retire(receipt.id)
+        continue
+      }
+      if (run.status.isTerminal || (run.status.isExecuting && receipt.acceptedAt.isKnown && state.cursor > receipt.acceptedAt &&
+          state.items.any { it is TurnItem.RunInterruptRequest && it.header.runId == run.id && it.header.status == ItemStatus.Cancelled })) {
+        retire(receipt.id)
+      }
     }
   }
 

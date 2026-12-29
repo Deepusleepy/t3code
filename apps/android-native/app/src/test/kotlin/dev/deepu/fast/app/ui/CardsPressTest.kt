@@ -338,6 +338,23 @@ class CardsPressTest {
   }
 
   @Test
+  fun feedbackWaitingForImagesCannotFollowTheSelectionToAnotherApproval() {
+    core.lateImages = true
+    reopenTheScreen()
+    onHost { world.ask(THREAD, listOf("rq-build" to "Build?", "rq-publish" to "Publish?"), feedback = true) }
+    awaitNode(hasText("1 of 2"))
+    compose.onNode(hasSetTextAction()).performTextInput("Use the clean task")
+    compose.onNode(hasContentDescription("Decline and send")).performClick()
+    compose.onNode(hasContentDescription("Next request")).performClick()
+    awaitNode(hasText("The approval changed. Nothing was sent."))
+    showImages(HeldImages.NONE)
+    compose.waitForIdle()
+    compose.onNode(hasSetTextAction()).assert(hasText("Use the clean task"))
+    assertEquals(emptyList(), responses())
+    assertEquals(emptyList(), texts())
+  }
+
+  @Test
   fun aSendTappedWhileTheDraftsImagesAreReadGoesOnceWhenThereAreNone() {
     core.lateImages = true
     reopenTheScreen()

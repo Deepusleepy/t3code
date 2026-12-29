@@ -1064,7 +1064,7 @@ private constructor(
       return
     }
     val outcome = live.commands.dispatch(CommandWire.visit(outbox.freshId(), owner.thread, isoInstant(request.visitedAt.epochMs)))
-    outcome.invokeOnCompletion { failure -> owner.post(ThreadMessage.Visited(request, left = failure == null && outcome.getCompleted() == DispatchOutcome.Accepted)) }
+    outcome.invokeOnCompletion { failure -> owner.post(ThreadMessage.Visited(request, left = failure == null && outcome.getCompleted() is DispatchOutcome.Accepted)) }
   }
 
   private fun write(change: CacheChange, seq: Seq) {

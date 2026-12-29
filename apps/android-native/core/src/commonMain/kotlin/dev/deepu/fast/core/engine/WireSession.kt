@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.auth.WrongHost
+import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.ExitResult
@@ -134,7 +135,19 @@ private constructor(
     get() = later.receiveAsFlow()
 
   override val commands: CommandPort = CommandPort { payload ->
-    val sent = write(CommandWire.DISPATCH, payload) { it.skipValue() } ?: return@CommandPort NOT_SENT
+    val sent = write(CommandWire.DISPATCH, payload) { reader ->
+      var sequence = Seq.None
+      if (reader.isObject()) {
+        reader.beginObject()
+        while (true) {
+          when (reader.nextKeyString() ?: break) {
+            "sequence" -> sequence = Seq(reader.readCount())
+            else -> reader.skipValue()
+          }
+        }
+      } else reader.skipValue()
+      sequence
+    } ?: return@CommandPort NOT_SENT
     scope.async(start = CoroutineStart.UNDISPATCHED) { dispatchOutcome { reply(sent) } }
   }
 

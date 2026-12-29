@@ -519,6 +519,7 @@ private fun BottomPanels(
       composer = composer,
       offer = composer.offerFor(followUp),
       redirecting = redirecting,
+      approvalKey = approval?.key,
       feedback = composer.offer == SendOffer.Redirect && approval?.takesFeedback == true,
       onSend = { offer ->
         val text = field.text.toString()

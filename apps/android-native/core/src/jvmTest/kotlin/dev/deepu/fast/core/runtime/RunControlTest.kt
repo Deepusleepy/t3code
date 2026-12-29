@@ -1,23 +1,29 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.domain.QueuedEdit
+import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.DecisionSummary
+import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.FollowUp
 import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.QueuedMessage
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RunningKind
 import dev.deepu.fast.core.present.SendOffer
+import dev.deepu.fast.core.present.UserMessageRow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
@@ -223,6 +229,43 @@ class RunControlTest {
   }
 
   @Test
+  fun aRedirectCannotLeaveOnAnotherConnectionAfterItsImageUpload() = runTest {
+    val rig = CoreRig(this)
+    val uploading = CompletableDeferred<Unit>()
+    val finish = CompletableDeferred<Int>()
+    rig.blobs = object : Blobs by Blobs.NONE {
+      override suspend fun exists(path: String) = true
+
+      override suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int {
+        uploading.complete(Unit)
+        return finish.await()
+      }
+    }
+    rig.start()
+    rig.pair()
+    val ref = rig.ref(1)
+    rig.world.ask(ref.threadId.value, listOf("rq" to "Publish?"))
+    val open = Open(rig, ref)
+    rig.pass()
+    val handle = open.screen.handle
+    handle.attach(listOf(ImageSource { PreparedImage("photo", "thumb", "photo.png", "image/png", 10, 4, 4) }))
+    rig.pass()
+    val composer = open.model.composer
+    val image = handle.images.value.images.single()
+    assertTrue(handle.redirect("Use staging", composer, composer.redirects.single(), listOf(image)) { true })
+    rig.pass()
+    assertTrue(uploading.isCompleted)
+    rig.offline()
+    rig.online()
+    finish.complete(204)
+    rig.pass()
+    assertEquals(listOf("runtime-request.respond"), open.kinds())
+    val row = open.model.rows.filterIsInstance<UserMessageRow>().single { it.text == "Use staging" }
+    assertEquals(OperationPhase.Over, (row.delivery as Delivery.Pending).operation.phase)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aSecondRefusedDeclineLeavesTheDraftAndDoesNotSteer() = runTest {
     val open = open { rig, id -> rig.world.ask(id, listOf("first" to "Build?", "last" to "Publish?")) }
     open.rig.world.refuseOnce(open.model.composer.redirects.last().request.value)
@@ -317,6 +360,35 @@ class RunControlTest {
       assertNull(open.model.stop)
     }
     assertEquals(listOf("run.interrupt", "run.interrupt"), open.kinds())
+  }
+
+  @Test
+  fun catchingUpPastAnInterruptAndRemoteSetupRetryReleasesTheOldStop() = runTest {
+    for (snapshot in listOf(false, true)) {
+      val open = open { rig, id ->
+        val run = rig.world.failSetup(id, "No space")
+        rig.world.elsewhere(id, "prepared-run.retry", "runId" to run)
+      }
+      val stop = assertNotNull(open.model.stop)
+      val rig = open.rig
+      val connection = rig.host.connections.last().index
+      rig.host.faults.drop { it.connection == connection && it.text.contains("run_interrupt_request") }
+      open.act(ThreadAction.Stop(stop))
+      rig.pass()
+      assertEquals(OperationPhase.Sent, open.model.stop?.operation?.phase)
+      rig.offline()
+      rig.world.elsewhere(open.id, "prepared-run.retry", "runId" to stop.run.value)
+      if (snapshot) rig.world.trimHistory(open.id)
+      rig.online()
+      val current = assertNotNull(open.model.stop)
+      assertEquals(stop.run, current.run)
+      assertFalse(current.isUnderWay)
+      repeat(2) { open.act(ThreadAction.Stop(current)) }
+      rig.pass()
+      assertEquals(listOf("run.interrupt", "run.interrupt"), open.kinds())
+      assertNull(open.model.stop)
+      rig.assertQuiet()
+    }
   }
 
   @Test

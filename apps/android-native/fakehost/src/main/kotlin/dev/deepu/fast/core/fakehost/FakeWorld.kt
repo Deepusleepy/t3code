@@ -312,6 +312,12 @@ class FakeWorld(
 
   fun answerThreads() = synchronized(this) { heldThreads.also { heldThreads = null }.orEmpty().filter { it.open }.forEach(::subscribeThread) }
 
+  fun trimHistory(threadId: String) = synchronized(this) {
+    val world = threads.getValue(threadId)
+    world.base = world.sequence
+    world.log.clear()
+  }
+
   private fun subscribeThread(stream: HostStream) =
     synchronized(this) {
       heldThreads?.let { held ->
@@ -572,6 +578,7 @@ class FakeWorld(
   private fun stop(world: World, id: String, hold: Boolean) {
     if (world.activeRun == null) {
       if (run(world, id)?.string("status") == "preparing") {
+        record(world, "turn-item.updated", interruptItem("${world.id}-stop-$id", world.id, id, world.items.size + 1L, now()))
         record(world, "run.updated", JsonObject(run(world, id)!! + mapOf("status" to str("interrupted"), "completedAt" to str(now()))))
       }
       world.background = emptyList()
@@ -794,6 +801,11 @@ class FakeWorld(
     val held = world.runs.firstOrNull { it.string("id") == run }
     val ordinal = (held?.get("ordinal") as? JsonPrimitive)?.longOrNull ?: (world.runs.size + 1L)
     val at = now()
+    if (held?.string("status") == "interrupted") {
+      world.items.firstOrNull { it.string("runId") == run && it.string("type") == "run_interrupt_request" }?.let { marker ->
+        record(world, "turn-item.updated", JsonObject(marker + mapOf("status" to str("cancelled"), "updatedAt" to str(at))))
+      }
+    }
     val prepared = run(run, world.id, ordinal, if (error == null) "preparing" else "failed", at, "${world.id}-um-$ordinal", at.takeIf { error != null })
     val strategy = obj("type" to str("worktree"), "baseRef" to str("main"))
     record(world, if (held == null) "run.created" else "run.updated", JsonObject(prepared + mapOf("startedAt" to JsonNull, "workspacePreparation" to strategy)))

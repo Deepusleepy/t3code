@@ -36,7 +36,7 @@ sealed interface SendMode {
   data object SteerNow : SendMode
 
   /** Into the run the user saw. */
-  data class Steer(val run: RunId) : SendMode {
+  data class Steer(val run: RunId, val checkedOn: Long? = null) : SendMode {
     override val targetRun: RunId
       get() = run
   }
@@ -284,6 +284,7 @@ object CommandWire {
         }
     }
 
+  internal val SESSION_REDIRECT = Blob.adopt(byteArrayOf(2))
   private val BACKGROUND_STOP = Blob.adopt(byteArrayOf(1))
 
   internal fun stopContext(command: ControlCommand): Blob? =

@@ -162,6 +162,7 @@ class NewSubmission(
   val remainder: DraftRemainder? = null,
   /** Composer images the message takes, which move to it in the same commit. */
   val images: List<String> = emptyList(),
+  val shown: Blob? = null,
 )
 
 /** A launch the host made from [draft]: the draft images that went up as [uploadIds] now belong to its first message [messageId] on [env], in that order. */
@@ -600,8 +601,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           if (held != submission.images.size) return@transaction SubmitResult.Stale
         }
         exec(
-          "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
-          submission.id.value, env, thread, submission.grant.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
+          "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at, shown) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?, ?)",
+          submission.id.value, env, thread, submission.grant.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs, submission.shown,
         )
         submission.images.forEachIndexed { index, id ->
           exec("UPDATE images SET kind = $SENT, key = ?, ord = ? WHERE id = ? AND kind = $COMPOSER AND env = ? AND key = ?", submission.messageId, index, id, env, thread)

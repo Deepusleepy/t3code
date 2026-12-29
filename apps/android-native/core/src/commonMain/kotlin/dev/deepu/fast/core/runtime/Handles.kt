@@ -129,7 +129,7 @@ internal class LiveHandle(
         !ready() || shown.redirects.none { view.state?.requests?.get(it.request.value)?.status == RequestStatus.Pending }
       }
     } ?: return false
-    return ready() && reserve(text, shown, images, SendMode.Steer(run), keepsDraft = false) != null
+    return ready() && reserve(text, shown, images, SendMode.Steer(run, session), keepsDraft = false) != null
   }
 
   private suspend fun decision(id: OperationId, intent: ThreadIntent, seen: OperationModel?): ReceiptStatus? {

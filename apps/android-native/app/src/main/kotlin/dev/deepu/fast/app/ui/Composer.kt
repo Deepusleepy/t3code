@@ -72,7 +72,7 @@ class QueuedRewrite(
   val onClose: () -> Unit,
 )
 
-private class WaitingSend(val text: String, val composer: ComposerModel, val offer: SendOffer, val claims: Int)
+private class WaitingSend(val text: String, val composer: ComposerModel, val offer: SendOffer, val claims: Int, val approvalKey: String?)
 
 /** Why a [WaitingSend] sent nothing. It stands while the field still shows [text]. */
 private class Unsent(val text: String, val why: String)
@@ -103,6 +103,7 @@ fun Composer(
   takesMessages: Boolean = true,
   rewrite: QueuedRewrite? = null,
   redirecting: Boolean = false,
+  approvalKey: String? = null,
   feedback: Boolean = false,
   focus: FocusRequester = remember { FocusRequester() },
 ) {
@@ -141,7 +142,12 @@ fun Composer(
         if (stands) unsent?.let { Txt(it.why, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 3) }
         waiting?.let { tap ->
           LifecycleEventEffect(Lifecycle.Event.ON_STOP) { waiting = null }
-          if (images.stored != StoredRead.Reading) {
+          if (tap.offer == SendOffer.Redirect && tap.approvalKey != approvalKey) {
+            LaunchedEffect(tap) {
+              waiting = null
+              unsent = Unsent(tap.text, "The approval changed. Nothing was sent.")
+            }
+          } else if (images.stored != StoredRead.Reading) {
             LaunchedEffect(tap) {
               waiting = null
               val shown = text.text.toString()
@@ -194,7 +200,7 @@ fun Composer(
         } else {
           val seenClaims = claims.intValue
           val hasImages = images.images.isNotEmpty() || images.preparing > 0
-          key(offer, seenClaims) {
+          key(offer, seenClaims, approvalKey) {
             SendButton(
               offer,
               enabled = !redirecting && !tooLong && offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
@@ -202,7 +208,7 @@ fun Composer(
             ) { chosen ->
               if (claims.intValue == seenClaims) {
                 unsent = null
-                if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, chosen, seenClaims) else onSend(chosen)
+                if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, chosen, seenClaims, approvalKey) else onSend(chosen)
               }
             }
           }
