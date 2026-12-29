@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.domain.PendingRequest
+import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.Timestamp
 
 /** The thread list across every paired host, sorted by section and then by sort key. Two models are equal when they are the same revision. */
@@ -13,6 +14,9 @@ class ThreadListModel internal constructor(val revision: Long, private val secti
   val badge = waiting.count { (it.attention as Attention.Waiting).signals.first().blocking }
 
   val rows: List<ThreadListRow> by lazy(LazyThreadSafetyMode.PUBLICATION) { sections.flatten() }
+
+  val searchableRows: List<ThreadListRow>
+    get() = if (shelf.beyondFrontier.isEmpty()) rows else rows + shelf.beyondFrontier
 
   fun section(section: ThreadListSection): List<ThreadListRow> = sections[section.ordinal]
 
@@ -29,7 +33,7 @@ data class SettledShelf(
   val loading: Boolean,
   val failed: Boolean,
   private val unloaded: Map<EnvironmentId, Map<String, Int>> = emptyMap(),
-  private val beyondFrontier: List<ThreadListRow> = emptyList(),
+  internal val beyondFrontier: List<ThreadListRow> = emptyList(),
 ) {
   fun remaining(host: EnvironmentId, project: ProjectId?): Int {
     val counts = unloaded[host].orEmpty()
@@ -104,6 +108,9 @@ data class WaitingSignal(
   val taskId: String? = null,
 ) {
   val blocking: Boolean get() = request?.blocking != false
+  val cardId get() = request?.takeUnless {
+    it.kind == RequestKind.Unknown || it.kind == RequestKind.DynamicToolCall || it.kind == RequestKind.UserInput && it.userOnly
+  }?.id
 }
 
 sealed interface Attention {

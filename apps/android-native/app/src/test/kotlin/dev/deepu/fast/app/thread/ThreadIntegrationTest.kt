@@ -10,10 +10,12 @@ import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.TEXT_BOX
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
@@ -132,6 +134,7 @@ class ThreadIntegrationTest {
     away.label = "Away laptop"
     away.files.write("/work/project-site/away.txt", "Remote file")
     away.elsewhere("thread-2", "thread.settle")
+    away.elsewhere("thread-2", "thread.visit", "visitedAt" to "2026-12-15T00:00:00.000Z")
     away.olderBefore = "2026-12-15T00:00:00.000Z"
     fun host(url: String) = if ("away.t3.local" in url) remote else rig.host
     val sockets = WireSocketFactory { url, headers, listener -> host(url).open(url, headers, listener) }
@@ -148,6 +151,22 @@ class ThreadIntegrationTest {
     compose.onAllNodesWithText(title).assertCountEquals(2)
     tap(remoteHit)
     waitFor(hasTestTag(TEXT_BOX))
+    val shell = checkNotNull(core.shell(EnvironmentId("away")))
+    assertNull(checkNotNull(shell.value.state).threads["thread-2"])
+    tap("gpt-5.4")
+    tap("GPT-5.3")
+    tap("Permissions")
+    tap("Ask first")
+    assertNull(checkNotNull(shell.value.state).threads["thread-2"])
+    tap("Apply")
+    rig.waitFor { !rig.shows("Apply") && rig.shows("GPT-5.3") }
+    val limits = "server.getProviderRuntimeModeLimits"
+    assertTrue(remote.requestsFor(limits).any { it.payload.string("cwd") == "/work/project-site" })
+    assertTrue(rig.host.requestsFor(limits).isEmpty())
+    val writes = listOf("thread.model-selection.set", "thread.runtime-mode.set")
+    assertEquals(writes, synchronized(away) { away.ledger.committed.values.map { it.string("type") }.filter { it in writes } })
+    assertTrue(synchronized(rig.world) { rig.world.ledger.committed.values.none { it.string("type") in writes } })
+    assertTrue(remote.requestsFor("orchestration.getOlderSettledThreads").isEmpty())
     tap(title)
     tap("Files")
     rig.waitFor("away.txt")
@@ -179,6 +198,10 @@ class ThreadIntegrationTest {
     rig.show()
     tap(title)
     waitFor(hasTestTag(TEXT_BOX))
+    tap(title)
+    button("Back")
+    waitFor(hasTestTag(TEXT_BOX))
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     tap(title)
     tap("Pin")
     rig.waitFor { "thread.pin" in rig.committed() }

@@ -99,7 +99,9 @@ class HostTools internal constructor(
 
   private fun shell() = host?.engine?.shell?.value?.takeIf { it.confirmedSession === identity && identity != null }?.state
 
-  fun workspace(thread: ThreadId): Workspace? {
+  fun workspace(thread: ThreadId): Workspace? = projectWorkspace(thread)?.first
+
+  fun projectWorkspace(thread: ThreadId): Pair<Workspace, ProjectId>? {
     if (!valid() || host?.engine?.mayRead(thread) != true) return null
     val state = shell() ?: return null
     val row = state.threads[thread.value]
@@ -119,7 +121,7 @@ class HostTools internal constructor(
     val project = state.projects[projectId.value] ?: return null
     if (project.archivedAt.isPresent) return null
     val cwd = row?.worktreePath ?: meta?.worktreePath ?: project.workspaceRoot
-    return if (cwd.isBlank()) null else Workspace(environment, thread, cwd)
+    return if (cwd.isBlank()) null else Workspace(environment, thread, cwd) to projectId
   }
 
   private fun ended(lane: HostPort, owner: Host) =

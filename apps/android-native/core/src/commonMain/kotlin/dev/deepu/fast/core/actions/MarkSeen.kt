@@ -4,6 +4,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListPresenter
+import dev.deepu.fast.core.present.effectiveRequest
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -21,7 +22,7 @@ class SeenBatch(list: ThreadListModel) {
     val shell = core.shell(ref.environmentId)?.value
     if (shell?.confirmedSession == null) return@deliver Delivery.Unavailable
     val current = shell.state?.threads?.get(ref.threadId.value)
-    if (current == null || ThreadListPresenter.resultOf(current) != result) return@deliver Delivery.Skipped
+    if (current == null || current.effectiveRequest != null || ThreadListPresenter.resultOf(current) != result) return@deliver Delivery.Skipped
     val id = core.perform(ref, ThreadCommand.MarkSeen(result, bulk = true)) ?: return@deliver Delivery.Skipped
     val outcome = core.actions.first { it.of(id)?.phase != ActionPhase.Sending }.of(id)
     when (outcome?.phase) {

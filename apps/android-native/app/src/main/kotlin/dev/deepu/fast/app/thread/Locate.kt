@@ -92,6 +92,13 @@ private suspend fun Location.find(
   val model = handle.model
   var current = model.first { it.status != ThreadStatus.Opening && it.status != ThreadStatus.Syncing && it.status != ThreadStatus.Recovering }
   val session = current.confirmedSession
+  val initial = toggles.value
+  handle.folds(initial)
+  current = model.first { next ->
+    next.confirmedSession !== session || next.rows.none { row ->
+      row is RunFoldRow && row.open != ((row.kind == FoldKind.Working || row.kind == FoldKind.Pending) xor (row.key in initial))
+    }
+  }
   val inspected = HashSet<String>()
   while (current.confirmedSession === session) {
     current.rows.firstOrNull(anchor::matches)?.let { return it }

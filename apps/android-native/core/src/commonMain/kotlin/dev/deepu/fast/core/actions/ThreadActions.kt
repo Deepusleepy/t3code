@@ -31,6 +31,7 @@ import dev.deepu.fast.core.present.RowEffect
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadListPresenter
+import dev.deepu.fast.core.present.effectiveRequest
 import dev.deepu.fast.core.present.over
 import kotlin.jvm.JvmInline
 import kotlinx.coroutines.CoroutineScope
@@ -320,13 +321,13 @@ internal class ThreadActions(
     val snoozed = ThreadListPresenter.isSnoozed(row, now, ask)
     val settled = ThreadListPresenter.isSettled(row)
     val lead = if (snoozed) ThreadCommand.Wake else if (settled) ThreadCommand.Unsettle else ThreadCommand.Settle
-    val asks = row.pendingRequest != null || row.backgroundTaskNeedsUser
+    val asks = row.effectiveRequest != null || row.backgroundTaskNeedsUser
     val guest = row.pendingGuestMessageCount > 0
     return ThreadChoices(
       title = row.title,
       lead = lead,
       leadBlock = if (lead == ThreadCommand.Settle) block(Step.Settle()) else null,
-      leadStakes = if (lead == ThreadCommand.Settle) stakes(Stake.Work to (row.backgroundTasks.isNotEmpty()), Stake.Question to (row.pendingRequest?.blocking == false), Stake.ChildQuestion to (ask != null), Stake.GuestMessage to guest) else emptySet(),
+      leadStakes = if (lead == ThreadCommand.Settle) stakes(Stake.Work to (row.backgroundTasks.isNotEmpty()), Stake.Question to (row.effectiveRequest?.blocking == false), Stake.ChildQuestion to (ask != null), Stake.GuestMessage to guest) else emptySet(),
       snooze = !settled || snoozed,
       snoozeBlock = block(Step.Snooze(Timestamp(Long.MAX_VALUE))),
       snoozeHides = asks,
@@ -335,7 +336,7 @@ internal class ThreadActions(
       archiveBlock = block(Step.Archive),
       archiveStakes =
         stakes(
-          Stake.Work to (row.backgroundTasks.isNotEmpty()), Stake.Question to (row.pendingRequest != null), Stake.ChildQuestion to (ask != null), Stake.QueuedMessage to (Pace.of(row) == Pace.Queued),
+          Stake.Work to (row.backgroundTasks.isNotEmpty()), Stake.Question to (row.effectiveRequest != null), Stake.ChildQuestion to (ask != null), Stake.QueuedMessage to (Pace.of(row) == Pace.Queued),
           Stake.GuestLink to (guest || host.engine.guestLinkUntil(ref.threadId).epochMs > now),
         ),
       deleteStakes = deleteStakes(row, inside),
@@ -505,7 +506,7 @@ internal class ThreadActions(
 
   private fun ThreadCommand.MarkSeen.matches(row: ThreadSummary?, ask: ChildAsk?, nowMs: Long): Boolean {
     if (row == null || !ThreadListPresenter.isListed(row) || ThreadListPresenter.resultOf(row) != result) return false
-    return !bulk || (ask == null && row.pendingRequest == null && !row.backgroundTaskNeedsUser && row.pendingGuestMessageCount == 0 && !ThreadListPresenter.isSnoozed(row, nowMs, ask))
+    return !bulk || (ask == null && row.effectiveRequest == null && !row.backgroundTaskNeedsUser && row.pendingGuestMessageCount == 0 && !ThreadListPresenter.isSnoozed(row, nowMs, ask))
   }
 
   private fun stepsFor(command: ThreadCommand, row: ThreadSummary): List<Step>? {

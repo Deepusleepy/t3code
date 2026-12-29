@@ -51,6 +51,20 @@ class AttentionTest {
   }
 
   @Test
+  fun aUserOnlyInputBelongsToItsChildAndInternalRefreshDoesNotBlockMarkAll() {
+    val link = ask.copy(kind = RequestKind.UserInput, userOnly = true)
+    val signal = Inbox.empty().next(listOf(host(parent, child.copy(pendingRequest = link))), 100)
+      .model.waiting.single().attention as Attention.Waiting
+    val owner = signal.signals.single()
+    assertEquals(child.id, owner.owner.threadId)
+    assertNull(owner.cardId)
+    assertEquals(link.id, owner.copy(request = link.copy(userOnly = false)).cardId)
+    val auth = parent.copy(pendingRequest = ask.copy(kind = RequestKind.AuthRefresh), lastVisitedAt = Timestamp(1), lastVisitedAtKnown = true)
+    assertNull(auth.effectiveRequest)
+    assertIs<Attention.Result>(Inbox.empty().next(listOf(host(auth)), 100).model.attention.single().attention)
+  }
+
+  @Test
   fun replacingAHiddenRequestOfTheSameKindInvalidatesOnlyItsAncestors() {
     var state = seed.copy(threads = RecordMap.owning(mapOf("t3" to parent, "t1" to seed.threads["t1"]!!)))
     val presenter = ThreadListPresenter(EnvironmentId("a"), "Home")

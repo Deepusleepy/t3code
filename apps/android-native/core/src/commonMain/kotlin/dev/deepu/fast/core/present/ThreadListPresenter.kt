@@ -11,6 +11,8 @@ import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.present.derive.msOrNull
 
+internal val ThreadSummary.effectiveRequest get() = pendingRequest?.takeUnless { it.kind == RequestKind.AuthRefresh }
+
 internal class ThreadListPresenter(val environment: EnvironmentId, private val environmentLabel: String?) {
   fun rowOf(summary: ThreadSummary, projectTitle: String, nowMs: Long): ThreadListRow = row(summary, projectTitle, false, nowMs, null)
 
@@ -97,7 +99,7 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
   }
 
   private fun waiting(ref: ThreadRef, thread: ThreadSummary, children: List<WaitingSignal>): Attention.Waiting? {
-    val request = thread.pendingRequest?.takeUnless { it.kind == RequestKind.AuthRefresh }
+    val request = thread.effectiveRequest
     if (request == null && children.isEmpty() && thread.pendingGuestMessageCount == 0 && !thread.backgroundTaskNeedsUser) return null
     val signals = buildList {
       addAll(children)
@@ -188,8 +190,8 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
     }
 
     private fun raisedHand(thread: ThreadSummary, ask: ChildAsk?): Boolean {
-      val request = thread.pendingRequest
-      if (request != null && request.kind != RequestKind.UserInput && request.kind != RequestKind.AuthRefresh) return true
+      val request = thread.effectiveRequest
+      if (request != null && request.kind != RequestKind.UserInput) return true
       val hasQuestion = request?.kind == RequestKind.UserInput || thread.backgroundTaskNeedsUser
       val snoozedAt = thread.snoozedAt.msOrNull()
       if (hasQuestion) {
@@ -217,7 +219,7 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
         val freshQuestion = questionAt != null && snoozedAt != null && questionAt > snoozedAt
         if (freshFailure && (!freshQuestion || failedAt >= questionAt)) return failedAt
         if (freshQuestion) return questionAt
-        return thread.pendingRequest?.createdAt?.msOrNull() ?: snoozedAt
+        return thread.effectiveRequest?.createdAt?.msOrNull() ?: snoozedAt
       }
       return if (wakeAt <= nowMs) wakeAt else null
     }

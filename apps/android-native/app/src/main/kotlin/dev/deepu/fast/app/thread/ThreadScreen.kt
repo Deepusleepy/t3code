@@ -216,7 +216,7 @@ fun ThreadScreen(
                     statusWords ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
                   },
                 subtitleAccent = statusWords != null && (model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering),
-                onBack = onBack,
+                onBack = { if (details) details = false else onBack() },
                 onTitle = { details = !details },
               ) {
                 IconButton(Glyphs.Dots, "Thread actions", onClick = { details = false; menu = MenuStep.Choose })
@@ -656,7 +656,7 @@ private fun BottomPanels(
         }
       },
       modelName = modelName,
-      liveModel = rememberLiveModelControl(core, handle),
+      liveModel = rememberLiveModelControl(core, handle, resolveUnlisted = true),
       images = images,
       onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
       onRemoveImage = handle::detach,

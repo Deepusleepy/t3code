@@ -10,6 +10,18 @@ import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.thread.ThreadScreen
+import dev.deepu.fast.app.ui.ProvideTicker
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.PendingRequest
+import dev.deepu.fast.core.domain.RequestKind
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.present.Attention
+import dev.deepu.fast.core.present.FoldKind
+import dev.deepu.fast.core.present.RunFoldRow
+import dev.deepu.fast.core.present.WaitingSignal
+import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadHandle
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ItemId
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -100,6 +112,128 @@ class InboxFlowTest {
     assertFalse(app.shows("Finding message…"))
   }
 
+  @Test
+  fun consecutiveSearchOpensPreserveACompletedFoldAfterConsumption() = reopenFold(working = false)
+
+  @Test
+  fun aWorkingFoldClosedOnAnotherScreenOpensForTheHit() = reopenFold(working = true)
+
+  private fun reopenFold(working: Boolean) {
+    val ref = app.pair("Fix scroll jump")
+    val thread = ref.threadId.value
+    app.world.work(thread)
+    app.world.command(thread, "echo anchor", over = true)
+    app.world.command(thread, "pwd", over = true)
+    if (!working) app.world.complete(thread)
+    val resident = app.core.thread(ref)
+    try {
+      val kind = if (working) FoldKind.Working else FoldKind.Worked
+      fun fold() = resident.model.value.rows.filterIsInstance<RunFoldRow>().lastOrNull { it.kind == kind }
+      app.waitForCore { fold() != null }
+      val foldKey = checkNotNull(fold()).key
+      if (working) {
+        resident.folds(setOf(foldKey))
+        app.waitForCore { fold()?.open == false }
+      }
+      var generation by mutableIntStateOf(1)
+      var consumed = 0
+      var after: Set<String>? = null
+      val core = object : T3Core by app.core {
+        override fun thread(ref: ThreadRef): ThreadHandle {
+          val delegate = app.core.thread(ref)
+          return object : ThreadHandle by delegate {
+            override fun folds(toggled: Set<String>) {
+              delegate.folds(toggled)
+              if (consumed == generation) after = toggled
+            }
+          }
+        }
+      }
+      compose.setContent {
+        key(generation) {
+          val anchor = ThreadAnchor.Item(ItemId("thread-2-command_execution-echo anchor"))
+          var route by remember { mutableStateOf(Route.Thread(generation.toString(), ref, anchor)) }
+          FastThemeProvider(false) {
+            ThreadScreen(core, remember { WarmHandles(core) }, route, remember { mutableIntStateOf(0) }, null,
+              {}, {}, {}, {}, {}, onAnchorConsumed = { consumed++; route = route.copy(anchor = null) })
+          }
+        }
+      }
+      for (index in 1..2) {
+        if (index == 2) compose.runOnIdle { after = null; generation++ }
+        app.waitFor { consumed == index && after != null }
+        assertEquals(!working, foldKey in checkNotNull(after))
+        app.waitFor { fold()?.open == true && app.shows("echo anchor", substring = true) }
+        draw()
+        assertFalse(app.shows("Finding message…"))
+      }
+    } finally {
+      resident.close()
+    }
+  }
+
+  @Test
+  fun aChildSignInOpensTheChildEvenWithAnOlderRuntimeQuestion() {
+    val parent = app.pair("Fix scroll jump")
+    val child = app.refOf("Keep drafts")
+    val row = checkNotNull(app.core.threads.value.rowOf(parent))
+    val link = PendingRequest(RuntimeRequestId("sign-in-item"), RequestKind.UserInput, Timestamp(10), userOnly = true)
+    val signal = WaitingSignal(child, link, Timestamp.None, "Keep drafts")
+    val opens = mutableListOf<ThreadRef>()
+    compose.setContent {
+      FastThemeProvider(false) {
+        ProvideTicker(1000) {
+          WaitingRequests(app.core, row.copy(attention = Attention.Waiting(listOf(signal))), null, true, { opens += it }) {
+            fail("A sign-in must never expand a runtime card")
+          }
+        }
+      }
+    }
+    val label = "Keep drafts · Needs your attention"
+    compose.onNodeWithText(label).performClick()
+    app.world.askOne(child.threadId.value, "earlier", "Earlier question")
+    app.waitForCore { app.core.threads.value.badge == 1 }
+    compose.onNodeWithText(label).performClick()
+    assertEquals(listOf(child, child), opens)
+    assertFalse(app.shows("Earlier question"))
+    assertFalse(visited())
+    assertTrue(app.committed().isEmpty())
+  }
+
+  @Test
+  fun remoteResolutionNeverSubstitutesAnotherQuestionWhileTheShellLags() {
+    val ref = app.pair("Fix scroll jump")
+    app.world.askQuestions(ref.threadId.value, listOf("old" to "Earlier input", "new" to "Latest input"))
+    app.waitForCore { app.core.threads.value.badge == 1 }
+    val row = app.core.threads.value.waiting.single()
+    var selected by mutableStateOf<Selected?>(null)
+    compose.setContent {
+      FastThemeProvider(false) {
+        ProvideTicker(1000) {
+          androidx.compose.foundation.layout.Column {
+            WaitingRequests(app.core, row, selected, true, {}) { selected = it }
+          }
+        }
+      }
+    }
+    compose.onNodeWithText("Question").performClick()
+    app.waitFor("Latest input")
+    assertFalse(app.shows("Earlier input"))
+    tap("Previous request")
+    app.waitFor("Earlier input")
+    tap("Next request")
+    app.waitFor("Latest input")
+    app.world.resolve(ref.threadId.value, "new")
+    app.waitFor { selected == null && !app.shows("Latest input") }
+    assertFalse(app.shows("Earlier input"))
+    compose.onNodeWithText("Question").performClick()
+    app.waitFor { selected == null }
+    draw()
+    assertFalse(app.shows("Earlier input"))
+    assertFalse(visited())
+    assertTrue(app.committed().isEmpty())
+  }
+
   private fun tap(label: String) = compose.onNodeWithContentDescription(label).performClick()
 
   @Test
@@ -121,6 +255,9 @@ class InboxFlowTest {
     app.waitFor("Waiting on you")
     compose.onNodeWithText("Keep drafts · Approval").performClick()
     app.waitFor { app.shows("of 2", substring = true) }
+    app.world.elsewhere(child.threadId.value, "thread.metadata.update", "title" to "Renamed child")
+    app.waitFor("Renamed child · Approval")
+    assertTrue(app.shows("of 2", substring = true))
     draw()
     app.world.resolve(child.threadId.value, "second")
     app.world.resolve(child.threadId.value, "first")

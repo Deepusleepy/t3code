@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -21,6 +22,7 @@ import dev.deepu.fast.app.thread.CardStepper
 import dev.deepu.fast.app.thread.RequestCardView
 import dev.deepu.fast.app.thread.rememberPendingCardStates
 import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.SeenBatch
 import dev.deepu.fast.core.actions.ThreadCommand
@@ -30,9 +32,11 @@ import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadHandle
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private data class Selected(val parent: ThreadRef, val signal: WaitingSignal)
+internal data class Selected(val parent: ThreadRef, val owner: ThreadRef, val request: RuntimeRequestId)
 
 @Stable
 internal class InboxBatch(private val scope: CoroutineScope) {
@@ -79,7 +83,8 @@ internal fun InboxScreen(
   val failed = batch.failed
   var selection by remember { mutableStateOf<Selected?>(null) }
   val selected = selection
-  if (selected != null && list.waiting.none { it.ref == selected.parent && selected.signal in (it.attention as Attention.Waiting).signals }) {
+  val waiting = selected?.let { choice -> list.waiting.firstOrNull { it.ref == choice.parent }?.attention as? Attention.Waiting }
+  if (selected != null && waiting?.signals?.any { it.owner == selected.owner && it.cardId == selected.request } != true) {
     SideEffect { selection = null }
   }
   BackHandler { if (selection == null) back() else selection = null }
@@ -87,8 +92,10 @@ internal fun InboxScreen(
   val active = lifecycle.isAtLeast(Lifecycle.State.STARTED)
   val stale = hosts.count { host ->
     key(host.id) {
-      val view = core.shell(host.id)?.collectAsState()?.value
-      view?.confirmedSession == null
+      core.shell(host.id)?.let { shell ->
+        remember(shell) { shell.map { it.confirmedSession == null }.distinctUntilChanged() }
+          .collectAsStateWithLifecycle(shell.value.confirmedSession == null).value
+      } ?: true
     }
   }
   val notice = when {
@@ -113,34 +120,7 @@ internal fun InboxScreen(
       item(key = "waiting") { DividerHeader("Waiting on you") }
       items(list.waiting, key = { it.inboxKey() }) { row ->
         InboxCard(row, open) {
-          for (signal in (row.attention as Attention.Waiting).signals) {
-            val target = Selected(row.ref, signal)
-            val expanded = selected == target
-            val request = signal.request?.takeUnless { it.kind == RequestKind.Unknown || it.kind == RequestKind.DynamicToolCall }
-            val label = when {
-              signal.guestCount > 0 -> if (signal.guestCount == 1) "Guest message" else "${signal.guestCount} guest messages"
-              request == null -> "Needs your attention"
-              !signal.blocking -> "Asked while working"
-              request.kind == RequestKind.UserInput -> "Question"
-              else -> "Approval"
-            }
-            Row(
-              Modifier.fillMaxWidth().tap {
-                if (request == null) open(signal.owner) else selection = if (expanded) null else target
-              }.heightIn(min = theme.size.touch),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(theme.space.unit),
-            ) {
-              val who = signal.childTitle?.let { "$it · " }.orEmpty()
-              Txt(who + label, theme.type.footnoteMedium, if (signal.blocking) theme.colors.primaryText else theme.colors.foregroundMuted, Modifier.weight(1f))
-              if (signal.at.isPresent) Txt(Format.relative(signal.at.epochMs, LocalTicker.current.coarse.value), theme.type.labelTnum, theme.colors.foregroundMuted)
-              Icon(if (expanded) Glyphs.ChevronUp else if (request == null) Glyphs.ChevronRight else Glyphs.ChevronDown, theme.colors.icon, theme.size.iconStatus)
-            }
-            if (expanded && active && request != null) key(target) {
-              RequestDetails(core, signal)
-              if (signal.owner != row.ref) FastButton("Open child thread", ButtonTone.Secondary, { open(signal.owner) })
-            }
-          }
+          WaitingRequests(core, row, selected, active, open) { selection = it }
         }
       }
     }
@@ -157,6 +137,45 @@ internal fun InboxScreen(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+internal fun WaitingRequests(
+  core: T3Core,
+  row: ThreadListRow,
+  selected: Selected?,
+  active: Boolean,
+  open: (ThreadRef) -> Unit,
+  select: (Selected?) -> Unit,
+) {
+  val theme = Fast.theme
+  for (signal in (row.attention as Attention.Waiting).signals) {
+    val target = signal.cardId?.let { Selected(row.ref, signal.owner, it) }
+    val expanded = target != null && selected == target
+    val label = when {
+      signal.guestCount > 0 -> if (signal.guestCount == 1) "Guest message" else "${signal.guestCount} guest messages"
+      target == null -> "Needs your attention"
+      !signal.blocking -> "Asked while working"
+      signal.request?.kind == RequestKind.UserInput -> "Question"
+      else -> "Approval"
+    }
+    Row(
+      Modifier.fillMaxWidth().tap {
+        if (target == null) open(signal.owner) else select(if (expanded) null else target)
+      }.heightIn(min = theme.size.touch),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(theme.space.unit),
+    ) {
+      val who = signal.childTitle?.let { "$it · " }.orEmpty()
+      Txt(who + label, theme.type.footnoteMedium, if (signal.blocking) theme.colors.primaryText else theme.colors.foregroundMuted, Modifier.weight(1f))
+      if (signal.at.isPresent) Txt(Format.relative(signal.at.epochMs, LocalTicker.current.coarse.value), theme.type.labelTnum, theme.colors.foregroundMuted)
+      Icon(if (expanded) Glyphs.ChevronUp else if (target == null) Glyphs.ChevronRight else Glyphs.ChevronDown, theme.colors.icon, theme.size.iconStatus)
+    }
+    if (expanded && active) key(target) {
+      RequestDetails(core, target, signal.childTitle) { select(null) }
+      if (signal.owner != row.ref) FastButton("Open child thread", ButtonTone.Secondary, { open(signal.owner) })
     }
   }
 }
@@ -186,17 +205,20 @@ private class Detail(val handle: ThreadHandle) : RememberObserver {
 }
 
 @Composable
-private fun RequestDetails(core: T3Core, signal: WaitingSignal) {
-  val handle = remember(core, signal.owner) { Detail(core.thread(signal.owner)) }.handle
+private fun RequestDetails(core: T3Core, target: Selected, childTitle: String?, collapse: () -> Unit) {
+  val handle = remember(core, target.owner) { Detail(core.thread(target.owner)) }.handle
   val model by handle.model.collectAsState()
   val cards = model.requests
-  var selected by remember { mutableStateOf(signal.request?.id) }
-  val shown = cards.shown(selected)
+  var selected by remember { mutableStateOf(target.request) }
+  val shown = cards.firstOrNull { it.request == selected }
+  if (model.status == ThreadStatus.Current && (shown == null || cards.none { it.request == target.request })) {
+    SideEffect(collapse)
+    return
+  }
   val states = rememberPendingCardStates(cards, shown, model.status == ThreadStatus.Current)
   if (shown == null || model.status != ThreadStatus.Current) {
     val label = when (model.status) {
-      ThreadStatus.Current -> "This request is no longer waiting"
-      ThreadStatus.Opening, ThreadStatus.Syncing -> "Loading request…"
+      ThreadStatus.Current, ThreadStatus.Opening, ThreadStatus.Syncing -> "Loading request…"
       else -> "Request unavailable · Open the thread to check"
     }
     Txt(label, Fast.type.label, Fast.colors.foregroundMuted)
@@ -204,6 +226,6 @@ private fun RequestDetails(core: T3Core, signal: WaitingSignal) {
   }
   if (cards.size > 1) CardStepper(cards, shown) { selected = it.request }
   states.SaveableStateProvider(shown.key) {
-    RequestCardView(shown, model.status, signal.childTitle, handle, null)
+    RequestCardView(shown, model.status, childTitle, handle, null)
   }
 }

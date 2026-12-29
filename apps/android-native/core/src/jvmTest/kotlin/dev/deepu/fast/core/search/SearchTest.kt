@@ -54,6 +54,45 @@ class SearchTest {
   }
 
   @Test
+  fun aDifferentHostsIncompleteShelfCannotHideALocalTitle() = runTest {
+    val rig = CoreRig(this)
+    rig.world.elsewhere("thread-2", "thread.settle")
+    rig.world.olderBefore = "2026-12-15T00:00:00.000Z"
+    val remote = FakeHost(backgroundScope)
+    val away = FakeWorld(remote, backgroundScope, environment = "away", origin = "http://away.t3.local")
+    away.elsewhere("thread-2", "thread.metadata.update", "title" to "Quartz cached")
+    away.elsewhere("thread-2", "thread.settle")
+    away.elsewhere("thread-3", "thread.metadata.update", "title" to "Quartz duplicate")
+    away.elsewhere("thread-3", "thread.settle")
+    rig.world.elsewhere("thread-3", "thread.metadata.update", "title" to "Quartz home")
+    fun host(url: String) = if ("away.t3.local" in url) remote else rig.host
+    rig.http = HttpTransport { host(it.url).execute(it) }
+    rig.sockets = WireSocketFactory { url, headers, listener -> host(url).open(url, headers, listener) }
+    rig.start()
+    rig.pair()
+    val core = rig.core
+    assertIs<PairResult.Paired>(core.pair(away.pairingLink))
+    rig.pass()
+    val awayId = EnvironmentId("away")
+    val list = core.threads.value
+    assertTrue(list.rows.none { it.title == "Quartz cached" })
+    val before = core.shell(awayId)!!.value
+    val hosts = core.environments.value.map { if (it.id == awayId) it.copy(link = LinkStatus.Offline) else it }
+    suspend fun hits(scope: SearchScope, query: String) = SearchTerms(query).matches(
+      scope, list.searchableRows, emptyMap(), core.search(query, scope, hosts).first { it.pending == 0 }.pages,
+    ) { core.shell(it)?.value?.state }
+    val mixed = hits(SearchScope(), "quartz")
+    assertEquals(3, mixed.size)
+    assertEquals(2, mixed.count { it.ref.threadId.value == "thread-3" })
+    assertEquals(awayId, hits(SearchScope(awayId), "cached").single().ref.environmentId)
+    assertSame(before, core.shell(awayId)!!.value)
+    assertTrue(core.threads.value.rows.none { it.title == "Quartz cached" })
+    assertTrue(remote.requestsFor("orchestration.searchThreads").isEmpty())
+    for (computer in listOf(remote, rig.host)) assertTrue(computer.requestsFor("orchestration.getOlderSettledThreads").isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun olderTitleAndBodyHitsStayOutsideTheLiveCursorAndRespectScope() = runTest {
     val rig = CoreRig(this)
     val ref = rig.ref(1)

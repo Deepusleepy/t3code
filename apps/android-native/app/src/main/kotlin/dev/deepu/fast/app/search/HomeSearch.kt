@@ -43,6 +43,8 @@ import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.search.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 @Stable
@@ -154,9 +156,12 @@ fun Filters(search: HomeSearch, core: T3Core, environments: List<EnvironmentMode
     }
     Txt("Project", Fast.type.bodyMedium, Fast.colors.foreground)
     for (host in environments.filter { scope.includes(it.id) }) key(host.id) {
-      val state = core.shell(host.id)?.collectAsStateWithLifecycle()?.value?.state
-      val projects = remember(state?.projects) {
-        state?.projects?.toMap()?.values?.filterNot { it.archivedAt.isPresent }?.sortedBy { it.title.lowercase() }.orEmpty()
+      val catalog = core.shell(host.id)?.let { shell ->
+        remember(shell) { shell.map { it.state?.projects }.distinctUntilChanged() }
+          .collectAsStateWithLifecycle(shell.value.state?.projects).value
+      }
+      val projects = remember(catalog) {
+        catalog?.toMap()?.values?.filterNot { it.archivedAt.isPresent }?.sortedBy { it.title.lowercase() }.orEmpty()
       }
       for (project in projects) {
         val name = if (scope.computer == null) "${project.title} · ${host.label}" else project.title
@@ -192,11 +197,11 @@ fun SearchResults(
   val flow = remember(core, query, scope, hosts) { core.search(query, scope, hosts) }
   val progress by key(flow) { flow.collectAsStateWithLifecycle(SearchProgress(pending = if (query.length >= 2) 1 else 0)) }
   val terms = remember(query) { SearchTerms(query) }
-  val hits by key(flow, progress.hosts) {
+  val hits by key(flow) {
     produceState<List<SearchHit>?>(null, list, progress) {
       val pages = progress.pages
       value = withContext(Dispatchers.Default) {
-        terms.matches(scope, list.rows, hosts.associate { it.id to it.label }, pages) { core.shell(it)?.value?.state }
+        terms.matches(scope, list.searchableRows, hosts.associate { it.id to it.label }, pages) { core.shell(it)?.value?.state }
       }
     }
   }
