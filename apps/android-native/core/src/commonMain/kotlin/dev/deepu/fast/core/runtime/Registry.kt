@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionHost
 import dev.deepu.fast.core.actions.ActionId
@@ -216,17 +217,27 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   /** Writes in the order it is told, so an action that ends at once never outlives its own row. */
   private inner class Shelf : ActionShelf {
-    private val writes = Channel<Pair<suspend (UserStore) -> Unit, CompletableDeferred<Boolean>>>(Channel.UNLIMITED)
+    private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     init {
-      scope.launch { for ((write, done) in writes) done.complete(stores.load()?.storage?.user?.let { guarded { write(it) } } != null) }
+      scope.launch { for (write in writes) write() }
     }
 
-    override fun keep(action: ActionState) = post { it.keepThreadAction(action.id.value, action.ref.environmentId, KeptActions.encode(action)) }
+    override fun keep(action: ActionState, owner: Owner) = post { it.keepThreadAction(action.id.value, owner, KeptActions.encode(action)) }
 
-    override fun drop(ids: List<ActionId>) = post { it.dropThreadActions(ids.map(ActionId::value)) }
+    override fun drop(ids: List<ActionId>) = post {
+      it.dropThreadActions(ids.map(ActionId::value))
+      true
+    }
 
-    private fun post(write: suspend (UserStore) -> Unit): Deferred<Boolean> = CompletableDeferred<Boolean>().also { writes.trySend(write to it) }
+    private fun post(write: suspend (UserStore) -> Boolean): Deferred<Boolean> {
+      val held = stores.load() ?: return CompletableDeferred(false)
+      val done = CompletableDeferred<Boolean>()
+      writes.trySend {
+        done.complete(stores.load() === held && guarded { write(held.storage.user) } == true)
+      }
+      return done
+    }
   }
 
   private fun firstPinKey(): String? = engines.mapNotNull { it.hostThreads.firstPinKey() }.minOrNull()

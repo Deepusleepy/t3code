@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.actions
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -277,7 +278,7 @@ internal interface ArchivedSink {
 
 /** Where actions under way are kept until they end, in the order they were made. Neither call waits; what they return says whether the write went through. All that is dropped together goes in one write. */
 internal interface ActionShelf {
-  fun keep(action: ActionState): Deferred<Boolean>
+  fun keep(action: ActionState, owner: Owner): Deferred<Boolean>
 
   fun drop(ids: List<ActionId>): Deferred<Boolean>
 }
@@ -542,7 +543,7 @@ internal class ThreadActions(
   }
 
   private fun begin(action: ActionState, host: ActionHost, done: DoneAction?) {
-    val state = action.copy(kept = shelf.keep(action))
+    val state = action.copy(kept = shelf.keep(action, host.engine.owner))
     book.update { ActionsModel(it.actions + state, it.pending + pendingOf(state, cursorOf(host)), done) }
     if (Step.MarkUnread in state.work!!.steps) host.engine.leaveUnread(state.ref.threadId)
     nudge(state.ref.environmentId)

@@ -326,6 +326,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
   }
 
+  private val firstGenerationAfterForget = mutableMapOf<EnvironmentId, Long>()
   private val registered = AtomicReference<List<Registration>?>(null)
 
   private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
@@ -389,9 +390,11 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     )
   }
 
-  /** Keeps [action] until [dropThreadActions]. A host that is not paired keeps none. */
-  internal suspend fun keepThreadAction(id: String, env: EnvironmentId, action: Blob) =
-    onStore { exec("INSERT OR REPLACE INTO kept_actions(id, env, action) SELECT ?, env, ? FROM registrations WHERE env = ?", id, action, env.value) }
+  internal suspend fun keepThreadAction(id: String, owner: Owner, action: Blob): Boolean =
+    onStore {
+      if (owner.gen < (firstGenerationAfterForget[owner.env] ?: 0L)) return@onStore false
+      update("INSERT OR REPLACE INTO kept_actions(id, env, action) SELECT ?, env, ? FROM registrations WHERE env = ?", id, action, owner.env.value) > 0
+    }
 
   internal suspend fun keepQueuedEdit(ref: ThreadRef, edit: QueuedEdit?) =
     onStore {
@@ -536,7 +539,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         exec("UPDATE images SET upload_env = NULL, upload_id = NULL, uploaded_at = NULL WHERE upload_env = ?", env.value)
         registration?.credential?.also { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", it.key) }
         unallocatedGen()
-      }
+      }.also { firstGenerationAfterForget[env] = it }
     }
 
   internal val cacheStale: CacheStaleFlag =

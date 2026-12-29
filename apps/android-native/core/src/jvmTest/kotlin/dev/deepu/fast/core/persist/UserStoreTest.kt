@@ -197,7 +197,7 @@ class UserStoreTest {
     val owner = storage.pair("e1").owner
     val long = "é\u0000🙂".repeat(500_000)
     storage.user.saveFactsAndConfigCache(owner, long, long)
-    storage.user.keepThreadAction("a1", env, Blob.adopt(long.encodeToByteArray()))
+    storage.user.keepThreadAction("a1", owner, Blob.adopt(long.encodeToByteArray()))
     for (text in listOf("short", long)) {
       storage.user.saveLaunchDraft(StoredLaunchDraft(text.take(5), null, null, false, null, null, null, null, null, null, text, "t", "c", "m", text, needsHost = false, tried = false, thrown = false, touchedAtMs = 1))
     }
