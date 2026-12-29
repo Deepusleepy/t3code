@@ -396,24 +396,27 @@ class BenchWorker:
                 self.proc.kill()
 
 
-def parse_raw_file(path: Path) -> dict[tuple[str, str], dict]:
+def parse_raw_file(path: Path) -> tuple[str, dict[tuple[str, str], dict]]:
     rows = {}
-    for line in path.read_text().splitlines():
-        if not line.startswith("raw\t"):
-            continue
-        f = line.split("\t")
-        prof, name = f[2], f[3]
-        raw_vals = [float(x) if x else None for x in f[4:]]
-        vals = {k: (raw_vals[i] if i < len(raw_vals) else None) for i, k in enumerate(COLS)}
-        rows[(prof, name)] = vals
-    return rows
-
-
-def network_model(path: Path) -> str:
+    model = None
     for line in path.read_text().splitlines():
         if line.startswith("network\t"):
-            return line.split("\t")[1]
-    return "no-handshake"
+            current = line.split("\t")[1].strip()
+            if not current:
+                raise ValueError(f"{path.name}: missing network model")
+            if model is not None and current != model:
+                raise ValueError(f"{path.name}: conflicting network models {model!r} and {current!r}")
+            model = current
+            continue
+        if not line.startswith("raw\t"):
+            continue
+        _, _, prof, name, *metrics = line.split("\t")
+        if (prof, name) in rows:
+            raise ValueError(f"{path.name}: duplicate row for {prof} {name}")
+        raw_vals = [float(x) if x else None for x in metrics]
+        vals = {k: (raw_vals[i] if i < len(raw_vals) else None) for i, k in enumerate(COLS)}
+        rows[(prof, name)] = vals
+    return model or "no-handshake", rows
 
 
 def paired_noise_bound(diffs: list[float]) -> float:
@@ -490,19 +493,23 @@ def evaluate_dir(
     if not ref_files or ref_files.keys() != cand_files.keys():
         return False, f"RESULT: FAIL\nmissing or unbalanced attempts: ref={sorted(ref_files)} cand={sorted(cand_files)}\n", {}
 
-    models = {side: {network_model(p) for p in files.values()} for side, files in (("ref", ref_files), ("cand", cand_files))}
-    if len(models["ref"] | models["cand"]) != 1:
-        return False, f"RESULT: FAIL\nthe two sides were timed on different networks: ref={sorted(models['ref'])} cand={sorted(models['cand'])}\n", {}
-
     def probe(side: str, attempt: int) -> dict | None:
         path = out_dir / f"probe-{side}-{attempt}.json"
         return json.loads(path.read_text()) if path.is_file() else None
 
     attempts = len(ref_files)
+    ref_models, cand_models = set(), set()
     by_cell = {}
     for attempt in sorted(ref_files):
-        ref = parse_raw_file(ref_files[attempt])
-        cand = parse_raw_file(cand_files[attempt])
+        try:
+            ref_model, ref = parse_raw_file(ref_files[attempt])
+            cand_model, cand = parse_raw_file(cand_files[attempt])
+        except ValueError as error:
+            return False, f"RESULT: FAIL\ninvalid benchmark in attempt {attempt}: {error}\n", {}
+        ref_models.add(ref_model)
+        cand_models.add(cand_model)
+        if len(ref_models | cand_models) != 1:
+            return False, f"RESULT: FAIL\nthe two sides were timed on different networks: ref={sorted(ref_models)} cand={sorted(cand_models)}\n", {}
         rp, cp = probe("ref", attempt), probe("cand", attempt)
         for cell, old in ref.items():
             if cell not in cand:
