@@ -48,7 +48,10 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
         restore = { saved ->
           val nextId = saved.firstOrNull() as? Long
           val routes = saved.drop(1).map { route -> (route as? List<*>)?.filterIsInstance<String>()?.let(Route::decode) }
-          if (nextId == null || routes.isEmpty() || null in routes) null else BackStack(routes.filterNotNull(), nextId)
+          val orphan = routes.withIndex().any { (index, route) ->
+            route is Route.Changes && (routes.getOrNull(index - 1) as? Route.Thread)?.ref != route.within
+          }
+          if (nextId == null || routes.isEmpty() || null in routes || orphan) null else BackStack(routes.filterNotNull(), nextId)
         },
       )
   }

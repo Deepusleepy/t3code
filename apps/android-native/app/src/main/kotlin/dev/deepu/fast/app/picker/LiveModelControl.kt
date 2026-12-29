@@ -19,13 +19,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 @Stable
-class LiveModelControl(val core: T3Core, val handle: ThreadHandle) {
+class LiveModelControl(val core: T3Core, val handle: ThreadHandle, val resolveUnlisted: Boolean = false) {
   val switching = dev.deepu.fast.core.picker.switching(handle.ref)
   val blocked: Boolean get() = switchingNow(handle.ref)
 }
 
 @Composable
-fun rememberLiveModelControl(core: T3Core, handle: ThreadHandle) = remember(core, handle) { LiveModelControl(core, handle) }
+fun rememberLiveModelControl(core: T3Core, handle: ThreadHandle, resolveUnlisted: Boolean = false) =
+  remember(core, handle, resolveUnlisted) { LiveModelControl(core, handle, resolveUnlisted) }
 
 private data class Current(val settings: RunSettings, val session: SessionIdentity?, val root: String?)
 
@@ -66,8 +67,26 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
         .collectAsStateWithLifecycle(views.value.state?.threads?.get(ref.threadId.value)?.projectId)
       id
     }
-    ModelPicker(core, ref.environmentId, project, current.root, current.settings, { open = false }, live = true, threadSession = current.session) { tools, base, target, catalog ->
-      val result = core.switchModel(tools, handle, current.root.orEmpty(), base, target)
+    val unlisted = project == null && control.resolveUnlisted
+    val shellSession = if (unlisted) shell?.let { views ->
+      remember(views) { views.map { it.confirmedSession }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(views.value.confirmedSession).value
+    } else null
+    val fallback = if (shellSession != null && shellSession === current.session) {
+      remember(control, shellSession, current.root) {
+        val tools = core.tools(ref.environmentId)
+        try {
+          tools.takeIf { it.identity === current.session }?.projectWorkspace(ref.threadId)
+        } finally {
+          tools.close()
+        }
+      }
+    } else null
+    val root = if (unlisted) fallback?.first?.root else current.root
+    val policy = project ?: fallback?.second
+    ModelPicker(core, ref.environmentId, policy, root, current.settings, { open = false }, live = true, threadSession = current.session) { tools, base, target, catalog ->
+      if (policy == null || tools.projectWorkspace(ref.threadId)?.second != policy) return@ModelPicker SwitchResult(SwitchIssue.Changed)
+      val result = core.switchModel(tools, handle, root.orEmpty(), base, target)
       if (result.issue == null || result.modelApplied) learned = target.model?.let { pick -> catalog.providers.provider(pick)?.modelFor(pick.model)?.let { pick.instanceId to it } }
       result
     }

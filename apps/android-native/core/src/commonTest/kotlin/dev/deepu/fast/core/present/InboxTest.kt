@@ -106,6 +106,7 @@ class InboxTest {
         val fresh = Inbox.empty().next(hosts.map { it.look() }, now)
         val at = "seed $seed step $step"
         assertEquals(fresh.model.rows, inbox.model.rows, at)
+        assertEquals(fresh.model.attention, inbox.model.attention, at)
         assertEquals(fresh.model.shelf, inbox.model.shelf, at)
         assertEquals(fresh.nextWakeAtMs, inbox.nextWakeAtMs, at)
         assertEquals(fresh.hostsToPage(100).map { it.env }, inbox.hostsToPage(100).map { it.env }, at)

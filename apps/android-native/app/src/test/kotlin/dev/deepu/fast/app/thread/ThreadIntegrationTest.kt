@@ -1,0 +1,261 @@
+package dev.deepu.fast.app.thread
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import dev.deepu.fast.app.*
+import dev.deepu.fast.app.newthread.Shares
+import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.picker.LiveModelControl
+import dev.deepu.fast.app.picker.PickerWords
+import dev.deepu.fast.app.picker.rememberLiveModelControl
+import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.TEXT_BOX
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.fakehost.FakeHost
+import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.fakehost.HostStream
+import dev.deepu.fast.core.fakehost.HostWire
+import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.runtime.T3Core
+import java.io.File
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+class ThreadIntegrationTest {
+  private val compose = createAndroidComposeRule<ComponentActivity>()
+  private val rig = AppRig(compose)
+  @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
+  private val scope = coreScope()
+  private val socketThread = fakeSocketThread()
+  private val title = "Fix scroll jump"
+  private val field get() = compose.onNodeWithTag(TEXT_BOX)
+
+  @After fun close() {
+    scope.cancel()
+    socketThread.cancel()
+  }
+
+  private fun waitFor(matcher: SemanticsMatcher) {
+    rig.waitFor { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+  }
+
+  private fun tap(matcher: SemanticsMatcher) {
+    val enabled = matcher and hasClickAction() and isEnabled()
+    waitFor(enabled)
+    compose.onNode(enabled).performClick()
+  }
+
+  private fun tap(text: String) = tap(hasText(text))
+  private fun button(label: String) = tap(hasContentDescription(label))
+
+  private fun back() {
+    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    compose.waitForIdle()
+  }
+
+  private fun show(core: T3Core): StateRestorationTester {
+    val restore = StateRestorationTester(compose)
+    val pairings = Pairings(core, scope)
+    val shares = Shares(core, { null }, scope)
+    val launches = MutableStateFlow(LaunchRequest(1))
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, shares, mutableIntStateOf(0), launches) } }
+    return restore
+  }
+
+  @Test
+  fun titleOpensDetailsAndChangesQuotesOnceIntoTheInboxThreadsExistingDraft() {
+    rig.pair(title)
+    val restore = show(rig.core)
+    button("Inbox")
+    tap(title)
+    waitFor(hasTestTag(TEXT_BOX))
+    field.performTextInput("Keep this")
+    tap(title)
+    waitFor(hasContentDescription("Close details"))
+    for (label in listOf("Files", "Changes", "Pin", "Snooze…", "Settle")) compose.onNodeWithText(label).assertExists()
+    tap("Changes")
+    rig.waitFor("Uncommitted")
+    restore.emulateSavedInstanceStateRestore()
+    tap("Uncommitted")
+    button("New line 1")
+    tap("Comment")
+    compose.onNode(hasSetTextAction()).performTextInput("Explain this")
+    tap("Quote")
+    waitFor(hasTestTag(TEXT_BOX) and hasText("Explain this", substring = true))
+    val text = field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+    assertTrue(text, text.startsWith("Keep this\n\nUncommitted"))
+    assertEquals(1, text.split("Explain this").size - 1)
+    assertEquals(1, text.split("Uncommitted").size - 1)
+    back()
+    rig.waitFor("Inbox")
+    back()
+    rig.waitFor("Fast")
+  }
+
+  @Test
+  fun switchingInTheThreadPreservesTypingAndStopRemainsReachable() {
+    val ref = rig.pair(title)
+    rig.show(dark = true)
+    tap(title)
+    waitFor(hasTestTag(TEXT_BOX))
+    field.performTextInput("Keep typing")
+    tap("gpt-5.4")
+    tap("GPT-5.3")
+    tap("Permissions")
+    tap("Ask first")
+    tap("Apply")
+    rig.waitFor { !rig.shows("Apply") && rig.shows("GPT-5.3") }
+    field.assert(hasText("Keep typing"))
+    assertEquals(listOf("thread.model-selection.set", "thread.runtime-mode.set"), rig.committed())
+    assertTrue(rig.world.ledger.texts().isEmpty())
+    rig.world.work(ref.threadId.value)
+    button("Stop")
+    rig.waitFor { "run.interrupt" in rig.committed() }
+    field.assert(hasText("Keep typing"))
+  }
+
+  @Test
+  fun olderHitWithMatchingIdsOnAnotherComputerKeepsItsOwnFilesAndChanges() {
+    val remote = FakeHost(socketThread)
+    val away = FakeWorld(remote, socketThread, environment = "away", origin = "http://away.t3.local")
+    away.label = "Away laptop"
+    away.files.write("/work/project-site/away.txt", "Remote file")
+    away.elsewhere("thread-2", "thread.settle")
+    away.elsewhere("thread-2", "thread.visit", "visitedAt" to "2026-12-15T00:00:00.000Z")
+    away.olderBefore = "2026-12-15T00:00:00.000Z"
+    fun host(url: String) = if ("away.t3.local" in url) remote else rig.host
+    val sockets = WireSocketFactory { url, headers, listener -> host(url).open(url, headers, listener) }
+    val http = HttpTransport { host(it.url).execute(it) }
+    val core = T3Core(corePlatform(File(compose.activity.filesDir, "hosts"), InMemoryVault(), sockets, http, scope, { "test" }))
+    core.startInFront()
+    core.pairNow(rig.world)
+    core.pairNow(away)
+    val restore = show(core)
+    button("Search chats")
+    compose.onNode(hasSetTextAction()).performTextInput("Fix scroll")
+    val remoteHit = hasText(title) and hasText("Away laptop", substring = true)
+    waitFor(remoteHit)
+    compose.onAllNodesWithText(title).assertCountEquals(2)
+    tap(remoteHit)
+    waitFor(hasTestTag(TEXT_BOX))
+    val shell = checkNotNull(core.shell(EnvironmentId("away")))
+    assertNull(checkNotNull(shell.value.state).threads["thread-2"])
+    tap("gpt-5.4")
+    tap("GPT-5.3")
+    tap("Permissions")
+    tap("Ask first")
+    assertNull(checkNotNull(shell.value.state).threads["thread-2"])
+    tap("Apply")
+    rig.waitFor { !rig.shows("Apply") && rig.shows("GPT-5.3") }
+    val limits = "server.getProviderRuntimeModeLimits"
+    assertTrue(remote.requestsFor(limits).any { it.payload.string("cwd") == "/work/project-site" })
+    assertTrue(rig.host.requestsFor(limits).isEmpty())
+    val writes = listOf("thread.model-selection.set", "thread.runtime-mode.set")
+    assertEquals(writes, synchronized(away) { away.ledger.committed.values.map { it.string("type") }.filter { it in writes } })
+    assertTrue(synchronized(rig.world) { rig.world.ledger.committed.values.none { it.string("type") in writes } })
+    assertTrue(remote.requestsFor("orchestration.getOlderSettledThreads").isEmpty())
+    tap(title)
+    tap("Files")
+    rig.waitFor("away.txt")
+    back()
+    waitFor(hasTestTag(TEXT_BOX))
+    tap(title)
+    tap("Changes")
+    rig.waitFor("Uncommitted")
+    restore.emulateSavedInstanceStateRestore()
+    tap("Uncommitted")
+    waitFor(hasContentDescription("New line 1"))
+    assertTrue(remote.requestsFor("review.getDiffPreview").isNotEmpty())
+    assertTrue(rig.host.requestsFor("review.getDiffPreview").isEmpty())
+    back()
+    waitFor(hasTestTag(TEXT_BOX))
+    button("Thread actions")
+    compose.onNodeWithText("Files").assertExists()
+    tap("Changes")
+    rig.waitFor("Uncommitted")
+    back()
+    waitFor(hasTestTag(TEXT_BOX))
+    back()
+    rig.waitFor("Fast")
+  }
+
+  @Test
+  fun anOpenPickerRecoversWhenTheShellConfirmsAfterAnOlderThreadsDetail() {
+    rig.world.elsewhere("thread-2", "thread.settle")
+    rig.world.olderBefore = "2026-12-15T00:00:00.000Z"
+    val ref = ThreadRef(rig.pair().environmentId, ThreadId("thread-2"))
+    val shell = checkNotNull(rig.core.shell(ref.environmentId))
+    val handle = rig.core.thread(ref)
+    try {
+      rig.waitForCore { handle.model.value.confirmedSession != null }
+      val original = handle.model.value.confirmedSession
+      val held = MutableStateFlow<HostStream?>(null)
+      rig.host.onStream("orchestration.subscribeShell") { held.value = it }
+      rig.host.killAll()
+      rig.waitForCore {
+        val session = handle.model.value.confirmedSession
+        held.value != null && session != null && session !== original
+      }
+      assertNull(shell.value.confirmedSession)
+      compose.setContent {
+        FastThemeProvider { LiveModelControl(rememberLiveModelControl(rig.core, handle, resolveUnlisted = true), blocked = false) }
+      }
+      tap("gpt-5.4")
+      rig.waitFor(PickerWords.DISCONNECTED)
+      val limits = "server.getProviderRuntimeModeLimits"
+      assertTrue(rig.host.requestsFor(limits).isEmpty())
+      val stream = checkNotNull(held.value)
+      stream.emit(HostWire.shellSynchronized(checkNotNull(shell.value.state).cursor.value))
+      waitFor(hasText("Apply") and isEnabled())
+      assertNull(checkNotNull(shell.value.state).threads["thread-2"])
+      assertEquals("/work/project-site", rig.host.requestsFor(limits).single().payload.string("cwd"))
+      assertTrue(rig.committed().isEmpty())
+    } finally {
+      handle.close()
+    }
+  }
+
+  @Test
+  fun panelAndMenuSharePinAndUnpin() {
+    rig.pair(title)
+    rig.show()
+    tap(title)
+    waitFor(hasTestTag(TEXT_BOX))
+    tap(title)
+    button("Back")
+    waitFor(hasTestTag(TEXT_BOX))
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
+    tap(title)
+    tap("Pin")
+    rig.waitFor { "thread.pin" in rig.committed() }
+    button("Thread actions")
+    tap("Unpin")
+    rig.waitFor { "thread.unpin" in rig.committed() }
+    tap(title)
+    rig.waitFor("Pin")
+    tap("Snooze…")
+    rig.waitFor("Snooze “$title”")
+    back()
+    waitFor(hasTestTag(TEXT_BOX))
+  }
+}

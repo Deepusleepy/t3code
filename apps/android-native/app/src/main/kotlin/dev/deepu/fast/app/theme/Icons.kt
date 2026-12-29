@@ -65,6 +65,9 @@ object Glyphs {
     Glyph(
       "M12 18h.01 M9.17 15.17a4 4 0 0 1 5.66 0 M6.34 12.34a8 8 0 0 1 4.17 -2.2 M3.51 9.51a12 12 0 0 1 3.5 -2.4 M3 3l18 18"
     )
+  val Changes = Glyph("M5 3h14v18H5z M9 9h6 M12 6v6 M9 16h6")
+  val Filters = Glyph("M4 6h16 M7 12h10 M10 18h4")
+  val Inbox = Glyph("M3 13l3 -9h12l3 9v6a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1z M3 13h5l2 3h4l2 -3h5")
   val Search = Glyph("M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0 M21 21l-6 -6")
   val Eye =
     Glyph(

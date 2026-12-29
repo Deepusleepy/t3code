@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +36,7 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
+import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import kotlinx.coroutines.withTimeoutOrNull
@@ -131,7 +133,9 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val look = row.status.look(colors, busy)
+  val waiting = row.attention as? Attention.Waiting
+  val look = if (waiting?.signals?.first()?.blocking == false) StatusLook(Glyphs.HelpCircle, "Question", colors.foregroundMuted, false)
+    else row.status.look(colors, busy)
   if (look == null) {
     val now = LocalTicker.current.coarse.value
     Txt(Format.relative(row.updatedAtEpochMs, now), type.labelTnum, colors.foregroundTertiary, maxLines = 1)
@@ -174,12 +178,15 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
       .padding(horizontal = space.rowPadH, vertical = space.rowPadV)
   ) {
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(space.iconTextGap)) {
-      ProjectBadge(
-        row.projectTitle,
-        Modifier.padding(top = space.unit / 2),
-        bg = if (busy) colors.busyProjectBg else colors.groupedCard,
-        fg = if (busy) colors.busyForegroundMuted else colors.foregroundMuted,
-      )
+      Box {
+        ProjectBadge(
+          row.projectTitle,
+          Modifier.padding(top = space.unit / 2),
+          bg = if (busy) colors.busyProjectBg else colors.groupedCard,
+          fg = if (busy) colors.busyForegroundMuted else colors.foregroundMuted,
+        )
+        if (row.unread) Dot(colors.primaryText, space.unit * 1.5f, Modifier.align(Alignment.BottomCenter).offset(y = space.unit * 3))
+      }
       Txt(
         row.displayTitle(),
         if (recede) type.body else type.bodyMedium,

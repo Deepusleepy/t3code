@@ -80,7 +80,7 @@ class StepsTest {
     val at = Timestamp(start)
     val steps = listOf(Step.Settle(at), Step.Settle(), Step.Unsettle(null), Step.Unsettle(Timestamp.None), Step.Snooze(at), Step.Wake, Step.Pin("n"), Step.Pin(null), Step.Unpin, Step.Place("c"), Step.MarkUnread, Step.Visit(at), Step.Archive, Step.Unarchive)
     val commands =
-      listOf(ThreadCommand.Settle, ThreadCommand.Unsettle, ThreadCommand.Snooze(start), ThreadCommand.Wake, ThreadCommand.Pin, ThreadCommand.Unpin, ThreadCommand.MarkUnread, ThreadCommand.Archive, ThreadCommand.Unarchive, ThreadCommand.Undo(ThreadCommand.Snooze(start)))
+      listOf(ThreadCommand.Settle, ThreadCommand.Unsettle, ThreadCommand.Snooze(start), ThreadCommand.Wake, ThreadCommand.Pin, ThreadCommand.Unpin, ThreadCommand.MarkUnread, ThreadCommand.Archive, ThreadCommand.Unarchive, ThreadCommand.Undo(ThreadCommand.Snooze(start)), ThreadCommand.MarkSeen(dev.deepu.fast.core.present.Attention.Result(RunId("r"), at, true), bulk = true))
     for (command in commands) {
       val seen = Seen(at, "run", Pace.Queued, at, failed = true, request = "request", needsUser = true, needsUserAt = at, guestMessages = 2, childAsk = ChildAsk.entries.last())
       val none = Seen.of(fresh.copy(latestRunId = null, latestUserMessageAt = Timestamp.None), null)

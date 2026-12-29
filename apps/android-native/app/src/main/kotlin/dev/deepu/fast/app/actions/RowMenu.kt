@@ -62,6 +62,8 @@ fun RowMenu(
   first: MenuStep = MenuStep.Choose,
   changes: Boolean = true,
   onFiles: (() -> Unit)? = null,
+  onChanges: (() -> Unit)? = null,
+  changesAvailable: Boolean = true,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -85,6 +87,7 @@ fun RowMenu(
         MenuStep.Choose ->
           Column {
             if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = onFiles)
+            if (onChanges != null) MenuButton(Glyphs.Changes, "Changes", enabled = changesAvailable, onClick = onChanges)
             if (choices != null) {
               if (choices.pin == ThreadCommand.Pin) MenuButton(Glyphs.Pin, "Pin") { onPick(ThreadCommand.Pin) } else MenuButton(Glyphs.Pin, "Unpin") { onPick(ThreadCommand.Unpin) }
               if (choices.snooze) MenuButton(Glyphs.Clock, "Snooze…", ActionWords.block(choices.snoozeBlock), enabled = choices.snoozeBlock == null) { step = MenuStep.Snooze }
@@ -92,6 +95,7 @@ fun RowMenu(
               MenuButton(leadGlyph(choices.lead), leadLabel(choices.lead) + if (leadAsks) "…" else "", ActionWords.block(choices.leadBlock), enabled = choices.leadBlock == null) {
                 if (leadAsks) step = MenuStep.ConfirmLead else onPick(choices.lead)
               }
+              choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { onPick(command) } }
               if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { onPick(ThreadCommand.MarkUnread) }
             }
             if (changes) MenuButton(Glyphs.Pencil, "Rename") { step = MenuStep.Rename }

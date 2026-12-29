@@ -27,6 +27,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +43,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.actions.Bar
 import dev.deepu.fast.app.actions.BarButton
+import dev.deepu.fast.app.changes.ChangesScreen
 import dev.deepu.fast.app.files.FileScreen
 import dev.deepu.fast.app.files.FilesScreen
 import dev.deepu.fast.app.home.HideDiscarded
@@ -81,9 +83,36 @@ import dev.deepu.fast.core.runtime.T3Core
 import java.util.UUID
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+
+@Composable
+private fun ThreadChanges(core: T3Core, route: Route.Changes, pop: () -> Unit) {
+  val workspace = route.workspace
+  val confirmed by produceState(false, core, workspace) {
+    val shell = core.shell(workspace.environment) ?: return@produceState
+    shell.map { view ->
+      val state = view.state
+      view.confirmedSession != null && state?.olderSettled != null && workspace.thread.value !in state.threads
+    }.distinctUntilChanged().collectLatest { older ->
+      if (!older) {
+        value = false
+        return@collectLatest
+      }
+      val handle = core.thread(ThreadRef(workspace.environment, workspace.thread))
+      try {
+        handle.model.collect { value = it.confirmedSession != null }
+      } finally {
+        handle.close()
+      }
+    }
+  }
+  key(confirmed) { ChangesScreen(core, workspace, route.scope, onBack = pop, onQuoted = pop) }
+}
 
 @Composable
 fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntState, launches: StateFlow<LaunchRequest>, automation: Boolean = BuildConfig.LAUNCH_AUTOMATION, window: ShareWindow = remember { ShareWindow() }) {
@@ -270,7 +299,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
     var covered by remember(writing?.id) { mutableStateOf(writing?.full == true) }
     val isInSight = writing == null || !covered
     val home = stack.routes.first() as? Route.Home
-    var homeBuilt by remember(home) { mutableStateOf(false) }
+    var homeBuilt by remember(home?.id) { mutableStateOf(false) }
     if (home != null && route == home && isInSight) homeBuilt = true
     if (home != null && homeBuilt) {
       key(home.id) {
@@ -284,6 +313,12 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
               warm,
               homeList,
               onOpen = openThread,
+              tab = home.tab,
+              onTab = { tab -> if (stack.top == home) stack.change(home.copy(tab = tab)) },
+              onSearchHit = { ref, anchor ->
+                warm.press(ref)
+                stack.push { id -> Route.Thread(id, ref, anchor) }
+              },
               onOpenUnsupported = openUnsupported,
               onPair = { openPairing("") },
               onOpenArchived = { stack.push { id -> Route.Archived(id) } },
@@ -309,6 +344,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
             route,
             fronts,
             autoSend = pendingSend?.takeIf { it.thread == route.ref }?.text,
+            onAnchorConsumed = { if (stack.top == route) stack.change(route.copy(anchor = null)) },
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
             onLeave = { leaveThread(route.ref) },
@@ -336,6 +372,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
             onForgotten = { if (stack.top == route) pop() },
           )
         is Route.Licenses -> LicensesScreen(onBack = pop)
+        is Route.Changes -> ThreadChanges(core, route, pop)
         is Route.Files -> FilesScreen(core, route, onOpen = { path -> stack.push { id -> Route.File(id, route.workspace, path, route.project) } }, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
         is Route.File -> FileScreen(core, route, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
       }

@@ -54,7 +54,7 @@ internal class HostThreads(
     val summary = if (mine == null) listed else mine.over(listed)
     if (summary == null) return if (id in unsent) presenter.unsentOnly(ThreadId(id)) else null
     val project = state?.projects?.get(summary.projectId.value)?.title.orEmpty()
-    val row = presenter.row(summary, project, listed != null && id in unsent, nowMs, asks.of(summary.id))
+    val row = presenter.row(summary, project, listed != null && id in unsent, nowMs, asks.of(summary.id), asks.signals(env, summary.id))
     return if (mine != null && mine.any { it.marked && !it.accepted }) row.copy(pending = true) else row
   }
 
@@ -93,9 +93,11 @@ internal class Inbox private constructor(
   private val frontier: String?,
   val model: ThreadListModel,
 ) {
-  private class Seen(val host: HostThreads, val asks: ChildAsks, val olderHeld: Int) {
-    private val counted = host.older?.countsByProject?.values?.sum() ?: 0
-    val unloaded: Int = maxOf(0, counted - olderHeld)
+  private class Seen(val host: HostThreads, val asks: ChildAsks, val olderHeld: Map<String, Int>) {
+    private val counts = host.older?.countsByProject.orEmpty()
+    private val counted = counts.values.sum()
+    val unloadedByProject = if (olderHeld.isEmpty()) counts else counts.mapValues { (project, total) -> (total - (olderHeld[project] ?: 0)).coerceAtLeast(0) }
+    val unloaded: Int = maxOf(0, counted - olderHeld.values.sum())
     val frontier: String? = if (unloaded > 0 || (counted > 0 && host.countsUnsure)) host.frontier else null
   }
 
@@ -127,9 +129,13 @@ internal class Inbox private constructor(
     val frontier = seen.mapNotNull { it.frontier }.minOrNull()
     val settled = look.sections[SETTLED]
     val complete = if (frontier == null) settled.size else -settled.binarySearch { if (it.sortKey <= frontier) -1 else 1 } - 1
-    val shelf = SettledShelf(settled.size + seen.sumOf { it.unloaded }, current.any { it.older?.load == LoadState.Loading }, current.any { it.older?.load is LoadState.Failed })
+    val shelf = SettledShelf(
+      settled.size + seen.sumOf { it.unloaded }, current.any { it.older?.load == LoadState.Loading }, current.any { it.older?.load is LoadState.Failed },
+      if (seen.any { it.unloaded > 0 }) seen.associate { it.host.env to it.unloadedByProject } else emptyMap(),
+      if (complete < settled.size) settled.subList(complete, settled.size) else emptyList(),
+    )
     val unmoved = !look.moved && shelf == model.shelf && complete == model.section(ThreadListSection.Settled).size
-    val shown = if (unmoved) model else ThreadListModel(Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows }, shelf)
+    val shown = if (unmoved) model else ThreadListModel(Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows }, shelf, look.attention)
     return Inbox(seen, look.sections, frontier, shown)
   }
 
@@ -139,6 +145,16 @@ internal class Inbox private constructor(
     var moved = false
       private set
 
+    private var changedAttention: ArrayList<ThreadListRow>? = null
+    val attention: List<ThreadListRow> get() = changedAttention ?: model.attention
+
+    private fun updateAttention(old: ThreadListRow?, row: ThreadListRow?) {
+      if ((old?.attention == null && row?.attention == null) || old == row) return
+      val current = changedAttention ?: ArrayList(model.attention).also { changedAttention = it }
+      if (old?.attention != null) current.removeAt(current.binarySearch(old, attentionOrder))
+      if (row?.attention != null) current.add(-current.binarySearch(row, attentionOrder) - 1, row)
+    }
+
     private val fresh = ArrayList<ThreadListRow>()
     private val own = arrayOfNulls<ArrayList<ThreadListRow>>(sections.size)
 
@@ -147,9 +163,9 @@ internal class Inbox private constructor(
       val threads = host.state?.threads
       val older = host.older
       val asks = host.childAsks()
-      var olderHeld = 0
+      val olderHeld = mutableMapOf<String, Int>()
       threads?.forEach { thread ->
-        if (older != null && isOlderSettledThread(thread, older.before)) olderHeld++
+        if (older != null && isOlderSettledThread(thread, older.before)) olderHeld.adjust(thread, 1)
         host.row(thread.id.value, thread, asks, nowMs)?.let(fresh::add)
       }
       for (id in host.unsent + host.patches.keys) if (threads == null || id !in threads) host.row(id, null, asks, nowMs)?.let(fresh::add)
@@ -163,17 +179,24 @@ internal class Inbox private constructor(
       val asks = host.childAsks()
       ids += asks.movedSince(prior.asks)
       val cut = host.older?.before ?: Timestamp.None
-      var olderHeld = prior.olderHeld
+      var olderHeld: MutableMap<String, Int>? = null
+      fun heldCounts() = olderHeld ?: prior.olderHeld.toMutableMap().also { olderHeld = it }
       for (id in ids) {
         val was = before?.get(id)
         val held = threads?.get(id)
         if (was !== held && cut.isPresent) {
-          if (was != null && isOlderSettledThread(was, cut)) olderHeld--
-          if (held != null && isOlderSettledThread(held, cut)) olderHeld++
+          if (was != null && isOlderSettledThread(was, cut)) heldCounts().adjust(was, -1)
+          if (held != null && isOlderSettledThread(held, cut)) heldCounts().adjust(held, 1)
         }
         put(host.env, id, host.row(id, held, asks, nowMs))
       }
-      return Seen(host, asks, olderHeld)
+      return Seen(host, asks, olderHeld ?: prior.olderHeld)
+    }
+
+    private fun MutableMap<String, Int>.adjust(thread: ThreadSummary, delta: Int) {
+      val project = thread.projectId.value
+      val count = (this[project] ?: 0) + delta
+      if (count == 0) remove(project) else this[project] = count
     }
 
     fun put(env: EnvironmentId, id: String, row: ThreadListRow?) {
@@ -181,16 +204,21 @@ internal class Inbox private constructor(
         val rows = sections[row.section.ordinal]
         val index = rows.binarySearch(row, ORDER)
         if (index >= 0) {
-          if (rows[index] != row) owned(row.section.ordinal)[index] = row
+          if (rows[index] != row) {
+            updateAttention(rows[index], row)
+            owned(row.section.ordinal)[index] = row
+          }
           return
         }
       }
+      var old: ThreadListRow? = null
       for (at in sections.indices) {
         val index = sections[at].indexOfFirst { it.ref.threadId.value == id && it.ref.environmentId == env }
         if (index < 0) continue
-        owned(at).removeAt(index)
+        old = owned(at).removeAt(index)
         break
       }
+      updateAttention(old, row)
       if (row == null) return
       val rows = owned(row.section.ordinal)
       rows.add(-rows.binarySearch(row, ORDER) - 1, row)
@@ -198,6 +226,10 @@ internal class Inbox private constructor(
 
     fun replaceWhole() {
       if (replaced.isEmpty()) return
+      val updated = attention.filterTo(ArrayList()) { it.ref.environmentId !in replaced }
+      fresh.filterTo(updated) { it.attention != null }
+      updated.sortWith(attentionOrder)
+      changedAttention = updated
       val bySection = fresh.groupBy { it.section.ordinal }
       for (at in sections.indices) {
         val rows = sections[at].filterTo(ArrayList()) { it.ref.environmentId !in replaced }

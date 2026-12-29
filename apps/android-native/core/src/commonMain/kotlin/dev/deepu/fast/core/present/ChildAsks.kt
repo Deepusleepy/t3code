@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.BackgroundTask
 import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.domain.PendingRequest
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RunStatus
@@ -19,7 +20,7 @@ enum class ChildAsk { Input, Approval }
 enum class ChildKind { Subagent, SideChat }
 
 /** A subagent or side chat, at any depth below the open thread, that waits on the user. */
-data class AskingChild(val ref: ThreadRef, val title: String, val kind: ChildKind, val ask: ChildAsk)
+data class AskingChild(val ref: ThreadRef, val title: String, val kind: ChildKind, val ask: ChildAsk, val request: PendingRequest? = null)
 
 /** The thread a hidden child lives inside, as its own screen names it. */
 data class ParentLink(val ref: ThreadRef, val title: String, val kind: ChildKind)
@@ -36,12 +37,23 @@ data class ThreadFamily(val parent: ParentLink?, val asking: List<AskingChild>, 
 
 /** What the hidden children of one thread list ask of the user. */
 internal class ChildAsks
-private constructor(private val threads: RecordMap<ThreadSummary>?, private val askers: List<Asker>, private val rolled: Map<String, Rolled>, private val askersBelow: Map<String, List<Asker>>) {
+private constructor(private val threads: RecordMap<ThreadSummary>?, private val askers: List<Asker>, private val rolled: Map<String, List<Asker>>, private val askersBelow: Map<String, List<Asker>>) {
   private enum class Rolled(val ask: ChildAsk) { Input(ChildAsk.Input), UserOnlyInput(ChildAsk.Input), Approval(ChildAsk.Approval) }
 
-  private class Asker(val thread: ThreadSummary, val kind: ChildKind, val request: Rolled)
+  private data class Asker(val thread: ThreadSummary, val kind: ChildKind, val request: Rolled) {
+    fun child(environment: EnvironmentId): AskingChild {
+      val pending = thread.pendingRequest?.takeIf { it.kind != RequestKind.AuthRefresh && (kind == ChildKind.SideChat || isLive(thread) || it.userOnly) }
+      return AskingChild(ThreadRef(environment, thread.id), titleOf(thread), kind, request.ask, pending)
+    }
+  }
 
-  fun of(thread: ThreadId): ChildAsk? = rolled[thread.value]?.ask
+  fun of(thread: ThreadId): ChildAsk? = rolled[thread.value]?.maxOfOrNull { it.request.ask }
+
+  fun signals(environment: EnvironmentId, thread: ThreadId): List<WaitingSignal> =
+    rolled[thread.value]?.map { asker ->
+      val child = asker.child(environment)
+      WaitingSignal(child.ref, child.request, child.request?.createdAt ?: asker.thread.backgroundTaskNeedsUserAt, child.title)
+    }.orEmpty()
 
   /** What [thread] itself or any child below it waits on the user for. */
   fun within(thread: ThreadId): ChildAsk? {
@@ -59,29 +71,29 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
       if (parentId == null || parentKind == null) null
       else held[parentId.value]?.let { ParentLink(ThreadRef(environment, parentId), titleOf(it), parentKind) }
     val takesMessages = parentKind != ChildKind.Subagent || !self.createdByProvider
-    val asking = askersBelow[thread.value]?.map { AskingChild(ThreadRef(environment, it.thread.id), titleOf(it.thread), it.kind, it.request.ask) }
+    val asking = askersBelow[thread.value]?.map { it.child(environment) }
     return ThreadFamily(parent, asking.orEmpty(), takesMessages, self?.backgroundTasks.orEmpty())
   }
 
   /** The threads whose own ask differs from [before]. */
   fun movedSince(before: ChildAsks): List<String> =
-    if (rolled === before.rolled) emptyList() else (rolled.keys + before.rolled.keys).filter { rolled[it]?.ask != before.rolled[it]?.ask }
+    if (rolled === before.rolled) emptyList() else (rolled.keys + before.rolled.keys).filter { rolled[it] != before.rolled[it] }
 
   /** What [of] finds in [now], looking only at the threads that changed unless one of them began to ask. */
   fun following(now: RecordMap<ThreadSummary>?): ChildAsks {
     if (now === threads) return this
     if (now == null || threads == null) return of(now)
     var moved = false
-    var began = false
+    val added = ArrayList<Asker>()
     val followed =
       now.forEachPutSince(threads) { id ->
         val asked = askers.any { it.thread.id.value == id }
-        if (!asked && now[id]?.let(::asker) != null) began = true
+        if (!asked) now[id]?.let(::asker)?.let(added::add)
         if (asked || id in askersBelow) moved = true
       }
     return when {
-      !followed || began -> of(now)
-      moved -> roll(now, askers.mapNotNull { now[it.thread.id.value]?.let(::asker) })
+      !followed -> of(now)
+      moved || added.isNotEmpty() -> roll(now, askers.mapNotNull { now[it.thread.id.value]?.let(::asker) } + added)
       else -> ChildAsks(now, askers, rolled, askersBelow)
     }
   }
@@ -98,7 +110,7 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
 
     private fun roll(threads: RecordMap<ThreadSummary>, askers: List<Asker>): ChildAsks {
       if (askers.isEmpty()) return ChildAsks(threads, askers, emptyMap(), emptyMap())
-      val rolled = HashMap<String, Rolled>()
+      val rolled = HashMap<String, ArrayList<Asker>>()
       val below = HashMap<String, ArrayList<Asker>>()
       for (asker in askers) {
         climb(threads, asker.thread) { ancestor, _ -> below.getOrPut(ancestor, ::ArrayList).add(asker) }
@@ -107,12 +119,11 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
       return ChildAsks(threads, askers, rolled, below)
     }
 
-    private fun raise(threads: RecordMap<ThreadSummary>, asker: Asker, rolled: HashMap<String, Rolled>) {
+    private fun raise(threads: RecordMap<ThreadSummary>, asker: Asker, rolled: HashMap<String, ArrayList<Asker>>) {
       val child = asker.thread
       val request = asker.request
       fun flag(id: String) {
-        val held = rolled[id]
-        if (held == null || request > held) rolled[id] = request
+        rolled.getOrPut(id, ::ArrayList).add(asker)
       }
       if (asker.kind == ChildKind.SideChat) {
         child.lineage.parent?.let { flag(it.value) }
