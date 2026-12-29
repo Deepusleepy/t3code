@@ -145,6 +145,8 @@ internal class Subscription<S : Any, V>(
   private val ids: AttemptIds,
   private val limits: StreamLimits,
 ) {
+  var onApplied: ((S?, V) -> Unit)? = null
+
   private sealed interface Phase<out V> {
     data object AwaitingReplacement : Phase<Nothing>
 
@@ -518,6 +520,7 @@ internal class Subscription<S : Any, V>(
   private fun adopt(current: Attempt<V>, value: V) {
     when (val reduced = spec.reduce(state, value)) {
       is Reduced.Applied -> {
+        onApplied?.invoke(state, value)
         state = reduced.state
         baseGen++
         representation = current.requested
@@ -548,6 +551,7 @@ internal class Subscription<S : Any, V>(
   private fun apply(current: Attempt<V>, value: V) {
     when (val reduced = spec.reduce(state, value)) {
       is Reduced.Applied -> {
+        onApplied?.invoke(state, value)
         state = reduced.state
         progressed(reduced.state)
         changes += Changes.Content

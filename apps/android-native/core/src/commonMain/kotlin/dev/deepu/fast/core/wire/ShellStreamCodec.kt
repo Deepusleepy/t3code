@@ -630,6 +630,8 @@ class ShellStreamCodec {
       )
     }
 
+    override fun archivedAtOr(previous: Timestamp): Timestamp = if (has(ShellThreadKeys.archivedAt)) archivedAt else previous
+
     override fun applyTo(base: ThreadSummary): ThreadSummary =
       base.copy(
         projectId = projectId?.takeIf { has(ShellThreadKeys.projectId) }?.let(::ProjectId) ?: base.projectId,
@@ -665,7 +667,7 @@ class ShellStreamCodec {
         itemCount = if (has(ShellThreadKeys.itemCount)) itemCount else base.itemCount,
         createdAt = if (has(ShellThreadKeys.createdAt)) createdAt else base.createdAt,
         updatedAt = if (has(ShellThreadKeys.updatedAt)) updatedAt else base.updatedAt,
-        archivedAt = if (has(ShellThreadKeys.archivedAt)) archivedAt else base.archivedAt,
+        archivedAt = archivedAtOr(base.archivedAt),
         settledAt = if (has(ShellThreadKeys.settledAt)) settledAt else base.settledAt,
         settledOverride = if (has(ShellThreadKeys.settledOverride)) settledOverride else base.settledOverride,
         unsettledAt = if (has(ShellThreadKeys.unsettledAt)) unsettledAt else base.unsettledAt,
