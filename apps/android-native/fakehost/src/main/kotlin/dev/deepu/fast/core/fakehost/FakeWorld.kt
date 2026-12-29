@@ -124,7 +124,9 @@ class FakeWorld(
   /** Another device deletes [threadId]. Its id stays taken, and a repeat of the launch that made it is an error. */
   fun deleteThread(threadId: String) =
     synchronized(this) {
-      threads.remove(threadId)
+      threads.remove(threadId)?.let { world ->
+        record(world, "thread.deleted", JsonObject(threadRecord(world) + ("deletedAt" to str(now()))))
+      }
       deletedThreads += threadId
     }
 

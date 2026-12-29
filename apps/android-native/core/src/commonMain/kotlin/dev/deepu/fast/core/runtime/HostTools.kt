@@ -5,8 +5,10 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.*
 import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.ThreadView
 import dev.deepu.fast.core.facts.*
 import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.lane.HostPort
@@ -90,10 +92,10 @@ class HostTools internal constructor(
   private fun valid() = !closed.value && current() && session != null && port?.sessions?.value === session && !session.ended.isCompleted &&
     host?.toolGeneration?.value == generation && host?.engine?.grantLease?.isCurrent == true
 
-  private fun liveThread(id: ThreadId) = host?.engine?.threadView(id)?.value
-    ?.takeIf { it.confirmedSession === identity && identity != null }?.state
+  private fun ThreadView.confirmedState() = if (identity != null && confirmedSession === identity) state else null
 
-  private fun confirmedThread(id: ThreadId) = liveThread(id)?.takeUnless { it.meta.deletedAt.isPresent || it.meta.archivedAt.isPresent }
+  private fun confirmedThread(id: ThreadId) = host?.engine?.threadView(id)?.value?.confirmedState()
+    ?.takeUnless { it.meta.deletedAt.isPresent || it.meta.archivedAt.isPresent }
 
   private fun shell() = host?.engine?.shell?.value?.takeIf { it.confirmedSession === identity && identity != null }?.state
 
@@ -101,7 +103,9 @@ class HostTools internal constructor(
     if (!valid() || host?.engine?.mayRead(thread) != true) return null
     val state = shell() ?: return null
     val row = state.threads[thread.value]
-    val meta = liveThread(thread)?.meta
+    val detail = host.engine.threadView(thread)?.value
+    if (detail?.freshness == Freshness.Deleted || detail?.freshness == Freshness.Forbidden) return null
+    val meta = detail?.confirmedState()?.meta
     if (meta != null && (meta.archivedAt.isPresent || meta.deletedAt.isPresent)) return null
     if (row == null) {
       val cut = state.olderSettled?.before ?: return null

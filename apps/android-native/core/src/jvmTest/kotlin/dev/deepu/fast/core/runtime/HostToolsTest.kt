@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.domain.*
+import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.facts.ModelFavorite
 import dev.deepu.fast.core.fakehost.Reply
@@ -177,6 +178,32 @@ class HostToolsTest {
       handle.close()
     }
     assertTrue(rig.host.requestsFor("review.getDiffPreview").isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun threadDeletionRevokesTheWorkspaceBeforeTheShellRemovesItsRow() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    val handle = rig.core.thread(ref)
+    rig.pass()
+    val tools = rig.core.tools(ref.environmentId)
+    val workspace = assertNotNull(tools.workspace(ref.threadId))
+    val detail = assertNotNull((rig.core as Registry).engines.single().threadView(ref.threadId))
+    rig.world.deleteThread(ref.threadId.value)
+    rig.pass()
+    assertEquals(Freshness.Deleted, detail.value.freshness)
+    assertNull(detail.value.confirmedSession)
+    assertNotNull(rig.core.shell(ref.environmentId)?.value?.state?.threads?.get(ref.threadId.value))
+    assertNull(tools.workspace(ref.threadId))
+    val writes = mutableListOf<String>()
+    rig.host.onClientWrite = { writes += it }
+    assertEquals(ToolResult.Stale, tools.preview(workspace, DiffKind.WorkingTree))
+    assertEquals(ToolResult.Stale, tools.checkpoints(workspace))
+    assertEquals(ToolResult.Stale, tools.turnDiff(workspace, 1))
+    assertEquals(ToolResult.Stale, tools.turnDiff(workspace, 2))
+    assertTrue(writes.isEmpty())
+    handle.close()
     rig.assertQuiet()
   }
 
