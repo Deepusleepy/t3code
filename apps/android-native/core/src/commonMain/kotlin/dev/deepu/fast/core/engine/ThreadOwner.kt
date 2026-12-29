@@ -812,14 +812,14 @@ internal class ThreadOwner(
   }
 
   private fun trim(targetBytes: Long, held: ThreadState?) {
-    var state = held ?: return
-    var bytes = approxBytes
-    while (bytes > targetBytes) {
-      val smaller = Residency.dropFarPage(state) ?: break
-      bytes = HeapCost.stateBytes(smaller)
-      state = smaller
+    if (held == null || approxBytes <= targetBytes) return
+    val state = Residency.dropFarPages(held, targetBytes) ?: held
+    val bytes = HeapCost.stateBytes(state)
+    if (state !== held) {
+      if (subscription.amend(subscription.baseGen, state, Changes.Amended)) measured(bytes)
+    } else if (bytes != approxBytes) {
+      measured(bytes)
     }
-    if (state !== held && subscription.amend(subscription.baseGen, state, Changes.Amended)) measured(bytes)
     if (bytes > targetBytes && Residency.holdsHistory(state)) subscription.rewindow()
   }
 

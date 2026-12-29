@@ -17779,12 +17779,9 @@ PLdev/deepu/fast/core/engine/HeapCost;->$r8$lambda$dx8YApLcf71ox-qFeYuj3RJocUU(L
 PLdev/deepu/fast/core/engine/HeapCost;->$r8$lambda$zO4olWUeYVtUpystSSUdb2lYujI(Lkotlin/jvm/internal/Ref$LongRef;Ldev/deepu/fast/core/domain/Message;)Lkotlin/Unit;
 PLdev/deepu/fast/core/engine/HeapCost;-><clinit>()V
 PLdev/deepu/fast/core/engine/HeapCost;-><init>()V
-PLdev/deepu/fast/core/engine/HeapCost;->itemsBytes$lambda$5(Lkotlin/jvm/internal/Ref$LongRef;Ldev/deepu/fast/core/domain/RecordMap;Ldev/deepu/fast/core/domain/TurnItem;)Lkotlin/Unit;
 PLdev/deepu/fast/core/engine/HeapCost;->itemsBytes(Ldev/deepu/fast/core/domain/RecordMap;Ldev/deepu/fast/core/domain/RecordMap;)J
 PLdev/deepu/fast/core/engine/HeapCost;->presentedBytes(Ldev/deepu/fast/core/present/ThreadPresenter;)J
 PLdev/deepu/fast/core/engine/HeapCost;->recordMapBytes(I)J
-PLdev/deepu/fast/core/engine/HeapCost;->stateBytes$lambda$0(Lkotlin/jvm/internal/Ref$LongRef;Ldev/deepu/fast/core/domain/Run;)Lkotlin/Unit;
-PLdev/deepu/fast/core/engine/HeapCost;->stateBytes$lambda$1(Lkotlin/jvm/internal/Ref$LongRef;Ldev/deepu/fast/core/domain/Message;)Lkotlin/Unit;
 PLdev/deepu/fast/core/engine/HeapCost;->stateBytes(Ldev/deepu/fast/core/domain/ThreadState;)J
 PLdev/deepu/fast/core/engine/HeapCost;->stringBytes(I)J
 PLdev/deepu/fast/core/engine/HeapCost;->withHeadroom(J)J
@@ -18178,7 +18175,6 @@ PLdev/deepu/fast/core/engine/Residency;->$r8$lambda$UhFHI0CboYSJMuP5idlGFdQGaS0(
 PLdev/deepu/fast/core/engine/Residency;-><clinit>()V
 PLdev/deepu/fast/core/engine/Residency;-><init>()V
 PLdev/deepu/fast/core/engine/Residency;->paintTail$default(Ldev/deepu/fast/core/engine/Residency;Ldev/deepu/fast/core/domain/ThreadState;IILjava/lang/Object;)Ldev/deepu/fast/core/domain/ThreadState;
-PLdev/deepu/fast/core/engine/Residency;->paintTail$lambda$13(Lkotlin/jvm/internal/Ref$ObjectRef;Ljava/util/LinkedHashMap;Ldev/deepu/fast/core/domain/ThreadState;Lkotlin/jvm/internal/Ref$ObjectRef;Ljava/util/LinkedHashMap;Ldev/deepu/fast/core/domain/Run;)Lkotlin/Unit;
 PLdev/deepu/fast/core/engine/Residency;->paintTail(Ldev/deepu/fast/core/domain/ThreadState;I)Ldev/deepu/fast/core/domain/ThreadState;
 PLdev/deepu/fast/core/engine/Residency$$ExternalSyntheticLambda0;-><init>(Lkotlin/jvm/internal/Ref$ObjectRef;Ljava/util/LinkedHashMap;Ldev/deepu/fast/core/domain/ThreadState;Lkotlin/jvm/internal/Ref$ObjectRef;Ljava/util/LinkedHashMap;)V
 PLdev/deepu/fast/core/engine/Residency$$ExternalSyntheticLambda0;->invoke(Ljava/lang/Object;)Ljava/lang/Object;

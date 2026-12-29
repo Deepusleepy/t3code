@@ -4,6 +4,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -90,5 +91,103 @@ class RecordMapTest {
     }
     assertTrue(previous.forEachPutSince(previous) { error("no ids for the same map") })
     assertFalse(previous.remove("id1").forEachPutSince(previous) { })
+  }
+
+  @Test
+  fun putAllPreservesOrderAcrossSmallLargeOverlappingAndDirtyRecentMaps() {
+    val colliding = listOf("AaAa", "AaBB", "BBAa", "BBBB")
+    val initial = LinkedHashMap<String, Int>()
+    for (i in 0 until 20) initial["b$i"] = i
+    for ((i, key) in colliding.withIndex()) initial[key] = 100 + i
+    val base = RecordMap.owning(LinkedHashMap(initial))
+    val dirtyModel = LinkedHashMap(initial)
+    var dirty = base
+    for (i in 0 until 5) {
+      dirtyModel["b$i"] = 500 + i
+      dirty = dirty.put("b$i", 500 + i)
+    }
+    for (i in 0 until 6) {
+      dirtyModel["r$i"] = 600 + i
+      dirty = dirty.put("r$i", 600 + i)
+    }
+    assertSame(dirty, dirty.putAll(emptyMap()))
+
+    val smallBatch = linkedMapOf("b1" to 901, "r2" to 902, "AaBB" to 903, "s1" to 904, "s2" to 905)
+    val smallExpected = LinkedHashMap(dirtyModel).apply { putAll(smallBatch) }
+    val afterSmall = dirty.putAll(smallBatch)
+    assertReads(smallExpected, afterSmall, (smallExpected.keys + listOf("missing")).toList())
+    assertReads(dirtyModel, dirty, (dirtyModel.keys + listOf("s1", "s2")).toList())
+
+    val largeBatch = LinkedHashMap<String, Int>()
+    largeBatch["b2"] = 1002
+    largeBatch["r3"] = 1003
+    largeBatch["BBAa"] = 1004
+    for (i in 0 until RecordMap.FOLD_NEW_AT + 16) largeBatch["n$i"] = 2000 + i
+    val largeExpected = LinkedHashMap(dirtyModel).apply { putAll(largeBatch) }
+    val afterLarge = dirty.putAll(largeBatch)
+    assertReads(largeExpected, afterLarge, (largeExpected.keys + listOf("missing")).toList())
+    assertReads(dirtyModel, dirty, (dirtyModel.keys + listOf("n0", "n1")).toList())
+
+    val fromEmpty = RecordMap.empty<Int>().putAll(largeBatch)
+    assertReads(largeBatch, fromEmpty, (largeBatch.keys + listOf("missing")).toList())
+  }
+
+  @Test
+  fun removalsPreserveOrderHandleDuplicatesAndDirtyRecentEntriesAndLeaveEarlierVersionsUnchanged() {
+    val colliding = listOf("AaAa", "AaBB", "BBAa", "BBBB")
+    val baseModel = LinkedHashMap<String, Int>()
+    for (i in 0 until 12) baseModel["b$i"] = i
+    for ((i, key) in colliding.withIndex()) baseModel[key] = 100 + i
+    val folded = RecordMap.owning(LinkedHashMap(baseModel))
+
+    val newRecentModel = LinkedHashMap(baseModel)
+    var newRecent = folded
+    for (i in 0 until 4) {
+      newRecentModel["r$i"] = 200 + i
+      newRecent = newRecent.put("r$i", 200 + i)
+    }
+
+    val overwriteOnlyModel = LinkedHashMap(baseModel)
+    var overwriteOnly = folded
+    for (key in listOf("b0", "b5", "AaBB")) {
+      overwriteOnlyModel[key] = 300
+      overwriteOnly = overwriteOnly.put(key, 300)
+    }
+
+    val mixedModel = LinkedHashMap(overwriteOnlyModel)
+    var mixed = overwriteOnly
+    for (i in 0 until 4) {
+      mixedModel["m$i"] = 400 + i
+      mixed = mixed.put("m$i", 400 + i)
+    }
+
+    val cases = listOf(folded to baseModel, newRecent to newRecentModel, overwriteOnly to overwriteOnlyModel, mixed to mixedModel)
+    for ((map, model) in cases) {
+      val untouched = map.Removals()
+      assertNull(untouched.remove("missing"))
+      assertFalse("missing" in untouched)
+      assertEquals(model.size, untouched.remaining)
+      assertSame(map, untouched.build())
+
+      val removals = map.Removals()
+      val drop = listOf("b0", "b5", "AaBB", "BBBB", "r1", "m2", "missing").filter { it in model }
+      val expected = LinkedHashMap(model)
+      for (key in drop) {
+        assertFalse(key in removals)
+        assertEquals(expected.remove(key), removals.remove(key))
+        assertTrue(key in removals)
+        assertNull(removals.remove(key))
+      }
+      assertEquals(expected.size, removals.remaining)
+      val built = removals.build()
+      assertReads(expected, built, (model.keys + listOf("missing")).toList())
+      assertReads(model, map, (model.keys + listOf("missing")).toList())
+
+      val clearAll = map.Removals()
+      for (key in model.keys) assertEquals(model[key], clearAll.remove(key))
+      assertEquals(0, clearAll.remaining)
+      assertSame(RecordMap.empty<Int>(), clearAll.build())
+      assertReads(model, map, model.keys.toList())
+    }
   }
 }

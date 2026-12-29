@@ -20,6 +20,7 @@ import dev.deepu.fast.core.domain.Page
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.Subagent
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.ThreadActivity
 import dev.deepu.fast.core.domain.ThreadDeps
@@ -534,13 +535,34 @@ object ThreadReducer {
       return applied(cursor)
     }
 
+    private fun canPrepend(page: HistoryPage): Boolean {
+      if (page.rows.isEmpty()) return true
+      val ids = HashSet<String>(page.rows.size * 2)
+      for (row in page.rows) ids.add(row.item.value)
+      for (held in timeline.pages) {
+        if (held.size == 0) return false
+        for (index in 0 until held.size) {
+          if (held.itemIdAt(index) in ids) return false
+        }
+      }
+      return true
+    }
+
     fun history(page: HistoryPage, cursor: String): ThreadReduction {
-      for (subagent in page.subagents) if (subagent.id !in subagents) subagents = subagents.put(subagent.id, subagent)
-      val current = timeline.refs()
-      val heldAt = HashMap<ItemRefKey, Int>(current.size * 2)
-      current.forEachIndexed { index, ref -> heldAt[ItemRefKey(ref.source, ref.item)] = index }
+      val newSubagents = LinkedHashMap<String, Subagent>()
+      for (subagent in page.subagents) {
+        if (subagent.id !in subagents && subagent.id !in newSubagents) newSubagents[subagent.id] = subagent
+      }
+      subagents = subagents.putAll(newSubagents)
+      val prepend = canPrepend(page)
+      val current = if (prepend) emptyList() else timeline.refs()
+      val heldAt: Map<ItemRefKey, Int> =
+        if (prepend) emptyMap()
+        else HashMap<ItemRefKey, Int>(current.size * 2).also { map -> current.forEachIndexed { index, ref -> map[ItemRefKey(ref.source, ref.item)] = index } }
       val pageKeys = HashSet<ItemRefKey>(page.rows.size * 2)
       val rows = ArrayList<ItemRef>(page.rows.size)
+      val newItems = LinkedHashMap<String, TurnItem>(page.rows.size)
+      val newInherited = LinkedHashMap<String, TurnItem>()
       var overlaps = false
       for (row in page.rows) {
         val key = ItemRefKey(row.source, row.item)
@@ -550,32 +572,45 @@ object ThreadReducer {
         if (held != null) {
           ref = current[held]
           overlaps = true
-        } else if (row.isLocal && row.source == meta.id) {
+        } else if (isOwn(row)) {
           val id = row.item.value
           val retained = items[id]
           if (retained != null && !(retained.isRetainedCard && isVisible(retained))) continue
           val item = retained ?: page.items[id] ?: continue
           if (isRolledBack(item.header.runId)) continue
-          if (retained == null) items = items.put(id, item)
+          if (retained == null) newItems[id] = item
           ref = row.copy(ordinal = item.header.ordinal)
-        } else if (row.item.value !in inherited) {
-          page.inherited[row.item.value]?.let { inherited = inherited.put(row.item.value, it) }
+        } else {
+          val id = row.item.value
+          if (id !in inherited && id !in newInherited) page.inherited[id]?.let { newInherited[id] = it }
         }
         pageKeys.add(key)
         rows.add(ref)
       }
+      items = items.putAll(newItems)
+      inherited = inherited.putAll(newInherited)
+      val newMessages = LinkedHashMap<String, Message>()
       for (message in page.messages) {
-        if (message.id.value !in messages && !isRolledBack(message.runId)) messages = messages.put(message.id.value, message)
+        val id = message.id.value
+        if (id !in messages && id !in newMessages && !isRolledBack(message.runId)) newMessages[id] = message
       }
       for (row in page.rows) {
-        if (!row.isLocal || row.source != meta.id) continue
+        if (!isOwn(row)) continue
         val item = page.items[row.item.value] ?: continue
         if (isRolledBack(item.header.runId)) continue
         val message = messageOf(item) ?: continue
-        if (message.id.value !in messages) messages = messages.put(message.id.value, message)
+        val id = message.id.value
+        if (id !in messages && id !in newMessages) newMessages[id] = message
       }
-      val merged = if (overlaps) interleave(current, rows, pageKeys, heldAt) else rows + current
-      timeline = Timeline(page.nextCursor, LoadState.Idle, repaged(merged, heldAt, cursor), timeline.gap)
+      messages = messages.putAll(newMessages)
+      val pages =
+        when {
+          rows.isEmpty() -> timeline.pages
+          prepend -> listOf(Page(cursor, rows)) + timeline.pages
+          overlaps -> repaged(interleave(current, rows, pageKeys, heldAt), heldAt, cursor)
+          else -> repaged(rows + current, heldAt, cursor)
+        }
+      timeline = Timeline(page.nextCursor, LoadState.Idle, pages, timeline.gap)
       return applied(base.cursor)
     }
 
