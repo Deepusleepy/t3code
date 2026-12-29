@@ -269,7 +269,7 @@ class DraftOrderPropertyTest {
         try {
           run.begin()
           while (steps.size < MAX_STEPS) {
-            val step = run.choose(random) ?: break
+            val step = run.choose(random)
             steps += step
             run.apply(step)
           }
@@ -402,7 +402,7 @@ class DraftOrderPropertyTest {
           Tick, Flush, HostChanged -> true
         }
 
-      fun choose(random: Random): Step? {
+      fun choose(random: Random): Step {
         val options = ArrayList<Pair<Double, Step>>()
         fun offer(weight: Double, step: Step) {
           if (enabled(step)) options += weight to step
@@ -424,7 +424,6 @@ class DraftOrderPropertyTest {
         offer(0.8, Tick)
         offer(0.4, Flush)
         offer(0.4, HostChanged)
-        if (options.isEmpty()) return null
         var pick = random.nextDouble(options.sumOf { it.first })
         for ((weight, step) in options) {
           pick -= weight

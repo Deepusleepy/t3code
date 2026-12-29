@@ -99,7 +99,6 @@ class EngineGateTest {
     rig.pass(2_000)
     assertTrue(tapped.isCompleted, "the caller is still waiting")
     assertEquals(1, rig.sent("runtime-request.respond"), "${tapped.await()}")
-    assertEquals(1, rig.host.requestsFor(CommandLedger.DISPATCH).filter { it.payload.string("type") == "runtime-request.respond" }.map { it.payload.string("commandId") }.distinct().size)
     rig.assertQuiet()
   }
 

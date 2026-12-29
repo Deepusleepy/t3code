@@ -104,8 +104,6 @@ class OutboxTest {
   private suspend fun TestScope.session(host: FakeHost) =
     WireSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, Liveness(replyTimeoutMs = 60_000))
 
-  private fun port(session: WireSession) = session.commands
-
   private fun TestScope.replying(reply: suspend (String) -> DispatchOutcome) = CommandPort { payload -> backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { reply(payload) } }
 
   private class CountingPort(private val inner: CommandPort) : CommandPort {
@@ -232,7 +230,7 @@ class OutboxTest {
     var silent = true
     CommandLedger(host) { if (silent) Reply.Silent else null }
     val rig = rig()
-    rig.outbox.connect(port(session(host)), SESSION)
+    rig.outbox.connect(session(host).commands, SESSION)
     val id = rig.outbox.message("blip", 1)
     settle()
     assertEquals(1, dispatches(host).size)
@@ -241,7 +239,7 @@ class OutboxTest {
     assertEquals(ReceiptStatus.Uncertain, rig.outbox.status(id))
     silent = false
     rig.outbox.disconnect()
-    rig.outbox.connect(port(session(host)), SESSION)
+    rig.outbox.connect(session(host).commands, SESSION)
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(listOf(0, 1), dispatches(host).map { it.connection })
   }
@@ -254,12 +252,12 @@ class OutboxTest {
     val dead = session(host)
     host.killAll()
     settle()
-    rig.outbox.connect(port(dead), SESSION)
+    rig.outbox.connect(dead.commands, SESSION)
     val id = rig.outbox.message("early", 1)
     settle()
     assertEquals(ReceiptStatus.Saved, rig.outbox.status(id))
     assertEquals(0, rig.storage.user.operations(env).single().attempts)
-    rig.outbox.connect(port(session(host)), SESSION)
+    rig.outbox.connect(session(host).commands, SESSION)
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(1, dispatches(host).size)
   }
@@ -486,7 +484,7 @@ class OutboxTest {
     val rig = rig()
     val message = rig.outbox.message("unsaved", 1)
     withConnection(rig.temp!!.paths.user) { it.execSQL("CREATE TRIGGER no_attempts BEFORE UPDATE OF attempts ON outbox BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
-    rig.outbox.connect(port(session(host)), SESSION)
+    rig.outbox.connect(session(host).commands, SESSION)
     val stop = rig.outbox.issue(ControlCommand.Stop(t2, RunId("r1")))
     rig.outbox.awaitStatus(stop, ReceiptStatus.Accepted)
     assertEquals(ReceiptStatus.Saved to WaitReason.Storage, rig.outbox.receipts.value.getValue(message).let { it.status to it.waitingOn })
@@ -496,10 +494,9 @@ class OutboxTest {
     host.killAll()
     testScheduler.advanceTimeBy(10_000)
     runCurrent()
-    rig.outbox.connect(port(session(host)), SESSION)
+    rig.outbox.connect(session(host).commands, SESSION)
     rig.outbox.awaitStatus(message, ReceiptStatus.Accepted)
     assertEquals(listOf("run.interrupt", "unsaved"), ledger.kinds())
-    rig.outbox.awaitStatus(message, ReceiptStatus.Accepted)
   }
 
   @Test
@@ -582,7 +579,7 @@ class OutboxTest {
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
     val rig = rig()
-    rig.outbox.connect(port(session(host)), 7)
+    rig.outbox.connect(session(host).commands, 7)
     val late = (rig.outbox.control(ControlCommand.Stop(t1, RunId("r1")), null, 6).await() as ControlResult.Stored).id
     settle()
     assertEquals(ReceiptStatus.NotSent to WaitReason.SessionChanged, rig.outbox.receipts.value.getValue(late).let { it.status to it.waitingOn })
@@ -621,7 +618,7 @@ class OutboxTest {
     val before = driver.commits["user.db"] ?: 0
     val host = FakeHost(backgroundScope)
     CommandLedger(host) { Reply.Silent }
-    rig.outbox.connect(port(session(host)), SESSION)
+    rig.outbox.connect(session(host).commands, SESSION)
     settle()
     assertEquals(10, dispatches(host).size)
     assertEquals(1, (driver.commits["user.db"] ?: 0) - before)
@@ -640,7 +637,7 @@ class OutboxTest {
     assertTrue(rig.outbox.status(id) != ReceiptStatus.Sending, "a proven non-send is not in flight")
     assertEquals(1, rig.storage.user.operations(env).single().attempts, "memory and disk agree on the unrefunded attempt")
     withConnection(rig.temp.paths.user) { it.execSQL("DROP TRIGGER no_refund") }
-    rig.outbox.connect(port(session(host)), SESSION)
+    rig.outbox.connect(session(host).commands, SESSION)
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(1, dispatches(host).size)
     assertEquals(1, rig.errors.size, "the failed refund is reported")
@@ -1040,7 +1037,7 @@ class OutboxTest {
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host) { if (refusals-- > 0) CommandLedger.refusal(it) else null }
     val rig = rig(gate = { _, _ -> answer })
-    rig.outbox.connect(port(session(host)), SESSION)
+    rig.outbox.connect(session(host).commands, SESSION)
     val approve = rig.outbox.issue(ControlCommand.Respond(t1, RuntimeRequestId("q1"), ApprovalDecision.Accept, null))
     rig.outbox.awaitStatus(approve, ReceiptStatus.Rejected("OrchestratorCommandRejectedError"))
     answer = GateAnswer.Wait(WaitReason.ThreadNotCurrent)
@@ -1237,7 +1234,7 @@ class OutboxTest {
     var silent = true
     CommandLedger(host) { if (silent && it.payload.string("type") == "runtime-request.respond") Reply.Silent else null }
     val rig = rig()
-    val live = port(session(host))
+    val live = session(host).commands
     val marksAtDispatch = ArrayList<Deferred<Long?>>()
     rig.outbox.connect(
       CommandPort { payload ->

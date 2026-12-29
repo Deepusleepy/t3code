@@ -472,8 +472,6 @@ class LauncherTest {
 
   private fun fileConfig() = configWith(settings = """{"defaultThreadEnvMode":null}""")
 
-  private fun startAsShown(handle: NewThreadHandle, seen: NewThreadModel, text: String) = handle.start(seen, text)
-
   private fun NewThreadHandle.start() = start(model.value, model.value.text)
 
   private fun refusal(): Nothing =
@@ -686,7 +684,7 @@ class LauncherTest {
     val seen = handle.model.value
     assertEquals(b, seen.host)
     rig.link(a, LinkStatus.Online)
-    startAsShown(handle, seen, "Shared from another app")
+    handle.start(seen, "Shared from another app")
     rig.pass()
     assertIs<LaunchPhase.Started>(handle.model.value.phase)
     assertEquals(1, rig.ports.getValue(b).launches().size)
@@ -697,7 +695,7 @@ class LauncherTest {
     val drawn = next.model.value
     assertEquals(b, drawn.host)
     next.pickHost(a)
-    startAsShown(next, drawn, "Second thread")
+    next.start(drawn, "Second thread")
     rig.pass()
     assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), next.model.value.phase)
     assertEquals(a, next.model.value.host)
@@ -874,14 +872,14 @@ class LauncherTest {
     val handle = rig.launcher.open(first.draft)
     rig.pass()
     val seen = handle.model.value
-    startAsShown(handle, seen, "Refactor in a worktree")
+    handle.start(seen, "Refactor in a worktree")
     rig.pass()
     assertTrue(port.launches().isEmpty())
     assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
     assertTrue(StartBlocker.WorkspaceUnsupported in handle.model.value.blockers)
     handle.pickWorkspace(WorkspaceMode.Local)
     rig.pass()
-    startAsShown(handle, handle.model.value, "Refactor in a worktree")
+    handle.start(handle.model.value, "Refactor in a worktree")
     rig.pass()
     assertEquals(listOf(WorkspaceKind.Root), port.launches().map { it.workspaceStrategy.type })
   }
@@ -901,7 +899,7 @@ class LauncherTest {
     rig.ports.getValue(a).branches = { noRepository() }
     rig.launcher.visit()
     runCurrent()
-    startAsShown(handle, seen, "Refactor in a worktree")
+    handle.start(seen, "Refactor in a worktree")
     rig.pass()
     assertTrue(rig.ports.getValue(a).launches().isEmpty())
     assertTrue(StartBlocker.WorkspaceUnsupported in handle.model.value.blockers)
@@ -917,14 +915,14 @@ class LauncherTest {
     rig.pass()
     rig.facts { facts -> facts.copy(providers = facts.providers.map { it.copy(runtimeModes = listOf(RuntimeMode.FullAccess)) }) }
     rig.pass()
-    startAsShown(handle, handle.model.value, "Ask before editing")
+    handle.start(handle.model.value, "Ask before editing")
     rig.pass()
     assertTrue(port.launches().isEmpty())
     assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.runtime)
     assertTrue(StartBlocker.RuntimeUnsupported in handle.model.value.blockers)
     handle.pickRuntime(RuntimeMode.FullAccess)
     rig.pass()
-    startAsShown(handle, handle.model.value, "Ask before editing")
+    handle.start(handle.model.value, "Ask before editing")
     rig.pass()
     assertEquals(listOf(WireRuntimeMode.FullAccess), port.launches().map { it.runtimeMode })
   }
@@ -939,14 +937,14 @@ class LauncherTest {
     rig.pass()
     rig.facts { facts -> facts.copy(providers = facts.providers.map { it.copy(offersPlanMode = false) }) }
     rig.pass()
-    startAsShown(handle, handle.model.value, "Plan the migration")
+    handle.start(handle.model.value, "Plan the migration")
     rig.pass()
     assertTrue(port.launches().isEmpty())
     assertTrue(handle.model.value.plan)
     assertTrue(StartBlocker.PlanUnsupported in handle.model.value.blockers)
     handle.pickPlan(false)
     rig.pass()
-    startAsShown(handle, handle.model.value, "Plan the migration")
+    handle.start(handle.model.value, "Plan the migration")
     rig.pass()
     assertEquals(listOf(WireInteractionMode.Default), port.launches().map { it.interactionMode })
   }
@@ -1336,7 +1334,7 @@ class LauncherTest {
     port.branches = { branchList("trunk" to "current default") }
     rig.launcher.visit()
     runCurrent()
-    startAsShown(handle, seen, "From main")
+    handle.start(seen, "From main")
     runCurrent()
     assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null) to "trunk", handle.model.value.let { it.phase to it.base })
     assertEquals(emptyList(), port.launches())
@@ -1719,7 +1717,7 @@ class LauncherTest {
     rig.pass()
     val drawn = handle.model.value
     handle.pickRuntime(RuntimeMode.ApprovalRequired)
-    startAsShown(handle, drawn, "Newer text")
+    handle.start(drawn, "Newer text")
     rig.pass()
     assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
     handle.close()
