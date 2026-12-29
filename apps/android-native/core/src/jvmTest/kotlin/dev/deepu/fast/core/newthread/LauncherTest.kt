@@ -12,6 +12,9 @@ import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.domain.ModelSelection
+import dev.deepu.fast.core.domain.decodeOptions
+import dev.deepu.fast.core.domain.encodeOptions
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RecordMap
@@ -177,6 +180,7 @@ class LauncherTest {
     val uploads = ArrayList<Pair<EnvironmentId, List<String>>>()
     var reopened = 0
     var fault: Exception? = null
+    var duringUpload: () -> Unit = {}
 
     override val tray = MutableStateFlow(HeldImages.NONE)
 
@@ -186,6 +190,7 @@ class LauncherTest {
 
     override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome {
       fault?.let { throw it }
+      duringUpload()
       return outcome.also { uploads += env to ids }
     }
 
@@ -1593,6 +1598,114 @@ class LauncherTest {
     assertEquals(ProjectPick.Existing(repo), handle.model.value.projects.single().pick)
     assertEquals(WorkspaceMode.Local, handle.model.value.workspace)
     assertEquals(listOf("/work/scratch-tools"), port.roots())
+  }
+
+  @Test
+  fun explicitOptionsRoundTripThroughDraftLastAndTheExactLockedPayload() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val handle = rig.launcher.open()
+    val pick = ModelPick("codex", "gpt-5.4", decodeOptions("""{"fast":false,"reasoningEffort":"high"}"""))
+    handle.pickModel(pick)
+    handle.edit("Keep this")
+    handle.close()
+    rig.pass(1_000)
+    val stored = assertNotNull(rig.disk.stored)
+    assertEquals(pick.options?.encodeOptions(), stored.options)
+    assertEquals(stored.options, rig.disk.last?.options)
+    val back = Rig(this, mapOf(a to LinkStatus.Online), listOf(stored), rig.disk.last, repoShell, configWith("""{"defaultModelSelection":null}"""))
+    assertEquals(pick, back.launcher.open("another").model.value.model)
+    val resumed = back.launcher.open(stored.id)
+    back.pass()
+    assertEquals(pick, resumed.model.value.model)
+    back.ports.getValue(a).launched = { throw ReplyTimeout("orchestration.launchThread") }
+    resumed.start()
+    back.pass()
+    val locked = back.disk.drafts.getValue(stored.id)
+    val payload = assertNotNull(locked.sent).replaceFirst("{", "{  ")
+    assertEquals(stored.options, back.ports.getValue(a).launches().single().modelSelection.options)
+    val retry = Rig(this, mapOf(a to LinkStatus.Online), listOf(locked.copy(sent = payload)), shell = repoShell)
+    val reopened = retry.launcher.open(stored.id)
+    assertEquals(pick, reopened.model.value.model)
+    reopened.start()
+    retry.pass()
+    assertEquals(payload, retry.ports.getValue(a).calls.single { it.tag == "orchestration.launchThread" }.payload)
+  }
+
+  @Test
+  fun legacyProjectFieldsApplyOnlyBeforeFoldingAndAnOverrideWins() = runTest {
+    val legacy = ModelSelection("codex", "gpt-5.4", decodeOptions("""{"effort":"high"}"""))
+    val project = repoShell.projects[repo.value]!!.copy(defaultModelSelection = legacy, defaultThreadEnvMode = "worktree")
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell.copy(projects = repoShell.projects.put(repo.value, project)))
+    rig.facts { it.copy(projectSettingsFolded = false, defaults = it.defaults.copy(worktree = false)) }
+    val handle = rig.launcher.open()
+    rig.pass()
+    assertEquals(legacy.options, handle.model.value.model?.options)
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    rig.facts { it.copy(projectSettingsFolded = true) }
+    rig.pass()
+    assertNull(handle.model.value.model?.options)
+    assertEquals(WorkspaceMode.Local, handle.model.value.workspace)
+    rig.facts { factsOf(a, configWith("""{"projectSettingsFolded":false,"projectSettingsOverrides":{"p-repo":{"defaultThreadEnvMode":"local","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4","options":{"effort":"low"}}}}}""")) }
+    rig.pass()
+    assertEquals(decodeOptions("""{"effort":"low"}"""), handle.model.value.model?.options)
+    assertEquals(WorkspaceMode.Local, handle.model.value.workspace)
+  }
+
+  @Test
+  fun reconnectDuringUploadCannotLaunchWithThePreviousSessionsDefaults() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val handle = rig.launcher.open()
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0, StoredRead.Done)
+    handle.edit("Review it")
+    rig.pass()
+    val next = Host(a)
+    rig.pictures.duringUpload = {
+      rig.sessions.getValue(a).value = next
+      rig.facts { it.copy(live = false) }
+    }
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    assertTrue(rig.ports.getValue(a).launches().isEmpty())
+    assertTrue(next.launches().isEmpty())
+    rig.pictures.duringUpload = {}
+    val options = decodeOptions("""{"effort":"low"}""")
+    rig.facts { it.copy(live = true, defaults = it.defaults.copy(options = options)) }
+    rig.pass()
+    assertEquals(options, handle.model.value.model?.options)
+    handle.start()
+    rig.pass()
+    assertEquals(options?.encodeOptions(), next.launches().single().modelSelection.options)
+  }
+
+  @Test
+  fun driftDuringUploadRequiresReviewAndAnArchivedDestinationCannotBeRetried() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val handle = rig.launcher.open()
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0, StoredRead.Done)
+    handle.edit("Review it")
+    rig.pass()
+    val next = decodeOptions("""{"reasoningEffort":"high"}""")
+    rig.pictures.duringUpload = { rig.facts { it.copy(defaults = it.defaults.copy(options = next)) } }
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    assertFalse(handle.model.value.locked)
+    val port = rig.ports.getValue(a)
+    assertTrue(port.launches().isEmpty())
+    assertEquals(next, handle.model.value.model?.options)
+    port.launched = { throw ReplyTimeout("orchestration.launchThread") }
+    handle.start()
+    rig.pass()
+    assertTrue(handle.model.value.locked)
+    val archived = repoShell.projects[repo.value]!!.copy(archivedAt = Timestamp(20))
+    rig.shells!!.value = ShellView(2, repoShell.copy(projects = repoShell.projects.put(repo.value, archived)), ViewSource.Live, Freshness.Current)
+    rig.pass()
+    assertTrue(StartBlocker.NoProject in handle.model.value.blockers)
+    assertFalse(rig.launcher.startAgain(handle.draft))
+    handle.start()
+    rig.pass()
+    assertEquals(1, port.launches().size)
   }
 
   @Test

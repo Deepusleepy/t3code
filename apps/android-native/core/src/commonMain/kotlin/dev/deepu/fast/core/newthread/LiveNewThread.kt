@@ -4,6 +4,8 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.picker.RunSettings
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CompletableDeferred
@@ -62,6 +64,14 @@ internal class LiveNewThread(private val launcher: Launcher, private val held: L
     if (writes && held.state.value.isOpen) launcher.runsOn(pick)
   }
 
+  fun applySelection(catalog: HostFacts, target: RunSettings) {
+    val pick = target.model ?: return
+    if (!writes || !held.state.value.isOpen || models.value.host != catalog.environment) return
+    held.catalog(catalog)
+    change { it.copy(environment = catalog.environment, model = pick, lastModel = pick, runtime = target.runtime) }
+    launcher.runsOn(pick)
+  }
+
   override fun pickRuntime(mode: RuntimeMode) = change { it.copy(environment = it.environment ?: models.value.host, runtime = mode) }
 
   override fun pickPlan(on: Boolean) = change { it.copy(environment = it.environment ?: models.value.host, plan = on) }
@@ -73,7 +83,11 @@ internal class LiveNewThread(private val launcher: Launcher, private val held: L
   override fun findBranches(query: String): Deferred<List<Branch>?> {
     val shown = models.value
     val root = shown.projects.firstOrNull { it.pick == shown.project }?.path
-    return if (writes && shown.host != null && root != null) launcher.findBranches(shown.host, root, query) else CompletableDeferred(null)
+    val project = shown.project as? ProjectPick.Existing ?: return CompletableDeferred(null)
+    if (!writes || shown.host == null || root == null) return CompletableDeferred(null)
+    return launcher.findBranches(shown.host, project.id, root, query) {
+      writes && models.value.host == shown.host && models.value.project == project
+    }
   }
 
   override fun edit(text: String) = change { NewThreadPresenter.edited(it, models.value, text) }
@@ -167,4 +181,8 @@ internal class EndedNewThread(override val draft: String) : NewThreadHandle {
   override fun close() = Unit
 
   override fun leave() = Unit
+}
+
+fun NewThreadHandle.applySelection(catalog: HostFacts, target: RunSettings) {
+  if (this is LiveNewThread) applySelection(catalog, target)
 }

@@ -14,6 +14,7 @@ import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.LaunchThread
 import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.outbox.CommandWire
@@ -110,6 +111,35 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   private val shownImages = MutableStateFlow<LaunchImages?>(null)
   private val saveFailed = MutableStateFlow(false)
   private val saving = Mutex()
+  private class Catalog(val discovery: HostFacts, val demand: HostFacts)
+  @Volatile private var catalog: Catalog? = null
+
+  fun catalog(facts: HostFacts) {
+    val discovery = launcher.facts.value[facts.environment] ?: return
+    if (facts.confirmedSession != null && facts.confirmedSession === discovery.confirmedSession) catalog = Catalog(discovery, facts)
+  }
+
+  private fun effective(facts: HostFacts?): HostFacts? {
+    val held = catalog ?: return facts
+    val base = held.discovery
+    if (facts == null || base.confirmedSession !== facts.confirmedSession || !facts.live || base.environment != facts.environment ||
+      base.defaults != facts.defaults || base.projectDefaults != facts.projectDefaults || base.maxRuntime != facts.maxRuntime || base.providers != facts.providers) return facts
+    return held.demand
+  }
+
+  private class IndexSlot(val shell: ShellState? = null, val index: ShellIndex? = null)
+  private val cachedIndex = MutableStateFlow(IndexSlot())
+
+  private fun indexOf(shell: ShellState?): ShellIndex? {
+    if (shell == null) return null
+    val previous = cachedIndex.value
+    if (previous.shell === shell) return previous.index
+    val now = states.value
+    val index = ShellIndex.of(shell)
+    if (now.screen != null && states.value === now) cachedIndex.compareAndSet(previous, IndexSlot(shell, index))
+    return index
+  }
+
   private var saved: State? = first.takeIf { stored }
   private var handedOver = false
 
@@ -179,8 +209,8 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
       combine(states, hosts, launcher.facts, shells, extras) { now, all, known, held, extra ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
         if (host?.id != held.environment || states.value !== now) return@combine null
-        val hostFacts = host?.let { known[it.id] }
-        val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, launcher.indexOf(held.state), host?.let { extra.files[it.id] }.orEmpty(), host?.let { extra.branches[it.id] }.orEmpty())
+        val hostFacts = effective(host?.let { known[it.id] })
+        val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, indexOf(held.state), host?.let { extra.files[it.id] }.orEmpty(), host?.let { extra.branches[it.id] }.orEmpty(), held.session?.ended)
         val model = NewThreadPresenter.show(now, all, hostFacts, resolved, extra.tray, extra.unsaved, screen)
         if (states.value !== now) return@combine null
         target.value = model
@@ -200,10 +230,10 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
 
   private fun resolve(draft: Draft): Resolved {
     val host = NewThreadPresenter.hostOf(draft, launcher.hosts.value)?.id
-    return NewThreadPresenter.resolve(draft, launcher.hosts.value, factsOf(host), launcher.indexOf(host?.let { launcher.shellOf(it)?.value?.state }), launcher.files.of(host), launcher.branches.of(host))
+    return NewThreadPresenter.resolve(draft, launcher.hosts.value, factsOf(host), indexOf(host?.let { launcher.shellOf(it)?.value?.state }), launcher.files.of(host), launcher.branches.of(host), host?.let(launcher.port)?.sessions?.value?.ended)
   }
 
-  private fun factsOf(host: EnvironmentId?): HostFacts? = host?.let { launcher.facts.value[it] }
+  private fun factsOf(host: EnvironmentId?): HostFacts? = effective(host?.let { launcher.facts.value[it] })
 
   /** The model of [now] on [screen], from memory only. */
   fun present(now: State = states.value, screen: Any? = now.screen): NewThreadModel {
@@ -227,6 +257,8 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
       if (now.screen !== screen) return
       now.to(if (now.arrived.isEmpty()) now.draft else now.draft.copy(text = now.text), attempt = now.attempt, arrived = "", screen = null)
     }
+    cachedIndex.value = IndexSlot()
+    if (!states.value.phase.holdsDraft) catalog = null
     launcher.scope.launch { if (!endIfEmpty(left)) persist() }
   }
 
@@ -436,6 +468,8 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
    * stored with the removal.
    */
   fun hostGone(environment: EnvironmentId, leaving: Leaving?) {
+    cachedIndex.value = IndexSlot()
+    if (catalog?.demand?.environment == environment) catalog = null
     val now = states.value
     if (now.phase is LaunchPhase.Started && now.draft.environment == environment) {
       launcher.scope.launch { settled() }
@@ -500,9 +534,52 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   private suspend fun launch(attempt: Attempt, draft: Draft, resolved: Resolved) {
     val sentBefore = draft.sent != null
     val lane = launcher.port(attempt.environment) ?: return finish(attempt, if (sentBefore) Outcome.Unconfirmed else Outcome.Offline, sentBefore)
-    val launch = draft.sent ?: lock(attempt, lane, draft, resolved) ?: return
+    val session = withTimeoutOrNull(10_000) {
+      val live = lane.nextSession(null) {}
+      val shell = launcher.shellOf(attempt.environment)
+      if (!sentBefore && shell != null && live.info.isCompleted && !live.info.isCancelled) {
+        val identity = live.info.getCompleted().identity
+        combine(shell, launcher.facts, lane.sessions, states) { view, known, connected, state ->
+          val host = known[attempt.environment]
+          state.attempt !== attempt || connected !== live ||
+            (view.confirmedSession === identity && host?.confirmedSession === identity && host.live)
+        }.first { it }
+      }
+      live.takeIf { lane.sessions.value === it && states.value.attempt === attempt }
+    }
+    if (session == null) return finish(attempt, if (sentBefore) Outcome.Unconfirmed else Outcome.Offline, sentBefore)
+    val launch = draft.sent ?: lock(attempt, lane, session, draft, resolved) ?: return
     if (states.value.attempt !== attempt) return
-    when (val outcome = lane.call(LaunchReply.rpc, launch, sentBefore)) {
+    val payload = draft.originalPayload ?: LaunchReply.rpc.encode(launch)
+    val rpc = Rpc<String, LaunchReply>(LaunchReply.rpc.tag, { text, out -> out.append(text) }, LaunchReply::read)
+    val checkpoint = launcher.shellOf(attempt.environment)?.value
+    val facts = factsOf(attempt.environment)
+    val files = launcher.files.of(attempt.environment)
+    val branches = launcher.branches.of(attempt.environment)
+    if (!matches(attempt, session, draft, resolved, launch)) {
+      if (sentBefore) finish(attempt, Outcome.Unconfirmed, true)
+      else changed(attempt, draft)
+      return
+    }
+    fun current(): Boolean {
+      if (states.value.attempt !== attempt) return false
+      val latest = launcher.shellOf(attempt.environment)?.value
+      if (sentBefore) return latest?.state?.projects?.get(launch.projectId.value)?.archivedAt?.isPresent != true
+      return checkpoint?.confirmedSession === latest?.confirmedSession && checkpoint?.state?.projects === latest?.state?.projects &&
+        facts === factsOf(attempt.environment) && files === launcher.files.of(attempt.environment) && branches === launcher.branches.of(attempt.environment)
+    }
+    val answer = lane.callOn(session, rpc, payload, ::current)
+    val outcome = when {
+      answer == Outcome.NotPermitted || answer == Outcome.Offline -> {
+        if (sentBefore) Outcome.Unconfirmed
+        else if (!current() || lane.sessions.value !== session) {
+          changed(attempt, draft)
+          return
+        } else answer
+      }
+      else -> answer
+    }
+    when (outcome) {
       is Outcome.Ok -> {
         val reply = outcome.value
         if (states.value.attempt !== attempt) return
@@ -514,18 +591,43 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
     }
   }
 
+  private suspend fun changed(attempt: Attempt, draft: Draft) {
+    end(attempt) { it.to(draft, LaunchPhase.Failed(LaunchFailure.Changed, null)) } ?: return
+    persist()
+  }
+
+  private fun matches(attempt: Attempt, session: SessionPort, draft: Draft, drawn: Resolved, launch: LaunchThread): Boolean {
+    val shell = launcher.shellOf(attempt.environment)?.value
+    val identity = if (session.info.isCompleted && !session.info.isCancelled) session.info.getCompleted().identity else null
+    if (shell?.state?.projects?.get(launch.projectId.value)?.archivedAt?.isPresent == true) return false
+    if (draft.sent != null) return true
+    if (shell?.confirmedSession !== identity) return false
+    val facts = factsOf(attempt.environment) ?: return false
+    if (!facts.live || facts.confirmedSession !== identity) return false
+    val current = resolve(draft)
+    if (current.host?.id != attempt.environment || current.workspaceDefault != WorkspaceDefault.Settled || current.base.blocker != null || current.unsupported.isNotEmpty()) return false
+    val project = current.project
+    if (project != drawn.project && !(drawn.project == ProjectPick.Scratch && project == ProjectPick.Existing(launch.projectId))) return false
+    val oldPath = drawn.choices.firstOrNull { it.pick == drawn.project }?.path
+    val newPath = current.choices.firstOrNull { it.pick == project }?.path
+    if (drawn.project != ProjectPick.Scratch && oldPath != newPath) return false
+    if (drawn.project == ProjectPick.Scratch && current.choices.none { it.pick == project && it.isScratch }) return false
+    return current.model == drawn.model && current.runtime == drawn.runtime && current.plan == drawn.plan &&
+      current.workspace == drawn.workspace && current.base.name == drawn.base.name && current.base.fromRemote == drawn.base.fromRemote && current.base.asksRemote == drawn.base.asksRemote
+  }
+
   private suspend fun started(attempt: Attempt, thread: ThreadId) {
     end(attempt) { now -> now.to(phase = LaunchPhase.Started(ThreadRef(attempt.environment, thread))) } ?: return
     persist()
   }
 
   /** Builds the launch, locks the draft on it and stores exactly that. Null when nothing may be sent. */
-  private suspend fun lock(attempt: Attempt, lane: HostPort, draft: Draft, resolved: Resolved): LaunchThread? {
+  private suspend fun lock(attempt: Attempt, lane: HostPort, session: SessionPort, draft: Draft, resolved: Resolved): LaunchThread? {
     val projectId =
       when (val project = resolved.project) {
         is ProjectPick.Existing -> project.id
         ProjectPick.Scratch ->
-          when (val made = lane.call(PlainRpcs.ensureScratch, Unit)) {
+          when (val made = lane.callOn(session, PlainRpcs.ensureScratch, Unit)) {
             is Outcome.Ok -> made.value.projectId
             else -> return null.also { finish(attempt, made, sentBefore = false) }
           }
@@ -538,12 +640,12 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
         is UploadOutcome.Refused -> return null.also { stop(attempt, LaunchPhase.Failed(LaunchFailure.ImageRefused, uploaded.reason)) }
       }
     if (states.value.attempt !== attempt) return null
-    if (resolved.project is ProjectPick.Existing && launcher.shellOf(attempt.environment)?.value?.state?.projects?.get(projectId.value)?.archivedAt?.isPresent == true) {
+    val built = NewThreadPresenter.launchOf(draft, resolved, projectId, attachments) ?: return null.also { stop(attempt, LaunchPhase.Editing) }
+    if (lane.sessions.value !== session || !matches(attempt, session, draft, resolved, built)) {
       stop(attempt, LaunchPhase.Failed(LaunchFailure.Changed, null))
       return null
     }
-    val built = NewThreadPresenter.launchOf(draft, resolved, projectId, attachments) ?: return null.also { stop(attempt, LaunchPhase.Editing) }
-    end(attempt) { now -> now.to(draft.copy(environment = attempt.environment, sent = built), LaunchPhase.Starting, attempt) } ?: return null
+    end(attempt) { now -> now.to(draft.copy(environment = attempt.environment, sent = built, originalPayload = null), LaunchPhase.Starting, attempt) } ?: return null
     if (persist()) return built
     end(attempt) { now -> now.to(draft, LaunchPhase.Failed(LaunchFailure.NotSaved, null)) }
     launcher.dirty()
@@ -578,7 +680,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
       when {
         now.draft.sent == null -> now.to(phase = phase)
         error != null && error.provesNothingStarted(sentBefore, now.draft.tried) ->
-          now.to(now.draft.copy(sent = null, commandId = launcher.newId(), tried = true), refused(error, now.draft.sent))
+          now.to(now.draft.copy(sent = null, originalPayload = null, commandId = launcher.newId(), tried = true), refused(error, now.draft.sent))
         error != null -> now.to(phase = LaunchPhase.Failed(LaunchFailure.Unconfirmed, error.words.orEmpty()))
         !sentBefore && (outcome is Outcome.Offline || outcome is Outcome.NotPermitted) -> now.to(now.draft.copy(sent = null), phase)
         else -> now.to(phase = phase)

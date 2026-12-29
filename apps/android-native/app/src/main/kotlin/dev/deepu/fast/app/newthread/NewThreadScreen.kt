@@ -71,6 +71,10 @@ import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.UnreadImages
 import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.picker.ModelPicker
+import dev.deepu.fast.app.picker.PickerWords
+import dev.deepu.fast.core.picker.*
+import dev.deepu.fast.core.newthread.ProjectPick
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -88,7 +92,7 @@ import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.newthread.Branch
 import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.LaunchPhase
-import dev.deepu.fast.core.newthread.ModelPick
+import dev.deepu.fast.core.newthread.applySelection
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.NewThreadModel
 import dev.deepu.fast.core.newthread.ProjectChoice
@@ -150,7 +154,22 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
       currentCovered()
     }
   }
-  NewThreadContent(model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack)
+  val host = model.host
+  val destination = model.projects.firstOrNull { it.pick == model.project }
+  var choosing by remember(handle, host, destination) { mutableStateOf(false) }
+  NewThreadContent(model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack) { choosing = true }
+  if (choosing && host != null && !model.locked && !model.phase.holdsDraft) {
+    val project = (model.project as? ProjectPick.Existing)?.id
+    ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
+      val now = handle.model.value
+      if (now.host != host || now.project != model.project || now.projects.firstOrNull { it.pick == now.project } != destination ||
+        base != RunSettings(now.model, now.runtime) || tools.identity !== core.shell(host)?.value?.confirmedSession) SwitchResult(SwitchIssue.Changed)
+      else {
+        handle.applySelection(catalog, target)
+        SwitchResult()
+      }
+    }
+  }
 }
 
 @Stable
@@ -198,6 +217,7 @@ private fun NewThreadContent(
   onFull: () -> Unit,
   onDiscard: () -> Unit,
   onBack: () -> Unit,
+  onPicker: () -> Unit,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -220,10 +240,6 @@ private fun NewThreadContent(
           host = model.host,
           projects = model.projects,
           project = model.project,
-          providers = model.providers,
-          selectedModel = model.model,
-          runtimes = model.runtimes,
-          runtime = model.runtime,
           canPlan = model.canPlan,
           plan = model.plan,
           workspaces = model.workspaces,
@@ -238,13 +254,13 @@ private fun NewThreadContent(
           modifier = Modifier.weight(1f).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.screen),
         )
       }
-      NewThreadComposer(model, field, handle, full, enabled, focus, onTryShareAgain, onFull, onDiscard)
+      NewThreadComposer(model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard)
     }
   }
 }
 
 @Composable
-private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onFull: () -> Unit, onDiscard: () -> Unit) {
+private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val images = model.images
@@ -300,7 +316,7 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
         },
       )
     }
-    if (!full) StartLine(model, onFull)
+    StartLine(model, enabled, onPicker)
     Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
       val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
       if (full && model.phase != LaunchPhase.Starting && (holds || model.locked)) FastButton("Discard", ButtonTone.Secondary, onClick = onDiscard)
@@ -327,18 +343,19 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
 
 /** What Start will do, in one line. The access comes last and is never cut, and Full access stands out. */
 @Composable
-private fun StartLine(model: NewThreadModel, onFull: () -> Unit) {
+private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  val pick = model.model ?: return
+  val pick = model.model
   val host = model.hosts.firstOrNull { it.id == model.host }?.label ?: return
-  val runs = model.providers.firstOrNull { it.instanceId == pick.instanceId }?.modelFor(pick.model)?.let { it.shortLabel ?: it.label } ?: pick.model
-  val how = listOfNotNull(host, runs, "Plan first".takeIf { model.plan }, ("New worktree" + model.base?.let { " from $it" }.orEmpty()).takeIf { model.settledWorkspace == WorkspaceMode.NewWorktree })
-  Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, onClickLabel = "Change", role = Role.Button, onClick = onFull).padding(vertical = theme.space.unit), verticalAlignment = Alignment.Bottom) {
+  val row = pick?.let { model.providers.provider(it)?.modelFor(it.model) }
+  val runs = row?.shortLabel ?: row?.label ?: pick?.model ?: PickerWords.MODEL
+  val how = listOfNotNull(runs, pick?.effortLabel(row), host, "Plan first".takeIf { model.plan }, ("New worktree" + model.base?.let { " from $it" }.orEmpty()).takeIf { model.settledWorkspace == WorkspaceMode.NewWorktree })
+  Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, enabled = enabled, onClickLabel = PickerWords.MODEL, role = Role.Button, onClick = onPicker).padding(vertical = theme.space.unit), verticalAlignment = Alignment.Bottom) {
     Txt(how.joinToString(" · "), theme.type.footnote, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 2)
     Txt(" · ", theme.type.footnote, colors.foregroundMuted, maxLines = 1)
     val isFull = model.runtime == RuntimeMode.FullAccess
-    Txt(if (model.runtime == RuntimeMode.Unknown) "Unknown access" else Words.access(model.runtime), if (isFull) theme.type.footnoteBold else theme.type.footnote, if (isFull) colors.foreground else colors.foregroundMuted, maxLines = 1)
+    Txt(PickerWords.access(model.runtime), if (isFull) theme.type.footnoteBold else theme.type.footnote, if (isFull) colors.foreground else colors.foregroundMuted, maxLines = 1)
   }
 }
 
@@ -443,10 +460,6 @@ private fun NewThreadPickers(
   host: dev.deepu.fast.core.EnvironmentId?,
   projects: List<ProjectChoice>,
   project: dev.deepu.fast.core.newthread.ProjectPick?,
-  providers: List<dev.deepu.fast.core.facts.ProviderFacts>,
-  selectedModel: ModelPick?,
-  runtimes: List<RuntimeMode>,
-  runtime: RuntimeMode,
   canPlan: Boolean,
   plan: Boolean,
   workspaces: List<WorkspaceMode>,
@@ -473,20 +486,6 @@ private fun NewThreadPickers(
       Txt("Project", theme.type.labelMedium, colors.foregroundMuted, maxLines = 1)
       for (each in projects) PlaceRow(each.title, each.path, each.pick == project, enabled) { handle.pickProject(each.pick) }
     }
-    for (provider in providers) {
-      Section(provider.label + if (provider.usable) "" else " · " + (provider.unavailableReason ?: "unavailable")) {
-        val selected = selectedModel?.takeIf { it.instanceId == provider.instanceId }?.let { provider.modelFor(it.model) }
-        for (each in provider.models) {
-          Choice(each.shortLabel ?: each.label, each === selected, enabled && provider.usable) {
-            handle.pickModel(if (each === selected && selectedModel != null) selectedModel else ModelPick(provider.instanceId, each.slug))
-          }
-        }
-      }
-    }
-    Section("Access") {
-      if (runtime !in runtimes) Choice(Words.access(runtime), selected = true, enabled = false) {}
-      for (mode in runtimes) Choice(Words.access(mode), mode == runtime, enabled) { handle.pickRuntime(mode) }
-    }
     if (canPlan || plan) Section("Plan first") {
       Choice("Off", !plan, enabled) { handle.pickPlan(false) }
       Choice("On", plan, enabled && canPlan) { handle.pickPlan(true) }
@@ -498,7 +497,7 @@ private fun NewThreadPickers(
         }
       }
     }
-    if (settledWorkspace == WorkspaceMode.NewWorktree && branches.isNotEmpty()) key(host, project) { BranchPicker(base, baseFromRemote, branches, hasMoreBranches, enabled, handle) }
+    if (settledWorkspace == WorkspaceMode.NewWorktree && branches.isNotEmpty()) key(host, project, projects.firstOrNull { it.pick == project }?.path, branches) { BranchPicker(base, baseFromRemote, branches, hasMoreBranches, enabled, handle) }
   }
 }
 

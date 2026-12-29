@@ -51,8 +51,8 @@ internal class ProjectReads<A>(
     while (true) {
       val all = reads.value
       val held = all[environment].orEmpty()
-      val previous = held[project]?.takeIf { it.root == root }
-      if (previous?.visit == visit && previous.sessionEnd === session.ended) return
+      val previous = held[project]?.takeIf { it.root == root && it.sessionEnd === session.ended }
+      if (previous?.visit == visit) return
       if (session.ended.isCompleted || lane.sessions.value !== session || visit != visits.value) return
       mine = ProjectRead(root, visit, session.ended, previous?.answer?.takeIf { isGood(it) && lasts(it) } ?: reading)
       if (reads.compareAndSet(all, all + (environment to (held + (project to mine))))) break

@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -104,7 +105,7 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput("Keep me")
     compose.onNode(hasContentDescription("Open the whole page")).performClick()
-    await(hasText("Access"))
+    await(hasText("Plan first"))
     compose.onNode(FIELD).assertIsFocused().assert(hasText("Keep me"))
     compose.onNode(hasContentDescription("Back")).performClick()
     await(hasText("Keep me"))
@@ -112,14 +113,14 @@ class NewThreadFlowTest {
     compose.onNode(hasText("Keep me")).performClick()
     await(FIELD)
     compose.onNode(FIELD).assert(hasText("Keep me"))
-    await(hasText("Access"))
+    await(hasText("Plan first"))
   }
 
   @Test
   fun holdingTheComposeButtonOpensTheWholePage() {
     show()
     compose.onNode(NEW_THREAD).performTouchInput { longClick() }
-    await(hasText("Access"))
+    await(hasText("Plan first"))
     compose.onNode(FIELD).assertExists()
   }
 
@@ -230,9 +231,39 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput("Pull")
     compose.onNode(hasContentDescription("Close and keep the draft")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 600f) }
-    await(hasText("Access"))
+    await(hasText("Plan first"))
     await(hasContentDescription("Back"))
     compose.onNode(FIELD).assert(hasText("Pull"))
+  }
+
+  @Test
+  fun emptyFavoritesKeepTheSheetSizeAndTheChosenEffortReachesLaunch() {
+    world.codexCapabilities = Json.parseToJsonElement("""{"optionProfileId":"shared"}""") as JsonObject
+    world.modelCapabilityProfiles = Json.parseToJsonElement("""{"shared":[{"id":"reasoningEffort","type":"select","label":"Effort","options":[{"id":"low","label":"Low","isDefault":true},{"id":"high","label":"High"}]}]}""") as JsonObject
+    show()
+    compose.onNode(NEW_THREAD).performClick()
+    compose.onNode(FIELD).performTextInput("Use my pick")
+    await(hasText("Full access"))
+    compose.onNode(hasText("Full access")).performClick()
+    await(hasText("Apply") and isEnabled())
+    val tab = hasContentDescription("Favorites")
+    val top = compose.onNode(tab).fetchSemanticsNode().boundsInRoot.top
+    compose.onNode(tab).performClick()
+    await(hasText("Star a model to see it here."))
+    assertEquals(top, compose.onNode(tab).fetchSemanticsNode().boundsInRoot.top)
+    compose.onNode(hasContentDescription("Codex")).performClick()
+    compose.onNode(hasContentDescription("Add GPT-5.4 to favorites")).performClick()
+    await(hasContentDescription("Remove GPT-5.4 from favorites"))
+    compose.onNode(tab).performClick()
+    compose.onNode(hasText("GPT-5.4")).assertIsSelected()
+    compose.onNode(hasText("Effort")).performClick()
+    compose.onNode(hasText("High")).performClick()
+    compose.onNode(hasText("Apply")).performClick()
+    await(START)
+    compose.onNode(START).performClick()
+    until { world.launched.size == 1 }
+    val sent = host.requestsFor(FakeWorld.LAUNCH).single().payload["modelSelection"] as JsonObject
+    assertEquals("""[{"id":"reasoningEffort","value":"high"}]""", sent["options"].toString())
   }
 
   @Test
@@ -241,10 +272,12 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performClick()
     await(hasText("Full access"))
     compose.onNode(hasText("Full access")).performClick()
-    await(hasText("Access"))
-    compose.onNode(hasText("Plan first")).performScrollTo()
+    await(hasText("Permissions") and isEnabled())
+    compose.onNode(hasText("Permissions")).performClick()
     compose.onNode(hasText("Ask first")).performClick()
-    compose.onNode(hasText("Ask first")).assertIsSelected()
+    await(hasText("Apply") and isEnabled())
+    compose.onNode(hasText("Apply")).performClick()
+    await(hasText("Ask first"))
     restore.emulateSavedInstanceStateRestore()
     await(FIELD)
     val draft = checkNotNull(window.writing)
