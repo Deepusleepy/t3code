@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.lane
 
+import dev.deepu.fast.core.engine.DispatchDenied
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.net.ConnectionLost
@@ -14,6 +15,8 @@ import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.WireFault
 import dev.deepu.fast.core.wire.readMembers
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -63,8 +66,8 @@ internal class HostPort(
 ) {
   suspend fun <P, R> call(rpc: Rpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 0, sentBefore)
 
-  suspend fun <P, R> callOn(session: SessionPort, rpc: Rpc<P, R>, payload: P): Outcome<R> =
-    send(rpc, rpc.encode(payload), resends = 0, sentBefore = false, bound = session)
+  suspend fun <P, R> callOn(session: SessionPort, rpc: Rpc<P, R>, payload: P, allowed: (() -> Boolean)? = null): Outcome<R> =
+    send(rpc, rpc.encode(payload), resends = 0, sentBefore = false, bound = session, allowed = allowed)
 
   /**
    * The next live session that is not [after], however long it takes. [delayed] is told once when it
@@ -107,9 +110,14 @@ internal class HostPort(
             refused -> Outcome.NotPermitted
             else -> Outcome.Offline
           }
-      if (allowed?.invoke() == false) return if (mayHaveLeft) Outcome.Unconfirmed else Outcome.NotPermitted
       try {
-        return Outcome.Ok(session.call(rpc.tag, text, rpc.read))
+        if (allowed == null) return Outcome.Ok(session.call(rpc.tag, text, rpc.read))
+        val context = currentCoroutineContext()
+        return Outcome.Ok(session.guardedCall(rpc.tag, text, rpc.read) {
+          context.isActive && sessions.value === session && !session.ended.isCompleted && allowed()
+        })
+      } catch (_: DispatchDenied) {
+        return if (mayHaveLeft) Outcome.Unconfirmed else Outcome.NotPermitted
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (notSent: RequestNotSent) {

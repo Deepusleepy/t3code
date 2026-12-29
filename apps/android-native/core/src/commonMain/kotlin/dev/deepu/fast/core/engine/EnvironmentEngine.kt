@@ -416,7 +416,9 @@ private constructor(
   }
 
   /** When the host archived [thread], or null when this session has not heard of it. */
-  internal fun archivedAt(thread: ThreadId): Timestamp? = shellOwner.archivedAt[thread.value]
+  internal fun archivedAt(thread: ThreadId): Timestamp? = shellOwner.departed[thread.value]?.takeIf { it.isPresent }
+
+  internal fun leftShell(thread: ThreadId) = thread.value in shellOwner.departed
 
   /** When the guest link into [thread] ends. Only a thread this device has read says so. */
   internal fun guestLinkUntil(thread: ThreadId): Timestamp = threads.load()?.get(thread)?.view?.value?.state?.meta?.guestLinkUntil ?: Timestamp.None

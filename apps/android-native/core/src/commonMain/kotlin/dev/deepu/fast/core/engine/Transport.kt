@@ -55,6 +55,8 @@ interface StreamHandle {
 
 data class SessionLoss(val reason: String)
 
+internal class DispatchDenied : Exception()
+
 /** A stream the engine will want from the host, asked for before the host is known so its first answer costs no round trip of its own. */
 class StreamAsk(val tag: String, val payload: String)
 
@@ -105,6 +107,11 @@ interface SessionPort {
    * answer came, [dev.deepu.fast.core.net.RpcFailed] when the host answered with a failure.
    */
   suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T
+
+  suspend fun <T> guardedCall(tag: String, payload: String, read: (JsonReader) -> T, allowed: () -> Boolean): T {
+    if (!allowed()) throw DispatchDenied()
+    return call(tag, payload, read)
+  }
 
   /** Asks for a sign of life, which leaves before this returns and so ahead of anything sent after it. True once the host is heard, false once the session ended. */
   fun probe(): Deferred<Boolean>

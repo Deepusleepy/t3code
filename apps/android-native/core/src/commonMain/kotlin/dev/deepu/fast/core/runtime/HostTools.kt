@@ -22,7 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal class ConfigReads {
-  private class Read(val session: SessionPort, val reply: Deferred<ToolResult<DemandConfig>>, var users: Int = 0)
+  private class Read(val session: SessionPort, val readers: MutableStateFlow<List<() -> Boolean>>, val reply: Deferred<ToolResult<DemandConfig>>)
 
   private val lock = Mutex()
   private var pending: Read? = null
@@ -32,19 +32,30 @@ internal class ConfigReads {
     pending = null
   }
 
-  suspend fun read(session: SessionPort, scope: CoroutineScope, fetch: suspend () -> ToolResult<DemandConfig>): ToolResult<DemandConfig> {
+  suspend fun read(
+    session: SessionPort,
+    scope: CoroutineScope,
+    allowed: () -> Boolean,
+    fetch: suspend (() -> Boolean) -> ToolResult<DemandConfig>,
+  ): ToolResult<DemandConfig> {
     val read = lock.withLock {
       val held = pending?.takeIf { it.session === session && it.reply.isActive }
-        ?: Read(session, scope.async { fetch() }).also { pending = it }
-      held.users++
-      held
+      if (held != null) {
+        held.readers.value += allowed
+        held
+      } else {
+        val readers = MutableStateFlow(listOf(allowed))
+        val reply = scope.async { fetch { readers.value.any { it() } } }
+        Read(session, readers, reply).also { pending = it }
+      }
     }
     return try {
       read.reply.await()
     } finally {
       withContext(NonCancellable) {
         lock.withLock {
-          if (--read.users == 0) {
+          read.readers.value -= allowed
+          if (read.readers.value.isEmpty()) {
             read.reply.cancel()
             if (pending === read) pending = null
           }
@@ -79,21 +90,31 @@ class HostTools internal constructor(
   private fun valid() = !closed.value && current() && session != null && port?.sessions?.value === session && !session.ended.isCompleted &&
     host?.toolGeneration?.value == generation && host?.engine?.grantLease?.isCurrent == true
 
-  private fun confirmedThread(id: ThreadId) = host?.engine?.threadView(id)?.value
+  private fun liveThread(id: ThreadId) = host?.engine?.threadView(id)?.value
     ?.takeIf { it.confirmedSession === identity && identity != null }?.state
-    ?.takeUnless { it.meta.deletedAt.isPresent || it.meta.archivedAt.isPresent }
+
+  private fun confirmedThread(id: ThreadId) = liveThread(id)?.takeUnless { it.meta.deletedAt.isPresent || it.meta.archivedAt.isPresent }
 
   private fun shell() = host?.engine?.shell?.value?.takeIf { it.confirmedSession === identity && identity != null }?.state
 
   fun workspace(thread: ThreadId): Workspace? {
     if (!valid() || host?.engine?.mayRead(thread) != true) return null
     val state = shell() ?: return null
-    val row = state.threads[thread.value] ?: return null
-    val project = state.projects[row.projectId.value] ?: return null
-    val meta = confirmedThread(thread)?.meta
-    if (meta != null && (meta.worktreePath != row.worktreePath || meta.projectId != row.projectId || meta.deletedAt.isPresent)) return null
-    if (row.deletedAt.isPresent || row.archivedAt.isPresent || project.archivedAt.isPresent) return null
-    val cwd = row.worktreePath ?: project.workspaceRoot
+    val row = state.threads[thread.value]
+    val meta = liveThread(thread)?.meta
+    if (meta != null && (meta.archivedAt.isPresent || meta.deletedAt.isPresent)) return null
+    if (row == null) {
+      val cut = state.olderSettled?.before ?: return null
+      if (!cut.isPresent || meta == null || !meta.lineage.listed || host.engine.leftShell(thread)) return null
+      if (meta.settledOverride != SettledOverride.Settled || !meta.settledAt.isPresent || meta.settledAt.epochMs >= cut.epochMs) return null
+    } else {
+      if (row.deletedAt.isPresent || row.archivedAt.isPresent) return null
+      if (meta != null && (meta.worktreePath != row.worktreePath || meta.projectId != row.projectId)) return null
+    }
+    val projectId = row?.projectId ?: meta?.projectId ?: return null
+    val project = state.projects[projectId.value] ?: return null
+    if (project.archivedAt.isPresent) return null
+    val cwd = row?.worktreePath ?: meta?.worktreePath ?: project.workspaceRoot
     return if (cwd.isBlank()) null else Workspace(environment, thread, cwd)
   }
 
@@ -113,7 +134,7 @@ class HostTools internal constructor(
     permission: String,
     matches: () -> Boolean = { true },
     latest: MutableStateFlow<Job?>? = null,
-    operation: suspend (HostPort, SessionPort) -> ToolResult<T>,
+    operation: suspend (HostPort, SessionPort, () -> Boolean) -> ToolResult<T>,
   ): ToolResult<T> {
     if (session == null || port == null || host?.engine == null) return ToolResult.Disconnected
     fun invalid() = when {
@@ -125,7 +146,8 @@ class HostTools internal constructor(
     return coroutineScope {
       val work = async(decode, start = CoroutineStart.LAZY) {
         invalid() ?: try {
-          operation(port, session)
+          val job = currentCoroutineContext().job
+          operation(port, session) { job.isActive && invalid() == null }
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (_: WireFault) {
@@ -154,7 +176,7 @@ class HostTools internal constructor(
     }
   }
 
-  private fun <A, B> Outcome<A>.result(map: (A) -> B): ToolResult<B> = when (this) {
+  private inline fun <A, B> Outcome<A>.result(map: (A) -> B): ToolResult<B> = when (this) {
     is Outcome.Ok -> ToolResult.Ok(map(value), checkNotNull(identity))
     is Outcome.Refused -> if (tag == "Unsupported") ToolResult.Unsupported else ToolResult.Refused(tag, message)
     Outcome.NotPermitted -> ToolResult.Denied
@@ -170,8 +192,8 @@ class HostTools internal constructor(
     matches: () -> Boolean = { true },
     latest: MutableStateFlow<Job?>? = null,
     map: (R) -> T,
-  ) = bound(permission, matches, latest) { lane, live ->
-    lane.callOn(live, rpc.raw(), payload).result { text -> map(rpc.read(JsonReader(text))) }
+  ) = bound(permission, matches, latest) { lane, live, allowed ->
+    lane.callOn(live, rpc.raw(), payload, allowed).result { text -> map(rpc.read(JsonReader(text))) }
   }
 
   private fun <P> Rpc<P, *>.raw(): Rpc<P, String> = Rpc(tag, write) { reader ->
@@ -179,11 +201,16 @@ class HostTools internal constructor(
     reader.readRaw()
   }
 
-  suspend fun config(): ToolResult<DemandConfig> = bound(READ) { lane, live ->
-    checkNotNull(host).configReads.read(live, scope + decode) {
+  suspend fun config(): ToolResult<DemandConfig> = bound(READ) { lane, live, allowed ->
+    val owner = checkNotNull(host)
+    owner.configReads.read(live, scope + decode, allowed) { needed ->
+      val before = owner.favoriteReceipt.value
       try {
-        lane.callOn(live, PlainRpcs.getConfig.raw(), Unit).result { text ->
+        lane.callOn(live, PlainRpcs.getConfig.raw(), Unit, needed).result { text ->
           val config = demandConfig(text, environment, checkNotNull(identity))
+          val receipt = FavoriteReceipt(checkNotNull(identity), config.facts.favorites)
+          if (!needed() || !owner.favoriteReceipt.compareAndSet(before, receipt)) return@read ToolResult.Stale
+          publishFavorites(owner)
           val projects = facts.value[environment]?.takeIf { it.confirmedSession === identity }?.projects.orEmpty()
           config.copy(facts = config.facts.copy(projects = projects))
         }
@@ -200,38 +227,60 @@ class HostTools internal constructor(
       reply.limits.map { RuntimeLimit(runtimeMode(it.mode), it.reason) }
     }
 
-  suspend fun setFavorite(model: ModelFavorite, favorite: Boolean, initial: List<ModelFavorite>? = null): ToolResult<List<ModelFavorite>> =
-    bound("settings:write") { lane, live ->
-      val patch = FavoritesPatch(listOf(FavoriteChange(model.provider, model.model, favorite)), initial?.let { InitialFavorites(it.encodeFavorites()) })
-      val reply = try {
-        lane.callOn(live, PlainRpcs.updateFavorites.raw(), UpdateFavorites(patch))
+  private fun publishFavorites(owner: Host) {
+    facts.update { all ->
+      val current = all[environment] ?: return@update all
+      val next = owner.favoriteReceipt.value?.applyTo(current) ?: return@update all
+      if (current === next) all else all + (environment to next)
+    }
+  }
+
+  suspend fun setFavorite(
+    model: ModelFavorite,
+    favorite: Boolean,
+    initial: List<ModelFavorite>? = null,
+    catalog: HostFacts? = null,
+  ): ToolResult<List<ModelFavorite>> =
+    bound("settings:write") { lane, live, allowed ->
+      val owner = checkNotNull(host)
+      if (catalog != null && (catalog.environment != environment || catalog.confirmedSession !== identity)) return@bound ToolResult.Stale
+      val offered = catalog ?: facts.value[environment]?.takeIf { it.confirmedSession === identity }
+      val provider = offered?.providers?.firstOrNull { it.instanceId == model.provider }
+      fun slug(name: String) = provider?.modelFor(name)?.slug ?: name
+      val canonical = slug(model.model)
+      fun sameRow(item: ModelFavorite) = item.provider == model.provider && slug(item.model) == canonical
+      val names = linkedSetOf(canonical)
+      if (!favorite) {
+        for (saved in offered?.favorites ?: initial.orEmpty()) if (sameRow(saved)) names += saved.model
+      }
+      val changes = names.map { FavoriteChange(model.provider, it, favorite) }
+      val patch = FavoritesPatch(changes, initial?.let { InitialFavorites(it.encodeFavorites()) })
+      try {
+        val reply = lane.callOn(live, PlainRpcs.updateFavorites.raw(), UpdateFavorites(patch), allowed)
+        if (reply !is Outcome.Ok) return@bound reply.result { emptyList() }
+        val changed = updatedFavorites(reply.value) ?: return@bound ToolResult.Unsupported
+        if (changed.any(::sameRow) != favorite) return@bound ToolResult.Unsupported
+        if (!allowed()) return@bound ToolResult.Stale
+        owner.favoriteReceipt.value = FavoriteReceipt(checkNotNull(identity), changed)
+        publishFavorites(owner)
+        ToolResult.Ok(changed, checkNotNull(identity))
       } finally {
-        withContext(NonCancellable) { checkNotNull(host).configReads.invalidate() }
+        withContext(NonCancellable) { owner.configReads.invalidate() }
       }
-      if (reply !is Outcome.Ok) return@bound reply.result { emptyList() }
-      val changed = updatedFavorites(reply.value) ?: return@bound ToolResult.Unsupported
-      if ((model in changed) != favorite) return@bound ToolResult.Unsupported
-      facts.update { all ->
-        val prior = all[environment]
-        if (!valid() || prior == null || prior.confirmedSession !== identity) all else all + (environment to prior.copy(favorites = changed))
-      }
-      ToolResult.Ok(changed, checkNotNull(identity))
     }
 
-  private fun canOperate(thread: ThreadId) = valid() && confirmedThread(thread) != null && host?.engine?.permissions?.allows(OPERATE) == true
-
   suspend fun setModel(thread: ThreadId, selection: ModelSelection): ToolResult<Seq> =
-    bound(OPERATE, { confirmedThread(thread) != null }) { lane, live ->
+    bound(OPERATE, { confirmedThread(thread) != null }) { lane, live, allowed ->
       require(selection.model.isNotBlank() && !selection.instanceId.isNullOrBlank())
       val pick = ModelPick(selection.model, selection.instanceId, selection.options?.encodeOptions())
-      lane.commandOn(live, PlainRpcs.setThreadModel, SetThreadModel(newId(), thread, pick), false) { canOperate(thread) }.result { Seq(it.sequence) }
+      lane.commandOn(live, PlainRpcs.setThreadModel, SetThreadModel(newId(), thread, pick), false, allowed).result { Seq(it.sequence) }
     }
 
   suspend fun setRuntime(thread: ThreadId, mode: RuntimeMode): ToolResult<Seq> =
-    bound(OPERATE, { confirmedThread(thread) != null }) { lane, live ->
+    bound(OPERATE, { confirmedThread(thread) != null }) { lane, live, allowed ->
       require(mode != RuntimeMode.Unknown)
       val command = SetThreadRuntime(newId(), thread, WireRuntime.valueOf(mode.name))
-      lane.commandOn(live, PlainRpcs.setThreadRuntime, command, false) { canOperate(thread) }.result { Seq(it.sequence) }
+      lane.commandOn(live, PlainRpcs.setThreadRuntime, command, false, allowed).result { Seq(it.sequence) }
     }
 
   suspend fun resources(): ToolResult<HostResources> = read(PlainRpcs.hostResources, Unit) { it.resources() }

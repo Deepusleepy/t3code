@@ -109,6 +109,12 @@ class ShellDialectTest {
     assertNull(cleared.options)
     assertNull(cleared.selectionInstanceId)
     assertNull(cleared.model)
+    val result = patch(""""lastResultAt":"2026-12-15T00:00:00.000Z","latestRunPermissionDenied":true""").applyTo(base)
+    assertTrue(result.lastResultAt.isPresent)
+    assertEquals(true, result.latestRunPermissionDenied)
+    val reset = patch(""""lastResultAt":null,"latestRunPermissionDenied":null""").applyTo(result)
+    assertFalse(reset.lastResultAt.isPresent)
+    assertNull(reset.latestRunPermissionDenied)
   }
 
   @Test

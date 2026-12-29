@@ -12634,8 +12634,6 @@ SPLdev/deepu/fast/core/evidence/JsonTree$Str;-><init>(Ljava/lang/String;)V
 SPLdev/deepu/fast/core/evidence/JsonTree$Str;->getValue()Ljava/lang/String;
 Ldev/deepu/fast/core/facts/FactsFeed;
 PLdev/deepu/fast/core/facts/FactsFeed;->$r8$lambda$hiZMs-WQ4cjh-Q7MNbg6H4nyvjI(Ldev/deepu/fast/core/domain/RecordMap;Ldev/deepu/fast/core/domain/RecordMap;)Z
-SPLdev/deepu/fast/core/facts/FactsFeed;-><init>(Ljava/lang/String;Lkotlinx/coroutines/flow/StateFlow;Lkotlinx/coroutines/flow/StateFlow;Lkotlinx/coroutines/flow/MutableStateFlow;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/engine/ConfigMemory;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;)V
-SPLdev/deepu/fast/core/facts/FactsFeed;-><init>(Ljava/lang/String;Lkotlinx/coroutines/flow/StateFlow;Lkotlinx/coroutines/flow/StateFlow;Lkotlinx/coroutines/flow/MutableStateFlow;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/engine/ConfigMemory;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/facts/FactsFeed;->access$getEnvironment$p(Ldev/deepu/fast/core/facts/FactsFeed;)Ljava/lang/String;
 PLdev/deepu/fast/core/facts/FactsFeed;->access$getPublished$p(Ldev/deepu/fast/core/facts/FactsFeed;)Lkotlinx/coroutines/flow/MutableStateFlow;
 PLdev/deepu/fast/core/facts/FactsFeed;->access$getSessions$p(Ldev/deepu/fast/core/facts/FactsFeed;)Lkotlinx/coroutines/flow/StateFlow;

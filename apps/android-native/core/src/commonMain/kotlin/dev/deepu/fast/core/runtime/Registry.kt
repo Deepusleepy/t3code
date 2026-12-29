@@ -44,6 +44,7 @@ import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
 import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.facts.FactsFeed
+import dev.deepu.fast.core.facts.FavoriteReceipt
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.files.ClosedFiles
 import dev.deepu.fast.core.files.FileService
@@ -130,6 +131,7 @@ internal class Host(
 ) {
   var feeding: Job? = null
   val toolGeneration = MutableStateFlow(0L)
+  val favoriteReceipt = MutableStateFlow<FavoriteReceipt?>(null)
   val configReads by lazy { ConfigReads() }
   val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
   @Volatile var savedNickname: String? = nickname.value
@@ -774,6 +776,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         sessions = engine.sessions,
         shell = engine.shell,
         published = factsByEnv,
+        favoriteReceipt = host.favoriteReceipt,
         storedText = text,
         savedCache = host.storedConfigCache,
         memory = host.configMemory,

@@ -47,7 +47,7 @@ class HostFactsTest {
 
 
   @Test
-  fun compactProfilesSurviveDiscoveryButQuotaAndAccountFieldsNeverReachDisk() = runTest {
+  fun profilesAndQuotaAreDemandOnlyAndNeverReachDisk() = runTest {
     val rig = CoreRig(this)
     fun json(text: String) = Json.parseToJsonElement(text) as JsonObject
     rig.world.codexCapabilities = json("""{"optionProfileId":"p1"}""")
@@ -56,14 +56,15 @@ class HostFactsTest {
     rig.start()
     rig.pair()
     rig.pass()
-    val descriptor = assertNotNull(rig.facts()).providers.first().models.first().descriptors.single()
-    assertTrue(descriptor.isEffort)
-    assertTrue(descriptor.options.single().isDefault)
+    assertTrue(assertNotNull(rig.facts()).providers.first().models.first().descriptors.isEmpty())
     val stored = assertNotNull(rig.storedFacts())
-    assertTrue("optionProfileId" in stored)
+    assertFalse("optionProfileId" in stored || "modelCapabilityProfiles" in stored || "optionDescriptors" in stored || "\"capabilities\":null" in stored)
     assertFalse("usageLimits" in stored || "private" in stored || "usedPercent" in stored)
     assertTrue(rig.host.requestsFor("server.getConfig").isEmpty())
     val config = assertIs<ToolResult.Ok<DemandConfig>>(rig.core.tools(env).config()).value
+    val descriptor = config.facts.providers.first().models.first().descriptors.single()
+    assertTrue(descriptor.isEffort)
+    assertTrue(descriptor.options.single().isDefault)
     assertEquals(23.5, config.usage.getValue("codex").windows.single().usedPercent)
     assertEquals(stored, rig.storedFacts())
     rig.assertQuiet()

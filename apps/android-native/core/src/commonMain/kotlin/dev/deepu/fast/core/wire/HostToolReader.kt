@@ -19,8 +19,9 @@ import dev.deepu.fast.core.lane.wire.UsageConfig
 internal fun demandConfig(text: String, env: EnvironmentId, session: SessionIdentity): DemandConfig {
   val config = HostConfig.read(JsonReader(text))
   require(config.environment.environmentId == env)
+  val demand = UsageConfig.read(JsonReader(text))
   val usage = buildMap {
-    for (provider in UsageConfig.read(JsonReader(text)).providers) {
+    for (provider in demand.providers) {
       val limits = provider.usageLimits ?: continue
       val windows = limits.windows.map {
         val used = it.usedPercent.toDouble().also { percent -> require(percent in 0.0..100.0) }
@@ -29,7 +30,7 @@ internal fun demandConfig(text: String, env: EnvironmentId, session: SessionIden
       put(provider.instanceId, UsageLimits(limits.checkedAt, limits.needsUsageAccess == true, limits.unavailable?.reason, limits.unavailable?.message, windows))
     }
   }
-  return DemandConfig(config.facts(env, null, live = true, session), usage)
+  return DemandConfig(config.facts(env, null, live = true, session, demand), usage)
 }
 
 internal fun updatedFavorites(text: String): List<ModelFavorite>? {
@@ -107,7 +108,6 @@ internal fun DiffReply.preview(root: String, kind: DiffKind): DiffPreview {
     val files = source.files.map { DiffFile(it.path, it.previousPath, it.changeType, it.additions.toLong().index(), it.deletions.toLong().index(), it.fingerprint) }
     DiffSource(source.id, kind, source.title, source.baseRef, source.headRef, source.mergeBase, source.diff, source.diffHash, source.truncated, source.patchesDeferred == true, files)
   }
-  require(matching.isNotEmpty() || sources.isEmpty())
   return DiffPreview(cwd, generatedAt, incomplete == true, matching)
 }
 

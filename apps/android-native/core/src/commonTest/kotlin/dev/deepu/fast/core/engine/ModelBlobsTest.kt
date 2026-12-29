@@ -190,6 +190,8 @@ class ModelBlobsTest {
         latestRunCompletedAt = at(5),
         latestRunCompletedAtKnown = false,
         latestRunQuiet = true,
+        lastResultAt = at(12),
+        latestRunPermissionDenied = true,
         activityRunStartedAt = at(6),
         activityLive = false,
         lastError = "boom",
@@ -233,7 +235,7 @@ class ModelBlobsTest {
       listOf(
         "ShellState" to 5,
         "Project" to 9,
-        "ThreadSummary" to 51,
+        "ThreadSummary" to 53,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },

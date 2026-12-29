@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.facts
 
 import dev.deepu.fast.core.domain.OptionValue
+import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.evidence.JsonTree
 import dev.deepu.fast.core.evidence.JsonTree.Arr
 import dev.deepu.fast.core.evidence.JsonTree.Obj
@@ -9,6 +10,11 @@ import dev.deepu.fast.core.wire.JsonWriter
 import dev.deepu.fast.core.wire.WireFault
 
 data class ModelFavorite(val provider: String, val model: String)
+
+internal class FavoriteReceipt(val session: SessionIdentity, val favorites: List<ModelFavorite>?) {
+  fun applyTo(facts: HostFacts): HostFacts =
+    if (facts.confirmedSession !== session || facts.favorites == favorites) facts else facts.copy(favorites = favorites)
+}
 
 data class OptionChoice(val id: String, val label: String, val isDefault: Boolean)
 

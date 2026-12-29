@@ -204,6 +204,8 @@ internal object ShellBlob {
     out.time(thread.latestRunCompletedAt)
     out.bool(thread.latestRunCompletedAtKnown)
     out.bool(thread.latestRunQuiet)
+    out.time(thread.lastResultAt)
+    out.int(if (thread.latestRunPermissionDenied == null) -1 else if (thread.latestRunPermissionDenied) 1 else 0)
     out.time(thread.activityRunStartedAt)
     out.int(if (thread.activityLive == null) -1 else if (thread.activityLive) 1 else 0)
     out.bool(thread.createdByProvider)
@@ -279,6 +281,8 @@ internal object ShellBlob {
       latestRunCompletedAt = input.time(),
       latestRunCompletedAtKnown = input.bool(),
       latestRunQuiet = input.bool(),
+      lastResultAt = input.time(),
+      latestRunPermissionDenied = input.int().let { if (it < 0) null else it == 1 },
       activityRunStartedAt = input.time(),
       activityLive = input.int().let { if (it < 0) null else it == 1 },
       createdByProvider = input.bool(),

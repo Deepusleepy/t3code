@@ -35,6 +35,7 @@ internal class FactsFeed(
   private val sessions: StateFlow<SessionPort?>,
   private val shell: StateFlow<ShellView>,
   private val published: MutableStateFlow<Map<EnvironmentId, HostFacts>>,
+  private val favoriteReceipt: StateFlow<FavoriteReceipt?>,
   private var storedText: String?,
   private var savedCache: String?,
   private val memory: ConfigMemory,
@@ -52,7 +53,9 @@ internal class FactsFeed(
     val projects = shell.map { it.state?.projects }.distinctUntilChanged { a, b -> a === b }
     combine(configs(), projects) { base, rows ->
       if (rows == null || rows.isEmpty) base else base.copy(projects = projectsOf(rows))
-    }.collect { next -> published.update { it + (environment to next) } }
+    }.collect { next ->
+      published.update { it + (environment to (favoriteReceipt.value?.applyTo(next) ?: next)) }
+    }
   }
 
   private fun configs() = channelFlow {

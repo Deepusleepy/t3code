@@ -54,7 +54,9 @@ class ThreadCodecTest {
 
   @Test
   fun everyDetailFixtureDecodes() {
-    assertIs<ThreadStreamValue.Snapshot>(threadValues("detail/snapshot-bounded").single())
+    val bounded = assertIs<ThreadStreamValue.Snapshot>(threadValues("detail/snapshot-bounded").single()).state
+    assertTrue(bounded.cursor.isKnown)
+    assertEquals(bounded.cursor, bounded.detailsRevision)
     assertIs<ThreadStreamValue.Snapshot>(threadValues("detail/snapshot-full-empty").single())
     assertEquals(4, threadValues("detail/delta-variants").size)
     assertEquals(ThreadStreamValue.Synchronized, threadValues("detail/delta-variants").last())

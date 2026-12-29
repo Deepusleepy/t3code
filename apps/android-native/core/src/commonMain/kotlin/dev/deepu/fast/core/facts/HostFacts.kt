@@ -11,6 +11,7 @@ import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.lane.wire.EndpointKind
 import dev.deepu.fast.core.lane.wire.HostConfig
+import dev.deepu.fast.core.lane.wire.UsageConfig
 import dev.deepu.fast.core.lane.wire.ProjectOverrides
 import dev.deepu.fast.core.lane.wire.ProviderAvailability
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
@@ -103,15 +104,16 @@ data class HostAbilities(
   val shellOlderSettled: Boolean = false,
 )
 
-internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Project>?, live: Boolean, session: SessionIdentity? = null): HostFacts {
-  val profiles = readProfiles(modelCapabilityProfiles)
+internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Project>?, live: Boolean, session: SessionIdentity? = null, demand: UsageConfig? = null): HostFacts {
+  val profiles = readProfiles(demand?.modelCapabilityProfiles)
   val capabilities = this.environment.capabilities
   return HostFacts(
     environment = environment,
     label = this.environment.label,
     serverVersion = this.environment.serverVersion,
     providers =
-      providers.map { provider ->
+      providers.mapIndexed { index, provider ->
+        val choices = demand?.providers?.get(index)?.models
         ProviderFacts(
           instanceId = provider.instanceId,
           driver = provider.driver,
@@ -121,8 +123,8 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
           unavailableReason = provider.unavailableReason,
           runtimeModes = provider.supportedRuntimeModes.map(::runtimeMode),
           offersPlanMode = provider.showInteractionModeToggle ?: true,
-          models = provider.models.map { model ->
-            val descriptors = model.capabilities?.let { profiles[it.optionProfileId] ?: readDescriptors(it.optionDescriptors) }
+          models = provider.models.mapIndexed { position, model ->
+            val descriptors = choices?.get(position)?.capabilities?.let { profiles[it.optionProfileId] ?: readDescriptors(it.optionDescriptors) }
             ModelFacts(
               model.slug, model.name, model.shortName, model.subProvider, model.isDefault == true,
               model.isLegacy == true, model.isCustom, model.aliases, descriptors.orEmpty(),

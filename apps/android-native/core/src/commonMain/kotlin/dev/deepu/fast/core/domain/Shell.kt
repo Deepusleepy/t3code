@@ -78,6 +78,8 @@ data class ThreadSummary(
   val selectionInstanceId: String? = null,
   val options: List<ModelOption>? = null,
   val lastVisitedAtKnown: Boolean = true,
+  val lastResultAt: Timestamp = Timestamp.None,
+  val latestRunPermissionDenied: Boolean? = null,
 ) {
   companion object {
     const val PREVIEW_LIMIT = 240

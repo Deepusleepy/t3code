@@ -35,6 +35,7 @@ class FakeWorld(
   var streamsCommandOutput = false
   @Volatile var scopes = "orchestration:read orchestration:operate settings:write filesystem:read"
   @Volatile var legacyTools = false
+  @Volatile var olderBefore: String? = null
   @Volatile var ignoreFavorites = false
   @Volatile var favorites: JsonArray? = null
   @Volatile var codexUsage: JsonObject? = null
@@ -325,11 +326,11 @@ class FakeWorld(
     val rows = ArrayList<JsonObject>()
     val matches = ArrayList<JsonObject>()
     for (world in threads.values) {
-      if (rows.size >= limit) break
+      if (rows.size >= limit || matches.size >= limit) break
       if (world.archivedAt != null || world.id in unreadable || projects != null && str(world.projectId) !in projects) continue
       val message = if (titles) null else world.messages.lastOrNull { it.string("text")?.contains(query, ignoreCase = true) == true }
       if (message == null && !world.title.contains(query, ignoreCase = true)) continue
-      rows += shellThread(world)
+      if (olderBefore == null || world.olderThan(payload.string("olderSettledBefore"))) rows += shellThread(world)
       if (message != null) {
         val match = obj("threadId" to str(world.id), "projectId" to str(world.projectId), "source" to message.getValue("role"),
           "snippet" to str(message.string("text").orEmpty().take(240)), "messageCreatedAt" to message.getValue("createdAt"))
@@ -1125,14 +1126,40 @@ class FakeWorld(
     for (stream in shellStreams) stream.emit(listOf(update))
   }
 
-  private fun shellSnapshot(): JsonObject =
-    obj(
+  fun renameProject(id: String, title: String) = synchronized(this) {
+    val event = obj("kind" to str("project.updated"), "sequence" to JsonPrimitive(++sequence), "project" to project(id, title))
+    for (stream in shellStreams) if (stream.open) stream.emit(event)
+  }
+
+  fun removeFromShell(id: String) = synchronized(this) {
+    val event = threadRemoved(id, ++sequence)
+    for (stream in shellStreams) if (stream.open) stream.emit(event)
+  }
+
+  fun archiveDetail(id: String) = synchronized(this) {
+    val world = threads.getValue(id)
+    world.archivedAt = now()
+    record(world, "thread.archived", threadRecord(world))
+  }
+
+  private fun World.olderThan(before: String?): Boolean =
+    before != null && place.settledOverride == "settled" && place.settledAt?.let { Instant.parse(it) < Instant.parse(before) } == true
+
+  private fun shellSnapshot(): JsonObject {
+    val before = olderBefore
+    val snapshot = obj(
       "schemaVersion" to JsonPrimitive(2),
       "snapshotSequence" to JsonPrimitive(sequence),
-      "threads" to JsonArray(threads.values.filter { it.archivedAt == null }.map(::shellThread)),
+      "threads" to JsonArray(threads.values.filter { it.archivedAt == null && !it.olderThan(before) }.map(::shellThread)),
       "archivedThreads" to JsonArray(emptyList()),
       "projects" to JsonArray(listOf(project("project-app", "Android app"), project("project-site", "Marketing site"))),
     )
+    if (before == null) return snapshot
+    val counts = threads.values.filter { it.archivedAt == null && it.olderThan(before) }.groupingBy { it.projectId }.eachCount()
+    val entries = counts.map { (id, count) -> obj("projectId" to str(id), "count" to JsonPrimitive(count)) }
+    val older = obj("before" to str(before), "asOfSequence" to JsonPrimitive(sequence), "counts" to JsonArray(entries))
+    return JsonObject(snapshot + ("olderSettled" to older))
+  }
 
   private fun threadUpdated(world: World, at: Long): JsonObject =
     obj("kind" to str("thread.updated"), "sequence" to JsonPrimitive(at), "location" to str(if (world.archivedAt == null) "active" else "archive"), "thread" to shellThread(world))
@@ -1227,7 +1254,7 @@ class FakeWorld(
       "modelSelection" to world.selection, "runtimeMode" to str(world.runtimeMode), "interactionMode" to str("default"),
       "branch" to str("main"), "worktreePath" to (world.worktree?.let(::str) ?: JsonNull), "activeProviderThreadId" to (providerThreadId?.let(::str) ?: JsonNull),
       "lineage" to lineage(world),
-      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
+      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to orNull(world.archivedAt), "settledAt" to orNull(world.place.settledAt), "settledOverride" to orNull(world.place.settledOverride),
       "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
       "guestShare" to (world.guestLinkUntil?.let { obj("id" to str("share-1"), "host" to str("guest.t3.local"), "createdAt" to str(BASE_TIME), "expiresAt" to str(it), "guestName" to JsonNull, "messages" to EMPTY) } ?: JsonNull),
     )

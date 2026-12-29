@@ -110,6 +110,8 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val latestRunStartedAt = key("latestRunStartedAt")
   val latestRunCompletedAt = key("latestRunCompletedAt")
   val latestRunQuiet = key("latestRunQuiet")
+  val lastResultAt = key("lastResultAt")
+  val latestRunPermissionDenied = key("latestRunPermissionDenied")
   val activityRunStartedAt = key("activityRunStartedAt")
   val lastError = key("lastError")
   val lastErrorClass = key("lastErrorClass")
@@ -509,6 +511,8 @@ class ShellStreamCodec {
     var latestRunStartedAt: Timestamp = Timestamp.None
     var latestRunCompletedAt: Timestamp = Timestamp.None
     var latestRunQuiet: Boolean = false
+    var lastResultAt = Timestamp.None
+    var latestRunPermissionDenied: Boolean? = null
     var activityRunStartedAt: Timestamp = Timestamp.None
     var activityLive: Boolean? = null
     var createdByProvider = false
@@ -562,6 +566,8 @@ class ShellStreamCodec {
       latestRunStartedAt = Timestamp.None
       latestRunCompletedAt = Timestamp.None
       latestRunQuiet = false
+      lastResultAt = Timestamp.None
+      latestRunPermissionDenied = null
       activityRunStartedAt = Timestamp.None
       activityLive = null
       createdByProvider = false
@@ -624,6 +630,8 @@ class ShellStreamCodec {
         latestRunCompletedAt = latestRunCompletedAt,
         latestRunCompletedAtKnown = has(ShellThreadKeys.latestRunCompletedAt) || compact,
         latestRunQuiet = latestRunQuiet,
+        lastResultAt = lastResultAt,
+        latestRunPermissionDenied = latestRunPermissionDenied,
         activityRunStartedAt = activityRunStartedAt,
         activityLive = activityLive,
         lastError = lastError,
@@ -679,6 +687,8 @@ class ShellStreamCodec {
         latestRunRequestedAt = if (has(ShellThreadKeys.latestRunRequestedAt)) latestRunRequestedAt else base.latestRunRequestedAt,
         latestRunStartedAt = if (has(ShellThreadKeys.latestRunStartedAt)) latestRunStartedAt else base.latestRunStartedAt,
         latestRunCompletedAt = if (has(ShellThreadKeys.latestRunCompletedAt)) latestRunCompletedAt else base.latestRunCompletedAt,
+        lastResultAt = if (has(ShellThreadKeys.lastResultAt)) lastResultAt else base.lastResultAt,
+        latestRunPermissionDenied = if (has(ShellThreadKeys.latestRunPermissionDenied)) latestRunPermissionDenied else base.latestRunPermissionDenied,
         latestRunQuiet = if (has(ShellThreadKeys.latestRunQuiet)) latestRunQuiet else base.latestRunQuiet,
         activityRunStartedAt = if (has(ShellThreadKeys.activityRunStartedAt)) activityRunStartedAt else base.activityRunStartedAt,
         activityLive = if (has(ShellThreadKeys.activityRunStatus)) activityLive else base.activityLive,
@@ -749,6 +759,8 @@ class ShellStreamCodec {
         ShellThreadKeys.latestRunRequestedAt -> row.latestRunRequestedAt = r.readTimestamp()
         ShellThreadKeys.latestRunStartedAt -> row.latestRunStartedAt = r.readTimestamp()
         ShellThreadKeys.latestRunCompletedAt -> row.latestRunCompletedAt = r.readTimestamp()
+        ShellThreadKeys.lastResultAt -> row.lastResultAt = r.readTimestamp()
+        ShellThreadKeys.latestRunPermissionDenied -> row.latestRunPermissionDenied = if (r.readNull()) null else r.readBoolean()
         ShellThreadKeys.latestRunQuiet -> row.latestRunQuiet = r.readBoolean()
         ShellThreadKeys.activityRunStartedAt -> row.activityRunStartedAt = r.readTimestamp()
         ShellThreadKeys.lastError -> row.lastError = r.readStringOrNull()

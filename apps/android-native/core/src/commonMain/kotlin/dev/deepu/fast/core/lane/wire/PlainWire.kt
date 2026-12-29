@@ -277,6 +277,59 @@ internal data class UpdateFavorites(
     out.append('}')
   }
 }
+internal data class ModelCapabilities(
+  val optionDescriptors: String? = null,
+  val optionProfileId: String? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ModelCapabilities {
+      var optionDescriptors: String? = null
+      var optionProfileId: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> optionDescriptors = if (r.readNull()) null else r.readRaw()
+          1 -> optionProfileId = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ModelCapabilities(
+        optionDescriptors = optionDescriptors,
+        optionProfileId = optionProfileId,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ModelCapabilities") {
+    init {
+      key("optionDescriptors")
+      key("optionProfileId")
+    }
+  }
+}
+internal data class DemandModel(
+  val capabilities: ModelCapabilities? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): DemandModel {
+      var capabilities: ModelCapabilities? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> capabilities = if (r.readNull()) null else ModelCapabilities.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return DemandModel(
+        capabilities = capabilities,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("DemandModel") {
+    init {
+      key("capabilities")
+    }
+  }
+}
 internal data class UsageUnavailable(
   val reason: String,
   val message: String? = null,
@@ -401,21 +454,25 @@ internal data class UsageSlice(
 }
 internal data class ProviderUsage(
   val instanceId: String,
+  val models: List<DemandModel>,
   val usageLimits: UsageSlice? = null,
 ) {
   companion object {
     fun read(r: JsonReader): ProviderUsage {
       var instanceId: String? = null
+      var models: List<DemandModel>? = null
       var usageLimits: UsageSlice? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> instanceId = r.readString()
-          1 -> usageLimits = if (r.readNull()) null else UsageSlice.read(r)
+          1 -> models = r.readList { if (r.isObject()) add(DemandModel.read(r)) else r.skipValue() }
+          2 -> usageLimits = if (r.readNull()) null else UsageSlice.read(r)
           else -> r.skipValue()
         }
       }
       return ProviderUsage(
         instanceId = instanceId ?: r.fail("missing ProviderUsage.instanceId"),
+        models = models ?: r.fail("missing ProviderUsage.models"),
         usageLimits = usageLimits,
       )
     }
@@ -424,24 +481,29 @@ internal data class ProviderUsage(
   private object Keys : KeyTable("ProviderUsage") {
     init {
       key("instanceId")
+      key("models")
       key("usageLimits")
     }
   }
 }
 internal data class UsageConfig(
   val providers: List<ProviderUsage>,
+  val modelCapabilityProfiles: String? = null,
 ) {
   companion object {
     fun read(r: JsonReader): UsageConfig {
       var providers: List<ProviderUsage>? = null
+      var modelCapabilityProfiles: String? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> providers = r.readList { if (r.isObject()) add(ProviderUsage.read(r)) else r.skipValue() }
+          1 -> modelCapabilityProfiles = if (r.readNull()) null else r.readRaw()
           else -> r.skipValue()
         }
       }
       return UsageConfig(
         providers = providers ?: r.fail("missing UsageConfig.providers"),
+        modelCapabilityProfiles = modelCapabilityProfiles,
       )
     }
   }
@@ -449,6 +511,7 @@ internal data class UsageConfig(
   private object Keys : KeyTable("UsageConfig") {
     init {
       key("providers")
+      key("modelCapabilityProfiles")
     }
   }
 }
@@ -2376,42 +2439,6 @@ internal data class HostEnvironment(
     }
   }
 }
-internal data class ModelCapabilities(
-  val optionDescriptors: String? = null,
-  val optionProfileId: String? = null,
-) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    if (optionDescriptors != null) { out.key("optionDescriptors"); out.append(optionDescriptors) }
-    if (optionProfileId != null) { out.key("optionProfileId"); JsonWriter.quote(out, optionProfileId) }
-    out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): ModelCapabilities {
-      var optionDescriptors: String? = null
-      var optionProfileId: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> optionDescriptors = if (r.readNull()) null else r.readRaw()
-          1 -> optionProfileId = if (r.readNull()) null else r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return ModelCapabilities(
-        optionDescriptors = optionDescriptors,
-        optionProfileId = optionProfileId,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("ModelCapabilities") {
-    init {
-      key("optionDescriptors")
-      key("optionProfileId")
-    }
-  }
-}
 internal data class HostModel(
   val slug: String,
   val name: String,
@@ -2421,7 +2448,6 @@ internal data class HostModel(
   val isDefault: Boolean? = null,
   val isLegacy: Boolean? = null,
   val aliases: List<String> = emptyList(),
-  val capabilities: ModelCapabilities? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -2433,7 +2459,6 @@ internal data class HostModel(
     if (isDefault != null) { out.key("isDefault"); out.append(isDefault) }
     if (isLegacy != null) { out.key("isLegacy"); out.append(isLegacy) }
     if (aliases.isNotEmpty()) { out.key("aliases"); out.writeList(aliases) { JsonWriter.quote(out, it) } }
-    out.key("capabilities"); if (capabilities == null) out.append("null") else capabilities.write(out)
     out.append('}')
   }
 
@@ -2447,7 +2472,6 @@ internal data class HostModel(
       var isDefault: Boolean? = null
       var isLegacy: Boolean? = null
       var aliases: List<String> = emptyList()
-      var capabilities: ModelCapabilities? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> slug = r.readString()
@@ -2458,7 +2482,6 @@ internal data class HostModel(
           5 -> isDefault = if (r.readNull()) null else r.readBoolean()
           6 -> isLegacy = if (r.readNull()) null else r.readBoolean()
           7 -> aliases = if (r.readNull()) emptyList() else r.readList { if (r.readNull()) Unit else add(r.readString()) }
-          8 -> capabilities = if (r.readNull()) null else ModelCapabilities.read(r)
           else -> r.skipValue()
         }
       }
@@ -2471,7 +2494,6 @@ internal data class HostModel(
         isDefault = isDefault,
         isLegacy = isLegacy,
         aliases = aliases,
-        capabilities = capabilities,
       )
     }
   }
@@ -2486,7 +2508,6 @@ internal data class HostModel(
       key("isDefault")
       key("isLegacy")
       key("aliases")
-      key("capabilities")
     }
   }
 }
@@ -2832,7 +2853,6 @@ internal data class HostConfig(
   val settings: HostSettings,
   val homeDirectory: String? = null,
   val scratchWorkspaceRoot: String? = null,
-  val modelCapabilityProfiles: String? = null,
   val managedPolicy: HostPolicy? = null,
   val newProjectsRoot: String? = null,
   val directEndpoints: List<DirectEndpoint> = emptyList(),
@@ -2844,7 +2864,6 @@ internal data class HostConfig(
     out.key("settings"); settings.write(out)
     if (homeDirectory != null) { out.key("homeDirectory"); JsonWriter.quote(out, homeDirectory) }
     if (scratchWorkspaceRoot != null) { out.key("scratchWorkspaceRoot"); JsonWriter.quote(out, scratchWorkspaceRoot) }
-    if (modelCapabilityProfiles != null) { out.key("modelCapabilityProfiles"); out.append(modelCapabilityProfiles) }
     if (managedPolicy != null) { out.key("managedPolicy"); managedPolicy.write(out) }
     if (newProjectsRoot != null) { out.key("newProjectsRoot"); JsonWriter.quote(out, newProjectsRoot) }
     if (directEndpoints.isNotEmpty()) { out.key("directEndpoints"); out.writeList(directEndpoints) { it.write(out) } }
@@ -2858,7 +2877,6 @@ internal data class HostConfig(
       var settings: HostSettings? = null
       var homeDirectory: String? = null
       var scratchWorkspaceRoot: String? = null
-      var modelCapabilityProfiles: String? = null
       var managedPolicy: HostPolicy? = null
       var newProjectsRoot: String? = null
       var directEndpoints: List<DirectEndpoint> = emptyList()
@@ -2869,10 +2887,9 @@ internal data class HostConfig(
           2 -> settings = HostSettings.read(r)
           3 -> homeDirectory = if (r.readNull()) null else r.readString()
           4 -> scratchWorkspaceRoot = if (r.readNull()) null else r.readString()
-          5 -> modelCapabilityProfiles = if (r.readNull()) null else r.readRaw()
-          6 -> managedPolicy = if (r.readNull()) null else HostPolicy.read(r)
-          7 -> newProjectsRoot = if (r.readNull()) null else r.readString()
-          8 -> directEndpoints = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(DirectEndpoint.read(r)) else r.skipValue() }
+          5 -> managedPolicy = if (r.readNull()) null else HostPolicy.read(r)
+          6 -> newProjectsRoot = if (r.readNull()) null else r.readString()
+          7 -> directEndpoints = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(DirectEndpoint.read(r)) else r.skipValue() }
           else -> r.skipValue()
         }
       }
@@ -2882,7 +2899,6 @@ internal data class HostConfig(
         settings = settings ?: r.fail("missing HostConfig.settings"),
         homeDirectory = homeDirectory,
         scratchWorkspaceRoot = scratchWorkspaceRoot,
-        modelCapabilityProfiles = modelCapabilityProfiles,
         managedPolicy = managedPolicy,
         newProjectsRoot = newProjectsRoot,
         directEndpoints = directEndpoints,
@@ -2897,7 +2913,6 @@ internal data class HostConfig(
       key("settings")
       key("homeDirectory")
       key("scratchWorkspaceRoot")
-      key("modelCapabilityProfiles")
       key("managedPolicy")
       key("newProjectsRoot")
       key("directEndpoints")

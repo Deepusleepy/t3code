@@ -614,7 +614,7 @@ const roots = new Map<string, { def: Def; schema: Codec; side: string; full: any
 for (const [name, pick] of Object.entries<any>(types)) {
   const rpcSchema = schemaOf(pick.schema[0], pick.schema[1]);
   const schema =
-    name === "HostConfig"
+    name === "UsageConfig"
       ? rpcSchema.mapFields((fields: object) => ({
           ...fields,
           modelCapabilityProfiles: Schema.optionalKey(ModelCapabilityProfiles),

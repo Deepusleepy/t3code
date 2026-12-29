@@ -549,6 +549,8 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
       }
   }
 
+  fun runNext() = held.removeAt(0).second.run()
+
   fun release() {
     holding = false
     for ((context, block) in held) inner.dispatch(context, block)
