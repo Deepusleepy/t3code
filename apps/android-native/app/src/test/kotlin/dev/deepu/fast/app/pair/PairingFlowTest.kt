@@ -307,6 +307,27 @@ class PairingFlowTest {
   }
 
   @Test
+  fun editingAnUnreachableQrRequiresConfirmationOfTheExactDestination() {
+    exchange = { throw dev.deepu.fast.core.net.TransportUnreachable("offline") }
+    show()
+    compose.runOnIdle { pairings.offer(world.pairingLink, Pairings.Source.Scan) }
+    pressPair()
+    compose.waitUntil(WAIT_MS) { shows("virtual adapter", substring = true) }
+    tap("Edit")
+    exchange = null
+    compose.onNode(hasContentDescription("Address")).performTextClearance()
+    compose.onNode(hasContentDescription("Address")).performTextInput(AWAY)
+    pressPair()
+    compose.waitUntil(WAIT_MS) { shows("Confirm and pair") }
+    assertEquals(listOf("${FakeWorld.ORIGIN}/oauth/token"), exchanges)
+    tap("Edit")
+    pressPair()
+    tap("Confirm and pair")
+    compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
+    assertEquals(listOf("${FakeWorld.ORIGIN}/oauth/token", "$AWAY/oauth/token"), exchanges)
+  }
+
+  @Test
   fun aRefusedCameraLeavesAWayToAllowItAndTheFormToTypeIn() {
     shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
     val refusing =

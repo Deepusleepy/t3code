@@ -77,6 +77,12 @@ private val EDGE = 56.dp
 internal sealed interface Selected {
   /** Whole lines, from where the first touch was to where the last one is. */
   data class Lines(val anchor: Int, val head: Int) : Selected {
+    fun tapped(line: Int): Lines? = when {
+      anchor != head -> Lines(line, line)
+      anchor == line -> null
+      else -> Lines(anchor, line)
+    }
+
     val first: Int
       get() = minOf(anchor, head)
 
@@ -113,7 +119,7 @@ internal class Marks(val source: SourceText) {
       when (val now = selected) {
         null -> Selected.Lines(line, line)
         is Selected.Characters -> null
-        is Selected.Lines -> if (now.anchor != now.head) Selected.Lines(line, line) else if (now.anchor == line) null else Selected.Lines(now.anchor, line)
+        is Selected.Lines -> now.tapped(line)
       }
   }
 }

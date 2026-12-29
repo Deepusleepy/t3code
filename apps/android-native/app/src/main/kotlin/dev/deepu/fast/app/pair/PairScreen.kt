@@ -99,7 +99,17 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
   val attempt = pairings.attempt
   val busy = attempt != null
   val destination by remember(pairings) { derivedStateOf { Origin.parse(pairings.address.text.toString())?.takeIf { it.scheme == "http" || it.scheme == "https" } } }
-  val writes = pairings.typing || (pairings.source == null && (!scans || pairings.error != null))
+  val recover = pairings.unreachable && !pairings.typing
+  val writes = !recover && (pairings.typing || (pairings.source == null && (!scans || pairings.error != null)))
+  pairings.confirmation?.let { target ->
+    BackHandler { pairings.edit() }
+    Txt("Pair at the new address?", type.headlineBold, colors.foreground)
+    Txt("Only send the code if you recognize this computer.", type.body, colors.foregroundMuted)
+    Txt(target.origin.value, type.body, colors.foreground)
+    FastButton("Confirm and pair", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.confirm(target) })
+    FastButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
+    return
+  }
   when (pairings.source) {
     Pairings.Source.Link -> {
       Txt("Pair with this host?", type.headlineBold, colors.foreground)
@@ -116,7 +126,7 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
         colors.foregroundMuted,
       )
   }
-  if (scans && pairings.source == null) {
+  if (scans && pairings.source == null && !recover) {
     FastButton("Scan QR code", if (writes) ButtonTone.Secondary else ButtonTone.Primary, enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
   }
   if (writes) {
@@ -152,20 +162,24 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
     }
   }
   pairings.error?.let { Txt(it, type.footnote, colors.dangerForeground) }
-  if (!writes && pairings.source == null) {
+  if (pairings.unreachable) {
+    Txt("A QR code can point to a virtual adapter such as ZeroTier, Tailscale or Docker. Try the computer’s LAN address on the same Wi-Fi and keep the same port.", type.footnote, colors.foregroundMuted)
+  }
+  if (recover) FastButton("Edit", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
+  if (!writes && !recover && pairings.source == null) {
     FastButton("Type it instead", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
     return
   }
   FastButton(
     if (busy) "Pairing…" else "Pair",
-    ButtonTone.Primary,
+    if (recover) ButtonTone.Secondary else ButtonTone.Primary,
     enabled = !busy && pairings.address.text.isNotBlank() && pairings.code.text.isNotBlank(),
     modifier = Modifier.fillMaxWidth(),
     onClick = pairings::pair,
   )
   if (pairings.source != null && !busy) {
     if (scans) FastButton(if (pairings.source == Pairings.Source.Scan) "Scan again" else "Scan QR code", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
-    if (!writes) FastButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
+    if (!writes && !recover) FastButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
   }
   if (attempt != null) {
     if (attempt.origin != destination) Txt("Still pairing with ${attempt.origin.value}. This one waits until that ends.", type.footnote, colors.foreground)
@@ -207,6 +221,7 @@ private fun splitsPastedLink(pairings: Pairings) = InputTransformation {
   val pasted = PairingLinks.parse(asCharSequence().substring(inserted.min, inserted.max))
   if (pasted is PairingParse.Ok) {
     replace(0, length, pasted.target.origin.value)
+    if (pairings.original == null) pairings.original = pasted.target.origin
     pairings.code.setTextAndPlaceCursorAtEnd(pasted.target.code)
   }
 }

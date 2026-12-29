@@ -1,0 +1,67 @@
+package dev.deepu.fast.core.changes
+
+import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.runtime.paired
+import kotlin.test.*
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+
+class ChangesTest {
+  private fun <T> Read<T>.ready() = assertIs<Read.Ready<T>>(this).value
+
+  @Test
+  fun revalidatesContentEvenIfTheHostRepeatsCountsAndFingerprint() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    val tools = rig.core.tools(ref.environmentId)
+    val changes = Changes(tools, assertNotNull(tools.workspace(ref.threadId)))
+    val tag = "review.getDiffPreview"
+    rig.world.diffText = rig.world.diffText.replace("+new", "+Aa")
+    for (scope in listOf(ChangeScope.Uncommitted, ChangeScope.Branch)) {
+      val review = changes.open(scope).ready()
+      val repo = review.repositories.single()
+      val file = repo.files.single()
+      assertNull(file.patch)
+      val request = rig.host.requestsFor(tag).last().payload
+      assertEquals("true", request["metadataOnly"].toString())
+      assertEquals(if (scope == ChangeScope.Branch) "branch-range" else "working-tree", request.string("sourceKind"))
+      val patch = changes.patch(review, repo, file).ready()
+      val payload = rig.host.requestsFor(tag).last().payload
+      assertNull(payload["metadataOnly"])
+      assertEquals("main", payload.string("baseRef"))
+      assertNull(changes.revalidate(review, repo, file, patch))
+      rig.world.diffText = rig.world.diffText.replace("+Aa", "+BB")
+      assertEquals(Problem.Stale, changes.revalidate(review, repo, file, patch))
+      rig.world.diffText = rig.world.diffText.replace("+BB", "+Aa")
+    }
+    rig.world.legacyTools = true
+    val inline = changes.open(ChangeScope.Uncommitted).ready()
+    assertNotNull(inline.repositories.single().files.single().patch)
+    rig.host.unsupported = setOf(tag)
+    assertEquals(Problem.Unsupported, assertIs<Read.Failed>(changes.open(ChangeScope.Branch)).problem)
+    rig.host.unsupported = emptySet()
+    rig.host.denied = setOf(tag)
+    assertEquals(Problem.Denied, assertIs<Read.Failed>(changes.open(ChangeScope.Branch)).problem)
+    tools.close()
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun turnUsesFullForOneAndTheActualPrecedingOrdinalAcrossGaps() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    val tools = rig.core.tools(ref.environmentId)
+    val changes = Changes(tools, assertNotNull(tools.workspace(ref.threadId)))
+    val checkpoints = listOf(1, 8).joinToString { n ->
+      """{"threadId":"${ref.threadId.value}","id":"c$n","scopeId":"s","ref":"ref$n","status":"ready","runId":"r$n","appRunOrdinal":$n,"files":[]}"""
+    }
+    rig.world.projectionFields = mapOf("checkpoints" to Json.parseToJsonElement("[$checkpoints]"))
+    val turns = changes.turns().ready()
+    assertEquals(8L, changes.open(ChangeScope.Turn(), turns).ready().turn?.number)
+    assertEquals("7", rig.host.requestsFor("orchestration.getTurnDiff").single().payload["fromTurnCount"].toString())
+    changes.open(ChangeScope.Turn(1), turns).ready()
+    assertEquals("1", rig.host.requestsFor("orchestration.getFullThreadDiff").single().payload["toTurnCount"].toString())
+    tools.close()
+    rig.assertQuiet()
+  }
+}
