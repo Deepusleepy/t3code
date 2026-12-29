@@ -6,6 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -41,7 +44,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Immutable
-class NavTab(val label: String, val glyph: Glyph, val onClick: () -> Unit)
+class NavTab(val label: String, val glyph: Glyph, val badge: Int = 0, val onClick: () -> Unit)
 
 /** Makes the bottom bar small while the list under it scrolls down and full again on the way up. Only layout and drawing read [shrunk]. */
 @Stable
@@ -97,12 +100,19 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
             .layoutId(Part.Tap)
             .clickable(interactionSource = null, indication = null, role = Role.Tab, onClick = tab.onClick)
             .semantics {
-              contentDescription = tab.label
+              contentDescription = if (tab.badge > 0) "${tab.label}, ${tab.badge} waiting" else tab.label
               this.selected = active
             }
             .then(if (active) Modifier.selectedFill(colors.navSelected) else Modifier)
         )
-        Icon(tab.glyph, tint, size.icon, Modifier.layoutId(Part.Icon))
+        Box(Modifier.layoutId(Part.Icon)) {
+          Icon(tab.glyph, tint, size.icon)
+          if (tab.badge > 0) Txt(
+            if (tab.badge > 99) "99+" else tab.badge.toString(), theme.type.microBadge, colors.primaryForeground,
+            Modifier.align(Alignment.TopEnd).offset(x = inset, y = -inset).background(colors.primary, CircleShape).padding(horizontal = inset).clearAndSetSemantics {},
+            maxLines = 1,
+          )
+        }
         Txt(tab.label, theme.type.labelMedium, tint, Modifier.layoutId(Part.Label).clearAndSetSemantics {}, maxLines = 1)
       }
     },

@@ -26,6 +26,7 @@ import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.lane.wire.RenameThread
 import dev.deepu.fast.core.lane.wire.RetryPreparedRun
 import dev.deepu.fast.core.present.ChildAsk
+import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.RowEffect
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.StopControl
@@ -61,6 +62,8 @@ sealed interface ThreadCommand {
   data object Unpin : ThreadCommand
 
   data object MarkUnread : ThreadCommand
+
+  data class MarkSeen(val result: Attention.Result, val bulk: Boolean = false) : ThreadCommand
 
   data object Archive : ThreadCommand
 
@@ -190,7 +193,7 @@ enum class StopOutcome {
 @ConsistentCopyVisibility
 data class DoneAction internal constructor(val id: ActionId, val ref: ThreadRef, val command: ThreadCommand, val title: String?, internal val before: ThreadSummary?, internal val after: ThreadSummary?, internal val seen: Seen? = null, internal val stamp: Stamp? = null) {
   val canUndo: Boolean
-    get() = before != null
+    get() = before != null && (command !is ThreadCommand.MarkSeen || after != null && canBeUnread(after))
 }
 
 /** Something that ends with a thread or goes with it, and that Undo does not bring back. */
@@ -225,6 +228,9 @@ data class ThreadChoices internal constructor(
   internal val row: ThreadSummary,
   internal val seen: Seen,
 ) {
+  val markSeen: ThreadCommand.MarkSeen?
+    get() = ThreadListPresenter.resultOf(row)?.let { ThreadCommand.MarkSeen(it) }
+
   internal fun block(command: ThreadCommand): ActionFailure? =
     when (command) {
       ThreadCommand.Settle -> leadBlock
@@ -374,6 +380,7 @@ internal class ThreadActions(
     val at = Timestamp(nowMs())
     val ask = askOf(ref, host)
     val expects = Expects.of(row, choices?.seen ?: Seen.of(row, ask), steps, at)
+    if (command is ThreadCommand.MarkSeen && !command.matches(now, ask, at.epochMs)) return null
     val standing = if (now == null) Standing.Overtaken else expects.standing(now, ask, steps, begun = false, at.epochMs)
     val blocked = choices?.block(command) ?: ActionFailure.MovedOn.takeIf { standing == Standing.Overtaken }
     if (blocked == null && standing == Standing.AlreadySo) return null
@@ -394,6 +401,10 @@ internal class ThreadActions(
       return null
     }
     val after = done.after!!
+    if (done.command is ThreadCommand.MarkSeen) {
+      val current = listed(done.ref, host) ?: return null
+      if (current.latestRunId != after.latestRunId || current.latestRunCompletedAt != after.latestRunCompletedAt || current.lastVisitedAt != after.lastVisitedAt) return null
+    }
     val at = Timestamp(nowMs())
     val steps = stepsBack(done.before!!, after, at)
     if (steps.isEmpty()) return null
@@ -492,6 +503,11 @@ internal class ThreadActions(
     return patches.over(host.engine.shell.value.state?.threads?.get(ref.threadId.value)?.takeIf(ThreadListPresenter::isListed))
   }
 
+  private fun ThreadCommand.MarkSeen.matches(row: ThreadSummary?, ask: ChildAsk?, nowMs: Long): Boolean {
+    if (row == null || !ThreadListPresenter.isListed(row) || ThreadListPresenter.resultOf(row) != result) return false
+    return !bulk || (ask == null && row.pendingRequest == null && !row.backgroundTaskNeedsUser && row.pendingGuestMessageCount == 0 && !ThreadListPresenter.isSnoozed(row, nowMs, ask))
+  }
+
   private fun stepsFor(command: ThreadCommand, row: ThreadSummary): List<Step>? {
     val archived = row.archivedAt.isPresent
     val step =
@@ -502,6 +518,7 @@ internal class ThreadActions(
         ThreadCommand.Wake -> Step.Wake.takeIf { row.snoozedUntil.isPresent }
         ThreadCommand.Pin -> if (row.pinnedAt.isPresent) null else Step.Pin(keyAbove(firstPinKey()))
         ThreadCommand.Unpin -> Step.Unpin.takeIf { row.pinnedAt.isPresent }
+        is ThreadCommand.MarkSeen -> Step.Visit(command.result.at).takeIf { ThreadListPresenter.resultOf(row) == command.result }
         ThreadCommand.MarkUnread -> Step.MarkUnread.takeIf { canBeUnread(row) }
         ThreadCommand.Archive -> return if (archived) null else listOf(Step.Archive)
         ThreadCommand.Unarchive -> return if (archived) listOf(Step.Unarchive) else null
@@ -532,7 +549,7 @@ internal class ThreadActions(
         steps.firstNotNullOfOrNull { obstacle(it, row, ask, delegated, isUnsent(ref, host), at.epochMs) }
       }
     if (refusal != null) return refuse(state, refusal)
-    begin(state, host, if (command is ThreadCommand.Undo) null else DoneAction(id, ref, command, row.title, row, steps.on(row, at), expects.seen))
+    begin(state, host, if (command is ThreadCommand.Undo || command is ThreadCommand.MarkSeen && command.bulk) null else DoneAction(id, ref, command, row.title, row, steps.on(row, at), expects.seen))
     return id
   }
 
@@ -595,6 +612,9 @@ internal class ThreadActions(
       val standing =
         when {
           Step.Unarchive in work.steps -> if (row != null && !row.archivedAt.isPresent) Standing.AlreadySo else if (archivedSince(id, work.expects.stamp, host)) Standing.Overtaken else Standing.Fits
+          state.command is ThreadCommand.MarkSeen && !state.command.matches(row, askOf(state.ref, host), nowMs()) -> Standing.AlreadySo
+          state.command is ThreadCommand.Undo && state.command.of is ThreadCommand.MarkSeen &&
+            (row == null || work.expects.seen.isBehind(Seen.of(row, askOf(state.ref, host)))) -> Standing.Overtaken
           row == null -> Standing.Fits
           else -> work.expects.standing(row, askOf(state.ref, host), work.steps, now.begun, nowMs())
         }
@@ -847,6 +867,8 @@ internal fun effectsOf(work: Work, row: ThreadSummary?): Effects {
   return when {
     Step.Archive in work.steps -> Effects(RowEffect.Hide, shown?.let(RowEffect::Show))
     Step.Unarchive in work.steps -> Effects(shown?.let(RowEffect::Show), RowEffect.Hide)
-    else -> Effects(RowEffect.Change { work.steps.on(it, work.at) }, null)
+    else -> Effects(RowEffect.Change {
+      if (work.steps.singleOrNull() is Step.Visit && work.expects.seen.isBehind(Seen.of(it, work.expects.seen.childAsk))) it else work.steps.on(it, work.at)
+    }, null)
   }
 }

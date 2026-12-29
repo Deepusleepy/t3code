@@ -92,6 +92,7 @@ fun RowMenu(
               MenuButton(leadGlyph(choices.lead), leadLabel(choices.lead) + if (leadAsks) "…" else "", ActionWords.block(choices.leadBlock), enabled = choices.leadBlock == null) {
                 if (leadAsks) step = MenuStep.ConfirmLead else onPick(choices.lead)
               }
+              choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { onPick(command) } }
               if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { onPick(ThreadCommand.MarkUnread) }
             }
             if (changes) MenuButton(Glyphs.Pencil, "Rename") { step = MenuStep.Rename }

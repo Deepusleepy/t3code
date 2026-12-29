@@ -247,6 +247,7 @@ private const val LOAD_OLDER_WITHIN_ROWS = 4
 @Stable
 class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean, private var caughtUp: Boolean, private val nowMs: () -> Long) {
   internal var following = following
+  internal var locating = false
   private var items: TranscriptItems? = null
   private var headerCount = 0
   private var followedRow: FeedRow? = null
@@ -278,11 +279,12 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
 
   /** Follows again once the page rests at its end, whatever made it stop. */
   internal fun followsFromHere(): Boolean {
+    if (locating) return false
     if (!isHeld && atEnd && !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.isNotEmpty()) following = true
     return following
   }
 
-  internal fun update(next: TranscriptItems, nextHeaderCount: Int, isCurrent: Boolean) {
+  internal fun update(next: TranscriptItems, nextHeaderCount: Int, isCurrent: Boolean, target: String? = null) {
     val previousHeaderCount = headerCount
     val previousLastIndex = lastIndex
     val previous = items
@@ -290,6 +292,14 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     items = next
     headerCount = nextHeaderCount
     lastIndex = next.count - 1 + nextHeaderCount
+    if (locating) {
+      following = false
+      if (target != null) {
+        val index = next.indexOfKey(target)
+        if (index >= 0) list.requestScrollToItem(index + nextHeaderCount)
+      }
+      return
+    }
     val last = next.rows.lastOrNull() ?: return
     val endChanged = last !== followedRow || lastIndex != previousLastIndex
     followsFromHere()
@@ -354,6 +364,8 @@ fun Transcript(
   handle: TranscriptHandle,
   modifier: Modifier,
   isCurrent: Boolean = true,
+  locating: Boolean = false,
+  target: String? = null,
 ) {
   val list = handle.list
   val theme = Fast.theme
@@ -363,13 +375,16 @@ fun Transcript(
   val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
   val cuts = remember(handle, LocalDensity.current) { HashMap<String, CutBlock>() }
   val headerCount = if (older != OlderHistory.None) 1 else 0
-  SideEffect { handle.update(items, headerCount, isCurrent) }
+  SideEffect {
+    handle.locating = locating
+    handle.update(items, headerCount, isCurrent, target)
+  }
   val currentLive by rememberUpdatedState(live)
   val currentItems by rememberUpdatedState(items)
   val currentHeaderCount by rememberUpdatedState(headerCount)
   LaunchedEffect(list) {
     snapshotFlow { list.isScrollInProgress }.distinctUntilChanged().collect { scrolling ->
-      handle.following = !scrolling && !list.canScrollForward
+      handle.following = !handle.locating && !scrolling && !list.canScrollForward
     }
   }
   LaunchedEffect(list) {
@@ -394,7 +409,7 @@ fun Transcript(
       .collect { range -> if (range != null) actions.onViewport(range.first, range.second) }
   }
   val loadOlder by rememberUpdatedState(actions.onLoadOlder)
-  val canLoadOlder = older == OlderHistory.Available
+  val canLoadOlder = !locating && older == OlderHistory.Available
   LaunchedEffect(list, canLoadOlder) {
     if (!canLoadOlder) return@LaunchedEffect
     snapshotFlow { currentItems.rowIndexOf(list.firstVisibleItemIndex - currentHeaderCount) < LOAD_OLDER_WITHIN_ROWS }.distinctUntilChanged().filter { it }.collect { loadOlder() }
@@ -419,7 +434,7 @@ fun Transcript(
       PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop, bottom = theme.space.feedBottom),
   ) {
     if (older != OlderHistory.None) {
-      item(key = HISTORY_KEY, contentType = TranscriptItems.TYPE_HISTORY) { HistoryHeader(older, actions.onLoadOlder) }
+      item(key = HISTORY_KEY, contentType = TranscriptItems.TYPE_HISTORY) { HistoryHeader(if (locating) OlderHistory.Loading else older, actions.onLoadOlder) }
     }
     items(count = items.count, key = items::keyOf, contentType = items::contentTypeOf) { item ->
       val shownRows = items.rows

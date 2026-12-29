@@ -1,9 +1,18 @@
 package dev.deepu.fast.app.nav
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.files.Workspace
+
+sealed interface ThreadAnchor {
+  data class Message(val id: MessageId) : ThreadAnchor
+  data class Item(val id: ItemId) : ThreadAnchor
+}
+
+enum class RootTab { Chats, Inbox }
 
 sealed interface Route {
   val id: String
@@ -21,9 +30,9 @@ sealed interface Route {
   /** The pairing form. [thread] is the link it was opened for, waiting right below it. */
   data class Pair(override val id: String, val thread: ThreadRef? = null) : Route
 
-  data class Home(override val id: String) : Route
+  data class Home(override val id: String, val tab: RootTab = RootTab.Chats) : Route
 
-  data class Thread(override val id: String, val ref: ThreadRef) : Route
+  data class Thread(override val id: String, val ref: ThreadRef, val anchor: ThreadAnchor? = null) : Route
 
   /** Writing the new thread [draft], on the whole screen when [full] and otherwise over the screen below. */
   data class NewThread(override val id: String, val draft: String, val full: Boolean) : Route
@@ -51,8 +60,12 @@ sealed interface Route {
     fun encode(route: Route): List<String> =
       when (route) {
         is Pair -> listOfNotNull("pair", route.id, route.thread?.environmentId?.value, route.thread?.threadId?.value)
-        is Home -> listOf("home", route.id)
-        is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value)
+        is Home -> listOf(if (route.tab == RootTab.Inbox) "inbox" else "home", route.id)
+        is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value) + when (val anchor = route.anchor) {
+          is ThreadAnchor.Message -> listOf("message", anchor.id.value)
+          is ThreadAnchor.Item -> listOf("item", anchor.id.value)
+          null -> emptyList()
+        }
         is NewThread -> listOf("new-thread", route.id, route.draft, route.full.toString())
         is Unsupported -> listOf("unsupported", route.id, route.title)
         is HostNotPaired -> listOf("host-not-paired", route.id, route.thread.environmentId.value, route.thread.threadId.value)
@@ -71,7 +84,17 @@ sealed interface Route {
       return when (fields[0]) {
         "pair" -> if (given.isEmpty()) Pair(id) else threadOf(given)?.let { Pair(id, it) }
         "home" -> Home(id)
-        "thread" -> threadOf(given)?.let { Thread(id, it) }
+        "inbox" -> Home(id, RootTab.Inbox)
+        "thread" -> {
+          val anchor = when {
+            given.size == 2 -> null
+            given.size != 4 || given[3].isBlank() -> return null
+            given[2] == "message" -> ThreadAnchor.Message(MessageId(given[3]))
+            given[2] == "item" -> ThreadAnchor.Item(ItemId(given[3]))
+            else -> return null
+          }
+          threadOf(given.take(2))?.let { Thread(id, it, anchor) }
+        }
         "new-thread" -> if (given.size == 2) NewThread(id, given[0], given[1].toBoolean()) else null
         "unsupported" -> given.singleOrNull()?.let { Unsupported(id, it) }
         "host-not-paired" -> threadOf(given)?.let { HostNotPaired(id, it) }

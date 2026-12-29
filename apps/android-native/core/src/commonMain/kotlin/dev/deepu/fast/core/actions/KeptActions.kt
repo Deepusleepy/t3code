@@ -1,6 +1,8 @@
 package dev.deepu.fast.core.actions
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.Timestamp
@@ -87,6 +89,13 @@ internal object KeptActions {
       ThreadCommand.Pin -> int(4)
       ThreadCommand.Unpin -> int(5)
       ThreadCommand.MarkUnread -> int(6)
+      is ThreadCommand.MarkSeen -> {
+        int(10)
+        nullable(command.result.run) { string(it.value) }
+        long(command.result.at.epochMs)
+        bool(command.result.failed)
+        bool(command.bulk)
+      }
       ThreadCommand.Archive -> int(7)
       ThreadCommand.Unarchive -> int(8)
       is ThreadCommand.Undo -> {
@@ -109,6 +118,7 @@ internal object KeptActions {
       7 -> ThreadCommand.Archive
       8 -> ThreadCommand.Unarchive
       9 -> ThreadCommand.Undo(command())
+      10 -> ThreadCommand.MarkSeen(Attention.Result(nullable { RunId(string()) }, time(), bool()), bool())
       else -> throw BlobFormatException("unknown command $code")
     }
 

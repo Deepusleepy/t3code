@@ -1,0 +1,215 @@
+package dev.deepu.fast.app.inbox
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.*
+import androidx.compose.ui.test.*
+import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.nav.ThreadAnchor
+import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.thread.ThreadScreen
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.ItemId
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.home.HomeItem
+import dev.deepu.fast.app.home.homeItems
+import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.search.SearchScope
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+class InboxFlowTest {
+  private val compose = createAndroidComposeRule<ComponentActivity>()
+  private val app = AppRig(compose)
+  @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(app)
+
+  private fun openAt(anchor: ThreadAnchor, prepare: () -> Unit = {}, consumed: () -> Unit) {
+    val ref = app.pair("Fix scroll jump")
+    prepare()
+    compose.setContent {
+      var route by remember { mutableStateOf(Route.Thread("1", ref, anchor)) }
+      FastThemeProvider(false) {
+        ThreadScreen(
+          app.core, remember { WarmHandles(app.core) }, route, remember { mutableIntStateOf(0) }, null,
+          {}, {}, {}, {}, {}, onAnchorConsumed = { consumed(); route = route.copy(anchor = null) },
+        )
+      }
+    }
+  }
+
+  private fun draw() {
+    compose.runOnIdle {
+      val view = compose.activity.window.decorView
+      val frame = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+      view.draw(Canvas(frame))
+      frame.recycle()
+    }
+  }
+
+  private fun visited() = synchronized(app.world) { app.world.ledger.committed.values.any { it.string("type") == "thread.visit" } }
+
+  @Test
+  fun missingMessageDoesNotVisitUntilReaderDismissesTheNotice() {
+    var consumed = 0
+    openAt(ThreadAnchor.Message(MessageId("thread-2-ai-1"))) { consumed++ }
+    app.waitFor("Message not found in loaded activity")
+    assertEquals(0, consumed)
+    draw()
+    assertFalse(visited())
+    compose.onNodeWithText("Dismiss").performClick()
+    app.waitFor { consumed == 1 && !app.shows("Finding message…") }
+    draw()
+    app.waitFor { visited() }
+    assertEquals(1, consumed)
+  }
+
+  @Test
+  fun firstMessageOpensAboveTheEndAndIsConsumedOnce() {
+    var consumed = 0
+    openAt(ThreadAnchor.Message(MessageId("thread-2-um-1"))) { consumed++ }
+    app.waitFor { consumed == 1 && !app.shows("Finding message…") }
+    draw()
+    app.waitFor { visited() }
+    compose.onNodeWithText("Profile the cold start and tell me what dominates.").assertIsDisplayed()
+    assertEquals(1, consumed)
+  }
+
+  @Test
+  fun finishedRunRevealsItsCommandInsideTheFold() {
+    var consumed = 0
+    val id = ItemId("thread-2-command_execution-echo anchor")
+    openAt(ThreadAnchor.Item(id), prepare = {
+      app.world.work("thread-2")
+      app.world.command("thread-2", "echo anchor", over = true)
+      app.world.command("thread-2", "pwd", over = true)
+      app.world.complete("thread-2")
+    }) { consumed++ }
+    app.waitFor { app.shows("echo anchor", substring = true) && consumed == 1 }
+    assertFalse(app.shows("Finding message…"))
+  }
+
+  private fun tap(label: String) = compose.onNodeWithContentDescription(label).performClick()
+
+  @Test
+  fun onePinnedChildRequestAcrossHomeAndInboxRespondsToRemoteDismissalWithoutAVisit() {
+    val parent = app.pair("Fix scroll jump")
+    val child = app.refOf("Keep drafts")
+    app.world.elsewhere(parent.threadId.value, "thread.pin", "orderKey" to "n")
+    app.world.nest(child.threadId.value, parent.threadId.value)
+    app.world.ask(child.threadId.value, listOf("first" to "file-a", "second" to "file-b"))
+    app.waitForCore { app.core.threads.value.badge == 1 }
+    val list = app.core.threads.value
+    val row = homeItems(list, emptySet(), 10).filterIsInstance<HomeItem.Thread>().single { it.row.ref == parent }.row
+    assertTrue(row.pinned)
+    val excluded = SearchScope(parent.environmentId, app.refOf("Retry failed sends").let { list.rowOf(it)!!.projectId })
+    assertTrue(homeItems(list, emptySet(), 10, excluded).filterIsInstance<HomeItem.Thread>().none { it.row.ref == parent })
+    app.show(dark = true)
+    app.waitFor("Needs you")
+    tap("Inbox, 1 waiting")
+    app.waitFor("Waiting on you")
+    compose.onNodeWithText("Keep drafts · Approval").performClick()
+    app.waitFor { app.shows("of 2", substring = true) }
+    draw()
+    app.world.resolve(child.threadId.value, "second")
+    app.world.resolve(child.threadId.value, "first")
+    app.waitFor { app.core.threads.value.badge == 0 && !app.shows("Waiting on you") }
+    tap("Chats")
+    app.waitFor("Fix scroll jump")
+    assertFalse(app.shows("Needs you"))
+    assertTrue(synchronized(app.world) { app.world.ledger.committed.values.none { it.string("type") == "thread.visit" } })
+  }
+
+  private fun back() {
+    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    compose.waitForIdle()
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi", fontScale = 1.6f)
+  fun backClosesTheExpandedQuestionThenTheAnswerClearsBothListsWithoutAVisit() {
+    val ref = app.pair("Fix scroll jump")
+    app.world.askOne(ref.threadId.value, "pick", "Pick a branch")
+    app.waitForCore { app.core.threads.value.badge == 1 }
+    app.show()
+    app.waitFor("Needs you")
+    tap("Inbox, 1 waiting")
+    app.waitFor("Question")
+    compose.onNodeWithText("Question").performClick()
+    app.waitFor("Pick a branch")
+    back()
+    assertFalse(app.shows("Pick a branch"))
+    compose.onNodeWithText("Question").performClick()
+    app.waitFor("Pick a branch")
+    compose.onNodeWithText("develop").performClick()
+    compose.onNodeWithText("Submit answers").performClick()
+    app.waitFor { app.core.threads.value.badge == 0 && !app.shows("Waiting on you") }
+    back()
+    app.waitFor("Fast")
+    assertFalse(app.shows("Needs you"))
+    assertNull(app.core.threads.value.rowOf(ref)?.attention)
+    assertFalse(visited())
+  }
+
+  @Test
+  fun filtersStayOnChatsWhileInboxMarksResultsAcrossProjects() {
+    app.pair()
+    app.show()
+    app.waitFor("Fix scroll jump")
+    tap("Filter chats")
+    app.waitFor("Computer")
+    compose.onNodeWithText("Android app · Fake host").performClick()
+    app.waitFor("Approval card layout")
+    assertFalse(app.shows("Fix scroll jump"))
+    tap("Inbox")
+    app.waitFor("Fix scroll jump")
+    compose.onNodeWithText("Mark all seen").performClick()
+    app.waitFor("Nothing waiting on you")
+    app.waitFor { synchronized(app.world) { app.world.ledger.committed.values.count { it.string("type") == "thread.visit" } == 2 } }
+    back()
+    app.waitFor("Approval card layout")
+    assertFalse(app.shows("Fix scroll jump"))
+    tap("Remove Android app filter")
+    app.waitFor("Fix scroll jump")
+    tap("Remove Fake host filter")
+    compose.onNodeWithContentDescription("Remove Fake host filter").assertDoesNotExist()
+  }
+
+  @Test
+  fun threadBackRestoresInboxAndSearchRemainsInChats() {
+    app.pair()
+    app.show()
+    app.waitFor("Fix scroll jump")
+    tap("Inbox")
+    app.waitFor("Finished since you looked")
+    compose.onNodeWithText("Fix scroll jump").performClick()
+    app.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
+    tap("Back")
+    app.waitFor("Finished since you looked")
+    tap("Chats")
+    tap("Search chats")
+    compose.onNode(hasSetTextAction()).performTextInput("scróll fix")
+    app.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("Inbox").assertDoesNotExist()
+    compose.onNodeWithText("Fix scroll jump").performClick()
+    app.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
+    tap("Back")
+    app.waitFor("Fix scroll jump")
+    tap("Clear search")
+    app.waitFor("Recent searches")
+    compose.onNodeWithText("Clear").performClick()
+    tap("Close search")
+    compose.onNodeWithContentDescription("Inbox").assertExists()
+  }
+}

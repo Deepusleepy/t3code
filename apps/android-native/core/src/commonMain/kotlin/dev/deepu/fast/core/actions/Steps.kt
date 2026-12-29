@@ -104,12 +104,13 @@ internal sealed interface Step {
         val woke = row.snoozedUntil.isPresent && row.snoozedUntil <= at
         val completed = row.latestRunCompletedAt
         row.copy(
+          lastVisitedAtKnown = true,
           lastVisitedAt = if (completed.isPresent) Timestamp(completed.epochMs - 1) else row.lastVisitedAt,
           snoozedUntil = if (woke) Timestamp.None else row.snoozedUntil,
           snoozedAt = if (woke) Timestamp.None else row.snoozedAt,
         )
       }
-      is Visit -> row.copy(lastVisitedAt = maxOf(row.lastVisitedAt, visitedAt))
+      is Visit -> row.copy(lastVisitedAt = maxOf(row.lastVisitedAt, visitedAt), lastVisitedAtKnown = true)
       Archive -> row.copy(archivedAt = at, updatedAt = at)
       Unarchive -> row.copy(archivedAt = Timestamp.None, updatedAt = at)
     }
@@ -239,6 +240,7 @@ internal fun stepsBack(before: ThreadSummary, after: ThreadSummary, at: Timestam
   if (before.activeOrderKey != null && row.activeOrderKey == null && !stood.settled) take(Step.Place(before.activeOrderKey))
   if (stood.pinned && !row.pinnedAt.isPresent) take(Step.Pin(before.pinOrderKey))
   if (stood.snoozedUntilMs != Placement.of(row).at(at.epochMs).snoozedUntilMs) take(stood.snoozedUntilMs?.let { Step.Snooze(Timestamp(it)) } ?: Step.Wake)
+  if (before.lastVisitedAt < row.lastVisitedAt && canBeUnread(row)) take(Step.MarkUnread)
   if (before.lastVisitedAt > row.lastVisitedAt) take(Step.Visit(before.lastVisitedAt))
 }
 
@@ -294,8 +296,8 @@ internal fun obstacle(step: Step, row: ThreadSummary, childAsk: ChildAsk?, deleg
 private fun isAtWork(row: ThreadSummary): Boolean = row.status.let { it == RunStatus.Preparing || it == RunStatus.Queued || it == RunStatus.Starting || it == RunStatus.Running || it == RunStatus.Waiting }
 
 internal fun canBeUnread(row: ThreadSummary): Boolean =
-  row.latestRunCompletedAt.isPresent && row.status != RunStatus.Interrupted && row.status != RunStatus.Cancelled && !row.latestRunQuiet && !isAtWork(row) &&
-    !ThreadListPresenter.unseenCompletion(row)
+  row.latestRunCompletedAt.isPresent && row.status != RunStatus.Interrupted && row.status != RunStatus.Cancelled && row.status != RunStatus.RolledBack && !row.latestRunQuiet && !isAtWork(row) &&
+    ThreadListPresenter.resultOf(row) == null
 
 /** The key that sorts above [first], as every T3 client makes it, or null when [first] cannot be read. */
 internal fun keyAbove(first: String?): String? {

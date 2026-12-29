@@ -1,10 +1,17 @@
 package dev.deepu.fast.core.present
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.PendingRequest
+import dev.deepu.fast.core.domain.Timestamp
 
 /** The thread list across every paired host, sorted by section and then by sort key. Two models are equal when they are the same revision. */
-class ThreadListModel internal constructor(val revision: Long, private val sections: List<List<ThreadListRow>>, val shelf: SettledShelf) {
+class ThreadListModel internal constructor(val revision: Long, private val sections: List<List<ThreadListRow>>, val shelf: SettledShelf, val attention: List<ThreadListRow> = emptyList()) {
+  val waiting = attention.takeWhile { it.attention is Attention.Waiting }
+  val badge = waiting.count { (it.attention as Attention.Waiting).signals.first().blocking }
+
   val rows: List<ThreadListRow> by lazy(LazyThreadSafetyMode.PUBLICATION) { sections.flatten() }
 
   fun section(section: ThreadListSection): List<ThreadListRow> = sections[section.ordinal]
@@ -17,7 +24,19 @@ class ThreadListModel internal constructor(val revision: Long, private val secti
 }
 
 /** The Settled shelf as a whole. [total] counts the threads the hosts still hold back, beside the ones in the section. */
-data class SettledShelf(val total: Int, val loading: Boolean, val failed: Boolean)
+data class SettledShelf(
+  val total: Int,
+  val loading: Boolean,
+  val failed: Boolean,
+  private val unloaded: Map<EnvironmentId, Map<String, Int>> = emptyMap(),
+  private val beyondFrontier: List<ThreadListRow> = emptyList(),
+) {
+  fun remaining(host: EnvironmentId, project: ProjectId?): Int {
+    val counts = unloaded[host].orEmpty()
+    val missing = if (project == null) counts.values.sum() else counts[project.value] ?: 0
+    return missing + beyondFrontier.count { it.ref.environmentId == host && (project == null || it.projectId == project) && it.attention !is Attention.Waiting }
+  }
+}
 
 enum class ThreadListSection { Unsent, Pinned, Active, Working, Snoozed, Settled }
 
@@ -64,6 +83,7 @@ data class ThreadListRow(
   val pending: Boolean = false,
   /** False while the thread is known only from an unsent message: the host has no thread to act on yet. */
   val onHost: Boolean = true,
+  val attention: Attention? = null,
 ) {
   /** Snoozed until woken by hand: no time wakes it. */
   val snoozedIndefinitely: Boolean
@@ -74,3 +94,40 @@ data class ThreadListRow(
 fun isIndefiniteSnooze(untilEpochMs: Long): Boolean = untilEpochMs >= INDEFINITE_SNOOZE_MS
 
 const val INDEFINITE_SNOOZE_MS = 253_402_300_799_000L
+
+data class WaitingSignal(
+  val owner: ThreadRef,
+  val request: PendingRequest?,
+  val at: Timestamp,
+  val childTitle: String? = null,
+  val guestCount: Int = 0,
+  val taskId: String? = null,
+) {
+  val blocking: Boolean get() = request?.blocking != false
+}
+
+sealed interface Attention {
+  data class Waiting(val signals: List<WaitingSignal>) : Attention
+  data class Result(val run: RunId?, val at: Timestamp, val failed: Boolean) : Attention
+}
+
+internal val signalOrder = compareBy<WaitingSignal>({ !it.blocking }, { it.at }, { it.owner.threadId.value }, { it.request?.id?.value }, { it.taskId })
+
+internal val attentionOrder = compareBy<ThreadListRow>(
+  {
+    when (val attention = it.attention) {
+      is Attention.Waiting -> if (attention.signals.first().blocking) 0 else 1
+      is Attention.Result -> if (attention.failed) 2 else 3
+      null -> 4
+    }
+  },
+  {
+    when (val attention = it.attention) {
+      is Attention.Waiting -> attention.signals.first().at.epochMs
+      is Attention.Result -> -attention.at.epochMs
+      null -> 0L
+    }
+  },
+  { it.ref.environmentId.value },
+  { it.ref.threadId.value },
+)

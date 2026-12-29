@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -52,6 +53,13 @@ import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.RowMenu
 import dev.deepu.fast.app.actions.leadLabel
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.nav.ThreadAnchor
+import dev.deepu.fast.app.inbox.InboxScreen
+import dev.deepu.fast.app.inbox.rememberInboxBatch
+import dev.deepu.fast.app.search.*
+import dev.deepu.fast.core.search.SearchScope
+import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -115,18 +123,34 @@ private val shelfLabels =
 const val SETTLED_FIRST_PAGE = 10
 const val SETTLED_PAGE = 25
 
-fun homeItems(list: ThreadListModel, expandedShelves: Set<String>, settledLimit: Int): List<HomeItem> {
+fun homeItems(list: ThreadListModel, expandedShelves: Set<String>, settledLimit: Int, scope: SearchScope = SearchScope()): List<HomeItem> {
   val items = ArrayList<HomeItem>()
   for (section in ThreadListSection.entries) {
-    val rows = list.section(section)
-    val count = if (section == ThreadListSection.Settled) list.shelf.total else rows.size
+    if (section == ThreadListSection.Active) {
+      val waiting = list.waiting.filter { scope.includes(it) }
+      if (waiting.isNotEmpty()) {
+        items += HomeItem.Divider("Needs you")
+        waiting.mapTo(items) { HomeItem.Thread(it, slim = false) }
+      }
+    }
+    val all = list.section(section)
+    val rows = if (scope.computer == null && list.waiting.none { it.section == section }) all else all.filter { scope.includes(it) && it.attention !is Attention.Waiting }
+    val count = when {
+      section != ThreadListSection.Settled -> rows.size
+      scope.computer != null -> rows.size + list.shelf.remaining(checkNotNull(scope.computer), scope.project)
+      else -> rows.size + (list.shelf.total - all.size).coerceAtLeast(0)
+    }
     if (count == 0) continue
     when (section) {
       ThreadListSection.Unsent -> {
         items += HomeItem.Divider("Not confirmed")
         rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
       }
-      ThreadListSection.Pinned, ThreadListSection.Active -> rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
+      ThreadListSection.Pinned, ThreadListSection.Active -> {
+        if (section == ThreadListSection.Pinned) items += HomeItem.Divider("Pinned")
+        else if (items.isNotEmpty()) items += HomeItem.Divider("Recent")
+        rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
+      }
       ThreadListSection.Working, ThreadListSection.Snoozed, ThreadListSection.Settled -> {
         val expanded = section.name in expandedShelves
         items += HomeItem.Shelf(section, count, expanded)
@@ -152,6 +176,9 @@ fun HomeScreen(
   warm: WarmHandles,
   listState: LazyListState,
   onOpen: (ThreadRef) -> Unit,
+  tab: RootTab,
+  onTab: (RootTab) -> Unit,
+  onSearchHit: (ThreadRef, ThreadAnchor?) -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
   onPair: () -> Unit,
   onOpenArchived: () -> Unit,
@@ -166,7 +193,12 @@ fun HomeScreen(
   remember(shownThreads, shown) { if (shown) shownThreads.catchUp() }
   if (shown) LaunchedEffect(shownThreads, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { shownThreads.follow() } }
   val list = shownThreads.model
-  val notStarted = core.unsent.valueWhile(shown)
+  val inbox = tab == RootTab.Inbox
+  val inboxList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+  val batch = rememberInboxBatch()
+  val search = rememberHomeSearch()
+  val filtering = search.scope
+  val notStarted = core.unsent.valueWhile(shown).filter { filtering.project == null && (filtering.computer == null || it.environment == filtering.computer) }
   var menu by remember { mutableStateOf<OpenMenu?>(null) }
   if (!shown) menu = null
   val openMenu: (ThreadRef) -> Unit = remember(core) { { ref -> menu = OpenMenu(ref, core.choices(ref), MenuStep.Choose) } }
@@ -180,18 +212,22 @@ fun HomeScreen(
         asksFirst || core.perform(ref, command, choices) != null
       }
     }
-  val shrink = key(shown) { rememberBarShrink() }
+  val shrink = key(shown, tab) { rememberBarShrink() }
   val environments = core.environments.valueWhile(shown)
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val settledExpanded = ThreadListSection.Settled.name in shelves.value
-  LaunchedEffect(core, settledExpanded, settledLimit.intValue) {
-    core.settledDemand(if (settledExpanded) settledLimit.intValue else 0)
+  val showChats = shown && !inbox && !search.open
+  LaunchedEffect(core, settledExpanded, settledLimit.intValue, showChats) {
+    core.settledDemand(if (showChats && settledExpanded) settledLimit.intValue else 0)
   }
-  val items = remember(list, shelves.value, settledLimit.intValue) { homeItems(list, shelves.value, settledLimit.intValue) }
+  val items = remember(list, shelves.value, settledLimit.intValue, filtering, inbox, search.open) {
+    if (inbox || search.open) emptyList() else homeItems(list, shelves.value, settledLimit.intValue, filtering)
+  }
   val anyTicking = remember(items) { items.any { it.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
+  val currentTab by rememberUpdatedState(onTab)
   val currentSettings by rememberUpdatedState(onSettings)
   val hostLabels = remember(environments) {
     if (environments.none { it.label != it.hostLabel }) emptyMap() else environments.associate { it.id to it.label }
@@ -202,18 +238,36 @@ fun HomeScreen(
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-          AppBar(
-            title = "Fast",
+          if (search.open) SearchHeader(search, shown)
+          else AppBar(
+            title = if (inbox) "Inbox" else "Fast",
             subtitle = linkSubtitle(environments),
             subtitleAccent = false,
             onBack = null,
           ) {
-            if (environments.isNotEmpty()) IconButton(Glyphs.Archive, "Archived threads", onClick = onOpenArchived)
+            if (inbox && (batch.sending || list.attention.size > list.waiting.size)) {
+              FastButton(if (batch.sending) "Marking seen…" else "Mark all seen", ButtonTone.Secondary, {
+                batch.markSeen(core, list)
+              }, enabled = !batch.sending)
+            }
+            if (!inbox && environments.isNotEmpty()) {
+              IconButton(Glyphs.Archive, "Archived threads", onClick = onOpenArchived)
+              FilterButton(search)
+              IconButton(Glyphs.Search, "Search chats", onClick = { search.open = true })
+            }
             IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
           }
+          if (!inbox) ActiveFilters(search, core, environments, list)
           Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (items.isEmpty() && notStarted.isEmpty()) {
-              HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
+            if (inbox) {
+              if (shown) InboxScreen(core, list, environments, inboxList, batch, shrink, overBar, openThread) { onTab(RootTab.Chats) }
+            } else if (search.open) {
+              if (shown) SearchResults(core, search, list, environments, onSearchHit)
+            } else if (items.isEmpty() && notStarted.isEmpty()) {
+              if (filtering.computer == null) HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
+              else EmptyState("No matching chats", "Try another computer or project.", Modifier.align(Alignment.Center)) {
+                FastButton("Reset filters", ButtonTone.Secondary, { search.scope = SearchScope() })
+              }
             } else {
               LazyColumn(
                 state = listState,
@@ -239,7 +293,15 @@ fun HomeScreen(
                     is HomeItem.Thread -> {
                       val row = item.row
                       val menuOnPress = if (row.onHost) openMenu else null
-                      val touch = remember(row, menuOnPress, act, swipes) { Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes) }
+                      val first = items.getOrNull(index - 1) !is HomeItem.Thread
+                      val last = items.getOrNull(index + 1) !is HomeItem.Thread
+                      val touch = remember(row, menuOnPress, act, swipes, first, last, theme) {
+                        val top = if (first) theme.radius.card else 0.dp
+                        val bottom = if (last) theme.radius.card else 0.dp
+                        Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes)
+                          .padding(horizontal = theme.space.rowOuterH)
+                          .background(theme.colors.card, RoundedCornerShape(top, top, bottom, bottom))
+                      }
                       if (item.slim) ThreadSlimRow(row, warm, openThread, touch, menuOnPress) else ThreadCardRow(row, warm, openThread, touch, menuOnPress)
                     }
                     is HomeItem.Shelf ->
@@ -250,13 +312,17 @@ fun HomeScreen(
                     is HomeItem.ShowMore ->
                       ShowMoreFooter(item.count, loading = item.loading, failed = item.failed) {
                         core.retryOlderSettled()
-                        if (!item.failed) settledLimit.intValue += SETTLED_PAGE
+                        if (!item.failed) {
+                          val loaded = list.section(ThreadListSection.Settled).size
+                          val base = if (filtering.computer == null) settledLimit.intValue else maxOf(loaded, settledLimit.intValue)
+                          settledLimit.intValue = base + SETTLED_PAGE
+                        }
                       }
                   }
                 }
               }
             }
-            Column(
+            if (!search.open) Column(
               Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = theme.space.gutter).padding(bottom = theme.space.unit * 2),
               verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
               horizontalAlignment = Alignment.CenterHorizontally,
@@ -266,15 +332,16 @@ fun HomeScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3), verticalAlignment = Alignment.CenterVertically) {
                   Box(Modifier.weight(1f)) {
                     BottomNav(
-                      remember {
+                      remember(list.badge) {
                         listOf(
-                          NavTab("Chats", Glyphs.Message) {},
+                          NavTab("Chats", Glyphs.Message) { currentTab(RootTab.Chats) },
+                          NavTab("Inbox", Glyphs.Inbox, list.badge) { currentTab(RootTab.Inbox) },
                           NavTab("Pulls", Glyphs.PullRequest) { currentOpenUnsupported("Pull requests") },
                           NavTab("Usage", Glyphs.Usage) { currentOpenUnsupported("Usage") },
                           NavTab("Settings", Glyphs.Settings) { currentSettings() },
                         )
                       },
-                      selected = 0,
+                      selected = if (inbox) 1 else 0,
                       shrink = shrink,
                     )
                   }
@@ -284,6 +351,7 @@ fun HomeScreen(
             }
           }
         }
+        if (shown && search.filters) Filters(search, core, environments)
         val opened = menu
         val openedRow = opened?.let { list.rowOf(it.ref) }
         if (opened != null && openedRow == null) LaunchedEffect(opened) { menu = null }

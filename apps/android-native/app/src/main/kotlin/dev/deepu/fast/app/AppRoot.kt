@@ -270,7 +270,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
     var covered by remember(writing?.id) { mutableStateOf(writing?.full == true) }
     val isInSight = writing == null || !covered
     val home = stack.routes.first() as? Route.Home
-    var homeBuilt by remember(home) { mutableStateOf(false) }
+    var homeBuilt by remember(home?.id) { mutableStateOf(false) }
     if (home != null && route == home && isInSight) homeBuilt = true
     if (home != null && homeBuilt) {
       key(home.id) {
@@ -284,6 +284,12 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
               warm,
               homeList,
               onOpen = openThread,
+              tab = home.tab,
+              onTab = { tab -> if (stack.top == home) stack.change(home.copy(tab = tab)) },
+              onSearchHit = { ref, anchor ->
+                warm.press(ref)
+                stack.push { id -> Route.Thread(id, ref, anchor) }
+              },
               onOpenUnsupported = openUnsupported,
               onPair = { openPairing("") },
               onOpenArchived = { stack.push { id -> Route.Archived(id) } },
@@ -309,6 +315,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
             route,
             fronts,
             autoSend = pendingSend?.takeIf { it.thread == route.ref }?.text,
+            onAnchorConsumed = { if (stack.top == route) stack.change(route.copy(anchor = null)) },
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
             onLeave = { leaveThread(route.ref) },

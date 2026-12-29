@@ -105,6 +105,7 @@ import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.MessageAuthor
+import dev.deepu.fast.core.present.OlderHistory
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.QuestionAnswers
 import dev.deepu.fast.core.present.QuestionCard
@@ -142,6 +143,7 @@ fun ThreadScreen(
   onLeave: () -> Unit,
   onOpenThread: (ThreadRef) -> Unit,
   onPush: ((id: String) -> Route) -> Unit,
+  onAnchorConsumed: () -> Unit = {},
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
@@ -150,7 +152,8 @@ fun ThreadScreen(
   val expanded = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val foldToggled = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val transcript = rememberTranscriptHandle()
-  LaunchedEffect(handle) { snapshotFlow { foldToggled.value }.collect(handle::folds) }
+  val location = route.anchor?.let { locate(it, handle, transcript, foldToggled, expanded, onAnchorConsumed) }
+  if (location == null) LaunchedEffect(handle) { snapshotFlow { foldToggled.value }.collect(handle::folds) }
   LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
   LaunchedEffect(handle) { handle.unclaimed.collect { open.claim() } }
   LaunchedEffect(handle, autoSend) {
@@ -207,8 +210,13 @@ fun ThreadScreen(
               Place(model.header, hostLabel)
               Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (model.rows.isEmpty()) ThreadEmpty(model.status, isLoaded = model.header.isLoaded, Modifier.align(Alignment.Center))
-                Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize(), isCurrent = model.status == ThreadStatus.Current)
-                ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
+                val visible = location?.frozen ?: model
+                Transcript(
+                  visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
+                  isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
+                )
+                if (location == null) ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
+                else LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(theme.space.gutter), onAnchorConsumed)
                 ActionBar(core, Modifier.align(Alignment.BottomCenter).padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
               }
             }
@@ -231,7 +239,7 @@ fun ThreadScreen(
             setup = model.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, handle, setup, maxHeight, modifier) } },
           )
         }
-        PresentedMark(handle, model, fronts)
+        if (location == null) PresentedMark(handle, model, fronts)
         if (showsRunning) {
           RunningSheet(
             model.stop?.takeIf { model.status == ThreadStatus.Current }, model.running,
@@ -659,7 +667,7 @@ private class LeasedRequests(val requests: ChildRequests?) : RememberObserver {
 }
 
 @Composable
-private fun rememberPendingCardStates(requests: List<RequestCard>, shown: RequestCard?, requestsAreLive: Boolean): SaveableStateHolder {
+internal fun rememberPendingCardStates(requests: List<RequestCard>, shown: RequestCard?, requestsAreLive: Boolean): SaveableStateHolder {
   val holder = rememberSaveableStateHolder()
   val held = rememberSaveable(saver = requestByKeySaver) { mutableMapOf() }
   SideEffect {
@@ -678,7 +686,7 @@ private val requestByKeySaver =
   listSaver<MutableMap<String, String>, String>({ it.flatMap { (key, request) -> listOf(key, request) } }, { it.chunked(2).associateTo(mutableMapOf()) { (key, request) -> key to request } })
 
 @Composable
-private fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelect: (RequestCard) -> Unit) {
+internal fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelect: (RequestCard) -> Unit) {
   val theme = Fast.theme
   val at = requests.indexOf(shown)
   Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -689,7 +697,7 @@ private fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelec
 }
 
 @Composable
-private fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: String?, handle: ThreadHandle, composer: ComposerModel) {
+internal fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: String?, handle: ThreadHandle, composer: ComposerModel?) {
   when (card) {
     is ApprovalCard ->
       ApprovalCardView(
@@ -699,7 +707,7 @@ private fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: Stri
         onRespond = { choice, feedback -> handle.act(ThreadAction.Respond(choice, feedback)) },
         onRetry = handle::retry,
         onDiscard = handle::discard,
-        boxRedirects = composer.redirects.any { it.key == card.key },
+        boxRedirects = composer?.redirects.orEmpty().any { it.key == card.key },
       )
     is QuestionCard -> {
       QuestionCardView(
@@ -710,7 +718,7 @@ private fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: Stri
         onDismiss = { handle.act(ThreadAction.Dismiss(card)) },
         onRetry = handle::retry,
         onDiscard = handle::discard,
-        boxAnswers = composer.answers?.key == card.key,
+        boxAnswers = composer?.answers?.key == card.key,
       )
     }
     is WaitingCard -> WaitingCardView(card, owner, onRetry = handle::retry, onDiscard = handle::discard)
