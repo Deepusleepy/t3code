@@ -36,6 +36,8 @@ interface ThreadHandle {
   val ref: ThreadRef
   val model: StateFlow<ThreadModel>
 
+  val hasOutgoingTurn: Boolean get() = false
+
   val editing: StateFlow<QueuedEdit?>
 
   /** Goes up each time core holds text the field can take: the stored draft at open, a send that was not accepted, or older text a settled send no longer holds back. It never goes down. */

@@ -12,6 +12,9 @@ import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.domain.ModelSelection
+import dev.deepu.fast.core.domain.decodeOptions
+import dev.deepu.fast.core.domain.encodeOptions
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RecordMap
@@ -91,9 +94,10 @@ class LauncherTest {
     var scratch: suspend () -> String = { """{"projectId":"p-scratch-${id.value}"}""" }
     var file: suspend () -> String = { """{"relativePath":"t3.json","contents":"","byteLength":0,"truncated":false,"exists":false}""" }
     var branches: suspend (BranchQuery) -> String = { branchList("main" to "current default") }
+    var limits: suspend (String) -> String = { """{"limits":[]}""" }
     var launched: suspend (String) -> String = { payload -> """{"threadId":"${LaunchThread.read(JsonReader(payload)).threadId!!.value}","resumed":false}""" }
 
-    override val info: Deferred<ServerInfo> = CompletableDeferred()
+    override val info = CompletableDeferred<ServerInfo>()
     override val ended: Deferred<SessionLoss> = CompletableDeferred()
     override val commands: CommandPort = CommandPort { error("unused") }
     override val heardAtMs = 0L
@@ -104,6 +108,7 @@ class LauncherTest {
       calls += Calls(tag, payload)
       val reply =
         when (tag) {
+          "server.getProviderRuntimeModeLimits" -> limits(payload)
           "projects.ensureScratch" -> scratch()
           "projects.readFile" -> file()
           "vcs.listRefs" -> branches(branchQuery(payload))
@@ -177,6 +182,7 @@ class LauncherTest {
     val uploads = ArrayList<Pair<EnvironmentId, List<String>>>()
     var reopened = 0
     var fault: Exception? = null
+    var duringUpload: () -> Unit = {}
 
     override val tray = MutableStateFlow(HeldImages.NONE)
 
@@ -186,6 +192,7 @@ class LauncherTest {
 
     override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome {
       fault?.let { throw it }
+      duringUpload()
       return outcome.also { uploads += env to ids }
     }
 
@@ -467,6 +474,12 @@ class LauncherTest {
 
   private val repoShell =
     ShellState(RecordMap.empty<Project>().put(repo.value, Project(repo, "App", "/work/app", RawJson("{}"), Timestamp(1), Timestamp(1))), RecordMap.empty(), null, emptyMap(), Seq.None)
+
+  private fun Rig.confirmProject(port: Host, shell: ShellState = repoShell) {
+    val server = ServerInfo("host", null, true, true, null)
+    port.info.complete(server)
+    shells!!.value = ShellView(3, shell, ViewSource.Live, Freshness.Current, server.identity)
+  }
 
   private fun repoAt(root: String) = repoShell.copy(projects = repoShell.projects.put(repo.value, repoShell.projects[repo.value]!!.copy(workspaceRoot = root)))
 
@@ -812,12 +825,13 @@ class LauncherTest {
 
   @Test
   fun textSharedWhileALaunchIsLockedIsADraftOfItsOwnAndIsNeverSentWithIt() = runTest {
-    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
     val port = rig.ports.getValue(a)
     val normal = port.launched
     port.launched = { throw ReplyTimeout("orchestration.launchThread") }
     val handle = rig.launcher.open()
     handle.edit("First thread")
+    rig.pass()
     handle.start()
     rig.pass()
     assertTrue(handle.model.value.locked)
@@ -826,6 +840,7 @@ class LauncherTest {
     assertEquals("Shared later", rig.disk.drafts.getValue("share-1").text)
     assertEquals("First thread", handle.model.value.text)
     port.launched = normal
+    rig.confirmProject(port)
     handle.start()
     rig.pass()
     assertIs<LaunchPhase.Started>(handle.model.value.phase)
@@ -1596,6 +1611,221 @@ class LauncherTest {
   }
 
   @Test
+  fun lockedRetryWaitsForTheReconnectedShellAndRequiresAnActiveProject() = runTest {
+    val archived = repoShell.projects[repo.value]!!.copy(archivedAt = Timestamp(20))
+    for (snapshot in listOf(ShellState.Empty, repoShell.copy(projects = repoShell.projects.put(repo.value, archived)), repoShell)) {
+      val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+      val handle = rig.launcher.open()
+      handle.edit("Keep this")
+      val first = rig.ports.getValue(a)
+      first.launched = { throw ReplyTimeout("orchestration.launchThread") }
+      rig.pass()
+      handle.start()
+      rig.pass()
+      val payload = assertNotNull(rig.disk.stored?.sent)
+      val next = Host(a)
+      val server = ServerInfo("next", null, true, true, null)
+      next.info.complete(server)
+      rig.sessions.getValue(a).value = next
+      handle.start()
+      rig.pass()
+      assertTrue(next.launches().isEmpty())
+      assertTrue(handle.model.value.locked)
+      rig.shells!!.value = ShellView(4, snapshot, ViewSource.Live, Freshness.Current, server.identity)
+      rig.pass()
+      if (snapshot === repoShell) {
+        assertEquals(payload, next.calls.single { it.tag == "orchestration.launchThread" }.payload)
+        assertTrue(next.calls.none { it.tag == "server.getProviderRuntimeModeLimits" })
+      } else {
+        assertTrue(next.launches().isEmpty())
+        assertEquals(payload, rig.disk.stored?.sent)
+        assertTrue(handle.model.value.locked)
+      }
+    }
+  }
+
+  @Test
+  fun aFolderRestrictionBlocksInheritedRestoredAndRetargetedLaunchesUntilReviewed() = runTest {
+    val site = ProjectId("site")
+    val shell = repoShell.copy(projects = repoShell.projects.put(site.value, Project(site, "Site", "/work/site", null, Timestamp(0), Timestamp(0))))
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = shell)
+    val port = rig.ports.getValue(a)
+    val restricted = """{"limits":[{"mode":"auto-accept-edits","reason":"Ask here"}]}"""
+    port.limits = { restricted }
+    val handle = rig.launcher.open()
+    handle.edit("Run only with the permissions shown")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, "Ask here"), handle.model.value.phase)
+    assertTrue(port.launches().isEmpty())
+    handle.pickRuntime(RuntimeMode.AutoAcceptEdits)
+    handle.close()
+    rig.pass(1_000)
+    val stored = assertNotNull(rig.disk.stored)
+    val back = Rig(this, mapOf(a to LinkStatus.Online), listOf(stored), shell = shell)
+    val host = back.ports.getValue(a)
+    val seen = mutableListOf<Pair<String?, String?>>()
+    host.limits = { payload ->
+      val query = WireJson.parseToJsonElement(payload).jsonObject
+      seen += query.string("instanceId") to query.string("cwd")
+      restricted
+    }
+    val resumed = back.launcher.open(stored.id)
+    back.pass()
+    resumed.start()
+    back.pass()
+    resumed.pickProject(ProjectPick.Existing(site))
+    back.pass()
+    resumed.start()
+    back.pass()
+    assertTrue(host.launches().isEmpty())
+    assertEquals(listOf("codex" to "/work/app", "codex" to "/work/site"), seen.toList())
+    assertFalse(resumed.model.value.locked)
+    resumed.pickRuntime(RuntimeMode.ApprovalRequired)
+    back.pass()
+    resumed.start()
+    back.pass()
+    assertEquals(WireRuntimeMode.ApprovalRequired, host.launches().single().runtimeMode)
+  }
+
+  @Test
+  fun limitsAreCheckedAgainAfterUploadsAndOnlyAnUnsupportedHostFallsBack() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0, StoredRead.Done)
+    handle.edit("Review")
+    rig.pass()
+    rig.pictures.duringUpload = {
+      port.limits = { """{"limits":[{"mode":"auto-accept-edits","reason":"Review access"}]}""" }
+    }
+    handle.start()
+    rig.pass()
+    assertEquals(2, port.calls.count { it.tag == "server.getProviderRuntimeModeLimits" })
+    assertTrue(port.launches().isEmpty())
+    assertFalse(handle.model.value.locked)
+    rig.pictures.duringUpload = {}
+    port.limits = { throw ReplyTimeout("server.getProviderRuntimeModeLimits") }
+    handle.start()
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    port.limits = { throw RpcFailed("server.getProviderRuntimeModeLimits", ExitResult.Failure(listOf(FailureCause.Die("Unknown request tag")))) }
+    handle.start()
+    rig.pass()
+    assertEquals(WireRuntimeMode.AutoAcceptEdits, port.launches().single().runtimeMode)
+  }
+
+  @Test
+  fun explicitOptionsRoundTripThroughDraftLastAndTheExactLockedPayload() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val handle = rig.launcher.open()
+    val pick = ModelPick("codex", "gpt-5.4", decodeOptions("""{"fast":false,"reasoningEffort":"high"}"""))
+    handle.pickModel(pick)
+    handle.edit("Keep this")
+    handle.close()
+    rig.pass(1_000)
+    val stored = assertNotNull(rig.disk.stored)
+    assertEquals(pick.options?.encodeOptions(), stored.options)
+    assertEquals(stored.options, rig.disk.last?.options)
+    val back = Rig(this, mapOf(a to LinkStatus.Online), listOf(stored), rig.disk.last, repoShell, configWith("""{"defaultModelSelection":null}"""))
+    assertEquals(pick, back.launcher.open("another").model.value.model)
+    val resumed = back.launcher.open(stored.id)
+    back.pass()
+    assertEquals(pick, resumed.model.value.model)
+    back.ports.getValue(a).launched = { throw ReplyTimeout("orchestration.launchThread") }
+    resumed.start()
+    back.pass()
+    val locked = back.disk.drafts.getValue(stored.id)
+    val payload = assertNotNull(locked.sent).replaceFirst("{", "{  ")
+    assertEquals(stored.options, back.ports.getValue(a).launches().single().modelSelection.options)
+    val retry = Rig(this, mapOf(a to LinkStatus.Online), listOf(locked.copy(sent = payload)), shell = repoShell)
+    retry.confirmProject(retry.ports.getValue(a))
+    val reopened = retry.launcher.open(stored.id)
+    assertEquals(pick, reopened.model.value.model)
+    reopened.start()
+    retry.pass()
+    assertEquals(payload, retry.ports.getValue(a).calls.single { it.tag == "orchestration.launchThread" }.payload)
+  }
+
+  @Test
+  fun legacyProjectFieldsApplyOnlyBeforeFoldingAndAnOverrideWins() = runTest {
+    val legacy = ModelSelection("codex", "gpt-5.4", decodeOptions("""{"effort":"high"}"""))
+    val project = repoShell.projects[repo.value]!!.copy(defaultModelSelection = legacy, defaultThreadEnvMode = "worktree")
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell.copy(projects = repoShell.projects.put(repo.value, project)))
+    rig.facts { it.copy(projectSettingsFolded = false, defaults = it.defaults.copy(worktree = false)) }
+    val handle = rig.launcher.open()
+    rig.pass()
+    assertEquals(legacy.options, handle.model.value.model?.options)
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    rig.facts { it.copy(projectSettingsFolded = true) }
+    rig.pass()
+    assertNull(handle.model.value.model?.options)
+    assertEquals(WorkspaceMode.Local, handle.model.value.workspace)
+    rig.facts { factsOf(a, configWith("""{"projectSettingsFolded":false,"projectSettingsOverrides":{"p-repo":{"defaultThreadEnvMode":"local","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4","options":{"effort":"low"}}}}}""")) }
+    rig.pass()
+    assertEquals(decodeOptions("""{"effort":"low"}"""), handle.model.value.model?.options)
+    assertEquals(WorkspaceMode.Local, handle.model.value.workspace)
+  }
+
+  @Test
+  fun reconnectDuringUploadCannotLaunchWithThePreviousSessionsDefaults() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val handle = rig.launcher.open()
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0, StoredRead.Done)
+    handle.edit("Review it")
+    rig.pass()
+    val next = Host(a)
+    rig.pictures.duringUpload = {
+      rig.sessions.getValue(a).value = next
+      rig.facts { it.copy(live = false) }
+    }
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    assertTrue(rig.ports.getValue(a).launches().isEmpty())
+    assertTrue(next.launches().isEmpty())
+    rig.pictures.duringUpload = {}
+    val options = decodeOptions("""{"effort":"low"}""")
+    rig.facts { it.copy(live = true, defaults = it.defaults.copy(options = options)) }
+    rig.pass()
+    assertEquals(options, handle.model.value.model?.options)
+    handle.start()
+    rig.pass()
+    assertEquals(options?.encodeOptions(), next.launches().single().modelSelection.options)
+  }
+
+  @Test
+  fun driftDuringUploadRequiresReviewAndAnArchivedDestinationCannotBeRetried() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val handle = rig.launcher.open()
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0, StoredRead.Done)
+    handle.edit("Review it")
+    rig.pass()
+    val next = decodeOptions("""{"reasoningEffort":"high"}""")
+    rig.pictures.duringUpload = { rig.facts { it.copy(defaults = it.defaults.copy(options = next)) } }
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    assertFalse(handle.model.value.locked)
+    val port = rig.ports.getValue(a)
+    assertTrue(port.launches().isEmpty())
+    assertEquals(next, handle.model.value.model?.options)
+    port.launched = { throw ReplyTimeout("orchestration.launchThread") }
+    handle.start()
+    rig.pass()
+    assertTrue(handle.model.value.locked)
+    val archived = repoShell.projects[repo.value]!!.copy(archivedAt = Timestamp(20))
+    rig.shells!!.value = ShellView(2, repoShell.copy(projects = repoShell.projects.put(repo.value, archived)), ViewSource.Live, Freshness.Current)
+    rig.pass()
+    assertTrue(StartBlocker.NoProject in handle.model.value.blockers)
+    assertFalse(rig.launcher.startAgain(handle.draft))
+    handle.start()
+    rig.pass()
+    assertEquals(1, port.launches().size)
+  }
+
+  @Test
   fun aSavedModelAliasWinsOverTheStickyModelAndIsSentAsSaved() = runTest {
     val own = """{"defaultModelSelection":{"instanceId":"ag","model":"antigravity-default"}}"""
     val models = """[{"slug":"gemini","name":"Gemini","isCustom":false,"aliases":["antigravity-default","pro"]},{"slug":"pro","name":"Pro","isCustom":false}]"""
@@ -1646,17 +1876,19 @@ class LauncherTest {
 
   @Test
   fun aLostReplyStaysUnconfirmedWhenTheRetryCannotReachTheHost() = runTest {
-    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
     val port = rig.ports.getValue(a)
     val answer = port.launched
     port.launched = { throw ReplyTimeout("orchestration.launchThread") }
     val handle = rig.launcher.open()
     handle.edit("Ship it once")
+    rig.pass()
     handle.start()
     rig.pass()
     assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, null), handle.model.value.phase)
     rig.sessions.getValue(a).value = null
     rig.link(a, LinkStatus.Connecting)
+    rig.confirmProject(port)
     handle.start()
     rig.pass(11_000)
     assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, null), handle.model.value.phase)

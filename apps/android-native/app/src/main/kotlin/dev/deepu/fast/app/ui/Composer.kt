@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.picker.LiveModelControl
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -106,6 +108,7 @@ fun Composer(
   approvalKey: String? = null,
   feedback: Boolean = false,
   focus: FocusRequester = remember { FocusRequester() },
+  liveModel: LiveModelControl? = null,
 ) {
   countComposition("Composer")
   val theme = Fast.theme
@@ -122,6 +125,8 @@ fun Composer(
     contentAlignment = Alignment.Center,
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
+      val switching = liveModel?.switching?.collectAsStateWithLifecycle(liveModel.blocked)?.value == true
+      if (liveModel != null) LiveModelControl(liveModel, switching)
       val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
       val imagesNote = when {
         rewrite != null -> null
@@ -142,7 +147,9 @@ fun Composer(
         if (stands) unsent?.let { Txt(it.why, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 3) }
         waiting?.let { tap ->
           LifecycleEventEffect(Lifecycle.Event.ON_STOP) { waiting = null }
-          if (tap.offer == SendOffer.Redirect && tap.approvalKey != approvalKey) {
+          if (switching) {
+            LaunchedEffect(tap) { waiting = null }
+          } else if (tap.offer == SendOffer.Redirect && tap.approvalKey != approvalKey) {
             LaunchedEffect(tap) {
               waiting = null
               unsent = Unsent(tap.text, "The approval changed. Nothing was sent.")
@@ -152,7 +159,7 @@ fun Composer(
               waiting = null
               val shown = text.text.toString()
               val why = tap.unsent(shown, composer, claims.intValue, images)
-              if (why == null) onSend(tap.offer) else unsent = Unsent(shown, why)
+              if (why != null) unsent = Unsent(shown, why) else if (liveModel?.blocked != true) onSend(tap.offer)
             }
           }
         }
@@ -191,10 +198,10 @@ fun Composer(
           },
         )
         val hasText by remember(field) { derivedStateOf { field.text.isNotBlank() } }
-        if (rewrite == null && (hasText || (offer != SendOffer.Redirect && offer != SendOffer.Answer))) BoxCaption(offer, modelName)
+        if (rewrite == null && (hasText || (offer != SendOffer.Redirect && offer != SendOffer.Answer))) BoxCaption(offer, modelName.takeIf { liveModel == null })
         if (rewrite != null) {
           key(rewrite.taken) {
-            if (rewrite.taken) SendButton(rewrite.offer, enabled = hasText && !tooLong && rewrite.offer != SendOffer.Unavailable, emptyList()) { rewrite.onSend() }
+            if (rewrite.taken) SendButton(rewrite.offer, enabled = !switching && hasText && !tooLong && rewrite.offer != SendOffer.Unavailable, emptyList()) { if (liveModel?.blocked != true) rewrite.onSend() }
             else SendButton(null, enabled = hasText && !tooLong && rewrite.unavailable == null, emptyList()) { rewrite.onSave() }
           }
         } else {
@@ -203,10 +210,10 @@ fun Composer(
           key(offer, seenClaims, approvalKey) {
             SendButton(
               offer,
-              enabled = !redirecting && !tooLong && offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
+              enabled = !switching && !redirecting && !tooLong && offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
               others = composer.offers.filter { it != offer },
             ) { chosen ->
-              if (claims.intValue == seenClaims) {
+              if (claims.intValue == seenClaims && liveModel?.blocked != true) {
                 unsent = null
                 if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, chosen, seenClaims, approvalKey) else onSend(chosen)
               }

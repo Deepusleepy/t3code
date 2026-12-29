@@ -7,6 +7,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.auth.PairingTarget
@@ -40,6 +42,15 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
   var outcome by mutableStateOf<PairResult?>(null)
     private set
 
+  var unreachable by mutableStateOf(false)
+    private set
+
+  var confirmation by mutableStateOf<PairingTarget?>(null)
+    private set
+
+  private var knownOrigin: Origin? = null
+  private var codeOrigin: Origin? = null
+
   private var pairing: Job? = null
 
   val isSettled: Boolean
@@ -55,6 +66,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     if (attempt != null) return
     clear()
     address.setTextAndPlaceCursorAtEnd(knownAddress)
+    knownOrigin = Origin.parse(knownAddress)
     typing = knownAddress.isNotEmpty()
   }
 
@@ -64,7 +76,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     return when (val parsed = PairingLinks.parse(link)) {
       is PairingParse.Ok -> {
         address.setTextAndPlaceCursorAtEnd(parsed.target.origin.value)
-        code.setTextAndPlaceCursorAtEnd(parsed.target.code)
+        replaceCode(parsed.target)
         source = from
         true
       }
@@ -75,8 +87,26 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     }
   }
 
-  fun pair() {
+  internal fun replaceCode(target: PairingTarget) {
+    code.setTextAndPlaceCursorAtEnd(target.code)
+    codeOrigin = target.origin
+  }
+
+  fun pair() = submit(null)
+
+  fun confirm(target: PairingTarget) {
+    if (target == confirmation) submit(target)
+  }
+
+  fun edit() {
+    confirmation = null
+    typing = true
+  }
+
+  private fun submit(confirmed: PairingTarget?) {
     if (attempt != null) return
+    confirmation = null
+    unreachable = false
     val target =
       when (val parsed = typed()) {
         is PairingParse.Ok -> parsed.target
@@ -86,6 +116,13 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
         }
       }
     error = null
+    val changedHost = knownOrigin != null && knownOrigin != target.origin
+    val redirectedCode = codeOrigin != null && codeOrigin != target.origin
+    if ((changedHost || redirectedCode) && confirmed != target) {
+      confirmation = target
+      return
+    }
+    codeOrigin = target.origin
     outcome = null
     attempt = target
     pairing = scope.launch {
@@ -99,7 +136,11 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
       attempt = null
       when (result) {
         is PairResult.Paired -> if (untouched) clear()
-        is PairResult.Failed -> if (untouched) error = result.message
+        is PairResult.Failed -> if (untouched) {
+          unreachable = result.reason == PairFailure.Unreachable
+          error = result.message
+          if (unreachable) typing = false
+        }
         null -> if (untouched) error = "Pairing was cancelled. If this code no longer works, make a new one on the host."
       }
       outcome = result
@@ -127,6 +168,10 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     scanning = false
     typing = false
     source = null
+    knownOrigin = null
+    codeOrigin = null
+    confirmation = null
+    unreachable = false
     error = null
   }
 }

@@ -12,7 +12,8 @@ import dev.deepu.fast.core.attach.SharedImage
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RuntimeMode
-import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.decodeOptions
+import dev.deepu.fast.core.domain.encodeOptions
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.facts.HostFacts
@@ -31,7 +32,6 @@ import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.readMembers
-import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -96,7 +96,6 @@ internal class Launcher(
   private var savedLast = lasts.value
   private val drafts = MutableStateFlow<List<LaunchDraft>>(emptyList())
   private val changes = Channel<Unit>(Channel.CONFLATED)
-  @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
 
   /** Shares whose draft was started or thrown away in this run. What was still missing of them is not wanted any more. */
   private val over = MutableStateFlow<Set<String>>(emptySet())
@@ -135,13 +134,6 @@ internal class Launcher(
     val thrown = held.filter { it.state.value.thrown }
     if (thrown.isNotEmpty()) scope.launch { for (draft in thrown) draft.remove() }
     if (held.isNotEmpty()) scope.launch { for (draft in held) draft.endIfEmpty(picksToo = nowMs() - draft.state.value.draft.touchedAtMs > PICKS_KEPT_MS) }
-  }
-
-  fun indexOf(state: ShellState?): ShellIndex? {
-    if (state == null) return null
-    val held = cachedIndex
-    if (held != null && held.first === state) return held.second
-    return ShellIndex.of(state).also { cachedIndex = state to it }
   }
 
   /** Emits when a row of [unsent] may have changed. A host's threads changing is not one of those times. */
@@ -198,11 +190,19 @@ internal class Launcher(
     if (files.hasFailed(environment, project) || branches.hasFailed(environment, project)) visit()
   }
 
-  fun findBranches(environment: EnvironmentId, root: String, query: String): Deferred<List<Branch>?> =
-    scope.async {
-      val found = port(environment)?.call(PlainRpcs.listBranches, BranchQuery(root, query, BRANCHES_SHOWN))
-      if (found is Outcome.Ok) found.value.branches() else null
+  fun findBranches(environment: EnvironmentId, project: ProjectId, root: String, query: String, current: () -> Boolean): Deferred<List<Branch>?> {
+    val lane = port(environment)
+    val session = lane?.sessions?.value
+    fun matches(): Boolean {
+      val row = shellOf(environment)?.value?.state?.projects?.get(project.value) ?: return false
+      return current() && !row.archivedAt.isPresent && row.workspaceRoot == root && port(environment)?.sessions?.value === session
     }
+    return scope.async {
+      if (lane == null || session == null || !matches()) return@async null
+      val found = lane.callOn(session, PlainRpcs.listBranches, BranchQuery(root, query, BRANCHES_SHOWN), ::matches)
+      if (found is Outcome.Ok && matches()) found.value.branches() else null
+    }
+  }
 
   private fun find(id: String): LaunchDraft? = drafts.value.firstOrNull { it.id == id }
 
@@ -216,7 +216,9 @@ internal class Launcher(
 
   private fun blank(id: String): LaunchDraft {
     val place = lasts.value
-    val draft = Draft(place.environment, place.project, null, place.model, null, null, null, null, "", ThreadId(newId()), newId(), MessageId(newId()), null, touchedAtMs = nowMs())
+    val remembered = place.project
+    val project = if (remembered is ProjectPick.Existing && place.environment?.let(shellOf)?.value?.state?.projects?.get(remembered.id.value)?.archivedAt?.isPresent == true) null else remembered
+    val draft = Draft(place.environment, project, null, place.model, null, null, null, null, "", ThreadId(newId()), newId(), MessageId(newId()), null, touchedAtMs = nowMs())
     return LaunchDraft(id, LaunchDraft.State(draft, LaunchPhase.Editing), 0, stored = false, this, scope)
   }
 
@@ -299,7 +301,7 @@ internal class Launcher(
     add(LaunchDraft(id, LaunchDraft.State(draft, LaunchPhase.Editing), images, stored = true, this, scope))
   }
 
-  fun fresh(draft: Draft): Draft = draft.copy(threadId = ThreadId(newId()), commandId = newId(), messageId = MessageId(newId()), tried = false)
+  fun fresh(draft: Draft): Draft = draft.copy(threadId = ThreadId(newId()), commandId = newId(), messageId = MessageId(newId()), tried = false, originalPayload = null)
 
   fun startsAt(environment: EnvironmentId?, project: ProjectPick?) {
     lasts.update { it.copy(environment = environment, project = project) }
@@ -358,10 +360,10 @@ internal class Launcher(
   private fun StoredLaunchLast?.restored(registered: Set<EnvironmentId>): Last {
     val environment = this?.environment?.let(::EnvironmentId)
     if (this == null || (environment != null && environment !in registered)) return Last(null, null, null)
-    return Last(environment, pickOf(scratch, project), modelOf(instanceId, model))
+    return Last(environment, pickOf(scratch, project), modelOf(instanceId, model, options))
   }
 
-  private fun Last.stored() = StoredLaunchLast(environment?.value, (project as? ProjectPick.Existing)?.id?.value, project == ProjectPick.Scratch, model?.instanceId, model?.model)
+  private fun Last.stored() = StoredLaunchLast(environment?.value, (project as? ProjectPick.Existing)?.id?.value, project == ProjectPick.Scratch, model?.instanceId, model?.model, model?.options?.encodeOptions())
 
   private fun restored(stored: StoredLaunchDraft, registered: Set<EnvironmentId>): LaunchDraft.State {
     var failure: RuntimeException? = null
@@ -380,7 +382,7 @@ internal class Launcher(
       Draft(
         environment = stored.environment?.let(::EnvironmentId),
         project = pickOf(stored.scratch, stored.project),
-        model = modelOf(stored.instanceId, stored.model),
+        model = modelOf(stored.instanceId, stored.model, stored.options),
         lastModel = lasts.value.model,
         runtime = stored.runtime?.let { name -> RuntimeMode.entries.firstOrNull { it.name == name } ?: RuntimeMode.Unknown },
         plan = stored.plan,
@@ -391,6 +393,7 @@ internal class Launcher(
         commandId = stored.commandId,
         messageId = MessageId(stored.messageId),
         sent = sent,
+        originalPayload = stored.sent,
         needsHost = stored.needsHost,
         tried = stored.tried,
         unread = unread,
@@ -411,6 +414,7 @@ internal class Launcher(
   private fun verify(launch: LaunchThread, stored: StoredLaunchDraft) {
     val first = checkNotNull(launch.initialMessage) { "no first message" }
     check(launch.commandId == stored.commandId && launch.threadId?.value == stored.threadId && first.messageId?.value == stored.messageId) { "another draft's launch" }
+    decodeOptions(launch.modelSelection.options)
     CommandWire.attachmentList(first.attachments)
   }
 
@@ -424,6 +428,7 @@ internal class Launcher(
       scratch = draft.project == ProjectPick.Scratch,
       instanceId = draft.model?.instanceId,
       model = draft.model?.model,
+      options = draft.model?.options?.encodeOptions(),
       runtime = draft.runtime?.name,
       plan = draft.plan,
       workspace = draft.workspace?.name,
@@ -432,7 +437,7 @@ internal class Launcher(
       threadId = draft.threadId.value,
       commandId = draft.commandId,
       messageId = draft.messageId.value,
-      sent = draft.sent?.let { StringBuilder(512).also(it::write).toString() },
+      sent = draft.sent?.let { draft.originalPayload ?: LaunchReply.rpc.encode(it) },
       needsHost = draft.environment == null && draft.needsHost,
       tried = draft.tried,
       thrown = thrown,
@@ -441,7 +446,15 @@ internal class Launcher(
 
   private fun pickOf(scratch: Boolean, project: String?): ProjectPick? = if (scratch) ProjectPick.Scratch else project?.let { ProjectPick.Existing(ProjectId(it)) }
 
-  private fun modelOf(instance: String?, model: String?): ModelPick? = if (instance != null && model != null) ModelPick(instance, model) else null
+  private fun modelOf(instance: String?, model: String?, options: String?): ModelPick? {
+    if (instance == null || model == null) return null
+    return try {
+      ModelPick(instance, model, decodeOptions(options))
+    } catch (failure: dev.deepu.fast.core.wire.WireFault) {
+      onError(failure)
+      ModelPick(instance, model)
+    }
+  }
 
   private object LaunchKeys : KeyTable("LaunchThread") {
     val initialMessage = key("initialMessage")
