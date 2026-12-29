@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 lock=${HEAVY_LOCK:-$HOME/.t3code-android-heavy.lock}
 export JAVA_HOME=${GATES_JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
 
+python3 -B -m unittest discover -s scripts -p test_paired_bench.py
+
 gradle() {
   echo "== ./gradlew -q $*"
   lockf -k "$lock" ./gradlew -q "$@"
@@ -15,8 +17,6 @@ counts() {
   done
   echo "($1)"
 }
-
-python3 -B -m unittest discover -s scripts -p test_paired_bench.py
 
 gradle :core:jvmTest --rerun :core:hostBench :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64 :app:testDebugUnitTest --rerun :app:compileDebugKotlin
 counts core/build/test-results/jvmTest
