@@ -392,6 +392,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       timeline = Timeline(olderCursor, LoadState.Idle, if (refs.isEmpty()) emptyList() else listOf(Page(null, refs)), null),
       watermark = watermark,
       cursor = sequence,
+      detailsRevision = sequence,
     )
   }
 

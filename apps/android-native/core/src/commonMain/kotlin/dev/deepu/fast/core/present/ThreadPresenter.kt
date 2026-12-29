@@ -590,6 +590,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         setup = if (shows) runs(state!!).setup(state) else null,
         owner = owner,
         proof = proofOf(view),
+        confirmedSession = view.confirmedSession,
       )
     val prior = last
     if (prior != null && same(prior, model)) return prior
@@ -668,7 +669,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   private fun same(a: ThreadModel, b: ThreadModel): Boolean =
-    a.status == b.status && a.header == b.header && a.rows === b.rows && a.older == b.older && a.stop == b.stop && a.running == b.running && a.requests === b.requests &&
+    a.confirmedSession === b.confirmedSession && a.status == b.status && a.header == b.header && a.rows === b.rows && a.older == b.older && a.stop == b.stop && a.running == b.running && a.requests === b.requests &&
       a.composer == b.composer && a.operations == b.operations && a.queue == b.queue && a.setup == b.setup && sameProof(a.proof, b.proof)
 
   private fun sameProof(a: VisitProof?, b: VisitProof?): Boolean =
@@ -922,6 +923,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val meta = state?.meta ?: return listed(label, family)
     return ThreadHeader(
       meta.title, label?.project, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null }, family,
+      selection = dev.deepu.fast.core.domain.ModelSelection(meta.selectionInstanceId ?: meta.providerInstanceId, meta.model, meta.options),
+      activeProviderThreadId = meta.activeProviderThreadId,
       projectRoot = label?.root, branch = meta.branch, workspace = runs(state).workspace(state.meta), worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
     )
   }
@@ -991,7 +994,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery
 
     private fun ThreadModel.next(rows: List<FeedRow> = this.rows, proof: VisitProof? = this.proof) =
-      ThreadModel(Revisions.next(), status, header, rows, older, stop, running, requests, composer, operations, queue, setup, owner, proof)
+      ThreadModel(Revisions.next(), status, header, rows, older, stop, running, requests, composer, operations, queue, setup, owner, proof, confirmedSession)
 
     private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap(), null, emptyMap(), emptySet(), emptyList())
     private val NO_HEADER = ThreadHeader("", null, null, null)

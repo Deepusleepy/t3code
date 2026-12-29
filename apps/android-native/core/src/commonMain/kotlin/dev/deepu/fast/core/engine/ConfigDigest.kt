@@ -34,7 +34,7 @@ internal data class CachedConfig(
   fun encodeJson(): String =
     buildString(160) {
       append("{\"r\":")
-      JsonWriter.quote(this, reader)
+      JsonWriter.quote(this, "3:$reader")
       append(",\"d\":")
       JsonWriter.quote(this, digest)
       append(",\"e\":")
@@ -79,7 +79,7 @@ internal data class CachedConfig(
         }
         val d = digest?.takeIf { it.isNotEmpty() }
         val b = build?.takeIf { it.isNotEmpty() }
-        if (writtenBy == reader && envId == environmentId && d != null && b != null) CachedConfig(d, environmentId, b, migration, threadMarker, shellMarker, ackWindow, reader) else null
+        if (writtenBy == "3:$reader" && envId == environmentId && d != null && b != null) CachedConfig(d, environmentId, b, migration, threadMarker, shellMarker, ackWindow, reader) else null
       } catch (_: RuntimeException) {
         null
       }

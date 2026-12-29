@@ -1,0 +1,1 @@
+{"sampledAt":1234,"cpuUtilization":0.34,"cpuCount":4,"availableMemoryBytes":250,"totalMemoryBytes":1000,"disks":[{"mount":"/","freeBytes":100,"totalBytes":500,"isT3Storage":true}]}

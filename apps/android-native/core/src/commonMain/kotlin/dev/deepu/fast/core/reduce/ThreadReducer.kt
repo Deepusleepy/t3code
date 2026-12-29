@@ -271,6 +271,7 @@ object ThreadReducer {
     var inherited = base.deps.inherited
     var timeline = base.timeline
     var watermark = base.watermark
+    var detailsRevision = base.detailsRevision
 
     fun applied(cursor: Seq): ThreadReduction.Applied {
       val deps =
@@ -279,7 +280,7 @@ object ThreadReducer {
             checkpoints === base.deps.checkpoints && inherited === base.deps.inherited
         ) base.deps
         else ThreadDeps(attempts, subagents, plans, checkpoints, inherited)
-      return ThreadReduction.Applied(ThreadState(meta, activityAt, runs, messages, requests, items, deps, timeline, watermark, cursor))
+      return ThreadReduction.Applied(ThreadState(meta, activityAt, runs, messages, requests, items, deps, timeline, watermark, cursor, detailsRevision))
     }
 
     private fun touch(event: EventMeta) {
@@ -289,6 +290,7 @@ object ThreadReducer {
     fun event(event: ThreadEvent, sequence: Seq): ThreadReduction {
       when (event) {
         is ThreadEvent.ThreadReplaced -> {
+          if (meta.activeProviderThreadId != event.thread.activeProviderThreadId || meta.providerInstanceId != event.thread.providerInstanceId) detailsRevision = sequence
           meta = event.thread
           when (event.activity) {
             ThreadActivity.Occurred -> touch(event.meta)
@@ -301,6 +303,7 @@ object ThreadReducer {
         is ThreadEvent.RunUpdated -> {
           val id = event.run.id.value
           val known = runs[id]
+          if (known?.status != event.run.status) detailsRevision = sequence
           touch(event.meta)
           runs = runs.put(id, event.run)
           val becameRolledBack = event.run.status == RunStatus.RolledBack && known?.status != RunStatus.RolledBack
@@ -314,6 +317,7 @@ object ThreadReducer {
           if (event.attempt.status == AttemptStatus.Superseded) recheckVisibility()
         }
         is ThreadEvent.ProviderThreadUpdated -> {
+          detailsRevision = sequence
           touch(event.meta)
           if (event.appThreadId == meta.id && !event.queuedPlaceholder) meta = meta.copy(activeProviderThreadId = event.id)
         }
@@ -331,6 +335,7 @@ object ThreadReducer {
           messages = messages.put(event.message.id.value, event.message)
         }
         is ThreadEvent.PlanUpdated -> {
+          detailsRevision = sequence
           touch(event.meta)
           plans = plans.put(event.plan.id, event.plan)
         }

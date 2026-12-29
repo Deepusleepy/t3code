@@ -206,6 +206,9 @@ internal class Subscription<S : Any, V>(
   val servedOn: Long
     get() = if (stop != null || isLive) epoch else NO_SESSION
 
+  val confirmedSession: SessionIdentity?
+    get() = if (freshness == Freshness.Current) info?.identity else null
+
   val currentOn: Long
     get() = if (attempt?.phase === Phase.Live && whole) epoch else NO_SESSION
 

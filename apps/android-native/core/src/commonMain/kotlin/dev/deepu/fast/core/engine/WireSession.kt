@@ -280,7 +280,7 @@ private constructor(
 
   private fun startConfigStream() {
     val memory = configMemory
-    val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId }
+    val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId && it.cache.reader == memory.appBuild }
     val id = nextId()
     configStream = id
     put(streams, id, Stream(id, ConfigSink(id, offered), nowMs()).also { it.caughtUp = true })
@@ -296,7 +296,11 @@ private constructor(
       if (known == null) {
         val info =
           try {
-            readConfigEvent(text, start, end, offered) ?: throw WireFault("unexpected server config event")
+            readConfigEvent(text, start, end, offered) ?: run {
+              stopConfigStream(id)
+              startLegacyConfig()
+              return
+            }
           } catch (fault: RuntimeException) {
             stopConfigStream(id)
             failConfig(fault)
@@ -433,7 +437,7 @@ private constructor(
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private fun startLegacyConfig() {
-    val sent = write(SubscribeWire.CONFIG, "{}", ::readConfig)
+    val sent = write(SubscribeWire.CONFIG, "{}", parseSuccess = ::readConfig)
     if (sent == null) {
       failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
       return
@@ -467,7 +471,7 @@ private constructor(
     }
     return when (type) {
       "snapshotUnchanged" -> {
-        if (offered == null) throw WireFault("unexpected snapshotUnchanged")
+        if (offered == null) return null
         offered.cache.toUnchangedInfo(offered.facts)
       }
       "snapshot", "compactSnapshot" -> {
@@ -477,7 +481,7 @@ private constructor(
           if (configMemory != null && info.config?.isSuccess == true) info.digest = ConfigDigest.ofConfigJson(text, configStart, configEnd, compact = type == "compactSnapshot")
         }
       }
-      else -> null
+      else -> throw WireFault("unexpected server config event")
     }
   }
 
@@ -531,13 +535,23 @@ private constructor(
   }
 
   override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T =
-    reply(write(tag, payload, read) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+    reply(write(tag, payload, parseSuccess = read) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
 
-  private fun <T> write(tag: String, payload: String, parseSuccess: (JsonReader) -> T): Sent<T>? {
+  override suspend fun <T> guardedCall(tag: String, payload: String, read: (JsonReader) -> T, allowed: () -> Boolean): T =
+    reply(write(tag, payload, allowed, read) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+
+  private fun <T> write(tag: String, payload: String, allowed: (() -> Boolean)? = null, parseSuccess: (JsonReader) -> T): Sent<T>? {
     val id = nextId()
     val call = Call(tag, CompletableDeferred(), payload.length, parseSuccess)
+    val frame = RpcFrames.request(id, tag, payload)
     put(calls, id, call)
-    if (!loss.isCompleted && socketRef?.send(RpcFrames.request(id, tag, payload)) == true) return Sent(id, call)
+    try {
+      if (allowed?.invoke() == false) throw DispatchDenied()
+      if (!loss.isCompleted && socketRef?.send(frame) == true) return Sent(id, call)
+    } catch (failure: Throwable) {
+      take(calls, id)
+      throw failure
+    }
     take(calls, id)
     return null
   }
@@ -546,7 +560,7 @@ private constructor(
     try {
       withTimeoutOrNull(liveness.replyTimeoutMs + uploadMs(sent.call.chars)) { sent.call.reply.await() } ?: throw ReplyTimeout(sent.call.tag)
     } finally {
-      take(calls, sent.id)
+      if (take(calls, sent.id) != null && !loss.isCompleted) socketRef?.send(RpcFrames.interrupt(sent.id))
     }
 
   override fun onOpen() {

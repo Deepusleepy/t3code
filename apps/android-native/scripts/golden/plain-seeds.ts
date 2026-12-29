@@ -17,6 +17,8 @@ export const launched = {
   sequence: 12,
 };
 
+export const projection = launched.projection;
+
 const descriptor = lines("section-2.jsonl")[0];
 const at = "2026-12-15T08:00:00.000Z";
 const model = (slug: string, name: string, extra: object = {}) => ({
@@ -125,6 +127,19 @@ export const turnItem = {
     ...settledCommand,
     status: "failed",
     exitCode: 1,
-    output: "\u001b[31mFAIL\u001b[0m src/feed.test.ts\r\n  ✗ keeps the anchor\n… output truncated for transport",
+    output:
+      "\u001b[31mFAIL\u001b[0m src/feed.test.ts\r\n  ✗ keeps the anchor\n… output truncated for transport",
   },
+};
+
+export const usageConfig = {
+  ...config,
+  settings: { ...config.settings, favorites: [{ provider: "codex", model: "gpt-5.4" }] },
+  providers: config.providers.map((p) => ({
+    ...p,
+    usageLimits: {
+      checkedAt: at,
+      windows: [{ id: "daily", kind: "session", label: "Daily", usedPercent: 23.5 }],
+    },
+  })),
 };

@@ -32,6 +32,7 @@ class ThreadModel internal constructor(
   val setup: SetupModel?,
   internal val owner: Any,
   internal val proof: VisitProof?,
+  val confirmedSession: dev.deepu.fast.core.engine.SessionIdentity? = null,
 ) {
   override fun equals(other: Any?): Boolean = other is ThreadModel && other.revision == revision
 
@@ -57,6 +58,8 @@ data class ThreadHeader(
   val worktreePath: String? = null,
   val runtime: RuntimeMode? = null,
   val plan: Boolean = false,
+  val selection: dev.deepu.fast.core.domain.ModelSelection? = null,
+  val activeProviderThreadId: String? = null,
 ) {
   /** Whether this device has read the thread at all, which one with no messages has too. */
   val isLoaded: Boolean

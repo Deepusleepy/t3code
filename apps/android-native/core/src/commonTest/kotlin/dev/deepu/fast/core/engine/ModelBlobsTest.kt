@@ -163,7 +163,9 @@ class ModelBlobsTest {
   @Test
   fun aListWithEveryFieldSetRoundTripsExactly() {
     val at = { n: Long -> Timestamp(1_700_000_000_000 + n) }
-    val project = Project(ProjectId("p1"), "App", "/work/app", RawJson("{\"remote\":\"r\"}"), at(1), at(2), at(20))
+    val options = dev.deepu.fast.core.domain.decodeOptions("""{"fast":false,"effort":"high"}""")
+    val selection = dev.deepu.fast.core.domain.ModelSelection("codex-1", "gpt-x", options)
+    val project = Project(ProjectId("p1"), "App", "/work/app", RawJson("{\"remote\":\"r\"}"), at(1), at(2), at(20), selection, "local")
     val thread =
       ThreadSummary(
         id = ThreadId("t1"),
@@ -171,6 +173,9 @@ class ModelBlobsTest {
         title = "Fix the list",
         providerInstanceId = "codex-1",
         model = "gpt-x",
+        selectionInstanceId = "codex-1",
+        options = options,
+        lastVisitedAtKnown = false,
         runtimeMode = RuntimeMode.AutoAcceptEdits,
         interactionMode = InteractionMode.Plan,
         branch = "fix/list",
@@ -185,6 +190,8 @@ class ModelBlobsTest {
         latestRunCompletedAt = at(5),
         latestRunCompletedAtKnown = false,
         latestRunQuiet = true,
+        lastResultAt = at(12),
+        latestRunPermissionDenied = true,
         activityRunStartedAt = at(6),
         activityLive = false,
         lastError = "boom",
@@ -227,8 +234,8 @@ class ModelBlobsTest {
     assertEquals(
       listOf(
         "ShellState" to 5,
-        "Project" to 7,
-        "ThreadSummary" to 48,
+        "Project" to 9,
+        "ThreadSummary" to 53,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },

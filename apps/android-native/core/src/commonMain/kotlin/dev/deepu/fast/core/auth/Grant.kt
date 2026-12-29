@@ -14,8 +14,10 @@ class Grant {
     this.scopes = scopes.toSet()
   }
 
+  internal fun allows(scope: String): Boolean = scopes.let { it.isEmpty() || scope in it }
+
   val remembersProjectApprovals: Boolean
-    get() = scopes.let { it.isEmpty() || SETTINGS_WRITE in it }
+    get() = allows(SETTINGS_WRITE)
 
   private companion object {
     const val SETTINGS_WRITE = "settings:write"

@@ -33,9 +33,23 @@ class FakeWorld(
   private val answers: List<String> = ANSWERS,
 ) {
   var streamsCommandOutput = false
+  @Volatile var scopes = "orchestration:read orchestration:operate settings:write filesystem:read"
+  @Volatile var legacyTools = false
+  @Volatile var olderBefore: String? = null
+  @Volatile var ignoreFavorites = false
+  @Volatile var favorites: JsonArray? = null
+  @Volatile var codexUsage: JsonObject? = null
+  @Volatile var codexCapabilities: JsonObject? = null
+  @Volatile var modelCapabilityProfiles: JsonObject? = null
+  @Volatile var modeLimits = EMPTY
+  @Volatile var projectionFields: Map<String, JsonElement> = emptyMap()
+  @Volatile var providerThreadId: String? = null
+  @Volatile var diffText = "diff --git a/demo.txt b/demo.txt\n--- a/demo.txt\n+++ b/demo.txt\n@@ -1 +1 @@\n-old\n+new\n"
   val pairingLink = "$origin/pair#token=$CODE"
 
   private class World(val id: String, val projectId: String, var title: String) {
+    var selection = obj("instanceId" to str("codex"), "model" to str("gpt-5.4"))
+    var runtimeMode = "full-access"
     var archivedAt: String? = null
     val runs = ArrayList<JsonObject>()
     val messages = ArrayList<JsonObject>()
@@ -110,7 +124,9 @@ class FakeWorld(
   /** Another device deletes [threadId]. Its id stays taken, and a repeat of the launch that made it is an error. */
   fun deleteThread(threadId: String) =
     synchronized(this) {
-      threads.remove(threadId)
+      threads.remove(threadId)?.let { world ->
+        record(world, "thread.deleted", JsonObject(threadRecord(world) + ("deletedAt" to str(now()))))
+      }
       deletedThreads += threadId
     }
 
@@ -137,6 +153,30 @@ class FakeWorld(
     }
     host.onHttp(::http)
     host.onCall(CONFIG) { Reply.Success(config()) }
+    host.onCall("server.getProviderRuntimeModeLimits") { Reply.Success(obj("limits" to modeLimits)) }
+    host.onCall("server.updateSettings") { updateFavorites(it.payload) }
+    host.onCall("server.getHostResources") {
+      val sample = obj("sampledAt" to JsonPrimitive(1234), "cpuUtilization" to JsonPrimitive(0.375), "cpuCount" to JsonPrimitive(4),
+        "availableMemoryBytes" to JsonPrimitive(2048), "totalMemoryBytes" to JsonPrimitive(8192), "diskFreeBytes" to JsonPrimitive(50), "diskTotalBytes" to JsonPrimitive(100))
+      val disk = obj("mount" to str("/"), "freeBytes" to JsonPrimitive(50), "totalBytes" to JsonPrimitive(100), "isT3Storage" to JsonPrimitive(true))
+      Reply.Success(if (legacyTools) sample else JsonObject(sample + ("disks" to JsonArray(listOf(disk)))))
+    }
+    host.onCall("orchestration.getThreadProjection") { request ->
+      synchronized(this) {
+        val world = threads[request.payload.string("threadId")] ?: return@synchronized Reply.Fail(cause("ThreadNotFound", "Missing thread"))
+        val fields = (request.payload["fields"] as JsonArray).map { (it as JsonPrimitive).content }
+        val slices = listOf("plans", "providerThreads", "checkpoints", "checkpointScopes").associateWith { if (it in fields) projectionFields[it] ?: EMPTY else EMPTY }
+        Reply.Success(JsonObject(slices + ("thread" to threadRecord(world))))
+      }
+    }
+    for (tag in listOf("orchestration.getFullThreadDiff", "orchestration.getTurnDiff")) {
+      host.onCall(tag) { ( _, _, _, payload) ->
+        Reply.Success(obj("threadId" to payload.getValue("threadId"), "fromTurnCount" to (payload["fromTurnCount"] ?: JsonPrimitive(0)),
+          "toTurnCount" to payload.getValue("toTurnCount"), "diff" to str(diffText)))
+      }
+    }
+    host.onCall("review.getDiffPreview") { preview(it.payload) }
+    host.onCall("orchestration.searchThreads") { search(it.payload) }
     host.onStream(CONFIG_STREAM) { stream -> subscribeConfig(stream) }
     host.onStream(SHELL) { stream -> subscribeShell(stream) }
     host.onStream(THREAD) { stream -> subscribeThread(stream) }
@@ -172,6 +212,8 @@ class FakeWorld(
         return@synchronized launchError(input, "create-thread", cause("OrchestratorThreadAlreadyExistsError", "Thread $threadId already exists."), "threadIdTaken" to JsonPrimitive(true))
       }
       val world = World(threadId, input.string("projectId")!!, input.string("title")!!)
+      (input["modelSelection"] as? JsonObject)?.let { world.selection = it }
+      input.string("runtimeMode")?.let { world.runtimeMode = it }
       world.sequence = ++sequence
       world.base = world.sequence
       world.updatedAt = now()
@@ -226,7 +268,7 @@ class FakeWorld(
       val assistant = "${world.id}-am-$turn"
       val prompt = PROMPTS[(turn + world.id.length) % PROMPTS.size]
       val answer = answers[(turn * 7 + world.id.length) % answers.size]
-      world.runs += run(run, world.id, turn.toLong(), "completed", at, user, at)
+      world.runs += run(run, world, turn.toLong(), "completed", at, user, at)
       world.messages += message(user, world.id, run, "user", prompt, false, at)
       world.messages += message(assistant, world.id, run, "assistant", answer, false, at)
       world.items += userItem("${world.id}-ui-$turn", world.id, run, user, prompt, world.items.size + 1L, at)
@@ -247,28 +289,86 @@ class FakeWorld(
       request.method == "POST" && request.url.endsWith("/oauth/token") ->
         if (request.headers.none { it.first == "DPoP" }) HttpResponse(401, "")
         else if ("subject_token=$CODE" in request.body.orEmpty() || "subject_token=fake-" in request.body.orEmpty()) {
-          HttpResponse(200, """{"access_token":"fake-${++issued}","token_type":"DPoP","expires_in":3600,"scope":"orchestration"}""")
+          HttpResponse(200, """{"access_token":"fake-${++issued}","token_type":"DPoP","expires_in":3600,"scope":"$scopes"}""")
         } else HttpResponse(401, """{"error":"invalid_grant"}""")
       else -> HttpResponse(404, "")
     }
 
-  fun config(): JsonObject =
-    obj(
+  private fun updateFavorites(payload: JsonObject): Reply = synchronized(this) {
+    val patch = payload.getValue("patch") as JsonObject
+    if (!ignoreFavorites && !legacyTools) {
+      val initial = (patch["migrateModelPreferences"] as? JsonObject)?.get("favorites") as? JsonArray
+      val changed = (favorites ?: initial).orEmpty().toMutableList()
+      for (item in patch["setModelFavorites"] as JsonArray) {
+        val entry = item as JsonObject
+        val model = JsonObject(entry - "favorite")
+        changed.remove(model)
+        if ((entry["favorite"] as JsonPrimitive).booleanOrNull == true) changed.add(model)
+      }
+      favorites = JsonArray(changed)
+    }
+    Reply.Success(config().getValue("settings"))
+  }
+
+  private fun preview(payload: JsonObject): Reply {
+    val kind = payload.getValue("sourceKind")
+    val deferred = !legacyTools && (payload["metadataOnly"] as? JsonPrimitive)?.booleanOrNull == true
+    val file = obj("path" to str("demo.txt"), "previousPath" to JsonNull, "changeType" to str("change"), "additions" to JsonPrimitive(1), "deletions" to JsonPrimitive(1), "fingerprint" to str("demo"))
+    val source = obj("id" to kind, "kind" to kind, "title" to str("Changes"), "baseRef" to str("main"), "headRef" to str("HEAD"),
+      "diff" to str(if (deferred) "" else diffText), "diffHash" to str(diffText.hashCode().toString()), "truncated" to JsonPrimitive(false))
+    val result = if (legacyTools) source else JsonObject(source + mapOf("files" to JsonArray(listOf(file)), "patchesDeferred" to JsonPrimitive(deferred)))
+    return Reply.Success(obj("cwd" to payload.getValue("cwd"), "generatedAt" to str(BASE_TIME), "sources" to JsonArray(listOf(result))))
+  }
+
+  private fun search(payload: JsonObject): Reply = synchronized(this) {
+    val query = payload.string("query")!!
+    val projects = payload["projectIds"] as? JsonArray
+    val titles = (payload["titlesOnly"] as? JsonPrimitive)?.booleanOrNull == true
+    val limit = (payload["limit"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 50
+    val rows = ArrayList<JsonObject>()
+    val matches = ArrayList<JsonObject>()
+    for (world in threads.values) {
+      if (rows.size >= limit || matches.size >= limit) break
+      if (world.archivedAt != null || world.id in unreadable || projects != null && str(world.projectId) !in projects) continue
+      val message = if (titles) null else world.messages.lastOrNull { it.string("text")?.contains(query, ignoreCase = true) == true }
+      if (message == null && !world.title.contains(query, ignoreCase = true)) continue
+      if (olderBefore == null || world.olderThan(payload.string("olderSettledBefore"))) rows += shellThread(world)
+      if (message != null) {
+        val match = obj("threadId" to str(world.id), "projectId" to str(world.projectId), "source" to message.getValue("role"),
+          "snippet" to str(message.string("text").orEmpty().take(240)), "messageCreatedAt" to message.getValue("createdAt"))
+        matches += if (legacyTools) match else JsonObject(match + mapOf("messageId" to message.getValue("id"), "quality" to JsonPrimitive(0.8), "hits" to JsonPrimitive(1)))
+      }
+    }
+    val reply = obj("matches" to JsonArray(matches))
+    Reply.Success(if (legacyTools) reply else JsonObject(reply + mapOf("threads" to JsonArray(rows), "snapshotSequence" to JsonPrimitive(sequence))))
+  }
+
+  fun config(): JsonObject {
+    val main = model("gpt-5.4", "GPT-5.4", isDefault = true)
+    val capabilities = codexCapabilities?.takeUnless { legacyTools }
+    val models = listOf(
+      if (capabilities == null) main else JsonObject(main + ("capabilities" to capabilities)),
+      model("gpt-5.3", "GPT-5.3", isDefault = false),
+    )
+    val codex = provider("codex", "codex", "Codex", enabled = true, models = models)
+    val usage = codexUsage?.takeUnless { legacyTools }
+    val config = obj(
       "environment" to
         obj(
           "environmentId" to str(environment), "label" to str(label), "serverVersion" to str("0.9.0"), "databaseMigration" to JsonPrimitive(31),
-          "capabilities" to obj("threadForceStop" to JsonPrimitive(true), "threadSnooze" to JsonPrimitive(true), "attachmentUploads" to JsonPrimitive(attachments.enabled), "commandOutputStreaming" to JsonPrimitive(streamsCommandOutput)),
+          "capabilities" to obj("shellOlderSettled" to JsonPrimitive(!legacyTools), "threadForceStop" to JsonPrimitive(true), "threadSnooze" to JsonPrimitive(true), "attachmentUploads" to JsonPrimitive(attachments.enabled), "commandOutputStreaming" to JsonPrimitive(streamsCommandOutput)),
         ),
       "homeDirectory" to str("/Users/fake"),
       "providers" to
         JsonArray(
           listOf(
-            provider("codex", "codex", "Codex", enabled = true, models = listOf(model("gpt-5.4", "GPT-5.4", isDefault = true), model("gpt-5.3", "GPT-5.3", isDefault = false))),
+            if (usage == null) codex else JsonObject(codex + ("usageLimits" to usage)),
             provider("claude", "claudeAgent", "Claude", enabled = false, models = listOf(model("opus", "Opus", isDefault = false))),
           )
         ),
       "settings" to
         obj(
+          "favorites" to (favorites ?: JsonNull),
           "defaultModelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
           "defaultRuntimeMode" to str("full-access"),
           "defaultThreadEnvMode" to str(if (startsInWorktree) "worktree" else "local"),
@@ -277,6 +377,10 @@ class FakeWorld(
       "threadResumeCompletionMarker" to JsonPrimitive(true),
       "shellResumeCompletionMarker" to JsonPrimitive(true),
     )
+
+    val profiles = modelCapabilityProfiles?.takeUnless { legacyTools } ?: return config
+    return JsonObject(config + ("modelCapabilityProfiles" to profiles))
+  }
 
   fun subscribeConfig(stream: HostStream, cfg: JsonObject = config()) {
     val known = stream.request.payload.string("knownConfigDigest")
@@ -382,6 +486,16 @@ class FakeWorld(
         "thread.user-input.dismiss" -> answered(world, command.string("requestId") ?: return)
         "prepared-run.retry" -> prepare(world, command.string("runId") ?: return, error = null)
         "runtime-request.respond" -> answered(world, command.string("requestId") ?: return)
+        "thread.model-selection.set" -> {
+          world.selection = command["modelSelection"] as JsonObject
+          record(world, "thread.model-selection-updated", threadRecord(world))
+          shellChanged(world)
+        }
+        "thread.runtime-mode.set" -> {
+          world.runtimeMode = command.string("runtimeMode")!!
+          record(world, "thread.runtime-mode-updated", threadRecord(world))
+          shellChanged(world)
+        }
         "thread.visit" -> {
           val at = command.string("visitedAt") ?: return
           if (world.lastVisitedAt.let { it != null && Instant.parse(it) >= Instant.parse(at) }) return
@@ -621,7 +735,7 @@ class FakeWorld(
     val at = now()
     val run = "${world.id}-run-$turn"
     world.askedAt = at
-    record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, userMessage, null))
+    record(world, "run.created", run(run, world, turn.toLong(), "running", at, userMessage, null))
     record(world, "message.updated", message(userMessage, world.id, run, "user", prompt, false, at, images))
     answer(world, turn, run, userMessage, prompt, images, "turn_start", at)
   }
@@ -631,7 +745,7 @@ class FakeWorld(
     val at = now()
     val run = "${world.id}-run-$turn"
     val queued = mapOf("startedAt" to JsonNull, "queuePosition" to JsonPrimitive(position), "queueHeld" to JsonPrimitive(held))
-    record(world, "run.created", JsonObject(run(run, world.id, turn.toLong(), "queued", at, userMessage, null) + queued))
+    record(world, "run.created", JsonObject(run(run, world, turn.toLong(), "queued", at, userMessage, null) + queued))
     record(world, "message.updated", JsonObject(message(userMessage, world.id, run, "user", prompt, false, at, images) + author))
     return run
   }
@@ -711,7 +825,7 @@ class FakeWorld(
       val run = "${world.id}-run-$turn"
       val at = now()
       world.unlisted += run
-      record(world, "run.created", run(run, world.id, turn.toLong(), "completed", at, "${world.id}-um-$turn", at))
+      record(world, "run.created", run(run, world, turn.toLong(), "completed", at, "${world.id}-um-$turn", at))
       shellChanged(world)
     }
 
@@ -806,7 +920,7 @@ class FakeWorld(
         record(world, "turn-item.updated", JsonObject(marker + mapOf("status" to str("cancelled"), "updatedAt" to str(at))))
       }
     }
-    val prepared = run(run, world.id, ordinal, if (error == null) "preparing" else "failed", at, "${world.id}-um-$ordinal", at.takeIf { error != null })
+    val prepared = run(run, world, ordinal, if (error == null) "preparing" else "failed", at, "${world.id}-um-$ordinal", at.takeIf { error != null })
     val strategy = obj("type" to str("worktree"), "baseRef" to str("main"))
     record(world, if (held == null) "run.created" else "run.updated", JsonObject(prepared + mapOf("startedAt" to JsonNull, "workspacePreparation" to strategy)))
     val item = "${world.id}-se-$ordinal"
@@ -852,7 +966,7 @@ class FakeWorld(
     val at = now()
     val run = "${world.id}-run-$turn"
     world.activeRun = run
-    record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, "${world.id}-um-$turn", null))
+    record(world, "run.created", run(run, world, turn.toLong(), "running", at, "${world.id}-um-$turn", null))
     return run to at
   }
 
@@ -973,7 +1087,7 @@ class FakeWorld(
     val done = now()
     record(world, "message.updated", message(assistant, world.id, run, "assistant", text, false, at))
     record(world, "turn-item.updated", assistantItem(item, world.id, run, assistant, text, ordinal, at, streaming = false))
-    record(world, "run.updated", run(run, world.id, turn.toLong(), status, at, userMessage, done))
+    record(world, "run.updated", run(run, world, turn.toLong(), status, at, userMessage, done))
     world.activeRun = null
     world.updatedAt = done
     world.lastText = text
@@ -1014,14 +1128,40 @@ class FakeWorld(
     for (stream in shellStreams) stream.emit(listOf(update))
   }
 
-  private fun shellSnapshot(): JsonObject =
-    obj(
+  fun renameProject(id: String, title: String) = synchronized(this) {
+    val event = obj("kind" to str("project.updated"), "sequence" to JsonPrimitive(++sequence), "project" to project(id, title))
+    for (stream in shellStreams) if (stream.open) stream.emit(event)
+  }
+
+  fun removeFromShell(id: String) = synchronized(this) {
+    val event = threadRemoved(id, ++sequence)
+    for (stream in shellStreams) if (stream.open) stream.emit(event)
+  }
+
+  fun archiveDetail(id: String) = synchronized(this) {
+    val world = threads.getValue(id)
+    world.archivedAt = now()
+    record(world, "thread.archived", threadRecord(world))
+  }
+
+  private fun World.olderThan(before: String?): Boolean =
+    before != null && place.settledOverride == "settled" && place.settledAt?.let { Instant.parse(it) < Instant.parse(before) } == true
+
+  private fun shellSnapshot(): JsonObject {
+    val before = olderBefore
+    val snapshot = obj(
       "schemaVersion" to JsonPrimitive(2),
       "snapshotSequence" to JsonPrimitive(sequence),
-      "threads" to JsonArray(threads.values.filter { it.archivedAt == null }.map(::shellThread)),
+      "threads" to JsonArray(threads.values.filter { it.archivedAt == null && !it.olderThan(before) }.map(::shellThread)),
       "archivedThreads" to JsonArray(emptyList()),
       "projects" to JsonArray(listOf(project("project-app", "Android app"), project("project-site", "Marketing site"))),
     )
+    if (before == null) return snapshot
+    val counts = threads.values.filter { it.archivedAt == null && it.olderThan(before) }.groupingBy { it.projectId }.eachCount()
+    val entries = counts.map { (id, count) -> obj("projectId" to str(id), "count" to JsonPrimitive(count)) }
+    val older = obj("before" to str(before), "asOfSequence" to JsonPrimitive(sequence), "counts" to JsonArray(entries))
+    return JsonObject(snapshot + ("olderSettled" to older))
+  }
 
   private fun threadUpdated(world: World, at: Long): JsonObject =
     obj("kind" to str("thread.updated"), "sequence" to JsonPrimitive(at), "location" to str(if (world.archivedAt == null) "active" else "archive"), "thread" to shellThread(world))
@@ -1069,10 +1209,10 @@ class FakeWorld(
     val running = world.activeRun != null || preparing != null
     return obj(
       "createdBy" to str(if (world.parent == null) "user" else "agent"), "creationSource" to str(if (world.byProvider) "provider" else if (world.parent != null) "mcp" else "mobile"), "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title),
-      "providerInstanceId" to str("codex"), "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
-      "runtimeMode" to str("full-access"), "interactionMode" to str("default"), "branch" to str("main"), "worktreePath" to (world.worktree?.let(::str) ?: JsonNull),
+      "providerInstanceId" to world.selection.getValue("instanceId"), "modelSelection" to world.selection,
+      "runtimeMode" to str(world.runtimeMode), "interactionMode" to str("default"), "branch" to str("main"), "worktreePath" to (world.worktree?.let(::str) ?: JsonNull),
       "lineage" to lineage(world),
-      "forkedFrom" to JsonNull, "activeProviderThreadId" to JsonNull,
+      "forkedFrom" to JsonNull, "activeProviderThreadId" to (providerThreadId?.let(::str) ?: JsonNull),
       "latestRunId" to (latest?.get("id") ?: JsonNull),
       "latestRunRequestedAt" to str(world.updatedAt), "latestRunStartedAt" to str(world.updatedAt),
       "latestRunCompletedAt" to if (running || queued) JsonNull else str(world.updatedAt),
@@ -1112,11 +1252,11 @@ class FakeWorld(
 
   private fun threadRecord(world: World): JsonObject =
     obj(
-      "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title), "providerInstanceId" to str("codex"),
-      "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")), "runtimeMode" to str("full-access"), "interactionMode" to str("default"),
-      "branch" to str("main"), "worktreePath" to (world.worktree?.let(::str) ?: JsonNull), "activeProviderThreadId" to JsonNull,
+      "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title), "providerInstanceId" to world.selection.getValue("instanceId"),
+      "modelSelection" to world.selection, "runtimeMode" to str(world.runtimeMode), "interactionMode" to str("default"),
+      "branch" to str("main"), "worktreePath" to (world.worktree?.let(::str) ?: JsonNull), "activeProviderThreadId" to (providerThreadId?.let(::str) ?: JsonNull),
       "lineage" to lineage(world),
-      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
+      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to orNull(world.archivedAt), "settledAt" to orNull(world.place.settledAt), "settledOverride" to orNull(world.place.settledOverride),
       "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
       "guestShare" to (world.guestLinkUntil?.let { obj("id" to str("share-1"), "host" to str("guest.t3.local"), "createdAt" to str(BASE_TIME), "expiresAt" to str(it), "guestName" to JsonNull, "messages" to EMPTY) } ?: JsonNull),
     )
@@ -1216,10 +1356,10 @@ class FakeWorld(
         "scripts" to EMPTY, "createdAt" to str(BASE_TIME), "updatedAt" to str(BASE_TIME),
       )
 
-    private fun run(id: String, thread: String, ordinal: Long, status: String, at: String, userMessage: String, completedAt: String?) =
+    private fun run(id: String, world: World, ordinal: Long, status: String, at: String, userMessage: String, completedAt: String?) =
       obj(
-        "id" to str(id), "threadId" to str(thread), "ordinal" to JsonPrimitive(ordinal), "status" to str(status), "userMessageId" to str(userMessage),
-        "providerInstanceId" to str("codex"), "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
+        "id" to str(id), "threadId" to str(world.id), "ordinal" to JsonPrimitive(ordinal), "status" to str(status), "userMessageId" to str(userMessage),
+        "providerInstanceId" to world.selection.getValue("instanceId"), "modelSelection" to world.selection,
         "requestedAt" to str(at), "startedAt" to str(at), "completedAt" to (completedAt?.let(::str) ?: JsonNull),
       )
 

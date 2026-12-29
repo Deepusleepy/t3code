@@ -1,5 +1,8 @@
 package dev.deepu.fast.core.wire
 
+import dev.deepu.fast.core.domain.ModelOption
+import dev.deepu.fast.core.domain.ModelSelection
+import dev.deepu.fast.core.domain.modelOptions
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
@@ -107,6 +110,8 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val latestRunStartedAt = key("latestRunStartedAt")
   val latestRunCompletedAt = key("latestRunCompletedAt")
   val latestRunQuiet = key("latestRunQuiet")
+  val lastResultAt = key("lastResultAt")
+  val latestRunPermissionDenied = key("latestRunPermissionDenied")
   val activityRunStartedAt = key("activityRunStartedAt")
   val lastError = key("lastError")
   val lastErrorClass = key("lastErrorClass")
@@ -188,6 +193,8 @@ internal object ProjectKeys : KeyTable("project") {
   val id = required("id")
   val title = required("title")
   val workspaceRoot = required("workspaceRoot")
+  val defaultModelSelection = time("defaultModelSelection")
+  val defaultThreadEnvMode = key("defaultThreadEnvMode")
   val repositoryIdentity = key("repositoryIdentity")
   val createdAt = time("createdAt")
   val updatedAt = time("updatedAt")
@@ -195,7 +202,7 @@ internal object ProjectKeys : KeyTable("project") {
 
   init {
     skip(
-      "autoPull", "defaultModelSelection", "defaultThreadEnvMode", "faviconPath", "hasCustomTitle", "pinnedAt",
+      "autoPull", "faviconPath", "hasCustomTitle", "pinnedAt",
       "projectIcon", "scripts", "trackedFolders",
     )
   }
@@ -446,17 +453,31 @@ class ShellStreamCodec {
     }
   }
 
+  internal fun searchRows(text: String): List<ThreadSummary> = whole(text, 0, text.length) { r ->
+    r.beginArray()
+    buildList {
+      while (r.nextElement()) {
+        if (size >= 500) r.fail("too many search rows")
+        add(thread(false).summary(false))
+      }
+    }
+  }
+
   private fun project(): Project {
     val r = reader
     var id = ""
     var title = ""
     var workspaceRoot = ""
     var identity: RawJson? = null
+    var defaultModel: ModelSelection? = null
+    var defaultEnv: String? = null
     var createdAt = Timestamp.None
     var updatedAt = Timestamp.None
     var archivedAt = Timestamp.None
     r.readMembers(ProjectKeys) { key ->
       when (key) {
+        ProjectKeys.defaultModelSelection -> defaultModel = if (r.readNull()) null else records.selection(internedOrNull)
+        ProjectKeys.defaultThreadEnvMode -> defaultEnv = r.readStringOrNull()
         ProjectKeys.id -> id = interned() ?: r.fail("null project id")
         ProjectKeys.title -> title = r.readString()
         ProjectKeys.workspaceRoot -> workspaceRoot = interned() ?: r.fail("null workspace root")
@@ -466,7 +487,7 @@ class ShellStreamCodec {
         ProjectKeys.archivedAt -> archivedAt = r.readTimestamp()
       }
     }
-    return Project(ProjectId(id), title, workspaceRoot, identity, createdAt, updatedAt.orElse(createdAt), archivedAt)
+    return Project(ProjectId(id), title, workspaceRoot, identity, createdAt, updatedAt.orElse(createdAt), archivedAt, defaultModel, defaultEnv)
   }
 
   private inner class Row : ThreadPatch {
@@ -490,6 +511,8 @@ class ShellStreamCodec {
     var latestRunStartedAt: Timestamp = Timestamp.None
     var latestRunCompletedAt: Timestamp = Timestamp.None
     var latestRunQuiet: Boolean = false
+    var lastResultAt = Timestamp.None
+    var latestRunPermissionDenied: Boolean? = null
     var activityRunStartedAt: Timestamp = Timestamp.None
     var activityLive: Boolean? = null
     var createdByProvider = false
@@ -516,6 +539,7 @@ class ShellStreamCodec {
     var deletedAt: Timestamp = Timestamp.None
     var delegatedFrom: Boolean = false
     var model: String? = null
+    var options: List<ModelOption>? = null
     var backgroundTasks: List<BackgroundTask> = emptyList()
     var backgroundTaskNeedsUser = false
     var backgroundTaskNeedsUserAt: Timestamp = Timestamp.None
@@ -542,6 +566,8 @@ class ShellStreamCodec {
       latestRunStartedAt = Timestamp.None
       latestRunCompletedAt = Timestamp.None
       latestRunQuiet = false
+      lastResultAt = Timestamp.None
+      latestRunPermissionDenied = null
       activityRunStartedAt = Timestamp.None
       activityLive = null
       createdByProvider = false
@@ -568,6 +594,7 @@ class ShellStreamCodec {
       deletedAt = Timestamp.None
       delegatedFrom = false
       model = null
+      options = null
       backgroundTasks = emptyList()
       backgroundTaskNeedsUser = false
       backgroundTaskNeedsUserAt = Timestamp.None
@@ -586,6 +613,9 @@ class ShellStreamCodec {
         title = title ?: records.missing("thread.title"),
         providerInstanceId = if (has(ShellThreadKeys.providerInstanceId)) providerInstanceId else selectionInstanceId,
         model = model,
+        options = options,
+        selectionInstanceId = selectionInstanceId,
+        lastVisitedAtKnown = has(ShellThreadKeys.lastVisitedAt) || compact,
         runtimeMode = runtimeMode,
         interactionMode = interactionMode,
         branch = branch,
@@ -600,6 +630,8 @@ class ShellStreamCodec {
         latestRunCompletedAt = latestRunCompletedAt,
         latestRunCompletedAtKnown = has(ShellThreadKeys.latestRunCompletedAt) || compact,
         latestRunQuiet = latestRunQuiet,
+        lastResultAt = lastResultAt,
+        latestRunPermissionDenied = latestRunPermissionDenied,
         activityRunStartedAt = activityRunStartedAt,
         activityLive = activityLive,
         lastError = lastError,
@@ -640,6 +672,9 @@ class ShellStreamCodec {
         title = title?.takeIf { has(ShellThreadKeys.title) } ?: base.title,
         lineage = lineage?.takeIf { has(ShellThreadKeys.lineage) }?.rootedAt(patchOf) ?: base.lineage,
         providerInstanceId = if (has(ShellThreadKeys.providerInstanceId)) providerInstanceId else base.providerInstanceId,
+        options = if (has(ShellThreadKeys.modelSelection)) options else base.options,
+        selectionInstanceId = if (has(ShellThreadKeys.modelSelection)) selectionInstanceId else base.selectionInstanceId,
+        lastVisitedAtKnown = has(ShellThreadKeys.lastVisitedAt) || base.lastVisitedAtKnown,
         model = if (has(ShellThreadKeys.modelSelection)) model else base.model,
         runtimeMode = if (has(ShellThreadKeys.runtimeMode)) runtimeMode else base.runtimeMode,
         interactionMode = if (has(ShellThreadKeys.interactionMode)) interactionMode else base.interactionMode,
@@ -652,6 +687,8 @@ class ShellStreamCodec {
         latestRunRequestedAt = if (has(ShellThreadKeys.latestRunRequestedAt)) latestRunRequestedAt else base.latestRunRequestedAt,
         latestRunStartedAt = if (has(ShellThreadKeys.latestRunStartedAt)) latestRunStartedAt else base.latestRunStartedAt,
         latestRunCompletedAt = if (has(ShellThreadKeys.latestRunCompletedAt)) latestRunCompletedAt else base.latestRunCompletedAt,
+        lastResultAt = if (has(ShellThreadKeys.lastResultAt)) lastResultAt else base.lastResultAt,
+        latestRunPermissionDenied = if (has(ShellThreadKeys.latestRunPermissionDenied)) latestRunPermissionDenied else base.latestRunPermissionDenied,
         latestRunQuiet = if (has(ShellThreadKeys.latestRunQuiet)) latestRunQuiet else base.latestRunQuiet,
         activityRunStartedAt = if (has(ShellThreadKeys.activityRunStartedAt)) activityRunStartedAt else base.activityRunStartedAt,
         activityLive = if (has(ShellThreadKeys.activityRunStatus)) activityLive else base.activityLive,
@@ -722,6 +759,8 @@ class ShellStreamCodec {
         ShellThreadKeys.latestRunRequestedAt -> row.latestRunRequestedAt = r.readTimestamp()
         ShellThreadKeys.latestRunStartedAt -> row.latestRunStartedAt = r.readTimestamp()
         ShellThreadKeys.latestRunCompletedAt -> row.latestRunCompletedAt = r.readTimestamp()
+        ShellThreadKeys.lastResultAt -> row.lastResultAt = r.readTimestamp()
+        ShellThreadKeys.latestRunPermissionDenied -> row.latestRunPermissionDenied = if (r.readNull()) null else r.readBoolean()
         ShellThreadKeys.latestRunQuiet -> row.latestRunQuiet = r.readBoolean()
         ShellThreadKeys.activityRunStartedAt -> row.activityRunStartedAt = r.readTimestamp()
         ShellThreadKeys.lastError -> row.lastError = r.readStringOrNull()
@@ -757,14 +796,19 @@ class ShellStreamCodec {
   private fun modelSelection(row: Row) {
     val r = reader
     row.model = null
+    row.options = null
+    var legacy: String? = null
     row.selectionInstanceId = null
     if (r.readNull()) return
     r.readMembers(ModelSelectionKeys) { key ->
       when (key) {
         ModelSelectionKeys.instanceId -> row.selectionInstanceId = interned()
+        ModelSelectionKeys.provider -> legacy = interned()
+        ModelSelectionKeys.options -> row.options = r.modelOptions()
         ModelSelectionKeys.model -> row.model = interned()
       }
     }
+    if (row.selectionInstanceId == null) row.selectionInstanceId = legacy
   }
 
   private fun pendingRequest(): PendingRequest? {
@@ -828,7 +872,7 @@ class ShellStreamCodec {
       val ownThread = childThread != null
       if (id.startsWith(PULL_REQUEST_WATCH)) kind = BackgroundKind.PullRequestWatch
       val label = (description?.ifBlank { null } ?: command)?.trim()?.take(ThreadSummary.PREVIEW_LIMIT)?.ifEmpty { null }
-      (tasks ?: ArrayList<BackgroundTask>().also { tasks = it }).add(BackgroundTask(id, kind, label, childThread?.let(::ThreadId), needsUser))
+      (tasks ?: ArrayList<BackgroundTask>().also { tasks = it }).add(BackgroundTask(id, kind, label, childThread?.let(::ThreadId), needsUser, needsUserAt))
       if (awaited || !(leftRunning || ownThread)) row.backgroundTaskHolds = true
       if (needsUser) {
         row.backgroundTaskNeedsUser = true

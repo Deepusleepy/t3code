@@ -491,8 +491,8 @@ internal class ThreadOwner(
       if (prev.state === nextState && prev.source == nextSource && prev.freshness == nextFreshness && prev.controls === controls.outcomes && prev.currentOn == subscription.currentOn) {
         if (presentChanges == Changes.Freshness) presentChanges = Changes.None
       } else {
-        if (prev.freshness != nextFreshness) presenter?.invalidate()
-        published.value = ThreadView(++revision, nextState, nextSource, nextFreshness, controls.outcomes, subscription.currentOn)
+        if (prev.freshness != nextFreshness || prev.currentOn != subscription.currentOn) presenter?.invalidate()
+        published.value = ThreadView(++revision, nextState, nextSource, nextFreshness, controls.outcomes, subscription.currentOn, subscription.confirmedSession.takeIf { nextFreshness == Freshness.Current })
       }
       if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
     }

@@ -1,5 +1,7 @@
 package dev.deepu.fast.core.engine.blob
 
+import dev.deepu.fast.core.domain.decodeOptions
+import dev.deepu.fast.core.domain.encodeOptions
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
@@ -138,6 +140,7 @@ internal object ThreadBlob {
     }
     out.long(state.watermark)
     out.long(state.cursor.value)
+    out.long(state.detailsRevision.value)
   }
 
   fun read(input: In): ThreadState {
@@ -179,6 +182,7 @@ internal object ThreadBlob {
       timeline = Timeline(olderCursor, LoadState.Idle, pages, gap),
       watermark = watermark,
       cursor = cursor,
+      detailsRevision = Seq(input.long()),
     )
   }
 
@@ -201,6 +205,8 @@ internal object ThreadBlob {
     out.str(meta.title)
     out.id(meta.providerInstanceId)
     out.id(meta.model)
+    out.optId(meta.selectionInstanceId)
+    out.opt(meta.options?.encodeOptions())
     out.code(StoredCodes.runtimeMode, meta.runtimeMode)
     out.code(StoredCodes.interactionMode, meta.interactionMode)
     out.opt(meta.branch)
@@ -224,6 +230,8 @@ internal object ThreadBlob {
       title = input.str(),
       providerInstanceId = input.id(),
       model = input.id(),
+      selectionInstanceId = input.optId(),
+      options = decodeOptions(input.opt()),
       runtimeMode = input.code(StoredCodes.runtimeMode),
       interactionMode = input.code(StoredCodes.interactionMode),
       branch = input.opt(),

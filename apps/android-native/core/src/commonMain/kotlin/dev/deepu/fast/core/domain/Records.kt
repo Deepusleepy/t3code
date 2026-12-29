@@ -523,4 +523,6 @@ data class ThreadMeta(
   val deletedAt: Timestamp,
   /** When the link that lets a guest into this thread ends. */
   val guestLinkUntil: Timestamp = Timestamp.None,
+  val selectionInstanceId: String? = null,
+  val options: List<ModelOption>? = null,
 )

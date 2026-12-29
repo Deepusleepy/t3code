@@ -94,10 +94,11 @@ data class StoredLaunchDraft(
   val thrown: Boolean,
   val touchedAtMs: Long,
   val images: Int = 0,
+  val options: String? = null,
 )
 
 /** Where the last new thread was made or placed, and the model last picked. The next one starts there. */
-data class StoredLaunchLast(val environment: String?, val project: String?, val scratch: Boolean, val instanceId: String?, val model: String?)
+data class StoredLaunchLast(val environment: String?, val project: String?, val scratch: Boolean, val instanceId: String?, val model: String?, val options: String? = null)
 
 /** What this device stored of one share from another app: its text in [draft], and the images at the places [images] of it. */
 data class StoredShare(val draft: String, val images: Set<Int>)
@@ -255,6 +256,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         Migration(13, manyLaunchDrafts()),
         Migration(14, listOf("ALTER TABLE launch_drafts ADD COLUMN base TEXT")),
         Migration(15, listOf("CREATE TABLE queued_edits(env TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, text TEXT NOT NULL, dropped TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID")),
+        Migration(16, listOf("ALTER TABLE launch_drafts ADD COLUMN options TEXT", "ALTER TABLE launch_last ADD COLUMN options TEXT")),
       )
 
     private const val NEXT_GEN = "next_gen"
@@ -376,7 +378,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       facts = hosts.mapNotNull { (host, facts) -> facts?.let { host.owner.env to it } }.toMap(),
       configCaches = hosts.mapNotNull { (host, _, cache) -> cache?.let { host.owner.env to it } }.toMap(),
       launchDrafts = sql.launchDrafts(),
-      launchLast = sql.queryOne("SELECT env, project, scratch, instance, model FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4)) },
+      launchLast = sql.queryOne("SELECT env, project, scratch, instance, model, options FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4), it.text(5)) },
       threadActions = sql.queryWhole("action", "action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
       queuedEdits =
         sql.queryWhole("env, thread, run, text, dropped", "text, dropped", "queued_edits") {
@@ -435,7 +437,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   internal suspend fun saveLaunchLast(last: StoredLaunchLast) =
-    onStore { exec("INSERT OR REPLACE INTO launch_last(slot, env, project, scratch, instance, model) VALUES (1, ?, ?, ?, ?, ?)", last.environment, last.project, last.scratch, last.instanceId, last.model) }
+    onStore { exec("INSERT OR REPLACE INTO launch_last(slot, env, project, scratch, instance, model, options) VALUES (1, ?, ?, ?, ?, ?, ?)", last.environment, last.project, last.scratch, last.instanceId, last.model, last.options) }
 
   /** Records only that the user threw [draft] away or took that back, and touches nothing else of it. */
   internal suspend fun markThrown(draft: String, thrown: Boolean) = onStore { exec("UPDATE launch_drafts SET thrown = ? WHERE id = ?", thrown, draft) }
@@ -813,14 +815,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft) =
     exec(
-      "INSERT OR REPLACE INTO launch_drafts($LAUNCH_DRAFT_COLUMNS, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO launch_drafts($LAUNCH_DRAFT_COLUMNS, base, options) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       draft.id, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace, draft.text,
-      draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.needsHost, draft.tried, draft.thrown, draft.touchedAtMs, draft.base,
+      draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.needsHost, draft.tried, draft.thrown, draft.touchedAtMs, draft.base, draft.options,
     )
 
   private fun Sql.launchDrafts(): List<StoredLaunchDraft> =
     queryWhole(
-      "$LAUNCH_DRAFT_COLUMNS, base, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id)", "text, sent",
+      "$LAUNCH_DRAFT_COLUMNS, base, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id), options", "text, sent, options",
       "launch_drafts ORDER BY touched_at, id",
     ) { row ->
       StoredLaunchDraft(
@@ -844,6 +846,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         thrown = row.getLong(16) != 0L,
         touchedAtMs = row.getLong(17),
         images = row.getLong(19).toInt(),
+        options = row.text(20),
       )
     }
 

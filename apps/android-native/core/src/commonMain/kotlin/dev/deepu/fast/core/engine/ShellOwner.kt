@@ -80,9 +80,8 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
   var threads = HostThreads(presenter, null, emptySet(), patches, live = false, asks = asks)
     private set
 
-  /** When the host archived each thread that left the list since the last snapshot. */
   @Volatile
-  var archivedAt: Map<String, Timestamp> = emptyMap()
+  var departed: Map<String, Timestamp> = emptyMap()
     private set
 
   private var unsent: Set<String> = emptySet()
@@ -242,34 +241,34 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
     }
   }
 
-  private var pendingArchives: MutableMap<String, Timestamp>? = null
+  private var pendingDepartures: MutableMap<String, Timestamp>? = null
 
   init {
-    subscription.onApplied = ::noteArchived
+    subscription.onApplied = ::noteDeparture
   }
 
-  private fun noteArchived(before: ShellState?, value: ShellStreamValue) {
+  private fun noteDeparture(before: ShellState?, value: ShellStreamValue) {
     when (value) {
-      is ShellStreamValue.Snapshot -> pendingArchives = if (archivedAt.isEmpty()) null else LinkedHashMap()
-      is ShellStreamValue.ThreadUpdated -> noteArchived(value.thread.id.value, value.thread.archivedAt.takeIf { value.location != ShellLocation.Active })
+      is ShellStreamValue.Snapshot -> pendingDepartures = if (departed.isEmpty()) null else LinkedHashMap()
+      is ShellStreamValue.ThreadUpdated -> noteDeparture(value.thread.id.value, value.thread.archivedAt.takeIf { value.location != ShellLocation.Active })
       is ShellStreamValue.ThreadPatched -> {
         val id = value.threadId.value
         if (value.location == ShellLocation.Active) {
-          noteArchived(id, null)
+          noteDeparture(id, null)
         } else {
-          val previous = before?.threads?.get(id)?.archivedAt ?: (pendingArchives ?: archivedAt)[id] ?: Timestamp.None
-          noteArchived(id, value.patch.archivedAtOr(previous))
+          val previous = before?.threads?.get(id)?.archivedAt ?: (pendingDepartures ?: departed)[id] ?: Timestamp.None
+          noteDeparture(id, value.patch.archivedAtOr(previous))
         }
       }
-      is ShellStreamValue.ThreadRemoved -> noteArchived(value.threadId.value, null)
+      is ShellStreamValue.ThreadRemoved -> noteDeparture(value.threadId.value, Timestamp.None.takeIf { before?.olderSettled != null })
       else -> Unit
     }
   }
 
-  private fun noteArchived(id: String, at: Timestamp?) {
-    if ((at == null || !at.isPresent) && id !in (pendingArchives ?: archivedAt)) return
-    val next = pendingArchives ?: archivedAt.toMutableMap().also { pendingArchives = it }
-    if (at != null && at.isPresent) next[id] = at else next.remove(id)
+  private fun noteDeparture(id: String, at: Timestamp?) {
+    if (at == null && id !in (pendingDepartures ?: departed)) return
+    val next = pendingDepartures ?: departed.toMutableMap().also { pendingDepartures = it }
+    if (at != null) next[id] = at else next.remove(id)
   }
 
   private fun touch(held: ShellState, at: Seq, id: String, gone: Boolean) {
@@ -295,8 +294,8 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
 
   override fun turnEnded(changes: Changes, inPlace: Boolean) {
     if (changes.any(Changes.Cleared)) {
-      pendingArchives = null
-      archivedAt = emptyMap()
+      pendingDepartures = null
+      departed = emptyMap()
       paint = null
       stored = null
       unwritten = false
@@ -305,9 +304,9 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
       paged.clear()
       parts.toEngine(EngineMessage.Write(CacheChange.ShellGone(parts.owner, parts.storage.cacheRevisions.next()), Seq.None))
     } else {
-      pendingArchives?.let {
-        archivedAt = it
-        pendingArchives = null
+      pendingDepartures?.let {
+        departed = it
+        pendingDepartures = null
       }
     }
     val live = subscription.state
@@ -331,7 +330,7 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
     var publishedNow = false
     if (!changes.isEmpty || changed) {
       changed = false
-      published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
+      published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, subscription.confirmedSession)
       publishThreads()
       publishedNow = true
     }

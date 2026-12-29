@@ -20,7 +20,7 @@ enum class BackgroundKind {
   PullRequestWatch,
 }
 
-data class BackgroundTask(val id: String, val kind: BackgroundKind, val label: String?, val childThread: ThreadId?, val needsUser: Boolean)
+data class BackgroundTask(val id: String, val kind: BackgroundKind, val label: String?, val childThread: ThreadId?, val needsUser: Boolean, val needsUserAt: Timestamp = Timestamp.None)
 
 data class ThreadSummary(
   val id: ThreadId,
@@ -75,6 +75,11 @@ data class ThreadSummary(
   val delegatedFrom: Boolean = false,
   /** A subagent the provider itself started; it asks on its parent, never on its own. */
   val createdByProvider: Boolean = false,
+  val selectionInstanceId: String? = null,
+  val options: List<ModelOption>? = null,
+  val lastVisitedAtKnown: Boolean = true,
+  val lastResultAt: Timestamp = Timestamp.None,
+  val latestRunPermissionDenied: Boolean? = null,
 ) {
   companion object {
     const val PREVIEW_LIMIT = 240
@@ -96,6 +101,8 @@ data class Project(
   val createdAt: Timestamp,
   val updatedAt: Timestamp,
   val archivedAt: Timestamp = Timestamp.None,
+  val defaultModelSelection: ModelSelection? = null,
+  val defaultThreadEnvMode: String? = null,
 )
 
 /** Keyset position in the settled list: (settledAt, threadId). */

@@ -2,6 +2,7 @@ package dev.deepu.fast.core.wire
 
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.OptIn
+import dev.deepu.fast.core.domain.decodeOptions
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
@@ -91,6 +92,29 @@ class ShellDialectTest {
     assertEquals(ShellStreamValue.SnapshotRequired, shellValues("shell/snapshot-required").single())
     assertEquals(2, shellValues("shell/empty-baseline").size)
     assertEquals(3, assertIs<ShellStreamValue.Snapshot>(shellValues("shell/two-projects-same-titles").first()).threads.size)
+  }
+
+  @Test
+  fun modelPatchRetainsOmittedSelectionAndClearsExplicitNull() {
+    val base = assertIs<ShellStreamValue.Snapshot>(decode("dialect/shell-all")).threads["t3"]!!
+    assertEquals(decodeOptions("""{"reasoningEffort":"high"}"""), base.options)
+    fun patch(fields: String) = assertIs<ShellStreamValue.ThreadPatched>(
+      ShellStreamCodec().decode("""{"kind":"thread.patched","location":"active","threadId":"t3","sequence":51,"patch":{$fields}}""")
+    ).patch
+    val pick = patch(""""modelSelection":{"provider":"older","model":"next","options":{" fast ":false,"mode":" high ","unknown":42}}""").applyTo(base)
+    assertEquals("older", pick.selectionInstanceId)
+    assertEquals(decodeOptions("""[{"id":"fast","value":false},{"id":"mode","value":"high"}]"""), pick.options)
+    assertEquals(pick.options, patch(""""title":"Changed"""").applyTo(pick).options)
+    val cleared = patch(""""modelSelection":null""").applyTo(pick)
+    assertNull(cleared.options)
+    assertNull(cleared.selectionInstanceId)
+    assertNull(cleared.model)
+    val result = patch(""""lastResultAt":"2026-12-15T00:00:00.000Z","latestRunPermissionDenied":true""").applyTo(base)
+    assertTrue(result.lastResultAt.isPresent)
+    assertEquals(true, result.latestRunPermissionDenied)
+    val reset = patch(""""lastResultAt":null,"latestRunPermissionDenied":null""").applyTo(result)
+    assertFalse(reset.lastResultAt.isPresent)
+    assertNull(reset.latestRunPermissionDenied)
   }
 
   @Test

@@ -7,6 +7,7 @@ type Module = Record<string, any>;
 const fromContractsPackage = (specifier: string): Promise<Module> => import(specifier);
 const Schema = await fromContractsPackage("effect/Schema");
 const { isStreamSchema } = await fromContractsPackage("effect/rpc/RpcSchema");
+const { ModelCapabilityProfiles } = await fromContractsPackage("./src/model.ts");
 const { WsRpcGroup } = await fromContractsPackage("./src/rpc.ts");
 type Codec = any;
 
@@ -95,7 +96,10 @@ function classify(
   if (known.every(isMap)) {
     const values = known.flatMap((node) => variants(doc, node.additionalProperties));
     const usable = values.filter((value) => !isNull(value) && !isUnknown(value));
-    return { shape: { k: "map", value: classify(doc, { anyOf: usable }, path + "{}").shape }, nullable };
+    return {
+      shape: { k: "map", value: classify(doc, { anyOf: usable }, path + "{}").shape },
+      nullable,
+    };
   }
   if (known.every((node) => node.type === "array")) {
     const items = known.flatMap((node) => variants(doc, node.items));
@@ -181,6 +185,7 @@ function build(
     const holders = nodes.filter((node) => key in node.properties);
     if (holders.length === 0) fail(at + ": no such field upstream");
     const required =
+      !pick.optional?.includes(at) &&
       holders.length === nodes.length &&
       holders.every((node) => (node.required ?? []).includes(key));
     const { shape, nullable } = classify(
@@ -302,7 +307,9 @@ const optionalList = (field: Field) =>
 const emptyOf = (field: Field) => (field.shape.k === "map" ? "emptyMap()" : "emptyList()");
 const heldType = (field: Field) => (field.present ? "Present<" + field.type + ">" : field.type);
 const kotlinType = (field: Field) =>
-  optionalList(field) ? field.type : heldType(field) + (field.required && !field.nullable ? "" : "?");
+  optionalList(field)
+    ? field.type
+    : heldType(field) + (field.required && !field.nullable ? "" : "?");
 const defaultOf = (field: Field) =>
   optionalList(field) ? " = " + emptyOf(field) : field.required && !field.nullable ? "" : " = null";
 
@@ -338,7 +345,9 @@ function readExpr(shape: Shape, type: string, item?: string): string {
       const inner = shape.value;
       if (inner.k === "object")
         return (
-          "r.readMap { name -> if (r.isObject()) put(name, " + item + ".read(r)) else r.skipValue() }"
+          "r.readMap { name -> if (r.isObject()) put(name, " +
+          item +
+          ".read(r)) else r.skipValue() }"
         );
       if (inner.k === "enum")
         return (
@@ -456,8 +465,8 @@ function emitReader(def: Def): string {
       : field.present
         ? "Present(if (r.readNull()) null else " + read + ")"
         : field.required && !field.nullable
-        ? read
-        : "if (r.readNull()) null else " + read;
+          ? read
+          : "if (r.readNull()) null else " + read;
     lines.push("          " + index + " -> " + field.name + " = " + guarded);
   });
   lines.push("          else -> r.skipValue()");
@@ -603,7 +612,14 @@ function encode(schema: Codec, seed: unknown): any {
 
 const roots = new Map<string, { def: Def; schema: Codec; side: string; full: any }>();
 for (const [name, pick] of Object.entries<any>(types)) {
-  const schema = schemaOf(pick.schema[0], pick.schema[1]);
+  const rpcSchema = schemaOf(pick.schema[0], pick.schema[1]);
+  const schema =
+    name === "UsageConfig"
+      ? rpcSchema.mapFields((fields: object) => ({
+          ...fields,
+          modelCapabilityProfiles: Schema.optionalKey(ModelCapabilityProfiles),
+        }))
+      : rpcSchema;
   const doc: any = Schema.toJsonSchemaDocument(Schema.toCodecJson(schema));
   let nodes = variants(doc, doc.schema).filter(isObject);
   const constants: [string, string][] = [];
@@ -626,6 +642,7 @@ for (const [name, pick] of Object.entries<any>(types)) {
     typeof pick.seed === "string"
       ? (seeds[pick.seed] ?? fail(name + ": no seed " + pick.seed))
       : pick.seed;
+  for (const example of pick.examples ?? []) encode(schema, project(encode(schema, example), def));
   roots.set(name, { def, schema, side: pick.schema[1], full: encode(schema, seed) });
 }
 
@@ -659,7 +676,11 @@ const rpcLines = Object.entries<any>(rpcs).flatMap(([name, rpc]) => {
   const payload = rpc.payload
     ? (defs.get(rpc.payload) ?? fail(name + ": no type " + rpc.payload))
     : null;
-  const success = defs.get(rpc.success) ?? fail(name + ": no type " + rpc.success);
+  if (!payload) encode(schemaOf(rpc.tag, "payload"), {});
+  const read =
+    rpc.success === "raw"
+      ? "JsonReader::readRaw"
+      : (defs.get(rpc.success) ?? fail(name + ": no type " + rpc.success)).name + "::read";
   if (payload && roots.get(payload.name)?.side !== "payload")
     fail(name + ": " + payload.name + " is not a payload");
   const isCommand = payload?.fields.some((field) => field.key === "commandId") ?? false;
@@ -676,8 +697,8 @@ const rpcLines = Object.entries<any>(rpcs).flatMap(([name, rpc]) => {
       '", ' +
       write +
       ", " +
-      success.name +
-      "::read) }",
+      read +
+      ") }",
   ];
 });
 
@@ -687,7 +708,9 @@ const idImports = (text: string) =>
     .filter((id) => new RegExp("\\b" + id + "\\b").test(text))
     .map((id) => "import dev.deepu.fast.core." + id);
 const defsText = [...defs.values()].map(emitDef).join("\n");
-const usesMaps = [...defs.values()].some((def) => def.fields.some((field) => field.shape.k === "map"));
+const usesMaps = [...defs.values()].some((def) =>
+  def.fields.some((field) => field.shape.k === "map"),
+);
 const usesPresent = [...defs.values()].some((def) => def.fields.some((field) => field.present));
 const header =
   "// Generated by scripts/golden/plain.ts from upstream packages/contracts. Edit scripts/golden/picks.ts, then run scripts/golden/generate.sh.\n";

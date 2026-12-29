@@ -180,6 +180,9 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   val received: Int
     get() = synchronized(this) { clientFrames }
 
+  @Volatile var unsupported: Set<String> = emptySet()
+  @Volatile var denied: Set<String> = emptySet()
+
   fun onCall(tag: String, handler: CallHandler) {
     calls[tag] = handler
   }
@@ -371,7 +374,13 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
         if (host.open) stream.open(host)
         return
       }
-      when (val reply = calls[tag]?.handle(request) ?: Reply.Die("Unknown request tag: $tag")) {
+      val operation = (request.payload["type"] as? JsonPrimitive)?.content
+      val reply = when {
+        tag in denied || operation in denied -> Reply.Fail(JsonObject(mapOf("_tag" to JsonPrimitive("EnvironmentAuthorizationError"), "message" to JsonPrimitive("Access denied"))))
+        tag in unsupported || operation in unsupported -> Reply.Die("Unknown request tag: $tag")
+        else -> calls[tag]?.handle(request) ?: Reply.Die("Unknown request tag: $tag")
+      }
+      when (reply) {
         is Reply.Success -> send(id, "Exit", HostWire.exitSuccess(id, reply.value))
         is Reply.Fail -> send(id, "Exit", HostWire.exitFail(id, reply.error))
         is Reply.Die -> send(id, "Exit", HostWire.exitDie(id, reply.defect))

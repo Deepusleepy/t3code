@@ -162,7 +162,9 @@ class ConfigDigestTest {
 
     firstFrame.complete(Unit)
     rig.pass()
-    assertEquals(firstFacts, core.facts.value[env])
+    val restored = assertNotNull(core.facts.value[env])
+    assertNotEquals(firstFacts.confirmedSession, restored.confirmedSession)
+    assertEquals(firstFacts.copy(confirmedSession = restored.confirmedSession), restored)
     assertEquals(writesBeforeRestart, configWrites())
 
     rig.world.label = "Updated Studio"
@@ -185,7 +187,7 @@ class ConfigDigestTest {
   }
 
   @Test
-  fun unexpectedSnapshotUnchangedWithoutSentDigestIsRejectedAsWrongHost() = runTest {
+  fun unexpectedSnapshotUnchangedConfirmsIdentityWithOneFullRead() = runTest {
     val rig = CoreRig(this)
     rig.host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
       stream.emit(JsonObject(mapOf("version" to JsonPrimitive(1), "type" to JsonPrimitive("snapshotUnchanged"))))
@@ -193,8 +195,8 @@ class ConfigDigestTest {
     rig.start()
     rig.pair()
     rig.pass()
-    assertEquals(RouteState.WrongHost, rig.core.host(env)!!.model.value.routes.single().state)
-    assertEquals(null, rig.core.facts.value[env])
+    assertEquals(1, rig.host.requestsFor(SubscribeWire.CONFIG).size)
+    assertTrue(assertNotNull(rig.core.facts.value[env]).live)
   }
 
   @Test

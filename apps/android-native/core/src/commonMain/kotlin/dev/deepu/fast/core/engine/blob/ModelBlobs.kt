@@ -1,5 +1,8 @@
 package dev.deepu.fast.core.engine.blob
 
+import dev.deepu.fast.core.domain.ModelSelection
+import dev.deepu.fast.core.domain.decodeOptions
+import dev.deepu.fast.core.domain.encodeOptions
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
@@ -31,7 +34,7 @@ import dev.deepu.fast.core.persist.BlobReader
  * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
  */
 object ModelBlobs {
-  const val FORMAT = 10
+  const val FORMAT = 11
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
@@ -162,9 +165,21 @@ internal object ShellBlob {
     out.time(project.createdAt)
     out.time(project.updatedAt)
     out.time(project.archivedAt)
+    out.opt(project.defaultThreadEnvMode)
+    out.bool(project.defaultModelSelection != null)
+    project.defaultModelSelection?.let {
+      out.optId(it.instanceId)
+      out.id(it.model)
+      out.opt(it.options?.encodeOptions())
+    }
   }
 
-  private fun project(input: In): Project = Project(ProjectId(input.id()), input.str(), input.str(), input.opt()?.let(::RawJson), input.time(), input.time(), input.time())
+  private fun project(input: In): Project =
+    Project(
+      ProjectId(input.id()), input.str(), input.str(), input.opt()?.let(::RawJson), input.time(), input.time(), input.time(),
+      defaultThreadEnvMode = input.opt(),
+      defaultModelSelection = if (input.bool()) ModelSelection(input.optId(), input.id(), decodeOptions(input.opt())) else null,
+    )
 
   private fun summary(out: Out, thread: ThreadSummary) {
     out.id(thread.id.value)
@@ -172,6 +187,9 @@ internal object ShellBlob {
     out.str(thread.title)
     out.optId(thread.providerInstanceId)
     out.optId(thread.model)
+    out.optId(thread.selectionInstanceId)
+    out.opt(thread.options?.encodeOptions())
+    out.bool(thread.lastVisitedAtKnown)
     out.code(StoredCodes.runtimeMode, thread.runtimeMode)
     out.code(StoredCodes.interactionMode, thread.interactionMode)
     out.opt(thread.branch)
@@ -186,6 +204,8 @@ internal object ShellBlob {
     out.time(thread.latestRunCompletedAt)
     out.bool(thread.latestRunCompletedAtKnown)
     out.bool(thread.latestRunQuiet)
+    out.time(thread.lastResultAt)
+    out.int(if (thread.latestRunPermissionDenied == null) -1 else if (thread.latestRunPermissionDenied) 1 else 0)
     out.time(thread.activityRunStartedAt)
     out.int(if (thread.activityLive == null) -1 else if (thread.activityLive) 1 else 0)
     out.bool(thread.createdByProvider)
@@ -209,6 +229,7 @@ internal object ShellBlob {
       out.opt(task.label)
       out.optId(task.childThread?.value)
       out.bool(task.needsUser)
+      out.time(task.needsUserAt)
     }
     out.bool(thread.backgroundTaskNeedsUser)
     out.time(thread.backgroundTaskNeedsUserAt)
@@ -243,6 +264,9 @@ internal object ShellBlob {
       title = input.str(),
       providerInstanceId = input.optId(),
       model = input.optId(),
+      selectionInstanceId = input.optId(),
+      options = decodeOptions(input.opt()),
+      lastVisitedAtKnown = input.bool(),
       runtimeMode = input.code(StoredCodes.runtimeMode),
       interactionMode = input.code(StoredCodes.interactionMode),
       branch = input.opt(),
@@ -257,6 +281,8 @@ internal object ShellBlob {
       latestRunCompletedAt = input.time(),
       latestRunCompletedAtKnown = input.bool(),
       latestRunQuiet = input.bool(),
+      lastResultAt = input.time(),
+      latestRunPermissionDenied = input.int().let { if (it < 0) null else it == 1 },
       activityRunStartedAt = input.time(),
       activityLive = input.int().let { if (it < 0) null else it == 1 },
       createdByProvider = input.bool(),
@@ -266,7 +292,7 @@ internal object ShellBlob {
       pendingGuestMessageCount = input.int(),
       preview = input.opt(),
       latestUserMessageAt = input.time(),
-      backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool()) },
+      backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool(), input.time()) },
       backgroundTaskNeedsUser = input.bool(),
       backgroundTaskNeedsUserAt = input.time(),
       backgroundTaskHolds = input.bool(),
