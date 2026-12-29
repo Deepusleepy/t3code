@@ -67,7 +67,7 @@ internal class ConfigReads {
   }
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class HostTools internal constructor(
   val environment: EnvironmentId,
   private val host: Host?,
