@@ -69,6 +69,7 @@ object InlineParser {
     val nodes = ArrayList<Node>(16)
     val text = StringBuilder(to - from)
     var delimCount = 0
+    var firstPossibleLink = -1
 
     var pending = 0
 
@@ -105,32 +106,30 @@ object InlineParser {
             index = close + runLength
           }
         }
-        char == '!' && index + 1 < to && source[index + 1] == '[' -> {
-          val link = parseLink(source, index + 1, to)
+        char == '[' || (char == '!' && index + 1 < to && source[index + 1] == '[') -> {
+          val open = if (char == '[') index else index + 1
+          val labelEnd = if (open < firstPossibleLink) -1 else linkLabelEnd(source, open, to)
+          val link = if (labelEnd < 0) null else parseLink(source, labelEnd, to)
           if (link == null) {
+            if (labelEnd < 0 && firstPossibleLink < 0) firstPossibleLink = firstPossibleLinkOpen(source, open + 1, to)
             text.append(char)
             index++
           } else {
             flush()
-            val alt = plainText(source.substring(index + 2, link.labelEnd))
-            nodes.add(Link(link.url, listOf(Text(alt.ifEmpty { "image" }))))
-            index = link.end
-          }
-        }
-        char == '[' -> {
-          val link = parseLink(source, index, to)
-          if (link == null) {
-            text.append(char)
-            index++
-          } else {
-            flush()
-            nodes.add(Link(link.url, tokenize(source, index + 1, link.labelEnd)))
+            val children =
+              if (char == '!') {
+                val alt = plainText(source.substring(open + 1, link.labelEnd))
+                listOf(Text(alt.ifEmpty { "image" }))
+              } else {
+                tokenize(source, open + 1, link.labelEnd)
+              }
+            nodes.add(Link(link.url, children))
             index = link.end
           }
         }
         char == '<' -> {
-          val close = source.indexOf('>', index + 1)
-          val candidate = if (close in (index + 1) until to) source.substring(index + 1, close) else null
+          val close = autolinkEnd(source, index + 1, to)
+          val candidate = if (close >= 0) source.substring(index + 1, close) else null
           if (candidate != null && isAutolink(candidate)) {
             flush()
             val url = if (candidate.contains('@') && !candidate.contains(':')) "mailto:$candidate" else candidate
@@ -307,10 +306,29 @@ object InlineParser {
 
   private class LinkMatch(val labelEnd: Int, val url: String, val end: Int)
 
-  private fun parseLink(source: String, open: Int, to: Int): LinkMatch? {
-    var depth = 0
-    var index = open
-    var labelEnd = -1
+  private fun firstPossibleLinkOpen(source: String, from: Int, to: Int): Int {
+    var first = to
+    var closers = 0
+    var unmatched = 0
+    for (i in to - 2 downTo from) {
+      when (source[i]) {
+        ']' -> if (closers > 0 || source[i + 1] == '(') {
+          closers++
+          unmatched++
+        }
+        '[' -> if (unmatched > 0) {
+          unmatched--
+          first = i
+        }
+        '\\', '`' -> unmatched = closers
+      }
+    }
+    return first
+  }
+
+  private fun linkLabelEnd(source: String, open: Int, to: Int): Int {
+    var depth = 1
+    var index = open + 1
     while (index < to) {
       when (source[index]) {
         '\\' -> index++
@@ -320,17 +338,15 @@ object InlineParser {
           index = if (close < 0) runEnd - 1 else close + (runEnd - index) - 1
         }
         '[' -> depth++
-        ']' -> {
-          depth--
-          if (depth == 0) {
-            labelEnd = index
-            break
-          }
-        }
+        ']' -> if (--depth == 0) return index
       }
       index++
     }
-    if (labelEnd < 0 || labelEnd + 1 >= to || source[labelEnd + 1] != '(') return null
+    return -1
+  }
+
+  private fun parseLink(source: String, labelEnd: Int, to: Int): LinkMatch? {
+    if (labelEnd + 1 >= to || source[labelEnd + 1] != '(') return null
     var cursor = labelEnd + 2
     while (cursor < to && source[cursor] == ' ') cursor++
     val url: String
@@ -426,12 +442,17 @@ object InlineParser {
     }
   }
 
+  private fun autolinkEnd(source: String, from: Int, to: Int): Int {
+    for (i in from until to) {
+      val c = source[i]
+      if (c == '>') return i
+      if (c == '<' || (c !in '!'..'~' && c.isWhitespace())) return -1
+    }
+    return -1
+  }
+
   private fun isAutolink(candidate: String): Boolean {
     if (candidate.isEmpty()) return false
-    for (i in 0 until candidate.length) {
-      val c = candidate[i]
-      if (c.isWhitespace() || c == '<') return false
-    }
     val colon = candidate.indexOf(':')
     if (colon in 2..32) {
       var ok = true
@@ -486,8 +507,10 @@ object InlineParser {
     mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to "\u00A0", "copy" to "©")
 
   private fun decodeEntity(source: String, start: Int, to: Int): kotlin.Pair<String, Int>? {
-    val semicolon = source.indexOf(';', start + 1)
-    if (semicolon < 0 || semicolon >= to || semicolon - start > 10) return null
+    val limit = minOf(to - 1, start + 10)
+    var semicolon = start + 1
+    while (semicolon <= limit && source[semicolon] != ';') semicolon++
+    if (semicolon > limit) return null
     val name = source.substring(start + 1, semicolon)
     if (name.startsWith("#")) {
       val code =

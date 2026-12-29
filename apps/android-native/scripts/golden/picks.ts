@@ -1,6 +1,5 @@
-// The plain lane's wire types. Each type names the upstream schema it narrows and the fields this
-// client reads or sends; plain.ts emits the Kotlin type and golden fixture from it, with a writer for a payload
-// and a reader for a success. `stored` types are also kept on the device as wire text, so they get both.
+// Each pick narrows an upstream schema for a Kotlin payload writer or success reader and its fixture.
+// The device keeps `stored` types as wire text, so they need both a reader and a writer.
 // A path step ending in [] walks into an array, one ending in {} into a record's values. `as` overrides a
 // field the schema leaves untyped. `present` lists optional nullable fields whose explicit null is a value.
 
@@ -482,7 +481,9 @@ export const types: Record<string, TypePick> = {
     fields: ["resource._tag", "resource.attachmentId"],
     names: { resource: "AttachmentResource" },
     as: { "resource._tag": "string" },
-    seed: { resource: { _tag: "attachment", attachmentId: "t1-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11" } },
+    seed: {
+      resource: { _tag: "attachment", attachmentId: "t1-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11" },
+    },
   },
   HostFileUrlQuery: {
     schema: ["assets.createUrl", "payload"],
@@ -490,7 +491,12 @@ export const types: Record<string, TypePick> = {
     names: { resource: "HostFileResource" },
     as: { "resource._tag": "string", "resource.disposition": "string" },
     seed: {
-      resource: { _tag: "media-file", threadId: "t1", path: "src/data.json", disposition: "attachment" },
+      resource: {
+        _tag: "media-file",
+        threadId: "t1",
+        path: "src/data.json",
+        disposition: "attachment",
+      },
     },
   },
   AssetUrl: {
@@ -522,7 +528,12 @@ export const types: Record<string, TypePick> = {
     schema: ["orchestration.subscribeCommandOutput", "success"],
     fields: ["kind", "text", "truncated", "running"],
     as: { kind: "string" },
-    seed: { kind: "append", text: "\u001b[32m✓\u001b[0m 12 passed\r\n", truncated: true, running: true },
+    seed: {
+      kind: "append",
+      text: "\u001b[32m✓\u001b[0m 12 passed\r\n",
+      truncated: true,
+      running: true,
+    },
   },
 };
 
@@ -630,5 +641,9 @@ export const rpcs: Record<string, RpcPick> = {
     payload: "ReadProjectFile",
     success: "ProjectFile",
   },
-  getTurnItem: { tag: "orchestration.getTurnItem", payload: "TurnItemQuery", success: "TurnItemAnswer" },
+  getTurnItem: {
+    tag: "orchestration.getTurnItem",
+    payload: "TurnItemQuery",
+    success: "TurnItemAnswer",
+  },
 };
