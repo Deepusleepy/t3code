@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -71,13 +72,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -92,7 +94,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class CardsPressTest {
-  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+  @OptIn(ExperimentalTestApi::class)
+  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
 
   private val scope = coreScope()
   private val socketThread = fakeSocketThread()
@@ -234,9 +237,12 @@ class CardsPressTest {
   }
 
   @After
-  fun close() {
-    scope.cancel()
-    socketThread.cancel()
+  fun close() = runBlocking {
+    store.held?.countDown()
+    withTimeout(WAIT_MS) {
+      scope.coroutineContext.job.cancelAndJoin()
+      socketThread.coroutineContext.job.cancelAndJoin()
+    }
   }
 
   @Test
@@ -274,8 +280,10 @@ class CardsPressTest {
     onHost { world.ask(THREAD, emptyList()) }
     for (finishes in listOf(false, true)) {
       awaitNode(hasContentDescription("Stop"))
-      world.holdThreads()
-      host.killAll()
+      onHost {
+        world.holdThreads()
+        host.killAll()
+      }
       runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.status == ThreadStatus.Syncing && it.stop != null } } }
       compose.waitForIdle()
       compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
@@ -630,11 +638,13 @@ class CardsPressTest {
       world.ask(CHILD, listOf("rq-offline" to "Run ls?"))
     }
     awaitNode(hasText("Allow"))
-    host.refuseUpgrades = UNAVAILABLE
-    host.killAll()
+    onHost {
+      host.refuseUpgrades = UNAVAILABLE
+      host.killAll()
+    }
     awaitNode(hasText("Offline. You can answer once it reconnects."))
     compose.onNode(hasText("Allow")).assertDoesNotExist()
-    host.refuseUpgrades = null
+    onHost { host.refuseUpgrades = null }
     awaitNode(hasText("Allow"))
   }
 
@@ -729,12 +739,14 @@ class CardsPressTest {
     compose.onNode(hasText("Decline with feedback")).performScrollTo().performClick()
     feedbackField().performScrollTo().performTextInput("use staging")
 
-    host.refuseUpgrades = UNAVAILABLE
-    host.killAll()
+    onHost {
+      host.refuseUpgrades = UNAVAILABLE
+      host.killAll()
+    }
     awaitStatus { it != ThreadStatus.Current }
     compose.waitForIdle()
     compose.onNode(hasText("Send feedback")).assertDoesNotExist()
-    host.refuseUpgrades = null
+    onHost { host.refuseUpgrades = null }
     awaitStatus { it == ThreadStatus.Current }
     awaitNode(hasText("Allow"))
     feedbackField().assert(hasText("use staging"))
@@ -747,7 +759,7 @@ class CardsPressTest {
   @Test
   fun answersOnAnUnchangedQuestionOutliveRestoringOnAFreshCore() {
     onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A")) }
-    answerCardA()
+    answerCardA(listOf("api", "web"))
 
     restoreOnAFreshCore()
     awaitNode(hasText("Card A"))
@@ -755,7 +767,7 @@ class CardsPressTest {
 
     compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
     awaitSent(RESPOND)
-    assertEquals(listOf("""{"targets":["web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
+    assertEquals(listOf("""{"targets":["api","web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
   }
 
   @Test
@@ -894,9 +906,9 @@ class CardsPressTest {
 
   private fun author(fields: String) = Json.parseToJsonElement(fields) as JsonObject
 
-  private fun answerCardA() {
+  private fun answerCardA(targets: List<String> = listOf("web")) {
     awaitNode(hasText("Card A"))
-    compose.onNode(hasText("web")).performScrollTo().performClick()
+    for (target in targets) compose.onNode(hasText(target)).performScrollTo().performClick()
     compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("feature/x")
     compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
   }

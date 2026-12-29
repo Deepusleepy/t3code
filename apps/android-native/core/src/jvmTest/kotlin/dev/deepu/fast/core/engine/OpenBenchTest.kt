@@ -180,7 +180,7 @@ class OpenBenchTest {
 
   private inner class World(private val test: TestScope, net: Net, private val host: Host, metered: Boolean, phaseMs: Long) {
     val rig = EngineRig(test)
-    val ids = List(THREADS) { ThreadId("a${it + 1}") }
+    val ids = THREAD_IDS
     var wholes = 0
     var catchUps = 0
     var pushed = 0
@@ -204,16 +204,15 @@ class OpenBenchTest {
       val rows = ids.mapIndexed { index, id -> row(id, LISTED_AT, minute = 59 - index, works = index < WORKING).getValue("thread") }
       rig.shell.snapshot = JsonObject(rig.shell.snapshot + ("snapshot" to JsonObject(list + mapOf("snapshotSequence" to JsonPrimitive(LISTED_AT), "threads" to JsonArray(rows)))))
       for (id in ids) {
-        val base = renamed(lifecycle.snapshot, id)
-        val before = lifecycle.through(60).map { renamed(it, id) }
-        rig.thread(lifecycle, 60, id).answerSubscribe = { stream ->
+        val template = TEMPLATES.getValue(id)
+        rig.thread(template.seed).answerSubscribe = { stream ->
           val after = stream.request.payload.long("afterSequence")
           val missed = events.getValue(id).filter { it.long("sequence")!! > (after ?: 0) }
           val whole = after == null || missed.size > REPLAYED
           read(stream, if (whole) host.snapshotMs else RESUME_MS) {
             if (whole) wholes++ else catchUps++
             val now = events.getValue(id)
-            stream.emit((if (whole) listOf(base) + before + now else now.filter { it.long("sequence")!! > after!! }) + HostWire.threadSynchronized)
+            stream.emit((if (whole) template.prefix + now else now.filter { it.long("sequence")!! > after!! }) + HostWire.threadSynchronized)
             open += id to stream
           }
           true
@@ -258,10 +257,11 @@ class OpenBenchTest {
       val made = events.getValue(id)
       val at = ++sequence
       val says = made.size % 6 == 5
-      val golden = lifecycle.event(if (says) 43 else 49)
+      val template = TEMPLATES.getValue(id)
+      val golden = if (says) template.says else template.other
       val event = golden.obj("event")!!
       val item = JsonObject(event.obj("payload")!! + mapOf("id" to JsonPrimitive("i$at"), "ordinal" to JsonPrimitive(1_000 + at)) + if (says) mapOf("messageId" to JsonPrimitive("m$at"), "text" to JsonPrimitive("Step $at")) else emptyMap())
-      val value = renamed(JsonObject(golden + mapOf("sequence" to JsonPrimitive(at), "event" to JsonObject(event + mapOf("id" to JsonPrimitive("e$at"), "payload" to item)))), id)
+      val value = JsonObject(golden + mapOf("sequence" to JsonPrimitive(at), "event" to JsonObject(event + mapOf("id" to JsonPrimitive("e$at"), "payload" to item))))
       made += value
       val listed = row(id, at, minute = 59, works, items = at)
       val going = open.filter { it.first == id && it.second.open }
@@ -307,12 +307,7 @@ class OpenBenchTest {
     }
   }
 
-  private val lifecycle = Trace("lifecycle")
-
-  private fun renamed(value: JsonObject, id: ThreadId): JsonObject = json(value.toString().replace("\"t1\"", "\"${id.value}\""))
-
   private fun row(id: ThreadId, at: Long, minute: Int, works: Boolean, items: Long = 0): JsonObject {
-    val golden = Golden.values("shell/thread-updated").first()
     val changed: Map<String, JsonElement> =
       mapOf(
         "id" to JsonPrimitive(id.value),
@@ -322,7 +317,14 @@ class OpenBenchTest {
         "settledAt" to JsonNull,
         "pendingRuntimeRequest" to JsonNull,
       )
-    return JsonObject(golden + ("thread" to JsonObject(golden.obj("thread")!! + changed))).at(at)
+    return JsonObject(SHELL_ROW + ("thread" to JsonObject(SHELL_ROW.obj("thread")!! + changed))).at(at)
+  }
+
+  private class Template(trace: Trace, id: ThreadId) {
+    val seed = ThreadSeed(trace, 60, id)
+    val prefix = listOf(seed.snapshot) + seed.events
+    val says = seed.events.single { it.long("sequence") == 43L }
+    val other = seed.events.single { it.long("sequence") == 49L }
   }
 
   private companion object {
@@ -347,5 +349,9 @@ class OpenBenchTest {
     const val FRAME_MS = 16
     const val PRESSED_MS = 30L
     const val LIFTED_MS = 80L
+
+    val THREAD_IDS = List(THREADS) { ThreadId("a${it + 1}") }
+    val SHELL_ROW = Golden.values("shell/thread-updated").first()
+    val TEMPLATES = Trace("lifecycle").let { trace -> THREAD_IDS.associateWith { Template(trace, it) } }
   }
 }

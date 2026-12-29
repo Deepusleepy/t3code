@@ -256,17 +256,6 @@ class ReconnectBenchTest {
     }
   }
 
-  private data class StaleReopenSample(
-    val paintMs: Double,
-    val liveMs: Double,
-    val cpuMs: Double,
-    val sqlMs: Double,
-    val sqlReads: Long,
-    val txBytes: Long,
-    val rxBytes: Long,
-    val allocKb: Double,
-  )
-
   private companion object {
     val NON_CLIENT =
       listOf(

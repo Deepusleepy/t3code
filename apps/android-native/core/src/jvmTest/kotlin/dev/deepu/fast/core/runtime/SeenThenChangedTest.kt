@@ -50,18 +50,18 @@ class SeenThenChangedTest {
     pass(60_000)
   }
 
-  private fun CoreRig.tomorrow() = ThreadCommand.Snooze(wallAheadMs + 24L * 3_600_000)
+  private fun tomorrow(nowMs: Long = DEFAULT_WALL_AHEAD_MS) = ThreadCommand.Snooze(nowMs + 24L * 3_600_000)
 
   private fun CoreRig.phases() = core.actions.value.actions.map { it.phase }
 
-  private fun CoreRig.cases(): List<Pair<Case, ThreadCommand>> =
+  private fun cases(): List<Pair<Case, ThreadCommand>> =
     news.flatMap { case -> listOf(ThreadCommand.Settle, tomorrow(), ThreadCommand.Archive).filterNot { it is ThreadCommand.Snooze && case.name == "another message of a guest" }.map { case to it } } + whileAtWork.map { it to tomorrow() }
 
   private val movedOn = ActionPhase.Failed(ActionFailure.MovedOn, null)
 
   @Test
   fun nothingGoesAwayForWhatTheUserHadNotSeenAtTheTouch() = runTest {
-    val commands = paired().cases()
+    val commands = cases()
     for ((case, command) in commands) {
       val rig = paired()
       val ref = rig.ref(1)
@@ -83,7 +83,7 @@ class SeenThenChangedTest {
 
   @Test
   fun whatWaitedForTheHostIsDroppedForTheSameReasonsAlsoAfterARestart() = runTest {
-    val commands = paired().cases()
+    val commands = cases()
     for (restarts in listOf(false, true)) {
       for ((case, command) in commands) {
         val rig = paired()
@@ -418,7 +418,7 @@ class SeenThenChangedTest {
         rig.pass()
         var silent = true
         rig.host.faults.drop { silent && it.tag == "Exit" && it.text.contains("\"sequence\"") }
-        val id = assertNotNull(rig.core.perform(ref, rig.tomorrow()))
+        val id = assertNotNull(rig.core.perform(ref, tomorrow(rig.wallAheadMs)))
         rig.pass(500)
         assertEquals(listOf("thread.snooze"), rig.sent(), told)
         rig.offline()

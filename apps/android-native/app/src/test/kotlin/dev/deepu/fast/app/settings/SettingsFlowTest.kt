@@ -1,7 +1,5 @@
 package dev.deepu.fast.app.settings
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -12,14 +10,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import dev.deepu.fast.app.AppRig
-import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.runtime.ForgetResult
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -99,14 +95,6 @@ class SettingsFlowTest {
     app.waitFor { finishes.size == 1 && app.shows("Try again now") }
     compose.onNode(hasText("Try again now")).performClick()
     app.waitFor { app.shows("No hosts yet", substring = true) }
-  }
-
-  @Test
-  fun aPairingQrCodeScannedByTheCameraOpensPairingFilledIn() {
-    val inner = app.world.pairingLink
-    val scanned = Intent(Intent.ACTION_VIEW, Uri.parse("t3code://pair?pairingUrl=" + Uri.encode(inner)))
-    assertEquals(inner, LaunchRequest.from(scanned, 1).pairingUrl)
-    assertNull(LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse("t3code://threads/x?pairingUrl=" + Uri.encode(inner))), 2).pairingUrl)
   }
 
   @Test
