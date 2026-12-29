@@ -2,6 +2,8 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.RequestStatus
+import dev.deepu.fast.core.domain.ResponseCapability
 import dev.deepu.fast.core.outbox.Departure
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.OverReason
@@ -31,6 +33,7 @@ internal object ThreadGate {
     if (view?.freshness == Freshness.Forbidden || view?.freshness == Freshness.Deleted) return GateAnswer.Go
     val gaveUp = view?.freshness is Freshness.Failed
     val state = view?.state ?: return if (gaveUp) GateAnswer.Go else NOT_CURRENT
+    if (departure.steer && state.requests.any { it.status == RequestStatus.Pending && it.capability is ResponseCapability.Live }) return GateAnswer.Over(OverReason.RequestChanged)
     if (!gaveUp && !visit(view, session) && (seen.isNotEmpty() || state.runs.any { it.queueHeld })) return NOT_CURRENT
     return if (state.runs.any { it.queueHeld && it.id !in seen }) WOULD_START_PAUSED else GateAnswer.Go
   }

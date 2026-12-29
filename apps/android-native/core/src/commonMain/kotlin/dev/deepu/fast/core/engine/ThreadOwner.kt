@@ -477,6 +477,7 @@ internal class ThreadOwner(
     val freshness = subscription.freshness
     if (checkControls && (freshness == Freshness.Current || freshness == Freshness.Deleted)) {
       checkControls = false
+      if (!controls.isEmpty) subscription.state?.let { controls.retireStops(it, outbox::retireStop) }
       if (!controls.isEmpty && controls.resolve(subscription.state, freshness, subscription.completions, outbox::superseded)) changed = true
     }
     var presentChanges = changes

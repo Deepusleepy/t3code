@@ -14,6 +14,7 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RuntimeRequest
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter
@@ -98,7 +99,7 @@ sealed interface ControlCommand {
 }
 
 internal data class ControlKey(val thread: ThreadId, val on: On, val target: String) {
-  enum class On { Run, Request, Queue, QueuedRun }
+  enum class On { Run, Background, Request, Queue, QueuedRun }
 
   val freedWhenSettled: Boolean
     get() = on == On.Queue || on == On.QueuedRun
@@ -106,7 +107,7 @@ internal data class ControlKey(val thread: ThreadId, val on: On, val target: Str
   companion object {
     fun of(command: ControlCommand): ControlKey =
       when (command) {
-        is ControlCommand.Stop -> ControlKey(command.thread, On.Run, command.run.value)
+        is ControlCommand.Stop -> ControlKey(command.thread, if (command.leftBehind) On.Background else On.Run, command.run.value)
         is ControlCommand.Respond -> ControlKey(command.thread, On.Request, command.request.value)
         is ControlCommand.Answer -> ControlKey(command.thread, On.Request, command.request.value)
         is ControlCommand.Dismiss -> ControlKey(command.thread, On.Request, command.request.value)
@@ -283,8 +284,13 @@ object CommandWire {
         }
     }
 
+  private val BACKGROUND_STOP = Blob.adopt(byteArrayOf(1))
+
+  internal fun stopContext(command: ControlCommand): Blob? =
+    if (command is ControlCommand.Stop && command.leftBehind) BACKGROUND_STOP else null
+
   /** A stored control, or null unless [control] writes exactly [payload] for it. */
-  internal fun readControl(payload: String, commandId: String): ControlCommand? =
+  internal fun readControl(payload: String, commandId: String, context: Blob? = null): ControlCommand? =
     try {
       val r = JsonReader(payload)
       val fields = HashMap<String, String>()
@@ -305,7 +311,7 @@ object CommandWire {
       val decision = ApprovalDecision.entries.firstOrNull { it.wire == fields["decision"] }
       val command =
         when (fields["type"]) {
-          "run.interrupt" -> ControlCommand.Stop(thread, run)
+          "run.interrupt" -> ControlCommand.Stop(thread, run, leftBehind = context == BACKGROUND_STOP)
           "thread.user-input.dismiss" -> ControlCommand.Dismiss(thread, request)
           "queue.resume" -> ControlCommand.ResumeQueue(thread)
           "queued-run.cancel" -> ControlCommand.CancelQueued(thread, run)

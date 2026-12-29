@@ -22,16 +22,23 @@ internal class QueuedEdits(
   private val onError: (Throwable) -> Unit,
 ) {
   private val held = AtomicReference<Map<ThreadRef, MutableStateFlow<QueuedEdit?>>>(atOpen.mapValues { MutableStateFlow(it.value) })
-  private val changed = Channel<ThreadRef>(Channel.UNLIMITED)
+  private class Change(val ref: ThreadRef, val stored: (() -> Unit)? = null)
+  private val changed = Channel<Change>(Channel.UNLIMITED)
   private val flushes = Channel<Unit>(Channel.CONFLATED)
 
   init {
     scope.launch {
       for (first in changed) {
         withTimeoutOrNull(saveDelayMs) { flushes.receive() }
-        val due = linkedSetOf(first)
-        while (true) due.add(changed.tryReceive().getOrNull() ?: break)
-        for (ref in due) write(ref)
+        val due = linkedSetOf(first.ref)
+        val recoveries = mutableListOf<Change>()
+        if (first.stored != null) recoveries.add(first)
+        while (true) {
+          val next = changed.tryReceive().getOrNull() ?: break
+          due.add(next.ref)
+          if (next.stored != null) recoveries.add(next)
+        }
+        for (ref in due) if (write(ref)) for (change in recoveries) if (change.ref == ref) change.stored?.invoke()
       }
     }
   }
@@ -42,11 +49,18 @@ internal class QueuedEdits(
     val slot = slot(ref)
     if (slot.value == edit) return
     slot.value = edit
-    changed.trySend(ref)
+    changed.trySend(Change(ref))
+  }
+
+  fun recover(ref: ThreadRef, edit: QueuedEdit, stored: () -> Unit): Boolean {
+    if (!slot(ref).compareAndSet(null, edit)) return false
+    changed.trySend(Change(ref, stored))
+    flush()
+    return true
   }
 
   fun saved(ref: ThreadRef, edit: QueuedEdit) {
-    if (slot(ref).compareAndSet(edit, null)) changed.trySend(ref)
+    if (slot(ref).compareAndSet(edit, null)) changed.trySend(Change(ref))
   }
 
   fun flush() {
@@ -57,13 +71,15 @@ internal class QueuedEdits(
     for ((ref, slot) in held.load()) if (ref.environmentId == environment) slot.value = null
   }
 
-  private suspend fun write(ref: ThreadRef) {
+  private suspend fun write(ref: ThreadRef): Boolean {
     try {
       save(ref, slot(ref).value)
+      return true
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
       onError(failure)
+      return false
     }
   }
 

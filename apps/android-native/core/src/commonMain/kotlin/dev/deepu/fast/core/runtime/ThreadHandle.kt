@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.evidence.EvidenceHandle
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ApprovalChoice
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.SendOffer
@@ -23,8 +24,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * One open thread, bound to one engine for life. Nothing throws and nothing suspends; outcomes are
- * data in [model].
+ * One open thread, bound to one engine for life. Outcomes are data in [model].
  *
  * The newest handle of a thread owns its draft. Opening the thread again turns [send], [edit] and
  * [claim] on every earlier handle into no-ops for good ([send] and [claim] return null), even after
@@ -56,10 +56,20 @@ interface ThreadHandle {
    * A new operation. [text] is exactly what the field shows at the tap and [images] what the composer showed; either may be
    * empty, not both. Images go only to a host that takes uploads, never while more are being made ready, and only while they fit
    * one message together. Null: nothing was taken, keep the field. [offer] is one of [shown]'s, never [SendOffer.Answer], which
-   * is a [ThreadAction.Answer]. A [SendOffer.Redirect] declines what [shown] redirects and sends [text] to the agent. With
+   * is a [ThreadAction.Answer]. Use [redirect] for [SendOffer.Redirect]. With
    * [keepsDraft] the text did not come from the field, so the stored draft stays as it is.
    */
   fun send(text: String, shown: ComposerModel, images: List<LocalImage> = emptyList(), offer: SendOffer = shown.offer, keepsDraft: Boolean = false): OperationId?
+
+  suspend fun redirect(text: String, shown: ComposerModel, card: ApprovalCard, images: List<LocalImage>, unchanged: () -> Boolean): Boolean
+
+  fun answerFromBox(action: ThreadAction.Answer, text: String): OperationId?
+
+  val returnedAnswers: StateFlow<Map<OperationId, String>>
+
+  fun dismissAnswer(id: OperationId)
+
+  fun recoverEdit(operation: OperationModel): Boolean
 
   /** A tap on a stop or a card. Core decides whether it is a new operation, the same one again, or nothing; the outcome shows in [model]. */
   fun act(action: ThreadAction)

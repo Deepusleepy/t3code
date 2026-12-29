@@ -392,7 +392,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           ItemBodies(port, scope, platform.dispatchers.engine.decode, streams)
         }
       }
-    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, held.images, { factsByEnv.value[env]?.abilities?.attachments == true }, bodies, held.edits)
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, held.images, { factsByEnv.value[env]?.abilities?.attachments == true }, bodies, held.edits, engine.receipts)
   }
 
   override val childAnswers: StateFlow<List<ChildAnswer>>

@@ -3,6 +3,7 @@ package dev.deepu.fast.core.runtime
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.FollowUp
@@ -18,6 +19,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
@@ -37,6 +39,17 @@ class RunControlTest {
       get() = model.queue.messages
 
     fun words() = queue.map { it.text }
+
+    suspend fun redirect(text: String): Boolean {
+      val composer = model.composer
+      return screen.handle.redirect(text, composer, composer.redirects.first(), emptyList()) { screen.field == text }
+    }
+
+    fun reopen() {
+      rig.restart()
+      screen = rig.screen(ref)
+      rig.pass(1_000)
+    }
 
     fun act(action: ThreadAction) = screen.handle.act(action)
 
@@ -197,11 +210,182 @@ class RunControlTest {
   fun redirectingAnApprovalDeclinesItAndTellsTheAgentInstead() = runTest {
     val open = open { rig, id -> rig.world.ask(id, listOf("rq" to "Run rm -rf build?")) }
     assertEquals(listOf(SendOffer.Redirect, SendOffer.Queue), open.model.composer.offers)
-    assertNotNull(open.screen.handle.send("Use the clean task", open.model.composer))
+    open.screen.type("Use the clean task")
+    val run = assertNotNull(open.model.stop).run.value
+    assertTrue(open.redirect("Use the clean task"))
     open.rig.pass()
     assertEquals(listOf("runtime-request.respond", "message.dispatch"), open.kinds())
     assertEquals("decline", open.sent()[0].string("decision"))
-    assertEquals(listOf("Use the clean task", "steer"), open.sent()[1].let { listOf(it.string("text"), it.string("deliveryIntent")) })
+    assertEquals("Use the clean task", open.sent()[1].string("text"))
+    val mode = open.sent()[1]["dispatchMode"] as JsonObject
+    assertEquals("steer_active", mode.string("type"))
+    assertEquals(run, mode.string("targetRunId"))
+  }
+
+  @Test
+  fun aSecondRefusedDeclineLeavesTheDraftAndDoesNotSteer() = runTest {
+    val open = open { rig, id -> rig.world.ask(id, listOf("first" to "Build?", "last" to "Publish?")) }
+    open.rig.world.refuseOnce(open.model.composer.redirects.last().request.value)
+    open.screen.type("Only lint")
+    assertFalse(open.redirect("Only lint"))
+    open.rig.pass(1_000)
+    assertEquals(listOf("runtime-request.respond"), open.kinds())
+    assertEquals("Only lint", open.rig.stored(open.ref).first?.text)
+  }
+
+  @Test
+  fun aNewApprovalOrNewWordsDuringADeclineCancelTheRedirect() = runTest {
+    for (another in listOf(true, false)) {
+      val open = open { rig, id -> rig.world.ask(id, listOf("first" to "Build?")) }
+      open.rig.host.faults.delay(500) { it.tag == "Exit" && it.text.contains("\"sequence\"") }
+      open.screen.type("Only lint")
+      val redirected = async { open.redirect("Only lint") }
+      open.rig.pass()
+      assertEquals(listOf("runtime-request.respond"), open.kinds())
+      assertFalse(redirected.isCompleted)
+      if (another) open.rig.world.ask(open.id, listOf("second" to "Publish?"), sameRun = true)
+      else open.screen.type("New draft")
+      open.rig.pass(1_000)
+      assertFalse(redirected.await())
+      assertEquals(listOf("runtime-request.respond"), open.kinds())
+      assertEquals(open.screen.field, open.rig.stored(open.ref).first?.text)
+    }
+  }
+
+  @Test
+  fun anAmbiguousDeclineCannotReleaseTheSteer() = runTest {
+    val open = open { rig, id -> rig.world.ask(id, listOf("first" to "Build?")) }
+    open.rig.host.faults.drop { it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    open.screen.type("Only lint")
+    val redirected = async { open.redirect("Only lint") }
+    open.rig.pass()
+    open.rig.offline()
+    assertFalse(redirected.await())
+    open.rig.online()
+    assertEquals(listOf("runtime-request.respond"), open.kinds())
+    assertEquals("Only lint", open.screen.field)
+  }
+
+  @Test
+  fun aLateEditAndANewerRewriteBothSurviveRestartUntilRecovered() = runTest {
+    val open = open { rig, id ->
+      rig.world.work(id)
+      rig.world.queue(id, listOf("first", "second"), paused = false)
+    }
+    val message = open.queue.first()
+    val edit = QueuedEdit(message.run, "late edit")
+    open.screen.handle.revise(edit)
+    open.rig.host.onClientWrite = { frame ->
+      if ("queued-run.edit" in frame) open.rig.world.elsewhere(open.id, "queued-run.cancel", "runId" to message.run.value)
+    }
+    open.act(ThreadAction.EditQueued(message, edit))
+    open.rig.pass(2_000)
+    assertNull(open.screen.handle.editing.value)
+    assertTrue(open.model.operations.single { it.kind == ActionKind.EditQueued }.canDiscard)
+    val newer = QueuedEdit(open.queue.single().run, "unsaved rewrite")
+    open.screen.handle.revise(newer)
+    open.rig.pass(1_000)
+    open.reopen()
+    val late = open.model.operations.single { it.kind == ActionKind.EditQueued }
+    assertFalse(open.screen.handle.recoverEdit(late))
+    assertEquals(newer, open.screen.handle.editing.value)
+    open.screen.handle.revise(null)
+    assertTrue(open.screen.handle.recoverEdit(late))
+    open.rig.pass(1_000)
+    open.reopen()
+    assertEquals(edit, open.screen.handle.editing.value)
+    assertTrue(open.model.operations.none { it.kind == ActionKind.EditQueued })
+  }
+
+  @Test
+  fun retryingPreparationReusesTheRunButNotItsStop() = runTest {
+    val open = open { rig, id ->
+      val run = rig.world.failSetup(id, "No space")
+      rig.world.elsewhere(id, "prepared-run.retry", "runId" to run)
+    }
+    val stop = assertNotNull(open.model.stop)
+    repeat(2) {
+      if (it > 0) {
+        open.rig.world.elsewhere(open.id, "prepared-run.retry", "runId" to stop.run.value)
+        open.rig.pass()
+      }
+      val current = assertNotNull(open.model.stop)
+      assertEquals(stop.run, current.run)
+      assertFalse(current.isUnderWay)
+      repeat(2) { open.act(ThreadAction.Stop(current)) }
+      open.rig.pass()
+      assertNull(open.model.stop)
+    }
+    assertEquals(listOf("run.interrupt", "run.interrupt"), open.kinds())
+  }
+
+  @Test
+  fun stopAllKeepsItsBackgroundTargetAfterProcessDeath() = runTest {
+    val open = open { rig, id ->
+      rig.world.work(id)
+      rig.world.background(id, "command", description = "Server")
+      rig.world.stopped(id)
+    }
+    val stop = assertNotNull(open.model.stop)
+    assertTrue(stop.leftBehind)
+    open.rig.host.faults.refuseWrite = { "run.interrupt" in it }
+    open.act(ThreadAction.Stop(stop))
+    open.rig.pass()
+    open.rig.host.faults.refuseWrite = { false }
+    open.reopen()
+    val retry = assertNotNull(open.model.stop?.operation)
+    assertTrue(retry.canRetry)
+    open.screen.handle.retry(retry)
+    open.rig.pass()
+    assertEquals(listOf("run.interrupt"), open.kinds())
+    assertFalse("leftBehind" in open.sent().single())
+    assertNull(open.model.stop)
+  }
+
+  @Test
+  fun anAcceptedPromotionThatLeavesTheMessageQueuedAllowsTakingItBack() = runTest {
+    for (starting in listOf(false, true)) {
+      val text = if (starting) "more" else "/review"
+      val open = open { rig, id ->
+        rig.world.work(id)
+        if (starting) rig.world.starting(id)
+        rig.world.queue(id, listOf("first", text), paused = false)
+      }
+      open.act(ThreadAction.SendQueued(open.model.queue, open.queue.last()))
+      open.rig.pass()
+      assertEquals(if (starting) listOf("first", text) else listOf(text, "first"), open.words())
+      val stillQueued = open.queue.single { it.text == text }
+      assertNull(stillQueued.operation)
+      open.act(ThreadAction.CancelQueued(stillQueued))
+      open.rig.pass()
+      assertEquals(listOf("first"), open.words())
+      assertEquals(listOf("queued-message.promote-to-steer", "queued-run.cancel"), open.kinds())
+    }
+  }
+
+  @Test
+  fun aRefusedAnswerStaysSeparateFromTheNextDraftAcrossScreenReopen() = runTest {
+    for (storageFailure in listOf(true, false)) {
+      val open = open { rig, id -> rig.world.askOne(id, "q", "Which branch?") }
+      val card = assertNotNull(open.model.composer.answers)
+      if (storageFailure) open.rig.driver.failStatement = { if (it.startsWith("INSERT INTO outbox(")) IllegalStateException("disk full") else null }
+      else open.rig.world.refuseOnce("q")
+      open.rig.disk.holding = true
+      open.screen.type("release")
+      val action = ThreadAction.Answer(card, mapOf("answer" to AnswerValue.Single("release")))
+      val id = assertNotNull(open.screen.handle.answerFromBox(action, open.screen.field))
+      open.rig.settle()
+      open.screen.type("new draft")
+      open.screen.leave()
+      open.rig.disk.release()
+      open.rig.pass(1_000)
+      val back = open.rig.screen(open.ref)
+      open.rig.pass()
+      assertEquals("new draft", back.field)
+      assertEquals(mapOf(id to "release"), back.handle.returnedAnswers.value)
+      back.handle.dismissAnswer(id)
+      assertTrue(back.handle.returnedAnswers.value.isEmpty())
+    }
   }
 
   @Test

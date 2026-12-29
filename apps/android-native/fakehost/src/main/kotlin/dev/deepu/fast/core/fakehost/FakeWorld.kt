@@ -584,6 +584,11 @@ class FakeWorld(
     if (!world.stopsSlowly) interrupt(world) else shellChanged(world)
   }
 
+  fun starting(threadId: String) = synchronized(this) {
+    val world = threads.getValue(threadId)
+    record(world, "run.updated", JsonObject(run(world, world.activeRun!!)!! + ("status" to str("starting"))))
+  }
+
   fun stopSlowly(threadId: String) = synchronized(this) { threads.getValue(threadId).stopsSlowly = true }
 
   fun stopped(threadId: String) = synchronized(this) { interrupt(threads.getValue(threadId)) }
@@ -803,10 +808,10 @@ class FakeWorld(
    * request whose card has not arrived; a blank one is a card that cannot be answered. With
    * [feedback] the host takes a reason along with a decline.
    */
-  fun ask(threadId: String, requests: List<Pair<String, String?>>, feedback: Boolean = false) =
+  fun ask(threadId: String, requests: List<Pair<String, String?>>, feedback: Boolean = false, sameRun: Boolean = false) =
     synchronized(this) {
       val world = threads.getValue(threadId)
-      val (run, at) = startWaiting(world)
+      val (run, at) = if (sameRun) checkNotNull(world.activeRun) to now() else startWaiting(world)
       for ((id, prompt) in requests) {
         record(world, "runtime-request.updated", request(id, "pending", at, feedback = feedback))
         if (prompt != null) record(world, "turn-item.updated", approvalItem("${world.id}-ri-$id", world.id, run, id, prompt, world.items.size + 1L, at))
@@ -866,8 +871,17 @@ class FakeWorld(
     synchronized(this) {
       val world = threads.getValue(threadId)
       val message = world.messages.single { it.string("id") == messageId }
-      record(world, "run.updated", JsonObject(queuedRun(world, messageId) + mapOf("status" to str("cancelled"), "queuePosition" to JsonNull, "completedAt" to str(now()))))
-      steer(world, world.activeRun!!, messageId, message.string("text").orEmpty(), message["attachments"] as JsonArray, "promoted_queued_to_steer")
+      val queued = queuedRun(world, messageId)
+      val id = queued.string("id")!!
+      val target = world.activeRun!!
+      when {
+        message.string("text").orEmpty().startsWith("/") -> reorder(world, listOf(id) + waiting(world).map { it.string("id")!! }.filter { it != id })
+        run(world, target)?.string("status") == "starting" -> record(world, "run.updated", JsonObject(queued + ("steerWhenReadyRunId" to str(target))))
+        else -> {
+          leaveQueue(world, queued)
+          steer(world, target, messageId, message.string("text").orEmpty(), message["attachments"] as JsonArray, "promoted_queued_to_steer")
+        }
+      }
     }
 
   /** The host puts back the steer [messageId], which the agent never read: it is written anew and waits in the queue. */

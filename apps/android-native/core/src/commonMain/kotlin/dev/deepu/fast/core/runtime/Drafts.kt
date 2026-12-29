@@ -15,6 +15,7 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.present.Refusal
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
@@ -197,6 +198,29 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   val ended: Boolean
     get() = state.load().ended
 
+  private val answers = MutableStateFlow<Map<OperationId, String>>(emptyMap())
+  val returnedAnswers = answers.asStateFlow()
+  private val pendingAnswers = AtomicInt(0)
+
+  fun owns(bind: Long) = state.load().owner == bind && !ended
+
+  fun trackAnswer(id: OperationId, text: String, refused: suspend () -> Boolean) {
+    pendingAnswers.addAndFetch(1)
+    drafts.launch {
+      try {
+        if (refused()) answers.update { it + (id to text) }
+      } finally {
+        pendingAnswers.addAndFetch(-1)
+        drafts.removeIdle(this@DraftSlot)
+      }
+    }
+  }
+
+  fun dismissAnswer(id: OperationId) {
+    answers.update { it - id }
+    drafts.removeIdle(this)
+  }
+
   fun tryBind(): Bind? {
     val bound =
       change {
@@ -251,7 +275,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
 
   internal fun tryRetire(): Boolean {
     val current = state.load()
-    val quiet = current.handles == 0 && current.pieces.none { it.send != null } && !current.dirty && !current.busy
+    val quiet = current.handles == 0 && pendingAnswers.load() == 0 && answers.value.isEmpty() && current.pieces.none { it.send != null } && !current.dirty && !current.busy
     return quiet && state.compareAndSet(current, current.copy(ended = true))
   }
 

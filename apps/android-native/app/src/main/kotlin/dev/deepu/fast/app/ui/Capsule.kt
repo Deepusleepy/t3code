@@ -48,7 +48,7 @@ private fun RunningWork.isWorthSaying(nowEpochMs: Long): Boolean {
 
 @Composable
 private fun worthSaying(running: List<RunningWork>): List<RunningWork> {
-  if (running.isEmpty()) return running
+  if (running.none { it.kind == RunningKind.Command && it.startedAtEpochMs != null }) return running
   val ticker = LocalTicker.current
   val shown by remember(running, ticker) { derivedStateOf { running.filter { it.isWorthSaying(ticker.now.value) } } }
   return shown

@@ -37,7 +37,7 @@ sealed interface Departure {
    * run of the thread when a message from this device arrives; [pausedSeen] are the paused runs the composer showed when the
    * user sent it, or null once it may already have reached the host, when nothing it would start can hold it back.
    */
-  data class Message(override val thread: ThreadId, val run: RunId?, val pausedSeen: Set<RunId>? = emptySet()) : Departure
+  data class Message(override val thread: ThreadId, val run: RunId?, val pausedSeen: Set<RunId>? = emptySet(), val steer: Boolean = false) : Departure
 
   /** A stop or a decision. [shown] is the request as the user saw it when deciding; a stop names its run and has none. */
   data class Control(val command: ControlCommand, val shown: RequestShown?) : Departure {

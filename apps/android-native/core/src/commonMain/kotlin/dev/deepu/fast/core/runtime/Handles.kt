@@ -9,6 +9,9 @@ import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.domain.QueuedEdit
+import dev.deepu.fast.core.domain.RequestStatus
+import dev.deepu.fast.core.domain.ResponseCapability
+import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.IntentResult
 import dev.deepu.fast.core.engine.ThreadIntent
 import dev.deepu.fast.core.engine.ThreadLease
@@ -16,9 +19,14 @@ import dev.deepu.fast.core.evidence.EvidenceHandle
 import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.ComposerModel
@@ -29,12 +37,17 @@ import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.WorkEntry
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalAtomicApi::class)
 internal class LiveHandle(
@@ -47,6 +60,7 @@ internal class LiveHandle(
   private val takesImages: () -> Boolean = { false },
   private val bodies: ItemBodies? = null,
   private val edits: QueuedEdits,
+  private val receipts: StateFlow<Map<OperationId, Receipt>>,
 ) : ThreadHandle {
   private val open = AtomicBoolean(true)
   private val slot = bind.slot
@@ -82,17 +96,91 @@ internal class LiveHandle(
     val mode =
       when (offer) {
         SendOffer.Send -> SendMode.Auto
-        SendOffer.Steer, SendOffer.Redirect -> SendMode.SteerNow
+        SendOffer.Steer -> SendMode.SteerNow
         SendOffer.Queue -> SendMode.Queue
-        SendOffer.Answer, SendOffer.Unavailable -> return null
+        SendOffer.Redirect, SendOffer.Answer, SendOffer.Unavailable -> return null
       }
+    return reserve(text, shown, images, mode, keepsDraft)
+  }
+
+  override suspend fun redirect(text: String, shown: ComposerModel, card: ApprovalCard, images: List<LocalImage>, unchanged: () -> Boolean): Boolean {
+    if (card !in shown.redirects || text.length > CommandWire.MAX_TEXT_CHARS || text.isBlank() && images.isEmpty()) return false
+    if (images.isNotEmpty() && (card.takesFeedback || !takesImages() || !ImageRules.fitsOneMessage(images))) return false
+    val run = model.value.stop?.run ?: return false
+    val session = lease.view.value.currentOn
+    fun ready(): Boolean {
+      if (!engineLive || !slot.owns(bind) || !unchanged() || this.images.value.images != images || this.images.value.preparing != 0) return false
+      val view = lease.view.value
+      val state = view.state ?: return false
+      if (view.freshness != Freshness.Current || view.currentOn != session || state.runs[run.value]?.status?.isExecuting != true || model.value.stop?.isUnderWay != false) return false
+      return !state.requests.any { request ->
+        request.status == RequestStatus.Pending && request.capability is ResponseCapability.Live && shown.redirects.none { it.request == request.id }
+      }
+    }
+    for (approval in if (card.takesFeedback) listOf(card) else shown.redirects) {
+      if (!ready()) return false
+      val decline = approval.choices.firstOrNull { it.kind == ChoiceKind.Decline } ?: return false
+      val intent = decline.intent(if (card.takesFeedback) text.trim() else null)
+      if (decision(OperationId(newId()), intent, intent.seen) != ReceiptStatus.Accepted) return false
+    }
+    if (card.takesFeedback) return true
+    withTimeoutOrNull(60_000) {
+      lease.view.first { view ->
+        !ready() || shown.redirects.none { view.state?.requests?.get(it.request.value)?.status == RequestStatus.Pending }
+      }
+    } ?: return false
+    return ready() && reserve(text, shown, images, SendMode.Steer(run), keepsDraft = false) != null
+  }
+
+  private suspend fun decision(id: OperationId, intent: ThreadIntent, seen: OperationModel?): ReceiptStatus? {
+    val result = try {
+      lease.submit(id, intent).await()
+    } catch (_: CancellationException) {
+      currentCoroutineContext().ensureActive()
+      return null
+    } catch (_: Exception) {
+      return null
+    }
+    val target = when (result) {
+      is IntentResult.Issued -> id.takeIf { it == result.operation }
+      is IntentResult.Retried -> seen?.id?.takeIf { result.reopened == Reopened.Going }
+      else -> null
+    } ?: return null
+    return withTimeoutOrNull(60_000) {
+      receipts.first { all ->
+        val receipt = all[target] ?: return@first false
+        (target == id || receipt.attempt > (seen?.attempt ?: 0)) && receipt.status != ReceiptStatus.Sending && receipt.status != ReceiptStatus.Saved
+      }[target]?.status
+    } ?: ReceiptStatus.Uncertain
+  }
+
+  override val returnedAnswers get() = slot.returnedAnswers
+
+  override fun dismissAnswer(id: OperationId) = slot.dismissAnswer(id)
+
+  override fun answerFromBox(action: ThreadAction.Answer, text: String): OperationId? {
+    if (!engineLive || !slot.owns(bind) || text.isBlank()) return null
+    val id = OperationId(newId())
+    val intent = ThreadIntent.Answer(action.card.request, action.card.shown, action.answers, action.card.operation)
+    slot.trackAnswer(id, text) {
+      decision(id, intent, intent.seen) != ReceiptStatus.Accepted
+    }
+    return id
+  }
+
+  override fun recoverEdit(operation: OperationModel): Boolean {
+    val edit = operation.decision as? DecisionSummary.EditQueued ?: return false
+    if (!engineLive || !operation.canDiscard) return false
+    return edits.recover(ref, QueuedEdit(edit.run, edit.text)) { discard(operation) }
+  }
+
+  private fun reserve(text: String, shown: ComposerModel, images: List<LocalImage>, mode: SendMode, keepsDraft: Boolean): OperationId? {
     val now = this.images.value
     if (now.preparing > 0) return null
     val held = if (images.isEmpty()) emptySet() else now.images.mapTo(HashSet()) { it.id }
     val taken = images.filter { it.id in held }
     if ((text.isBlank() && taken.isEmpty()) || (taken.isNotEmpty() && (!takesImages() || !ImageRules.fitsOneMessage(taken)))) return null
     val operation = OperationId(newId())
-    if (offer == SendOffer.Redirect) for (card in shown.redirects) card.choices.firstOrNull { it.kind == ChoiceKind.Decline }?.let { act(ThreadAction.Respond(it)) }
     val ids = taken.map { it.id }
     val refs = taken.map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) }
     pictures?.hide(composer, ids)
@@ -202,6 +290,16 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override fun retryImages() = Unit
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>, offer: SendOffer, keepsDraft: Boolean): OperationId? = null
+
+  override suspend fun redirect(text: String, shown: ComposerModel, card: ApprovalCard, images: List<LocalImage>, unchanged: () -> Boolean) = false
+
+  override val returnedAnswers = MutableStateFlow<Map<OperationId, String>>(emptyMap()).asStateFlow()
+
+  override fun answerFromBox(action: ThreadAction.Answer, text: String): OperationId? = null
+
+  override fun dismissAnswer(id: OperationId) = Unit
+
+  override fun recoverEdit(operation: OperationModel) = false
 
   override fun act(action: ThreadAction) = Unit
 

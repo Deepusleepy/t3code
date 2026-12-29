@@ -45,7 +45,6 @@ import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.MessageAuthor
-import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.QuestionAnswers
 import dev.deepu.fast.core.present.QuestionCard
@@ -387,11 +386,12 @@ fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, 
   OutcomeLine("${Words.operation(operation)} · ${Words.phase(operation)}", 2, operation, { onRetry(operation) }, { onDiscard(operation) }, unlessDiscardable = null)
 
 @Composable
-fun LateEditLine(operation: OperationModel, edit: DecisionSummary.EditQueued, onKeep: () -> Unit) {
+fun RecoveryLine(label: String, text: String, onDismiss: () -> Unit, onKeep: (() -> Unit)?) {
   val theme = Fast.theme
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-    Txt("${Words.phase(operation)} · “${edit.text.trim()}”", theme.type.label, theme.colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
-    Txt("Open in the box", theme.type.labelMedium, theme.colors.primaryText, Modifier.tap(onClick = onKeep).padding(vertical = theme.space.unit * 2), maxLines = 1)
+    Txt("$label · “${text.trim()}”", theme.type.label, theme.colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
+    Txt("Dismiss", theme.type.labelMedium, theme.colors.foregroundMuted, Modifier.tap(onClick = onDismiss), maxLines = 1)
+    if (onKeep != null) Txt("Open in the box", theme.type.labelMedium, theme.colors.primaryText, Modifier.tap(onClick = onKeep).padding(vertical = theme.space.unit * 2), maxLines = 1)
   }
 }
 

@@ -64,6 +64,7 @@ class QueuedRewrite(
   val messageId: String?,
   val images: List<AttachmentChip>,
   val taken: Boolean,
+  val offer: SendOffer,
   val unavailable: String?,
   val onDropImage: (String) -> Unit,
   val onSave: () -> Unit,
@@ -101,6 +102,8 @@ fun Composer(
   takesImages: Boolean = true,
   takesMessages: Boolean = true,
   rewrite: QueuedRewrite? = null,
+  redirecting: Boolean = false,
+  feedback: Boolean = false,
   focus: FocusRequester = remember { FocusRequester() },
 ) {
   countComposition("Composer")
@@ -119,7 +122,11 @@ fun Composer(
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
       val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
-      val imagesNote = if (rewrite == null) imagesNote(images, takesImages, offer) else null
+      val imagesNote = when {
+        rewrite != null -> null
+        feedback && images.images.isNotEmpty() -> ImagesNote("Remove images to send approval feedback.", isProblem = true)
+        else -> imagesNote(images, takesImages, offer)
+      }
       var waiting by remember(text) { mutableStateOf<WaitingSend?>(null) }
       var unsent by remember(text) { mutableStateOf<Unsent?>(null) }
       if (rewrite != null) {
@@ -181,7 +188,7 @@ fun Composer(
         if (rewrite == null && (hasText || (offer != SendOffer.Redirect && offer != SendOffer.Answer))) BoxCaption(offer, modelName)
         if (rewrite != null) {
           key(rewrite.taken) {
-            if (rewrite.taken) SendButton(SendOffer.Send, enabled = hasText && !tooLong && offer != SendOffer.Unavailable, emptyList()) { rewrite.onSend() }
+            if (rewrite.taken) SendButton(rewrite.offer, enabled = hasText && !tooLong && rewrite.offer != SendOffer.Unavailable, emptyList()) { rewrite.onSend() }
             else SendButton(null, enabled = hasText && !tooLong && rewrite.unavailable == null, emptyList()) { rewrite.onSave() }
           }
         } else {
@@ -190,7 +197,7 @@ fun Composer(
           key(offer, seenClaims) {
             SendButton(
               offer,
-              enabled = !tooLong && offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
+              enabled = !redirecting && !tooLong && offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
               others = composer.offers.filter { it != offer },
             ) { chosen ->
               if (claims.intValue == seenClaims) {

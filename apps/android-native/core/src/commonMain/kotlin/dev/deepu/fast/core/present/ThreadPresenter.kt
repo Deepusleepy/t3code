@@ -824,7 +824,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         is ControlCommand.Dismiss -> byRequest[command.request.value] = model
         is ControlCommand.ResumeQueue -> if (model.phase != OperationPhase.Sent && model.phase != OperationPhase.Over) resume = model
         is ControlCommand.CancelQueued -> byQueuedRun[command.run.value] = model
-        is ControlCommand.SendQueued -> byQueuedRun[command.run.value] = model
+        is ControlCommand.SendQueued -> if (model.phase != OperationPhase.Sent) byQueuedRun[command.run.value] = model
         is ControlCommand.MoveQueued -> {
           if (model.phase != OperationPhase.Sent) byQueuedRun[command.run.value] = model
           if (model.phase.isUnderWay) (moves ?: ArrayList<ControlCommand.MoveQueued>().also { moves = it }).add(command)

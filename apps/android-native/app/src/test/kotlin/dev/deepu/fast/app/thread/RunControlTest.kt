@@ -159,7 +159,7 @@ class RunControlTest {
   }
 
   @Test
-  fun typingOverAnApprovalSaysItDeclinesAndThenRedirects() {
+  fun typingOverAnApprovalThatTakesFeedbackDeclinesWithThoseWordsOnly() {
     open()
     rig.world.ask(thread, listOf("rq" to "Run rm -rf build?"), feedback = true)
     rig.waitFor("Type to decline and redirect")
@@ -167,8 +167,11 @@ class RunControlTest {
     box.performTextInput("Use the clean task")
     assertTrue(rig.shows("Declines"))
     tap("Decline and send")
-    assertEquals("decline", awaitSent("runtime-request.respond").string("decision"))
-    assertEquals("Use the clean task", awaitSent("message.dispatch").string("text"))
+    val response = awaitSent("runtime-request.respond")
+    assertEquals("decline", response.string("decision"))
+    assertEquals("Use the clean task", response.string("feedback"))
+    rig.waitFor { shown(hasTestTag(TEXT_BOX) and hasText("")) }
+    assertTrue(sent("message.dispatch").isEmpty())
   }
 
   @Test
@@ -222,9 +225,45 @@ class RunControlTest {
     rig.world.elsewhere(thread, "queued-message.promote-to-steer", "queuedRunId" to "$thread-run-6", "targetRunId" to "$thread-run-5")
     rig.waitFor("This message no longer waits. Your words are kept here.")
     box.assert(hasText("Update the README first"))
-    tap("Send")
+    tap("Send to the agent now")
     assertEquals("Update the README first", awaitSent("message.dispatch").string("text"))
     rig.waitFor { !rig.shows("This message no longer waits. Your words are kept here.") }
+  }
+
+  @Test
+  fun aTakenRewriteQueuesWithoutDecidingOnAnApproval() = sendTakenLater {
+    rig.world.ask(thread, listOf("rq" to "Run the build?"), sameRun = true)
+    rig.waitFor("Run the build?")
+  }
+
+  @Test
+  fun aTakenRewriteQueuesWithoutAnsweringAQuestion() = sendTakenLater {
+    rig.world.stopped(thread)
+    rig.world.askOne(thread, "rq", "Which branch?")
+    rig.waitFor("Which branch?")
+  }
+
+  @Test
+  fun aTakenRewriteRespectsTheQueuePreference() = sendTakenLater {
+    rig.core.followUp(dev.deepu.fast.core.present.FollowUp.Queue)
+  }
+
+  private fun sendTakenLater(change: () -> Unit) {
+    open()
+    rig.world.work(thread)
+    rig.world.queue(thread, listOf("Original"), paused = false)
+    rig.waitFor("Original")
+    compose.onNode(hasText("Original")).performClick()
+    rig.waitFor("Editing a queued message")
+    box.performTextReplacement("Rewritten")
+    rig.world.elsewhere(thread, "queued-run.cancel", "runId" to "$thread-run-6")
+    rig.waitFor("This message no longer waits. Your words are kept here.")
+    change()
+    tap("Send later")
+    val message = awaitSent("message.dispatch")
+    assertEquals("Rewritten", message.string("text"))
+    assertEquals("queue_after_active", (message["dispatchMode"] as JsonObject).string("type"))
+    assertTrue(sent("runtime-request.respond").isEmpty())
   }
 
   @Test

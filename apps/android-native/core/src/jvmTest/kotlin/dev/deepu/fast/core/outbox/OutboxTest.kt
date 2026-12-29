@@ -750,7 +750,7 @@ class OutboxTest {
     val asked = ArrayList<Pair<Departure, Long>>()
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
-    val rig = rig(gate = { departure, session -> if (departure == Departure.Message(t1, RunId("r1"))) (asked.add(departure to session)).let { answer } else GateAnswer.Go })
+    val rig = rig(gate = { departure, session -> if (departure == Departure.Message(t1, RunId("r1"), steer = true)) (asked.add(departure to session)).let { answer } else GateAnswer.Go })
     val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
     val behind = rig.outbox.message("behind", 2)
     val elsewhere = rig.outbox.message("elsewhere", 1, t2)
@@ -760,7 +760,7 @@ class OutboxTest {
     settle()
     assertEquals(listOf<String?>("elsewhere"), ledger.texts())
     assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Saved), listOf(rig.outbox.status(steer), rig.outbox.status(behind)))
-    assertEquals(setOf<Pair<Departure, Long>>(Departure.Message(t1, RunId("r1")) to SESSION), asked.toSet())
+    assertEquals(setOf<Pair<Departure, Long>>(Departure.Message(t1, RunId("r1"), steer = true) to SESSION), asked.toSet())
     assertEquals(WaitReason.ThreadNotCurrent, rig.outbox.receipts.value.getValue(steer).waitingOn)
     assertEquals(setOf(t1), rig.outbox.awaited.value)
     answer = GateAnswer.Go

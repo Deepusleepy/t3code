@@ -147,6 +147,9 @@ data class ComposerModel internal constructor(
   val releasesHeld: Int
     get() = paused.size
 
+  fun messageOffer(followUp: FollowUp): SendOffer =
+    if (offer == SendOffer.Answer || offer == SendOffer.Redirect) SendOffer.Queue else offerFor(followUp)
+
   fun offerFor(followUp: FollowUp): SendOffer = if (offer == SendOffer.Steer && followUp == FollowUp.Queue && SendOffer.Queue in offers) SendOffer.Queue else offer
 }
 

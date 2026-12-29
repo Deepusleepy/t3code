@@ -161,7 +161,7 @@ private constructor(
       get() = kind.shown.mode.targetRun
 
     override val departure: Departure.Message
-      get() = Departure.Message(thread, target, pausedSeen.takeUnless { mayHaveLeft || unresolvedSends.isNotEmpty() })
+      get() = Departure.Message(thread, target, pausedSeen.takeUnless { mayHaveLeft || unresolvedSends.isNotEmpty() }, steer = kind.shown.mode is SendMode.Steer)
     var order = row.order
 
     var armed = false
@@ -230,7 +230,7 @@ private constructor(
       val target = command.mode.targetRun
       val images = command.attachments.map { it.id }.filter(ImageRules::isLocal)
       val isFree = ops.values.none { op -> op.thread == command.thread && blocksThread(op) }
-      val goesNow = images.isEmpty() && isFree && port != null && gate.ask(Departure.Message(command.thread, target, pausedSeen), session) == GateAnswer.Go
+      val goesNow = images.isEmpty() && isFree && port != null && gate.ask(Departure.Message(command.thread, target, pausedSeen, steer = command.mode is SendMode.Steer), session) == GateAnswer.Go
       val result = store.submit(NewSubmission(operation, grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null, remainder = remainder, images = images))
       if (result is SubmitResult.Submitted) {
         val op = Message(result.operation, OperationKind.Message(messageId, command.text, CommandWire.shown(command, messageId, now)), mayHaveLeft = false, pausedSeen)
@@ -259,7 +259,7 @@ private constructor(
   fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, session: Long, replaces: Seen? = null): Deferred<ControlResult> =
     ask {
       val key = ControlKey.of(command)
-      val holder = ops.values.firstOrNull { it is Control && it.key == key && !(key.freedWhenSettled && isSettled(it)) } as Control?
+      val holder = ops.values.firstOrNull { it is Control && it.key == key && !(key.freedWhenSettled && (isSettled(it) || it.superseded || it.phase is ReceiptStatus.Withheld)) } as Control?
       if (holder == null && replaces != null) return@ask ControlResult.Gone
       if (holder != null && !(replaces != null && replaces.operation == holder.id && replaces.attempt == holder.dispatch && provablyNotApplied(holder))) {
         return@ask ControlResult.Duplicate(holder.id)
@@ -269,7 +269,7 @@ private constructor(
       val first = admit(op)
       val goesNow = first == GateAnswer.Go
       val now = nowMs()
-      store.storeControl(grant, NewControl(op.id, op.thread, commandId, op.payload, shown?.let(ModelBlobs.shown::encode), now, firstAttemptAtMs = if (goesNow) now else null), holder?.id)
+      store.storeControl(grant, NewControl(op.id, op.thread, commandId, op.payload, shown?.let(ModelBlobs.shown::encode) ?: CommandWire.stopContext(command), now, firstAttemptAtMs = if (goesNow) now else null), holder?.id)
       if (holder != null) ops.remove(holder.id)
       ops[op.id] = op
       when (first) {
@@ -369,12 +369,19 @@ private constructor(
       op.phase = ReceiptStatus.Echoed
     }
 
+  internal fun retireStop(id: OperationId) = post {
+    val op = ops[id] as? Control ?: return@post
+    if (op.kind.command !is ControlCommand.Stop) return@post
+    if (op.phase != ReceiptStatus.Accepted) store.settle(grant, id)
+    ops.remove(id)
+  }
+
   /** The thread moved on from what [id] decided: it landed or no longer applies. It is never sent again and no longer counts as waiting for the user. */
   fun superseded(id: OperationId) =
     post {
       val op = ops[id] as? Control ?: return@post
       if (op.superseded) return@post
-      store.settle(grant, op.id)
+      if (op.kind.command !is ControlCommand.EditQueued) store.settle(grant, op.id)
       op.superseded = true
     }
 
@@ -503,7 +510,7 @@ private constructor(
       is Control -> {
         op.waitingOn = null
         if (!reason.endsWhatItActedOn && mayHaveApplied(op)) return
-        store.settle(grant, op.id)
+        if (op.kind.command is ControlCommand.EditQueued) store.markWithheld(grant, op.id, reason) else store.settle(grant, op.id)
         op.superseded = true
         if (op.dispatch == 0L && !op.mayHaveLeft) op.phase = ReceiptStatus.Withheld(reason)
       }
@@ -739,7 +746,7 @@ private constructor(
   private fun isSettled(op: Op): Boolean =
     when (op) {
       is Message -> op.phase == ReceiptStatus.Echoed || op.phase == ReceiptStatus.Accepted
-      is Control -> op.phase == ReceiptStatus.Accepted || (op.superseded && op.phase != ReceiptStatus.Sending)
+      is Control -> op.phase == ReceiptStatus.Accepted || (op.superseded && op.phase != ReceiptStatus.Sending && op.kind.command !is ControlCommand.EditQueued)
       is StoredUnreadable -> false
     }
 
@@ -844,8 +851,8 @@ private constructor(
 
   private fun restoreControl(row: StoredOperation): Control? {
     if (!row.isControl || row.unreadable != null) return null
-    val command = CommandWire.readControl(row.payload, row.commandId)?.takeIf { it.thread == row.thread } ?: return null
-    val shown = row.shown?.let { blob -> runCatching { ModelBlobs.shown.decode(blob) }.getOrNull() }
+    val command = CommandWire.readControl(row.payload, row.commandId, row.shown)?.takeIf { it.thread == row.thread } ?: return null
+    val shown = if (command is ControlCommand.Stop) null else row.shown?.let { blob -> runCatching { ModelBlobs.shown.decode(blob) }.getOrNull() }
     val mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0
     val phase =
       when (val status = row.status) {

@@ -124,6 +124,21 @@ class EngineGateTest {
   }
 
   @Test
+  fun aNewApprovalDuringStoragePreventsTheSteerFromLeaving() = runTest {
+    val (rig, thread, lease) = current(through = 70)
+    val tapped = tapBehindStorage(rig, lease, ThreadIntent.Send("redirect", emptyList(), SendMode.Steer(r1), 2))
+    thread.happen(lifecycle.event(113))
+    rig.pass(100)
+    assertNotNull(lease.shown())
+    rig.disk.release()
+    rig.pass(2_000)
+    val operation = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(tapped.await()).result).operation.id
+    assertIs<ReceiptStatus.Withheld>(rig.engine.receipts.value[operation]?.status)
+    assertEquals(listOf<String?>("earlier"), rig.ledger.texts())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aStopThatWaitedOnStorageIsNotSentOnceItsRunEnded() = runTest {
     val (rig, thread, lease) = current(through = 70)
     val tapped = tapBehindStorage(rig, lease, ThreadIntent.Stop(r1))

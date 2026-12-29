@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,7 +76,7 @@ import dev.deepu.fast.app.ui.OperationLine
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
-import dev.deepu.fast.app.ui.LateEditLine
+import dev.deepu.fast.app.ui.RecoveryLine
 import dev.deepu.fast.app.ui.QueueActions
 import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.QueuedRewrite
@@ -98,7 +99,6 @@ import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.outbox.AnswerValue
-import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
@@ -106,7 +106,6 @@ import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.QuestionAnswers
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.QuestionDraft
@@ -125,6 +124,7 @@ import dev.deepu.fast.core.runtime.ChildRequests
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -157,7 +157,7 @@ fun ThreadScreen(
     if (autoSend == null) return@LaunchedEffect
     val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
     transcript.followNextAppend()
-    handle.send(autoSend, ready.composer)
+    handle.send(autoSend, ready.composer, offer = ready.composer.messageOffer(core.followUp.value))
     onAutoSendConsumed()
   }
   var reading by remember(handle) { mutableStateOf<Reading?>(null) }
@@ -411,7 +411,18 @@ private fun BottomPanels(
     val focus = remember { FocusRequester() }
     var focusNow by remember { mutableStateOf<RunId?>(null) }
     val queued = queue.messages.isNotEmpty() || queue.resume != null
-    val hasOperations = operations.isNotEmpty() || outcomes.isNotEmpty()
+    val returned by handle.returnedAnswers.collectAsState()
+    var submitted by remember(handle) { mutableStateOf<OperationId?>(null) }
+    LaunchedEffect(submitted, returned) {
+      val id = submitted ?: return@LaunchedEffect
+      val text = returned[id] ?: return@LaunchedEffect
+      if (field.text.isEmpty()) {
+        field.setTextAndPlaceCursorAtEnd(text)
+        handle.dismissAnswer(id)
+      }
+      submitted = null
+    }
+    val hasOperations = operations.isNotEmpty() || outcomes.isNotEmpty() || returned.isNotEmpty()
     if (card != null || hasOperations || queued || asking.isNotEmpty()) {
       val hasCard = card != null || inline != null
       val sharedMax = maxPanel * theme.size.panelOperationsMaxShare
@@ -457,16 +468,21 @@ private fun BottomPanels(
                   .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
               ) {
+                for ((id, text) in returned) key("answer", id) {
+                  RecoveryLine("Saved answer", text, { handle.dismissAnswer(id) }) {
+                    field.setTextAndPlaceCursorAtEnd(listOf(text, field.text.toString()).filter { it.isNotEmpty() }.joinToString("\n\n"))
+                    handle.dismissAnswer(id)
+                  }
+                }
                 for (operation in operations) {
                   key(operation.id) {
                     val late = operation.decision as? DecisionSummary.EditQueued
                     if (late == null || !operation.canDiscard) OperationLine(operation, handle::retry, handle::discard)
-                    else
-                      LateEditLine(operation, late) {
-                        handle.revise(QueuedEdit(late.run, late.text))
-                        handle.discard(operation)
-                        focusNow = late.run
-                      }
+                    else {
+                      RecoveryLine(Words.phase(operation), late.text, { handle.discard(operation) }, if (editing != null) null else {
+                        { if (handle.recoverEdit(operation)) focusNow = late.run }
+                      })
+                    }
                   }
                 }
                 for (answer in outcomes) key(answer.operation.id) { ChildAnswerLine(answer, core::retryAnswer, core::dismissAnswer) }
@@ -494,21 +510,42 @@ private fun BottomPanels(
     val pictures = LocalPictures.current
     val pick = rememberImagePicker(images.room) { uris -> pictures?.take(uris, handle::attach) }
     val followUp by core.followUp.collectAsState()
-    val answered = rememberAnsweredInBox(field, requests, operations)
+    val scope = rememberCoroutineScope()
+    var redirecting by remember(handle) { mutableStateOf(false) }
+    val approval = card as? ApprovalCard
     Composer(
       text = field,
       claims = claims,
       composer = composer,
       offer = composer.offerFor(followUp),
+      redirecting = redirecting,
+      feedback = composer.offer == SendOffer.Redirect && approval?.takesFeedback == true,
       onSend = { offer ->
         val text = field.text.toString()
         val question = composer.answers
         if (offer == SendOffer.Answer && question != null) {
-          val answers = question.inWords(text)
-          if (answers != null) {
-            handle.act(ThreadAction.Answer(question, answers))
-            answered.sent(question, text, operations)
-            field.clearText()
+          question.inWords(text)?.let { answers ->
+            handle.answerFromBox(ThreadAction.Answer(question, answers), text)?.let {
+              submitted = it
+              field.clearText()
+            }
+          }
+        } else if (offer == SendOffer.Redirect) {
+          if (approval != null && !redirecting) {
+            val version = claims.intValue
+            val photos = images.images
+            fun unchanged() = claims.intValue == version && field.text.contentEquals(text)
+            redirecting = true
+            scope.launch {
+              try {
+                if (handle.redirect(text, composer, approval, photos, ::unchanged) && unchanged()) {
+                  field.clearText()
+                  if (!approval.takesFeedback) transcript.followNextAppend()
+                }
+              } finally {
+                redirecting = false
+              }
+            }
           }
         } else {
           transcript.followNextAppend()
@@ -522,7 +559,7 @@ private fun BottomPanels(
       onRetryImages = handle::retryImages,
       takesImages = attachments,
       takesMessages = family.takesMessages,
-      rewrite = rememberQueuedRewrite(editing, queue, status, handle, composer, transcript),
+      rewrite = rememberQueuedRewrite(editing, queue, status, handle, composer, composer.messageOffer(followUp), transcript),
       focus = focus,
     )
     LaunchedEffect(focusNow, editing?.run) {
@@ -537,7 +574,7 @@ private fun BottomPanels(
 private fun QueuedEdit.withoutWords() = copy(text = "")
 
 @Composable
-private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, status: ThreadStatus, handle: ThreadHandle, composer: ComposerModel, transcript: TranscriptHandle): QueuedRewrite? {
+private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, status: ThreadStatus, handle: ThreadHandle, composer: ComposerModel, offer: SendOffer, transcript: TranscriptHandle): QueuedRewrite? {
   val run = editing?.run ?: return null
   val text = remember(handle, run) { TextFieldState(handle.editing.value?.takeIf { it.run == run }?.text.orEmpty()) }
   LaunchedEffect(handle, run) {
@@ -550,6 +587,7 @@ private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, statu
     messageId = message?.messageId,
     images = message?.images.orEmpty().filter { it.id !in editing.dropped },
     taken = taken,
+    offer = offer,
     unavailable = when (status) {
       ThreadStatus.Current -> null
       ThreadStatus.Offline, ThreadStatus.Retrying -> "Offline. Reconnect to save this edit."
@@ -568,37 +606,10 @@ private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, statu
     },
     onSend = {
       transcript.followNextAppend()
-      if (handle.send(text.text.toString(), composer, keepsDraft = true) != null) handle.revise(null)
+      if (handle.send(text.text.toString(), composer, offer = offer, keepsDraft = true) != null) handle.revise(null)
     },
     onClose = { handle.revise(null) },
   )
-}
-
-private class AnsweredInBox {
-  var question by mutableStateOf<String?>(null)
-  var words = ""
-  var earlier: Set<OperationId> = emptySet()
-
-  fun sent(card: QuestionCard, text: String, operations: List<OperationModel>) {
-    question = card.key
-    words = text
-    earlier = operations.mapTo(HashSet()) { it.id }
-  }
-}
-
-@Composable
-private fun rememberAnsweredInBox(field: TextFieldState, requests: List<RequestCard>, operations: List<OperationModel>): AnsweredInBox {
-  val answered = remember { AnsweredInBox() }
-  val question = answered.question ?: return answered
-  val card = requests.firstOrNull { it.key == question } as? QuestionCard
-  val operation = card?.operation ?: operations.lastOrNull { it.kind == ActionKind.Answer && it.id !in answered.earlier }
-  val refused = operation?.takeIf { !it.mayHaveLanded && (it.canRetry || it.canDiscard) && it.phase != OperationPhase.Waiting }
-  val taken = card == null && operation == null
-  LaunchedEffect(question, refused?.id, taken) {
-    if (refused != null && field.text.isEmpty()) field.setTextAndPlaceCursorAtEnd(answered.words)
-    if (refused != null || taken) answered.question = null
-  }
-  return answered
 }
 
 private fun QuestionCard.inWords(text: String): Map<String, AnswerValue>? {
