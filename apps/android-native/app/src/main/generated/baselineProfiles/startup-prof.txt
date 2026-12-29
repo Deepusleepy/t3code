@@ -12200,7 +12200,6 @@ SPLdev/deepu/fast/core/engine/ShellOwner;->getHoldsAttach()Z
 SPLdev/deepu/fast/core/engine/ShellOwner;->getThreads()Ldev/deepu/fast/core/present/HostThreads;
 SPLdev/deepu/fast/core/engine/ShellOwner;->getView()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/engine/ShellOwner;->loadBase-jFBrRG0(JJJ)V
-PLdev/deepu/fast/core/engine/ShellOwner;->noteArchived(Ldev/deepu/fast/core/domain/ShellStreamValue;)V
 SPLdev/deepu/fast/core/engine/ShellOwner;->olderLoad(Ldev/deepu/fast/core/domain/LoadState;)V
 SPLdev/deepu/fast/core/engine/ShellOwner;->onAttached()V
 SPLdev/deepu/fast/core/engine/ShellOwner;->publishThreads()V
