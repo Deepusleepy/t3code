@@ -8,11 +8,18 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.*
 import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.picker.LiveModelControl
+import dev.deepu.fast.app.picker.PickerWords
+import dev.deepu.fast.app.picker.rememberLiveModelControl
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.TEXT_BOX
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.fakehost.HostStream
+import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.string
@@ -190,6 +197,42 @@ class ThreadIntegrationTest {
     waitFor(hasTestTag(TEXT_BOX))
     back()
     rig.waitFor("Fast")
+  }
+
+  @Test
+  fun anOpenPickerRecoversWhenTheShellConfirmsAfterAnOlderThreadsDetail() {
+    rig.world.elsewhere("thread-2", "thread.settle")
+    rig.world.olderBefore = "2026-12-15T00:00:00.000Z"
+    val ref = ThreadRef(rig.pair().environmentId, ThreadId("thread-2"))
+    val shell = checkNotNull(rig.core.shell(ref.environmentId))
+    val handle = rig.core.thread(ref)
+    try {
+      rig.waitForCore { handle.model.value.confirmedSession != null }
+      val original = handle.model.value.confirmedSession
+      val held = MutableStateFlow<HostStream?>(null)
+      rig.host.onStream("orchestration.subscribeShell") { held.value = it }
+      rig.host.killAll()
+      rig.waitForCore {
+        val session = handle.model.value.confirmedSession
+        held.value != null && session != null && session !== original
+      }
+      assertNull(shell.value.confirmedSession)
+      compose.setContent {
+        FastThemeProvider { LiveModelControl(rememberLiveModelControl(rig.core, handle, resolveUnlisted = true), blocked = false) }
+      }
+      tap("gpt-5.4")
+      rig.waitFor(PickerWords.DISCONNECTED)
+      val limits = "server.getProviderRuntimeModeLimits"
+      assertTrue(rig.host.requestsFor(limits).isEmpty())
+      val stream = checkNotNull(held.value)
+      stream.emit(HostWire.shellSynchronized(checkNotNull(shell.value.state).cursor.value))
+      waitFor(hasText("Apply") and isEnabled())
+      assertNull(checkNotNull(shell.value.state).threads["thread-2"])
+      assertEquals("/work/project-site", rig.host.requestsFor(limits).single().payload.string("cwd"))
+      assertTrue(rig.committed().isEmpty())
+    } finally {
+      handle.close()
+    }
   }
 
   @Test

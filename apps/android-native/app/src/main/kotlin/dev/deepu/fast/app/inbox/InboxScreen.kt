@@ -36,7 +36,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-internal data class Selected(val parent: ThreadRef, val owner: ThreadRef, val request: RuntimeRequestId)
+internal data class Selected(
+  val parent: ThreadRef,
+  val owner: ThreadRef,
+  val originId: RuntimeRequestId,
+  val displayedId: RuntimeRequestId = originId,
+) {
+  fun matches(signal: WaitingSignal) = owner == signal.owner && originId == signal.cardId
+}
 
 @Stable
 internal class InboxBatch(private val scope: CoroutineScope) {
@@ -84,7 +91,7 @@ internal fun InboxScreen(
   var selection by remember { mutableStateOf<Selected?>(null) }
   val selected = selection
   val waiting = selected?.let { choice -> list.waiting.firstOrNull { it.ref == choice.parent }?.attention as? Attention.Waiting }
-  if (selected != null && waiting?.signals?.any { it.owner == selected.owner && it.cardId == selected.request } != true) {
+  if (selected != null && waiting?.signals?.any(selected::matches) != true) {
     SideEffect { selection = null }
   }
   BackHandler { if (selection == null) back() else selection = null }
@@ -152,18 +159,18 @@ internal fun WaitingRequests(
 ) {
   val theme = Fast.theme
   for (signal in (row.attention as Attention.Waiting).signals) {
-    val target = signal.cardId?.let { Selected(row.ref, signal.owner, it) }
-    val expanded = target != null && selected == target
+    val cardId = signal.cardId
+    val expanded = selected != null && selected.parent == row.ref && selected.matches(signal)
     val label = when {
       signal.guestCount > 0 -> if (signal.guestCount == 1) "Guest message" else "${signal.guestCount} guest messages"
-      target == null -> "Needs your attention"
+      cardId == null -> "Needs your attention"
       !signal.blocking -> "Asked while working"
       signal.request?.kind == RequestKind.UserInput -> "Question"
       else -> "Approval"
     }
     Row(
       Modifier.fillMaxWidth().tap {
-        if (target == null) open(signal.owner) else select(if (expanded) null else target)
+        if (cardId == null) open(signal.owner) else select(if (expanded) null else Selected(row.ref, signal.owner, cardId))
       }.heightIn(min = theme.size.touch),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(theme.space.unit),
@@ -171,10 +178,10 @@ internal fun WaitingRequests(
       val who = signal.childTitle?.let { "$it · " }.orEmpty()
       Txt(who + label, theme.type.footnoteMedium, if (signal.blocking) theme.colors.primaryText else theme.colors.foregroundMuted, Modifier.weight(1f))
       if (signal.at.isPresent) Txt(Format.relative(signal.at.epochMs, LocalTicker.current.coarse.value), theme.type.labelTnum, theme.colors.foregroundMuted)
-      Icon(if (expanded) Glyphs.ChevronUp else if (target == null) Glyphs.ChevronRight else Glyphs.ChevronDown, theme.colors.icon, theme.size.iconStatus)
+      Icon(if (expanded) Glyphs.ChevronUp else if (cardId == null) Glyphs.ChevronRight else Glyphs.ChevronDown, theme.colors.icon, theme.size.iconStatus)
     }
-    if (expanded && active) key(target) {
-      RequestDetails(core, target, signal.childTitle) { select(null) }
+    if (expanded && active) key(selected.parent, selected.owner, selected.originId) {
+      RequestDetails(core, selected, signal.childTitle, select)
       if (signal.owner != row.ref) FastButton("Open child thread", ButtonTone.Secondary, { open(signal.owner) })
     }
   }
@@ -205,14 +212,13 @@ private class Detail(val handle: ThreadHandle) : RememberObserver {
 }
 
 @Composable
-private fun RequestDetails(core: T3Core, target: Selected, childTitle: String?, collapse: () -> Unit) {
+private fun RequestDetails(core: T3Core, target: Selected, childTitle: String?, select: (Selected?) -> Unit) {
   val handle = remember(core, target.owner) { Detail(core.thread(target.owner)) }.handle
   val model by handle.model.collectAsState()
   val cards = model.requests
-  var selected by remember { mutableStateOf(target.request) }
-  val shown = cards.firstOrNull { it.request == selected }
-  if (model.status == ThreadStatus.Current && (shown == null || cards.none { it.request == target.request })) {
-    SideEffect(collapse)
+  val shown = cards.firstOrNull { it.request == target.displayedId }
+  if (model.status == ThreadStatus.Current && (shown == null || cards.none { it.request == target.originId })) {
+    SideEffect { select(null) }
     return
   }
   val states = rememberPendingCardStates(cards, shown, model.status == ThreadStatus.Current)
@@ -224,7 +230,7 @@ private fun RequestDetails(core: T3Core, target: Selected, childTitle: String?, 
     Txt(label, Fast.type.label, Fast.colors.foregroundMuted)
     return
   }
-  if (cards.size > 1) CardStepper(cards, shown) { selected = it.request }
+  if (cards.size > 1) CardStepper(cards, shown) { select(target.copy(displayedId = it.request)) }
   states.SaveableStateProvider(shown.key) {
     RequestCardView(shown, model.status, childTitle, handle, null)
   }

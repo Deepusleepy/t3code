@@ -68,8 +68,12 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
       id
     }
     val unlisted = project == null && control.resolveUnlisted
-    val fallback = if (unlisted && current.session != null) {
-      remember(control, current.session, current.root) {
+    val shellSession = if (unlisted) shell?.let { views ->
+      remember(views) { views.map { it.confirmedSession }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(views.value.confirmedSession).value
+    } else null
+    val fallback = if (shellSession != null && shellSession === current.session) {
+      remember(control, shellSession, current.root) {
         val tools = core.tools(ref.environmentId)
         try {
           tools.takeIf { it.identity === current.session }?.projectWorkspace(ref.threadId)

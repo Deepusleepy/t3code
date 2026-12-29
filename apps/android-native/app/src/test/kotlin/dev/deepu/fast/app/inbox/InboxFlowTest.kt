@@ -234,6 +234,67 @@ class InboxFlowTest {
     assertTrue(app.committed().isEmpty())
   }
 
+  @Test
+  fun remountAfterSteppedQuestionResolvedRequiresAFreshTap() = remountSteppedQuestion(resolve = true)
+
+  @Test
+  fun remountWhileSteppedQuestionWaitsKeepsItSelected() = remountSteppedQuestion(resolve = false)
+
+  private fun remountSteppedQuestion(resolve: Boolean) {
+    val ref = app.pair("Fix scroll jump")
+    app.world.askQuestions(ref.threadId.value, listOf("old" to "Earlier input", "new" to "Latest input"))
+    app.waitForCore { app.core.threads.value.badge == 1 }
+    val row = app.core.threads.value.waiting.single()
+    var handles = 0
+    val core = object : T3Core by app.core {
+      override fun thread(ref: ThreadRef): ThreadHandle {
+        val handle = app.core.thread(ref)
+        handles++
+        return object : ThreadHandle by handle {
+          override fun close() {
+            handles--
+            handle.close()
+          }
+        }
+      }
+    }
+    var mounted by mutableStateOf(true)
+    var selected by mutableStateOf<Selected?>(null)
+    compose.setContent {
+      FastThemeProvider(false) {
+        ProvideTicker(1000) {
+          if (mounted) androidx.compose.foundation.layout.Column {
+            WaitingRequests(core, row, selected, true, {}) { selected = it }
+          }
+        }
+      }
+    }
+    compose.onNodeWithText("Question").performClick()
+    app.waitFor("Latest input")
+    tap("Previous request")
+    app.waitFor("Earlier input")
+    assertEquals(1, handles)
+    compose.runOnIdle { mounted = false }
+    compose.waitForIdle()
+    assertEquals(0, handles)
+    assertNotNull(selected)
+    if (resolve) app.world.resolve(ref.threadId.value, "old")
+    compose.runOnIdle { mounted = true }
+    app.waitFor { selected == null || app.shows("Earlier input") || app.shows("Latest input") }
+    assertFalse("The originating question must not replace the stepped question", app.shows("Latest input"))
+    if (resolve) {
+      app.waitFor { selected == null && handles == 0 }
+      compose.onNodeWithText("Submit answers").assertDoesNotExist()
+      compose.onNodeWithText("Question").performClick()
+      app.waitFor("Latest input")
+    } else {
+      compose.onNodeWithText("Earlier input").assertExists()
+    }
+    draw()
+    assertFalse(visited())
+    assertTrue(app.committed().isEmpty())
+  }
+
   private fun tap(label: String) = compose.onNodeWithContentDescription(label).performClick()
 
   @Test
