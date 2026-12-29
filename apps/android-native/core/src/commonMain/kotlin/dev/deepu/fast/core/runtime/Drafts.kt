@@ -202,6 +202,8 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   val returnedAnswers = answers.asStateFlow()
   private val pendingAnswers = AtomicInt(0)
 
+  val hasReservedTurn get() = state.load().pieces.any { it.send != null }
+
   fun owns(bind: Long) = state.load().owner == bind && !ended
 
   fun trackAnswer(id: OperationId, text: String, refused: suspend () -> Boolean) {

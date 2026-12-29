@@ -32,6 +32,12 @@ internal object PickerWords {
   const val CHECK = "Check permissions"
   const val SAVING = "Waiting for the host…"
 
+  fun winner(name: String?, mode: RuntimeMode) = "Now using ${name ?: MODEL} · ${access(mode)}. Refresh to review."
+
+  fun folderRestriction(reason: String) =
+    if (reason.isBlank()) "Couldn’t verify permissions for this folder. Check permissions and try again."
+    else "$reason Choose permissions for this folder before starting."
+
   fun access(mode: RuntimeMode) = if (mode == RuntimeMode.Unknown) CHECK else Words.access(mode)
 
   fun star(title: String, favorite: Boolean) = if (favorite) "Remove $title from favorites" else "Add $title to favorites"
@@ -48,6 +54,7 @@ internal object PickerWords {
     val reason = when (result.issue) {
       null -> return null
       SwitchIssue.Busy -> BUSY
+      SwitchIssue.Outgoing -> "Wait for the pending message to send or discard it, then try again."
       SwitchIssue.Changed -> CHANGED
       SwitchIssue.Denied -> DENIED
       SwitchIssue.Refused -> REFUSED

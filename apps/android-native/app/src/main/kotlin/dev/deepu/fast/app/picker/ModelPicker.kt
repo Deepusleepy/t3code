@@ -105,6 +105,7 @@ internal fun ModelPicker(
     val message = when {
       !available -> PickerWords.DISCONNECTED
       applying -> PickerWords.SAVING
+      drift && live -> PickerWords.winner(current.model?.model, current.runtime)
       issue != null -> issue
       drift -> PickerWords.CHANGED
       catalog == null -> PickerWords.LOADING
@@ -221,7 +222,7 @@ private fun PickerBody(
         when (page) {
           Page.Models -> {
             if (rows.isEmpty() && ready) item { Hint(if (tab == null) PickerWords.EMPTY else PickerWords.NONE) }
-            items(rows) { item ->
+            items(rows, key = { "${it.provider.instanceId.length}:${it.provider.instanceId}${it.row.slug}" }) { item ->
               val favorite = item.key in favorites
               val selected = item.provider == active && item.row == row
               val name = item.row.shortLabel ?: item.row.label

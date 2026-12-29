@@ -19992,7 +19992,6 @@ PLdev/deepu/fast/core/newthread/ProjectRequest;->component4()Ldev/deepu/fast/cor
 PLdev/deepu/fast/core/newthread/ProjectRequest;->component5()I
 PLdev/deepu/fast/core/newthread/ProjectRequest;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/newthread/ProjectRequest;->getAsksFile()Z
-PLdev/deepu/fast/core/newthread/Resolved;-><init>(Ldev/deepu/fast/core/runtime/EnvironmentModel;Ldev/deepu/fast/core/newthread/ProjectPick;Ldev/deepu/fast/core/newthread/ModelPick;Ldev/deepu/fast/core/domain/RuntimeMode;ZLdev/deepu/fast/core/newthread/WorkspaceMode;Ljava/util/List;Ljava/util/List;Ldev/deepu/fast/core/facts/ProviderFacts;Ljava/util/List;Ljava/util/List;Ljava/util/Set;Ljava/lang/String;ZLdev/deepu/fast/core/newthread/WorkspaceDefault;Ldev/deepu/fast/core/newthread/Base;Ljava/util/List;Z)V
 PLdev/deepu/fast/core/newthread/Resolved;->getAsksFile()Z
 PLdev/deepu/fast/core/newthread/Resolved;->getBase()Ldev/deepu/fast/core/newthread/Base;
 PLdev/deepu/fast/core/newthread/Resolved;->getBranches()Ljava/util/List;

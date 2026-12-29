@@ -19,12 +19,14 @@ import dev.deepu.fast.core.evidence.EvidenceHandle
 import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.picker.reserveTurn
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.AttachmentChip
@@ -71,6 +73,11 @@ internal class LiveHandle(
 
   override val model: StateFlow<ThreadModel>
     get() = lease.model
+
+  override val hasOutgoingTurn: Boolean
+    get() = slot.hasReservedTurn || receipts.value.values.any {
+      it.thread == ref.threadId && it.kind is OperationKind.Message && it.status != ReceiptStatus.Accepted && it.status != ReceiptStatus.Echoed
+    }
 
   override val unclaimed: StateFlow<Int>
     get() = slot.unclaimed
@@ -193,7 +200,10 @@ internal class LiveHandle(
       pictures?.settle(composer, ids)
       lease.unsent(id, refusal)
     }
-    if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, refs, submit, unsent, shown.paused), keepsDraft)) return operation
+    val reserved = reserveTurn(ref) {
+      slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, refs, submit, unsent, shown.paused), keepsDraft)
+    }
+    if (reserved) return operation
     pictures?.settle(composer, ids)
     return null
   }

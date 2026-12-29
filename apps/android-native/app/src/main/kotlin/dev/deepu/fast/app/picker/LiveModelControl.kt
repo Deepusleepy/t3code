@@ -18,6 +18,7 @@ import dev.deepu.fast.core.runtime.ThreadHandle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
+@Stable
 class LiveModelControl(val core: T3Core, val handle: ThreadHandle) {
   val switching = dev.deepu.fast.core.picker.switching(handle.ref)
   val blocked: Boolean get() = switchingNow(handle.ref)
@@ -35,8 +36,11 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
   val ref = handle.ref
   val theme = Fast.theme
   val current by remember(control) {
-    handle.model.map { Current(it.settings(), it.confirmedSession, it.header.worktreePath ?: it.header.projectRoot) }.distinctUntilChanged()
-  }.collectAsStateWithLifecycle(Current(handle.model.value.settings(), handle.model.value.confirmedSession, null))
+    handle.model.distinctUntilChanged { a, b -> a.header === b.header && a.confirmedSession === b.confirmedSession }
+      .map { Current(it.settings(), it.confirmedSession, it.header.worktreePath ?: it.header.projectRoot) }.distinctUntilChanged()
+  }.collectAsStateWithLifecycle(remember(control) {
+    handle.model.value.let { Current(it.settings(), it.confirmedSession, it.header.worktreePath ?: it.header.projectRoot) }
+  })
   val pick = current.settings.model
   var open by remember(control) { mutableStateOf(false) }
   var learned by remember(control, current.session) { mutableStateOf<Pair<String, ModelFacts>?>(null) }
@@ -52,6 +56,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
         Icon(Glyphs.ChevronDown, theme.colors.foregroundMuted, theme.size.iconSmall)
       }
     }
+    if (!blocked) Txt(PickerWords.access(current.settings.runtime), theme.type.footnote, theme.colors.foregroundMuted, maxLines = 1)
     if (blocked) Txt(PickerWords.WAITING, theme.type.label, theme.colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
   }
   if (open) {
@@ -62,7 +67,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
       id
     }
     ModelPicker(core, ref.environmentId, project, current.root, current.settings, { open = false }, live = true, threadSession = current.session) { tools, base, target, catalog ->
-      val result = core.switchModel(tools, ref, handle.model, current.root.orEmpty(), base, target)
+      val result = core.switchModel(tools, handle, current.root.orEmpty(), base, target)
       if (result.issue == null || result.modelApplied) learned = target.model?.let { pick -> catalog.providers.provider(pick)?.modelFor(pick.model)?.let { pick.instanceId to it } }
       result
     }

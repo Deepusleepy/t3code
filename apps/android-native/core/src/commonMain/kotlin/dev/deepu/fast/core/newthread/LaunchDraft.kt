@@ -11,6 +11,9 @@ import dev.deepu.fast.core.attach.LaunchImages
 import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.ShellView
+import dev.deepu.fast.core.facts.runtimeMode
+import dev.deepu.fast.core.lane.wire.ModeLimitsQuery
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
@@ -537,12 +540,12 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
     val session = withTimeoutOrNull(10_000) {
       val live = lane.nextSession(null) {}
       val shell = launcher.shellOf(attempt.environment)
-      if (!sentBefore && shell != null && live.info.isCompleted && !live.info.isCancelled) {
+      if (shell != null && live.info.isCompleted && !live.info.isCancelled) {
         val identity = live.info.getCompleted().identity
         combine(shell, launcher.facts, lane.sessions, states) { view, known, connected, state ->
           val host = known[attempt.environment]
           state.attempt !== attempt || connected !== live ||
-            (view.confirmedSession === identity && host?.confirmedSession === identity && host.live)
+            (view.confirmedSession === identity && (sentBefore || host?.confirmedSession === identity && host.live))
         }.first { it }
       }
       live.takeIf { lane.sessions.value === it && states.value.attempt === attempt }
@@ -564,7 +567,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
     fun current(): Boolean {
       if (states.value.attempt !== attempt) return false
       val latest = launcher.shellOf(attempt.environment)?.value
-      if (sentBefore) return latest?.state?.projects?.get(launch.projectId.value)?.archivedAt?.isPresent != true
+      if (sentBefore) return latest.allowsRetry(session, launch.projectId)
       return checkpoint?.confirmedSession === latest?.confirmedSession && checkpoint?.state?.projects === latest?.state?.projects &&
         facts === factsOf(attempt.environment) && files === launcher.files.of(attempt.environment) && branches === launcher.branches.of(attempt.environment)
     }
@@ -596,16 +599,21 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
     persist()
   }
 
+  private fun ShellView?.allowsRetry(session: SessionPort, project: ProjectId): Boolean {
+    if (this == null || !session.info.isCompleted || session.info.isCancelled) return false
+    return confirmedSession === session.info.getCompleted().identity && state?.projects?.get(project.value)?.archivedAt?.isPresent == false
+  }
+
   private fun matches(attempt: Attempt, session: SessionPort, draft: Draft, drawn: Resolved, launch: LaunchThread): Boolean {
     val shell = launcher.shellOf(attempt.environment)?.value
     val identity = if (session.info.isCompleted && !session.info.isCancelled) session.info.getCompleted().identity else null
     if (shell?.state?.projects?.get(launch.projectId.value)?.archivedAt?.isPresent == true) return false
-    if (draft.sent != null) return true
+    if (draft.sent != null) return shell.allowsRetry(session, launch.projectId)
     if (shell?.confirmedSession !== identity) return false
     val facts = factsOf(attempt.environment) ?: return false
     if (!facts.live || facts.confirmedSession !== identity) return false
     val current = resolve(draft)
-    if (current.host?.id != attempt.environment || current.workspaceDefault != WorkspaceDefault.Settled || current.base.blocker != null || current.unsupported.isNotEmpty()) return false
+    if (current.host?.id != attempt.environment || current.folder != drawn.folder || current.workspaceDefault != WorkspaceDefault.Settled || current.base.blocker != null || current.unsupported.isNotEmpty()) return false
     val project = current.project
     if (project != drawn.project && !(drawn.project == ProjectPick.Scratch && project == ProjectPick.Existing(launch.projectId))) return false
     val oldPath = drawn.choices.firstOrNull { it.pick == drawn.project }?.path
@@ -621,6 +629,23 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
     persist()
   }
 
+  private suspend fun permitted(attempt: Attempt, lane: HostPort, session: SessionPort, resolved: Resolved): Boolean {
+    val instance = resolved.model?.instanceId
+    val folder = resolved.folder
+    if (instance == null || folder.isNullOrBlank() || states.value.attempt !== attempt || lane.sessions.value !== session) {
+      stop(attempt, LaunchPhase.Failed(LaunchFailure.Changed, null))
+      return false
+    }
+    val reply = lane.callOn(session, PlainRpcs.modeLimits, ModeLimitsQuery(instance, folder)) { states.value.attempt === attempt }
+    val reason = when (reply) {
+      is Outcome.Ok -> reply.value.limits.firstOrNull { runtimeMode(it.mode) == resolved.runtime }?.reason ?: return true
+      is Outcome.Refused -> if (reply.tag == "Unsupported") return true else null
+      else -> null
+    }
+    stop(attempt, LaunchPhase.Failed(LaunchFailure.Changed, reason.orEmpty()))
+    return false
+  }
+
   /** Builds the launch, locks the draft on it and stores exactly that. Null when nothing may be sent. */
   private suspend fun lock(attempt: Attempt, lane: HostPort, session: SessionPort, draft: Draft, resolved: Resolved): LaunchThread? {
     val projectId =
@@ -633,6 +658,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
           }
         null -> return null.also { stop(attempt, LaunchPhase.Editing) }
       }
+    if (attempt.images.isNotEmpty() && !permitted(attempt, lane, session, resolved)) return null
     val attachments =
       when (val uploaded = uploaded(attempt)) {
         is UploadOutcome.Uploaded -> uploaded.refs.values.toList()
@@ -640,6 +666,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
         is UploadOutcome.Refused -> return null.also { stop(attempt, LaunchPhase.Failed(LaunchFailure.ImageRefused, uploaded.reason)) }
       }
     if (states.value.attempt !== attempt) return null
+    if (!permitted(attempt, lane, session, resolved)) return null
     val built = NewThreadPresenter.launchOf(draft, resolved, projectId, attachments) ?: return null.also { stop(attempt, LaunchPhase.Editing) }
     if (lane.sessions.value !== session || !matches(attempt, session, draft, resolved, built)) {
       stop(attempt, LaunchPhase.Failed(LaunchFailure.Changed, null))

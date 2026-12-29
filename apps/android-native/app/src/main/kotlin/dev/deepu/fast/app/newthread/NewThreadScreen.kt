@@ -630,7 +630,7 @@ internal fun noteOf(model: NewThreadModel): Note? {
 private fun failureText(failure: LaunchPhase.Failed): String =
   when (failure.reason) {
     LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
-    LaunchFailure.Changed -> "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
+    LaunchFailure.Changed -> failure.message?.let(PickerWords::folderRestriction) ?: "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
     LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
     LaunchFailure.NotCleared -> "This phone could not discard the draft, so all of it is still here."
     LaunchFailure.ImagesFound -> "This draft has images you had not seen yet, so nothing was sent. Check them and tap Start again."

@@ -92,11 +92,11 @@ internal fun resolveRuntime(wanted: RuntimeMode?, provider: ProviderFacts?, ceil
   return if (ceiling == null || compatible <= ceiling) compatible else available.lastOrNull { it <= ceiling } ?: ceiling
 }
 
-private val effortIds = setOf("reasoningEffort", "effort", "reasoning", "variant", "reasoning_effort", "thinking_level", "thought_level")
+private val effortIds = setOf("reasoningEffort", "effort", "reasoning", "variant", "reasoning_effort", "thinking_level", "thought_level", "thinking")
 
 fun ModelFacts.effort(): OptionDescriptor? =
   descriptors.firstOrNull { it.type == OptionType.Select && it.role == "reasoning" && it.options.isNotEmpty() }
-    ?: descriptors.firstOrNull { it.type == OptionType.Select && it.id in effortIds && it.options.isNotEmpty() }
+    ?: descriptors.firstOrNull { it.isEffort && it.options.isNotEmpty() }
 
 private fun ModelPick.text(id: String) = (options?.lastOrNull { it.id == id }?.value as? OptionValue.Text)?.text
 

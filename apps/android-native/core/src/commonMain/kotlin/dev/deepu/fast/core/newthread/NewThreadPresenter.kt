@@ -228,6 +228,7 @@ internal class Resolved(
   val base: Base = Base(),
   val branches: List<Branch> = emptyList(),
   val hasMoreBranches: Boolean = false,
+  val folder: String? = null,
 )
 
 /** Where a new worktree starts. [asksRemote] is what the settings say; [fromRemote] is false too when there is no remote to ask. [blocker] is why there is no [name]. */
@@ -403,7 +404,7 @@ internal object NewThreadPresenter {
     val offered = repository?.branches.orEmpty().let { all -> if (base.name == null || all.any { it.name == base.name }) all else listOf(Branch(base.name)) + all }
     val plan = draft.plan == true
     val unsupported = unsupportedOf(runtime in runtimes, !plan || provider == null || provider.offersPlanMode, workspace in workspaces)
-    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, root, asksFile, workspaceDefault, base, offered, repository?.hasMore == true)
+    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, root, asksFile, workspaceDefault, base, offered, repository?.hasMore == true, chosen?.path ?: facts?.scratchRoot)
   }
 
   private fun baseOf(picked: String?, listed: BranchAnswer?, asksRemote: Boolean): Base {

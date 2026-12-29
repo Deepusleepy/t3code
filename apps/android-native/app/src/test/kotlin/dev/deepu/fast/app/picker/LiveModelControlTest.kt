@@ -29,6 +29,12 @@ class LiveModelControlTest {
 
   @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
 
+  private fun clickWhenEnabled(text: String) {
+    val enabled = hasText(text) and isEnabled()
+    rig.waitFor { compose.onAllNodes(enabled).fetchSemanticsNodes().isNotEmpty() }
+    compose.onNode(enabled).performClick()
+  }
+
   @Test
   fun typingAndChangingTheNextTurnPreservesTheDraftAndSendsNothing() {
     val ref = rig.pair("Fix scroll jump")
@@ -45,12 +51,10 @@ class LiveModelControlTest {
     val box = compose.onNode(hasTestTag(TEXT_BOX))
     box.performTextInput("Keep typing")
     compose.onNode(hasText("gpt-5.4")).performClick()
-    rig.waitFor { compose.onAllNodes(hasText("GPT-5.3") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-    compose.onNode(hasText("GPT-5.3")).performClick()
-    compose.onNode(hasText("Permissions")).performClick()
+    clickWhenEnabled("GPT-5.3")
+    clickWhenEnabled("Permissions")
     compose.onNode(hasText("Ask first")).performClick()
-    rig.waitFor { compose.onAllNodes(hasText("Apply") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-    compose.onNode(hasText("Apply")).performClick()
+    clickWhenEnabled("Apply")
     rig.waitFor { !rig.shows("Apply") && rig.shows("GPT-5.3") }
     box.assert(hasText("Keep typing"))
     assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.header.runtime)
