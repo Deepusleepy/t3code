@@ -59,18 +59,26 @@ rename to new.kt
   @Test
   fun turnsKeepTheirRealOrdinalsAndRepositoryOnlyPatches() = runTest {
     val root = TurnCheckpoint("root", "project", RunId("one"), 1, "ready", "first", emptyList(), null)
-    val nested = root.copy(id = "repo", scopeId = "lib", runId = RunId("later"), appRunOrdinal = 7, ref = "second", filesTotal = FileTotals(1, 1, 0))
-    val scope = CheckpointScope("lib", "/home/lib", "Library", "/home/lib")
-    val turns = ThreadCheckpoints(listOf(root, nested, nested.copy(id = "second", scopeId = "project", status = "missing"),
-      root.copy(appRunOrdinal = 100, status = "stale"), root.copy(runId = null), root.copy(appRunOrdinal = null)), listOf(scope)).turns()
+    val latest = root.copy(id = "latest", runId = RunId("later"), appRunOrdinal = 7, status = "missing")
+    val lib = latest.copy(id = "lib7", scopeId = "lib", status = "ready", appRunOrdinal = null, ref = "lib-ref", filesTotal = FileTotals(1, 1, 0))
+    val api = lib.copy(id = "api7", scopeId = "api", ref = "api-ref")
+    val scopes = listOf("lib", "api").map { CheckpointScope(it, "/home/$it", it, "/home/$it") }
+    val turns = ThreadCheckpoints(listOf(root, latest, lib, api, lib.copy(id = "baseline", runId = null), api.copy(id = "stale", status = "stale"),
+      root.copy(appRunOrdinal = 100, status = "stale"), root.copy(runId = null), root.copy(appRunOrdinal = null)), scopes).turns()
     assertEquals(listOf(7L, 1L), turns.map { it.number })
-    assertEquals(2, turns.first().checkpoints.size)
-    val patch = "diff --git a/lib b/lib\n@@ -0,0 +1 @@\n+added"
-    val diff = TurnDiff(workspace.thread, 6, 7, "", listOf(RepositoryDiff("Library", "/home/lib", "../lib", patch)))
+    val patch = "diff --git a/shared.kt b/shared.kt\n@@ -0,0 +1 @@\n+added"
+    val repos = listOf("lib", "api").map { RepositoryDiff(it, "/home/$it", "../$it", patch) }
+    val diff = TurnDiff(workspace.thread, 6, 7, "", repos)
     val review = turnReview(workspace, turns.first(), diff)
-    assertEquals("../lib", review.repositories.single().relative)
-    assertEquals("lib", review.repositories.single().files.single().info.path)
     assertFalse(review.truncated)
+    assertEquals(2, review.repositories.size)
+    for (repo in review.repositories) {
+      val content = assertNotNull(repo.files.single().patch)
+      val quote = assertNotNull(content.quote(repo, content.hunks.single(), Side.New, 1..1, review.scope, ""))
+      assertTrue(quote.startsWith("Turn 7 · ${repo.name}-ref · New"))
+      assertTrue(quote.contains("../${repo.name}/shared.kt:1"))
+    }
+    assertTrue(turnReview(workspace, turns.first(), diff.copy(repositories = repos.take(1))).truncated)
     assertTrue(turnReview(workspace, turns.first(), diff.copy(repositories = emptyList())).truncated)
   }
 }

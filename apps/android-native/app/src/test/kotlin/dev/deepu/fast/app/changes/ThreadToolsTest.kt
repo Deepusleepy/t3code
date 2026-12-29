@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.changes
 
+import android.content.ComponentCallbacks2
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
@@ -81,7 +82,11 @@ class ThreadToolsTest {
 
   @Test
   fun aPanelReadsOnlyWhileVisibleAndBackLeavesTheThreadOpen() {
+    rig.world.providerThreadId = "active"
     val ref = rig.pair()
+    rig.world.projectionFields = mapOf("providerThreads" to Json.parseToJsonElement(
+      """[{"id":"active","appThreadId":"${ref.threadId.value}","contextUsage":{"usedTokens":42}}]""",
+    ))
     val handle = rig.core.thread(ref)
     rig.waitForCore { handle.model.value.confirmedSession != null }
     val load = "server.getHostResources"
@@ -106,14 +111,18 @@ class ThreadToolsTest {
     rig.waitFor { !rig.shows("RAM ·", true) }
     moveTo(Lifecycle.State.RESUMED)
     rig.waitFor { rig.shows("RAM ·", true) && rig.host.requestsFor(projection).size == 2 }
-    assertEquals(2, rig.host.requestsFor(load).size)
+    rig.waitFor("Context · 42 tokens")
+    rig.host.onCall(projection) { Reply.Silent }
+    compose.onNode(hasContentDescription("Refresh details")).performClick()
+    rig.waitFor { rig.shows("RAM ·", true) && rig.host.requestsFor(projection).size == 3 }
+    compose.onNode(hasText("Context · 42 tokens")).assertExists()
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
     rig.waitFor { !open && !rig.shows("RAM ·", true) }
     val requests = rig.host.requestsFor(projection).size
     moveTo(Lifecycle.State.STARTED)
     moveTo(Lifecycle.State.RESUMED)
     compose.waitForIdle()
-    assertEquals(2, rig.host.requestsFor(load).size)
+    assertEquals(3, rig.host.requestsFor(load).size)
     assertEquals(requests, rig.host.requestsFor(projection).size)
     assertNotNull(handle.model.value.confirmedSession)
     moveTo(Lifecycle.State.DESTROYED)
@@ -148,6 +157,8 @@ class ThreadToolsTest {
     assertFalse("file30" in asked())
     compose.onAllNodes(hasContentDescription("Old line 1")).onLast().performClick()
     rig.waitFor("Old 1")
+    compose.runOnUiThread { compose.activity.application.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) }
+    compose.onNode(hasText("Old 1")).assertExists()
     compose.onNode(hasContentDescription("Refresh changes")).performClick()
     rig.waitFor { !rig.shows("Old 1") }
   }
@@ -157,6 +168,7 @@ class ThreadToolsTest {
     val lines = DetailsWords.load(HostResources(1, null, 20, 50, emptyList(), null, null))
     assertEquals("RAM · 30 bytes / 50 bytes", lines.last())
     assertEquals(2, lines.size)
+    assertEquals("RAM · 0 bytes / 50 bytes", DetailsWords.load(HostResources(1, null, 51, 50, emptyList(), null, null)).last())
     assertEquals("Context · 78 tokens", DetailsWords.context(ContextUsage(78, null)))
     val limits = UsageLimits("2026-01-01T00:00:00Z", false, null, null, listOf(UsageWindow("w", "session", "Daily", emptyList(), emptyList(), 10.0, null)))
     val words = DetailsWords.usage(limits, 1_900_000_000_000)

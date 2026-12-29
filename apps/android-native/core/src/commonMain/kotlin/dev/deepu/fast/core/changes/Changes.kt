@@ -16,17 +16,24 @@ sealed interface ChangeScope {
   data object Branch : ChangeScope
 }
 
-data class Turn(val number: Long, val run: RunId, val checkpoints: List<TurnCheckpoint>, val scopes: List<CheckpointScope>)
+data class Turn(val number: Long, val run: RunId, val root: TurnCheckpoint, val repositories: Map<String, TurnCheckpoint>)
 
 fun ThreadCheckpoints.turns(): List<Turn> {
-  val byId = scopes.associateBy { it.id }
-  return checkpoints.filter { it.runId != null && (it.appRunOrdinal ?: 0) > 0 && it.status != "stale" }
-    .groupBy { it.runId!! to it.appRunOrdinal!! }
-    .mapNotNull { (key, group) ->
-      val folders = group.mapNotNull { byId[it.scopeId] }
-      if (group.none { it.status == "ready" || (byId[it.scopeId]?.repositoryPath != null && it.changed) }) null
-      else Turn(key.second, key.first, group, folders)
-    }.sortedByDescending { it.number }
+  val scopesById = scopes.associateBy { it.id }
+  val byRun = mutableMapOf<RunId, MutableMap<String, TurnCheckpoint>>()
+  for (checkpoint in checkpoints) {
+    val run = checkpoint.runId ?: continue
+    val path = scopesById[checkpoint.scopeId]?.repositoryPath ?: continue
+    if (checkpoint.status == "ready") byRun.getOrPut(run) { mutableMapOf() }[path] = checkpoint
+  }
+  return checkpoints.mapNotNull { root ->
+    val run = root.runId ?: return@mapNotNull null
+    val number = root.appRunOrdinal ?: return@mapNotNull null
+    if (number < 1 || root.status == "stale" || scopesById[root.scopeId]?.repositoryPath != null) return@mapNotNull null
+    val repositories = byRun[run].orEmpty()
+    if (root.status != "ready" && repositories.values.none { it.changed }) return@mapNotNull null
+    Turn(number, run, root, repositories)
+  }.sortedByDescending { it.number }
 }
 
 private val TurnCheckpoint.changed get() = files.isNotEmpty() || (filesTotal?.count ?: 0) > 0
@@ -68,24 +75,19 @@ private fun Patch.file(): ChangeFile {
 internal suspend fun turnReview(workspace: Workspace, turn: Turn, diff: TurnDiff): Review {
   val budget = PatchBudget()
   val repositories = mutableListOf<Repository>()
-  val checkpoints = turn.checkpoints.associateBy { it.scopeId }
-  val byPath = turn.scopes.associateBy { it.repositoryPath }
-  val known = turn.scopes.mapTo(mutableSetOf()) { it.id }
-  val rootCheckpoint = checkpoints[byPath[null]?.id] ?: turn.checkpoints.firstOrNull { it.scopeId !in known }
   suspend fun add(name: String, root: String, relative: String, raw: String, checkpoint: TurnCheckpoint?) {
     val revision = Revision(checkpoint?.id ?: turn.run.value, null, checkpoint?.ref, null, turn.run.value)
     val files = budget.parse(raw).map { it.file() }
     if (files.isNotEmpty()) repositories += Repository(name, root, relative, revision, files)
   }
-  add(workspace.root.substringAfterLast('/'), workspace.root, "", diff.diff, rootCheckpoint)
+  add(workspace.root.substringAfterLast('/'), workspace.root, "", diff.diff, turn.root)
   for (repo in diff.repositories) {
-    add(repo.name, repo.repositoryPath, repo.relativePath, repo.diff, checkpoints[byPath[repo.repositoryPath]?.id])
+    add(repo.name, repo.repositoryPath, repo.relativePath, repo.diff, turn.repositories[repo.repositoryPath])
   }
   val returned = diff.repositories.filter { it.diff.isNotBlank() }.mapTo(mutableSetOf()) { it.repositoryPath }
-  val missing = turn.scopes.any { folder ->
-    folder.repositoryPath != null && checkpoints[folder.id]?.changed == true && folder.repositoryPath !in returned
-  }
-  return Review(ChangeScope.Turn(turn.number), repositories, missing || budget.truncated || repositories.isEmpty() && turn.checkpoints.any { it.changed }, turn)
+  val missing = turn.repositories.any { (path, checkpoint) -> checkpoint.changed && path !in returned }
+  val missingRoot = turn.root.changed && diff.diff.isBlank()
+  return Review(ChangeScope.Turn(turn.number), repositories, missing || missingRoot || budget.truncated, turn)
 }
 
 internal suspend fun DiffPreview.review(scope: ChangeScope): Read<Review> {
@@ -138,7 +140,9 @@ class Changes(private val tools: HostTools, val workspace: Workspace) {
       withContext(Dispatchers.Default) {
         tools.preview(workspace, review.scope.kind(), file.info, revision.base, revision.mergeBase).read { reply ->
           val source = reply.sources.singleOrNull { it.id == revision.id } ?: return@read Read.Failed(Problem.Stale)
-          if (source.baseRef != revision.base || source.mergeBase != revision.mergeBase || source.headRef != revision.head) return@read Read.Failed(Problem.Stale)
+          if (source.baseRef != revision.base || source.mergeBase != revision.mergeBase) return@read Read.Failed(Problem.Stale)
+          val placeholder = review.scope == ChangeScope.Branch && !revision.mergeBase.isNullOrBlank() && !revision.head.isNullOrBlank() && source.headRef == "HEAD"
+          if (source.headRef != revision.head && !placeholder) return@read Read.Failed(Problem.Stale)
           val actual = source.files.singleOrNull { it.path == file.info.path }
           if (source.files.isNotEmpty() && (actual == null || actual.previousPath != file.info.previousPath ||
               actual.fingerprint != null && file.info.fingerprint != null && actual.fingerprint != file.info.fingerprint)) return@read Read.Failed(Problem.Stale)

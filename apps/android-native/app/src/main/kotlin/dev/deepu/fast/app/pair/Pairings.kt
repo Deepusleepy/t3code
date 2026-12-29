@@ -48,7 +48,8 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
   var confirmation by mutableStateOf<PairingTarget?>(null)
     private set
 
-  internal var original: Origin? = null
+  private var knownOrigin: Origin? = null
+  private var codeOrigin: Origin? = null
 
   private var pairing: Job? = null
 
@@ -65,7 +66,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     if (attempt != null) return
     clear()
     address.setTextAndPlaceCursorAtEnd(knownAddress)
-    original = Origin.parse(knownAddress)
+    knownOrigin = Origin.parse(knownAddress)
     typing = knownAddress.isNotEmpty()
   }
 
@@ -75,8 +76,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     return when (val parsed = PairingLinks.parse(link)) {
       is PairingParse.Ok -> {
         address.setTextAndPlaceCursorAtEnd(parsed.target.origin.value)
-        code.setTextAndPlaceCursorAtEnd(parsed.target.code)
-        original = parsed.target.origin
+        replaceCode(parsed.target)
         source = from
         true
       }
@@ -85,6 +85,11 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
         false
       }
     }
+  }
+
+  internal fun replaceCode(target: PairingTarget) {
+    code.setTextAndPlaceCursorAtEnd(target.code)
+    codeOrigin = target.origin
   }
 
   fun pair() = submit(null)
@@ -111,11 +116,13 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
         }
       }
     error = null
-    if (original != null && original != target.origin && confirmed != target) {
+    val changedHost = knownOrigin != null && knownOrigin != target.origin
+    val redirectedCode = codeOrigin != null && codeOrigin != target.origin
+    if ((changedHost || redirectedCode) && confirmed != target) {
       confirmation = target
       return
     }
-    original = target.origin
+    codeOrigin = target.origin
     outcome = null
     attempt = target
     pairing = scope.launch {
@@ -161,7 +168,8 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     scanning = false
     typing = false
     source = null
-    original = null
+    knownOrigin = null
+    codeOrigin = null
     confirmation = null
     unreachable = false
     error = null

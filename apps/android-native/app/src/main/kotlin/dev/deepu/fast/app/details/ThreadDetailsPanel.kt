@@ -20,10 +20,8 @@ import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.runtime.HostTools
 import dev.deepu.fast.core.runtime.T3Core
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.onEach
 
 @Composable
 fun ThreadDetailsPanel(
@@ -58,7 +56,9 @@ fun ThreadDetailsPanel(
           IconButton(Glyphs.Close, "Close details", onDismiss)
         }
         val active = visible.row?.activeRunId ?: model.stop?.takeUnless { it.leftBehind }?.run
-        val details = key(tools, active, header.activeProviderThreadId, refresh) { projection(tools, ref, header.activeProviderThreadId) }
+        val details = key(tools, active, header.activeProviderThreadId) {
+          projection(tools, ref, header.activeProviderThreadId, refresh)
+        }
         details?.runningStep(active)?.let { Txt(it, theme.type.body, theme.colors.foreground) }
         val branch = when (header.branch) {
           "HEAD" -> "Detached HEAD"
@@ -115,12 +115,14 @@ fun ThreadDetailsPanel(
 @Composable
 private fun Detail(text: String) = Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted)
 
-@OptIn(FlowPreview::class)
 @Composable
-private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?): ThreadDetails? {
-  val details by produceState<ThreadDetails?>(null) {
+private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?, refresh: Int): ThreadDetails? {
+  val details by produceState<ThreadDetails?>(null, refresh) {
     if (tools == null) return@produceState
-    tools.detailsRevisions(ref.threadId).onEach { value = null }.debounce(120L).collectLatest {
+    var first = true
+    tools.detailsRevisions(ref.threadId).collectLatest {
+      if (!first) delay(120L)
+      first = false
       val reply = tools.details(ref.threadId) as? ToolResult.Ok
       value = reply?.value?.takeIf { it.activeProviderThreadId == provider }
     }

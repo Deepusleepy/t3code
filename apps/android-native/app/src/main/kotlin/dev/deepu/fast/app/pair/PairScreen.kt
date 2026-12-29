@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -221,7 +220,6 @@ private fun splitsPastedLink(pairings: Pairings) = InputTransformation {
   val pasted = PairingLinks.parse(asCharSequence().substring(inserted.min, inserted.max))
   if (pasted is PairingParse.Ok) {
     replace(0, length, pasted.target.origin.value)
-    if (pairings.original == null) pairings.original = pasted.target.origin
-    pairings.code.setTextAndPlaceCursorAtEnd(pasted.target.code)
+    pairings.replaceCode(pasted.target)
   }
 }

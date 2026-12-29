@@ -20,6 +20,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -304,6 +305,31 @@ class PairingFlowTest {
     compose.onNode(hasContentDescription("Address")).assertTextEquals(FakeWorld.ORIGIN)
     pressPair()
     compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
+  }
+
+  @Test
+  fun replacingAScannedLinkBindsItsCodeToThePastedOriginForBothSubmitActions() {
+    show()
+    compose.runOnIdle { pairings.offer(world.pairingLink, Pairings.Source.Scan) }
+    tap("Edit")
+    val address = compose.onNode(hasContentDescription("Address"))
+    val code = compose.onNode(hasContentDescription("Code"))
+    address.performTextClearance()
+    address.performTextInput(awayWorld.pairingLink.replace(FakeWorld.CODE, "replacement-code"))
+    address.assertTextEquals(AWAY)
+    code.assertTextEquals("replacement-code")
+    address.performTextClearance()
+    address.performTextInput(FakeWorld.ORIGIN)
+    pressPair()
+    assertTrue(shows("Confirm and pair"))
+    assertTrue(exchanges.isEmpty())
+    tap("Edit")
+    code.performImeAction()
+    assertTrue(shows("Confirm and pair"))
+    assertTrue(exchanges.isEmpty())
+    tap("Confirm and pair")
+    compose.waitUntil(WAIT_MS) { exchanges.isNotEmpty() }
+    assertEquals(listOf("${FakeWorld.ORIGIN}/oauth/token"), exchanges)
   }
 
   @Test

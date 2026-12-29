@@ -59,7 +59,9 @@ private fun OnMemoryPressure(clear: () -> Unit) {
     val callbacks = object : ComponentCallbacks2 {
       override fun onConfigurationChanged(newConfig: Configuration) = Unit
       override fun onLowMemory() = clear()
-      override fun onTrimMemory(level: Int) = clear()
+      override fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) clear()
+      }
     }
     app.registerComponentCallbacks(callbacks)
     onDispose { app.unregisterComponentCallbacks(callbacks) }

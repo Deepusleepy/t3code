@@ -69,7 +69,7 @@ internal object DetailsWords {
   fun load(sample: HostResources): List<String> = buildList {
     add("Computer · ${time(sample.sampledAt)}")
     sample.cpuUtilization?.let { add("CPU · ${percent(it)}") }
-    add("RAM · ${size(sample.totalMemoryBytes - sample.availableMemoryBytes)} / ${size(sample.totalMemoryBytes)}")
+    add("RAM · ${size((sample.totalMemoryBytes - sample.availableMemoryBytes).coerceAtLeast(0L))} / ${size(sample.totalMemoryBytes)}")
     for (disk in sample.volumes) {
       val name = listOfNotNull(disk.mount.ifBlank { "Disk" }, "WSL".takeIf { disk.isWslDrive }, "T3".takeIf { disk.isT3Storage }).joinToString(" · ")
       add("$name · ${size(disk.freeBytes)} free of ${size(disk.totalBytes)}")
