@@ -149,6 +149,34 @@ class EngineAheadTest {
   }
 
   @Test
+  fun aFreshListChecksRecentCachedThreadsBeforeFillingOldGaps() = runTest {
+    val rig = rig()
+    rig.thread(lifecycle, 60)
+    val recent = List(3) { rig.listed("recent-$it", minute = 50 - it) }
+    rig.start()
+    rig.pass(5_000)
+    for (thread in recent) {
+      assertTrue(rig.stored(thread))
+      thread.happened += renamed(lifecycle.event(61), thread.id.value)
+    }
+
+    val cold = List(24) { rig.thread(lifecycle, 60, ThreadId("cold-$it")) }
+    val order = ArrayList<String>()
+    for (thread in recent + cold) thread.answerSubscribe = { order += thread.id.value; false }
+    val before = rig.shell.snapshot.obj("snapshot")!!
+    val rows = (before.getValue("threads") as JsonArray) + (recent + cold).mapIndexed { index, thread -> row(thread.id.value, 61, minute = 59 - index).getValue("thread") }
+    rig.shell.snapshot = JsonObject(rig.shell.snapshot + ("snapshot" to JsonObject(before + mapOf("snapshotSequence" to JsonPrimitive(61), "threads" to JsonArray(rows)))))
+    rig.shell.happened.clear()
+    rig.shell.resume = { stream, _ -> stream.emit(listOf(rig.shell.snapshot, rig.shell.marker())) }
+    rig.restart()
+    rig.pass(5_000)
+    assertEquals(recent.map { it.id.value }, order.take(recent.size))
+    assertEquals(cold.map { it.id.value }.toSet(), order.drop(recent.size).toSet())
+    for (thread in recent) assertEquals(61, rig.storage.cache.manifest(rig.owner, thread.id)?.seq)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aThreadTheListSaysMovedIsReadBeforeOneItSaysNothingAbout() = runTest {
     val rig = rig()
     rig.thread(lifecycle, 60)
