@@ -280,11 +280,11 @@ class HostTools internal constructor(
       lane.commandOn(live, PlainRpcs.setThreadModel, SetThreadModel(newId(), thread, pick), false, allowed).result { Seq(it.sequence) }
     }
 
-  suspend fun setRuntime(thread: ThreadId, mode: RuntimeMode): ToolResult<Seq> =
+  suspend fun setRuntime(thread: ThreadId, mode: RuntimeMode, beforeSend: () -> Boolean = { true }): ToolResult<Seq> =
     bound(OPERATE, { confirmedThread(thread) != null }) { lane, live, allowed ->
       require(mode != RuntimeMode.Unknown)
       val command = SetThreadRuntime(newId(), thread, WireRuntime.valueOf(mode.name))
-      lane.commandOn(live, PlainRpcs.setThreadRuntime, command, false, allowed).result { Seq(it.sequence) }
+      lane.commandOn(live, PlainRpcs.setThreadRuntime, command, false) { allowed() && beforeSend() }.result { Seq(it.sequence) }
     }
 
   suspend fun resources(): ToolResult<HostResources> = read(PlainRpcs.hostResources, Unit) { it.resources() }

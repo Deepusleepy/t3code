@@ -109,19 +109,23 @@ suspend fun T3Core.switchModel(
   }
   var applied = false
   var uncertain: Pending? = null
-  suspend fun change(before: RunSettings, after: RunSettings, write: suspend () -> ToolResult<Seq>): SwitchIssue? {
+  suspend fun change(before: RunSettings, after: RunSettings, write: suspend (() -> Boolean) -> ToolResult<Seq>): SwitchIssue? {
     if (!ready()) return SwitchIssue.Disconnected
     val prior = Pending(session, before)
-    val check = confirmed(ref, models.value, prior)
-    if (check != null) {
+    fun conflict(): SwitchIssue? {
+      val check = confirmed(ref, models.value, prior) ?: return null
       if (check == SwitchIssue.Unconfirmed) uncertain = Pending(session, before, Seq.None, before)
       return SwitchIssue.Changed
     }
+    conflict()?.let { return it }
     uncertain = Pending(session, after, before = before)
-    val answer = write()
+    val answer = write { confirmed(ref, models.value, prior) == null }
     val receipt = when (answer) {
       is ToolResult.Ok -> answer.value
-      ToolResult.Denied -> return SwitchIssue.Denied.also { uncertain = null }
+      ToolResult.Denied -> {
+        uncertain = null
+        return conflict() ?: SwitchIssue.Denied
+      }
       ToolResult.Unsupported -> return SwitchIssue.Unsupported.also { uncertain = null }
       is ToolResult.Refused -> return SwitchIssue.Refused.also { uncertain = null }
       ToolResult.Stale, ToolResult.Disconnected -> return SwitchIssue.Disconnected
@@ -146,7 +150,7 @@ suspend fun T3Core.switchModel(
       applied = true
     }
     if (shown.runtime != target.runtime) {
-      change(intermediate, target) { tools.setRuntime(ref.threadId, target.runtime) }?.let { return SwitchResult(it, applied) }
+      change(intermediate, target) { beforeSend -> tools.setRuntime(ref.threadId, target.runtime, beforeSend) }?.let { return SwitchResult(it, applied) }
     }
     return SwitchResult(modelApplied = applied)
   } finally {

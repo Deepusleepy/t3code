@@ -290,6 +290,59 @@ class ModelPickerTest {
   }
 
   @Test
+  fun aDesktopEditAfterPreflightCannotInheritFullAccessAtDispatch() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    val handle = rig.core.thread(ref)
+    rig.pass()
+    val tools = rig.core.tools(ref.environmentId)
+    val root = assertNotNull(tools.workspace(ref.threadId)).root
+    tools.setRuntime(ref.threadId, RuntimeMode.ApprovalRequired)
+    rig.pass()
+    val before = handle.model.value.settings()
+    assertEquals(RuntimeMode.ApprovalRequired, before.runtime)
+    val target = RunSettings(ModelPick("codex", "gpt-5.3"), RuntimeMode.FullAccess)
+    val winner = ModelPick("codex", "gpt-5.4", decodeOptions("""{"effort":"low"}"""))
+    val detail = MutableStateFlow(handle.model.value)
+    val delayed = object : ThreadHandle by handle {
+      override val model = detail
+    }
+    val writes = mutableListOf<String>()
+    rig.host.onClientWrite = { writes += it }
+    val watch = backgroundScope.launch { rig.core.watchSwitch(ref, detail) }
+    val change = async { rig.core.switchModel(tools, delayed, root, before, target) }
+    rig.pass()
+    assertEquals(before.copy(model = target.model), handle.model.value.settings())
+
+    rig.decode.holding = true
+    detail.value = handle.model.value
+    rig.settle()
+    rig.decode.holding = false
+    assertFalse(change.isCompleted)
+    tools.setModel(ref.threadId, winner.selection())
+    rig.pass()
+    val row = rig.core.shell(ref.environmentId)!!.value.state!!.threads[ref.threadId.value]!!
+    assertEquals(winner.options, row.options)
+    assertEquals(RuntimeMode.ApprovalRequired, row.runtimeMode)
+    assertEquals(before.copy(model = target.model), detail.value.settings())
+
+    rig.decode.runNext()
+    rig.pass()
+    assertTrue(writes.none { "thread.runtime-mode.set" in it })
+    assertEquals(SwitchIssue.Changed, change.await().issue)
+    assertTrue(switchingNow(ref))
+    assertNull(handle.send("stale", handle.model.value.composer))
+    detail.value = handle.model.value
+    rig.pass()
+    assertEquals(before.copy(model = winner), detail.value.settings())
+    assertFalse(switchingNow(ref))
+    watch.cancel()
+    tools.close()
+    handle.close()
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aCompetingDesktopEditBetweenReceiptsStopsTheSecondCommand() = runTest {
     val rig = paired()
     val ref = rig.ref(1)
