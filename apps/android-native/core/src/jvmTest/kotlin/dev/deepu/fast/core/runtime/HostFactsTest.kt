@@ -1,7 +1,9 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.domain.DemandConfig
 import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.facts.LaunchDefaults
 import dev.deepu.fast.core.facts.RouteHint
@@ -23,6 +25,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -42,6 +45,29 @@ class HostFactsTest {
       }
     }
 
+
+  @Test
+  fun compactProfilesSurviveDiscoveryButQuotaAndAccountFieldsNeverReachDisk() = runTest {
+    val rig = CoreRig(this)
+    fun json(text: String) = Json.parseToJsonElement(text) as JsonObject
+    rig.world.codexCapabilities = json("""{"optionProfileId":"p1"}""")
+    rig.world.modelCapabilityProfiles = json("""{"p1":[{"id":"effort","type":"select","label":"Effort","options":[{"id":"low","label":"Low","isDefault":true}]}]}""")
+    rig.world.codexUsage = json("""{"checkedAt":"2026-12-15T08:00:00.000Z","account":"private","windows":[{"id":"daily","kind":"session","label":"Daily","usedPercent":23.5}]}""")
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val descriptor = assertNotNull(rig.facts()).providers.first().models.first().descriptors.single()
+    assertTrue(descriptor.isEffort)
+    assertTrue(descriptor.options.single().isDefault)
+    val stored = assertNotNull(rig.storedFacts())
+    assertTrue("optionProfileId" in stored)
+    assertFalse("usageLimits" in stored || "private" in stored || "usedPercent" in stored)
+    assertTrue(rig.host.requestsFor("server.getConfig").isEmpty())
+    val config = assertIs<ToolResult.Ok<DemandConfig>>(rig.core.tools(env).config()).value
+    assertEquals(23.5, config.usage.getValue("codex").windows.single().usedPercent)
+    assertEquals(stored, rig.storedFacts())
+    rig.assertQuiet()
+  }
 
   @Test
   fun aPairedHostsFactsComeFromTheConfigItAlreadySentWithTheShellsProjects() = runTest {
@@ -80,14 +106,14 @@ class HostFactsTest {
     rig.settle()
     val cold = assertNotNull(rig.facts())
     assertFalse(cold.live)
-    assertEquals(before.copy(live = false), cold)
+    assertEquals(before.copy(live = false, confirmedSession = null), cold)
     assertEquals("Shared before the first draw", handle.model.value.text)
     assertEquals("gpt-5.4", handle.model.value.model?.model)
     handle.close()
     assertTrue(rig.host.connections.none { it.open })
     rig.host.refuseUpgrades = null
     rig.pass(30_000)
-    assertEquals(before, rig.facts())
+    assertEquals(before.copy(confirmedSession = rig.facts()?.confirmedSession), rig.facts())
   }
 
   @Test

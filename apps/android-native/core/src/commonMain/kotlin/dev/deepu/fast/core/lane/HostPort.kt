@@ -91,10 +91,10 @@ internal class HostPort(
   suspend fun <P, R> command(rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 1, sentBefore)
 
   /** [command] over [session] alone, for a caller that decided to send it from what that session said. */
-  suspend fun <P, R> commandOn(session: SessionPort, rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean): Outcome<R> =
-    send(rpc, rpc.encode(payload), resends = 1, sentBefore, bound = session)
+  suspend fun <P, R> commandOn(session: SessionPort, rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean, allowed: (() -> Boolean)? = null): Outcome<R> =
+    send(rpc, rpc.encode(payload), resends = 1, sentBefore, bound = session, allowed = allowed)
 
-  private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int, sentBefore: Boolean, bound: SessionPort? = null): Outcome<R> {
+  private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int, sentBefore: Boolean, bound: SessionPort? = null, allowed: (() -> Boolean)? = null): Outcome<R> {
     var left = resends
     var unsent = 1
     var mayHaveLeft = sentBefore
@@ -107,6 +107,7 @@ internal class HostPort(
             refused -> Outcome.NotPermitted
             else -> Outcome.Offline
           }
+      if (allowed?.invoke() == false) return if (mayHaveLeft) Outcome.Unconfirmed else Outcome.NotPermitted
       try {
         return Outcome.Ok(session.call(rpc.tag, text, rpc.read))
       } catch (cancelled: CancellationException) {
@@ -120,6 +121,7 @@ internal class HostPort(
         mayHaveLeft = true
         if (left-- == 0) return Outcome.Unconfirmed
       } catch (failed: RpcFailed) {
+        if (bound != null && failed.failure.causes.any { it is FailureCause.Die && "Unknown request tag" in it.defect }) return Outcome.Refused("Unsupported", null)
         val answer = refused(failed, command = resends > 0)
         if (answer != Outcome.Unconfirmed || left-- == 0) return answer
         mayHaveLeft = true

@@ -331,7 +331,7 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
     var publishedNow = false
     if (!changes.isEmpty || changed) {
       changed = false
-      published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
+      published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, subscription.confirmedSession)
       publishThreads()
       publishedNow = true
     }

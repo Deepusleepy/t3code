@@ -1,0 +1,1 @@
+{"providers":[{"instanceId":"codex","usageLimits":{"checkedAt":"2026-12-15T08:00:00.000Z","windows":[{"id":"daily","kind":"session","label":"Daily","usedPercent":23.5}]}},{"instanceId":"claude","usageLimits":{"checkedAt":"2026-12-15T08:00:00.000Z","windows":[{"id":"daily","kind":"session","label":"Daily","usedPercent":23.5}]}}]}

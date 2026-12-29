@@ -370,6 +370,12 @@ private constructor(
   val owner: Owner
     get() = config.owner
 
+  internal val permissions: Grant get() = config.grant
+
+  internal fun mayRead(thread: ThreadId) = thread !in forbidden.load()
+
+  internal fun threadView(thread: ThreadId) = if (mayRead(thread)) threads.load()?.get(thread)?.view else null
+
   internal val grantLease: GrantLease
     get() = grant
 

@@ -5,12 +5,14 @@ import dev.deepu.fast.core.engine.CachedConfig
 import dev.deepu.fast.core.engine.ConfigMemory
 import dev.deepu.fast.core.engine.HeldConfig
 import dev.deepu.fast.core.engine.ServerInfo
+import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.engine.SubscribeWire
 import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.WireFault
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,44 +59,55 @@ internal class FactsFeed(
     sessions.collectLatest { session ->
       val info = session?.let { infoOf(it) }
       if (info == null) {
-        if (shown == null) storedConfig()?.let { show(it, live = false) }?.let { send(it) }
+        (shownConfig ?: storedConfig())?.let { show(it, null) }?.let { send(it) }
         return@collectLatest
       }
-      take(info, session)?.let { send(it) }
-      session.laterConfigs.collect { update -> take(update, session)?.let { send(it) } }
+      take(info, session, info.identity)?.let { send(it) }
+      session.laterConfigs.collect { update -> take(update, session, info.identity)?.let { send(it) } }
     }
   }
 
-  private suspend fun take(info: ServerInfo, session: SessionPort): HostFacts? {
+  private suspend fun take(info: ServerInfo, session: SessionPort, identity: SessionIdentity): HostFacts? {
     if (info.unchanged) {
-      val held = memory.held()?.takeIf { it.cache.digest == info.digest }
-      val config = info.config?.getOrNull() ?: held?.facts ?: held?.let { storedConfig() }
+      val held = memory.held()?.takeIf { it.cache.digest == info.digest && it.cache.environmentId == environment.value && it.cache.reader == memory.appBuild }
+      val config = held?.let { it.facts ?: storedConfig() }?.takeIf { it.environment.environmentId == environment }
       if (config == null) {
         forgetDigest()
-        return askedInFull(session)?.let { take(it, session) }
+        return askedInFull(session)?.let { take(it, session, identity) }
       }
-      return show(config, live = true)
+      return show(config, identity)
     }
     val config = info.config?.getOrElse { onError(it); null }
     if (config == null) {
       forgetDigest()
-      return if (shown == null) storedConfig()?.let { show(it, live = false) } else null
+      return (shownConfig ?: storedConfig())?.let { show(it, null) }
+    }
+    val next = show(config, identity)
+    if (shownConfig != config) {
+      forgetDigest()
+      return next
     }
     val cache = info.digest?.let { CachedConfig.of(info, it, environment.value, memory.appBuild) }
     memory.commit(cache?.let { HeldConfig(it, config) })
-    val next = show(config, live = true)
     persist(config, cache?.encodeJson())
     return next
   }
 
-  private fun show(config: HostConfig, live: Boolean): HostFacts? {
+  private fun show(config: HostConfig, identity: SessionIdentity?): HostFacts? {
     val prior = shown
     if (prior != null && shownConfig == config) {
-      if (!live || prior.live) return null
-      return prior.copy(live = true).also { shown = it }
+      if (prior.confirmedSession === identity) return null
+      return prior.copy(live = identity != null, confirmedSession = identity).also { shown = it }
+    }
+    val projected = try {
+      config.facts(environment, null, live = identity != null, session = identity)
+    } catch (failure: WireFault) {
+      onError(failure)
+      return prior?.copy(live = false, confirmedSession = null)?.also { shown = it }
     }
     shownConfig = config
-    return config.facts(environment, null, live = live).also { shown = it }
+    shown = projected
+    return projected
   }
 
   /** The facts stored at startup, read once. Their digest is kept only if they read. */
@@ -142,7 +155,7 @@ internal class FactsFeed(
 
   private fun read(text: String): HostConfig? =
     try {
-      HostConfig.read(JsonReader(text))
+      HostConfig.read(JsonReader(text)).takeIf { it.environment.environmentId == environment }
     } catch (failure: RuntimeException) {
       onError(failure)
       null

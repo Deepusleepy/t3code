@@ -125,7 +125,7 @@ class EngineListTest {
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals("App", lease.model.value.header.project, "opened after the list arrived")
-    assertEquals(ThreadHeader("", "", "codex", "gpt-5.4", projectRoot = "/work/app", workspace = ThreadWorkspace.Checkout, runtime = RuntimeMode.ApprovalRequired), lease.model.value.header.copy(title = "", project = ""), "where it runs")
+    assertEquals(ThreadHeader("", "", "codex", "gpt-5.4", projectRoot = "/work/app", workspace = ThreadWorkspace.Checkout, runtime = RuntimeMode.ApprovalRequired, selection = dev.deepu.fast.core.domain.ModelSelection("codex", "gpt-5.4", dev.deepu.fast.core.domain.decodeOptions("""{"reasoningEffort":"high"}"""))), lease.model.value.header.copy(title = "", project = ""), "where it runs")
     rig.shell.happen(renamed("Web", 41))
     rig.pass(100)
     assertEquals("Web", assertNotNull(rig.row(T1)).projectTitle)

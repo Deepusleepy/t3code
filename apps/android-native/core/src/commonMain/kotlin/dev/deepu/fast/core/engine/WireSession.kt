@@ -280,7 +280,7 @@ private constructor(
 
   private fun startConfigStream() {
     val memory = configMemory
-    val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId }
+    val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId && it.cache.reader == memory.appBuild }
     val id = nextId()
     configStream = id
     put(streams, id, Stream(id, ConfigSink(id, offered), nowMs()).also { it.caughtUp = true })
@@ -296,7 +296,11 @@ private constructor(
       if (known == null) {
         val info =
           try {
-            readConfigEvent(text, start, end, offered) ?: throw WireFault("unexpected server config event")
+            readConfigEvent(text, start, end, offered) ?: run {
+              stopConfigStream(id)
+              startLegacyConfig()
+              return
+            }
           } catch (fault: RuntimeException) {
             stopConfigStream(id)
             failConfig(fault)
@@ -467,7 +471,7 @@ private constructor(
     }
     return when (type) {
       "snapshotUnchanged" -> {
-        if (offered == null) throw WireFault("unexpected snapshotUnchanged")
+        if (offered == null) return null
         offered.cache.toUnchangedInfo(offered.facts)
       }
       "snapshot", "compactSnapshot" -> {
@@ -477,7 +481,7 @@ private constructor(
           if (configMemory != null && info.config?.isSuccess == true) info.digest = ConfigDigest.ofConfigJson(text, configStart, configEnd, compact = type == "compactSnapshot")
         }
       }
-      else -> null
+      else -> throw WireFault("unexpected server config event")
     }
   }
 
@@ -546,7 +550,7 @@ private constructor(
     try {
       withTimeoutOrNull(liveness.replyTimeoutMs + uploadMs(sent.call.chars)) { sent.call.reply.await() } ?: throw ReplyTimeout(sent.call.tag)
     } finally {
-      take(calls, sent.id)
+      if (take(calls, sent.id) != null && !loss.isCompleted) socketRef?.send(RpcFrames.interrupt(sent.id))
     }
 
   override fun onOpen() {

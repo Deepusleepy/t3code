@@ -2,6 +2,10 @@ package dev.deepu.fast.core.facts
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.domain.ModelOption
+import dev.deepu.fast.core.domain.ModelSelection
+import dev.deepu.fast.core.domain.decodeOptions
+import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RuntimeMode
@@ -33,6 +37,9 @@ data class HostFacts(
   val homeDirectory: String?,
   val scratchRoot: String?,
   val live: Boolean,
+  val confirmedSession: SessionIdentity? = null,
+  val projectSettingsFolded: Boolean = false,
+  val favorites: List<ModelFavorite>? = null,
 )
 
 /**
@@ -56,13 +63,13 @@ data class ProviderFacts(
   fun modelFor(name: String): ModelFacts? = models.firstOrNull { it.slug == name } ?: models.firstOrNull { name in it.aliases }
 }
 
-data class ModelFacts(val slug: String, val label: String, val shortLabel: String?, val group: String?, val isDefault: Boolean, val isLegacy: Boolean, val isCustom: Boolean, val aliases: List<String> = emptyList())
+data class ModelFacts(val slug: String, val label: String, val shortLabel: String?, val group: String?, val isDefault: Boolean, val isLegacy: Boolean, val isCustom: Boolean, val aliases: List<String> = emptyList(), val descriptors: List<OptionDescriptor> = emptyList())
 
 /**
  * What a new thread starts with unless the user picks otherwise. Null where the host set nothing. [fromRemote] is whether a new
  * worktree starts from the remote's newest state of its branch.
  */
-data class LaunchDefaults(val instanceId: String?, val model: String?, val runtimeMode: RuntimeMode?, val worktree: Boolean?, val fromRemote: Boolean = true)
+data class LaunchDefaults(val instanceId: String?, val model: String?, val runtimeMode: RuntimeMode?, val worktree: Boolean?, val fromRemote: Boolean = true, val options: List<ModelOption>? = null)
 
 /**
  * One project's own new-thread settings. A null field follows the host's. [setsModel] is true when the project names its
@@ -76,9 +83,10 @@ data class ProjectDefaults(
   val worktree: Boolean?,
   val fromRemote: Boolean?,
   val providers: Map<String, Boolean>,
+  val options: List<ModelOption>? = null,
 )
 
-data class ProjectFacts(val id: ProjectId, val title: String, val workspaceRoot: String)
+data class ProjectFacts(val id: ProjectId, val title: String, val workspaceRoot: String, val defaultModelSelection: ModelSelection? = null, val defaultThreadEnvMode: String? = null)
 
 enum class RouteKind { Lan, Tailnet }
 
@@ -92,9 +100,11 @@ data class HostAbilities(
   val attachments: Boolean,
   val renewableSessions: Boolean,
   val commandOutputStreaming: Boolean,
+  val shellOlderSettled: Boolean = false,
 )
 
-internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Project>?, live: Boolean): HostFacts {
+internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Project>?, live: Boolean, session: SessionIdentity? = null): HostFacts {
+  val profiles = readProfiles(modelCapabilityProfiles)
   val capabilities = this.environment.capabilities
   return HostFacts(
     environment = environment,
@@ -111,13 +121,20 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
           unavailableReason = provider.unavailableReason,
           runtimeModes = provider.supportedRuntimeModes.map(::runtimeMode),
           offersPlanMode = provider.showInteractionModeToggle ?: true,
-          models = provider.models.map { ModelFacts(it.slug, it.name, it.shortName, it.subProvider, it.isDefault == true, it.isLegacy == true, it.isCustom, it.aliases) },
+          models = provider.models.map { model ->
+            val descriptors = model.capabilities?.let { profiles[it.optionProfileId] ?: readDescriptors(it.optionDescriptors) }
+            ModelFacts(
+              model.slug, model.name, model.shortName, model.subProvider, model.isDefault == true,
+              model.isLegacy == true, model.isCustom, model.aliases, descriptors.orEmpty(),
+            )
+          },
         )
       },
     defaults =
       LaunchDefaults(
-        instanceId = settings.defaultModelSelection?.instanceId,
+        instanceId = settings.defaultModelSelection?.let { it.instanceId ?: it.provider },
         model = settings.defaultModelSelection?.model,
+        options = decodeOptions(settings.defaultModelSelection?.options),
         runtimeMode = settings.defaultRuntimeMode?.let(::runtimeMode),
         worktree = settings.defaultThreadEnvMode?.let { it == "worktree" },
         fromRemote = settings.newWorktreesStartFromOrigin != false,
@@ -135,10 +152,14 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
         attachments = capabilities.attachmentUploads == true,
         renewableSessions = capabilities.accessTokenRenewal == true,
         commandOutputStreaming = capabilities.commandOutputStreaming == true,
+        shellOlderSettled = capabilities.shellOlderSettled == true,
       ),
     homeDirectory = homeDirectory,
     scratchRoot = scratchWorkspaceRoot,
     live = live,
+    confirmedSession = session,
+    projectSettingsFolded = settings.projectSettingsFolded == true,
+    favorites = settings.favorites?.let(::readFavorites),
   )
 }
 
@@ -152,8 +173,9 @@ private fun projectDefaultsOf(overrides: Map<String, ProjectOverrides>): Map<Pro
     out[ProjectId(id)] =
       ProjectDefaults(
         setsModel = model != null,
-        instanceId = model?.value?.instanceId,
+        instanceId = model?.value?.let { it.instanceId ?: it.provider },
         model = model?.value?.model,
+        options = decodeOptions(model?.value?.options),
         runtimeMode = entry.defaultRuntimeMode?.let(::runtimeMode)?.takeIf { it != RuntimeMode.Unknown },
         worktree = entry.defaultThreadEnvMode?.let { it == "worktree" },
         fromRemote = entry.newWorktreesStartFromOrigin,
@@ -168,10 +190,10 @@ internal fun projectsOf(projects: RecordMap<Project>?): List<ProjectFacts> {
   val held = ArrayList<Project>(projects.size)
   projects.forEach { project -> if (!project.archivedAt.isPresent) held.add(project) }
   held.sortByDescending { it.updatedAt.epochMs }
-  return held.map { ProjectFacts(it.id, it.title, it.workspaceRoot) }
+  return held.map { ProjectFacts(it.id, it.title, it.workspaceRoot, it.defaultModelSelection, it.defaultThreadEnvMode) }
 }
 
-private fun runtimeMode(mode: WireRuntimeMode): RuntimeMode =
+internal fun runtimeMode(mode: WireRuntimeMode): RuntimeMode =
   when (mode) {
     WireRuntimeMode.ApprovalRequired -> RuntimeMode.ApprovalRequired
     WireRuntimeMode.AutoAcceptEdits -> RuntimeMode.AutoAcceptEdits

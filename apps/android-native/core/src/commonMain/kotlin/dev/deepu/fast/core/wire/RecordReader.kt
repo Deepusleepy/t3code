@@ -1,5 +1,8 @@
 package dev.deepu.fast.core.wire
 
+import dev.deepu.fast.core.domain.ModelOption
+import dev.deepu.fast.core.domain.ModelSelection
+import dev.deepu.fast.core.domain.modelOptions
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
@@ -164,9 +167,8 @@ internal object ModelSelectionKeys : KeyTable("modelSelection") {
   val instanceId = key("instanceId")
   val model = required("model")
 
-  init {
-    skip("options", "provider")
-  }
+  val options = key("options")
+  val provider = key("provider")
 }
 
 internal object LineageKeys : KeyTable("lineage") {
@@ -449,7 +451,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var projectId = ""
     var title = ""
     var providerInstanceId = ""
-    var model = ""
+    lateinit var selection: ModelSelection
     var runtimeMode = RuntimeMode.Unknown
     var interactionMode = InteractionMode.Unknown
     var branch: String? = null
@@ -470,7 +472,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         ThreadKeys.projectId -> projectId = id()
         ThreadKeys.title -> title = r.readString()
         ThreadKeys.providerInstanceId -> providerInstanceId = id()
-        ThreadKeys.modelSelection -> model = modelSelection()
+        ThreadKeys.modelSelection -> selection = this.selection()
         ThreadKeys.runtimeMode -> runtimeMode = WireTokens.runtimeMode.readFrom(r)
         ThreadKeys.interactionMode -> interactionMode = WireTokens.interactionMode.readFrom(r)
         ThreadKeys.branch -> branch = r.readStringOrNull()
@@ -492,7 +494,9 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
       projectId = ProjectId(projectId),
       title = title,
       providerInstanceId = providerInstanceId,
-      model = model,
+      model = selection.model,
+      selectionInstanceId = selection.instanceId,
+      options = selection.options,
       runtimeMode = runtimeMode,
       interactionMode = interactionMode,
       branch = branch,
@@ -516,12 +520,28 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     return until
   }
 
+  fun selection(resolve: (() -> String?)? = null): ModelSelection {
+    var instance: String? = null
+    var legacy: String? = null
+    var options: List<ModelOption>? = null
+    var model = ""
+    reader.readMembers(ModelSelectionKeys) { key ->
+      when (key) {
+        ModelSelectionKeys.instanceId -> instance = if (resolve == null) idOrNull() else resolve()
+        ModelSelectionKeys.provider -> legacy = if (resolve == null) idOrNull() else resolve()
+        ModelSelectionKeys.options -> options = reader.modelOptions()
+        ModelSelectionKeys.model -> model = if (resolve == null) pooled() else resolve() ?: reader.fail("null model")
+      }
+    }
+    return ModelSelection(instance ?: legacy, model, options)
+  }
+
   fun modelSelection(): String {
     var model = ""
     reader.readMembers(ModelSelectionKeys) { key ->
       when (key) {
-        ModelSelectionKeys.instanceId -> reader.skipValue()
         ModelSelectionKeys.model -> model = pooled()
+        else -> reader.skipValue()
       }
     }
     return model

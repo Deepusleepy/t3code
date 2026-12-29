@@ -129,6 +129,8 @@ internal class Host(
   val nickname: MutableStateFlow<String?> = MutableStateFlow(null),
 ) {
   var feeding: Job? = null
+  val toolGeneration = MutableStateFlow(0L)
+  val configReads by lazy { ConfigReads() }
   val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
   @Volatile var savedNickname: String? = nickname.value
   private val opened = AtomicReference<ItemBodies?>(null)
@@ -251,6 +253,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override val facts: StateFlow<Map<EnvironmentId, HostFacts>> = factsByEnv.asStateFlow()
   override val actions: StateFlow<ActionsModel> = actionsState.asStateFlow()
 
+  override fun shell(environment: EnvironmentId) = hosts.value.byEnv[environment]?.engine?.shell
+
+  override fun tools(environment: EnvironmentId): HostTools {
+    val host = hosts.value.byEnv[environment]
+    return HostTools(environment, host, scope, platform.dispatchers.engine.decode, platform.newId, factsByEnv) {
+      latch.load().inFront && hosts.value.byEnv[environment] === host
+    }
+  }
+
   /** [env]'s plain lane, or null while it has no engine. */
   internal fun port(env: EnvironmentId): HostPort? = hosts.value.byEnv[env]?.port
 
@@ -313,6 +324,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       if (next === now || latch.compareAndSet(now, next)) break
     }
     for (host in hosts.value.byEnv.values) {
+      if (event == AppLifecycle.Background) host.toolGeneration.update { it + 1 }
       host.engine?.lifecycleChanged()
       host.bodies?.front(event == AppLifecycle.Foreground)
     }
@@ -859,6 +871,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val next = Hosts(hosts.value.generation + 1, byEnv)
     for (old in before.values) {
       if (byEnv[old.env] === old) continue
+      old.toolGeneration.update { it + 1 }
       old.bodies?.close()
       old.feeding?.cancelAndJoin()
     }

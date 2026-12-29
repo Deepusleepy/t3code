@@ -1,0 +1,1 @@
+{"type":"thread.model-selection.set","commandId":"c-model","threadId":"t1","modelSelection":{"model":"gpt-5.4","instanceId":"codex","options":[{"id":"effort","value":"high"},{"id":"fast","value":true}]}}

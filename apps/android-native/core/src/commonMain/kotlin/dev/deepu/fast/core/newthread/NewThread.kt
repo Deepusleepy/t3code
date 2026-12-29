@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
+import dev.deepu.fast.core.domain.ModelOption
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.facts.ProviderFacts
 import dev.deepu.fast.core.runtime.EnvironmentModel
@@ -168,7 +169,7 @@ sealed interface ProjectPick {
   data object Scratch : ProjectPick
 }
 
-data class ModelPick(val instanceId: String, val model: String)
+data class ModelPick(val instanceId: String, val model: String, val options: List<ModelOption>? = null)
 
 enum class WorkspaceMode { Local, NewWorktree }
 

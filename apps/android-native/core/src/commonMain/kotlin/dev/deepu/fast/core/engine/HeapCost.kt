@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.OptionValue
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.TurnItem
@@ -33,6 +34,10 @@ internal object HeapCost {
     for (page in state.timeline.pages) total += pageBytes(page.size)
     val meta = state.meta
     total += stringBytes(meta.title.length) + stringBytes(meta.providerInstanceId.length) + stringBytes(meta.model.length)
+    meta.options?.forEach { option ->
+      total += 48L + stringBytes(option.id.length)
+      (option.value as? OptionValue.Text)?.let { total += stringBytes(it.text.length) }
+    }
     return total
   }
 

@@ -222,6 +222,39 @@ class StorageTest {
   }
 
   @Test
+  fun interruptedOptionsUpgradeRollsBackAndPreservesTheExactLockedAttempt() = runTest {
+    val temp = TempStorage().also { it.holdsWhatThePhoneHolds() }
+    val driver = BundledSQLiteDriver()
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val sent = """{ "commandId":"attempt", "extra":true, "text":"unchanged" }"""
+    val before = UserStore.migrations.dropLast(1)
+    assertEquals(15, before.last().version)
+    val sql = UserStore.openUser(driver, temp.paths.user, before)
+    sql.exec("UPDATE launch_drafts SET tried = 1, sent = ?", sent)
+    sql.exec("INSERT INTO queued_edits VALUES (?, ?, ?, ?, ?)", env.value, thread.value, "r1", "queue", "")
+    sql.close()
+    val interrupted = Migration(16, UserStore.migrations.last().statements.take(1) + "INVALID SQL")
+    assertFailsWith<Exception> { UserStore.openUser(driver, temp.paths.user, before + interrupted) }
+    val (store, old) = UserStore.open(driver, temp.paths.user, dispatcher)
+    val draft = old.launchDrafts.single()
+    val last = assertNotNull(old.launchLast)
+    assertNull(draft.options)
+    assertNull(last.options)
+    assertEquals(sent, draft.sent)
+    assertTrue(draft.tried)
+    assertEquals(1, draft.images)
+    assertEquals("queue", old.queuedEdits.values.single().text)
+    val options = """[{"id":"fast","value":false}]"""
+    store.saveLaunchDraft(draft.copy(options = options))
+    store.saveLaunchLast(last.copy(options = options))
+    store.close()
+    val (reopened, saved) = UserStore.open(driver, temp.paths.user, dispatcher)
+    assertEquals(draft.copy(options = options), saved.launchDrafts.single())
+    assertEquals(last.copy(options = options), saved.launchLast)
+    reopened.close()
+  }
+
+  @Test
   fun upgradingFromVersion14KeepsUserDataAndReplacesOnlyTheOldCache() = runTest {
     val temp = TempStorage().also { it.holdsWhatThePhoneHolds() }
     val dispatcher = StandardTestDispatcher(testScheduler)

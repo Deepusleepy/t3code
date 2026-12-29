@@ -2,6 +2,7 @@ package dev.deepu.fast.core.runtime
 
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
@@ -53,6 +54,10 @@ interface T3Core {
 
   /** What each paired host offers, from this device's last record of it until its session says otherwise. Stored facts load after the first frame, even offline. */
   val facts: StateFlow<Map<EnvironmentId, HostFacts>>
+
+  fun shell(environment: EnvironmentId): StateFlow<ShellView>?
+
+  fun tools(environment: EnvironmentId): HostTools
 
   val followUp: StateFlow<FollowUp>
 

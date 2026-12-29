@@ -329,6 +329,7 @@ data class ThreadState(
   val timeline: Timeline,
   val watermark: Long,
   val cursor: Seq,
+  val detailsRevision: Seq = Seq.None,
 ) {
   val isDeleted: Boolean
     get() = meta.deletedAt.isPresent

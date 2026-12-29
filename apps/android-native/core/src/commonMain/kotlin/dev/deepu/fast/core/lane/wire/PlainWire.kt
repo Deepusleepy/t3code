@@ -19,6 +19,28 @@ import dev.deepu.fast.core.wire.readMembers
 internal data class Present<T>(val value: T?)
 
 internal object PlainRpcs {
+  val setThreadModel get() = SetThreadModelRpc.rpc
+  private object SetThreadModelRpc { val rpc = CommandRpc("orchestration.dispatchCommand", SetThreadModel::write, Dispatched::read) }
+  val setThreadRuntime get() = SetThreadRuntimeRpc.rpc
+  private object SetThreadRuntimeRpc { val rpc = CommandRpc("orchestration.dispatchCommand", SetThreadRuntime::write, Dispatched::read) }
+  val modeLimits get() = ModeLimitsRpc.rpc
+  private object ModeLimitsRpc { val rpc = Rpc("server.getProviderRuntimeModeLimits", ModeLimitsQuery::write, ModeLimits::read) }
+  val updateFavorites get() = UpdateFavoritesRpc.rpc
+  private object UpdateFavoritesRpc { val rpc = Rpc("server.updateSettings", UpdateFavorites::write, JsonReader::readRaw) }
+  val getConfig get() = GetConfigRpc.rpc
+  private object GetConfigRpc { val rpc = Rpc("server.getConfig", NO_PAYLOAD, HostConfig::read) }
+  val hostResources get() = HostResourcesRpc.rpc
+  private object HostResourcesRpc { val rpc = Rpc("server.getHostResources", NO_PAYLOAD, ResourceSample::read) }
+  val threadProjection get() = ThreadProjectionRpc.rpc
+  private object ThreadProjectionRpc { val rpc = Rpc("orchestration.getThreadProjection", ProjectionQuery::write, ProjectionSlices::read) }
+  val fullThreadDiff get() = FullThreadDiffRpc.rpc
+  private object FullThreadDiffRpc { val rpc = Rpc("orchestration.getFullThreadDiff", FullDiffQuery::write, TurnDiffReply::read) }
+  val turnDiff get() = TurnDiffRpc.rpc
+  private object TurnDiffRpc { val rpc = Rpc("orchestration.getTurnDiff", TurnDiffQuery::write, TurnDiffReply::read) }
+  val diffPreview get() = DiffPreviewRpc.rpc
+  private object DiffPreviewRpc { val rpc = Rpc("review.getDiffPreview", DiffQuery::write, DiffReply::read) }
+  val searchThreads get() = SearchThreadsRpc.rpc
+  private object SearchThreadsRpc { val rpc = Rpc("orchestration.searchThreads", ThreadSearchQuery::write, ThreadSearchReply::read) }
   val archiveThread get() = ArchiveThreadRpc.rpc
   private object ArchiveThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", ArchiveThread::write, Dispatched::read) }
   val unarchiveThread get() = UnarchiveThreadRpc.rpc
@@ -73,6 +95,1245 @@ internal object PlainRpcs {
   private object GetTurnItemRpc { val rpc = Rpc("orchestration.getTurnItem", TurnItemQuery::write, TurnItemAnswer::read) }
 }
 
+internal data class ModelPick(
+  val model: String,
+  val instanceId: String? = null,
+  val options: String? = null,
+  val provider: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("model"); JsonWriter.quote(out, model)
+    if (instanceId != null) { out.key("instanceId"); JsonWriter.quote(out, instanceId) }
+    if (options != null) { out.key("options"); out.append(options) }
+    if (provider != null) { out.key("provider"); JsonWriter.quote(out, provider) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ModelPick {
+      var model: String? = null
+      var instanceId: String? = null
+      var options: String? = null
+      var provider: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> model = r.readString()
+          1 -> instanceId = if (r.readNull()) null else r.readString()
+          2 -> options = if (r.readNull()) null else r.readRaw()
+          3 -> provider = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ModelPick(
+        model = model ?: r.fail("missing ModelPick.model"),
+        instanceId = instanceId,
+        options = options,
+        provider = provider,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ModelPick") {
+    init {
+      key("model")
+      key("instanceId")
+      key("options")
+      key("provider")
+    }
+  }
+}
+internal data class SetThreadModel(
+  val commandId: String,
+  val threadId: ThreadId,
+  val modelSelection: ModelPick,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.model-selection.set")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("modelSelection"); modelSelection.write(out)
+    out.append('}')
+  }
+}
+internal data class SetThreadRuntime(
+  val commandId: String,
+  val threadId: ThreadId,
+  val runtimeMode: RuntimeMode,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.runtime-mode.set")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("runtimeMode"); JsonWriter.quote(out, runtimeMode.wire)
+    out.append('}')
+  }
+}
+internal data class ModeLimitsQuery(
+  val instanceId: String,
+  val cwd: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("instanceId"); JsonWriter.quote(out, instanceId)
+    out.key("cwd"); JsonWriter.quote(out, cwd)
+    out.append('}')
+  }
+}
+internal data class ModeLimit(
+  val mode: RuntimeMode,
+  val reason: String,
+) {
+  companion object {
+    fun read(r: JsonReader): ModeLimit {
+      var mode: RuntimeMode? = null
+      var reason: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> mode = RuntimeMode.read(r)
+          1 -> reason = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ModeLimit(
+        mode = mode ?: r.fail("missing ModeLimit.mode"),
+        reason = reason ?: r.fail("missing ModeLimit.reason"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ModeLimit") {
+    init {
+      key("mode")
+      key("reason")
+    }
+  }
+}
+internal data class ModeLimits(
+  val limits: List<ModeLimit>,
+) {
+  companion object {
+    fun read(r: JsonReader): ModeLimits {
+      var limits: List<ModeLimit>? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> limits = r.readList { if (r.isObject()) add(ModeLimit.read(r)) else r.skipValue() }
+          else -> r.skipValue()
+        }
+      }
+      return ModeLimits(
+        limits = limits ?: r.fail("missing ModeLimits.limits"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ModeLimits") {
+    init {
+      key("limits")
+    }
+  }
+}
+internal data class FavoriteChange(
+  val provider: String,
+  val model: String,
+  val favorite: Boolean,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("provider"); JsonWriter.quote(out, provider)
+    out.key("model"); JsonWriter.quote(out, model)
+    out.key("favorite"); out.append(favorite)
+    out.append('}')
+  }
+}
+internal data class InitialFavorites(
+  val favorites: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    if (favorites != null) { out.key("favorites"); out.append(favorites) }
+    out.append('}')
+  }
+}
+internal data class FavoritesPatch(
+  val setModelFavorites: List<FavoriteChange> = emptyList(),
+  val migrateModelPreferences: InitialFavorites? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    if (setModelFavorites.isNotEmpty()) { out.key("setModelFavorites"); out.writeList(setModelFavorites) { it.write(out) } }
+    if (migrateModelPreferences != null) { out.key("migrateModelPreferences"); migrateModelPreferences.write(out) }
+    out.append('}')
+  }
+}
+internal data class UpdateFavorites(
+  val patch: FavoritesPatch,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("patch"); patch.write(out)
+    out.append('}')
+  }
+}
+internal data class UsageUnavailable(
+  val reason: String,
+  val message: String? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): UsageUnavailable {
+      var reason: String? = null
+      var message: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> reason = r.readString()
+          1 -> message = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return UsageUnavailable(
+        reason = reason ?: r.fail("missing UsageUnavailable.reason"),
+        message = message,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UsageUnavailable") {
+    init {
+      key("reason")
+      key("message")
+    }
+  }
+}
+internal data class UsageWindowSlice(
+  val id: String,
+  val kind: String,
+  val label: String,
+  val usedPercent: String,
+  val modelIds: List<String> = emptyList(),
+  val providerIds: List<String> = emptyList(),
+  val resetsAt: String? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): UsageWindowSlice {
+      var id: String? = null
+      var kind: String? = null
+      var label: String? = null
+      var usedPercent: String? = null
+      var modelIds: List<String> = emptyList()
+      var providerIds: List<String> = emptyList()
+      var resetsAt: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> id = r.readString()
+          1 -> kind = r.readString()
+          2 -> label = r.readString()
+          3 -> usedPercent = r.readRaw()
+          4 -> modelIds = if (r.readNull()) emptyList() else r.readList { if (r.readNull()) Unit else add(r.readString()) }
+          5 -> providerIds = if (r.readNull()) emptyList() else r.readList { if (r.readNull()) Unit else add(r.readString()) }
+          6 -> resetsAt = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return UsageWindowSlice(
+        id = id ?: r.fail("missing UsageWindowSlice.id"),
+        kind = kind ?: r.fail("missing UsageWindowSlice.kind"),
+        label = label ?: r.fail("missing UsageWindowSlice.label"),
+        usedPercent = usedPercent ?: r.fail("missing UsageWindowSlice.usedPercent"),
+        modelIds = modelIds,
+        providerIds = providerIds,
+        resetsAt = resetsAt,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UsageWindowSlice") {
+    init {
+      key("id")
+      key("kind")
+      key("label")
+      key("usedPercent")
+      key("modelIds")
+      key("providerIds")
+      key("resetsAt")
+    }
+  }
+}
+internal data class UsageSlice(
+  val checkedAt: String,
+  val windows: List<UsageWindowSlice>,
+  val needsUsageAccess: Boolean? = null,
+  val unavailable: UsageUnavailable? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): UsageSlice {
+      var checkedAt: String? = null
+      var windows: List<UsageWindowSlice>? = null
+      var needsUsageAccess: Boolean? = null
+      var unavailable: UsageUnavailable? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> checkedAt = r.readString()
+          1 -> windows = r.readList { if (r.isObject()) add(UsageWindowSlice.read(r)) else r.skipValue() }
+          2 -> needsUsageAccess = if (r.readNull()) null else r.readBoolean()
+          3 -> unavailable = if (r.readNull()) null else UsageUnavailable.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return UsageSlice(
+        checkedAt = checkedAt ?: r.fail("missing UsageSlice.checkedAt"),
+        windows = windows ?: r.fail("missing UsageSlice.windows"),
+        needsUsageAccess = needsUsageAccess,
+        unavailable = unavailable,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UsageSlice") {
+    init {
+      key("checkedAt")
+      key("windows")
+      key("needsUsageAccess")
+      key("unavailable")
+    }
+  }
+}
+internal data class ProviderUsage(
+  val instanceId: String,
+  val usageLimits: UsageSlice? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ProviderUsage {
+      var instanceId: String? = null
+      var usageLimits: UsageSlice? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> instanceId = r.readString()
+          1 -> usageLimits = if (r.readNull()) null else UsageSlice.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return ProviderUsage(
+        instanceId = instanceId ?: r.fail("missing ProviderUsage.instanceId"),
+        usageLimits = usageLimits,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProviderUsage") {
+    init {
+      key("instanceId")
+      key("usageLimits")
+    }
+  }
+}
+internal data class UsageConfig(
+  val providers: List<ProviderUsage>,
+) {
+  companion object {
+    fun read(r: JsonReader): UsageConfig {
+      var providers: List<ProviderUsage>? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> providers = r.readList { if (r.isObject()) add(ProviderUsage.read(r)) else r.skipValue() }
+          else -> r.skipValue()
+        }
+      }
+      return UsageConfig(
+        providers = providers ?: r.fail("missing UsageConfig.providers"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UsageConfig") {
+    init {
+      key("providers")
+    }
+  }
+}
+internal data class ResourceSample(
+  val sampledAt: Long,
+  val availableMemoryBytes: Long,
+  val totalMemoryBytes: Long,
+  val cpuUtilization: String? = null,
+  val diskFreeBytes: Long? = null,
+  val diskTotalBytes: Long? = null,
+  val disks: String? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ResourceSample {
+      var sampledAt: Long? = null
+      var availableMemoryBytes: Long? = null
+      var totalMemoryBytes: Long? = null
+      var cpuUtilization: String? = null
+      var diskFreeBytes: Long? = null
+      var diskTotalBytes: Long? = null
+      var disks: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> sampledAt = r.readLong()
+          1 -> availableMemoryBytes = r.readLong()
+          2 -> totalMemoryBytes = r.readLong()
+          3 -> cpuUtilization = if (r.readNull()) null else r.readRaw()
+          4 -> diskFreeBytes = if (r.readNull()) null else r.readLong()
+          5 -> diskTotalBytes = if (r.readNull()) null else r.readLong()
+          6 -> disks = if (r.readNull()) null else r.readRaw()
+          else -> r.skipValue()
+        }
+      }
+      return ResourceSample(
+        sampledAt = sampledAt ?: r.fail("missing ResourceSample.sampledAt"),
+        availableMemoryBytes = availableMemoryBytes ?: r.fail("missing ResourceSample.availableMemoryBytes"),
+        totalMemoryBytes = totalMemoryBytes ?: r.fail("missing ResourceSample.totalMemoryBytes"),
+        cpuUtilization = cpuUtilization,
+        diskFreeBytes = diskFreeBytes,
+        diskTotalBytes = diskTotalBytes,
+        disks = disks,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ResourceSample") {
+    init {
+      key("sampledAt")
+      key("availableMemoryBytes")
+      key("totalMemoryBytes")
+      key("cpuUtilization")
+      key("diskFreeBytes")
+      key("diskTotalBytes")
+      key("disks")
+    }
+  }
+}
+internal data class ProjectionQuery(
+  val threadId: ThreadId,
+  val fields: List<ProjectionField> = emptyList(),
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    if (fields.isNotEmpty()) { out.key("fields"); out.writeList(fields) { JsonWriter.quote(out, it.wire) } }
+    out.append('}')
+  }
+}
+internal data class ProjectionThread(
+  val id: String,
+  val activeProviderThreadId: String? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ProjectionThread {
+      var id: String? = null
+      var activeProviderThreadId: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> id = r.readString()
+          1 -> activeProviderThreadId = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ProjectionThread(
+        id = id ?: r.fail("missing ProjectionThread.id"),
+        activeProviderThreadId = activeProviderThreadId,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProjectionThread") {
+    init {
+      key("id")
+      key("activeProviderThreadId")
+    }
+  }
+}
+internal data class ContextSlice(
+  val usedTokens: Long,
+  val maxTokens: Long? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ContextSlice {
+      var usedTokens: Long? = null
+      var maxTokens: Long? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> usedTokens = r.readLong()
+          1 -> maxTokens = if (r.readNull()) null else r.readLong()
+          else -> r.skipValue()
+        }
+      }
+      return ContextSlice(
+        usedTokens = usedTokens ?: r.fail("missing ContextSlice.usedTokens"),
+        maxTokens = maxTokens,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ContextSlice") {
+    init {
+      key("usedTokens")
+      key("maxTokens")
+    }
+  }
+}
+internal data class ProviderThreadSlice(
+  val id: String,
+  val appThreadId: String? = null,
+  val contextUsage: ContextSlice? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ProviderThreadSlice {
+      var id: String? = null
+      var appThreadId: String? = null
+      var contextUsage: ContextSlice? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> id = r.readString()
+          1 -> appThreadId = if (r.readNull()) null else r.readString()
+          2 -> contextUsage = if (r.readNull()) null else ContextSlice.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return ProviderThreadSlice(
+        id = id ?: r.fail("missing ProviderThreadSlice.id"),
+        appThreadId = appThreadId,
+        contextUsage = contextUsage,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProviderThreadSlice") {
+    init {
+      key("id")
+      key("appThreadId")
+      key("contextUsage")
+    }
+  }
+}
+internal data class StepSlice(
+  val id: String,
+  val text: String,
+  val status: String,
+) {
+  companion object {
+    fun read(r: JsonReader): StepSlice {
+      var id: String? = null
+      var text: String? = null
+      var status: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> id = r.readString()
+          1 -> text = r.readString()
+          2 -> status = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return StepSlice(
+        id = id ?: r.fail("missing StepSlice.id"),
+        text = text ?: r.fail("missing StepSlice.text"),
+        status = status ?: r.fail("missing StepSlice.status"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("StepSlice") {
+    init {
+      key("id")
+      key("text")
+      key("status")
+    }
+  }
+}
+internal data class PlanSlice(
+  val threadId: ThreadId,
+  val kind: String,
+  val status: String,
+  val reportedByRunId: String? = null,
+  val runId: RunId? = null,
+  val steps: List<StepSlice> = emptyList(),
+) {
+  companion object {
+    fun read(r: JsonReader): PlanSlice {
+      var threadId: ThreadId? = null
+      var kind: String? = null
+      var status: String? = null
+      var reportedByRunId: String? = null
+      var runId: RunId? = null
+      var steps: List<StepSlice> = emptyList()
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> threadId = ThreadId(r.readString())
+          1 -> kind = r.readString()
+          2 -> status = r.readString()
+          3 -> reportedByRunId = if (r.readNull()) null else r.readString()
+          4 -> runId = if (r.readNull()) null else RunId(r.readString())
+          5 -> steps = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(StepSlice.read(r)) else r.skipValue() }
+          else -> r.skipValue()
+        }
+      }
+      return PlanSlice(
+        threadId = threadId ?: r.fail("missing PlanSlice.threadId"),
+        kind = kind ?: r.fail("missing PlanSlice.kind"),
+        status = status ?: r.fail("missing PlanSlice.status"),
+        reportedByRunId = reportedByRunId,
+        runId = runId,
+        steps = steps,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("PlanSlice") {
+    init {
+      key("threadId")
+      key("kind")
+      key("status")
+      key("reportedByRunId")
+      key("runId")
+      key("steps")
+    }
+  }
+}
+internal data class CheckpointFileSlice(
+  val path: String,
+  val kind: String,
+  val additions: Long,
+  val deletions: Long,
+) {
+  companion object {
+    fun read(r: JsonReader): CheckpointFileSlice {
+      var path: String? = null
+      var kind: String? = null
+      var additions: Long? = null
+      var deletions: Long? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> path = r.readString()
+          1 -> kind = r.readString()
+          2 -> additions = r.readLong()
+          3 -> deletions = r.readLong()
+          else -> r.skipValue()
+        }
+      }
+      return CheckpointFileSlice(
+        path = path ?: r.fail("missing CheckpointFileSlice.path"),
+        kind = kind ?: r.fail("missing CheckpointFileSlice.kind"),
+        additions = additions ?: r.fail("missing CheckpointFileSlice.additions"),
+        deletions = deletions ?: r.fail("missing CheckpointFileSlice.deletions"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("CheckpointFileSlice") {
+    init {
+      key("path")
+      key("kind")
+      key("additions")
+      key("deletions")
+    }
+  }
+}
+internal data class CheckpointTotals(
+  val count: Long,
+  val additions: Long,
+  val deletions: Long,
+) {
+  companion object {
+    fun read(r: JsonReader): CheckpointTotals {
+      var count: Long? = null
+      var additions: Long? = null
+      var deletions: Long? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> count = r.readLong()
+          1 -> additions = r.readLong()
+          2 -> deletions = r.readLong()
+          else -> r.skipValue()
+        }
+      }
+      return CheckpointTotals(
+        count = count ?: r.fail("missing CheckpointTotals.count"),
+        additions = additions ?: r.fail("missing CheckpointTotals.additions"),
+        deletions = deletions ?: r.fail("missing CheckpointTotals.deletions"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("CheckpointTotals") {
+    init {
+      key("count")
+      key("additions")
+      key("deletions")
+    }
+  }
+}
+internal data class CheckpointSlice(
+  val threadId: ThreadId,
+  val id: String,
+  val scopeId: String,
+  val status: String,
+  val ref: String,
+  val files: List<CheckpointFileSlice>,
+  val runId: RunId? = null,
+  val appRunOrdinal: Long? = null,
+  val filesTotal: CheckpointTotals? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): CheckpointSlice {
+      var threadId: ThreadId? = null
+      var id: String? = null
+      var scopeId: String? = null
+      var status: String? = null
+      var ref: String? = null
+      var files: List<CheckpointFileSlice>? = null
+      var runId: RunId? = null
+      var appRunOrdinal: Long? = null
+      var filesTotal: CheckpointTotals? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> threadId = ThreadId(r.readString())
+          1 -> id = r.readString()
+          2 -> scopeId = r.readString()
+          3 -> status = r.readString()
+          4 -> ref = r.readString()
+          5 -> files = r.readList { if (r.isObject()) add(CheckpointFileSlice.read(r)) else r.skipValue() }
+          6 -> runId = if (r.readNull()) null else RunId(r.readString())
+          7 -> appRunOrdinal = if (r.readNull()) null else r.readLong()
+          8 -> filesTotal = if (r.readNull()) null else CheckpointTotals.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return CheckpointSlice(
+        threadId = threadId ?: r.fail("missing CheckpointSlice.threadId"),
+        id = id ?: r.fail("missing CheckpointSlice.id"),
+        scopeId = scopeId ?: r.fail("missing CheckpointSlice.scopeId"),
+        status = status ?: r.fail("missing CheckpointSlice.status"),
+        ref = ref ?: r.fail("missing CheckpointSlice.ref"),
+        files = files ?: r.fail("missing CheckpointSlice.files"),
+        runId = runId,
+        appRunOrdinal = appRunOrdinal,
+        filesTotal = filesTotal,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("CheckpointSlice") {
+    init {
+      key("threadId")
+      key("id")
+      key("scopeId")
+      key("status")
+      key("ref")
+      key("files")
+      key("runId")
+      key("appRunOrdinal")
+      key("filesTotal")
+    }
+  }
+}
+internal data class ScopeSlice(
+  val threadId: ThreadId,
+  val id: String,
+  val cwd: String,
+  val label: String? = null,
+  val repositoryPath: String? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ScopeSlice {
+      var threadId: ThreadId? = null
+      var id: String? = null
+      var cwd: String? = null
+      var label: String? = null
+      var repositoryPath: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> threadId = ThreadId(r.readString())
+          1 -> id = r.readString()
+          2 -> cwd = r.readString()
+          3 -> label = if (r.readNull()) null else r.readString()
+          4 -> repositoryPath = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ScopeSlice(
+        threadId = threadId ?: r.fail("missing ScopeSlice.threadId"),
+        id = id ?: r.fail("missing ScopeSlice.id"),
+        cwd = cwd ?: r.fail("missing ScopeSlice.cwd"),
+        label = label,
+        repositoryPath = repositoryPath,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ScopeSlice") {
+    init {
+      key("threadId")
+      key("id")
+      key("cwd")
+      key("label")
+      key("repositoryPath")
+    }
+  }
+}
+internal data class ProjectionSlices(
+  val thread: ProjectionThread,
+  val providerThreads: List<ProviderThreadSlice> = emptyList(),
+  val plans: List<PlanSlice> = emptyList(),
+  val checkpoints: List<CheckpointSlice> = emptyList(),
+  val checkpointScopes: List<ScopeSlice> = emptyList(),
+) {
+  companion object {
+    fun read(r: JsonReader): ProjectionSlices {
+      var thread: ProjectionThread? = null
+      var providerThreads: List<ProviderThreadSlice> = emptyList()
+      var plans: List<PlanSlice> = emptyList()
+      var checkpoints: List<CheckpointSlice> = emptyList()
+      var checkpointScopes: List<ScopeSlice> = emptyList()
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> thread = ProjectionThread.read(r)
+          1 -> providerThreads = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(ProviderThreadSlice.read(r)) else r.skipValue() }
+          2 -> plans = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(PlanSlice.read(r)) else r.skipValue() }
+          3 -> checkpoints = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(CheckpointSlice.read(r)) else r.skipValue() }
+          4 -> checkpointScopes = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(ScopeSlice.read(r)) else r.skipValue() }
+          else -> r.skipValue()
+        }
+      }
+      return ProjectionSlices(
+        thread = thread ?: r.fail("missing ProjectionSlices.thread"),
+        providerThreads = providerThreads,
+        plans = plans,
+        checkpoints = checkpoints,
+        checkpointScopes = checkpointScopes,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProjectionSlices") {
+    init {
+      key("thread")
+      key("providerThreads")
+      key("plans")
+      key("checkpoints")
+      key("checkpointScopes")
+    }
+  }
+}
+internal data class FullDiffQuery(
+  val threadId: ThreadId,
+  val toTurnCount: Long,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("toTurnCount"); out.append(toTurnCount)
+    out.append('}')
+  }
+}
+internal data class TurnDiffQuery(
+  val threadId: ThreadId,
+  val fromTurnCount: Long,
+  val toTurnCount: Long,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("fromTurnCount"); out.append(fromTurnCount)
+    out.key("toTurnCount"); out.append(toTurnCount)
+    out.append('}')
+  }
+}
+internal data class RepositoryPatch(
+  val name: String,
+  val repositoryPath: String,
+  val relativePath: String,
+  val diff: String,
+) {
+  companion object {
+    fun read(r: JsonReader): RepositoryPatch {
+      var name: String? = null
+      var repositoryPath: String? = null
+      var relativePath: String? = null
+      var diff: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> name = r.readString()
+          1 -> repositoryPath = r.readString()
+          2 -> relativePath = r.readString()
+          3 -> diff = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return RepositoryPatch(
+        name = name ?: r.fail("missing RepositoryPatch.name"),
+        repositoryPath = repositoryPath ?: r.fail("missing RepositoryPatch.repositoryPath"),
+        relativePath = relativePath ?: r.fail("missing RepositoryPatch.relativePath"),
+        diff = diff ?: r.fail("missing RepositoryPatch.diff"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("RepositoryPatch") {
+    init {
+      key("name")
+      key("repositoryPath")
+      key("relativePath")
+      key("diff")
+    }
+  }
+}
+internal data class TurnDiffReply(
+  val threadId: ThreadId,
+  val fromTurnCount: Long,
+  val toTurnCount: Long,
+  val diff: String,
+  val repositories: List<RepositoryPatch> = emptyList(),
+) {
+  companion object {
+    fun read(r: JsonReader): TurnDiffReply {
+      var threadId: ThreadId? = null
+      var fromTurnCount: Long? = null
+      var toTurnCount: Long? = null
+      var diff: String? = null
+      var repositories: List<RepositoryPatch> = emptyList()
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> threadId = ThreadId(r.readString())
+          1 -> fromTurnCount = r.readLong()
+          2 -> toTurnCount = r.readLong()
+          3 -> diff = r.readString()
+          4 -> repositories = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(RepositoryPatch.read(r)) else r.skipValue() }
+          else -> r.skipValue()
+        }
+      }
+      return TurnDiffReply(
+        threadId = threadId ?: r.fail("missing TurnDiffReply.threadId"),
+        fromTurnCount = fromTurnCount ?: r.fail("missing TurnDiffReply.fromTurnCount"),
+        toTurnCount = toTurnCount ?: r.fail("missing TurnDiffReply.toTurnCount"),
+        diff = diff ?: r.fail("missing TurnDiffReply.diff"),
+        repositories = repositories,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("TurnDiffReply") {
+    init {
+      key("threadId")
+      key("fromTurnCount")
+      key("toTurnCount")
+      key("diff")
+      key("repositories")
+    }
+  }
+}
+internal data class DiffFileQuery(
+  val path: String,
+  val sourceKind: String,
+  val previousPath: String? = null,
+  val changeType: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("path"); JsonWriter.quote(out, path)
+    out.key("sourceKind"); JsonWriter.quote(out, sourceKind)
+    out.key("previousPath"); if (previousPath == null) out.append("null") else JsonWriter.quote(out, previousPath)
+    if (changeType != null) { out.key("changeType"); JsonWriter.quote(out, changeType) }
+    out.append('}')
+  }
+}
+internal data class DiffQuery(
+  val cwd: String,
+  val sourceKind: String? = null,
+  val baseRef: String? = null,
+  val mergeBase: String? = null,
+  val metadataOnly: Boolean? = null,
+  val includeFileFingerprints: Boolean? = null,
+  val file: DiffFileQuery? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("cwd"); JsonWriter.quote(out, cwd)
+    if (sourceKind != null) { out.key("sourceKind"); JsonWriter.quote(out, sourceKind) }
+    if (baseRef != null) { out.key("baseRef"); JsonWriter.quote(out, baseRef) }
+    if (mergeBase != null) { out.key("mergeBase"); JsonWriter.quote(out, mergeBase) }
+    if (metadataOnly != null) { out.key("metadataOnly"); out.append(metadataOnly) }
+    if (includeFileFingerprints != null) { out.key("includeFileFingerprints"); out.append(includeFileFingerprints) }
+    if (file != null) { out.key("file"); file.write(out) }
+    out.append('}')
+  }
+}
+internal data class ReviewFile(
+  val path: String,
+  val additions: String,
+  val deletions: String,
+  val previousPath: String? = null,
+  val changeType: String? = null,
+  val fingerprint: String? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ReviewFile {
+      var path: String? = null
+      var additions: String? = null
+      var deletions: String? = null
+      var previousPath: String? = null
+      var changeType: String? = null
+      var fingerprint: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> path = r.readString()
+          1 -> additions = r.readRaw()
+          2 -> deletions = r.readRaw()
+          3 -> previousPath = if (r.readNull()) null else r.readString()
+          4 -> changeType = if (r.readNull()) null else r.readString()
+          5 -> fingerprint = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ReviewFile(
+        path = path ?: r.fail("missing ReviewFile.path"),
+        additions = additions ?: r.fail("missing ReviewFile.additions"),
+        deletions = deletions ?: r.fail("missing ReviewFile.deletions"),
+        previousPath = previousPath,
+        changeType = changeType,
+        fingerprint = fingerprint,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ReviewFile") {
+    init {
+      key("path")
+      key("additions")
+      key("deletions")
+      key("previousPath")
+      key("changeType")
+      key("fingerprint")
+    }
+  }
+}
+internal data class ReviewSource(
+  val id: String,
+  val kind: String,
+  val title: String,
+  val diff: String,
+  val diffHash: String,
+  val truncated: Boolean,
+  val baseRef: String? = null,
+  val headRef: String? = null,
+  val mergeBase: String? = null,
+  val patchesDeferred: Boolean? = null,
+  val files: List<ReviewFile> = emptyList(),
+) {
+  companion object {
+    fun read(r: JsonReader): ReviewSource {
+      var id: String? = null
+      var kind: String? = null
+      var title: String? = null
+      var diff: String? = null
+      var diffHash: String? = null
+      var truncated: Boolean? = null
+      var baseRef: String? = null
+      var headRef: String? = null
+      var mergeBase: String? = null
+      var patchesDeferred: Boolean? = null
+      var files: List<ReviewFile> = emptyList()
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> id = r.readString()
+          1 -> kind = r.readString()
+          2 -> title = r.readString()
+          3 -> diff = r.readString()
+          4 -> diffHash = r.readString()
+          5 -> truncated = r.readBoolean()
+          6 -> baseRef = if (r.readNull()) null else r.readString()
+          7 -> headRef = if (r.readNull()) null else r.readString()
+          8 -> mergeBase = if (r.readNull()) null else r.readString()
+          9 -> patchesDeferred = if (r.readNull()) null else r.readBoolean()
+          10 -> files = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(ReviewFile.read(r)) else r.skipValue() }
+          else -> r.skipValue()
+        }
+      }
+      return ReviewSource(
+        id = id ?: r.fail("missing ReviewSource.id"),
+        kind = kind ?: r.fail("missing ReviewSource.kind"),
+        title = title ?: r.fail("missing ReviewSource.title"),
+        diff = diff ?: r.fail("missing ReviewSource.diff"),
+        diffHash = diffHash ?: r.fail("missing ReviewSource.diffHash"),
+        truncated = truncated ?: r.fail("missing ReviewSource.truncated"),
+        baseRef = baseRef,
+        headRef = headRef,
+        mergeBase = mergeBase,
+        patchesDeferred = patchesDeferred,
+        files = files,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ReviewSource") {
+    init {
+      key("id")
+      key("kind")
+      key("title")
+      key("diff")
+      key("diffHash")
+      key("truncated")
+      key("baseRef")
+      key("headRef")
+      key("mergeBase")
+      key("patchesDeferred")
+      key("files")
+    }
+  }
+}
+internal data class DiffReply(
+  val cwd: String,
+  val generatedAt: String,
+  val sources: List<ReviewSource>,
+  val incomplete: Boolean? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): DiffReply {
+      var cwd: String? = null
+      var generatedAt: String? = null
+      var sources: List<ReviewSource>? = null
+      var incomplete: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> cwd = r.readString()
+          1 -> generatedAt = r.readString()
+          2 -> sources = r.readList { if (r.isObject()) add(ReviewSource.read(r)) else r.skipValue() }
+          3 -> incomplete = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return DiffReply(
+        cwd = cwd ?: r.fail("missing DiffReply.cwd"),
+        generatedAt = generatedAt ?: r.fail("missing DiffReply.generatedAt"),
+        sources = sources ?: r.fail("missing DiffReply.sources"),
+        incomplete = incomplete,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("DiffReply") {
+    init {
+      key("cwd")
+      key("generatedAt")
+      key("sources")
+      key("incomplete")
+    }
+  }
+}
+internal data class ThreadSearchQuery(
+  val query: String,
+  val limit: Long? = null,
+  val projectIds: List<ProjectId> = emptyList(),
+  val olderSettledBefore: String? = null,
+  val environmentLabel: String? = null,
+  val titlesOnly: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("query"); JsonWriter.quote(out, query)
+    if (limit != null) { out.key("limit"); out.append(limit) }
+    if (projectIds.isNotEmpty()) { out.key("projectIds"); out.writeList(projectIds) { JsonWriter.quote(out, it.value) } }
+    if (olderSettledBefore != null) { out.key("olderSettledBefore"); JsonWriter.quote(out, olderSettledBefore) }
+    if (environmentLabel != null) { out.key("environmentLabel"); JsonWriter.quote(out, environmentLabel) }
+    if (titlesOnly != null) { out.key("titlesOnly"); out.append(titlesOnly) }
+    out.append('}')
+  }
+}
+internal data class ThreadSearchMatch(
+  val threadId: ThreadId,
+  val projectId: ProjectId,
+  val source: String,
+  val snippet: String,
+  val messageCreatedAt: String? = null,
+  val quality: String? = null,
+  val hits: Long? = null,
+  val messageId: MessageId? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ThreadSearchMatch {
+      var threadId: ThreadId? = null
+      var projectId: ProjectId? = null
+      var source: String? = null
+      var snippet: String? = null
+      var messageCreatedAt: String? = null
+      var quality: String? = null
+      var hits: Long? = null
+      var messageId: MessageId? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> threadId = ThreadId(r.readString())
+          1 -> projectId = ProjectId(r.readString())
+          2 -> source = r.readString()
+          3 -> snippet = r.readString()
+          4 -> messageCreatedAt = if (r.readNull()) null else r.readString()
+          5 -> quality = if (r.readNull()) null else r.readRaw()
+          6 -> hits = if (r.readNull()) null else r.readLong()
+          7 -> messageId = if (r.readNull()) null else MessageId(r.readString())
+          else -> r.skipValue()
+        }
+      }
+      return ThreadSearchMatch(
+        threadId = threadId ?: r.fail("missing ThreadSearchMatch.threadId"),
+        projectId = projectId ?: r.fail("missing ThreadSearchMatch.projectId"),
+        source = source ?: r.fail("missing ThreadSearchMatch.source"),
+        snippet = snippet ?: r.fail("missing ThreadSearchMatch.snippet"),
+        messageCreatedAt = messageCreatedAt,
+        quality = quality,
+        hits = hits,
+        messageId = messageId,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ThreadSearchMatch") {
+    init {
+      key("threadId")
+      key("projectId")
+      key("source")
+      key("snippet")
+      key("messageCreatedAt")
+      key("quality")
+      key("hits")
+      key("messageId")
+    }
+  }
+}
+internal data class ThreadSearchReply(
+  val matches: List<ThreadSearchMatch>,
+  val snapshotSequence: Long? = null,
+  val threads: String? = null,
+) {
+  companion object {
+    fun read(r: JsonReader): ThreadSearchReply {
+      var matches: List<ThreadSearchMatch>? = null
+      var snapshotSequence: Long? = null
+      var threads: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> matches = r.readList { if (r.isObject()) add(ThreadSearchMatch.read(r)) else r.skipValue() }
+          1 -> snapshotSequence = if (r.readNull()) null else r.readLong()
+          2 -> threads = if (r.readNull()) null else r.readRaw()
+          else -> r.skipValue()
+        }
+      }
+      return ThreadSearchReply(
+        matches = matches ?: r.fail("missing ThreadSearchReply.matches"),
+        snapshotSequence = snapshotSequence,
+        threads = threads,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ThreadSearchReply") {
+    init {
+      key("matches")
+      key("snapshotSequence")
+      key("threads")
+    }
+  }
+}
 internal data class Dispatched(
   val sequence: Long,
 ) {
@@ -490,48 +1751,6 @@ internal data class WorktreeSetup(
       key("startedAt")
       key("setupScript")
       key("error")
-    }
-  }
-}
-internal data class ModelPick(
-  val model: String,
-  val instanceId: String? = null,
-  val options: String? = null,
-) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("model"); JsonWriter.quote(out, model)
-    if (instanceId != null) { out.key("instanceId"); JsonWriter.quote(out, instanceId) }
-    if (options != null) { out.key("options"); out.append(options) }
-    out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): ModelPick {
-      var model: String? = null
-      var instanceId: String? = null
-      var options: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> model = r.readString()
-          1 -> instanceId = if (r.readNull()) null else r.readString()
-          2 -> options = if (r.readNull()) null else r.readRaw()
-          else -> r.skipValue()
-        }
-      }
-      return ModelPick(
-        model = model ?: r.fail("missing ModelPick.model"),
-        instanceId = instanceId,
-        options = options,
-      )
-    }
-  }
-
-  private object Keys : KeyTable("ModelPick") {
-    init {
-      key("model")
-      key("instanceId")
-      key("options")
     }
   }
 }
@@ -1046,6 +2265,7 @@ internal data class FoundEntries(
 internal data class HostCapabilities(
   val accessTokenRenewal: Boolean? = null,
   val attachmentUploads: Boolean? = null,
+  val shellOlderSettled: Boolean? = null,
   val threadSettlement: Boolean? = null,
   val threadSnooze: Boolean? = null,
   val threadForceStop: Boolean? = null,
@@ -1055,6 +2275,7 @@ internal data class HostCapabilities(
     out.append('{')
     if (accessTokenRenewal != null) { out.key("accessTokenRenewal"); out.append(accessTokenRenewal) }
     if (attachmentUploads != null) { out.key("attachmentUploads"); out.append(attachmentUploads) }
+    if (shellOlderSettled != null) { out.key("shellOlderSettled"); out.append(shellOlderSettled) }
     if (threadSettlement != null) { out.key("threadSettlement"); out.append(threadSettlement) }
     if (threadSnooze != null) { out.key("threadSnooze"); out.append(threadSnooze) }
     if (threadForceStop != null) { out.key("threadForceStop"); out.append(threadForceStop) }
@@ -1066,6 +2287,7 @@ internal data class HostCapabilities(
     fun read(r: JsonReader): HostCapabilities {
       var accessTokenRenewal: Boolean? = null
       var attachmentUploads: Boolean? = null
+      var shellOlderSettled: Boolean? = null
       var threadSettlement: Boolean? = null
       var threadSnooze: Boolean? = null
       var threadForceStop: Boolean? = null
@@ -1074,16 +2296,18 @@ internal data class HostCapabilities(
         when (key) {
           0 -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
           1 -> attachmentUploads = if (r.readNull()) null else r.readBoolean()
-          2 -> threadSettlement = if (r.readNull()) null else r.readBoolean()
-          3 -> threadSnooze = if (r.readNull()) null else r.readBoolean()
-          4 -> threadForceStop = if (r.readNull()) null else r.readBoolean()
-          5 -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
+          2 -> shellOlderSettled = if (r.readNull()) null else r.readBoolean()
+          3 -> threadSettlement = if (r.readNull()) null else r.readBoolean()
+          4 -> threadSnooze = if (r.readNull()) null else r.readBoolean()
+          5 -> threadForceStop = if (r.readNull()) null else r.readBoolean()
+          6 -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
           else -> r.skipValue()
         }
       }
       return HostCapabilities(
         accessTokenRenewal = accessTokenRenewal,
         attachmentUploads = attachmentUploads,
+        shellOlderSettled = shellOlderSettled,
         threadSettlement = threadSettlement,
         threadSnooze = threadSnooze,
         threadForceStop = threadForceStop,
@@ -1096,6 +2320,7 @@ internal data class HostCapabilities(
     init {
       key("accessTokenRenewal")
       key("attachmentUploads")
+      key("shellOlderSettled")
       key("threadSettlement")
       key("threadSnooze")
       key("threadForceStop")
@@ -1151,6 +2376,42 @@ internal data class HostEnvironment(
     }
   }
 }
+internal data class ModelCapabilities(
+  val optionDescriptors: String? = null,
+  val optionProfileId: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    if (optionDescriptors != null) { out.key("optionDescriptors"); out.append(optionDescriptors) }
+    if (optionProfileId != null) { out.key("optionProfileId"); JsonWriter.quote(out, optionProfileId) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ModelCapabilities {
+      var optionDescriptors: String? = null
+      var optionProfileId: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> optionDescriptors = if (r.readNull()) null else r.readRaw()
+          1 -> optionProfileId = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ModelCapabilities(
+        optionDescriptors = optionDescriptors,
+        optionProfileId = optionProfileId,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ModelCapabilities") {
+    init {
+      key("optionDescriptors")
+      key("optionProfileId")
+    }
+  }
+}
 internal data class HostModel(
   val slug: String,
   val name: String,
@@ -1160,6 +2421,7 @@ internal data class HostModel(
   val isDefault: Boolean? = null,
   val isLegacy: Boolean? = null,
   val aliases: List<String> = emptyList(),
+  val capabilities: ModelCapabilities? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -1171,6 +2433,7 @@ internal data class HostModel(
     if (isDefault != null) { out.key("isDefault"); out.append(isDefault) }
     if (isLegacy != null) { out.key("isLegacy"); out.append(isLegacy) }
     if (aliases.isNotEmpty()) { out.key("aliases"); out.writeList(aliases) { JsonWriter.quote(out, it) } }
+    out.key("capabilities"); if (capabilities == null) out.append("null") else capabilities.write(out)
     out.append('}')
   }
 
@@ -1184,6 +2447,7 @@ internal data class HostModel(
       var isDefault: Boolean? = null
       var isLegacy: Boolean? = null
       var aliases: List<String> = emptyList()
+      var capabilities: ModelCapabilities? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> slug = r.readString()
@@ -1194,6 +2458,7 @@ internal data class HostModel(
           5 -> isDefault = if (r.readNull()) null else r.readBoolean()
           6 -> isLegacy = if (r.readNull()) null else r.readBoolean()
           7 -> aliases = if (r.readNull()) emptyList() else r.readList { if (r.readNull()) Unit else add(r.readString()) }
+          8 -> capabilities = if (r.readNull()) null else ModelCapabilities.read(r)
           else -> r.skipValue()
         }
       }
@@ -1206,6 +2471,7 @@ internal data class HostModel(
         isDefault = isDefault,
         isLegacy = isLegacy,
         aliases = aliases,
+        capabilities = capabilities,
       )
     }
   }
@@ -1220,6 +2486,7 @@ internal data class HostModel(
       key("isDefault")
       key("isLegacy")
       key("aliases")
+      key("capabilities")
     }
   }
 }
@@ -1398,6 +2665,8 @@ internal data class ProjectOverrides(
   }
 }
 internal data class HostSettings(
+  val projectSettingsFolded: Boolean? = null,
+  val favorites: String? = null,
   val defaultModelSelection: ModelPick? = null,
   val defaultRuntimeMode: RuntimeMode? = null,
   val defaultThreadEnvMode: String? = null,
@@ -1406,6 +2675,8 @@ internal data class HostSettings(
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
+    if (projectSettingsFolded != null) { out.key("projectSettingsFolded"); out.append(projectSettingsFolded) }
+    if (favorites != null) { out.key("favorites"); out.append(favorites) }
     if (defaultModelSelection != null) { out.key("defaultModelSelection"); defaultModelSelection.write(out) }
     if (defaultRuntimeMode != null) { out.key("defaultRuntimeMode"); JsonWriter.quote(out, defaultRuntimeMode.wire) }
     if (defaultThreadEnvMode != null) { out.key("defaultThreadEnvMode"); JsonWriter.quote(out, defaultThreadEnvMode) }
@@ -1416,6 +2687,8 @@ internal data class HostSettings(
 
   companion object {
     fun read(r: JsonReader): HostSettings {
+      var projectSettingsFolded: Boolean? = null
+      var favorites: String? = null
       var defaultModelSelection: ModelPick? = null
       var defaultRuntimeMode: RuntimeMode? = null
       var defaultThreadEnvMode: String? = null
@@ -1423,15 +2696,19 @@ internal data class HostSettings(
       var projectSettingsOverrides: Map<String, ProjectOverrides> = emptyMap()
       r.readMembers(Keys) { key ->
         when (key) {
-          0 -> defaultModelSelection = if (r.readNull()) null else ModelPick.read(r)
-          1 -> defaultRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
-          2 -> defaultThreadEnvMode = if (r.readNull()) null else r.readString()
-          3 -> newWorktreesStartFromOrigin = if (r.readNull()) null else r.readBoolean()
-          4 -> projectSettingsOverrides = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectOverrides.read(r)) else r.skipValue() }
+          0 -> projectSettingsFolded = if (r.readNull()) null else r.readBoolean()
+          1 -> favorites = if (r.readNull()) null else r.readRaw()
+          2 -> defaultModelSelection = if (r.readNull()) null else ModelPick.read(r)
+          3 -> defaultRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
+          4 -> defaultThreadEnvMode = if (r.readNull()) null else r.readString()
+          5 -> newWorktreesStartFromOrigin = if (r.readNull()) null else r.readBoolean()
+          6 -> projectSettingsOverrides = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectOverrides.read(r)) else r.skipValue() }
           else -> r.skipValue()
         }
       }
       return HostSettings(
+        projectSettingsFolded = projectSettingsFolded,
+        favorites = favorites,
         defaultModelSelection = defaultModelSelection,
         defaultRuntimeMode = defaultRuntimeMode,
         defaultThreadEnvMode = defaultThreadEnvMode,
@@ -1443,6 +2720,8 @@ internal data class HostSettings(
 
   private object Keys : KeyTable("HostSettings") {
     init {
+      key("projectSettingsFolded")
+      key("favorites")
       key("defaultModelSelection")
       key("defaultRuntimeMode")
       key("defaultThreadEnvMode")
@@ -1553,6 +2832,7 @@ internal data class HostConfig(
   val settings: HostSettings,
   val homeDirectory: String? = null,
   val scratchWorkspaceRoot: String? = null,
+  val modelCapabilityProfiles: String? = null,
   val managedPolicy: HostPolicy? = null,
   val newProjectsRoot: String? = null,
   val directEndpoints: List<DirectEndpoint> = emptyList(),
@@ -1564,6 +2844,7 @@ internal data class HostConfig(
     out.key("settings"); settings.write(out)
     if (homeDirectory != null) { out.key("homeDirectory"); JsonWriter.quote(out, homeDirectory) }
     if (scratchWorkspaceRoot != null) { out.key("scratchWorkspaceRoot"); JsonWriter.quote(out, scratchWorkspaceRoot) }
+    if (modelCapabilityProfiles != null) { out.key("modelCapabilityProfiles"); out.append(modelCapabilityProfiles) }
     if (managedPolicy != null) { out.key("managedPolicy"); managedPolicy.write(out) }
     if (newProjectsRoot != null) { out.key("newProjectsRoot"); JsonWriter.quote(out, newProjectsRoot) }
     if (directEndpoints.isNotEmpty()) { out.key("directEndpoints"); out.writeList(directEndpoints) { it.write(out) } }
@@ -1577,6 +2858,7 @@ internal data class HostConfig(
       var settings: HostSettings? = null
       var homeDirectory: String? = null
       var scratchWorkspaceRoot: String? = null
+      var modelCapabilityProfiles: String? = null
       var managedPolicy: HostPolicy? = null
       var newProjectsRoot: String? = null
       var directEndpoints: List<DirectEndpoint> = emptyList()
@@ -1587,9 +2869,10 @@ internal data class HostConfig(
           2 -> settings = HostSettings.read(r)
           3 -> homeDirectory = if (r.readNull()) null else r.readString()
           4 -> scratchWorkspaceRoot = if (r.readNull()) null else r.readString()
-          5 -> managedPolicy = if (r.readNull()) null else HostPolicy.read(r)
-          6 -> newProjectsRoot = if (r.readNull()) null else r.readString()
-          7 -> directEndpoints = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(DirectEndpoint.read(r)) else r.skipValue() }
+          5 -> modelCapabilityProfiles = if (r.readNull()) null else r.readRaw()
+          6 -> managedPolicy = if (r.readNull()) null else HostPolicy.read(r)
+          7 -> newProjectsRoot = if (r.readNull()) null else r.readString()
+          8 -> directEndpoints = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(DirectEndpoint.read(r)) else r.skipValue() }
           else -> r.skipValue()
         }
       }
@@ -1599,6 +2882,7 @@ internal data class HostConfig(
         settings = settings ?: r.fail("missing HostConfig.settings"),
         homeDirectory = homeDirectory,
         scratchWorkspaceRoot = scratchWorkspaceRoot,
+        modelCapabilityProfiles = modelCapabilityProfiles,
         managedPolicy = managedPolicy,
         newProjectsRoot = newProjectsRoot,
         directEndpoints = directEndpoints,
@@ -1613,6 +2897,7 @@ internal data class HostConfig(
       key("settings")
       key("homeDirectory")
       key("scratchWorkspaceRoot")
+      key("modelCapabilityProfiles")
       key("managedPolicy")
       key("newProjectsRoot")
       key("directEndpoints")
@@ -1823,6 +3108,48 @@ internal data class CommandOutputFrame(
   }
 }
 
+internal enum class RuntimeMode(val wire: String) {
+  ApprovalRequired("approval-required"),
+  AutoAcceptEdits("auto-accept-edits"),
+  Auto("auto"),
+  FullAccess("full-access"),
+  Unknown("");
+
+  companion object {
+    fun read(r: JsonReader): RuntimeMode {
+      val index = r.readToken(Tokens)
+      return if (index < 0) Unknown else entries[index]
+    }
+  }
+
+  private object Tokens : KeyTable("RuntimeMode") {
+    init {
+      key("approval-required")
+      key("auto-accept-edits")
+      key("auto")
+      key("full-access")
+    }
+  }
+}
+
+internal enum class ProjectionField(val wire: String) {
+  Runs("runs"),
+  Attempts("attempts"),
+  Nodes("nodes"),
+  Subagents("subagents"),
+  ProviderSessions("providerSessions"),
+  ProviderThreads("providerThreads"),
+  ProviderTurns("providerTurns"),
+  RuntimeRequests("runtimeRequests"),
+  Messages("messages"),
+  Plans("plans"),
+  TurnItems("turnItems"),
+  CheckpointScopes("checkpointScopes"),
+  Checkpoints("checkpoints"),
+  ContextHandoffs("contextHandoffs"),
+  ContextTransfers("contextTransfers");
+}
+
 internal enum class TriageReason(val wire: String) {
   User("user");
 }
@@ -1953,30 +3280,6 @@ internal enum class CreationSource(val wire: String) {
       key("mcp")
       key("provider")
       key("server")
-    }
-  }
-}
-
-internal enum class RuntimeMode(val wire: String) {
-  ApprovalRequired("approval-required"),
-  AutoAcceptEdits("auto-accept-edits"),
-  Auto("auto"),
-  FullAccess("full-access"),
-  Unknown("");
-
-  companion object {
-    fun read(r: JsonReader): RuntimeMode {
-      val index = r.readToken(Tokens)
-      return if (index < 0) Unknown else entries[index]
-    }
-  }
-
-  private object Tokens : KeyTable("RuntimeMode") {
-    init {
-      key("approval-required")
-      key("auto-accept-edits")
-      key("auto")
-      key("full-access")
     }
   }
 }

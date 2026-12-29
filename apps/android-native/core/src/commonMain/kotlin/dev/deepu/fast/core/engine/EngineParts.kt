@@ -100,9 +100,12 @@ class ThreadView internal constructor(
   val freshness: Freshness,
   val controls: Map<OperationId, ControlOutcome>,
   internal val currentOn: Long,
+  val confirmedSession: SessionIdentity? = null,
 )
 
-class ShellView(val revision: Long, val state: ShellState?, val source: ViewSource, val freshness: Freshness)
+class SessionIdentity internal constructor()
+
+class ShellView(val revision: Long, val state: ShellState?, val source: ViewSource, val freshness: Freshness, val confirmedSession: SessionIdentity? = null)
 
 sealed interface LinkState {
   data object Connecting : LinkState
