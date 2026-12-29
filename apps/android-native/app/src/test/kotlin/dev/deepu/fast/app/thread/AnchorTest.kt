@@ -6,7 +6,9 @@ import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.core.*
+import dev.deepu.fast.core.changes.ChangeScope
 import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.present.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +29,31 @@ class AnchorTest {
       assertEquals(root, restored.top)
     }
     assertNull(Route.decode(listOf("thread", "1", "a", "b", "message")))
+  }
+
+  @Test
+  fun changesRestoreOnlyOverTheMatchingThreadAndKeepTheirScope() {
+    val workspace = Workspace(EnvironmentId("remote"), ThreadId("thread-2"), "/repo")
+    val thread = Route.Thread("1", ThreadRef(workspace.environment, workspace.thread))
+    for (tab in RootTab.entries) {
+      val root = Route.Home("0", tab)
+      for (scope in listOf(ChangeScope.Turn(), ChangeScope.Turn(7), ChangeScope.Uncommitted, ChangeScope.Branch)) {
+        val changes = Route.Changes("2", workspace, scope)
+        val saved = with(BackStack.Saver) { SaverScope { true }.save(BackStack(listOf(root, thread, changes), 3)) }
+        val restored = checkNotNull(BackStack.Saver.restore(checkNotNull(saved)))
+        assertEquals(changes, restored.top)
+        assertEquals(thread.ref, restored.top.within)
+        assertTrue(restored.pop())
+        assertEquals(thread, restored.top)
+        assertTrue(restored.pop())
+        assertEquals(root, restored.top)
+        val other = thread.copy(ref = thread.ref.copy(environmentId = EnvironmentId("local")))
+        assertNull(BackStack.Saver.restore(listOf(3L, Route.encode(root), Route.encode(other), Route.encode(changes))))
+      }
+    }
+    for (last in listOf(listOf("turn", "bad"), listOf("turn", "-1"), listOf("branch", "patch"), listOf("unknown"))) {
+      assertNull(Route.decode(listOf("changes", "2", "remote", "thread-2", "/repo") + last))
+    }
   }
 
   @Test

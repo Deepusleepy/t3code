@@ -62,6 +62,8 @@ fun RowMenu(
   first: MenuStep = MenuStep.Choose,
   changes: Boolean = true,
   onFiles: (() -> Unit)? = null,
+  onChanges: (() -> Unit)? = null,
+  changesAvailable: Boolean = true,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -85,6 +87,7 @@ fun RowMenu(
         MenuStep.Choose ->
           Column {
             if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = onFiles)
+            if (onChanges != null) MenuButton(Glyphs.Changes, "Changes", enabled = changesAvailable, onClick = onChanges)
             if (choices != null) {
               if (choices.pin == ThreadCommand.Pin) MenuButton(Glyphs.Pin, "Pin") { onPick(ThreadCommand.Pin) } else MenuButton(Glyphs.Pin, "Unpin") { onPick(ThreadCommand.Unpin) }
               if (choices.snooze) MenuButton(Glyphs.Clock, "Snooze…", ActionWords.block(choices.snoozeBlock), enabled = choices.snoozeBlock == null) { step = MenuStep.Snooze }

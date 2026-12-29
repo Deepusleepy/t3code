@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
+
+@Composable
+internal fun appBarTop() = maxOf(WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), Fast.theme.size.appBarMinTopPad)
 
 @Composable
 fun AppBar(
@@ -22,24 +26,27 @@ fun AppBar(
   onBack: (() -> Unit)?,
   modifier: Modifier = Modifier,
   subtitleAccent: Boolean = false,
+  onTitle: (() -> Unit)? = null,
   actions: @Composable RowScope.() -> Unit = {},
 ) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   Row(
     modifier
       .fillMaxWidth()
-      .padding(top = maxOf(statusTop, theme.size.appBarMinTopPad), bottom = theme.size.appBarBottomPad, end = theme.space.unit)
+      .padding(top = appBarTop(), bottom = theme.size.appBarBottomPad, end = theme.space.unit)
       .height(theme.size.appBarHeight),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     if (onBack != null) {
       IconButton(Glyphs.ArrowLeft, "Back", onClick = onBack, modifier = Modifier.padding(start = theme.space.unit))
     }
-    Column(Modifier.weight(1f).padding(start = if (onBack != null) theme.space.unit else theme.space.gutter)) {
-      Txt(title, type.title, colors.headerForeground, maxLines = 1)
+    Column(
+      Modifier.weight(1f).padding(start = if (onBack != null) theme.space.unit else theme.space.gutter, end = if (onTitle != null) theme.space.unit else 0.dp),
+      horizontalAlignment = if (onTitle == null) Alignment.Start else Alignment.CenterHorizontally,
+    ) {
+      Txt(title, type.title, colors.headerForeground, if (onTitle == null) Modifier else Modifier.tap(onClick = onTitle), maxLines = 1)
       if (!subtitle.isNullOrEmpty()) {
         Txt(subtitle, type.label, if (subtitleAccent) colors.primaryText else colors.foregroundMuted, maxLines = 1)
       }

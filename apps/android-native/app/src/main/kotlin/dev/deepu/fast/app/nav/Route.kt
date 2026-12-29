@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.changes.ChangeScope
 import dev.deepu.fast.core.files.Workspace
 
 sealed interface ThreadAnchor {
@@ -22,6 +23,7 @@ sealed interface Route {
     get() =
       when (this) {
         is Thread -> ref
+        is Changes -> ThreadRef(workspace.environment, workspace.thread)
         is Files -> ThreadRef(workspace.environment, workspace.thread)
         is File -> ThreadRef(workspace.environment, workspace.thread)
         else -> null
@@ -50,6 +52,8 @@ sealed interface Route {
 
   data class Licenses(override val id: String) : Route
 
+  data class Changes(override val id: String, val workspace: Workspace, val scope: ChangeScope = ChangeScope.Turn()) : Route
+
   data class Files(override val id: String, val workspace: Workspace, val project: String?, val branch: String?) : Route
 
   /** [path] is relative to [workspace] when inside it. Lines count from 1. */
@@ -73,6 +77,11 @@ sealed interface Route {
         is Settings -> listOf("settings", route.id)
         is Host -> listOf("host", route.id, route.environment.value)
         is Licenses -> listOf("licenses", route.id)
+        is Changes -> listOf("changes", route.id) + fieldsOf(route.workspace) + when (val scope = route.scope) {
+          is ChangeScope.Turn -> listOfNotNull("turn", scope.number?.toString())
+          ChangeScope.Uncommitted -> listOf("uncommitted")
+          ChangeScope.Branch -> listOf("branch")
+        }
         is Files -> listOf("files", route.id) + fieldsOf(route.workspace) + listOf(route.project.orEmpty(), route.branch.orEmpty())
         is File -> listOf("file", route.id) + fieldsOf(route.workspace) + listOf(route.path, route.project.orEmpty(), route.line?.toString().orEmpty(), route.endLine?.toString().orEmpty())
       }
@@ -102,6 +111,18 @@ sealed interface Route {
         "settings" -> Settings(id)
         "host" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it)) }
         "licenses" -> Licenses(id)
+        "changes" -> {
+          if (given.size !in 4..5 || given.take(3).any(String::isBlank)) return null
+          val scope = when {
+            given.size == 5 && given[3] == "turn" -> ChangeScope.Turn(given[4].toLongOrNull()?.takeIf { it > 0 } ?: return null)
+            given.size != 4 -> return null
+            given[3] == "turn" -> ChangeScope.Turn()
+            given[3] == "uncommitted" -> ChangeScope.Uncommitted
+            given[3] == "branch" -> ChangeScope.Branch
+            else -> return null
+          }
+          Changes(id, workspaceOf(given), scope)
+        }
         "files" -> if (given.size == 5) Files(id, workspaceOf(given), given[3].ifEmpty { null }, given[4].ifEmpty { null }) else null
         "file" -> if (given.size == 7) File(id, workspaceOf(given), given[3], given[4].ifEmpty { null }, given[5].toIntOrNull(), given[6].toIntOrNull()) else null
         else -> null
