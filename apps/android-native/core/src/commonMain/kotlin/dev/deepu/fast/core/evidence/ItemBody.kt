@@ -4,7 +4,7 @@ package dev.deepu.fast.core.evidence
 enum class LineTone { Plain, Added, Removed, Hunk, Heading, Muted }
 
 /** Text split into lines once, so a view draws any window of it without scanning the rest. */
-class TextLines internal constructor(val text: String, private val starts: IntArray, private val tones: ByteArray?) {
+class TextLines private constructor(val text: String, private val starts: IntArray, private val tones: ByteArray?) {
   val count: Int
     get() = starts.size
 

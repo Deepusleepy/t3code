@@ -79,6 +79,19 @@ class ItemBodyReaderTest {
   }
 
   @Test
+  fun aPreviewKeepsBlankToolInputLinesButDoesNotInventARowAfterTheLastNewline() {
+    for (ending in listOf("\n", "\r\n")) {
+      val rows = List(GLANCE_LINES - 1) { if (it == 1 || it == GLANCE_LINES - 2) "" else "line $it" }
+      val value = rows.joinToString(ending, postfix = ending)
+      val body = bodyOf(item("dynamic_tool", """"input":{"note":${JsonWriter.quote(value)}}"""))!!
+      val input = assertNotNull(body.section(SectionKind.Input))
+      assertEquals(listOf("note:") + rows, lines(input))
+      assertEquals(listOf(LineTone.Muted) + rows.map { LineTone.Plain }, tones(input))
+      assertEquals("note:\n$value", input.lines.text)
+    }
+  }
+
+  @Test
   fun aToolShowsItsArgumentsAndItsTextOutputWithJsonLaidOutAsWritten() {
     val output = """[{"type":"text","text":"{\"n\":1.50,\"n\":2,\"ok\":true}"}]"""
     val body = bodyOf(item("dynamic_tool", """"toolName":"probe","input":{"path":"a.kt","limit":2,"note":"line1\nline2"},"output":$output"""))!!

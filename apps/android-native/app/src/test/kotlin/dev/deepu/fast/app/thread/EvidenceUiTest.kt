@@ -28,9 +28,12 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import java.lang.ref.WeakReference
+import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.Evidence
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.evidence.BodySection
 import dev.deepu.fast.core.evidence.Cut
@@ -368,5 +371,28 @@ class EvidenceUiTest {
     val shown = TranscriptItems(rows, null)
     val first = handle.list.layoutInfo.visibleItemsInfo.first().index - shown.indexOfKey("b")
     assertEquals(0.5, first / (shown.count - shown.indexOfKey("b")).toDouble(), 0.08)
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ToolEvidenceUiTest {
+  @get:Rule(order = 0) val compose = createAndroidComposeRule<ComponentActivity>()
+  @get:Rule(order = 1) val app = AppRig(compose)
+
+  @Test
+  fun aToolArgumentEndingInANewlineOpensWithoutAnExtraPreviewRow() {
+    val ref = app.pair()
+    val thread = app.core.thread(ref)
+    try {
+      val input = RawJson("""{"note":"first\nlast\n"}""")
+      val tool = EvidenceRef(EvidenceKind.Tool, 1_000, fetches = false, running = true, local = input)
+      val row = WorkEntry(ItemId("tool"), WorkKind.Tool, FeedLabel.Said("Write"), null, live = true, failed = false, exitCode = null, evidence = tool)
+      val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, ref.environmentId, { Modifier }, { AuthorLine("", null) }, evidence = thread::evidence)
+      compose.setContent { FastThemeProvider { Evidence(row, tool, "Write", actions) } }
+      app.waitFor("note:\nfirst\nlast")
+    } finally {
+      thread.close()
+    }
   }
 }
