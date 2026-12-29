@@ -19478,7 +19478,6 @@ PLdev/deepu/fast/core/markdown/InlineParser$Break;-><init>()V
 PLdev/deepu/fast/core/markdown/InlineParser$Code;-><init>(Ljava/lang/String;)V
 PLdev/deepu/fast/core/markdown/InlineParser$Code;->getValue()Ljava/lang/String;
 PLdev/deepu/fast/core/markdown/InlineParser$Delim;-><init>(CIZZ)V
-PLdev/deepu/fast/core/markdown/InlineParser$Delim;->getActive()Z
 PLdev/deepu/fast/core/markdown/InlineParser$Delim;->getCanClose()Z
 PLdev/deepu/fast/core/markdown/InlineParser$Delim;->getCanOpen()Z
 PLdev/deepu/fast/core/markdown/InlineParser$Delim;->getChar()C
