@@ -32,6 +32,14 @@ class PairingLinkTest {
   fun onlyOneWrapperOfAPairingAppIsOpenedAndNeverAnEndlessOne() {
     val secure = "https://dev.example.test/#token=PAIR"
     assertEquals(ok(secure), ok("t3code://pair?pairingUrl=" + PairingLinks.formEncode(secure)))
+    for (link in listOf(
+      "t3code://pair?pairingUrl=https%3A%2F%2Fdev.example.test%2F%23token%3DPAIR",
+      "t3code://pair?pairingUrl=https%3a%2f%2fdev.example.test%2f%23token%3dPAIR",
+    )) {
+      val target = assertIs<PairingParse.Ok>(PairingLinks.parse(link), link).target
+      assertEquals("https://dev.example.test", target.origin.value)
+      assertEquals("PAIR", target.code)
+    }
     val inner = "pairingUrl=http%3A%2F%2F192.168.1.20%3A3773%2Fpair%23token%3DPAIR"
     val expected = PairingTarget(Origin("http", "192.168.1.20", 3773), "PAIR")
     for (wrapper in listOf("t3code://pair", "t3code-dev://pair/", "t3nitro://pair", "deepufast://connections")) assertEquals(expected, ok("$wrapper?$inner"))
