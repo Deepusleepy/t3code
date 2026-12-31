@@ -33,6 +33,14 @@ import dev.deepu.fast.core.auth.PairingTransport
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.allows
+import dev.deepu.fast.core.auth.unpadded
+import dev.deepu.fast.core.cloud.CloudAccountEngine
+import dev.deepu.fast.core.cloud.CloudDial
+import dev.deepu.fast.core.cloud.CloudHttp
+import dev.deepu.fast.core.cloud.ConnectPlan
+import dev.deepu.fast.core.cloud.ConnectRoute
+import dev.deepu.fast.core.cloud.ConnectTunnel
+import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.engine.AheadLane
 import dev.deepu.fast.core.engine.CacheFeed
@@ -70,10 +78,11 @@ import dev.deepu.fast.core.persist.StoredLaunchLast
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.StoredShare
 import dev.deepu.fast.core.persist.UserStore
+import dev.deepu.fast.core.persist.connectOnly
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
-import dev.deepu.fast.core.present.FollowUp
 import dev.deepu.fast.core.present.ChildAsks
+import dev.deepu.fast.core.present.FollowUp
 import dev.deepu.fast.core.present.Inbox
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
@@ -84,6 +93,7 @@ import dev.deepu.fast.core.pulls.PullRequestDiffTransport
 import dev.deepu.fast.core.pulls.PullRequestsStore
 import dev.deepu.fast.core.setup.SetupProgress
 import dev.deepu.fast.core.setup.worktreeSetup
+import dev.deepu.fast.core.terminal.TerminalHost
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
@@ -630,6 +640,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     readAtOpen: List<StoredOperation>? = null,
     storedConfigCache: String? = null,
     hasStoredFacts: Boolean = false,
+    tunnel: ConnectTunnel? = null,
   ): Host {
     val env = registration.owner.env
     val images = stores.load()?.images
@@ -644,6 +655,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         val active = hosts.value.byEnv[env]?.engine
         if (active?.owner == registration.owner && networkAvailable.load()) active.networkChanged()
       }
+      if (tunnel != null) routes.setTunnel(tunnel)
       val engine =
         EnvironmentEngine.open(
           EngineConfig(
@@ -770,7 +782,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         platform.onError(failure)
         return
       }
-    if (registration == null) {
+    if (registration == null || registration.connectOnly) {
       swap(hosts.value.byEnv - env)
       return
     }
@@ -813,19 +825,25 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
   }
 
-  private suspend fun forgotten(env: EnvironmentId): ForgetResult {
+  private suspend fun forgotten(env: EnvironmentId, disconnect: Boolean = false): ForgetResult {
     val held = stores.load() ?: return ForgetResult.Failed
     val launcher = held.launcherOrNull()
     var leaving = emptyList<LaunchDraft.Leaving>()
     try {
       hosts.value.byEnv[env]?.engine?.close()
       leaving = launcher?.leaving(env).orEmpty()
-      held.storage.forgetHost(env, leaving.map { it.stored }) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
+      if (disconnect) {
+        val owner = checkNotNull(hosts.value.byEnv[env]?.engine).owner
+        held.edits.drain(env)
+        held.storage.suspendConnect(owner, leaving.map { it.stored })
+      } else {
+        held.storage.forgetHost(env, leaving.map { it.stored }) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
+      }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
       platform.onError(failure)
-      restore(env, held)
+      if (!disconnect) restore(env, held)
       if (env in hosts.value.byEnv) return ForgetResult.Failed
     }
     held.forgotten += env
@@ -924,8 +942,93 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       null
     }
 
+  override fun cloudAccount(http: CloudHttp, appVersion: String) =
+    CloudAccountEngine(http, platform.vault, platform.proofKeys, platform.nowMs, platform.newId, appVersion)
+
+  override fun connectRoutes() = hosts.value.byEnv.values.flatMap { it.routes?.savedRoutes().orEmpty() }
+
+  override suspend fun attachConnect(account: CloudAccountEngine, access: CloudDial.Connected) {
+    val env = access.credential.environmentId
+    val original = hosts.value.byEnv[env]
+    scope.async {
+      lifecycleLock.withLock {
+        val held = checkNotNull(stores.load())
+        check(hosts.value.byEnv[env] === original && account.isCurrent(access))
+        val route = account.plan(connectRoutes()).routes[env].orEmpty().single {
+          it.source == Provenance.ManagedTunnel && it.origin.value == access.credential.origin
+        }
+        val tunnel = ConnectTunnel(route, account, platform.http)
+        if (original != null) {
+          val routes = checkNotNull(original.routes)
+          check(original.engine?.grantLease?.isCurrent == true)
+          check(!routes.connectOnly || routes.tunnel?.route?.membership == route.membership)
+          if (routes.tunnel?.route != route || routes.model.value.activeOrigin == null) routes.setTunnel(tunnel)
+          return@withLock
+        }
+        val member = checkNotNull(route.membership)
+        val tag = "${member.accountId.length}:${member.accountId}${env.value}"
+        val marker = CredentialRef("connect." + unpadded.encode(platform.proofKeys.sha256(tag.encodeToByteArray())))
+        check(held.storage.user.registration(env) == null)
+        val descriptor = access.descriptor
+        val registration = held.storage.register(env, descriptor.label, route.origin.value, EnvironmentDescriptor.encodeJson(descriptor), platform.nowMs(), marker)
+        try {
+          val host = install(registration, held.storage, held.feed, tunnel = tunnel)
+          checkNotNull(host.engine)
+          try {
+            held.drafts.open(env)
+            val edits = held.storage.user.queuedEdits(env)
+            check(account.isCurrent(access)) { "Connect access changed" }
+            held.edits.restore(edits)
+            swap(hosts.value.byEnv + (env to host))
+          } finally {
+            if (hosts.value.byEnv[env] !== host) {
+              held.edits.hostGone(env)
+              host.engine.close()
+            }
+          }
+          begin(host, held.storage)
+          held.drafts.hostChanged(env)
+        } finally {
+          if (hosts.value.byEnv[env] == null) held.storage.suspendConnect(registration.owner, emptyList())
+        }
+      }
+    }.await()
+  }
+
+  override suspend fun applyConnectPlan(planner: (List<ConnectRoute>) -> ConnectPlan) {
+    scope.async {
+      lifecycleLock.withLock {
+        val held = stores.load() ?: return@withLock
+        val plan = planner(connectRoutes())
+        for (removed in plan.removed) {
+          val host = hosts.value.byEnv[removed.id] ?: continue
+          val routes = host.routes ?: continue
+          if (routes.tunnel?.route != removed) continue
+          if (routes.connectOnly) {
+            check(forgotten(removed.id, disconnect = true) != ForgetResult.Failed)
+          } else {
+            routes.setTunnel(null)
+          }
+        }
+        if (plan.deleteCredentials.isNotEmpty()) {
+          val kept = held.storage.user.registrations().mapTo(mutableSetOf()) { it.credential }
+          for (ref in plan.deleteCredentials - kept) vault.delete(ref)
+        }
+      }
+    }.await()
+  }
+
   override fun pullRequests(scope: CoroutineScope, diff: PullRequestDiffTransport?) =
-    PullRequestsStore(scope, LivePulls(this), diff, platform.dispatchers.engine.decode)
+    PullRequestsStore(scope, LivePulls(this), diff ?: PullRequestDiffTransport { request ->
+      val env = request.ref.environment
+      val host = checkNotNull(hosts.value.byEnv[env])
+      fun valid() = hosts.value.byEnv[env] === host && host.engine?.grantLease?.isCurrent == true &&
+        host.engine.permissions.allows("orchestration:read")
+      check(valid())
+      checkNotNull(host.routes).diff(request).also { check(valid()) }
+    }, platform.dispatchers.engine.decode)
+
+  override fun terminals(environment: EnvironmentId) = port(environment)?.sessions?.let { TerminalHost(it) }
 
   private companion object {
     fun model(host: Host, link: LinkState?): EnvironmentModel {

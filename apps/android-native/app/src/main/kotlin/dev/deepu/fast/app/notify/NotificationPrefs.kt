@@ -12,10 +12,18 @@ internal enum class NotificationMode(val key: String) {
 
 internal class NotificationPrefs(context: Context) {
   private val storage = context.applicationContext.getSharedPreferences("notifications", Context.MODE_PRIVATE)
-  private val current = MutableStateFlow(storage.all["mode"].let { saved ->
+  private val initial = storage.all
+  var requested = initial["requested"] == true
+    private set
+  private val current = MutableStateFlow(initial["mode"].let { saved ->
     NotificationMode.entries.firstOrNull { it.key == saved } ?: NotificationMode.Off
   })
   val mode = current.asStateFlow()
+
+  fun markRequested() {
+    requested = true
+    storage.edit().putBoolean("requested", true).apply()
+  }
 
   fun setMode(mode: NotificationMode) {
     storage.edit().putString("mode", mode.key).apply()

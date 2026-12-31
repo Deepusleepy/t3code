@@ -25,11 +25,27 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.usage.*
 import java.math.BigDecimal
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun UsageTab(core: T3Core, computers: List<EnvironmentModel>, modifier: Modifier) {
+  val state = rememberUsageState(core, computers) { env, range, previous ->
+    val tools = core.tools(env)
+    try {
+      tools.usage(range, previous)
+    } finally {
+      tools.close()
+    }
+  }
+  val labels = remember(computers) { computers.associate { it.id to it.label } }
+  UsageScreen(state, modifier, hostLabels = labels, bottom = 0.dp)
+}
 
 @Composable
 fun UsageScreen(

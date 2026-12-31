@@ -2,10 +2,12 @@ package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.change
 import dev.deepu.fast.core.domain.QueuedEdit
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,25 +24,54 @@ internal class QueuedEdits(
   private val onError: (Throwable) -> Unit,
 ) {
   private val held = AtomicReference<Map<ThreadRef, MutableStateFlow<QueuedEdit?>>>(atOpen.mapValues { MutableStateFlow(it.value) })
-  private class Change(val ref: ThreadRef, val stored: (() -> Unit)? = null)
-  private val changed = Channel<Change>(Channel.UNLIMITED)
+  private sealed interface Pending
+  private class Change(val ref: ThreadRef, val stored: (() -> Unit)? = null) : Pending
+  private class Drain(val environment: EnvironmentId, val done: CompletableDeferred<Unit>) : Pending
+  private val changed = Channel<Pending>(Channel.UNLIMITED)
   private val flushes = Channel<Unit>(Channel.CONFLATED)
 
   init {
     scope.launch {
+      val due = linkedSetOf<ThreadRef>()
+      val recoveries = mutableListOf<Change>()
       for (first in changed) {
-        withTimeoutOrNull(saveDelayMs) { flushes.receive() }
-        val due = linkedSetOf(first.ref)
-        val recoveries = mutableListOf<Change>()
-        if (first.stored != null) recoveries.add(first)
-        while (true) {
-          val next = changed.tryReceive().getOrNull() ?: break
+        if (first is Change) withTimeoutOrNull(saveDelayMs) { flushes.receive() }
+        var next = first
+        while (next is Change) {
           due.add(next.ref)
           if (next.stored != null) recoveries.add(next)
+          next = changed.tryReceive().getOrNull() ?: break
         }
-        for (ref in due) if (write(ref)) for (change in recoveries) if (change.ref == ref) change.stored?.invoke()
+        val iterator = due.iterator()
+        while (iterator.hasNext()) {
+          val ref = iterator.next()
+          if (!write(ref)) continue
+          iterator.remove()
+          recoveries.removeAll { change ->
+            if (change.ref == ref) change.stored?.invoke()
+            change.ref == ref
+          }
+        }
+        if (next is Drain) {
+          val env = next.environment
+          if (due.any { it.environmentId == env }) next.done.completeExceptionally(IllegalStateException("Could not save queued edits"))
+          else next.done.complete(Unit)
+        }
       }
     }
+  }
+
+  suspend fun drain(environment: EnvironmentId) {
+    val done = CompletableDeferred<Unit>()
+    changed.send(Drain(environment, done))
+    flush()
+    done.await()
+  }
+
+  fun restore(edits: Map<ThreadRef, QueuedEdit>) {
+    if (edits.isEmpty()) return
+    val slots = edits.mapValues { MutableStateFlow<QueuedEdit?>(it.value) }
+    held.change { it + slots }
   }
 
   fun of(ref: ThreadRef): StateFlow<QueuedEdit?> = slot(ref)
@@ -68,12 +99,18 @@ internal class QueuedEdits(
   }
 
   fun hostGone(environment: EnvironmentId) {
-    for ((ref, slot) in held.load()) if (ref.environmentId == environment) slot.value = null
+    while (true) {
+      val current = held.load()
+      if (!held.compareAndSet(current, current.filterKeys { it.environmentId != environment })) continue
+      for ((ref, slot) in current) if (ref.environmentId == environment) slot.value = null
+      return
+    }
   }
 
   private suspend fun write(ref: ThreadRef): Boolean {
     try {
-      save(ref, slot(ref).value)
+      val current = held.load()[ref] ?: return true
+      save(ref, current.value)
       return true
     } catch (cancelled: CancellationException) {
       throw cancelled

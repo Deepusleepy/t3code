@@ -1,23 +1,31 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.BackgroundKind
 import dev.deepu.fast.core.domain.BackgroundTask
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.GuestAuthor
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.domain.LinkedSender
 import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.MessageRole
+import dev.deepu.fast.core.domain.MessageSender
 import dev.deepu.fast.core.domain.OlderSettled
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.PendingRequest
 import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.PushHookCommand
+import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RequestKind
@@ -28,24 +36,16 @@ import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadGroup
-import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
-import dev.deepu.fast.core.domain.FullAccessOverride
-import dev.deepu.fast.core.domain.GuestAuthor
-import dev.deepu.fast.core.domain.LinkedSender
-import dev.deepu.fast.core.domain.Message
-import dev.deepu.fast.core.domain.MessageRole
-import dev.deepu.fast.core.domain.MessageSender
-import dev.deepu.fast.core.domain.PushHookCommand
-import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.TurnItem
-import dev.deepu.fast.core.present.derive.TypedFeed
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.engine.blob.ThreadBlob
 import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.BlobWriter
+import dev.deepu.fast.core.present.derive.TypedFeed
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.reduce.ThreadReducer
@@ -208,6 +208,8 @@ class ModelBlobsTest {
         backgroundTaskNeedsUser = true,
         backgroundTaskHolds = true,
         backgroundTaskNeedsUserAt = at(21),
+        latestUserAuthoredMessageAt = at(23),
+        pullRequests = """[{"number":1}]""",
         itemCount = 41,
         createdAt = at(9),
         updatedAt = at(10),
@@ -239,7 +241,7 @@ class ModelBlobsTest {
       listOf(
         "ShellState" to 5,
         "Project" to 9,
-        "ThreadSummary" to 54,
+        "ThreadSummary" to 56,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },

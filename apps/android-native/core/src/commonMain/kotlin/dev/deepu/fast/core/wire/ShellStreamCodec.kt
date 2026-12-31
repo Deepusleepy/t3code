@@ -1,19 +1,17 @@
 package dev.deepu.fast.core.wire
 
-import dev.deepu.fast.core.domain.ModelOption
-import dev.deepu.fast.core.domain.ModelSelection
-import dev.deepu.fast.core.domain.modelOptions
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
-import dev.deepu.fast.core.domain.ThreadReference
 import dev.deepu.fast.core.domain.BackgroundKind
 import dev.deepu.fast.core.domain.BackgroundTask
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.domain.ModelOption
+import dev.deepu.fast.core.domain.ModelSelection
 import dev.deepu.fast.core.domain.OlderSettled
 import dev.deepu.fast.core.domain.OlderSettledPage
 import dev.deepu.fast.core.domain.OptIn
@@ -31,8 +29,10 @@ import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.ThreadGroup
 import dev.deepu.fast.core.domain.ThreadPatch
+import dev.deepu.fast.core.domain.ThreadReference
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.modelOptions
 
 internal object ShellItemKeys : KeyTable("shell value") {
   val kind = required("kind")
@@ -123,6 +123,8 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val pendingRuntimeRequest = required("pendingRuntimeRequest")
   val pendingGuestMessageCount = key("pendingGuestMessageCount")
   val latestVisibleMessage = required("latestVisibleMessage")
+  val latestUserAuthoredMessageAt = key("latestUserAuthoredMessageAt")
+  val pullRequests = key("pullRequests")
   val latestUserMessageAt = time("latestUserMessageAt")
   val pendingBackgroundTasks = key("pendingBackgroundTasks")
   val itemCount = required("itemCount")
@@ -147,8 +149,8 @@ internal object ShellThreadKeys : KeyTable("thread") {
   init {
     skip(
       "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "forkedFrom", "goal", "handoff", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
-      "lastErrorCode", "lastTitleRegeneration", "latestRunBackgroundWake", "latestRunStopRequested", "latestUserAuthoredMessageAt",
-      "limitRecovery", "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "pullRequests", "runningSubagentCount",
+      "lastErrorCode", "lastTitleRegeneration", "latestRunBackgroundWake", "latestRunStopRequested",
+      "limitRecovery", "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "runningSubagentCount",
       "tags", "titleRegeneration", "toolOverrides", "usageLimitResetAt", "visibleItemCount", "workflowRun",
     )
   }
@@ -533,6 +535,8 @@ class ShellStreamCodec {
     var pendingRequest: PendingRequest? = null
     var pendingGuestMessageCount: Int = 0
     var preview: String? = null
+    var latestUserAuthoredMessageAt: Timestamp? = null
+    var pullRequests: String? = null
     var latestUserMessageAt: Timestamp = Timestamp.None
     var itemCount: Int = 0
     var createdAt: Timestamp = Timestamp.None
@@ -589,6 +593,8 @@ class ShellStreamCodec {
       pendingRequest = null
       pendingGuestMessageCount = 0
       preview = null
+      latestUserAuthoredMessageAt = null
+      pullRequests = null
       latestUserMessageAt = Timestamp.None
       itemCount = 0
       createdAt = Timestamp.None
@@ -653,6 +659,8 @@ class ShellStreamCodec {
         pendingRequest = pendingRequest,
         pendingGuestMessageCount = pendingGuestMessageCount,
         preview = preview,
+        latestUserAuthoredMessageAt = latestUserAuthoredMessageAt,
+        pullRequests = pullRequests,
         latestUserMessageAt = latestUserMessageAt,
         backgroundTasks = backgroundTasks,
         backgroundTaskNeedsUser = backgroundTaskNeedsUser,
@@ -713,6 +721,8 @@ class ShellStreamCodec {
         pendingRequest = if (has(ShellThreadKeys.pendingRuntimeRequest)) pendingRequest else base.pendingRequest,
         pendingGuestMessageCount = if (has(ShellThreadKeys.pendingGuestMessageCount)) pendingGuestMessageCount else base.pendingGuestMessageCount,
         preview = if (has(ShellThreadKeys.latestVisibleMessage)) preview else base.preview,
+        latestUserAuthoredMessageAt = if (has(ShellThreadKeys.latestUserAuthoredMessageAt)) latestUserAuthoredMessageAt else base.latestUserAuthoredMessageAt,
+        pullRequests = if (has(ShellThreadKeys.pullRequests)) pullRequests else base.pullRequests,
         latestUserMessageAt = if (has(ShellThreadKeys.latestUserMessageAt)) latestUserMessageAt else base.latestUserMessageAt,
         backgroundTasks = if (has(ShellThreadKeys.pendingBackgroundTasks)) backgroundTasks else base.backgroundTasks,
         backgroundTaskNeedsUser = if (has(ShellThreadKeys.pendingBackgroundTasks)) backgroundTaskNeedsUser else base.backgroundTaskNeedsUser,
@@ -784,6 +794,12 @@ class ShellStreamCodec {
         ShellThreadKeys.pendingRuntimeRequest -> row.pendingRequest = pendingRequest()
         ShellThreadKeys.pendingGuestMessageCount -> row.pendingGuestMessageCount = r.readIndex()
         ShellThreadKeys.latestVisibleMessage -> row.preview = preview()
+        ShellThreadKeys.latestUserAuthoredMessageAt -> row.latestUserAuthoredMessageAt = when {
+          r.readNull() -> Timestamp.None
+          r.isString() -> r.readTimestamp()
+          else -> null.also { r.skipValue() }
+        }
+        ShellThreadKeys.pullRequests -> row.pullRequests = if (r.isArray()) r.readRaw().takeUnless { it == "[]" } else null.also { r.skipValue() }
         ShellThreadKeys.latestUserMessageAt -> row.latestUserMessageAt = r.readTimestamp()
         ShellThreadKeys.pendingBackgroundTasks -> backgroundTasks(row)
         ShellThreadKeys.itemCount -> row.itemCount = r.readIndex()

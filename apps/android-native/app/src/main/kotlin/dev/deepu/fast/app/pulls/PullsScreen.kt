@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -28,6 +29,44 @@ import dev.deepu.fast.core.pulls.*
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.wire.WireFault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, modifier: Modifier, open: (ThreadRef) -> Unit) {
+  val store = rememberPullsStore(core)
+  val links = computers.flatMap { computer ->
+    key(computer.id) {
+      val shell = core.shell(computer.id)?.collectAsStateWithLifecycle()?.value?.state
+      val rows = shell?.threads
+      val local by produceState(emptyList<ThreadPullRequestLink>(), rows) {
+        value = withContext(Dispatchers.Default) {
+          buildList {
+            rows?.forEach { row ->
+              val raw = row.pullRequests
+              if (raw != null && !row.archivedAt.isPresent && !row.deletedAt.isPresent && row.lineage.listed) {
+                try {
+                  addAll(PullRequestCodec.threadLinks(ThreadRef(computer.id, row.id), raw))
+                } catch (_: WireFault) {
+                  return@forEach
+                }
+              }
+            }
+          }
+        }
+      }
+      local
+    }
+  }
+  val comments = remember(store) {
+    ThreadComments { ref, id, cursor ->
+      val (page, next) = store.comments(ref, id, cursor)
+      CommentPage(page, next)
+    }
+  }
+  PullsScreen(store, computers, modifier, links, core::threadTitle, comments) { env, id -> open(ThreadRef(env, id)) }
+}
 
 @Composable
 fun rememberPullsStore(core: T3Core, diffTransport: PullRequestDiffTransport? = null): PullRequestsStore {
@@ -133,8 +172,9 @@ fun PullsScreen(
       }
       val observations = snapshots.toMap()
       val reconciled = remember(sources, observations) { sources.map { it.reconcile(observations) } }
-      val rows = remember(reconciled, filter, links, repository) {
-        PullRequestAggregator.rows(reconciled, PullRequestFilter(filter.state, repository = repository), links)
+      val rows = remember(reconciled, filter, links, repository, scope) {
+        val scopedLinks = if (scope == null) links else links.filter { it.thread.environmentId == scope }
+        PullRequestAggregator.rows(reconciled, PullRequestFilter(filter.state, repository = repository), scopedLinks)
           .filter { filter.exact == null || filter.exact == it.entry.state }
       }
       val matches = remember(rows, search) {
@@ -190,7 +230,8 @@ fun PullsScreen(
             PullHeader(row.entry, host, observations[row.entry.key]?.checks, row.stale, Modifier.tap(row.online) { store.select(row.entry.ref) })
             row.linkedThreads.forEach { ref ->
               GroupedDivider()
-              ThreadLink(ref, threadTitle(ref), onOpenThread)
+              val computer = if (scope == null) labels[ref.environmentId] ?: ref.environmentId.value else null
+              ThreadLink(ref, threadTitle(ref), onOpenThread, computer)
             }
           }
         }
@@ -274,8 +315,9 @@ internal fun Banner(message: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun ThreadLink(ref: ThreadRef, title: String?, open: (EnvironmentId, ThreadId) -> Unit) {
+internal fun ThreadLink(ref: ThreadRef, title: String?, open: (EnvironmentId, ThreadId) -> Unit, computer: String? = null) {
   GroupedRow(title?.takeIf { it.isNotBlank() } ?: "Linked thread · ${ref.threadId.value}",
+    subtitle = computer,
     leading = { Icon(Glyphs.Message, Fast.colors.primaryText, Fast.size.iconSmall) },
     onClick = { open(ref.environmentId, ref.threadId) })
 }

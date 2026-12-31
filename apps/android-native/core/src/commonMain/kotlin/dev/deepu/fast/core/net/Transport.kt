@@ -36,6 +36,7 @@ data class HttpRequest(
   val connectTimeoutMs: Long? = null,
   /** Sent just before a socket to the same host opens, so the transport keeps its connection for that socket. */
   val opensSession: Boolean = false,
+  val maxResponseBytes: Long? = null,
 ) {
   override fun toString() = "HttpRequest($method)"
 }

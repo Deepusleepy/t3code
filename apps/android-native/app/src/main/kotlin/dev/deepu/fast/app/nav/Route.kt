@@ -13,7 +13,7 @@ sealed interface ThreadAnchor {
   data class Item(val id: ItemId) : ThreadAnchor
 }
 
-enum class RootTab { Chats, Inbox }
+enum class RootTab(val key: String) { Chats("home"), Inbox("inbox"), Pulls("pulls"), Usage("usage") }
 
 sealed interface Route {
   val id: String
@@ -23,6 +23,7 @@ sealed interface Route {
     get() =
       when (this) {
         is Thread -> ref
+        is Terminal -> ThreadRef(workspace.environment, workspace.thread)
         is Changes -> ThreadRef(workspace.environment, workspace.thread)
         is Files -> ThreadRef(workspace.environment, workspace.thread)
         is File -> ThreadRef(workspace.environment, workspace.thread)
@@ -32,7 +33,7 @@ sealed interface Route {
   /** The pairing form. [thread] is the link it was opened for, waiting right below it. */
   data class Pair(override val id: String, val thread: ThreadRef? = null) : Route
 
-  data class Home(override val id: String, val tab: RootTab = RootTab.Chats) : Route
+  data class Home(override val id: String, val tab: RootTab = RootTab.Chats, val selected: ThreadRef? = null) : Route
 
   data class Thread(override val id: String, val ref: ThreadRef, val anchor: ThreadAnchor? = null) : Route
 
@@ -45,6 +46,10 @@ sealed interface Route {
   data class HostNotPaired(override val id: String, val thread: ThreadRef) : Route
 
   data class Archived(override val id: String) : Route
+
+  data class Terminal(override val id: String, val workspace: Workspace, val worktree: String? = null) : Route
+
+  data class Connect(override val id: String) : Route
 
   data class Settings(override val id: String) : Route
 
@@ -64,7 +69,9 @@ sealed interface Route {
     fun encode(route: Route): List<String> =
       when (route) {
         is Pair -> listOfNotNull("pair", route.id, route.thread?.environmentId?.value, route.thread?.threadId?.value)
-        is Home -> listOf(if (route.tab == RootTab.Inbox) "inbox" else "home", route.id)
+        is Home -> listOfNotNull(route.tab.key, route.id, route.selected?.environmentId?.value, route.selected?.threadId?.value)
+        is Connect -> listOf("connect", route.id)
+        is Terminal -> listOf("terminal", route.id) + fieldsOf(route.workspace) + listOfNotNull(route.worktree)
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value) + when (val anchor = route.anchor) {
           is ThreadAnchor.Message -> listOf("message", anchor.id.value)
           is ThreadAnchor.Item -> listOf("item", anchor.id.value)
@@ -92,8 +99,8 @@ sealed interface Route {
       val given = fields.drop(2)
       return when (fields[0]) {
         "pair" -> if (given.isEmpty()) Pair(id) else threadOf(given)?.let { Pair(id, it) }
-        "home" -> Home(id)
-        "inbox" -> Home(id, RootTab.Inbox)
+        "connect" -> Connect(id)
+        "terminal" -> if (given.size in 3..4 && given.none(String::isBlank)) Terminal(id, workspaceOf(given), given.getOrNull(3)) else null
         "thread" -> {
           val anchor = when {
             given.size == 2 -> null
@@ -125,7 +132,7 @@ sealed interface Route {
         }
         "files" -> if (given.size == 5) Files(id, workspaceOf(given), given[3].ifEmpty { null }, given[4].ifEmpty { null }) else null
         "file" -> if (given.size == 7) File(id, workspaceOf(given), given[3], given[4].ifEmpty { null }, given[5].toIntOrNull(), given[6].toIntOrNull()) else null
-        else -> null
+        else -> RootTab.entries.firstOrNull { it.key == fields[0] }?.let { Home(id, it, threadOf(given)) }
       }
     }
 

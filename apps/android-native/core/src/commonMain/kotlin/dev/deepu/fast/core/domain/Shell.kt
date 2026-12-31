@@ -81,6 +81,8 @@ data class ThreadSummary(
   val lastResultAt: Timestamp = Timestamp.None,
   val latestRunPermissionDenied: Boolean? = null,
   val movedFrom: ThreadReference? = null,
+  val latestUserAuthoredMessageAt: Timestamp? = null,
+  val pullRequests: String? = null,
 ) {
   companion object {
     const val PREVIEW_LIMIT = 240

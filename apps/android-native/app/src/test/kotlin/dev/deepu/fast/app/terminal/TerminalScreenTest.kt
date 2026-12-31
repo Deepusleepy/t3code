@@ -32,6 +32,9 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.LightTheme
 import dev.deepu.fast.core.fakehost.HostStream
@@ -71,6 +74,26 @@ class TerminalScreenTest {
   private val side = mutableStateOf(0.dp)
   private val permission = mutableStateOf(true)
   private val viewport get() = compose.onNodeWithTag("terminal-viewport", useUnmergedTree = true)
+
+  @Test fun restoredTerminalLoadsOlderThreadWithoutOpeningChat() {
+    rig.world.scopes += " terminal:read terminal:operate"
+    rig.host.onStream("subscribeTerminalMetadata") {}
+    rig.host.onStream("terminal.attach") { streams.add(it) }
+    rig.world.elsewhere("thread-2", "thread.settle")
+    rig.world.olderBefore = "2026-12-15T00:00:00.000Z"
+    val env = rig.pair().environmentId
+    val workspace = Workspace(env, ThreadId("thread-2"), "/work/project-site")
+    val route = Route.Terminal("restored", workspace)
+    assertEquals(null, rig.core.shell(env)?.value?.state?.threads?.get("thread-2"))
+    compose.setContent {
+      FastThemeProvider { if (visible.value) TerminalDestination(rig.core, route) { visible.value = false } }
+    }
+    rig.waitFor { streams.isNotEmpty() }
+    assertEquals("thread-2", streams.single().request.payload.string("threadId"))
+    compose.onNodeWithContentDescription("Back").performClick()
+    compose.waitForIdle()
+    rig.waitFor { streams.none { it.open } }
+  }
 
   private fun show(
     history: String = "",

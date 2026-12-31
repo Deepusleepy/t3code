@@ -10,12 +10,12 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.core.os.BundleCompat
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.newthread.Share
 import dev.deepu.fast.app.newthread.ShareWindow
-import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -102,14 +102,20 @@ class MainActivity : ComponentActivity() {
       launches.value = LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
       BundleCompat.getParcelableArrayList(savedInstanceState, STATE_SHARES, Bundle::class.java)?.forEach { Share.from(it)?.let(app.shares::offer) }
     }
-    setContent { FastThemeProvider { CompositionLocalProvider(LocalPictures provides app.pictures) { FastAppRoot(app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow) } } }
+    setContent {
+      CompositionLocalProvider(LocalPictures provides app.pictures) {
+        FastAppRoot(
+          app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow,
+          systemDark = isSystemInDarkTheme(),
+        )
+      }
+    }
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     theme.applyStyle(R.style.Theme_Fast, true)
     enableEdgeToEdge()
-    window.setBackgroundDrawableResource(R.color.window_background)
   }
 
   private fun take(request: LaunchRequest) {

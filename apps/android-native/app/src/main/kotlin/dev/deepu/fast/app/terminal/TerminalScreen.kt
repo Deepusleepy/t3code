@@ -42,6 +42,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.olderThreadConfirmed
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyphs
@@ -60,7 +63,6 @@ import dev.deepu.fast.core.terminal.TerminalSession
 import dev.deepu.fast.core.terminal.TerminalSize
 import dev.deepu.fast.core.terminal.TerminalStatus
 import dev.deepu.fast.core.terminal.TerminalSummary
-import dev.deepu.fast.core.terminal.terminals
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
@@ -73,6 +75,38 @@ import kotlinx.coroutines.launch
 internal fun FastColors.terminalInk(tint: Color) = if (isDark) tint else lerp(tint, foreground, .4f)
 
 private data class Selection(val key: TerminalKey, val launch: TerminalLaunch?, val attempt: Int = 0)
+
+@Composable
+internal fun TerminalDestination(core: T3Core, route: Route.Terminal, pop: () -> Unit) {
+  val workspace = route.workspace
+  val environment = workspace.environment
+  val computers by core.environments.collectAsStateWithLifecycle()
+  val shell = if (computers.any { it.id == environment }) core.shell(environment)?.collectAsStateWithLifecycle()?.value else null
+  val confirmed = olderThreadConfirmed(core, workspace)
+  val access = remember(core, route, shell, confirmed) {
+    val tools = core.tools(environment)
+    try {
+      when {
+        shell?.confirmedSession == null || tools.identity !== shell.confirmedSession -> null
+        tools.workspace(workspace.thread) != workspace -> null
+        tools.canOperateTerminal -> true
+        tools.canReadTerminal -> false
+        else -> null
+      }
+    } finally {
+      tools.close()
+    }
+  }
+  if (access == null) {
+    Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+      AppBar(TerminalWords.Title, TerminalWords.Unavailable, pop)
+    }
+  } else {
+    key(shell?.confirmedSession) {
+      TerminalScreen(core, ThreadRef(environment, workspace.thread), workspace.root, access, pop, worktreePath = route.worktree)
+    }
+  }
+}
 
 @Composable
 fun TerminalScreen(

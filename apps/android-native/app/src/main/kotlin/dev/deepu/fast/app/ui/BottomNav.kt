@@ -8,13 +8,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -36,8 +39,10 @@ import androidx.compose.ui.util.lerp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.core.runtime.T3Core
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -76,6 +81,17 @@ fun rememberBarShrink(): BarShrink {
   val scope = rememberCoroutineScope()
   val slop = with(LocalDensity.current) { 8.dp.toPx() }
   return remember(scope, slop) { BarShrink(scope, slop) }
+}
+
+@Composable
+internal fun ReportScroll(core: T3Core, list: LazyListState) {
+  LaunchedEffect(core, list) {
+    try {
+      snapshotFlow { list.isScrollInProgress }.distinctUntilChanged().collect(core::setScrollActive)
+    } finally {
+      core.setScrollActive(false)
+    }
+  }
 }
 
 private enum class Part { Tap, Icon, Label }
@@ -130,7 +146,7 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
     val widest = labels.maxOf { it.width }
     val named = widest + 2 * pad <= room
     val fullTab = minOf(maxOf(size.navTab.roundToPx(), widest + 2 * pad), room)
-    val smallTab = minOf(size.navTabShrunk.roundToPx(), room)
+    val smallTab = minOf(size.navTabShrunk.roundToPx().coerceAtLeast(size.touch.roundToPx()), room)
     val iconHeight = icons.first().height
     val labelHeight = labels.first().height
     val fullHeight = maxOf(size.navBar.roundToPx(), if (named) iconHeight + labelHeight + 4 * pad else 0)

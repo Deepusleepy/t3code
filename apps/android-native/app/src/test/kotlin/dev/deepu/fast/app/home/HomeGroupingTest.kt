@@ -173,8 +173,12 @@ class HomeGroupingTest {
     compose.onNodeWithText("9").assertExists()
     compose.onNodeWithText("Show more").performClick()
     compose.onAllNodesWithText("Approval card layout").assertCountEquals(2)
-    compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
+    compose.onNodeWithText("Fix scroll jump").performClick()
+    app.waitFor { compose.onAllNodesWithContentDescription("Open thread details for Fix scroll jump").fetchSemanticsNodes().isNotEmpty() }
+    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    app.waitFor("Show less")
     compose.onNode(hasText("Shared") and hasText("9")).performClick()
+    compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
     compose.onNodeWithText("Show less").assertDoesNotExist()
     compose.onNodeWithText("Approval card layout").assertDoesNotExist()
     compose.onNode(hasText("Shared") and hasText("9")).performClick()

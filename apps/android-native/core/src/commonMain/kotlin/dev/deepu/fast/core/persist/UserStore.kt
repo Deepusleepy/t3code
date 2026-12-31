@@ -32,6 +32,8 @@ import kotlinx.coroutines.withContext
 
 @JvmInline value class OperationId(val value: String)
 
+internal val Registration.connectOnly get() = credential.key.startsWith("connect.")
+
 data class Registration(
   val owner: Owner,
   val label: String,
@@ -291,6 +293,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     private const val REGISTRATION_COLUMNS = "env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname"
     private const val LONG_IN_REGISTRATION = "label, descriptor, nickname"
     private const val QUEUES_FOLLOW_UPS = "queues_follow_ups"
+    private val CONNECT_TABLES = listOf("drafts", "outbox", "images", "queued_edits")
     private const val DROPPED_SEPARATOR = "\n"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
@@ -367,25 +370,27 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
     val hosts = sql.queryWhole("$REGISTRATION_COLUMNS, facts, config_cache", "$LONG_IN_REGISTRATION, facts, config_cache", "registrations ORDER BY added_at, env") { Triple(registration(it), it.text(10), it.text(11)) }
-    val registrations = hosts.map { (registration) -> registration }
+    val retained = if (hosts.none { it.first.connectOnly }) hosts else sql.transaction {
+      hosts.filterNot { (registration) ->
+        if (registration.connectOnly) parkConnect(registration, emptyList())
+        registration.connectOnly
+      }
+    }
+    val registrations = retained.map { it.first }
     registered.store(registrations)
-    val operations = sql.queryWhole(OPERATION_COLUMNS, LONG_IN_OPERATION, "outbox ORDER BY seq", row = ::operation).groupBy { it.env }
+    val operations = sql.queryWhole(OPERATION_COLUMNS, LONG_IN_OPERATION, "outbox WHERE typeof(env) = 'text' ORDER BY seq", row = ::operation).groupBy { it.env }
     return UserStartup(
       cacheStale = CACHE_STALE in meta,
       floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
       registrations = registrations,
       staged = sql.stagedRefs(),
       operations = registrations.associate { it.owner.env to operations[it.owner.env].orEmpty() },
-      facts = hosts.mapNotNull { (host, facts) -> facts?.let { host.owner.env to it } }.toMap(),
-      configCaches = hosts.mapNotNull { (host, _, cache) -> cache?.let { host.owner.env to it } }.toMap(),
+      facts = retained.mapNotNull { (host, facts) -> facts?.let { host.owner.env to it } }.toMap(),
+      configCaches = retained.mapNotNull { (host, _, cache) -> cache?.let { host.owner.env to it } }.toMap(),
       launchDrafts = sql.launchDrafts(),
       launchLast = sql.queryOne("SELECT env, project, scratch, instance, model, options FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4), it.text(5)) },
       threadActions = sql.queryWhole("action", "action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
-      queuedEdits =
-        sql.queryWhole("env, thread, run, text, dropped", "text, dropped", "queued_edits") {
-          val dropped = it.getText(4).split(DROPPED_SEPARATOR).filterTo(LinkedHashSet(), String::isNotEmpty)
-          ThreadRef(EnvironmentId(it.getText(0)), ThreadId(it.getText(1))) to QueuedEdit(RunId(it.getText(2)), it.getText(3), dropped)
-        }.toMap(),
+      queuedEdits = sql.queuedEdits("typeof(env) = 'text'"),
       queuesFollowUps = QUEUES_FOLLOW_UPS in meta,
     )
   }
@@ -395,6 +400,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       if (owner.gen < (firstGenerationAfterForget[owner.env] ?: 0L)) return@onStore false
       update("INSERT OR REPLACE INTO kept_actions(id, env, action) SELECT ?, env, ? FROM registrations WHERE env = ?", id, action, owner.env.value) > 0
     }
+
+  private fun Sql.queuedEdits(where: String, vararg args: String) =
+    queryWhole("env, thread, run, text, dropped", "text, dropped", "queued_edits WHERE $where", *args) {
+      val dropped = it.getText(4).split(DROPPED_SEPARATOR).filterTo(LinkedHashSet(), String::isNotEmpty)
+      ThreadRef(EnvironmentId(it.getText(0)), ThreadId(it.getText(1))) to QueuedEdit(RunId(it.getText(2)), it.getText(3), dropped)
+    }.toMap()
+
+  internal suspend fun queuedEdits(env: EnvironmentId) = onStore { queuedEdits("env = ?", env.value) }
 
   internal suspend fun keepQueuedEdit(ref: ThreadRef, edit: QueuedEdit?) =
     onStore {
@@ -494,6 +507,28 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     changingRegistrations { exec("UPDATE registrations SET nickname = ? WHERE env = ?", nickname, env.value) }
   }
 
+  internal suspend fun suspendConnect(owner: Owner, launches: List<StoredLaunchDraft>) = changingRegistrations {
+    transaction {
+      val registration = checkNotNull(registrationOf(owner.env))
+      check(registration.owner == owner && registration.connectOnly)
+      parkConnect(registration, launches)
+      unallocatedGen()
+    }.also { firstGenerationAfterForget[owner.env] = it }
+  }
+
+  private fun Sql.parkConnect(registration: Registration, launches: List<StoredLaunchDraft>) {
+    val env = registration.owner.env.value
+    launches.forEach { storeLaunchDraft(it) }
+    for (table in CONNECT_TABLES) {
+      exec("UPDATE $table SET env = CAST(? AS BLOB) WHERE env = ?", registration.credential.key, env)
+    }
+    exec("UPDATE images SET upload_env = NULL, upload_id = NULL, uploaded_at = NULL WHERE upload_env = ?", env)
+    exec("UPDATE launch_drafts SET env = NULL, needs_host = 1 WHERE env = ?", env)
+    for (table in listOf("launch_last", "kept_actions", "registrations")) {
+      exec("DELETE FROM $table WHERE env = ?", env)
+    }
+  }
+
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
   internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long): Registration =
@@ -501,6 +536,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       transaction {
         val previous = registrationOf(env)
         val gen = allocateGen()
+        if (credential.key.startsWith("connect.")) {
+          check(previous == null)
+          for (table in CONNECT_TABLES) {
+            exec("UPDATE $table SET env = ? WHERE env = CAST(? AS BLOB)", env.value, credential.key)
+          }
+        }
         val routes = Origin.parse(origin)?.let { routesPairedAt(it, previous?.routes.orEmpty()) } ?: listOf(origin)
         exec(
           "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at, routes, preferred) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential, routes = excluded.routes, preferred = excluded.preferred, config_cache = NULL",

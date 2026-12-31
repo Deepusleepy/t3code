@@ -18,6 +18,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
@@ -115,11 +116,13 @@ class CloudAccountEngine(
     vault.delete(aliasRef)
   }
 
+  fun invalidateAccess() {
+    active.getAndUpdate { null }?.life?.cancel()
+  }
+
   suspend fun signOut(saved: Collection<ConnectRoute> = emptyList()): ConnectPlan {
     val remove = lifecycle.withLock {
-      val previous = active.value
-      active.value = null
-      previous?.life?.cancel()
+      invalidateAccess()
       withContext(NonCancellable) {
         try {
           clerk.detach()
@@ -200,14 +203,19 @@ class CloudAccountEngine(
     }
   }
 
-  suspend fun headers(access: CloudDial.Connected, method: String, url: String) = machine(access.credential.environmentId) { machine ->
+  suspend fun headers(access: CloudDial.Connected, method: String, url: String) = listOf(
+    "Authorization" to "DPoP ${access.credential.accessToken}",
+    "DPoP" to proof(access, method, url, access.credential.accessToken),
+  )
+
+  internal suspend fun proof(access: CloudDial.Connected, method: String, url: String, token: String) = machine(access.credential.environmentId) { machine ->
     val credential = access.credential
     val origin = credential.origin
     require(url.startsWith("$origin/") || url.startsWith("wss://" + origin.removePrefix("https://") + "/"))
     check(machine.access === access && credential.expiresAtEpochMs > nowMs())
-    val proof = relay.proofs.sign(method, url, keys.digest(credential.accessToken))
+    val proof = relay.proofs.sign(method, url, keys.digest(token))
     check(machine.access === access)
-    listOf("Authorization" to "DPoP ${credential.accessToken}", "DPoP" to proof)
+    proof
   }
 
   fun isCurrent(access: CloudDial.Connected): Boolean =

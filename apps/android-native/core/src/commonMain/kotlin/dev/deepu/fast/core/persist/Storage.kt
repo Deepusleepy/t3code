@@ -304,6 +304,12 @@ private constructor(
       forgottenRows[env] = ForgottenRows(belowGen, cache.retire(env, belowGen))
     }
 
+  internal suspend fun suspendConnect(owner: Owner, launches: List<StoredLaunchDraft>) = lifecycle.withLock {
+    revoke(owner.env)
+    val belowGen = user.suspendConnect(owner, launches)
+    forgottenRows[owner.env] = ForgottenRows(belowGen, cache.retire(owner.env, belowGen))
+  }
+
   private class ForgottenRows(val belowGen: Long, val gone: Deferred<Unit>)
 
   @OptIn(ExperimentalCoroutinesApi::class)

@@ -49,7 +49,7 @@ import dev.deepu.fast.core.runtime.HostModel
 import dev.deepu.fast.core.runtime.droppedByPairingAt
 
 @Composable
-fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesOf: (EnvironmentId) -> HostModel?, onBack: (() -> Unit)?) {
+fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesOf: (EnvironmentId) -> HostModel?, onBack: (() -> Unit)?, onConnect: (() -> Unit)? = null) {
   HiddenFromRecents()
   val context = LocalContext.current
   val scans = remember(context) { canScan(context) }
@@ -85,6 +85,9 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
         verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
       ) {
         Form(pairings, environments, routesOf, scans)
+        if (onConnect != null && pairings.attempt == null && pairings.confirmation == null) {
+          FastButton("Sign in with T3 Connect", ButtonTone.Secondary, onConnect, Modifier.fillMaxWidth())
+        }
       }
     }
   }

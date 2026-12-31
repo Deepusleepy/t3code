@@ -7,8 +7,14 @@ import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.WrongHost
 import dev.deepu.fast.core.auth.kind
 import dev.deepu.fast.core.auth.routeAddress
+import dev.deepu.fast.core.cloud.ConnectRoute
+import dev.deepu.fast.core.cloud.ConnectTunnel
+import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.UserStore
+import dev.deepu.fast.core.persist.connectOnly
+import dev.deepu.fast.core.pulls.MAX_REPLY
+import dev.deepu.fast.core.pulls.PullRequestDiffRequest
 import dev.deepu.fast.core.runtime.CorePlatform
 import dev.deepu.fast.core.runtime.HostHandle
 import dev.deepu.fast.core.runtime.HostModel
@@ -51,6 +57,25 @@ internal class HostRoutes(
   private val wake: () -> Unit,
 ) : HostHandle, SessionConnector, FillPort {
   private val owner = registration.owner
+  val connectOnly = registration.connectOnly
+  private val credential = registration.credential
+  @Volatile var tunnel: ConnectTunnel? = null
+    private set
+
+  fun savedRoutes() = buildList {
+    if (!connectOnly) for (address in model.value.routes) {
+      add(ConnectRoute(owner.env, checkNotNull(Origin.parse(address.origin)), Provenance.Direct, credential = credential))
+    }
+    tunnel?.let { add(it.route) }
+  }
+
+  fun setTunnel(next: ConnectTunnel?) {
+    val old = tunnel
+    tunnel = next
+    if (old != null && held.load()?.tunnel === old) networkChanged()
+    if (held.load() == null && (next != null || !connectOnly)) reconnect()
+  }
+
   private fun canonical(address: String) =
     if (address.any { it.code > 127 }) requireNotNull(Origin.parse(address)).value else address
   private val paired = canonical(registration.origin)
@@ -99,6 +124,7 @@ internal class HostRoutes(
   }
 
   override fun addRoute(address: String) = edit {
+    if (connectOnly) return@edit RouteEdit.InvalidAddress
     val origin = routeAddress(address) ?: return@edit RouteEdit.InvalidAddress
     if (state.value.routes.any { it.origin == origin.value }) return@edit RouteEdit.Duplicate
     try {
@@ -155,6 +181,13 @@ internal class HostRoutes(
     }
   }
 
+  suspend fun diff(request: PullRequestDiffRequest): String {
+    val winner = checkNotNull(held.load())
+    val response = winner.verified.execute(request.post(winner.origin).copy(maxResponseBytes = MAX_REPLY.toLong()))
+    check(response.code == 200 && held.load() === winner && !winner.session.ended.isCompleted)
+    return response.body
+  }
+
   override suspend fun history(thread: ThreadId, cursor: String, optIns: OptInSet): String {
     val won = held.load() ?: throw FillFailed("No route")
     return HttpFillPort(won.verified, won.origin).history(thread, cursor, optIns)
@@ -184,22 +217,26 @@ internal class HostRoutes(
     try {
       val first = preferred
       val saved = state.value.routes
-      if (saved.size == 1) {
+      if (connectOnly) {
+        dialTunnel(attempt, ackWindow, opened)
+      } else if (saved.size == 1) {
         dial(attempt, saved.single(), false, ackWindow, opened)
       } else {
         val now = platform.elapsedMs()
         val willing = saved.filter { route -> refusals.value[route.origin].let { it == null || it.untilMs <= now } }
         race(attempt, willing.ifEmpty { saved }.sortedWith(compareBy({ it.state == RouteState.WrongHost }, { it.origin != first })), ackWindow, opened)
       }
+      if (!connectOnly && attempt.winner.load() == null && tunnel != null) dialTunnel(attempt, ackWindow, opened)
       val won = attempt.winner.load() ?: throw ConnectFailure(if (attempt.foundNobody) ConnectFailureKind.Unreachable else ConnectFailureKind.Declined)
       currentCoroutineContext().ensureActive()
-      if (dialing.load() !== attempt || won.session.ended.isCompleted || !isSaved(won.origin) || !claim()) throw ConnectFailure(ConnectFailureKind.Unreachable)
+      if (dialing.load() !== attempt || won.session.ended.isCompleted || !valid(won) || !claim()) throw ConnectFailure(ConnectFailureKind.Unreachable)
       held.store(won)
       dialing.compareAndSet(attempt, null)
       refusals.update { it - won.origin.value }
       mark(won.origin.value, RouteState.Active)
-      if (!isSaved(won.origin)) reconnect()
-      remember(won.origin.value)
+      if (!valid(won)) throw ConnectFailure(ConnectFailureKind.Unreachable)
+      auth.useTunnel((won.verified as? ConnectTunnel.Authority)?.scopes)
+      if (won.tunnel == null) remember(won.origin.value)
       won.session.ended.invokeOnCompletion {
         if (held.compareAndSet(won, null)) inactive()
       }
@@ -210,7 +247,32 @@ internal class HostRoutes(
     }
   }
 
-  private class Won(val attempt: Attempt, val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort)
+  private class Won(val attempt: Attempt, val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort, val tunnel: ConnectTunnel? = null)
+
+  private fun valid(won: Won) = if (won.tunnel == null) isSaved(won.origin) else tunnel === won.tunnel
+
+  private suspend fun dialTunnel(attempt: Attempt, ackWindow: Int, opened: (ask: (StreamAsk) -> Unit) -> Unit) {
+    val path = tunnel ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+    val origin = path.route.origin
+    var pending: SessionPort? = null
+    try {
+      val won = untilOpen { isOpen ->
+        val verified = path.authority { isCurrent(attempt) && tunnel === path }
+        val session = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, configMemory = configMemory)
+          .connect(ackWindow, { ask -> isOpen(); opened(ask) }, { tunnel === path })
+        pending = session
+        Won(attempt, origin, verified, session, path)
+      }
+      if (won != null && attempt.winner.compareAndSet(null, won)) pending = null
+      else attempt.foundNobody = true
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      throw ConnectFailure(ConnectFailureKind.Unreachable, failure)
+    } finally {
+      pending?.close()
+    }
+  }
 
   private suspend fun race(attempt: Attempt, routes: List<HostRoute>, ackWindow: Int, opened: (ask: (StreamAsk) -> Unit) -> Unit) = coroutineScope {
     val ready = CompletableDeferred<Unit>()

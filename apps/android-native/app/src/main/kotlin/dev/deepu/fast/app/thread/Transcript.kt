@@ -42,6 +42,7 @@ import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Notice
 import dev.deepu.fast.app.ui.PlanCard
 import dev.deepu.fast.app.ui.Reasoning
+import dev.deepu.fast.app.ui.ReportScroll
 import dev.deepu.fast.app.ui.RunFold
 import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Subagent
@@ -77,6 +78,7 @@ import dev.deepu.fast.core.present.UnsupportedRow
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
+import dev.deepu.fast.core.runtime.T3Core
 import kotlin.math.abs
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -367,8 +369,10 @@ fun Transcript(
   isCurrent: Boolean = true,
   locating: Boolean = false,
   target: String? = null,
+  core: T3Core? = null,
 ) {
   val list = handle.list
+  if (core != null) ReportScroll(core, list)
   val theme = Fast.theme
   var held by remember { mutableStateOf<String?>(null) }
   val live = remember(rows) { TranscriptItems.streamingSplitKey(rows) }
