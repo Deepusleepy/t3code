@@ -140,10 +140,10 @@ private fun HostUsage.updated(value: UsageSnapshot): HostUsage {
     if (limits.unavailable != "probeFailed" || limits.restricted || limits.windows.isNotEmpty()) return@map account
     val identified = !account.email.isNullOrBlank() || !account.workspaceId.isNullOrBlank() ||
       !limits.credentialFingerprint.isNullOrBlank()
-    if (account.sourceId != null || !identified) return@map account
+    if (!account.isNative || !identified) return@map account
     val prior = snapshot?.accounts?.find {
       !it.limits.restricted && it.limits.windows.isNotEmpty() &&
-        it.driver == account.driver && it.id == account.id && it.sourceId == null &&
+        it.isNative && it.driver == account.driver && it.id == account.id &&
         it.workspaceId == account.workspaceId && it.email.equals(account.email, ignoreCase = true) &&
         it.limits.credentialFingerprint == limits.credentialFingerprint
     } ?: return@map account

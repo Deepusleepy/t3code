@@ -197,6 +197,26 @@ class UsageMonitorTest {
     assertEquals(UsageSnapshot(current), monitor.hosts.value.single().snapshot)
   }
 
+  @Test fun flattenedHubReportsCannotBorrowQuotaAcrossWorkspaceChanges() = runTest {
+    fun report(time: String, reading: String) = """{"createdAt":"$time","notices":[],"accounts":[{
+      "id":"hub:a.json","driver":"codex","email":"a@example.test","label":"Hub A","sourceLabel":"CLI Proxy",
+      "limits":{"checkedAt":"$time",$reading}}]}"""
+    val first = report("2026-12-31T10:00:00Z", """"windows":[{"id":"5h","kind":"session","label":"5h","usedPercent":90}]""")
+    val failed = report("2026-12-31T11:00:00Z", """"windows":[],"unavailable":{"reason":"probeFailed"}""")
+    var reply = first
+    val monitor = UsageMonitor(this) { _, _ -> ToolResult.Ok(UsageSnapshot(UsageCodec.accounts(reply)), session) }
+    monitor.setHosts(mapOf(mac to session))
+    monitor.setVisible(true)
+    runCurrent()
+    assertEquals(90.0, monitor.hosts.value.single().snapshot!!.accounts.single().limits.windows.single().usedPercent)
+    reply = failed
+    monitor.refresh()
+    runCurrent()
+    val stale = monitor.hosts.value.single()
+    assertEquals(UsageStatus.Stale, stale.status)
+    assertTrue(stale.snapshot!!.accounts.single().limits.windows.isEmpty())
+  }
+
   @Test fun repeatedFailuresRetainOnlyWindowsForAnIdentifiedLogin() = runTest {
     val credits = ResetCredits(2, Timestamp.None, null, emptyList())
     var current = account.copy(limits = limits.copy(resetCredits = credits, zeroSpendCap = true))

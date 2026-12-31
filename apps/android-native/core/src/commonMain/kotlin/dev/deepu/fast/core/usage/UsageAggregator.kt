@@ -52,11 +52,12 @@ object UsageAggregator {
 }
 
 private data class Login(val driver: String, val email: String?, val fingerprint: String?)
-private data class LocalAccount(val env: EnvironmentId, val source: String?, val driver: String, val id: String)
+private data class LocalAccount(val env: EnvironmentId, val source: String?, val driver: String, val id: String, val fromReport: Boolean)
 private data class AccountKey(val login: Login?, val workspace: String?, val local: LocalAccount?)
 
 private data class Report(val host: HostUsage, val account: UsageAccount) {
   val login = when {
+    account.fromReport -> null
     account.email != null -> Login(account.driver, account.email.trim().lowercase(), null)
     account.limits.credentialFingerprint != null -> Login(account.driver, null, account.limits.credentialFingerprint)
     else -> null
@@ -81,7 +82,8 @@ private fun accounts(hosts: List<HostUsage>): List<AccountUsage> {
     val known = workspaces[report.login]
     val workspace = account.workspaceId ?: known?.singleOrNull()
     if (report.login == null || (workspace == null && known != null)) {
-      AccountKey(report.login, workspace, LocalAccount(report.host.environment, account.sourceId, account.driver, account.id))
+      val local = LocalAccount(report.host.environment, account.sourceId, account.driver, account.id, account.fromReport)
+      AccountKey(report.login, workspace, local)
     } else AccountKey(report.login, workspace, null)
   }
   return grouped.values.map { group ->

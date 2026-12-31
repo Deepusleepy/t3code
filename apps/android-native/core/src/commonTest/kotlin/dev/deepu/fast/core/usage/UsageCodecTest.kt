@@ -96,6 +96,14 @@ class UsageCodecTest {
     assertEquals(0.0, older.buckets.single().totals.t3CostUsd)
   }
 
+  @Test fun reportIdentityComesFromIdEvenWhenInstanceIsNullOrDifferent() {
+    val report = """{"createdAt":"2026-12-31T10:00:00Z","notices":[],"accounts":[
+      {"id":"a","instanceId":null,"driver":"codex","label":"A","limits":$limits},
+      {"id":"b","instanceId":"provider","driver":"codex","label":"B","limits":$limits},
+      {"instanceId":"missing-id","driver":"codex","label":"C","limits":$limits}]}"""
+    assertEquals(listOf("a", "b"), UsageCodec.accounts(report).map { it.id })
+  }
+
   @Test fun nullQuotaFieldsBehaveLikeOmissions() {
     val accounts = UsageCodec.accounts("""{"providers":[{"instanceId":"a","driver":"codex",
       "workspaceId":null,"email":null,"plan":null,"auth":{"workspaceId":null,"email":null,"label":null},

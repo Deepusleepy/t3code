@@ -56,7 +56,9 @@ data class UsageAccount(
   val workspaceId: String? = null,
   val plan: String? = null,
   val sourceId: String? = null,
+  val fromReport: Boolean = false,
 ) {
+  internal val isNative get() = sourceId == null && !fromReport
   override fun toString() = "UsageAccount(driver=$driver, limits=$limits)"
 }
 

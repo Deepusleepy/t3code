@@ -52,6 +52,18 @@ class UsageAggregatorTest {
     assertEquals(setOf(mac, msi), UsageAggregator.aggregate(listOf(disabled, second)).accounts.single().environments)
   }
 
+  @Test fun flattenedReportKeepsSeparateBalancesForSameEmail() {
+    val report = """{"createdAt":"2026-12-31T10:00:00Z","notices":[],"accounts":[
+      {"id":"a","driver":"codex","email":"shared@example.test","label":"A",
+       "limits":{"checkedAt":"2026-12-31T10:00:00Z","windows":[],"resetCredits":{"availableCount":2}}},
+      {"id":"b","driver":"codex","email":"shared@example.test","label":"B",
+       "limits":{"checkedAt":"2026-12-31T10:00:00Z","windows":[],"resetCredits":{"availableCount":5}}}]}"""
+    val snapshot = UsageSnapshot(UsageCodec.accounts(report))
+    val result = UsageAggregator.aggregate(listOf(HostUsage(mac, UsageStatus.Online, snapshot)))
+    val balances = result.accounts.associate { it.account.id to it.account.limits.resetCredits?.availableCount }
+    assertEquals(mapOf("a" to 2L, "b" to 5L), balances)
+  }
+
   @Test fun separatesAmbiguousWorkspacesDriversAndAnonymousInstances() {
     val anonymous = account.copy(email = null)
     val identified = anonymous.copy(id = "key", limits = limits.copy(credentialFingerprint = "a"))

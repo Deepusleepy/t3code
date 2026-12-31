@@ -16,7 +16,7 @@ object UsageCodec {
     fields {
       when (it) {
         "providers" -> providers = rows { account(unprobed) }
-        "accounts" -> providers = rows { account() }
+        "accounts" -> providers = rows { account(fromReport = true) }
         "usageLimitSources" -> if (!readNull()) sources = rows { sourceAccounts() }.flatten()
         else -> skipValue()
       }
@@ -210,7 +210,7 @@ private fun JsonReader.limits(): ProviderLimits {
 
 private val unprobed = ProviderLimits(Timestamp.None, emptyList())
 
-private fun JsonReader.account(defaultLimits: ProviderLimits? = null): UsageAccount? {
+private fun JsonReader.account(defaultLimits: ProviderLimits? = null, fromReport: Boolean = false): UsageAccount? {
   var id = ""
   var driver = ""
   var enabled = true
@@ -221,7 +221,8 @@ private fun JsonReader.account(defaultLimits: ProviderLimits? = null): UsageAcco
   var limits = defaultLimits
   fields {
     when (it) {
-      "instanceId", "id" -> id = name()
+      "id" -> id = name()
+      "instanceId" -> if (fromReport) skipValue() else id = name()
       "driver" -> driver = name()
       "enabled" -> enabled = readBoolean()
       "displayName", "label" -> display = readStringOrNull()
@@ -241,7 +242,7 @@ private fun JsonReader.account(defaultLimits: ProviderLimits? = null): UsageAcco
     }
   }
   if (!enabled || id.isEmpty() || driver.isEmpty()) return null
-  return UsageAccount(id, driver, limits ?: return null, display, email, workspace, plan)
+  return UsageAccount(id, driver, limits ?: return null, display, email, workspace, plan, fromReport = fromReport)
 }
 
 private fun JsonReader.sourceAccounts(): List<UsageAccount> {
