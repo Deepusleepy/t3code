@@ -220,7 +220,7 @@ private constructor(
     internal fun readConfig(r: JsonReader): ServerInfo {
       r.peek()
       val start = r.pos
-      val config = runCatching { HostConfig.read(r) }
+      val config = runCatching { HostConfig.read(r.poolStrings()) }
       r.pos = start
       return readServerInfo(r).also { it.config = config }
     }

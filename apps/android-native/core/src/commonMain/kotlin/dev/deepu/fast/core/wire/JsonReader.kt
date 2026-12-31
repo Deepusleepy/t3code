@@ -190,8 +190,12 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   private var start: Int = start
   private var openers = CharArray(16)
   private var scratch: StringBuilder? = null
+  private var strings: StringPool? = null
+
+  internal fun poolStrings(): JsonReader = apply { strings = StringPool(64) }
 
   fun reset(text: String, start: Int = 0, end: Int = text.length) {
+    strings = null
     this.text = text
     this.start = start
     pos = start
@@ -466,6 +470,7 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   fun readString(): String {
+    strings?.let { return readPooled(it) }
     if (skipWhitespace() != '"'.code) fail("expected string")
     val text = text
     val limit = limit

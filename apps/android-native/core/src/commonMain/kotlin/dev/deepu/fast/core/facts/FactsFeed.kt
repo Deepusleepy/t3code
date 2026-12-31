@@ -178,7 +178,7 @@ internal class FactsFeed(
 
   private fun read(text: String): HostConfig? =
     try {
-      HostConfig.read(JsonReader(text)).takeIf { it.environment.environmentId == environment }
+      HostConfig.read(JsonReader(text).poolStrings()).takeIf { it.environment.environmentId == environment }
     } catch (failure: RuntimeException) {
       onError(failure)
       null
