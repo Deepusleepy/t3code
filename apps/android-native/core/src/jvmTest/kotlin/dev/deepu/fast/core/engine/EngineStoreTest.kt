@@ -743,6 +743,39 @@ class EngineStoreTest {
   }
 
   @Test
+  fun aRestoredSnapshotKeepsTheBackgroundFlushInTheSameTurn() = checkRestoredLogFlush(scrolling = false)
+
+  @Test
+  fun aRestoredSnapshotKeepsTheBackgroundFlushWhileScrolling() = checkRestoredLogFlush(scrolling = true)
+
+  private fun checkRestoredLogFlush(scrolling: Boolean) = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    thread.current = lifecycle.snapshot.replacing("eventLogId", value = "old")
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals("old", rig.storage.cache.manifest(rig.owner, T1)?.eventLogId)
+
+    rig.host.latencyMs = 0
+    rig.engine.setScrollActive(scrolling)
+    rig.owners.holding = true
+    thread.inject(lifecycle.snapshot.replacing("eventLogId", value = "restored"))
+    rig.testRunCurrent()
+    rig.background()
+    rig.testRunCurrent()
+    assertEquals(74, lease.view.value.live().cursor.value)
+    rig.owners.release()
+    rig.testRunCurrent()
+
+    assertEquals(40, lease.view.value.live().cursor.value)
+    val manifest = assertNotNull(rig.storage.cache.manifest(rig.owner, T1))
+    assertEquals(40, manifest.seq)
+    assertEquals("restored", manifest.eventLogId)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun historyCannotCrossAReconnectBeforeTheRestoredLogIsConfirmed() = runTest {
     for (inFlight in listOf(false, true)) {
       val rig = EngineRig(this)

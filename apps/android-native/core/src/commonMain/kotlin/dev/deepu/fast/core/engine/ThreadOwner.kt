@@ -470,7 +470,7 @@ internal class ThreadOwner(
     }
     if (changes.any(Changes.Terminal + Changes.LogReplaced)) {
       paint = null
-      writes.dropped()
+      writes.dropped(keepFlush = !changes.any(Changes.Terminal))
       parts.toEngine(EngineMessage.Write(CacheChange.ThreadDeleted(parts.owner, thread, parts.storage.cacheRevisions.next()), Seq.None))
     }
     if (changes.any(Changes.Cleared)) {

@@ -48,9 +48,9 @@ internal class WriteBehind(
   }
 
   /** Nothing held is worth a write any more, as after a deletion. */
-  fun dropped() {
+  fun dropped(keepFlush: Boolean = false) {
     unwritten = false
-    flushAsked = false
+    if (!keepFlush) flushAsked = false
     deferredForScroll = false
   }
 
