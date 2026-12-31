@@ -261,6 +261,19 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         Migration(16, listOf("ALTER TABLE launch_drafts ADD COLUMN options TEXT", "ALTER TABLE launch_last ADD COLUMN options TEXT")),
       )
 
+    private fun resumePrefix(env: EnvironmentId) = "resume:${env.value.length}:${env.value}:"
+    private fun resumeKey(env: EnvironmentId, marker: String) = resumePrefix(env) + marker
+
+    fun connectSelections(driver: SQLiteDriver, path: String): Map<String, Long> =
+      driver.open(path).use { db ->
+        db.prepare("SELECT key, value FROM meta WHERE key GLOB 'resume:*'").use { rows ->
+          buildMap { while (rows.step()) put(rows.getText(0), rows.getLong(1)) }
+        }
+      }
+
+    internal fun selected(selections: Map<String, Long>, env: EnvironmentId, marker: String, linkedAt: Long) =
+      selections[resumeKey(env, marker)]?.let { it == 0L || it == linkedAt } == true
+
     private const val NEXT_GEN = "next_gen"
 
     private const val LAUNCH_DRAFT_COLUMNS = "id, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, needs_host, tried, thrown, touched_at"
@@ -372,7 +385,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     val hosts = sql.queryWhole("$REGISTRATION_COLUMNS, facts, config_cache", "$LONG_IN_REGISTRATION, facts, config_cache", "registrations ORDER BY added_at, env") { Triple(registration(it), it.text(10), it.text(11)) }
     val retained = if (hosts.none { it.first.connectOnly }) hosts else sql.transaction {
       hosts.filterNot { (registration) ->
-        if (registration.connectOnly) parkConnect(registration, emptyList())
+        if (registration.connectOnly) {
+          exec("INSERT OR IGNORE INTO meta(key, value) VALUES (?, 0)", resumeKey(registration.owner.env, registration.credential.key))
+          parkConnect(registration, emptyList())
+        }
         registration.connectOnly
       }
     }
@@ -507,10 +523,21 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     changingRegistrations { exec("UPDATE registrations SET nickname = ? WHERE env = ?", nickname, env.value) }
   }
 
+  internal suspend fun selectConnect(env: EnvironmentId, marker: String, linkedAt: Long?) = onStore {
+    val key = resumeKey(env, marker)
+    if (linkedAt == null) exec("DELETE FROM meta WHERE key = ?", key)
+    else exec("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", key, linkedAt)
+  }
+
+  private fun Sql.removeSelection(env: EnvironmentId) {
+    exec("DELETE FROM meta WHERE instr(key, ?) = 1", resumePrefix(env))
+  }
+
   internal suspend fun suspendConnect(owner: Owner, launches: List<StoredLaunchDraft>) = changingRegistrations {
     transaction {
       val registration = checkNotNull(registrationOf(owner.env))
       check(registration.owner == owner && registration.connectOnly)
+      removeSelection(owner.env)
       parkConnect(registration, launches)
       unallocatedGen()
     }.also { firstGenerationAfterForget[owner.env] = it }
@@ -567,6 +594,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     changingRegistrations {
       transaction {
         val registration = registrationOf(env)
+        removeSelection(env)
         launches.forEach { storeLaunchDraft(it) }
         exec("DELETE FROM launch_last WHERE env = ?", env.value)
         exec("DELETE FROM registrations WHERE env = ?", env.value)

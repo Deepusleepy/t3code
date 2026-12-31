@@ -1,10 +1,12 @@
 package dev.deepu.fast.core.cloud
 
+import dev.deepu.fast.core.auth.ORCHESTRATION_PROTOCOL
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.ticketUrl
 import dev.deepu.fast.core.engine.ConnectFailure
 import dev.deepu.fast.core.engine.ConnectFailureKind
 import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.SubscribeWire
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
@@ -16,6 +18,9 @@ internal class ConnectTunnel(
   private val account: CloudAccountEngine,
   private val transport: HttpTransport,
 ) {
+  val marker get() = account.marker(route.id, checkNotNull(route.membership).accountId)
+  val first get() = account.tunnelFirst(route.id)
+
   private suspend fun approved(current: () -> Boolean): CloudDial.Connected {
     check(current())
     val access = account.connect(route.id) as? CloudDial.Connected ?: error("Connect approval required")
@@ -32,6 +37,15 @@ internal class ConnectTunnel(
     private suspend fun headers(method: String, url: String): List<Pair<String, String>> {
       check(current())
       return account.headers(access, method, url).also { check(current()) }
+    }
+
+    fun preload(): ConnectShell? {
+      val http = account.shellHttp ?: return null
+      return ConnectShell { started ->
+        val url = route.origin.value + "/api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1"
+        val signed = headers("GET", url) + (SubscribeWire.PROTOCOL_HEADER to ORCHESTRATION_PROTOCOL.toString())
+        http.load(HttpRequest("GET", url, signed), started)?.takeIf { current() && account.isCurrent(access) }
+      }
     }
 
     override suspend fun execute(request: HttpRequest): HttpResponse {

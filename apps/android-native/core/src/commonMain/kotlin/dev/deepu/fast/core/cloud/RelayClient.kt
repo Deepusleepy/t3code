@@ -75,7 +75,8 @@ internal class RelayClient(
     val id = record.id()
     val label = record.label.required()
     val linkedAt = record.linkedAt.validTime()
-    if (record.manual) null else CloudEnvironment(id, label, checkNotNull(record.origin), linkedAt)
+    if (record.manual) null
+    else checkNotNull(record.origin).takeIf { it.reachableFromDevice() }?.let { CloudEnvironment(id, label, it, linkedAt) }
   }.filterNotNull()
 
   suspend fun requests(): List<HostRequest> = bearer("client/host-requests").list("requests") { hostRequest() }
@@ -180,7 +181,7 @@ internal class RelayClient(
         val reader = JsonReader(post(HttpRequest("POST", url, headers, body, JSON)).body)
         val record = reader.record()
         reader.expectEnd()
-        check(record.id() == id)
+        check(record.id() == id && checkNotNull(record.origin).reachableFromDevice())
         return record
       } catch (failure: CloudFailure) {
         if (failure.status != 401 || failure.reason != "invalid_bearer") throw failure

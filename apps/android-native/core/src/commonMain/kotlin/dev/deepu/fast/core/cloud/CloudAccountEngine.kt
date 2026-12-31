@@ -12,6 +12,7 @@ import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.SecretVault
+import dev.deepu.fast.core.persist.UserStore
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -46,6 +47,9 @@ class CloudAccountEngine(
   private val newId: () -> String,
   appVersion: String,
 ) {
+  var cellular: () -> Boolean = { false }
+  var shellHttp: ShellHttp? = null
+
   private val clerk = ClerkClient(http, vault, nowMs, appVersion)
   private val lifecycle = Mutex()
   private val aliasRef = CredentialRef("connect.key")
@@ -160,7 +164,17 @@ class CloudAccountEngine(
     }
   }
 
-  fun plan(saved: Collection<ConnectRoute>, cellular: Boolean = false): ConnectPlan {
+  internal fun marker(id: EnvironmentId, user: String) = "connect." + keys.digest("${user.length}:$user${id.value}")
+
+  fun selected(link: CloudEnvironment, selections: Map<String, Long>): Boolean {
+    val user = account?.userId ?: return false
+    return UserStore.selected(selections, link.id, marker(link.id, user), link.linkedAtMs)
+  }
+
+  internal fun tunnelFirst(id: EnvironmentId) =
+    cellular() && active.value?.machines?.value?.get(id)?.tunnel?.value?.failed == false
+
+  fun plan(saved: Collection<ConnectRoute>, cellular: Boolean = this.cellular()): ConnectPlan {
     val current = checkNotNull(active.value)
     val machines = checkNotNull(current.machines.value) { "Discovery has not completed" }
     val links = machines.values.map { it.link.copy(origin = it.endpoint()) }
