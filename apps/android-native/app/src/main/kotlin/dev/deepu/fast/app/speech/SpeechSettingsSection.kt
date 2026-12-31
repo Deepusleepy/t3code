@@ -44,7 +44,7 @@ internal fun SpeechSettingsSection(
   onChange: (SpeechSettings) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var choosing by remember { mutableStateOf(false) }
+  var choosing by remember(settings.enabled) { mutableStateOf(false) }
   val host = settings.selected(hosts)
   val footer = when {
     !settings.enabled -> null

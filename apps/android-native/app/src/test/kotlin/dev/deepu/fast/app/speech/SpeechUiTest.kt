@@ -1,19 +1,23 @@
 package dev.deepu.fast.app.speech
 
+import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.media.AudioAttributes
+import android.media.AudioRecord
+import android.media.MediaPlayer
+import android.media.PlaybackParams
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -24,6 +28,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
@@ -32,31 +37,52 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.speech.Availability
 import dev.deepu.fast.core.speech.DictationInput
 import dev.deepu.fast.core.speech.Speaker
+import dev.deepu.fast.core.speech.SpeechService
 import dev.deepu.fast.core.speech.SpeechSettings
+import dev.deepu.fast.core.speech.SynthesisProvider
 import dev.deepu.fast.core.speech.TranscriptionHost
+import dev.deepu.fast.core.speech.Voice
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowAudioRecord
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.ShadowSpeechRecognizer
+import org.robolectric.shadows.util.DataSource
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h760dp-xhdpi")
@@ -81,6 +107,91 @@ class SpeechUiTest {
     override fun pause() { speaking = false }
     override fun resume() { speaking = true }
     override fun stop() { speaking = false }
+  }
+
+  private fun service(http: HttpTransport) =
+    SpeechService(home, Origin("https", "home", null), http) { _, _ -> error("Unexpected upload") }
+
+  @Implements(MediaPlayer::class)
+  class SpeedTrackingPlayer : ShadowMediaPlayer() {
+    var rate = 1f
+    @Implementation override fun prepareAsync() = invokePreparedListener()
+    @Implementation fun setPlaybackParams(params: PlaybackParams) { rate = params.speed }
+  }
+
+  @Config(shadows = [SpeedTrackingPlayer::class])
+  @Test fun playerAppliesSpeedWhenProviderDoesNot() = runBlocking {
+    val service = service {
+      val catalog = """{"defaultModel":"model","speedAppliedByProvider":false,"models":[]}"""
+      HttpResponse(200, if (it.method == "GET") catalog else """{"token":"audio"}""")
+    }
+    val source = DataSource.toDataSource("https://home/api/voice/synthesis/audio?token=audio")
+    ShadowMediaPlayer.addMediaInfo(source, ShadowMediaPlayer.MediaInfo())
+    lateinit var media: SpeedTrackingPlayer
+    ShadowMediaPlayer.setCreateListener { _, shadow -> media = shadow as SpeedTrackingPlayer }
+    for (provider in listOf(SynthesisProvider.openrouter, SynthesisProvider.elevenlabs)) {
+      val player = AndroidSpeaker(service, Voice(provider, speed = 1.25))
+      val playing = launch { player.play("Hello") { player.stop() } }
+      playing.join()
+      assertTrue(playing.isCancelled)
+      assertEquals(1.25f, media.rate)
+      assertEquals(AudioAttributes.USAGE_MEDIA, media.audioAttributes.usage)
+      assertEquals(ShadowMediaPlayer.State.END, media.state)
+    }
+  }
+
+  @Test fun cancelledStreamNeverPostsToTheAudioUrl() = runBlocking {
+    val requests = mutableListOf<HttpRequest>()
+    val service = service {
+      requests += it
+      if (it.url.endsWith("/stream")) currentCoroutineContext().cancel()
+      HttpResponse(200, """{"token":"audio"}""")
+    }
+    val player = AndroidSpeaker(service, Voice(SynthesisProvider.xai))
+    launch { player.play("Hello") { error("Cancelled") } }.join()
+    assertEquals(listOf("https://home/api/voice/synthesis/xai/stream"), requests.map { it.url })
+  }
+
+  @Test fun retryCannotStartRecognitionWhileCancelledAudioReadStillOwnsTheMic() = runBlocking {
+    val app = compose.activity.application
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+    val reading = CompletableDeferred<Unit>()
+    val release = CountDownLatch(1)
+    lateinit var recorder: AudioRecord
+    val source = object : ShadowAudioRecord.AudioRecordSource {
+      var reads = 0
+      override fun readInShortArray(data: ShortArray, offset: Int, size: Int, blocking: Boolean): Int {
+        if (reads++ == 0) return 0
+        reading.complete(Unit)
+        release.await()
+        return 1
+      }
+    }
+    ShadowAudioRecord.setSourceProvider {
+      recorder = it
+      source
+    }
+    val service = service { error("Unexpected request") }
+    val input = AndroidDictation(app) { service }
+    try {
+      val first = launch { input.record(hosts[1], CompletableDeferred()) {} }
+      reading.await()
+      first.cancel()
+      val retry = launch(start = CoroutineStart.UNDISPATCHED) {
+        input.record(hosts[0], CompletableDeferred()) {}
+      }
+      assertNull(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+      release.countDown()
+      first.join()
+      assertEquals(AudioRecord.STATE_UNINITIALIZED, recorder.state)
+      val recognizer = checkNotNull(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+      retry.cancelAndJoin()
+      assertTrue(shadowOf(recognizer).isDestroyed)
+    } finally {
+      release.countDown()
+      ShadowAudioRecord.clearSource()
+    }
   }
 
   @Test fun corruptPreferencesFailClosedAndSelectionPersists() {

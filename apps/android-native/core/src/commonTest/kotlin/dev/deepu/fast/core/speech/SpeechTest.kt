@@ -64,8 +64,23 @@ class SpeechTest {
     val payload = Json.parseToJsonElement(requests.last().body!!).jsonObject
     assertEquals("Hello\n\"world\"", payload["text"]!!.jsonPrimitive.content)
     assertEquals(setOf("text", "model", "voice", "speed", "language"), payload.keys)
-    service.stop(url)
-    assertEquals(HttpRequest("POST", url), requests.last())
+    assertEquals(listOf("GET", "POST"), requests.map { it.method })
+  }
+
+  @Test fun speedUsesTheSelectedModelsSynthesisCapability() = runTest {
+    val requests = mutableListOf<HttpRequest>()
+    val service = SpeechService(env, Origin("https", "home", null), {
+      requests += it
+      val catalog = """{"models":[{"id":"slow","speedAppliedByProvider":false},{"id":"fast"}],"defaultModel":"slow","speedAppliedByProvider":true}"""
+      HttpResponse(200, if (it.method == "GET") catalog else """{"token":"audio"}""")
+    }) { _, _ -> error("Unexpected upload") }
+    val voice = Voice(SynthesisProvider.local, speed = 1.25)
+    val resolved = service.resolve(voice)
+    assertEquals(1.25f, resolved.playbackRate)
+    assertEquals(HttpRequest("GET", "https://home/api/voice/synthesis/local/models"), requests.single())
+    service.stream("Hello", resolved.voice)
+    assertEquals("slow", Json.parseToJsonElement(requests.last().body!!).jsonObject["model"]!!.jsonPrimitive.content)
+    assertEquals(1f, service.resolve(voice.copy(model = "fast")).playbackRate)
   }
 
   @Test fun chunkBoundariesPreserveWordsAndUnicodeWithinProviderLimits() {

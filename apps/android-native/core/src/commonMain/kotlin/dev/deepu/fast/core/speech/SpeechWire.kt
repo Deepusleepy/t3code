@@ -55,6 +55,8 @@ data class Voice(
   }
 }
 
+class ResolvedVoice(val voice: Voice, val playbackRate: Float)
+
 object SpeechWire {
   const val sampleRate = 16_000
   const val maxText = 32_000
@@ -109,6 +111,42 @@ object SpeechWire {
     reader.beginObject()
     while (true) reader.read(reader.nextKeyString() ?: break)
     reader.expectEnd()
+  }
+
+  private fun JsonReader.speedOverrides(): Map<String, Boolean> {
+    val overrides = mutableMapOf<String, Boolean>()
+    beginArray()
+    while (nextElement()) {
+      beginObject()
+      var id: String? = null
+      var applied: Boolean? = null
+      while (true) {
+        when (nextKeyString() ?: break) {
+          "id" -> id = readString()
+          "speedAppliedByProvider" -> applied = readBoolean()
+          else -> skipValue()
+        }
+      }
+      if (id != null && applied != null) overrides[id] = applied
+    }
+    return overrides
+  }
+
+  internal fun resolveVoice(json: String, voice: Voice): ResolvedVoice {
+    var defaultModel = ""
+    var providerSpeed: Boolean? = null
+    var overrides = emptyMap<String, Boolean>()
+    members(json) {
+      when (it) {
+        "defaultModel" -> defaultModel = readString()
+        "speedAppliedByProvider" -> providerSpeed = readBoolean()
+        "models" -> overrides = speedOverrides()
+        else -> skipValue()
+      }
+    }
+    val model = voice.model.ifEmpty { defaultModel }
+    val applied = overrides[model] ?: requireNotNull(providerSpeed)
+    return ResolvedVoice(voice.copy(model = model), if (applied) 1f else voice.speed.toFloat())
   }
 
   fun status(json: String): Availability {
@@ -176,14 +214,15 @@ class SpeechService(
     return SpeechWire.transcript(upload.post(request, bytes).success())
   }
 
+  suspend fun resolve(voice: Voice): ResolvedVoice {
+    if (voice.speed == 1.0) return ResolvedVoice(voice, 1f)
+    val url = "${origin.value}/api/voice/synthesis/${voice.provider.name}/models"
+    return SpeechWire.resolveVoice(http.execute(HttpRequest("GET", url)).success(), voice)
+  }
+
   suspend fun stream(text: String, voice: Voice): String {
     val url = "${origin.value}/api/voice/synthesis/${voice.provider.name}/stream"
     val request = HttpRequest("POST", url, body = SpeechWire.synthesis(text, voice), contentType = "application/json")
     return origin.value + SpeechWire.audioPath(http.execute(request).success())
-  }
-
-  suspend fun stop(url: String) {
-    require(url.startsWith("${origin.value}/api/voice/synthesis/audio?token="))
-    http.execute(HttpRequest("POST", url))
   }
 }

@@ -24,8 +24,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+private val microphoneLock = Mutex()
 
 internal class AndroidDictation(context: Context, private val service: (EnvironmentId) -> SpeechService) : DictationInput {
   private val app = context.applicationContext
@@ -36,15 +40,15 @@ internal class AndroidDictation(context: Context, private val service: (Environm
 
   override suspend fun record(host: TranscriptionHost, stop: Deferred<Unit>, transcribing: () -> Unit): String {
     if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) throw MicrophoneDenied()
-    val id = host.id ?: return local(stop, transcribing)
+    val id = host.id ?: return microphoneLock.withLock { local(stop, transcribing) }
     val target = service(id)
     require(target.id == id)
-    val samples = capture(stop)
+    val samples = microphoneLock.withLock { capture(stop) }
     transcribing()
     return if (samples.isEmpty()) "" else target.transcribe(host, samples)
   }
 
-  private suspend fun local(stop: Deferred<Unit>, transcribing: () -> Unit): String {
+  private suspend fun local(stop: Deferred<Unit>, transcribing: () -> Unit) = withContext(Dispatchers.Main.immediate) {
     check(Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(app))
     val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(app)
     val result = CompletableDeferred<String>()
@@ -71,8 +75,8 @@ internal class AndroidDictation(context: Context, private val service: (Environm
       val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       recognizer.startListening(intent)
-      return withTimeoutOrNull(120_000) {
-        select {
+      withTimeoutOrNull(120_000) {
+        select<String> {
           result.onAwait { it }
           stop.onAwait {
             recognizer.stopListening()
@@ -95,15 +99,18 @@ internal class AndroidDictation(context: Context, private val service: (Environm
     try {
       recorder.startRecording()
       check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-      val samples = ShortArray(sampleRate * 120)
+      val limit = sampleRate * 120
+      var samples = ShortArray(sampleRate)
       var count = 0
-      while (!stop.isCompleted && count < samples.size) {
+      while (!stop.isCompleted && count < limit) {
         currentCoroutineContext().ensureActive()
+        if (count == samples.size) samples = samples.copyOf(minOf(count * 2, limit))
         val read = recorder.read(samples, count, minOf(1024, samples.size - count))
-        check(read > 0)
+        check(read >= 0)
+        if (read == 0) continue
         count += read
       }
-      samples.copyOf(count)
+      if (count == samples.size) samples else samples.copyOf(count)
     } finally {
       recorder.release()
     }

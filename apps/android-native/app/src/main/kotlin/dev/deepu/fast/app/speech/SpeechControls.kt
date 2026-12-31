@@ -42,6 +42,8 @@ import dev.deepu.fast.core.speech.ReadAloudController
 import dev.deepu.fast.core.speech.Speaker
 import dev.deepu.fast.core.speech.SpeechSettings
 import dev.deepu.fast.core.speech.TranscriptionHost
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private val microphone = Glyph("M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1 -6 0z M5 11v1a7 7 0 0 0 14 0v-1 M12 19v3")
 private val volume = Glyph("M3 9h4l5 -4v14l-5 -4h-4z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12")
@@ -87,6 +89,9 @@ internal fun DictationBar(
   controller: DictationController,
   modifier: Modifier = Modifier,
 ) {
+  val permission = rememberLauncherForActivityResult(remember { ActivityResultContracts.RequestPermission() }) { granted ->
+    if (granted && controller.state.value == DictationState.PermissionDenied) controller.cancel()
+  }
   if (!settings.enabled) return
   val host = settings.selected(hosts)
   val state by controller.state.collectAsState()
@@ -113,9 +118,6 @@ internal fun DictationBar(
       if (state == DictationState.Recording) Action("Stop", Glyphs.Stop, controller::stop)
       if (state != DictationState.Idle) Action("Cancel", onClick = controller::cancel)
       if (state == DictationState.PermissionDenied) {
-        val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-          if (it) controller.cancel()
-        }
         Action("Allow mic") { permission.launch(Manifest.permission.RECORD_AUDIO) }
       } else if (state != DictationState.Recording && state != DictationState.Transcribing) {
         Action(if (state == DictationState.Idle) "Dictate" else "Retry", microphone) { controller.start(thread, settings, hosts) }
@@ -140,8 +142,10 @@ internal fun ReadAloudControl(
   modifier: Modifier = Modifier,
 ) {
   if (text.isBlank()) return
-  val state by controller.state.collectAsState()
-  val playback = state.forMessage(message)
+  val states = remember(controller, message) {
+    controller.state.map { it.forMessage(message) }.distinctUntilChanged()
+  }
+  val playback by states.collectAsState(controller.state.value.forMessage(message))
   val toggle = { controller.toggle(message, text) }
   Row(modifier.clip(CircleShape).background(Fast.colors.groupedCard), verticalAlignment = Alignment.CenterVertically) {
     when (playback) {
