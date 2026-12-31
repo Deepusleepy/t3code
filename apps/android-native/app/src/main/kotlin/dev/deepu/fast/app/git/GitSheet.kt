@@ -34,7 +34,7 @@ fun GitSheet(store: GitStore, visible: Boolean, onDismissRequest: () -> Unit) {
   FastSheet(visible, onDismissRequest) {
     key(store) {
       val state by store.state.collectAsState()
-      GitContent(state, store::refresh, store::search, store::more, store::submit, onDismissRequest)
+      GitContent(state, store::refresh, store::search, store::more, store::submit, onDismissRequest, store::editDraft)
     }
   }
 }
@@ -47,44 +47,27 @@ internal fun GitContent(
   more: () -> Unit,
   submit: (GitAction, String?) -> Unit,
   dismiss: () -> Unit,
+  editDraft: (GitStatus, (GitDraft) -> GitDraft) -> Unit,
 ) {
   val status = state.status
   val branch = status?.branch
   val colors = Fast.colors
-  var lastBranch by rememberSaveable { mutableStateOf(branch) }
-  var lastRoot by rememberSaveable { mutableStateOf(status?.root) }
-  val draftBranch = if (status == null) lastBranch else branch
-  val draftRoot = if (status == null) lastRoot else status.root
-  if (status != null && (lastBranch != branch || lastRoot != status.root)) SideEffect {
-    lastBranch = branch
-    lastRoot = status.root
-  }
-  var message by rememberSaveable(draftBranch, draftRoot) { mutableStateOf("") }
   var creating by rememberSaveable { mutableStateOf(false) }
   var name by rememberSaveable { mutableStateOf("") }
-  var excluded by rememberSaveable(draftBranch, draftRoot) { mutableStateOf(linkedSetOf<String>()) }
+  val draft = state.draft
+  val message = draft.message
+  val excluded = draft.excluded
   val files = status?.files.orEmpty()
-  val selectedFiles = remember(files, excluded) { files.toSet() - excluded }
-  val paths = when {
-    files.isEmpty() && excluded.isNotEmpty() -> emptySet()
-    selectedFiles.size == files.size -> null
-    else -> selectedFiles
-  }
+  val paths = remember(files, excluded) { draft.paths(files) }
+  val selectedCount = paths?.size ?: files.size
   var pending by remember(status) { mutableStateOf<GitAction?>(null) }
   val ready = state.ready && pending == null
   val switch = ready && state.canSwitch
   val canCommit = ready && branch != null && status.dirty && status.accepts(paths) && validCommitMessage(message)
   LaunchedEffect(state.result) {
-    when (state.result?.operation) {
-      GitOperation.Commit, GitOperation.CommitPush -> {
-        message = ""
-        excluded = linkedSetOf()
-      }
-      GitOperation.Create -> {
-        creating = false
-        name = ""
-      }
-      else -> Unit
+    if (state.result?.operation == GitOperation.Create) {
+      creating = false
+      name = ""
     }
   }
   fun confirm(action: GitAction) {
@@ -116,7 +99,7 @@ internal fun GitContent(
           pushing -> "Commit and push"
           else -> "Commit"
         }
-        val count = commit?.let { it.paths?.size ?: files.size.takeIf { size -> size > 0 } ?: status.changedFiles }
+        val count = commit?.let { it.paths?.size ?: files.size }
         val selection = when (count) {
           null -> ""
           1 -> " 1 file"
@@ -170,16 +153,20 @@ internal fun GitContent(
       if (state.canWrite && status.dirty && branch != null && files.isNotEmpty()) {
         item("selection", "selection") {
           Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt("${selectedFiles.size} of ${files.size} for commit", Fast.type.footnoteMedium, colors.foreground, Modifier.weight(1f))
-            if (selectedFiles.size < files.size) Action("Select all", ready) { excluded = linkedSetOf() }
-            if (selectedFiles.isNotEmpty()) Action("Clear all", ready) { excluded = LinkedHashSet(files) }
+            Txt("$selectedCount of ${files.size} for commit", Fast.type.footnoteMedium, colors.foreground, Modifier.weight(1f))
+            if (selectedCount < files.size) Action("Select all", ready) {
+              editDraft(status) { it.copy(excluded = it.excluded - files.toSet()) }
+            }
+            if (selectedCount > 0) Action("Clear all", ready) {
+              editDraft(status) { it.copy(excluded = it.excluded + files) }
+            }
           }
         }
         items(files, key = { "file:$it" }, contentType = { "file" }) { path ->
-          val included = path in selectedFiles
+          val included = path !in excluded
           Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .toggleable(included, interactionSource = null, indication = FastPress, enabled = ready, role = Role.Checkbox) { checked ->
-              excluded = LinkedHashSet(excluded).apply { if (checked) remove(path) else add(path) }
+              editDraft(status) { it.copy(excluded = if (checked) it.excluded - path else it.excluded + path) }
             }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt(path, Fast.type.footnote, colors.foreground, Modifier.weight(1f))
             if (included) Icon(Glyphs.CheckCircle, colors.primaryText, 20.dp)
@@ -188,12 +175,12 @@ internal fun GitContent(
       }
       if (state.canWrite && status.dirty && branch != null) item("commit", contentType = "commit") {
         GroupedCard(Modifier.padding(top = 16.dp), header = GitWords.quickCommit) {
-          Field(GitWords.message, message, ready, multiline = true) { message = it }
+          Field(GitWords.message, message, ready, multiline = true) { text -> editDraft(status) { it.copy(message = text) } }
           val invalid = message.isNotBlank() && !validCommitMessage(message)
           val scope = when {
+            files.isEmpty() -> "Refresh to review your file selection before committing."
             invalid -> GitWords.invalidMessage
             paths == null -> GitWords.commitScope
-            files.isEmpty() -> "Refresh to review your file selection before committing."
             else -> "Stages only selected files when you commit."
           }
           Txt(scope, Fast.type.footnote,

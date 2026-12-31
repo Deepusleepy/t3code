@@ -104,7 +104,7 @@ private class HostFeed<T>(
 
   fun mutate(
     owner: Owner, tag: String, payload: String, apply: (T, String) -> T,
-    refused: () -> Unit = {}, done: () -> Unit,
+    done: () -> Unit,
   ) {
     val page = pages.value[owner] ?: return
     if (!page.writable || page.data == null) return
@@ -119,7 +119,6 @@ private class HostFeed<T>(
         }
       } catch (failure: Exception) {
         ensureActive()
-        if (failure is RequestRefused) refused()
         val message = failure.description()
         patch(owner) { it.copy(busy = false, actionError = message) }
         return@launch
@@ -156,19 +155,19 @@ class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, 
   }
 
   private fun change(
-    owner: Owner, method: String, input: String, id: String?, refused: () -> Unit = {}, done: () -> Unit,
+    owner: Owner, method: String, input: String, id: String?, done: () -> Unit,
   ) {
     feed.mutate(owner, "scheduledTasks.$method", input, { list, text ->
       val task = taskReply(text)
       require(id == null || task.id == id)
       val existing = list.tasks.firstOrNull { it.id == task.id }
-      if (method == "runNow" && existing?.runCount != null && task.runCount == null) throw WireFault("Missing run history")
+      if (method == "runNow" && task.runCount == null) throw WireFault("Missing run history")
       when {
         existing == null && id == null -> list.copy(tasks = listOf(task) + list.tasks)
         existing == null || existing.updatedAt > task.updatedAt -> list
         else -> list.copy(tasks = list.tasks.map { if (it.id == task.id) task else it })
       }
-    }, refused, done)
+    }, done)
   }
 
   fun save(owner: Owner, draft: TaskDraft, original: ScheduledTask? = null, done: () -> Unit = {}) {
@@ -202,7 +201,7 @@ class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, 
       if (pendingRuns.compareAndSet(pending, pending + (key to check))) break
     }
     fun clear() = pendingRuns.update { if (it[key] === check) it - key else it }
-    change(owner, "runNow", json("id" to quote(id)), id, ::clear, ::clear)
+    change(owner, "runNow", json("id" to quote(id)), id, ::clear)
     return null
   }
 

@@ -157,6 +157,18 @@ class UsageAggregatorTest {
     assertEquals(creditMessage(Outcome.Unconfirmed), creditMessage(Outcome.Unreadable("invalid")))
   }
 
+  @Test fun failedLimitsRefreshAndGenericRedemptionErrorsMayFollowASuccessfulReset() {
+    val failures = listOf(
+      Outcome.Refused("ProviderSetupError", "The reset was applied, but Codex could not confirm the new limits. Refresh to check."),
+      Outcome.Refused("ProviderSetupError", null),
+      Outcome.Refused("Unknown", "Request failed"),
+    )
+    for (failure in failures) {
+      assertContains(creditMessage(failure), "Check limits before retrying")
+      assertFalse("refused" in creditMessage(failure))
+    }
+  }
+
   @Test fun staleAccessPromptsCannotReplaceAnotherDevicesDecision() {
     val access = UsageAction.Access("main", "codex", true)
     for (answer in listOf("allowed", "denied")) {

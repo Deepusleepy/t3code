@@ -74,12 +74,17 @@ internal fun creditResult(reader: JsonReader): String {
 
 private val redeemCredit = Rpc<String, String>("provider.consumeResetCredit", { payload, out -> out.append(payload) }, ::creditResult)
 
+private const val UNCONFIRMED_RESET = "The host didn’t confirm the reset. Check limits before retrying."
+
 internal fun creditMessage(result: Outcome<String>) = when (result) {
   is Outcome.Ok -> result.value
-  is Outcome.Refused -> "The host refused the reset credit request."
+  is Outcome.Refused -> when (result.tag) {
+    "Denied", "Unsupported" -> "The host refused the reset credit request."
+    else -> UNCONFIRMED_RESET
+  }
   Outcome.NotPermitted -> "You don’t have permission to use this credit."
   Outcome.Offline -> "The host is offline. No credit request was sent."
-  Outcome.Unconfirmed, is Outcome.Unreadable -> "The host didn’t confirm the reset. Check usage before retrying."
+  Outcome.Unconfirmed, is Outcome.Unreadable -> UNCONFIRMED_RESET
 }
 
 fun T3Core.usageActions(env: EnvironmentId, identity: SessionIdentity): (suspend (UsageAction) -> String)? {
@@ -121,7 +126,7 @@ fun T3Core.usageActions(env: EnvironmentId, identity: SessionIdentity): (suspend
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (_: Exception) {
-      "The host didn’t confirm the change. Check usage before retrying."
+      if (action is UsageAction.Redeem) UNCONFIRMED_RESET else "The host didn’t confirm the change. Check usage before retrying."
     }
   }
 }

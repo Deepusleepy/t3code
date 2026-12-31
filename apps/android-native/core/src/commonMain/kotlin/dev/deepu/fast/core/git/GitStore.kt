@@ -51,6 +51,9 @@ private const val UNCERTAIN = "The host did not confirm the previous Git action.
 private const val BRANCH_CHANGED = "The branch changed. Check the current branch."
 private class Unconfirmed : Exception(UNCERTAIN)
 private typealias CheckoutKey = Pair<EnvironmentId, String>
+private data class DraftKey(val workspace: Workspace, val root: String, val branch: String?)
+private const val MAX_DRAFTS = 16
+private val drafts = MutableStateFlow(emptyMap<DraftKey, GitDraft>())
 private val writes = MutableStateFlow(emptySet<CheckoutKey>())
 private val unconfirmed = MutableStateFlow(emptySet<CheckoutKey>())
 private val observers = MutableStateFlow(emptySet<GitStore>())
@@ -81,6 +84,26 @@ class GitStore internal constructor(
   private var listing: Job? = null
 
   private fun checkout(status: GitStatus? = state.value.status) = workspace.environment to (status?.root ?: workspace.root)
+
+  private fun draftKey(status: GitStatus) = DraftKey(workspace, status.root ?: workspace.root, status.branch)
+
+  private fun draftFor(status: GitStatus): GitDraft {
+    val saved = drafts.value
+    return saved[draftKey(status)] ?: if (saved.size < MAX_DRAFTS) GitDraft() else GitDraft(excluded = status.files.toSet())
+  }
+
+  fun editDraft(status: GitStatus, change: (GitDraft) -> GitDraft) {
+    if (state.value.status != status) return
+    val key = draftKey(status)
+    val savedDrafts = drafts.updateAndGet { saved ->
+      val draft = change(saved[key] ?: state.value.draft)
+      val remaining = saved - key
+      if (draft == GitDraft() && saved.size < MAX_DRAFTS) return@updateAndGet remaining
+      val bounded = if (remaining.size < MAX_DRAFTS) remaining else remaining - remaining.keys.first()
+      bounded + (key to draft)
+    }
+    model.update { if (it.status == status) it.copy(draft = savedDrafts[key] ?: GitDraft()) else it }
+  }
 
   private fun invalidate(key: CheckoutKey) {
     if (checkout() != key) return
@@ -123,7 +146,7 @@ class GitStore internal constructor(
         val warning = UNCERTAIN.takeIf { checkout(status) in unconfirmed.value }
         model.update {
           val error = it.error?.takeUnless { message -> message == UNCERTAIN } ?: warning
-          it.copy(status = status, refreshing = false, canWrite = write, canSwitch = write && allowed(OPERATE), error = error)
+          it.copy(status = status, draft = draftFor(status), refreshing = false, canWrite = write, canSwitch = write && allowed(OPERATE), error = error)
         }
       } catch (e: Exception) {
         val error = e.problem()
@@ -174,7 +197,8 @@ class GitStore internal constructor(
       action is GitAction.Create && !validBranchName(action.name) -> "Enter a valid branch name."
       action is GitAction.Checkout && (action.branch.current || action.branch !in before.branches || action.branch.worktree != null) -> "Branch is unavailable."
       action is GitAction.Commit && action.message != null && !validCommitMessage(action.message) -> "Enter a commit message of up to 10,000 characters."
-      action is GitAction.Commit && !status.accepts(action.paths) -> "Review the selected files before committing."
+      action is GitAction.Commit && (!status.accepts(action.paths) ||
+        (action.paths ?: status.files).any { it in before.draft.excluded }) -> "Review the selected files before committing."
       action is GitAction.Commit && !status.dirty -> "No changes to commit."
       action is GitAction.Checkout || action is GitAction.Create -> if (!before.canSwitch) "Branch changes are not permitted." else null
       expectedBranch == null -> "Switch to a branch first."
@@ -201,13 +225,16 @@ class GitStore internal constructor(
         if (!latest.isRepo || checkout(latest) != key || latest.branch != expectedBranch) error(BRANCH_CHANGED)
         if ((action is GitAction.Commit || action == GitAction.Push) && latest.guarded && !status.guarded) error(BRANCH_CHANGED)
         if (action is GitAction.Commit) {
-          val filesChanged = action.paths == null && status.files.isNotEmpty() && latest.files.toSet() != status.files.toSet()
+          val filesChanged = action.paths == null && latest.files.toSet() != status.files.toSet()
           if (filesChanged || !latest.dirty || !latest.accepts(action.paths)) {
             error("Changes were updated. Review the files before committing.")
           }
         }
         dispatched = true
         val result = connection.run(action, expectedBranch)
+        if (action is GitAction.Commit) editDraft(status) {
+          if (it == before.draft) it.copy(message = "") else it
+        }
         unconfirmed.update { it - key }
         model.update { it.copy(result = result, query = if (action is GitAction.Create) "" else it.query) }
       } catch (e: Exception) {
