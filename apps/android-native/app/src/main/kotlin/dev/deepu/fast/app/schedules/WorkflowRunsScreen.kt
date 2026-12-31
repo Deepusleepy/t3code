@@ -1,0 +1,184 @@
+package dev.deepu.fast.app.schedules
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.core.schedules.*
+
+@Composable
+fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
+  LifecycleStartEffect(store) {
+    store.open()
+    onStopOrDispose { store.exit() }
+  }
+  val pages by store.state.collectAsState()
+  val selected by store.selected.collectAsState()
+  var filter by remember(store) { mutableStateOf<RunFilter?>(null) }
+  val tab = filter ?: when {
+    pages.values.any { it.data?.needsInput?.isNotEmpty() == true } -> RunFilter.NeedsInput
+    pages.values.any { it.data?.runs?.any { run -> run.active } == true } -> RunFilter.Running
+    else -> RunFilter.All
+  }
+  val rows = remember(pages, tab) { pages.rows(tab) }
+  val view = selected
+  val page = pages[view?.owner]
+  Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding()) {
+    if (view != null && page != null) {
+      key(view.owner, view.id) { RunTimeline(store, page, view) }
+    } else {
+      AppBar("Workflow runs", null, onBack) {
+        IconButton(Glyphs.Refresh, "Refresh", store::refresh)
+      }
+      Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Segments(listOf("Needs Input", "Running", "All"), tab.ordinal) { filter = RunFilter.entries[it] }
+      }
+      key(tab) {
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          hostStatus(pages.values, rows.isEmpty(), when (tab) {
+            RunFilter.NeedsInput -> "No runs need your input."
+            RunFilter.Running -> "Nothing is running."
+            RunFilter.All -> "No workflow runs yet."
+          })
+          items(rows, key = { it.owner.gen.toString() + "/" + it.owner.env.value.length + "/" + it.owner.env.value + it.run.id }) { row ->
+            val host = pages.getValue(row.owner).host
+            val run = row.run
+            GroupedCard {
+              Column(Modifier.fillMaxWidth().tap { store.select(row.owner, run.id) }.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Txt(host.label + " · " + run.workflow, Fast.type.label, Fast.colors.foregroundMuted, Modifier.weight(1f), 1)
+                  Dot(if (row.needsInput || run.active) Fast.colors.primaryText else Fast.colors.foregroundMuted, 7.dp)
+                  Txt(if (row.needsInput && run.status != "paused") "Needs input" else run.status.replaceFirstChar { it.uppercase() },
+                    Fast.type.labelMedium, Fast.colors.foreground)
+                }
+                Txt(run.title.ifBlank { run.workflow }, Fast.type.bodyBold, Fast.colors.foreground, maxLines = 2)
+                (run.detail ?: run.subject ?: run.progress)?.let {
+                  Txt(it, Fast.type.footnote, Fast.colors.foregroundMuted, maxLines = 2)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view: RunView) {
+  BackHandler { store.dismiss() }
+  val detail = view.detail
+  val live = page.data?.runs?.find { it.id == view.id }
+  val run = live ?: detail?.run
+  val questions = if (live == null) detail?.questions.orEmpty() else page.data?.questions.orEmpty().filter { it.runId == view.id }
+  val children = (page.data?.runs.orEmpty().filter { it.parent == view.id } + detail?.children.orEmpty()).distinctBy { it.id }
+  var answering by remember { mutableStateOf<Question?>(null) }
+  var cancelling by remember { mutableStateOf(false) }
+  val transcript by store.transcript.collectAsState()
+  AppBar(run?.workflow ?: "Workflow", page.host.label, store::dismiss) {
+    IconButton(Glyphs.Refresh, "Refresh", store::refresh)
+  }
+  LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (view.loading) SteppedShimmer("Loading steps…", Fast.type.footnoteMedium)
+        Warning(view.problem ?: page.actionError ?: page.problem)
+        if (run != null) {
+          Txt(run.title, Fast.type.titleBold, Fast.colors.foreground)
+          Txt(listOfNotNull(run.status.replaceFirstChar { it.uppercase() }, run.detail).joinToString(" · "),
+            Fast.type.body, Fast.colors.foregroundMuted)
+          if (run.retired) Warning("This workflow version is unavailable.")
+        }
+      }
+    }
+    items(questions, key = { "question/" + it.name }) { question ->
+      GroupedCard {
+        GroupedRow(question.title, subtitle = "Answer question", onClick = { answering = question })
+      }
+    }
+    if (run?.active == true) item {
+      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (run.status == "paused" && !run.retired) {
+          FastButton("Resume", ButtonTone.Primary, { store.resume(view) }, Modifier.heightIn(min = 48.dp), page.writable)
+        }
+        Action("Cancel run", enabled = page.writable, danger = true) { cancelling = true }
+      }
+    }
+    items(children, key = { "child/" + it.id }) { child ->
+      GroupedCard { GroupedRow(child.title, subtitle = child.status, onClick = { store.select(view.owner, child.id) }) }
+    }
+    if (detail != null) {
+      item { Txt("Steps", Fast.type.headlineBold, Fast.colors.foreground) }
+      itemsIndexed(detail.steps, key = { index, step -> "step/$index/" + step.name }) { index, step ->
+        GroupedCard {
+          Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Icon(if (step.status == "completed") Glyphs.CheckCircle else Glyphs.Clock, Fast.colors.primaryText, 18.dp)
+              Txt("${index + 1} · " + step.name, Fast.type.bodyMedium, Fast.colors.foreground, Modifier.weight(1f))
+            }
+            Txt(listOfNotNull(step.kind, step.status, if (step.attempts > 1) "${step.attempts} attempts" else null).joinToString(" · "),
+              Fast.type.footnote, Fast.colors.foregroundMuted)
+            step.detail?.let { Txt(it, Fast.type.footnote, Fast.colors.foreground) }
+            step.output?.let { Txt(it.take(8192), Fast.type.footnote, Fast.colors.foreground) }
+            if (step.thread != null) Action("View transcript") { store.showTranscript(step) }
+          }
+        }
+      }
+    }
+  }
+  answering?.takeIf { it in questions }?.let { question ->
+    var choice by remember(question) { mutableStateOf<AnswerChoice?>(null) }
+    var reason by remember(question) { mutableStateOf("") }
+    FormSheet("Answer question", { answering = null }) {
+      Txt(question.title, Fast.type.bodyBold, Fast.colors.foreground)
+      question.body?.let { Txt(it, Fast.type.body, Fast.colors.foreground) }
+      GroupedCard {
+        question.choices.forEach { option ->
+          GroupedRow(option.value, subtitle = option.description, onClick = { choice = option }, trailing = {
+            if (option == choice) Icon(Glyphs.Check, Fast.colors.primaryText, 20.dp)
+          })
+        }
+      }
+      val picked = choice
+      if (question.choices.isEmpty()) Warning("No choices available.")
+      Input(if (picked?.requireReason == true) "Rationale required" else "Rationale (optional)", reason, false) { reason = it }
+      Warning(page.actionError)
+      FastButton("Send answer", ButtonTone.Primary, {
+        if (picked != null) store.answer(view, question, picked, reason) { answering = null }
+      }, Modifier.fillMaxWidth().heightIn(min = 48.dp), page.writable && picked != null && (!picked.requireReason || reason.isNotBlank()))
+    }
+  }
+  if (cancelling && run?.active == true) {
+    FormSheet("Cancel workflow?", { cancelling = false }) {
+      Txt("This stops “" + run.title + "” and its agents.", Fast.type.body, Fast.colors.foreground)
+      Warning(page.actionError)
+      FastButton("Cancel run and agents", ButtonTone.Danger, { store.cancel(view) { cancelling = false } },
+        Modifier.fillMaxWidth().heightIn(min = 48.dp), page.writable)
+    }
+  }
+  transcript?.let { log ->
+    FastSheet(true, store::closeTranscript) {
+      Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Txt("Step transcript", Fast.type.headlineBold, Fast.colors.foreground, Modifier.weight(1f))
+        Action("Close", onClick = store::closeTranscript)
+      }
+      LazyColumn(reverseLayout = true, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (log.problem != null) item { Warning(log.problem) }
+        else if (log.lines.isEmpty()) item { Txt("No messages yet.", Fast.type.body, Fast.colors.foregroundMuted) }
+        items(log.lines.asReversed()) { Txt(it, Fast.type.body, Fast.colors.foreground) }
+      }
+    }
+  }
+}
