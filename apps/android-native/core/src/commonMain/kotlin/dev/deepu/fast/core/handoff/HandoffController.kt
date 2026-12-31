@@ -75,12 +75,11 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
         HandoffState.Failed(host.blocked() ?: "The destination changed. Check the available computers again.")
       } else {
         val move = StartMove(thread, environmentId, folder.id)
-        when (val reply = host.call(HandoffCodec.start, move, ::eligible)) {
-          is Outcome.Ok -> if (reply.value.environmentId == environmentId) reply.value.state else status() ?: unconfirmed()
-          else -> status() ?: reply.failure()
-        }
+        val reply = host.call(HandoffCodec.start, move, ::eligible)
+        val started = (reply as? Outcome.Ok)?.value?.takeIf { it.environmentId == environmentId }?.state
+        requestedMove = (started as? HandoffState.Move)?.let { it.id to environmentId }
+        started ?: status() ?: reply.failure()
       }
-      requestedMove = (result as? HandoffState.Move)?.let { it.id to environmentId }
       publish(starting, result)
     }
   }

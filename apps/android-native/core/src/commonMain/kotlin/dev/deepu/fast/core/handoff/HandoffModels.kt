@@ -61,22 +61,28 @@ internal fun HandoffOption.target(
   if (reason != null && !selectionRequired) return unavailable(reason)
 
   val folders = choices.associateByTo(linkedMapOf()) { it.id }
-  val matches = mutableListOf<ProjectCheckout>()
+  val checkouts = mutableMapOf<ProjectId, ProjectCheckout>()
   for (project in projects) {
     val checkout = project.checkout(environmentId, scratchRoot)
     if (checkout.isScratch || checkout.archived) continue
-    if (project.id !in folders) {
-      folders[project.id] = HandoffFolder(project.id, project.title, project.workspaceRoot, project.id == projectId)
+    val folder = folders.getOrPut(project.id) {
+      HandoffFolder(project.id, project.title, project.workspaceRoot, project.id == projectId)
     }
-    if (source.canonicalKey != null && checkout.canonicalKey == source.canonicalKey) matches += checkout
+    if (folder.path == project.workspaceRoot && checkout.canonicalKey != null && checkout.relativeFolder != null) {
+      checkouts[project.id] = checkout
+    }
   }
   if (projectId != null && projectId !in folders) {
     folders[projectId] = HandoffFolder(projectId, "Repository on $label", projectId.value, fromPeer = true)
   }
   if (folders.isEmpty()) return unavailable(reason ?: "Add a project on this computer first.")
 
-  val match = matches.singleOrNull {
-    source.relativeFolder != null && source.relativeFolder.equals(it.relativeFolder, ignoreCase = source.windows || it.windows)
-  } ?: matches.singleOrNull()?.takeIf { candidate -> choices.all { it.id == candidate.ref.projectId } }
-  return HandoffTarget(environmentId, label, folders.values.toList(), projectId ?: match?.ref?.projectId, reason = reason)
+  val suggested = when {
+    projectId != null && !selectionRequired && choices.all { it.id == projectId } -> projectId
+    source.relativeFolder == null || checkouts.size != folders.size -> null
+    else -> checkouts.values.singleOrNull {
+      it.canonicalKey == source.canonicalKey && source.relativeFolder.equals(it.relativeFolder, ignoreCase = source.windows || it.windows)
+    }?.ref?.projectId
+  }
+  return HandoffTarget(environmentId, label, folders.values.toList(), suggested, reason = reason)
 }

@@ -136,8 +136,20 @@ class HandoffTest {
     assertTrue(assertIs<HandoffState.Departing>(controller.state.value).confirming)
     host.status = projection(moved)
     testScheduler.advanceUntilIdle()
-    assertEquals(listOf(assertIs<HandoffState.Moved>(controller.state.value).destination), host.adoptions)
+    assertIs<HandoffState.Moved>(controller.state.value)
+    assertTrue(host.adoptions.isEmpty())
     assertEquals(1, host.requests.count { it.first == "threadHandoff.start" })
+  }
+
+  @Test fun refusedStartDoesNotAdoptAnotherClientsMoveToTheSameComputer() = runTest {
+    val host = Host().apply { result = Outcome.Refused("ThreadHandoffError", "Already moving") }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    host.status = projection(moved)
+    controller.move(there, web)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Moved>(controller.state.value)
+    assertTrue(host.adoptions.isEmpty())
   }
 
   @Test fun refreshReplacesThePollWithoutAdoptingAnotherMove() = runTest {
@@ -197,19 +209,29 @@ class HandoffTest {
   }
 
   @Test fun ambiguousCheckoutsNeedAnExplicitChoice() {
-    val option = HandoffCodec.options.read(JsonReader(options)).single()
+    val option = HandoffCodec.options.read(JsonReader(options)).single().copy(choices = emptyList())
     val other = project("other", "D:/repo/other")
     for (folders in listOf(listOf(projects.first(), other), listOf(projects.last(), project("second", "E:/repo/web", "E:/repo")))) {
       assertNull(option.target(source, folders, null).suggested)
     }
   }
 
-  @Test fun matchesTheSubfolderAcrossPlatformsAndSendsOnlyTheChosenOverrideOnce() = runTest {
+  @Test fun onlyCompleteCheckoutsCanEstablishAUniqueSubfolderMatch() {
+    val peer = HandoffCodec.options.read(JsonReader(options)).single()
+    val option = peer.copy(choices = peer.choices + HandoffFolder(web, "Web", "D:/repo/WEB"))
+    val extra = project("extra", "/other", "/")
+    assertNull(option.target(source, projects, null).suggested)
+    assertNull(option.target(source, projects + extra.copy(repositoryIdentity = null), null).suggested)
+    assertNull(option.target(source, projects + project("extra", "/other"), null).suggested)
+    assertEquals(web, option.target(source, projects + extra, null).suggested)
+  }
+
+  @Test fun incompleteChoicesRequireAnExplicitFolderAndSendOnlyTheChosenOverrideOnce() = runTest {
     val host = Host()
     val controller = HandoffController(this, host)
     testScheduler.runCurrent()
     val target = assertIs<HandoffState.Choosing>(controller.state.value).targets.single()
-    assertEquals(web, target.suggested)
+    assertNull(target.suggested)
     assertEquals(setOf("web", "api", "extra"), target.folders.map { it.id.value }.toSet())
     controller.move(here.environmentId, web)
     controller.move(there, ProjectId("foreign"))
