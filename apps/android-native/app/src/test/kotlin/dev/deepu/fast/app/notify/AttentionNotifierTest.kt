@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.MainActivity
 import dev.deepu.fast.core.EnvironmentId
@@ -24,6 +25,7 @@ import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.present.WaitingSignal
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -35,6 +37,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowNotificationManager
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -43,16 +48,25 @@ class AttentionNotifierTest {
   private val app get() = RuntimeEnvironment.getApplication()
   private val manager get() = checkNotNull(app.getSystemService(NotificationManager::class.java))
   private val posted get() = manager.activeNotifications.map { it.notification }
-  private val rows = MutableStateFlow(emptyList<ThreadListRow>())
   private val active = MutableStateFlow<ThreadRef?>(null)
   private val mode = MutableStateFlow(NotificationMode.All)
   private val mac = ThreadRef(EnvironmentId("mac"), ThreadId("same"))
   private val msi = ThreadRef(EnvironmentId("msi"), mac.threadId)
 
+  private val rows = MutableStateFlow(listOf(idle(mac), idle(msi)))
+  private val snapshots = rows.map { items ->
+    AttentionSnapshot(items.filter { it.attention != null }, items.mapTo(mutableSetOf()) { it.ref.environmentId }) { ref ->
+      items.any { row ->
+        row.ref == ref && row.onHost && (row.attention as? Attention.Waiting)?.signals.orEmpty().none { it.guestCount > 0 }
+      }
+    }
+  }
+  private val history get() = app.getSharedPreferences("notification_history", Application.MODE_PRIVATE)
+
   private fun TestScope.start() = backgroundScope.launch {
     if (Build.VERSION.SDK_INT >= 33) shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-    AttentionNotifier(app).observe(rows, active, mode)
-  }
+    AttentionNotifier(app).observe(snapshots, active, mode)
+  }.also { runCurrent() }
 
   private fun TestScope.show(vararg items: ThreadListRow) {
     rows.value = items.toList()
@@ -82,12 +96,184 @@ class AttentionNotifierTest {
     attention = Attention.Result(null, Timestamp(at), failed),
   )
 
+  private fun idle(ref: ThreadRef) = result(ref).copy(attention = null, unread = false, status = RowStatus.Idle)
+
   private fun request(ref: ThreadRef, id: String, kind: RequestKind = RequestKind.Command) =
     WaitingSignal(ref, PendingRequest(RuntimeRequestId(id), kind, Timestamp(2)), Timestamp(2))
 
   private fun waiting(vararg signals: WaitingSignal) = result(mac).copy(attention = Attention.Waiting(signals.toList()))
 
   private fun Notification.target() = LaunchRequest.from(shadowOf(contentIntent).savedIntent, 1).thread
+
+  @Test
+  fun launchAndLateHostBacklogsSeedHistoryWithoutHidingLaterEvents() = runTest {
+    val cached = waiting(request(mac, "old"))
+    rows.value = listOf(cached)
+    start()
+    assertTrue(posted.isEmpty())
+    show(cached, result(msi))
+    assertTrue(posted.isEmpty())
+    show(waiting(request(mac, "live")), result(msi, 2))
+    assertEquals(setOf(mac, msi), posted.map { it.target() }.toSet())
+    show()
+    show(cached, result(msi))
+    assertTrue(posted.isEmpty())
+  }
+
+  @Test
+  fun aRestartRetainsMatchingPostsAndClearsStaleOnesWithoutAnnouncingBacklog() = runTest {
+    val job = start()
+    show(result(mac), result(msi))
+    job.cancel()
+    rows.value = listOf(result(mac), result(msi, 2))
+    start()
+    assertEquals(mac, posted.single().target())
+    show(result(mac), result(msi, 3))
+    assertEquals(2, posted.size)
+  }
+
+  @Test
+  fun emptyLaunchThenFirstPairingSeedsOnlyTheInitialSnapshot() = runTest {
+    rows.value = emptyList()
+    start()
+    show(result(mac), waiting(request(mac.copy(threadId = ThreadId("child")), "old")))
+    assertTrue(posted.isEmpty())
+    show(result(mac, 2))
+    assertEquals(mac, posted.single().target())
+  }
+
+  @Test
+  fun aGuestWaitSurvivesCountChangesAndRearmsOnlyOnConfirmedZero() = runTest {
+    fun guests(count: Int) = waiting(WaitingSignal(mac, null, Timestamp.None, guestCount = count))
+    start()
+    show(guests(1))
+    val first = posted.single().extras.getString("notification_event")
+    show(guests(2))
+    assertEquals(first, posted.single().extras.getString("notification_event"))
+    show(guests(1))
+    assertEquals(first, posted.single().extras.getString("notification_event"))
+    show(idle(mac))
+    assertTrue(posted.isEmpty())
+    show(guests(1))
+    assertEquals(mac, posted.single().target())
+    manager.cancelAll()
+    show()
+    show(guests(1))
+    assertTrue(posted.isEmpty())
+  }
+
+  @Test
+  fun aGuestWaitThatClearedWhileStoppedCanAlertAgain() = runTest {
+    val guests = waiting(WaitingSignal(mac, null, Timestamp.None, guestCount = 1))
+    val job = start()
+    show(guests)
+    job.cancel()
+    rows.value = listOf(idle(mac))
+    start()
+    assertTrue(posted.isEmpty())
+    show(guests)
+    assertEquals(mac, posted.single().target())
+  }
+
+  @Test
+  fun blockingApprovalOutranksANonBlockingQuestionEvenIfItArrivesLater() = runTest {
+    val approval = request(mac, "approval")
+    val question = request(mac, "question", RequestKind.UserInput)
+    val optional = question.copy(request = question.request!!.copy(blocking = false))
+    start()
+    show(waiting(approval, optional))
+    assertEquals("Approval needed", posted.single().extras.getString(Notification.EXTRA_TEXT))
+    show(waiting(approval, optional.copy(request = optional.request!!.copy(id = RuntimeRequestId("next")))))
+    assertEquals("Approval needed", posted.single().extras.getString(Notification.EXTRA_TEXT))
+  }
+
+  @Test
+  fun resolvingTheSelectedSignalRestoresTheOlderPendingOneSilentlyUnlessDismissed() = runTest {
+    val approval = request(mac, "approval")
+    val question = request(mac, "question", RequestKind.UserInput)
+    start()
+    show(waiting(approval))
+    show(waiting(approval, question))
+    assertEquals("Question waiting", posted.single().extras.getString(Notification.EXTRA_TEXT))
+    show(waiting(approval))
+    assertEquals("Approval needed", posted.single().extras.getString(Notification.EXTRA_TEXT))
+    assertTrue(posted.single().flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+    show(waiting(approval, request(mac, "another")))
+    manager.cancelAll()
+    show(waiting(approval))
+    assertTrue(posted.isEmpty())
+  }
+
+  @Test
+  fun historyEvictsOldestInactiveEntriesAndPreservesLiveRequests() = runTest {
+    mode.value = NotificationMode.Off
+    start()
+    val held = waiting(request(mac, "held"))
+    show(held)
+    val kept = history.all.keys.single()
+    val results = List(511) { result(msi.copy(threadId = ThreadId("t$it")), 100L + it) }
+    show(held, *results.toTypedArray())
+    show(held, result(msi, 700))
+    assertEquals(512, history.all.size)
+    assertTrue(history.contains(kept))
+    assertFalse(history.all.containsValue(100L))
+    assertTrue(history.all.containsValue(700L))
+    mode.value = NotificationMode.All
+    show(held, result(msi, 700))
+    assertTrue(posted.isEmpty())
+    show(held, results.first())
+    assertEquals(results.first().ref, posted.single().target())
+  }
+
+  @Test
+  fun anOversizedActiveSnapshotStaysQuietAndDoesNotExceedTheHistoryBudget() = runTest {
+    val backlog = List(520) { result(mac.copy(threadId = ThreadId("active$it")), 100L + it) }
+    rows.value = backlog
+    start()
+    assertEquals(512, history.all.size)
+    show(*backlog.reversed().toTypedArray())
+    assertTrue(posted.isEmpty())
+    show(backlog.last(), backlog.first())
+    assertTrue(posted.isEmpty())
+    show(backlog.last().copy(attention = Attention.Result(null, Timestamp(900), false)))
+    assertEquals(backlog.last().ref, posted.single().target())
+  }
+
+  @Test
+  fun malformedHistoryDoesNotEndObservation() = runTest {
+    history.edit().putString("broken", "bad").apply()
+    start()
+    show(result(mac))
+    assertEquals(mac, posted.single().target())
+    assertFalse(history.contains("broken"))
+  }
+
+  @Test
+  @Config(shadows = [NotificationProbe::class])
+  fun aPermissionRaceDoesNotStopLaterDelivery() = runTest {
+    start()
+    val probe = shadowOf(manager) as NotificationProbe
+    probe.reject = true
+    show(result(mac))
+    probe.reject = false
+    show(result(msi))
+    assertEquals(msi, posted.single().target())
+  }
+
+  @Test
+  @Config(shadows = [NotificationProbe::class])
+  fun offCancelsOnceAndSkipsFurtherNotificationQueries() = runTest {
+    start()
+    show(result(mac))
+    mode.value = NotificationMode.Off
+    runCurrent()
+    assertTrue(posted.isEmpty())
+    val probe = shadowOf(manager) as NotificationProbe
+    val queries = probe.queries
+    show(result(msi))
+    show(result(mac, 2))
+    assertEquals(queries, probe.queries)
+  }
 
   @Test
   fun channelsAndPermissionAreIndependentOfSettings() = runTest {
@@ -176,7 +362,8 @@ class AttentionNotifierTest {
     prefs.setMode(NotificationMode.All)
     assertEquals(NotificationMode.All, NotificationPrefs(app).mode.value)
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-    backgroundScope.launch { AttentionNotifier(app).observe(rows, active, prefs.mode) }
+    backgroundScope.launch { AttentionNotifier(app).observe(snapshots, active, prefs.mode) }
+    runCurrent()
     show(result(mac), result(msi, failed = true))
     assertEquals(2, posted.size)
     prefs.setMode(NotificationMode.NeedsAttentionOnly)
@@ -239,5 +426,23 @@ class AttentionNotifierTest {
     assertEquals("deepufast://threads/a%2Fb/t%20%3F%23%25", saved.savedIntent.dataString)
     assertEquals(ref, LaunchRequest.from(saved.savedIntent, 1).thread)
     assertNotEquals(NotificationIntents.open(app, mac), NotificationIntents.open(app, msi))
+  }
+}
+
+@Implements(NotificationManager::class)
+class NotificationProbe : ShadowNotificationManager() {
+  var reject = false
+  var queries = 0
+
+  @Implementation
+  override fun notify(tag: String?, id: Int, notification: Notification) {
+    if (reject) throw SecurityException()
+    super.notify(tag, id, notification)
+  }
+
+  @Implementation
+  override fun getActiveNotifications(): Array<StatusBarNotification> {
+    queries++
+    return super.getActiveNotifications()
   }
 }

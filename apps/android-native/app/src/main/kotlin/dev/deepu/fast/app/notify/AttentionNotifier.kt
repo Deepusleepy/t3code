@@ -3,6 +3,7 @@ package dev.deepu.fast.app.notify
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.present.Attention
@@ -14,8 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 
 internal class AttentionNotifier(context: Context) {
   private val app = context.applicationContext
@@ -23,33 +23,44 @@ internal class AttentionNotifier(context: Context) {
   private val history = app.getSharedPreferences("notification_history", Context.MODE_PRIVATE)
 
   suspend fun observe(core: T3Core, activeThread: StateFlow<ThreadRef?>, mode: StateFlow<NotificationMode>) {
-    observe(
-      combine(core.startup, core.threads) { startup, threads -> startup to threads }
-        .filter { (startup, _) -> startup == Startup.Ready }
-        .map { (_, threads) -> threads.attention },
-      activeThread,
-      mode,
-    )
+    core.startup.first { it == Startup.Ready }
+    val loaded = mutableSetOf<EnvironmentId>()
+    val snapshots = combine(core.threads, core.environments) { list, paired ->
+      for (host in paired) {
+        if (host.id in loaded) continue
+        val state = core.shell(host.id)?.value?.state ?: continue
+        if ((state.cursor.isKnown && state.threads.isEmpty) || list.rows.any { it.onHost && it.ref.environmentId == host.id }) {
+          loaded.add(host.id)
+        }
+      }
+      AttentionSnapshot(list.attention, loaded.toSet()) { ref ->
+        core.shell(ref.environmentId)?.value?.state?.threads?.get(ref.threadId.value)?.pendingGuestMessageCount == 0
+      }
+    }
+    observe(snapshots, activeThread, mode)
   }
 
-  internal suspend fun observe(rows: Flow<List<ThreadListRow>>, activeThread: StateFlow<ThreadRef?>, mode: StateFlow<NotificationMode>) {
+  internal suspend fun observe(snapshots: Flow<AttentionSnapshot>, activeThread: StateFlow<ThreadRef?>, mode: StateFlow<NotificationMode>) {
     NotificationChannels.create(manager)
-    val diff = AttentionDiff(history.all.mapValues { it.value as Long })
-    combine(rows.distinctUntilChanged(), activeThread, mode) { items, active, preference ->
-      diff.update(items, active, preference)
-    }.collect { change ->
-      if (change != null) {
-        if (change.updates.isNotEmpty()) {
-          val editor = history.edit()
-          change.updates.forEach { (key, version) -> editor.putLong(key, version) }
-          editor.apply()
-        }
-        render(change)
+    val diff = AttentionDiff(history.all)
+    var mayHavePosted = true
+    val inputs = combine(snapshots, activeThread, mode, ::Triple)
+    inputs.distinctUntilChanged { (before, active, mode), (after, nextActive, nextMode) ->
+      active == nextActive && mode == nextMode && before.loaded == after.loaded &&
+        before.attention == after.attention && !diff.awaitingGuestClear
+    }.collect { (snapshot, active, preference) ->
+      val change = diff.update(snapshot, active, preference, System.currentTimeMillis()) ?: return@collect
+      if (change.updates.isNotEmpty() || change.removals.isNotEmpty()) {
+        val editor = history.edit()
+        change.removals.forEach(editor::remove)
+        change.updates.forEach { (key, version) -> editor.putLong(key, version) }
+        editor.apply()
       }
+      if (mayHavePosted || change.notices.isNotEmpty()) mayHavePosted = render(change)
     }
   }
 
-  private fun render(change: Changes) {
+  private fun render(change: Changes): Boolean {
     val posted = manager.activeNotifications.filter { it.id == THREAD || it.id == SUMMARY }
     val old = posted.filter { it.id == THREAD }.associate { it.tag to it.notification }
     val summaries = posted.filter { it.id == SUMMARY }.associate { it.tag to it.notification }
@@ -57,7 +68,9 @@ internal class AttentionNotifier(context: Context) {
       if (change.notices.isEmpty() || !NotificationChannels.allowed(app, manager)) emptySet()
       else manager.notificationChannels.filter { it.importance != NotificationManager.IMPORTANCE_NONE }.mapTo(mutableSetOf()) { it.id }
     val visible = change.notices.filter { notice ->
-      notice.channel in channels && (change.isNew(notice) || old[notice.tag]?.extras?.getString(EVENT) == notice.key)
+      val postedKey = old[notice.tag]?.extras?.getString(EVENT)
+      notice.channel in channels && (change.isNew(notice) || postedKey == notice.key ||
+        (postedKey != null && postedKey == change.replacements[notice.ref]))
     }
     val groups = visible.groupBy { it.ref.environmentId }
     val remaining = visible.mapTo(mutableSetOf()) { it.tag }
@@ -77,7 +90,7 @@ internal class AttentionNotifier(context: Context) {
           .setGroup(group)
         builder.extras.putString(EVENT, notice.key)
         if (notice != alert) builder.setOnlyAlertOnce(true).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
-        manager.notify(notice.tag, THREAD, builder.build())
+        post(notice.tag, THREAD, builder.build())
       }
       if (group == null) continue
       kept.add(group)
@@ -92,9 +105,18 @@ internal class AttentionNotifier(context: Context) {
         .setGroupSummary(true)
         .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
       summary.extras.putString(EVENT, first.key)
-      manager.notify(group, SUMMARY, summary.build())
+      post(group, SUMMARY, summary.build())
     }
     for (tag in summaries.keys - kept) manager.cancel(tag, SUMMARY)
+    return visible.isNotEmpty()
+  }
+
+  private fun post(tag: String, id: Int, notification: Notification) {
+    try {
+      manager.notify(tag, id, notification)
+    } catch (_: SecurityException) {
+      return
+    }
   }
 
   private fun builder(notice: Notice) =
@@ -110,69 +132,153 @@ internal class AttentionNotifier(context: Context) {
   }
 }
 
+internal class AttentionSnapshot(
+  val attention: List<ThreadListRow>,
+  val loaded: Set<EnvironmentId>,
+  val guestCleared: (ThreadRef) -> Boolean,
+)
+
 internal data class Notice(
   val ref: ThreadRef,
   val event: String,
   val host: String,
   val title: String,
   val message: String,
-  val version: Long = 0,
+  val resultAt: Long? = null,
   val channel: String = NotificationChannels.ATTENTION,
+  val blocking: Boolean = false,
 ) {
   val tag = "${ref.environmentId.value.length}:${ref.environmentId.value}${ref.threadId.value}"
   val historyKey = "${tag.length}:$tag$event"
-  val key = "$version:$historyKey"
+  val key = "${resultAt ?: 0}:$historyKey"
 }
 
-internal data class Changes(val notices: List<Notice>, val updates: Map<String, Long>) {
-  fun isNew(notice: Notice) = updates[notice.historyKey] == notice.version
+internal class Changes(
+  val notices: List<Notice>,
+  val updates: Map<String, Long>,
+  val removals: Set<String>,
+  val replacements: Map<ThreadRef, String>,
+  private val fresh: Set<String>,
+) {
+  fun isNew(notice: Notice) = notice.key in fresh
 }
 
-internal class AttentionDiff(previous: Map<String, Long>) {
-  private val seen = previous.toMutableMap()
+internal class AttentionDiff(previous: Map<String, *>) {
+  private val seen = mutableMapOf<String, Long>()
+  private val discarded = mutableSetOf<String>()
+  private val liveOnly = mutableMapOf<String, Long>()
+  private val guests = mutableMapOf<ThreadRef, String>()
+  private val initialized = mutableSetOf<EnvironmentId>()
   private var last: Map<ThreadRef, Notice>? = null
 
-  fun update(rows: List<ThreadListRow>, active: ThreadRef?, mode: NotificationMode): Changes? {
+  var awaitingGuestClear = false
+    private set
+
+  init {
+    for ((key, value) in previous) {
+      if (value is Long) seen[key] = value else discarded.add(key)
+    }
+  }
+
+  fun update(snapshot: AttentionSnapshot, active: ThreadRef?, mode: NotificationMode, now: Long): Changes? {
     val updates = mutableMapOf<String, Long>()
+    val removals = discarded.toMutableSet()
+    discarded.clear()
+    val current = mutableSetOf<String>()
+    val fresh = mutableSetOf<String>()
     val notices = mutableMapOf<ThreadRef, Notice>()
-    fun add(notice: Notice) {
-      val new = notice.version > (seen[notice.historyKey] ?: Long.MIN_VALUE)
-      if (new) {
-        seen[notice.historyKey] = notice.version
-        updates[notice.historyKey] = notice.version
+    fun add(notice: Notice, at: Long) {
+      val key = notice.historyKey
+      current.add(key)
+      val saved = seen[key] ?: liveOnly[key]
+      val newGuest = notice.event == "guest" && guests.put(notice.ref, key) == null
+      if (newGuest || saved == null || (notice.resultAt != null && notice.resultAt > saved)) {
+        updates[key] = at
+        if (notice.ref.environmentId in initialized) fresh.add(notice.key)
+      } else if (key !in seen) {
+        updates[key] = saved
       }
       if (mode == NotificationMode.Off || notice.ref == active) return
       if (notice.channel == NotificationChannels.FINISHED && mode != NotificationMode.All) return
       val selected = notices[notice.ref]
-      val alreadyShowing = last?.get(notice.ref)?.key == notice.key
-      if (new || selected == null || (alreadyShowing && selected.historyKey !in updates)) notices[notice.ref] = notice
+      val preferred = when {
+        selected == null -> true
+        notice.blocking != selected.blocking -> notice.blocking
+        selected.key in fresh -> false
+        notice.key in fresh -> true
+        else -> last?.get(notice.ref)?.key == notice.key
+      }
+      if (preferred) notices[notice.ref] = notice
     }
-    for (row in rows) {
+    for (row in snapshot.attention) {
       val title = row.title ?: row.projectTitle
       val host = row.environmentLabel ?: row.ref.environmentId.value
       when (val item = row.attention) {
         is Attention.Waiting -> for (signal in item.signals) {
-          add(Notice(signal.owner, signal.key(), host, signal.childTitle ?: title, signal.message()))
+          val notice = Notice(signal.owner, signal.key(), host, signal.childTitle ?: title, signal.message(), blocking = signal.blocking)
+          add(notice, if (signal.at.isPresent) signal.at.epochMs else now)
         }
         is Attention.Result -> add(
           Notice(
             row.ref, "result", host, title,
             message = if (item.failed) "Run failed" else "Run finished",
-            version = item.at.epochMs,
+            resultAt = item.at.epochMs,
             channel = if (item.failed) NotificationChannels.ATTENTION else NotificationChannels.FINISHED,
-          )
+          ),
+          item.at.epochMs,
         )
         null -> Unit
       }
     }
-    if (last == notices && updates.isEmpty()) return null
+    initialized.addAll(snapshot.loaded)
+    for (row in snapshot.attention) initialized.add(row.ref.environmentId)
+    awaitingGuestClear = false
+    for ((ref, key) in guests) {
+      if (key in current) continue
+      if (snapshot.guestCleared(ref)) removals.add(key) else awaitingGuestClear = true
+    }
+    reconcileHistory(current, updates, removals)
+    if (last == notices && updates.isEmpty() && removals.isEmpty() && fresh.isEmpty()) return null
+    val replacements = mutableMapOf<ThreadRef, String>()
+    for ((ref, notice) in notices) {
+      val prior = last?.get(ref) ?: continue
+      if (prior.resultAt == null && notice.resultAt == null && prior.key != notice.key) replacements[ref] = prior.key
+    }
     last = notices
-    return Changes(notices.values.toList(), updates)
+    return Changes(notices.values.toList(), updates, removals, replacements, fresh)
+  }
+
+  private fun reconcileHistory(current: Set<String>, updates: MutableMap<String, Long>, removals: MutableSet<String>) {
+    liveOnly.clear()
+    seen.keys.removeAll(removals)
+    val excess = seen.size + updates.keys.count { it !in seen } - MAX_HISTORY
+    if (excess > 0) {
+      seen.entries.asSequence().filter { it.key !in current }.sortedBy { it.value }
+        .take(excess).mapTo(removals) { it.key }
+      seen.keys.removeAll(removals)
+      if (seen.size > MAX_HISTORY) {
+        for (key in seen.keys.drop(MAX_HISTORY)) {
+          liveOnly[key] = seen.getValue(key)
+          seen.remove(key)
+          removals.add(key)
+        }
+      }
+    }
+    updates.entries.removeAll { (key, version) ->
+      if (key in seen || seen.size < MAX_HISTORY) {
+        seen[key] = version
+        false
+      } else {
+        liveOnly[key] = version
+        true
+      }
+    }
+    guests.values.removeAll { it !in seen && it !in liveOnly }
   }
 
   private fun WaitingSignal.key() = when {
     request != null -> "request:${request?.id?.value}"
-    guestCount > 0 -> "guest:$guestCount"
+    guestCount > 0 -> "guest"
     else -> "task:${at.epochMs}:$taskId"
   }
 
@@ -180,5 +286,9 @@ internal class AttentionDiff(previous: Map<String, Long>) {
     RequestKind.UserInput -> "Question waiting"
     RequestKind.Command, RequestKind.FileChange, RequestKind.FileRead, RequestKind.Permission, RequestKind.McpElicitation -> "Approval needed"
     else -> "Needs your attention"
+  }
+
+  private companion object {
+    const val MAX_HISTORY = 512
   }
 }
