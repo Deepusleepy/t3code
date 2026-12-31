@@ -254,12 +254,12 @@ class IssuesStore(
       }
       source(held.environment) { it.copy(page = it.page.copy(entries = entries)) }
     }
-    if (mutation != null) {
-      for (source in sources) {
-        val host = hosts[source.environment] ?: continue
-        if (host.online && (source.environment == ref.environment || source.page.covers(ref.scope.canonical))) {
-          load(host, refresh = true)
-        }
+    if (mutation != null && involvement != Involvement.All) {
+      for ((env, host) in hosts) {
+        if (!host.online) continue
+        val page = sources.find { it.environment == env }?.page
+        val affected = page?.covers(ref.scope.canonical) ?: (env in state.value.loading)
+        if (env == ref.environment || affected) load(host, refresh = true)
       }
     }
   }

@@ -117,6 +117,31 @@ class IssuesStoreTest {
     assertEquals(studio.owner.env, store.state.value.rows().single().entry.ref.environment)
   }
 
+  @Test fun reassignmentSupersedesTheOtherComputersPendingFirstPage() = runTest {
+    val client = Client(laptop, studio)
+    val firstPage = CompletableDeferred<String>()
+    client.list = { owner, request ->
+      when {
+        owner == laptop.owner -> if ("refresh" in request) page("") else page()
+        "refresh" in request -> page().replace("sam", "jo")
+        else -> withContext(NonCancellable) { firstPage.await() }
+      }
+    }
+    val store = store(client)
+    store.involvement(Involvement.Assigned)
+    store.open()
+    runCurrent()
+    assertEquals(setOf(studio.owner.env), store.state.value.loading)
+    store.select(target)
+    runCurrent()
+    store.submit(IssueChange.Assign(listOf(Assignee("jo", PullRequestActor("jo")))))
+    runCurrent()
+    firstPage.complete(page(""))
+    runCurrent()
+    assertEquals(studio.owner.env, store.state.value.rows().single().entry.ref.environment)
+    assertTrue(store.state.value.loading.isEmpty())
+  }
+
   @Test fun unassigningRefreshesEveryComputerHoldingTheIssue() = runTest {
     val client = Client(laptop, studio)
     val store = store(client)
@@ -197,6 +222,31 @@ class IssuesStoreTest {
     runCurrent()
     assertTrue(store.state.value.rows().isEmpty())
     assertTrue(store.state.value.problems.isEmpty())
+  }
+
+  @Test fun editingOnAllKeepsLoadedPagesAndCursorsAcrossComputers() = runTest {
+    val client = Client(laptop, studio)
+    client.list = { _, request ->
+      if ("cursors" in request) page(next = """{"scope":"third"}""")
+      else page("{$summary}".replace("\"7\"", "\"8\""), next = """{"scope":"second"}""")
+    }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    store.more(env)
+    store.more(studio.owner.env)
+    runCurrent()
+    store.select(target)
+    runCurrent()
+    client.read = { detail.replace("Fix search", "Updated") }
+    store.submit(IssueChange.Edit("Updated", "Body"))
+    runCurrent()
+    assertEquals(4, client.calls.count { it.first == "issues.list" })
+    for (source in store.state.value.sources) {
+      assertEquals(2, source.page.entries.size)
+      assertEquals("Updated", source.page.entries.single { it.ref.key == target.key }.title)
+      assertEquals("third", source.page.nextCursors["scope"])
+    }
   }
 
   @Test fun continuationCanRetryTheSameCursorAndClearOnlyItsError() = runTest {

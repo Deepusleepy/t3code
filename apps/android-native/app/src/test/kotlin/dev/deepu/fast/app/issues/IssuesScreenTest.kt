@@ -112,17 +112,31 @@ class IssuesScreenTest {
   }
 
   @Test fun jiraDisplayNameInTheLoginFieldDoesNotSelectAnotherAccount() {
-    entry = entry.replace(""""tracker":"github"""", """"tracker":"jira"""")
+    checkDisplayNameCollision("jira")
+  }
+
+  @Test fun azureDisplayNameInTheLoginFieldDoesNotSelectAnotherAccount() {
+    checkDisplayNameCollision("azure-devops")
+  }
+
+  private fun checkDisplayNameCollision(tracker: String) {
+    entry = entry.replace(""""tracker":"github"""", """"tracker":"$tracker"""")
       .replace("""{"login":"jo"}""", """{"login":"Jo Lee","name":"Jo Lee"}""")
     show()
     rig.host.onCall("issues.candidates") {
-      answer("""{"assignees":[{"login":"JO LEE","name":"JO LEE","id":"other"}],"labels":[],"truncated":false}""")
+      answer("""{"assignees":[{"login":"JO LEE","name":"JO LEE","id":"other"},
+        {"login":"different","id":"Jo Lee"}],"labels":[],"truncated":false}""")
     }
     openDetail()
     click("Assignees")
     rig.waitFor("@JO LEE")
+    compose.onNode(hasText("@different") and isSelectable()).assertIsNotSelected()
     compose.onNode(hasText("@JO LEE") and isSelectable()).assertIsNotSelected()
     compose.onNode(hasText("@Jo Lee") and isSelectable()).assertIsSelected()
+    click("@different")
+    click("Save changes")
+    rig.waitFor { rig.host.requestsFor("issues.update").isNotEmpty() }
+    assertEquals("""["Jo Lee"]""", rig.host.requestsFor("issues.update").single().payload["assignees"].toString())
   }
 
   @Test fun sameNamedAssigneesKeepTheirExactAccountIds() {
