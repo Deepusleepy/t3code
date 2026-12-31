@@ -252,6 +252,7 @@ class ProjectAdminStore(
       if (!host.machine.online) throw AdminFailure("Offline")
       if (!host.machine.operate) throw AdminFailure("Permission required")
       if (host.projects.none { it.ref == project.ref }) throw AdminFailure("Checkout changed")
+      if (change == ProjectChange.Remove && !host.hasClassifiedSnapshot) throw AdminFailure("Scratch root unknown")
       val payload = change.payload(project.ref.projectId, command)
       val response = call(owner, "projects.mutate", payload)
       val scratch = host(owner)?.machine?.scratch

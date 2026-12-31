@@ -174,6 +174,27 @@ class ProjectAdminStoreTest {
     assertEquals(listOf(laptop, desktop), calls.filter { it.second == "projects.mutate" }.map { it.first })
   }
 
+  @Test fun queuedRemovalFailsWhenFifthMachineReconnectsWithoutScratchRoot() = runTest {
+    val machines = List(5) { hosts.first().copy(owner = Owner(EnvironmentId("host$it"), 1)) }
+    val firstFour = machines.take(4)
+    val fifth = machines.last()
+    machineList.value = machines
+    val store = store()
+    mutation = CompletableDeferred()
+    store.change(store.state.value.groups.single().members, ProjectChange.Remove)
+    runCurrent()
+    fun writes() = calls.filter { it.second == "projects.mutate" }.map { it.first }
+    assertEquals(firstFour.map { it.owner }, writes())
+    machineList.value = firstFour + fifth.copy(online = false)
+    runCurrent()
+    machineList.value = firstFour + fifth.copy(scratch = null)
+    runCurrent()
+    mutation!!.complete(Unit)
+    runCurrent()
+    assertEquals(firstFour.map { it.owner }, writes())
+    assertEquals(fifth.owner, store.state.value.failures.single().owner)
+  }
+
   @Test fun lateScratchRootRevokesAnAlreadyVisibleCheckout() = runTest {
     machineList.value = listOf(hosts.first().copy(scratch = null), hosts.last())
     val store = store()
