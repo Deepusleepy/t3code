@@ -2,6 +2,7 @@ package dev.deepu.fast.app.theme
 
 import android.R.color
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -31,8 +32,8 @@ class PaletteTest {
           }
           assertEquals(3, setOf(border, borderSubtle, separator).size)
           assertNotEquals(dockedSelected, dockedUnselected)
-          checkContrast(card, border, 1.10f)
-          checkContrast(composerSurface, composerBorder, 1.10f)
+          checkContrast(card, border.compositeOver(card), 1.10f)
+          checkContrast(composerSurface, composerBorder.compositeOver(composerSurface), 1.10f)
           checkContrast(card, selectedRow, 1.10f)
           checkContrast(dockedBarBg, dockedIndicator, 1.2f)
           checkContrast(dockedSelected, dockedIndicator, 4.5f)

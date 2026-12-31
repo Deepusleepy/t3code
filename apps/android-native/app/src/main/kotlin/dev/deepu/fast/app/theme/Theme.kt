@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.theme
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -42,6 +43,11 @@ data class FastColors(
   val card: Color,
   val cardAlt: Color,
   val groupedCard: Color,
+  val groupedBackground: Color,
+  val surfaceTertiary: Color,
+  val control: Color,
+  val glassMuted: Color,
+  val focus: Color,
   val foreground: Color,
   val foregroundMuted: Color,
   val foregroundTertiary: Color,
@@ -84,23 +90,27 @@ data class FastColors(
   val statusAmber: Color,
   val selection: Color,
 ) {
+  val switchThumb = Color.White
+  val switchTrackOff = if (isDark) Color(0xFF828289) else Color(0xFF78787F)
+  val switchTrackOn = if (isDark) Color(0xFF209B53) else Color(0xFF188649)
   val sendDisabledFill = foreground.copy(alpha = 0.12f)
   val sendDisabledIcon = foreground.copy(alpha = 0.38f)
   val failedIcon = dangerForeground.copy(alpha = 0.4f)
   val header = if (isDark) card else groupedCard
   val sheet = card
-  val selectedRow = cardAlt
+  val choice = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.064f)
+  val selectedRow = choice.compositeOver(card)
   val scrim = if (isDark) Color(0x7A000000) else Color(0x38000000)
-  val pressedOverlay = if (isDark) Color(0x1AFFFFFF) else Color(0x14000000)
+  val pressedOverlay = FastPress.Row.overlay(isDark)
   val codeBlockBg = mdCodeBg
   val inlineCodeBg = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000)
   val blockquoteBg = primary.copy(alpha = if (isDark) 0.08f else 0.06f)
   val blockquoteBorder = primary.copy(alpha = if (isDark) 0.34f else 0.26f)
-  val fileLink = if (isDark) Color(0xFF22B8CF) else Color(0xFF007C91)
-  val dockedBarBg = groupedCard
-  val dockedIndicator = primaryText.copy(alpha = if (isDark) 0.25f else 0.16f).compositeOver(dockedBarBg)
+  val fileLink = if (isDark) Color(0xFF22B8CF) else Color(0xFF00788C)
+  val dockedBarBg = control
+  val dockedIndicator = choice.copy(alpha = if (isDark) 0.14f else 0.09f).compositeOver(dockedBarBg)
   val dockedSelected = foreground
-  val dockedUnselected = if (isDark) Color(0xFFA1A1AA) else Color(0xFF52525B)
+  val dockedUnselected = foregroundMuted
   val navContainer = dockedBarBg
   val navSelected = dockedIndicator
   val busyForeground = foreground.copy(alpha = BUSY_ROW_ALPHA)
@@ -155,6 +165,14 @@ class FastType(
   val body: TextStyle,
   val headline: TextStyle,
   val title: TextStyle,
+  val secondaryHeader: TextStyle,
+  val section: TextStyle,
+  val chatRow: TextStyle,
+  val meta: TextStyle,
+  val assistant: TextStyle,
+  val inboxTitle: TextStyle,
+  val inboxAction: TextStyle,
+  val inboxMeta: TextStyle,
   val codeScale: Float,
   val headingSizes: List<TextUnit>,
   val headingLineHeightScale: Float,
@@ -182,16 +200,16 @@ class FastType(
   private val extras by lazy(LazyThreadSafetyMode.NONE) {
     Extras(
       captionMedium = caption.copy(fontWeight = medium),
-      captionMono = caption.copy(fontFamily = mono),
+      captionMono = caption.copy(fontFamily = mono, letterSpacing = 0.em),
       eyebrow = caption.copy(fontWeight = bold, letterSpacing = eyebrowTracking),
       footnoteBold = footnote.copy(fontWeight = bold),
-      footnoteMono = footnote.copy(fontFamily = mono),
-      footnoteMonoTnum = footnote.copy(fontFamily = mono, fontFeatureSettings = TABULAR),
+      footnoteMono = footnote.copy(fontFamily = mono, letterSpacing = 0.em),
+      footnoteMonoTnum = footnote.copy(fontFamily = mono, letterSpacing = 0.em, fontFeatureSettings = TABULAR),
       bodyBold = body.copy(fontWeight = bold),
       bodyCentered = body.copy(textAlign = TextAlign.Center),
       headlineBold = headline.copy(fontWeight = bold),
-      titleCentered = title.copy(fontWeight = bold, textAlign = TextAlign.Center),
-      code = body.copy(fontFamily = mono, fontSize = body.fontSize * codeScale, lineHeight = body.lineHeight * codeScale),
+      titleCentered = title.copy(textAlign = TextAlign.Center),
+      code = body.copy(fontFamily = mono, letterSpacing = 0.em, fontSize = body.fontSize * codeScale, lineHeight = body.lineHeight * codeScale),
       headings = headingSizes.map { size -> body.copy(fontSize = size, lineHeight = (size.value * headingLineHeightScale).sp, fontWeight = bold) },
     )
   }
@@ -212,7 +230,7 @@ class FastType(
   val bodyBold: TextStyle get() = extras.bodyBold
   val bodyCentered: TextStyle get() = extras.bodyCentered
   val headlineBold: TextStyle get() = extras.headlineBold
-  val titleBold = title.copy(fontWeight = bold)
+  val titleBold = title
   val titleCentered: TextStyle get() = extras.titleCentered
   val code: TextStyle get() = extras.code
   val headings: List<TextStyle> get() = extras.headings
@@ -355,14 +373,6 @@ class FastSizes(
 )
 
 @Immutable
-class FastMotion(
-  val timerTickMs: Long,
-  val relativeTimeTickMs: Long,
-  val copiedFlashMs: Long,
-  val disabledAlpha: Float,
-)
-
-@Immutable
 class MdPalette(
   val body: Color,
   val strong: Color,
@@ -421,7 +431,7 @@ fun FastColors.assistantMarkdown(type: FastType): MdPalette {
     boldSpan = SpanStyle(fontWeight = type.bold, color = mdStrong),
     italicSpan = MdSpans.italic,
     strikeSpan = MdSpans.strike,
-    codeSpan = SpanStyle(fontFamily = type.mono, fontSize = type.codeScale.em, color = mdCodeText, background = inlineCodeBg),
+    codeSpan = SpanStyle(fontFamily = type.mono, letterSpacing = 0.em, fontSize = type.codeScale.em, color = mdCodeText, background = inlineCodeBg),
     linkSpan = linkSpan,
     linkStyles = TextLinkStyles(linkSpan),
   )
@@ -471,107 +481,76 @@ class FastTheme(
   val assistantMd: MdPalette get() = extras.assistantMd
 }
 
-private fun makeLightColors() =
-  FastColors(
-    isDark = false,
-    screen = Color(0xFFFCFCFC),
-    headerForeground = Color(0xFF27272A),
-    card = Color(0xFFFFFFFF),
-    cardAlt = Color(0xFFEBEBEF),
-    groupedCard = Color(0xFFF4F4F5),
-    foreground = Color(0xFF27272A),
-    foregroundMuted = Color(0xFF63636E),
-    foregroundTertiary = Color(0xFF686871),
-    icon = Color(0xFF27272A),
-    iconMuted = Color(0xFF71717B),
-    border = Color(0xFFE4E4E7),
-    borderSubtle = Color(0xFFE9E9ED),
-    separator = Color(0xFFECECF0),
-    subtle = Color(0xFFFAFAFA),
-    primary = Color(0xFF1B4ED8),
-    primaryForeground = Color(0xFFFFFFFF),
-    primaryText = Color(0xFF1B4ED8),
-    secondary = Color(0xFFF4F4F5),
-    secondaryForeground = Color(0xFF27272A),
-    secondaryBorder = Color(0xFFE4E4E7),
-    danger = Color(0xFFFCEBEC),
-    dangerForeground = Color(0xFFC10007),
-    warningForeground = Color(0xFFBB4D00),
-    composerPanel = Color(0xFFFCFCFC),
-    composerSurface = Color(0xFFF4F4F5),
-    composerBorder = Color(0xFFD6D6DC),
-    placeholder = Color(0xFF63636E),
-    userBubble = Color(0xFFEFEFF1),
-    userBubbleForeground = Color(0xFF27272A),
-    userBubbleForegroundMuted = Color(0xC727272A),
-    mdBody = Color(0xFF27272A),
-    mdStrong = Color(0xFF27272A),
-    mdLink = Color(0xFF1B4ED8),
-    mdCodeBg = Color(0xFFF7F7F9),
-    mdCodeText = Color(0xFF27272A),
-    mdRule = Color(0xFFE4E4E7),
-    mdUserFenceBg = Color(0x29000000),
-    floatingFill = Color(0xF0F4F4F5),
-    statusSky = Color(0xFF0084D1),
-    statusIndigo = Color(0xFF4F39F6),
-    statusFuchsia = Color(0xFFC800DE),
-    statusDone = Color(0xFF007A55),
-    statusEmerald = Color(0xFF009966),
-    statusRose = Color(0xFFEC003F),
-    statusAmber = Color(0xFFBB4D00),
-    selection = Color(0x521B4ED8),
+private fun makeColors(dark: Boolean): FastColors {
+  fun tone(night: Long, day: Long) = Color(if (dark) night else day)
+  val canvas = tone(0xFF0A0A0A, 0xFFFFFFFF)
+  val grouped = tone(0xFF0A0A0A, 0xFFF2F2F6)
+  val surface = tone(0xFF1C1C1E, 0xFFFFFFFF)
+  val secondary = tone(0xFF29292B, 0xFFF1F1F3)
+  val control = tone(0xFF252527, 0xFFFFFFFF)
+  val text = tone(0xFFFAFAFA, 0xFF111111)
+  val muted = tone(0xFFA5A5AB, 0xFF66666B)
+  val border = tone(0x1CFFFFFF, 0x17141419)
+  val separator = tone(0x22FFFFFF, 0x1C16161B)
+  val accent = tone(0xFF469AFF, 0xFF0066D6)
+  val warning = tone(0xFFFFB449, 0xFF965400)
+  val error = tone(0xFFFF605A, 0xFFCF302A)
+  val success = tone(0xFF49CE79, 0xFF157E41)
+  return FastColors(
+    isDark = dark,
+    screen = canvas,
+    headerForeground = text,
+    card = surface,
+    cardAlt = secondary,
+    groupedCard = if (dark) surface else grouped,
+    groupedBackground = grouped,
+    surfaceTertiary = tone(0xFF363638, 0xFFE4E4E7),
+    control = control,
+    glassMuted = tone(0xFFD2D3D9, 0xFF454956),
+    focus = tone(0xFF79B7FF, 0xFF154CCB),
+    foreground = text,
+    foregroundMuted = muted,
+    foregroundTertiary = tone(0xFF909097, 0xFF6D6D72),
+    icon = text,
+    iconMuted = muted,
+    border = border,
+    borderSubtle = border.copy(alpha = 0.06f),
+    separator = separator,
+    subtle = tone(0xFF111111, 0xFFFAFAFA),
+    primary = accent,
+    primaryForeground = canvas,
+    primaryText = accent,
+    secondary = secondary,
+    secondaryForeground = text,
+    secondaryBorder = border,
+    danger = tone(0xFF301214, 0xFFFCEBEC),
+    dangerForeground = error,
+    warningForeground = warning,
+    composerPanel = canvas,
+    composerSurface = control,
+    composerBorder = border,
+    placeholder = muted,
+    userBubble = tone(0xFF19191A, 0xFFF2F2F3),
+    userBubbleForeground = text,
+    userBubbleForegroundMuted = muted,
+    mdBody = text,
+    mdStrong = text,
+    mdLink = accent,
+    mdCodeBg = tone(0xFF141417, 0xFFF7F7F9),
+    mdCodeText = text,
+    mdRule = separator,
+    mdUserFenceBg = tone(0x47000000, 0x29000000),
+    floatingFill = control.copy(alpha = 0.95f),
+    statusSky = accent,
+    statusIndigo = tone(0xFFA9B4CE, 0xFF565B7C),
+    statusFuchsia = tone(0xFFF4A8FF, 0xFFBC00D2),
+    statusDone = success,
+    statusEmerald = success,
+    statusRose = error,
+    statusAmber = warning,
+    selection = tone(0x38FFFFFF, 0x29000000),
   )
-
-private fun makeDarkColors() =
-  FastColors(
-    isDark = true,
-    screen = Color(0xFF0A0A0A),
-    headerForeground = Color(0xFFF1F3F7),
-    card = Color(0xFF141416),
-    cardAlt = Color(0xFF222226),
-    groupedCard = Color(0xFF18181B),
-    foreground = Color(0xFFF5F5F5),
-    foregroundMuted = Color(0xFFA1A1AA),
-    foregroundTertiary = Color(0xFF9898A2),
-    icon = Color(0xFFF5F5F5),
-    iconMuted = Color(0xFF818181),
-    border = Color(0xFF26262A),
-    borderSubtle = Color(0xFF1E1E22),
-    separator = Color(0xFF1C1C20),
-    subtle = Color(0xFF111111),
-    primary = Color(0xFF346BF1),
-    primaryForeground = Color(0xFFFFFFFF),
-    primaryText = Color(0xFF85AAFF),
-    secondary = Color(0xFF1A1B1B),
-    secondaryForeground = Color(0xFFF5F5F5),
-    secondaryBorder = Color(0xFF2A2A2F),
-    danger = Color(0xFF301214),
-    dangerForeground = Color(0xFFFF6467),
-    warningForeground = Color(0xFFFFB900),
-    composerPanel = Color(0xFF0A0A0A),
-    composerSurface = Color(0xFF18181B),
-    composerBorder = Color(0xFF2A2A2F),
-    placeholder = Color(0xFFA1A1AA),
-    userBubble = Color(0xFF161616),
-    userBubbleForeground = Color(0xFFF5F5F5),
-    userBubbleForegroundMuted = Color(0xC7F5F5F5),
-    mdBody = Color(0xFFF5F5F5),
-    mdStrong = Color(0xFFF5F5F5),
-    mdLink = Color(0xFF85AAFF),
-    mdCodeBg = Color(0xFF141417),
-    mdCodeText = Color(0xFFF5F5F5),
-    mdRule = Color(0xFF26262A),
-    mdUserFenceBg = Color(0x47000000),
-    floatingFill = Color(0xE61A1B1B),
-    statusSky = Color(0xFF00BCFF),
-    statusIndigo = Color(0xFFA3B3FF),
-    statusFuchsia = Color(0xFFF4A8FF),
-    statusDone = Color(0xFF5EE9B5),
-    statusEmerald = Color(0xFF00D492),
-    statusRose = Color(0xFFFF637E),
-    statusAmber = Color(0xFFFFD230),
-    selection = Color(0x52346BF1),
-  )
+}
 
 private fun makeLightSyntax() =
   SyntaxColors(
@@ -611,10 +590,12 @@ private val dmSans by lazy(LazyThreadSafetyMode.NONE) {
 private fun makeType(font: FontChoice, baseFontSp: Int): FastType {
   val sans = if (font == FontChoice.DMSans) dmSans else FontFamily.SansSerif
   val scale = baseFontSp.coerceIn(14, 20) / 16f
-  fun style(size: Int, line: Int) =
+  fun style(size: Float, line: Float, weight: FontWeight = FontWeight.Normal) =
     TextStyle(
       fontFamily = sans,
       fontSize = size.sp * scale,
+      fontWeight = weight,
+      letterSpacing = (-0.016f).em,
       lineHeight = line.sp * scale,
       lineHeightStyle = tightLines,
     )
@@ -622,13 +603,21 @@ private fun makeType(font: FontChoice, baseFontSp: Int): FastType {
   return FastType(
     sans = sans,
     mono = FontFamily.Monospace,
-    micro = style(11, 14),
-    caption = style(12, 16),
-    label = style(13, 17),
-    footnote = style(14, 19),
-    body = style(16, 23),
-    headline = style(18, 23),
-    title = style(21, 28),
+    micro = style(11f, 14f),
+    caption = style(12f, 16f),
+    label = style(13f, 17.55f),
+    footnote = style(14f, 19f),
+    body = style(16f, 23.2f),
+    headline = style(18f, 23f),
+    title = style(24f, 26.4f, FontWeight(650)),
+    secondaryHeader = style(17f, 22f, FontWeight(650)),
+    section = style(13.5f, 19f, FontWeight.SemiBold),
+    chatRow = style(16f, 22f, FontWeight.Medium),
+    meta = style(13.5f, 20f),
+    assistant = style(16.5f, 24.25f),
+    inboxTitle = style(16f, 23f, FontWeight.Medium),
+    inboxAction = style(15f, 21f),
+    inboxMeta = style(14f, 20f),
     codeScale = 0.875f,
     headingSizes = listOf(21.sp, 19.sp, 17.sp, 15.sp, 15.sp, 15.sp).map { it * scale },
     headingLineHeightScale = 1.35f,
@@ -645,12 +634,12 @@ private val sharedType = makeType(FontChoice.DMSans, 16)
 private val space =
   FastSpace(
     unit = 4.dp,
-    gutter = 16.dp,
+    gutter = FastGeometry.rootInset,
     listTop = 16.dp,
     rowOuterH = 4.dp,
     rowOuterV = 4.dp,
-    rowPadH = 12.dp,
-    rowPadV = 8.dp,
+    rowPadH = FastGeometry.rowPaddingHorizontal,
+    rowPadV = FastGeometry.rowPaddingVertical,
     rowLineGap = 4.dp,
     iconTextGap = 8.dp,
     feedTop = 12.dp,
@@ -668,7 +657,7 @@ private val space =
     codePad = 12.dp,
     cardPad = 16.dp,
     cardGap = 8.dp,
-    composerBandH = 12.dp,
+    composerBandH = FastGeometry.threadDockInset,
     composerBandTop = 8.dp,
     composerBandBottom = 8.dp,
     composerMinBottomInset = 12.dp,
@@ -683,10 +672,10 @@ private val space =
 private val radius =
   FastRadius(
     bubble = 20.dp,
-    card = 20.dp,
+    card = FastGeometry.groupRadius,
     code = 8.dp,
     workRow = 5.25.dp,
-    composer = 27.dp,
+    composer = FastGeometry.composerRadius,
     button = 24.dp,
     optionGroup = 28.dp,
     small = 7.dp,
@@ -695,7 +684,7 @@ private val radius =
 
 private val sizes =
   FastSizes(
-    appBarHeight = 56.dp,
+    appBarHeight = FastGeometry.headerHeight,
     appBarBottomPad = 8.dp,
     appBarMinTopPad = 12.dp,
     touch = 48.dp,
@@ -703,7 +692,7 @@ private val sizes =
     iconSmall = 16.dp,
     iconStatus = 13.dp,
     iconTiny = 11.dp,
-    projectIcon = 20.dp,
+    projectIcon = FastGeometry.projectIcon,
     slimRowMinHeight = 44.dp,
     shelfHeaderMinHeight = 28.dp,
     workRowMinHeight = 28.dp,
@@ -718,8 +707,8 @@ private val sizes =
     modelNameMaxWidth = 92.dp,
     buttonMinHeight = 48.dp,
     optionMinHeight = 49.dp,
-    navBar = 60.dp,
-    navBarShrunk = 48.dp,
+    navBar = FastGeometry.dockHeight,
+    navBarShrunk = FastGeometry.dockHeight,
     navTab = 96.dp,
     navTabShrunk = 56.dp,
     scrollButton = 44.dp,
@@ -752,11 +741,11 @@ private val motion =
   )
 
 val LightTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
-  FastTheme(makeLightColors(), ::makeLightSyntax, sharedType, space, radius, sizes, motion)
+  FastTheme(makeColors(dark = false), ::makeLightSyntax, sharedType, space, radius, sizes, motion)
 }
 
 val DarkTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
-  FastTheme(makeDarkColors(), ::makeDarkSyntax, sharedType, space, radius, sizes, motion)
+  FastTheme(makeColors(dark = true), ::makeDarkSyntax, sharedType, space, radius, sizes, motion)
 }
 
 val LocalFastTheme = staticCompositionLocalOf { LightTheme }
@@ -811,5 +800,7 @@ fun FastThemeProvider(
       space, radius, sizes, motion,
     )
   }
-  CompositionLocalProvider(LocalFastTheme provides theme, content = content)
+  CompositionLocalProvider(LocalFastTheme provides theme, LocalIndication provides FastPress.Row) {
+    DevicePreferencesProvider(content)
+  }
 }
