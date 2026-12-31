@@ -1,0 +1,201 @@
+package dev.deepu.fast.core.present
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadGroup
+import dev.deepu.fast.core.domain.Timestamp
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlin.time.measureTime
+
+class HomeOrganizationTest {
+  private fun checkout(host: String, key: String) =
+    ProjectCheckout(ProjectRef(EnvironmentId(host), ProjectId("p")), "App", 100, key, relativeFolder = "")
+
+  private val mac = checkout("mac", "org/app")
+  private val msi = checkout("msi", "org/app")
+  private val cloud = checkout("cloud", "other/app")
+  private val projects = listOf(mac, msi, cloud)
+  private val release = ThreadGroup("release", "Release").namedGroup()!!
+
+  private fun row(project: ProjectCheckout, id: String, section: ThreadListSection = ThreadListSection.Active, at: Long = 10) =
+    ThreadListPresenter(project.ref.environmentId, null).unsentOnly(ThreadId(id)).copy(
+      projectId = project.ref.projectId,
+      projectTitle = project.title,
+      updatedAtEpochMs = at,
+      section = section,
+      status = if (section == ThreadListSection.Working) RowStatus.Working else RowStatus.Idle,
+      pinned = section == ThreadListSection.Pinned,
+      onHost = section != ThreadListSection.Unsent,
+    )
+
+  private fun list(vararg rows: ThreadListRow) = ThreadListModel(
+    1,
+    ThreadListSection.entries.map { section -> rows.filter { it.section == section } },
+    SettledShelf(rows.count { it.section == ThreadListSection.Settled }, false, false),
+    rows.filter { it.attention != null }.sortedWith(attentionOrder),
+  )
+
+  private fun HomeOrganization.group(section: HomeSection) = section(section).single() as ThreadGroupBlock
+
+  private fun HomeOrganization.folder() = section(HomeSection.Active).single() as ProjectFolderBlock
+
+  @Test
+  fun sharedScopeFiltersAcrossMachinesWithoutMergingNamesakesOrEqualThreadIds() {
+    val done = row(mac, "same", at = 80).copy(attention = Attention.Result(null, Timestamp(80), false))
+    val ask = row(msi, "same", at = 90)
+    val waiting = ask.copy(attention = Attention.Waiting(listOf(WaitingSignal(ask.ref, null, Timestamp(90)))))
+    val other = row(cloud, "same", at = 70)
+    val options = HomeOptions(selectedProjectKey = "org/app")
+    val home = HomeOrganization(list(done, waiting, other), projects, options = options)
+    assertEquals(listOf("org/app", "other/app"), home.picker.map { it.key })
+    assertEquals(90L, home.picker.first().latestActivityMs)
+    assertEquals(setOf(mac.ref, msi.ref), home.selectedScope?.members)
+    assertEquals(listOf(ThreadBlock(done)), home.section(HomeSection.Active))
+    assertEquals(listOf(ThreadBlock(waiting)), home.section(HomeSection.NeedsYou))
+    assertFalse(home.includes(other))
+    assertEquals(3, home.next(options = HomeOptions(mode = ProjectGroupingMode.Separate)).picker.size)
+    val single = home.next(options = options.copy(environmentId = msi.ref.environmentId))
+    assertEquals(setOf(msi.ref), single.selectedScope?.members)
+    assertFalse(single.includes(done))
+  }
+
+  @Test
+  fun scratchArchivedAndPhysicalFallbacksKeepPickerOrderStable() {
+    val scratch = listOf(mac, cloud).map { it.copy(isScratch = true) }
+    val physical = msi.copy(canonicalKey = null)
+    val grouped = logicalProjectScopes(scratch + physical, emptyList(), ProjectGroupingMode.Separate)
+    assertEquals(2, grouped.size)
+    assertEquals(setOf(mac.ref, cloud.ref), grouped.single { it.title == "No project" }.members)
+    assertEquals(2, logicalProjectScopes(listOf(mac.copy(canonicalKey = null), physical), emptyList()).size)
+    val nested = mac.copy(relativeFolder = "api")
+    val archived = cloud.copy(archived = true)
+    val input = listOf(nested, msi, archived)
+    val home = HomeOrganization(list(row(mac, "a"), row(cloud, "b", at = 400)), input, options = HomeOptions(selectedProjectKey = "other/app"))
+    assertEquals(msi, home.picker.single().representative)
+    assertEquals(null, home.selectedScope)
+    assertEquals(100L, home.scopes.single { !it.hasNonArchived }.latestActivityMs)
+    assertEquals(logicalProjectScopes(input, emptyList()), logicalProjectScopes(input.reversed(), emptyList()))
+    val tied = logicalProjectScopes(projects, emptyList())
+    assertEquals(listOf("org/app", "other/app"), tied.map { it.key })
+  }
+
+  @Test
+  fun pinCollectsRunningCompanionsButLeavesParkedMembersAndTheirTogglesIndependent() {
+    val pin = row(mac, "a", ThreadListSection.Pinned)
+    val running = row(msi, "b", ThreadListSection.Working)
+    val snoozed = row(cloud, "c", ThreadListSection.Snoozed)
+    val settled = row(msi, "d", ThreadListSection.Settled)
+    val rows = listOf(pin, running, snoozed, settled)
+    val groups = rows.associate { it.ref to release } + (running.ref to release.copy(icon = "rocket", color = "blue"))
+    val home = HomeOrganization(list(*rows.toTypedArray()), projects, groups)
+    val pinned = home.group(HomeSection.Pinned)
+    assertEquals(listOf(pin, running), pinned.members)
+    assertEquals(setOf(mac.ref.environmentId, msi.ref.environmentId), pinned.memberEnvironments)
+    assertFalse(pinned.collapsed)
+    assertEquals("rocket", pinned.icon)
+    assertEquals("blue", home.group(HomeSection.Snoozed).color)
+    assertTrue(home.section(HomeSection.Working).isEmpty())
+    assertTrue(home.group(HomeSection.Snoozed).collapsed)
+    assertTrue(home.group(HomeSection.Settled).collapsed)
+    assertTrue(home.group(HomeSection.Snoozed).visibleMembers.isEmpty())
+    val selected = home.next(options = HomeOptions(selectedThread = snoozed.ref))
+    assertEquals(listOf(snoozed), selected.group(HomeSection.Snoozed).visibleMembers)
+    val toggled = emptySet<String>().toggleGroup(pinned.collapseKey).toggleGroup(home.group(HomeSection.Snoozed).collapseKey)
+    val flipped = home.next(options = HomeOptions(toggledGroupKeys = toggled))
+    assertTrue(flipped.group(HomeSection.Pinned).collapsed)
+    assertFalse(flipped.group(HomeSection.Snoozed).collapsed)
+    assertTrue(flipped.group(HomeSection.Settled).collapsed)
+    val unpinned = flipped.next(list = list(pin.copy(section = ThreadListSection.Active, pinned = false), running, snoozed, settled))
+    assertTrue(unpinned.group(HomeSection.Active).collapsed)
+    assertEquals(2, unpinned.group(HomeSection.Active).members.size)
+    assertEquals(pinned, home.next(options = HomeOptions(foldersMode = true)).group(HomeSection.Pinned))
+  }
+
+  @Test
+  fun interleavedGroupsGatherAtFirstPositionWithoutGroupingByName() {
+    val rows = List(5) { row(mac, it.toString()) }
+    val groups = mapOf(rows[1].ref to release, rows[3].ref to release.copy(groupId = "second"), rows[4].ref to release)
+    val home = HomeOrganization(list(*rows.toTypedArray()), projects, groups)
+    val active = home.section(HomeSection.Active)
+    assertEquals(listOf(rows[1], rows[4]), (active.first() as ThreadGroupBlock).members)
+    assertEquals(listOf(rows[3]), (active[1] as ThreadGroupBlock).members)
+    assertEquals(listOf(ThreadBlock(rows[0]), ThreadBlock(rows[2])), active.drop(2))
+    val parked = home.next(list = list(*rows.map { it.copy(section = ThreadListSection.Settled) }.toTypedArray()))
+    assertEquals(listOf("0", "release", "2", "second"), parked.section(HomeSection.Settled).map {
+      if (it is ThreadBlock) it.row.ref.threadId.value else (it as ThreadGroupBlock).groupId
+    })
+  }
+
+  @Test
+  fun disableRemovesPinsAndOutboxFromViewAndReenableRestoresExactly() {
+    val pin = row(msi, "a", ThreadListSection.Pinned)
+    val draft = row(msi, "b", ThreadListSection.Unsent)
+    val live = row(mac, "a", ThreadListSection.Working)
+    val groups = mapOf(pin.ref to release, live.ref to release)
+    val input = list(pin, draft, live)
+    val home = HomeOrganization(input, projects, groups)
+    val disabled = home.next(options = HomeOptions(disabledEnvironmentIds = setOf("msi")))
+    assertTrue(disabled.section(HomeSection.Pinned).isEmpty())
+    assertTrue(disabled.section(HomeSection.NotConfirmed).isEmpty())
+    assertEquals(listOf(live), disabled.group(HomeSection.Active).members)
+    assertTrue(disabled.picker.none { msi.ref in it.members })
+    val restored = disabled.next(options = HomeOptions())
+    assertEquals(listOf(ThreadBlock(draft)), restored.section(HomeSection.NotConfirmed))
+    assertEquals(listOf(pin, live), restored.group(HomeSection.Pinned).members)
+    assertSame(draft, input.rowOf(draft.ref))
+  }
+
+  @Test
+  fun foldersPreviewExpandCollapseAndKeepOnlySelectedOrPinnedEmptyScopes() {
+    val rows = List(8) { row(if (it % 2 == 0) mac else msi, it.toString()) }
+    val working = row(mac, "w", ThreadListSection.Working)
+    val options = HomeOptions(foldersMode = true)
+    val home = HomeOrganization(list(*rows.toTypedArray(), working), projects, rows.associate { it.ref to release }, options)
+    val preview = home.folder()
+    assertEquals(rows.take(6), preview.rows)
+    assertEquals(3, preview.hiddenCount)
+    assertTrue(preview.hasHiddenActivity)
+    assertTrue(home.section(HomeSection.Working).isEmpty())
+    val sent = home.next(options = options.copy(folderSendTimes = mapOf(working.ref to 50L, rows.last().ref to 40L))).folder()
+    assertEquals(listOf(working, rows.last()) + rows.take(4), sent.rows)
+    assertFalse(sent.hasHiddenActivity)
+    val expanded = options.copy(showAllFolderKeys = setOf(preview.scope.key))
+    val all = home.next(options = expanded).folder()
+    assertEquals(rows + working, all.rows)
+    assertEquals(0, all.hiddenCount)
+    assertTrue(all.canShowLess)
+    assertFalse(all.hasHiddenActivity)
+    val collapsed = home.next(options = expanded.copy(collapsedFolderKeys = expanded.showAllFolderKeys, selectedThread = working.ref)).folder()
+    assertEquals(listOf(working), collapsed.rows)
+    assertTrue(collapsed.collapsed)
+    assertEquals(8, collapsed.hiddenCount)
+    assertFalse(collapsed.hasHiddenActivity)
+    assertTrue(home.next(options = options.copy(selectedProjectKey = cloud.canonicalKey)).folder().rows.isEmpty())
+    val pinned = home.next(list = list(), projects = listOf(mac, cloud.copy(pinned = true))).folder()
+    assertEquals(cloud.copy(pinned = true), pinned.scope.representative)
+    assertTrue(pinned.rows.isEmpty())
+  }
+
+  @Test
+  fun largeThreeHostListReusesUnchangedLayoutAndPreservesEveryRowOnce() {
+    val rows = List(510) { row(projects[it % 3], (it / 3).toString()) }
+    val groups = rows.filterIndexed { i, _ -> i % 4 != 0 }.mapIndexed { i, row -> row.ref to release.copy(groupId = "g" + i % 31) }.toMap()
+    val model = list(*rows.toTypedArray())
+    val home = HomeOrganization(model, projects, groups)
+    val blocks = home.section(HomeSection.Active)
+    assertEquals(blocks.size, blocks.map { it.key }.toSet().size)
+    val members = blocks.flatMap { if (it is ThreadBlock) listOf(it.row) else (it as ThreadGroupBlock).members }
+    assertEquals(rows.size, members.size)
+    assertEquals(rows.toSet(), members.toSet())
+    repeat(1000) { assertSame(home, home.next(model, projects, groups)) }
+    val elapsed = measureTime {
+      repeat(100) { assertEquals(blocks.size, HomeOrganization(model, projects, groups).section(HomeSection.Active).size) }
+    }
+    println("510 rows across 3 hosts, mean layout time " + elapsed / 100)
+  }
+}
