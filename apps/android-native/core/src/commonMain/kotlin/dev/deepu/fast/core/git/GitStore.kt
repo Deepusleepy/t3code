@@ -25,7 +25,13 @@ fun T3Core.git(workspace: Workspace, worktreePath: String?): GitStore? {
   val registry = this as? Registry ?: return null
   val port = registry.port(workspace.environment) ?: return null
   val engine = registry.engines.firstOrNull { it.owner.env == workspace.environment } ?: return null
-  return GitStore(workspace, worktreePath, port.sessions) { scope ->
+  fun savedBranch(): String? {
+    val row = engine.shell.value.state?.threads?.get(workspace.thread.value)
+    if (row != null) return row.branch
+    val meta = engine.threadView(workspace.thread)?.value?.state?.meta ?: throw DispatchDenied()
+    return meta.branch
+  }
+  return GitStore(workspace, worktreePath, port.sessions, ::savedBranch) { scope ->
     engine.grantLease.isCurrent && engine.permissions.allows(scope) && engine.mayRead(workspace.thread) &&
       registry.port(workspace.environment) === port &&
       (scope == READ || registry.tools(workspace.environment).let { tools ->
@@ -65,6 +71,7 @@ class GitStore internal constructor(
   private val workspace: Workspace,
   private val worktree: String?,
   private val sessions: StateFlow<SessionPort?>,
+  private val savedBranch: () -> String?,
   private val allowed: (String) -> Boolean,
 ) {
   private val model = MutableStateFlow(GitState())
@@ -240,10 +247,11 @@ class GitStore internal constructor(
           val create = action is GitAction.Create
           val name = if (action is GitAction.Create) action.name else (action as GitAction.Checkout).branch.name
           val payload = GitCodec.switch(workspace.root, name, create)
+          val previousThreadBranch = savedBranch()
           val ref = call(if (create) "vcs.createRef" else "vcs.switchRef", payload, WRITE, GitCodec::switched).branch
           val message = if (ref == null) "Detached HEAD" else "Switched to $ref"
           try {
-            call("orchestration.dispatchCommand", GitCodec.metadata(workspace, worktree, branch, ref, newId()), OPERATE, Dispatched::read)
+            call("orchestration.dispatchCommand", GitCodec.metadata(workspace, worktree, previousThreadBranch, ref, newId()), OPERATE, Dispatched::read)
           } catch (e: Exception) {
             error("$message. Could not update the thread. ${e.problem()}")
           }

@@ -53,7 +53,10 @@ class GitStoreTest {
   private inner class Host(val scope: TestScope) {
     val socket = Socket()
     val sessions = MutableStateFlow<SessionPort?>(null)
-    val store = GitStore(workspace, null, sessions) { true }
+    var savedBranch: String? = "topic"
+    val store = storeFor(workspace) { savedBranch }
+
+    fun storeFor(target: Workspace, branch: () -> String? = { "topic" }) = GitStore(target, null, sessions, branch) { true }
 
     suspend fun connect() {
       sessions.value = WireSession.open(socket, "ws://host", emptyList(), scope.backgroundScope, { scope.testScheduler.currentTime })
@@ -75,15 +78,21 @@ class GitStoreTest {
   }
 
   @Test
-  fun switchingInvalidatesOtherThreadsOnTheSameCheckout() = runTest {
+  fun switchingGuardsTheSavedBranchAndInvalidatesOtherThreadsOnTheSameCheckout() = runTest {
     val host = Host(this)
     host.connect()
     host.show()
-    val other = GitStore(workspace.copy(thread = ThreadId("other")), null, host.sessions) { true }
+    val other = host.storeFor(workspace.copy(thread = ThreadId("other")))
     host.show(other)
+    host.savedBranch = "saved"
     host.submit(GitAction.Checkout(host.store.state.value.branches.last()))
+    host.savedBranch = "concurrent"
     host.socket.answer("vcs.switchRef", """{"refName":"wip"}""")
     runCurrent()
+    val update = host.socket.last("orchestration.dispatchCommand")
+    assertContains(update, """"threadId":"chat"""")
+    assertContains(update, """"expectedBranch":"saved"""")
+    assertContains(update, """"branch":"wip"""")
     host.socket.answer("orchestration.dispatchCommand", """{"sequence":12}""")
     runCurrent()
     other.submit(GitAction.Pull, "topic")
@@ -112,10 +121,10 @@ class GitStoreTest {
     val observer = host.show()
     host.submit(GitAction.Push)
     observer.cancelAndJoin()
-    val unrelated = GitStore(workspace.copy(environment = EnvironmentId("other")), null, host.sessions) { true }
+    val unrelated = host.storeFor(workspace.copy(environment = EnvironmentId("other")))
     host.show(unrelated)
     assertNull(unrelated.state.value.error)
-    val reopened = GitStore(workspace, null, host.sessions) { true }
+    val reopened = host.storeFor(workspace)
     host.show(reopened)
     assertContains(assertNotNull(reopened.state.value.error), "did not confirm")
     assertEquals("topic", host.store.state.value.status?.branch)
@@ -209,7 +218,7 @@ class GitStoreTest {
     val host = Host(this)
     host.connect()
     val first = host.show()
-    val other = GitStore(workspace.copy(thread = ThreadId("other")), null, host.sessions) { true }
+    val other = host.storeFor(workspace.copy(thread = ThreadId("other")))
     host.show(other)
     val socket = host.socket
     host.submit(GitAction.Push)
@@ -262,10 +271,14 @@ class GitStoreTest {
     for (name in listOf("-bad", "refs/../bad", "bad.lock", "bad name")) host.store.submit(GitAction.Create(name), "topic")
     assertTrue(host.socket.calls("vcs.createRef").isEmpty())
     host.store.search("feature")
+    host.savedBranch = null
     host.submit(GitAction.Create("feature/one"))
     assertContains(host.socket.last("vcs.createRef"), """"refName":"feature/one","switchRef":true""")
     host.socket.answer("vcs.createRef", """{"refName":"feature/one"}""")
     runCurrent()
+    val update = host.socket.last("orchestration.dispatchCommand")
+    assertContains(update, """"expectedBranch":null""")
+    assertContains(update, """"branch":"feature/one"""")
     host.socket.answer("orchestration.dispatchCommand", """{"sequence":13}""")
     runCurrent()
     assertEquals("", host.store.state.value.query)
