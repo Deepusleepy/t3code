@@ -52,8 +52,8 @@ class HomeOrganization(
   val scopes: List<LogicalProjectScope>
   val picker: List<LogicalProjectScope>
   val selectedScope: LogicalProjectScope?
-  private val collapsedKeys: Set<String>
-  private val showAllKeys: Set<String>
+  private val collapsedKeys: Map<String, List<String>>
+  private val showAllKeys: Map<String, List<String>>
   private val index = ProjectIndex<LogicalProjectScope>()
   private val sections: List<List<HomeBlock>>
 
@@ -66,8 +66,8 @@ class HomeOrganization(
     }
     val selectedKey = options.selectedProjectKey?.let(catalog::resolve)
     selectedScope = picker.firstOrNull { it.key == selectedKey }
-    collapsedKeys = catalog.resolve(options.collapsedFolderKeys)
-    showAllKeys = catalog.resolve(options.showAllFolderKeys)
+    collapsedKeys = catalog.savedKeysByFolder(options.collapsedFolderKeys)
+    showAllKeys = catalog.savedKeysByFolder(options.showAllFolderKeys)
     for (scope in scopes) for (ref in scope.members) index[ref] = scope
     val named = NamedGroups(groups, options)
     val buckets = List(HomeSection.entries.size) { ArrayList<ThreadListRow>() }
@@ -96,6 +96,12 @@ class HomeOrganization(
   }
 
   fun section(section: HomeSection): List<HomeBlock> = sections[section.ordinal]
+
+  fun toggleFolderCollapse(key: String): Set<String> =
+    collapsedKeys[key]?.let { options.collapsedFolderKeys - it } ?: (options.collapsedFolderKeys + key)
+
+  fun toggleFolderShowAll(key: String): Set<String> =
+    showAllKeys[key]?.let { options.showAllFolderKeys - it } ?: (options.showAllFolderKeys + key)
 
   fun includes(row: ThreadListRow): Boolean {
     val host = row.ref.environmentId

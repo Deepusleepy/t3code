@@ -94,12 +94,27 @@ class HomeOrganizationTest {
     assertEquals(setOf(api.ref), restored.selectedScope?.members)
     assertTrue(restored.folder().collapsed)
     val first = windows.picker.single { api.ref in it.members }.key
-    val expanded = windows.next(options = options.copy(selectedProjectKey = first, showAllFolderKeys = setOf(first)))
+    val showingAll = options.copy(selectedProjectKey = first, showAllFolderKeys = setOf(first))
+    val expanded = windows.next(options = showingAll)
     val loaded = expanded.next(projects = projects)
     assertEquals(setOf(upper.ref, api.ref), loaded.selectedScope?.members)
     assertFalse(loaded.includes(webRow))
     assertEquals(apiRows, loaded.folder().rows)
     assertTrue(loaded.folder().canShowLess)
+    val less = loaded.toggleFolderShowAll(loaded.folder().scope.key)
+    val preview = loaded.next(options = showingAll.copy(showAllFolderKeys = less))
+    assertEquals(6, preview.folder().rows.size)
+    assertFalse(preview.folder().canShowLess)
+    assertEquals(setOf(saved), preview.toggleFolderShowAll(preview.folder().scope.key))
+
+    val closed = showingAll.copy(showAllFolderKeys = emptySet(), collapsedFolderKeys = setOf(first))
+    val folded = windows.next(options = closed).next(projects = projects)
+    assertTrue(folded.folder().collapsed)
+    val open = folded.toggleFolderCollapse(folded.folder().scope.key)
+    val reopened = folded.next(options = closed.copy(collapsedFolderKeys = open))
+    assertEquals(6, reopened.folder().rows.size)
+    assertFalse(reopened.folder().collapsed)
+    assertEquals(setOf(saved), reopened.toggleFolderCollapse(reopened.folder().scope.key))
 
     val lower = cloud.copy(canonicalKey = upper.canonicalKey, relativeFolder = "packages/api")
     val siblings = selected.next(projects = projects + lower)
@@ -112,6 +127,24 @@ class HomeOrganizationTest {
     assertFalse(narrowed.includes(webRow))
     val cloudOnly = siblings.next(options = collapsed.copy(environmentId = lower.ref.environmentId))
     assertEquals(null, cloudOnly.selectedScope)
+  }
+
+  @Test
+  fun togglesRemoveAllAliasesButPreserveCaseSensitiveSiblingsAndOtherFolders() {
+    val upper = mac.copy(relativeFolder = "Packages/API")
+    val lower = cloud.copy(canonicalKey = upper.canonicalKey, relativeFolder = "packages/api")
+    val mode = ProjectGroupingMode.RepositoryPath
+    val upperKey = upper.scopeKey(mode)
+    val lowerKey = lower.scopeKey(mode)
+    val web = "org/app::packages/web"
+    val keys = setOf(upperKey, lowerKey, web)
+    val options = HomeOptions(mode = mode, foldersMode = true, collapsedFolderKeys = keys, showAllFolderKeys = keys)
+    val aliases = HomeOrganization(list(row(upper, "api")), listOf(upper), options = options)
+    assertEquals(setOf(web), aliases.toggleFolderCollapse(upperKey))
+    assertEquals(setOf(web), aliases.toggleFolderShowAll(upperKey))
+    val distinct = aliases.next(projects = listOf(upper, lower))
+    assertEquals(setOf(lowerKey, web), distinct.toggleFolderCollapse(upperKey))
+    assertEquals(setOf(upperKey, web), distinct.toggleFolderShowAll(lowerKey))
   }
 
   @Test

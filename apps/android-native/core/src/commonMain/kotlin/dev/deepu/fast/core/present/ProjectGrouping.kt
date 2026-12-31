@@ -123,8 +123,8 @@ internal class ProjectCatalog(projects: List<ProjectCheckout>, val mode: Project
     return spellings[folded]?.singleOrNull()?.let { prefix + it } ?: key
   }
 
-  fun resolve(keys: Set<String>): Set<String> =
-    if (spellings.isEmpty() || keys.isEmpty()) keys else keys.mapTo(HashSet(), ::resolve)
+  fun savedKeysByFolder(keys: Set<String>): Map<String, List<String>> =
+    if (keys.isEmpty()) emptyMap() else keys.groupBy(::resolve)
 }
 
 internal fun ProjectCatalog.scopes(
