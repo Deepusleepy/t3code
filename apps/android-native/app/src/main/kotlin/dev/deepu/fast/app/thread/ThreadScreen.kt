@@ -1,33 +1,21 @@
 package dev.deepu.fast.app.thread
 
-import dev.deepu.fast.app.commands.Suggestions
-import dev.deepu.fast.core.commands.commandSource
-import dev.deepu.fast.app.sidechat.*
-import dev.deepu.fast.core.sidechat.conversation
-import dev.deepu.fast.app.speech.reader
-import dev.deepu.fast.app.speech.ReadAloudControl
-import dev.deepu.fast.app.groups.GroupDestination
-import dev.deepu.fast.app.handoff.HandoffSheet
-import dev.deepu.fast.app.settings.AccessDestination
-import dev.deepu.fast.app.git.GitSheet
-import dev.deepu.fast.core.git.git
-import dev.deepu.fast.app.nav.ThreadAnchor
-import java.util.UUID
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
@@ -35,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -63,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.actions.ActionBar
@@ -71,17 +61,28 @@ import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.RowMenu
 import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.actions.leadLabel
+import dev.deepu.fast.app.commands.ProjectPulls
+import dev.deepu.fast.app.commands.Suggestions
 import dev.deepu.fast.app.details.ThreadDetailsPanel
 import dev.deepu.fast.app.details.forDisplay
 import dev.deepu.fast.app.details.visibleTools
 import dev.deepu.fast.app.files.LocalFileLinks
 import dev.deepu.fast.app.files.rememberThreadFiles
+import dev.deepu.fast.app.git.GitSheet
+import dev.deepu.fast.app.groups.GroupDestination
+import dev.deepu.fast.app.handoff.HandoffSheet
 import dev.deepu.fast.app.images.LocalImageHost
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.picker.LiveModelControl
 import dev.deepu.fast.app.picker.rememberLiveModelControl
+import dev.deepu.fast.app.settings.AccessDestination
+import dev.deepu.fast.app.sidechat.*
+import dev.deepu.fast.app.speech.ReadAloudControl
+import dev.deepu.fast.app.speech.reader
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -113,18 +114,24 @@ import dev.deepu.fast.app.ui.WaitingCardView
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.appBarTop
 import dev.deepu.fast.app.ui.countComposition
+import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.opensThread
 import dev.deepu.fast.app.ui.stringSetSaver
+import dev.deepu.fast.app.usage.UsageTab
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.commands.commandSource
 import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.files.Workspace
+import dev.deepu.fast.core.git.git
+import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.picker.settings
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
@@ -147,12 +154,14 @@ import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.present.WaitingCard
-import dev.deepu.fast.core.present.mayHaveLanded
 import dev.deepu.fast.core.present.shown
 import dev.deepu.fast.core.runtime.ChildRequests
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
+import dev.deepu.fast.core.sidechat.ForkPoint
+import dev.deepu.fast.core.sidechat.conversation
+import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -172,6 +181,8 @@ fun ThreadScreen(
   onOpenThread: (ThreadRef) -> Unit,
   onPush: ((id: String) -> Route) -> Unit,
   onAnchorConsumed: () -> Unit = {},
+  onClear: (() -> Unit)? = null,
+  promptSuggestion: String? = null,
   onSideChat: (ThreadRef, String) -> Unit = { ref, question -> core.addToDraft(ref, question); onOpenThread(ref) },
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
@@ -187,7 +198,12 @@ fun ThreadScreen(
   LaunchedEffect(handle) { handle.unclaimed.collect { open.claim() } }
   var reading by remember(handle) { mutableStateOf<Reading?>(null) }
   var menu by remember(handle) { mutableStateOf<MenuStep?>(null) }
-  var details by remember(handle) { mutableStateOf(false) }
+  var details by rememberSaveable(route.id) { mutableStateOf(false) }
+  val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
+  val focusManager = LocalFocusManager.current
+  var fork by remember(handle) { mutableStateOf<Pair<ForkPoint.Reply, String>?>(null) }
+  var showsUsage by rememberSaveable(route.id) { mutableStateOf(false) }
+  val usage = { focusManager.clearFocus(); showsUsage = true }
   var showsRunning by remember(handle) { mutableStateOf(false) }
   var tool by remember(handle) { mutableStateOf<ThreadTool?>(null) }
   val scope = rememberCoroutineScope()
@@ -199,7 +215,7 @@ fun ThreadScreen(
   val onSide: (() -> Unit)? = if (model.header.canStartSideChat(live != null, supported)) ({ tool = ThreadTool.Side }) else null
   val speaker = reader(core, route.ref, model.confirmedSession)
   val actions =
-    remember(handle, speaker) {
+    remember(handle, speaker, live) {
       TranscriptActions(
         onToggle = expanded::toggle,
         onToggleFold = foldToggled::toggle,
@@ -212,10 +228,13 @@ fun ThreadScreen(
         author = { author -> authorLine(core, route.ref.environmentId, author) },
         evidence = handle::evidence,
         onRead = { reading = it },
-        covered = { reading != null },
-        afterReply = { row ->
-          ReadAloudControl(row.messageId, row.text.toString(), speaker)
+        covered = { reading != null || details || showsUsage },
+        thread = route.ref,
+        insert = { words ->
+          field.setTextAndPlaceCursorAtEnd(listOf(field.text.toString(), words).filter { it.isNotBlank() }.joinToString("\n\n"))
         },
+        fork = if (live == null) null else { point, preview -> fork = point to preview },
+        playback = { row, text -> ReadAloudControl(row.messageId, text, speaker) },
         citations = { text ->
           Citations(text) { citation -> onPush { Route.Thread(it, citation.thread, ThreadAnchor.Message(citation.messageId)) } }
         },
@@ -227,54 +246,56 @@ fun ThreadScreen(
   val files = rememberThreadFiles(core, route.ref, model.header, onPush)
   CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId, LocalFileLinks provides files.openLink) {
     ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
-      Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-          Box(Modifier.weight(1f).fillMaxWidth()) {
-            Column(Modifier.fillMaxSize()) {
-              ThreadHeaderBar(
-                model.header, model.status, hasContent = model.rows.isNotEmpty(),
-                onBack = onBack,
-                onDetails = { details = true },
-                onActions = { menu = MenuStep.Choose },
-                onGit = { tool = ThreadTool.Git },
-              )
-              ConversationBar(core, route.ref, model, live, onSide, tool, { tool = it }, onOpenThread, onSideChat)
-              Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (model.rows.isEmpty()) ThreadEmpty(model.status, isLoaded = model.header.isLoaded, Modifier.align(Alignment.Center))
-                val visible = location?.frozen ?: model
-                Transcript(
-                  visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
-                  core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
-                )
-                if (location == null) ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
-                else LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(theme.space.gutter), onAnchorConsumed)
-                ActionBar(core, Modifier.align(Alignment.BottomCenter).padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
-              }
-            }
-            reading?.let { Reader(it, onClose = { reading = null }) }
-          }
-          if (autoSend != null) InitialMessage(autoSend, onAutoSendConsumed) {
-            val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
-            val offer = ready.composer.messageOffer(core.followUp.value)
-            val sent = handle.send(autoSend, ready.composer, offer = offer, keepsDraft = true)
-            if (sent != null) transcript.followNextAppend()
-            sent
-          }
-          val stop = model.stop?.takeIf { model.status == ThreadStatus.Current }
-          BottomPanels(
-            model.requests, model.status, model.operations, model.queue, model.composer, stop, model.running, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
-            modelName = model.header.model,
-            onSide = onSide,
-            onShowRunning = remember { { showsRunning = true } },
-            attachments = facts?.abilities?.attachments == true,
-            family = model.header.family,
-            core = core,
-            warm = warm,
-            author = actions.author,
-            onOpenThread = onOpenThread,
-            setup = model.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, handle, setup, maxHeight, modifier) } },
+      ThreadChrome(
+        top = {
+          ThreadHeaderBar(model.header, model.status, model.rows.isNotEmpty(), onBack,
+            onDetails = { focusManager.clearFocus(); details = true },
+            onActions = { menu = MenuStep.Choose },
           )
-        }
+          ConversationBar(core, route.ref, model, live, onSide, tool, { tool = it }, onOpenThread, onSideChat)
+        },
+        bottom = {
+          Column {
+            if (autoSend != null) InitialMessage(autoSend, onAutoSendConsumed) {
+              val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
+              val offer = ready.composer.messageOffer(core.followUp.value)
+              val sent = handle.send(autoSend, ready.composer, offer = offer, keepsDraft = true)
+              if (sent != null) transcript.followNextAppend()
+              sent
+            }
+            val stop = model.stop?.takeIf { model.status == ThreadStatus.Current }
+            BottomPanels(
+              model.requests, model.status, model.operations, model.queue, model.composer, stop, model.running, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
+              modelName = model.header.model,
+              control = control, onUsage = usage, onClear = onClear, prompt = promptSuggestion,
+              onSide = onSide,
+              onShowRunning = remember { { showsRunning = true } },
+              attachments = facts?.abilities?.attachments == true,
+              family = model.header.family,
+              core = core,
+              warm = warm,
+              author = actions.author,
+              onOpenThread = onOpenThread,
+              setup = model.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, handle, setup, maxHeight, modifier) } },
+            )
+          }
+        },
+        content = { top, bottom ->
+          if (model.rows.isEmpty()) ThreadEmpty(model.status, model.header.isLoaded, Modifier.align(Alignment.Center))
+          val visible = location?.frozen ?: model
+          Transcript(
+            visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
+            core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
+            topInset = top, bottomInset = bottom,
+          )
+          val lower = Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)
+          if (location == null) ScrollToEndButton(transcript, lower)
+          else LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
+          ActionBar(core, lower.padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
+        },
+      ) {
+        reading?.let { Reader(it, onClose = { reading = null }) }
+        fork?.let { ReplyFork(route.ref, it, live, { fork = null }, onOpenThread) }
         if (location == null) PresentedMark(handle, model, fronts)
         if (showsRunning) {
           RunningSheet(
@@ -338,18 +359,29 @@ fun ThreadScreen(
             },
             onTerminal = { workspace -> onPush { id -> Route.Terminal(id, workspace, model.header.worktreePath) } },
             onChanges = { workspace -> onPush { id -> Route.Changes(id, workspace) } },
-            onTool = { details = false; menu = null; tool = it },
+            onTool = { menu = null; tool = it },
+            onAgents = { showsRunning = true },
+            onHost = { onPush { Route.Host(it, env) } },
+            onModel = { control.open = true },
+            onUsage = usage,
             onMenu = { details = false; menu = it },
             onLeave = onLeave,
             onClose = { details = false; menu = null },
           )
+        }
+        if (showsUsage) {
+          BackHandler { showsUsage = false }
+          val computers by core.environments.collectAsState()
+          Column(Modifier.fillMaxSize().background(theme.colors.screen).modalBarrier().navigationBarsPadding()) {
+            UsageTab(core, computers.filter { it.id == env }, Modifier.weight(1f))
+            FastButton("Back to thread", ButtonTone.Secondary, { showsUsage = false }, Modifier.fillMaxWidth().padding(12.dp))
+          }
         }
       }
     }
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThreadTools(
   core: T3Core,
@@ -360,13 +392,17 @@ private fun ThreadTools(
   onTerminal: (Workspace) -> Unit,
   onChanges: (Workspace) -> Unit,
   onTool: (ThreadTool) -> Unit,
+  onAgents: () -> Unit,
+  onHost: () -> Unit,
+  onModel: () -> Unit,
+  onUsage: () -> Unit,
   onMenu: (MenuStep) -> Unit,
   onLeave: () -> Unit,
   onClose: () -> Unit,
 ) {
   val header = model.header
   val inside = header.family.parent != null
-  val choices = remember(core, ref, inside) { if (inside) null else core.choices(ref) }
+  val choices = if (inside) null else core.choices(ref)
   fun perform(command: ThreadCommand) {
     val id = core.perform(ref, command, choices)
     onClose()
@@ -379,22 +415,19 @@ private fun ThreadTools(
       onShare = { onTool(ThreadTool.Share) },
       onGit = { onTool(ThreadTool.Git) },
       onFork = { onTool(ThreadTool.Fork) },
-    ) { sheet ->
+      onAgents = onAgents, onHost = onHost, onModel = onModel, onUsage = onUsage,
+    ) {
       if (choices != null) {
-        val gap = Arrangement.spacedBy(Fast.space.unit * 2)
-        FlowRow(
-          Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.cardShape).padding(Fast.space.unit * 2),
-          horizontalArrangement = gap,
-          verticalArrangement = gap,
-        ) {
-          if (choices.snooze) {
-            FastButton("Snooze…", ButtonTone.Secondary, { sheet.finish { onMenu(MenuStep.Snooze) } }, enabled = choices.snoozeBlock == null)
+        val wake = choices.lead == ThreadCommand.Wake
+        val confirm = choices.leadStakes.isNotEmpty()
+        Row(Modifier.fillMaxWidth()) {
+          FooterCell(if (wake) "Wake" else "Snooze…", wake || choices.snooze && choices.snoozeBlock == null) {
+            if (wake) perform(ThreadCommand.Wake) else onMenu(MenuStep.Snooze)
           }
-          val confirm = choices.leadStakes.isNotEmpty()
-          FastButton(leadLabel(choices.lead) + if (confirm) "…" else "", ButtonTone.Secondary, {
-            sheet.finish { if (confirm) onMenu(MenuStep.ConfirmLead) else perform(choices.lead) }
-          }, enabled = choices.leadBlock == null)
-          FastButton(if (choices.pin == ThreadCommand.Pin) "Pin" else "Unpin", ButtonTone.Secondary, { sheet.finish { perform(choices.pin) } })
+          FooterCell(if (wake) "Settle" else leadLabel(choices.lead) + if (confirm) "…" else "", !wake && choices.leadBlock == null) {
+            if (confirm) onMenu(MenuStep.ConfirmLead) else perform(choices.lead)
+          }
+          FooterCell(if (choices.pin == ThreadCommand.Pin) "Pin" else "Unpin") { perform(choices.pin) }
         }
       }
     }
@@ -417,6 +450,13 @@ private fun ThreadTools(
       if (workspace != null && tools.workspace(ref.threadId) == workspace) onChanges(workspace)
     },
   )
+}
+
+@Composable
+internal fun RowScope.FooterCell(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+  Pressable(onClick, Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(18.dp)), enabled) {
+    Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground, maxLines = 1)
+  }
 }
 
 private val ThreadCommand.leavesTheThread: Boolean
@@ -474,7 +514,7 @@ private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modif
 }
 
 @Composable
-private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasContent: Boolean, onBack: () -> Unit, onDetails: () -> Unit, onActions: () -> Unit, onGit: () -> Unit) {
+private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasContent: Boolean, onBack: () -> Unit, onDetails: () -> Unit, onActions: () -> Unit) {
   val theme = Fast.theme
   val unit = theme.space.unit
   val statusLabel = statusWords(status, hasContent)
@@ -486,21 +526,20 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
     }
   }
   Row(
-    Modifier.fillMaxWidth().background(theme.colors.header)
-      .padding(start = unit, end = unit, top = appBarTop(), bottom = theme.size.appBarBottomPad)
-      .heightIn(min = theme.size.appBarHeight),
+    Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(top = appBarTop()).heightIn(min = 56.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    IconButton(Glyphs.ArrowLeft, "Back", onBack)
+    val circle = Modifier.size(48.dp).padding(2.dp).chrome(CircleShape)
+    IconButton(Glyphs.ArrowLeft, "Back", onBack, circle)
     Pressable(
       onDetails,
-      Modifier.weight(1f, fill = false).widthIn(min = theme.size.touch).heightIn(min = theme.size.touch).clip(theme.radius.fieldShape),
+      Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).widthIn(min = 48.dp).heightIn(min = 46.dp).chrome(CircleShape),
       label = "Open thread details for ${header.title}",
     ) {
       Column(Modifier.padding(horizontal = unit * 2), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(unit)) {
-          Txt(header.title, theme.type.titleBold, theme.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
+          Txt(header.title, theme.type.bodyMedium, theme.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
           Icon(Glyphs.ChevronDown, theme.colors.icon, theme.size.iconSmall)
         }
         if (!subtitle.isNullOrBlank()) {
@@ -513,8 +552,7 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
         }
       }
     }
-    if (header.branch != null || header.worktreePath != null) IconButton(Glyphs.PullRequest, "Git branches", onGit)
-    IconButton(Glyphs.Dots, "Thread actions", onActions)
+    IconButton(Glyphs.Dots, "Thread actions", onActions, circle)
   }
 }
 
@@ -553,6 +591,10 @@ private fun BottomPanels(
   claims: IntState,
   transcript: TranscriptHandle,
   modelName: String?,
+  control: LiveModelControl,
+  onUsage: () -> Unit,
+  onClear: (() -> Unit)?,
+  prompt: String?,
   onShowRunning: () -> Unit,
   onSide: (() -> Unit)?,
   attachments: Boolean,
@@ -568,7 +610,6 @@ private fun BottomPanels(
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val card = requests.shown(selected?.let(::RuntimeRequestId))
   SideEffect { if (card != null && card.answerable) selected = card.request.value }
-  val cardStates = rememberPendingCardStates(requests, card, status == ThreadStatus.Current)
   val asking = family.asking
   val inline = rememberInlineApproval(core, handle.ref, asking, wanted = card == null)
   val answered by core.childAnswers.collectAsState()
@@ -577,7 +618,6 @@ private fun BottomPanels(
   Column(
     Modifier
       .fillMaxWidth()
-      .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
     setup?.invoke(
@@ -612,7 +652,7 @@ private fun BottomPanels(
       val listsMax = if (hasCard && !split) maxPanel * theme.size.panelListsMaxShare else maxPanel
       val lists: @Composable () -> Unit = {
         if (hasLists) {
-          Column(Modifier.heightIn(max = listsMax).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
+          Column(Modifier.heightIn(max = listsMax).chrome(RoundedCornerShape(24.dp), 12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
             if (asking.isNotEmpty()) AskingChildren(asking, sharedMax, warm, onOpenThread)
             if (queued) {
               QueueView(
@@ -669,22 +709,20 @@ private fun BottomPanels(
       }
       val cards: @Composable ColumnScope.() -> Unit = {
         if (card != null) {
-          if (requests.size > 1) CardStepper(requests, card, onSelect = { selected = it.request.value })
-          key(card.key) {
-            cardStates.SaveableStateProvider(card.key) {
-              Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { RequestCardView(card, status, owner = if (asking.isEmpty()) null else Words.FROM_THIS_THREAD, handle, composer) }
-            }
+          PinnedRequest(requests, card, if (asking.isEmpty()) null else Words.FROM_THIS_THREAD, status, handle, composer) {
+            selected = it.request.value
           }
         } else if (inline != null) {
           key(inline.card.key) {
-            Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-              ApprovalCardView(inline.card, Words.approvalFrom(inline.child), inline.status, inline.requests::respond, inline.requests::retry, inline.requests::discard)
+            Column(Modifier.weight(1f, false).chrome(RoundedCornerShape(24.dp), 12.dp).padding(10.dp)) {
+              Txt(Words.approvalFrom(inline.child), Fast.type.labelMedium, Fast.colors.foregroundMuted)
+              ApprovalBody(inline.card, inline.status, false, inline.requests::respond, inline.requests::retry, inline.requests::discard)
             }
           }
         }
       }
       val panels = Modifier.weight(1f, fill = false).heightIn(max = maxPanel)
-        .padding(horizontal = theme.space.gutter).padding(top = theme.space.panelGap)
+        .padding(horizontal = 12.dp).padding(top = 6.dp)
       val gap = Arrangement.spacedBy(theme.space.panelGap)
       if (split) {
         Row(panels.fillMaxWidth(), horizontalArrangement = gap) {
@@ -705,7 +743,6 @@ private fun BottomPanels(
     val scope = rememberCoroutineScope()
     var redirecting by remember(handle) { mutableStateOf(false) }
     val approval = card as? ApprovalCard
-    val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
     if (family.takesMessages && editing == null) Suggestions(field, {
       val current by handle.model.collectAsState()
       val header = current.header
@@ -717,7 +754,8 @@ private fun BottomPanels(
           tools.close()
         }
       }
-    }, { control.open = true }, onSide)
+    }, { control.open = true }, onSide, clear = onClear, usage = onUsage,
+      pulls = { ProjectPulls(core, handle.ref) }, prompt = prompt)
     Composer(
       text = field,
       claims = claims,
@@ -766,7 +804,7 @@ private fun BottomPanels(
       onRetryImages = handle::retryImages,
       takesImages = attachments,
       takesMessages = family.takesMessages,
-      rewrite = rememberQueuedRewrite(editing, queue, status, handle, composer, composer.messageOffer(followUp), transcript),
+      rewrite = rememberQueuedRewrite(editing, queue, status, control, composer, composer.messageOffer(followUp), transcript),
       focus = focus,
     )
     LaunchedEffect(focusNow, editing?.run) {
@@ -781,14 +819,27 @@ private fun BottomPanels(
 private fun QueuedEdit.withoutWords() = copy(text = "")
 
 @Composable
-private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, status: ThreadStatus, handle: ThreadHandle, composer: ComposerModel, offer: SendOffer, transcript: TranscriptHandle): QueuedRewrite? {
+private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, status: ThreadStatus, control: LiveModelControl, composer: ComposerModel, offer: SendOffer, transcript: TranscriptHandle): QueuedRewrite? {
   val run = editing?.run ?: return null
+  val handle = control.handle
+  val scope = rememberCoroutineScope()
+  val context = LocalContext.current
+  var saving by remember(run) { mutableStateOf(false) }
+  var selected by rememberSaveable(run.value, stateSaver = queuedModelSaver) { mutableStateOf<ModelPick?>(null) }
   val text = remember(handle, run) { TextFieldState(handle.editing.value?.takeIf { it.run == run }?.text.orEmpty()) }
   LaunchedEffect(handle, run) {
     snapshotFlow { text.text.toString() }.collect { words -> handle.editing.value?.takeIf { it.run == run && it.text != words }?.let { handle.revise(it.copy(text = words)) } }
   }
   val message = queue.messages.firstOrNull { it.run == run }
   val taken = message == null && status == ThreadStatus.Current
+  val current = handle.model.value.settings().model
+  val original = remember(run, message?.model, current) {
+    val name = message?.model
+    if (name == null || name == current?.model) current else {
+      val providers = control.core.facts.value[handle.ref.environmentId]?.providers.orEmpty()
+      providers.singleOrNull { it.modelFor(name) != null }?.let { ModelPick(it.instanceId, name) }
+    }
+  }
   return QueuedRewrite(
     text,
     messageId = message?.messageId,
@@ -800,11 +851,26 @@ private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, statu
       ThreadStatus.Offline, ThreadStatus.Retrying -> "Offline. Reconnect to save this edit."
       else -> "Wait for the queue to reconnect before saving."
     },
-    onDropImage = { id -> handle.revise(editing.copy(text = text.text.toString(), dropped = editing.dropped + id)) },
+    onDropImage = { id -> if (!saving) handle.revise(editing.copy(text = text.text.toString(), dropped = editing.dropped + id)) },
     onSave = {
-      if (message != null) {
+      if (message != null && !saving && message.canEdit && !message.isLeaving && handle.editing.value?.run == run) {
         val edit = QueuedEdit(run, text.text.toString(), editing.dropped)
-        if (edit == QueuedEdit(run, message.text)) handle.revise(null)
+        val pick = selected
+        if (pick != null) {
+          val snapshot = handle.model.value
+          val live = snapshot.confirmedSession?.let { control.core.conversation(handle.ref, it) }
+          saving = true
+          scope.launch {
+            try {
+              val valid = snapshot.status == ThreadStatus.Current && message in snapshot.queue.messages && message.operation == null
+              if (valid && live?.send(message.modelEdit(handle.ref, edit, pick)) == true) {
+                if (handle.editing.value?.run == run) handle.revise(null)
+              } else android.widget.Toast.makeText(context, "Couldn’t save the queued model. Check the queue and try again.", android.widget.Toast.LENGTH_SHORT).show()
+            } finally {
+              saving = false
+            }
+          }
+        } else if (edit == QueuedEdit(run, message.text)) handle.revise(null)
         else {
           handle.revise(edit)
           handle.act(ThreadAction.EditQueued(message, edit))
@@ -816,6 +882,9 @@ private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, statu
       if (handle.send(text.text.toString(), composer, offer = offer, keepsDraft = true) != null) handle.revise(null)
     },
     onClose = { handle.revise(null) },
+    model = selected ?: original,
+    onPick = if (message == null || message.operation != null) null else { pick -> selected = pick.takeUnless { it == original } },
+    saving = saving,
   )
 }
 

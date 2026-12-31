@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.thread
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +57,38 @@ class TranscriptCostTest {
       val text = blocks.joinToString("\n\n")
       listOf(UserMessageRow("u$n", null, MessageId("u$n"), "Go on", emptyList(), 0, Delivery.Sent), AssistantMessageRow("a$n", null, MessageId("a$n"), TextChunks.of(text), MarkdownParser.parse(text), false))
     }.flatten()
+
+  @Test
+  fun fullBleedTranscriptKeepsTheReadingAnchorAndFollowsTheEndWhenTheDockResizes() {
+    val rows = replies(listOf("A short reply"), 40)
+    var dock by mutableStateOf(52.dp)
+    lateinit var handle: TranscriptHandle
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
+    compose.setContent {
+      FastThemeProvider {
+        handle = rememberTranscriptHandle()
+        ThreadChrome({ Spacer(Modifier.height(56.dp)) }, { Spacer(Modifier.height(dock)) }, { top, bottom ->
+          Transcript(rows, OlderHistory.None, emptySet(), actions, handle, Modifier.fillMaxSize(), topInset = top, bottomInset = bottom)
+        }, {})
+      }
+    }
+    val before = compose.runOnIdle { handle.list.layoutInfo }
+    dock = 360.dp
+    compose.runOnIdle {
+      val after = handle.list.layoutInfo
+      assertEquals(before.viewportSize.height, after.viewportSize.height)
+      assertEquals(with(compose.density) { 308.dp.toPx() }, (after.afterContentPadding - before.afterContentPadding).toFloat(), 1f)
+      assertEquals(true, handle.atEnd)
+      runBlocking { handle.list.scrollToItem(18, 19) }
+    }
+    fun anchor() = compose.runOnIdle { handle.list.firstVisibleItemIndex to handle.list.firstVisibleItemScrollOffset }
+    val reading = anchor()
+    dock = 52.dp
+    assertEquals(18 to 19, reading)
+    assertEquals(reading, anchor())
+    dock = 280.dp
+    assertEquals(reading, anchor())
+  }
 
   @Test
   fun noStepOfAScrollBringsInMoreNewTextThanAPartOfAReply() {

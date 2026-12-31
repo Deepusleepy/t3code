@@ -2,6 +2,7 @@ package dev.deepu.fast.app.commands
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -25,6 +26,40 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h640dp")
 class ComposerSuggestionsTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+  @Test fun pullRequestSkillAndInstructionTriggersRespectTheCursorAndCode() {
+    val skill = Suggestion(Kind.Skill, "review", "Check the patch")
+    val pull = Suggestion(Kind.Command, "123", "Fix the scroll jump")
+    for ((word, item, result) in listOf(Triple("#12", pull, "#123"), Triple("\$rev", skill, "\$review"), Triple(":rev", skill, "Check the patch"))) {
+      val source = "Read $word now"
+      val trigger = checkNotNull(composerTrigger(source, 5 + word.length))
+      assertEquals(word.first(), trigger.marker)
+      assertEquals(word.drop(1), trigger.query)
+      assertEquals(ComposerEdit("Read $result now", 6 + result.length, null), trigger.edit(source, item))
+      for (prefix in listOf("link", "`code ", "```\n")) {
+        assertEquals(null, composerTrigger(prefix + word, prefix.length + word.length))
+      }
+    }
+  }
+
+  @Test fun localCommandsAndAnEmptyPromptSuggestionNeverSendText() {
+    val text = TextFieldState()
+    val callbacks = mutableListOf<String>()
+    compose.setContent {
+      FastThemeProvider {
+        Suggestions(text, { null }, {}, clear = { callbacks += "clear" }, usage = { callbacks += "usage" }, prompt = "Review the patch")
+      }
+    }
+    compose.onNodeWithText("Review the patch").performClick()
+    compose.onNodeWithText("Review the patch").assertDoesNotExist()
+    compose.runOnIdle { assertEquals("Review the patch", text.text.toString()) }
+    for (command in listOf("usage", "clear")) {
+      compose.runOnIdle { text.setTextAndPlaceCursorAtEnd("/$command") }
+      compose.onNodeWithText("/$command").performClick()
+      compose.runOnIdle { assertEquals("", text.text.toString()) }
+    }
+    assertEquals(listOf("usage", "clear"), callbacks)
+  }
 
   @Test fun catalogLoadsOnDemandAndOnlyRetriesFailedReads() {
     val text = TextFieldState()

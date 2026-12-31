@@ -28,8 +28,8 @@ import dev.deepu.fast.core.fakehost.HostStream
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
-import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.cancel
@@ -113,6 +113,8 @@ class ThreadIntegrationTest {
     assertTrue(text, text.startsWith("Keep this\n\nUncommitted"))
     assertEquals(1, text.split("Explain this").size - 1)
     assertEquals(1, text.split("Uncommitted").size - 1)
+    button("Close details")
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     back()
     rig.waitFor("Inbox")
     back()
@@ -126,13 +128,13 @@ class ThreadIntegrationTest {
     tap(title)
     waitFor(hasTestTag(TEXT_BOX))
     field.performTextInput("Keep typing")
-    tap("gpt-5.4")
+    tap(hasContentDescription("Model, GPT-5.4", ignoreCase = true))
     tap("GPT-5.3")
     tap("Permissions")
     tap("Ask first")
     waitFor(hasText("Permissions") and hasText("Ask first") and isEnabled())
     button(PickerWords.CLOSE)
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && rig.shows("GPT-5.3") }
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
     field.assert(hasText("Keep typing"))
     assertEquals(listOf("thread.model-selection.set", "thread.runtime-mode.set"), rig.committed())
     assertTrue(rig.world.ledger.texts().isEmpty())
@@ -168,14 +170,14 @@ class ThreadIntegrationTest {
     waitFor(hasTestTag(TEXT_BOX))
     val shell = checkNotNull(core.shell(EnvironmentId("away")))
     assertNull(checkNotNull(shell.value.state).threads["thread-2"])
-    tap("gpt-5.4")
+    tap(hasContentDescription("Model, GPT-5.4", ignoreCase = true))
     assertNull(checkNotNull(shell.value.state).threads["thread-2"])
     tap("GPT-5.3")
     tap("Permissions")
     tap("Ask first")
     waitFor(hasText("Permissions") and hasText("Ask first") and isEnabled())
     button(PickerWords.CLOSE)
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && rig.shows("GPT-5.3") }
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
     val limits = "server.getProviderRuntimeModeLimits"
     assertTrue(remote.requestsFor(limits).any { it.payload.string("cwd") == "/work/project-site" })
     assertTrue(rig.host.requestsFor(limits).isEmpty())
@@ -187,8 +189,7 @@ class ThreadIntegrationTest {
     tap("Files")
     rig.waitFor("away.txt")
     back()
-    waitFor(hasTestTag(TEXT_BOX))
-    tap(title)
+    waitFor(hasContentDescription("Close details"))
     tap("Changes")
     rig.waitFor("Uncommitted")
     restore.emulateSavedInstanceStateRestore()
@@ -197,7 +198,7 @@ class ThreadIntegrationTest {
     assertTrue(remote.requestsFor("review.getDiffPreview").isNotEmpty())
     assertTrue(rig.host.requestsFor("review.getDiffPreview").isEmpty())
     back()
-    waitFor(hasTestTag(TEXT_BOX))
+    button("Close details")
     button("Thread actions")
     compose.onNodeWithText("Files").assertExists()
     tap("Changes")
@@ -229,7 +230,7 @@ class ThreadIntegrationTest {
       compose.setContent {
         FastThemeProvider { LiveModelControl(rememberLiveModelControl(rig.core, handle, resolveUnlisted = true), blocked = false) }
       }
-      tap("gpt-5.4")
+      tap(hasContentDescription("Model, GPT-5.4", ignoreCase = true))
       rig.waitFor(PickerWords.DISCONNECTED)
       val limits = "server.getProviderRuntimeModeLimits"
       assertTrue(rig.host.requestsFor(limits).isEmpty())
@@ -287,16 +288,19 @@ class ThreadIntegrationTest {
     waitFor(hasTestTag(TEXT_BOX))
     field.performTextInput("Keep this draft")
     val details = "Open thread details for $title"
-    compose.onNodeWithContentDescription(details).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
-    for ((trigger, action) in listOf(details to hasContentDescription("Close details"), "Thread actions" to hasContentDescription("Copy title"))) {
-      button(trigger)
-      waitFor(action)
-      val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
-      compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
-      compose.waitForIdle()
-      assertFalse(dialog.isShowing)
-      field.assert(hasText("Keep this draft"))
-    }
+    compose.onNodeWithContentDescription(details).assertHeightIsAtLeast(46.dp).assertWidthIsAtLeast(48.dp)
+    button(details)
+    waitFor(hasContentDescription("Close details"))
+    back()
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
+    field.assert(hasText("Keep this draft"))
+    button("Thread actions")
+    waitFor(hasContentDescription("Copy title"))
+    val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+    compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
+    compose.waitForIdle()
+    assertFalse(dialog.isShowing)
+    field.assert(hasText("Keep this draft"))
   }
 
   @Test

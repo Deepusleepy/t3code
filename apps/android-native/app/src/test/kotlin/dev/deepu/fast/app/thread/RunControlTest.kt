@@ -8,10 +8,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onLast
@@ -23,9 +25,14 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.picker.PickerWords
 import dev.deepu.fast.app.ui.TEXT_BOX
+import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.string
+import java.io.File
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,7 +44,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -119,6 +125,28 @@ class RunControlTest {
   }
 
   @Test
+  fun requestNavigationKeepsTheSelectedQuestionAndAnswerWhenAnotherRequestResolves() {
+    open()
+    rig.world.askQuestions(thread, listOf("first" to "First task", "second" to "Second task"))
+    rig.waitFor("1 of 2")
+    tap("Next request")
+    rig.waitFor("Second task")
+    compose.onNode(hasText("api")).performClick()
+    compose.onNode(hasText("Next")).performClick()
+    rig.waitFor("Which branch?")
+    compose.onNode(hasText("Other answer")).performClick()
+    compose.onNode(hasContentDescription("Type your answer")).performTextInput("release")
+    tap("Collapse request")
+    rig.world.resolve(thread, "first")
+    rig.waitFor { !has("Next request") }
+    tap("Expand request")
+    compose.onNode(hasContentDescription("Type your answer")).assert(hasText("release"))
+    compose.onNode(hasText("Back")).performClick()
+    compose.onNode(hasText("api")).assertIsSelected()
+    assertTrue(sent("runtime-request.respond").isEmpty())
+  }
+
+  @Test
   fun aMessageToAWorkingAgentGoesToItUnlessThePersonAsksForLater() {
     open()
     rig.world.work(thread)
@@ -189,6 +217,39 @@ class RunControlTest {
     assertEquals("Update the README", awaitSent("queued-run.edit").string("text"))
     rig.waitFor("Update the README")
     box.assert(hasText("my own message"))
+  }
+
+  @Test
+  fun queuedModelAndOptionsSaveTogetherWithoutSwitchingTheThread() {
+    rig.world.codexCapabilities = Json.parseToJsonElement("""{"optionDescriptors":[{"id":"fast","label":"Fast","type":"boolean"}]}""").jsonObject
+    open()
+    rig.host.onCall("server.getConfig") {
+      val config = rig.world.config().toString().replace("\"slug\":\"gpt-5.3\"", "\"slug\":\"gpt-5.3\",\"capabilities\":${rig.world.codexCapabilities}")
+      Reply.Success(Json.parseToJsonElement(config))
+    }
+    rig.world.work(thread)
+    rig.world.queue(thread, listOf("Update the docs"), paused = false)
+    rig.waitFor("Update the docs")
+    box.performTextInput("Keep my draft")
+    compose.onNode(hasText("Update the docs")).performClick()
+    rig.waitFor("Editing a queued message")
+    val original = hasContentDescription("Model, GPT-5.4", ignoreCase = true)
+    compose.onNode(original).performClick()
+    rig.waitFor { shown(hasText("GPT-5.3") and isEnabled()) }
+    compose.onNode(hasText("GPT-5.3")).performClick()
+    rig.waitFor { shown(hasContentDescription("Model, GPT-5.3", ignoreCase = true)) }
+    tap("Fast")
+    rig.waitFor { has("Model, GPT-5.3, Fast mode, higher usage") }
+    tap(PickerWords.CLOSE)
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) }
+    box.performTextReplacement("Update the README")
+    tap("Save")
+    val change = awaitSent("queued-run.edit")
+    assertEquals("Update the README", change.string("text"))
+    assertEquals(Json.parseToJsonElement("""{"instanceId":"codex","model":"gpt-5.3","options":[{"id":"fast","value":true}]}"""), change["modelSelection"])
+    rig.waitFor { shown(original) }
+    box.assert(hasText("Keep my draft"))
+    assertTrue(sent("thread.model-selection.set").isEmpty())
   }
 
   @Test
@@ -312,12 +373,12 @@ class RunControlTest {
   fun theBoxTheCardAndStopStayOnTheScreenOverTheKeyboard() {
     open()
     rig.world.ask(thread, listOf("rq" to (1..40).joinToString("\n") { "line $it of a long command" }))
-    rig.waitFor("Allow")
+    rig.waitFor("Allow once")
     raiseKeyboard()
     compose.waitForIdle()
     val screen = compose.activity.resources.displayMetrics
     val free = screen.heightPixels - 330 * screen.density
-    for (part in listOf(hasTestTag(TEXT_BOX), hasContentDescription("Stop"))) {
+    for (part in listOf(hasTestTag(TEXT_BOX), hasContentDescription("Stop"), hasText("Allow once"), hasText("Decline"))) {
       val bounds = compose.onNode(part).fetchSemanticsNode().boundsInRoot
       assertTrue("$bounds of $free", bounds.top >= 0 && bounds.bottom <= free && bounds.height > 0)
     }

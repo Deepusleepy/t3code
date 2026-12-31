@@ -29,12 +29,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.thread.chrome
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RunningKind
 import dev.deepu.fast.core.present.RunningWork
@@ -65,8 +67,7 @@ fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boo
   val shape = CircleShape
   Row(
     modifier
-      .background(colors.composerSurface, shape)
-      .border(theme.size.hairline, colors.composerBorder, shape)
+      .chrome(shape, 12.dp)
       .heightIn(min = theme.size.capsule),
     verticalAlignment = Alignment.CenterVertically,
   ) {

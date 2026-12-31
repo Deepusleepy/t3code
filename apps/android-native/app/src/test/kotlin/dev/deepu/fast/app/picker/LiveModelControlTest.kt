@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -28,6 +29,8 @@ import dev.deepu.fast.core.domain.OptionValue
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.facts.ModelFacts
 import dev.deepu.fast.core.facts.ModelFavorite
+import dev.deepu.fast.core.facts.OptionDescriptor
+import dev.deepu.fast.core.facts.OptionType
 import dev.deepu.fast.core.facts.ProviderFacts
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.HostWire
@@ -70,6 +73,80 @@ class LiveModelControlTest {
 
   @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
 
+  private val modelButton = hasContentDescription("Model, GPT-5.4", ignoreCase = true)
+  private fun modelControl() = compose.onNode(modelButton)
+
+  @Test
+  fun restingComposerSwipesThroughFavoritesButLeavesTheFocusedDraftAlone() {
+    rig.world.favorites = Json.parseToJsonElement("""[{"provider":"codex","model":"gpt-5.4"},{"provider":"codex","model":"gpt-5.3"}]""").jsonArray
+    val ref = rig.pair()
+    val handle = rig.core.thread(ref)
+    val field = TextFieldState()
+    val claims = mutableIntStateOf(0)
+    rig.waitForCore { handle.model.value.status == ThreadStatus.Current }
+    compose.setContent {
+      FastThemeProvider {
+        val model by handle.model.collectAsStateWithLifecycle()
+        Composer(field, claims, model.composer, model.composer.offer, { error("Unexpected send") }, liveModel = rememberLiveModelControl(rig.core, handle))
+      }
+    }
+    val input = compose.onNodeWithTag(TEXT_BOX)
+    input.assertIsNotFocused()
+    input.performTouchInput { swipeLeft() }
+    compose.waitForIdle()
+    input.assertIsNotFocused()
+    rig.waitFor { compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    input.performTouchInput { swipeRight() }
+    rig.waitFor { compose.onAllNodes(modelButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    input.performTextInput("Keep this")
+    input.performTouchInput { swipeLeft() }
+    input.assertIsFocused().assert(hasText("Keep this"))
+    assertEquals(List(2) { "thread.model-selection.set" }, rig.committed())
+    handle.close()
+  }
+
+  @Test
+  fun fastBoltAndUltracodeChevronsFollowSupportedOptionsAndNameBothModes() {
+    val descriptors = listOf("fastMode", "ultracode").map { OptionDescriptor(it, it, OptionType.Boolean, null, null, emptyList()) }
+    val model = ModelFacts("opus", "Claude Opus", null, null, true, false, false, descriptors = descriptors)
+    val pick = ModelPick("claude", "opus", descriptors.map { ModelOption(it.id, OptionValue.Flag(true)) })
+    val modes = pick.usageModes(model, "claude")
+    assertEquals(UsageModes(true, true), modes)
+    assertEquals("Model, Opus, Fast mode, Ultracode, higher usage", modes.label("Opus"))
+    assertEquals(UsageModes(true, false), pick.usageModes(model.copy(descriptors = descriptors.take(1)), "claude"))
+    assertEquals(UsageModes(false, false), pick.copy(options = emptyList()).usageModes(model, "claude"))
+    assertEquals(UsageModes(false, false), pick.copy(model = "other").usageModes(model, "claude"))
+  }
+
+  @Test
+  fun swipingTheListIncludesFavoritesAndSearchRestoresTheBrowsedProvider() {
+    val row = ModelFacts("opus", "Claude Opus", null, null, false, false, false)
+    val first = ProviderFacts("claude", "claude", "Claude", true, true, null, emptyList(), true, listOf(row))
+    val other = first.copy(instanceId = "codex", driver = "codex", label = "Codex", models = listOf(row.copy(slug = "gpt", label = "GPT")))
+    compose.setContent {
+      FastThemeProvider {
+        PickerBody(listOf(first, other), setOf(ModelFavorite("codex", "gpt")), RunSettings(ModelPick("claude", "opus"), RuntimeMode.FullAccess),
+          listOf(RuntimeMode.FullAccess), null, true, { error("Browsing cannot select a model") }, { _, _ -> }, {}, {})
+      }
+    }
+    fun swipeTab(label: String, step: Int) {
+      compose.onNode(hasScrollToIndexAction()).performTouchInput { swipe(center, center - Offset(step * width * .35f, 0f)) }
+      compose.onNodeWithContentDescription(label).assertIsSelected()
+    }
+    swipeTab(PickerWords.FAVORITES, -1)
+    compose.onNodeWithText("GPT").assertIsNotSelected()
+    swipeTab("Claude", 1)
+    swipeTab("Codex", 1)
+    val search = compose.onNodeWithContentDescription(PickerWords.SEARCH)
+    search.performClick()
+    compose.onNodeWithText("GPT").assertIsDisplayed()
+    search.performTextInput("opus")
+    compose.onNodeWithText("Opus").assertIsSelected()
+    compose.onNodeWithContentDescription(PickerWords.CLEAR).performClick()
+    compose.onNodeWithText("GPT").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Codex").assertIsSelected()
+  }
+
   private fun clickWhenEnabled(text: String) {
     val enabled = hasText(text) and isEnabled()
     rig.waitFor { compose.onAllNodes(enabled).fetchSemanticsNodes().isNotEmpty() }
@@ -91,14 +168,14 @@ class LiveModelControlTest {
     }
     val box = compose.onNode(hasTestTag(TEXT_BOX))
     box.performTextInput("Keep typing")
-    compose.onNode(hasText("gpt-5.4")).performClick()
+    modelControl().performClick()
     clickWhenEnabled("GPT-5.3")
     clickWhenEnabled("Permissions")
     compose.onNode(hasText("Ask first")).performClick()
     rig.waitFor { handle.model.value.header.runtime == RuntimeMode.ApprovalRequired }
     compose.onNodeWithText("Apply").assertDoesNotExist()
     compose.onNodeWithContentDescription(PickerWords.CLOSE).performClick()
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && rig.shows("GPT-5.3") }
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
     box.assert(hasText("Keep typing"))
     assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.header.runtime)
     assertEquals(listOf("thread.model-selection.set", "thread.runtime-mode.set"), rig.committed())
@@ -127,7 +204,7 @@ class LiveModelControlTest {
     val input = compose.onNodeWithTag(TEXT_BOX)
     val attach = compose.onNodeWithContentDescription("Attach")
     val send = compose.onNodeWithContentDescription("Send")
-    val model = compose.onNodeWithText("gpt-5.4")
+    val model = modelControl()
     for (action in listOf(attach, send, model)) action.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
     send.assertIsNotEnabled()
     val empty = attach.fetchSemanticsNode().boundsInRoot
@@ -148,7 +225,7 @@ class LiveModelControlTest {
     rig.world.work(ref.threadId.value)
     val stop = hasContentDescription("Stop run")
     rig.waitFor { compose.onAllNodes(stop).fetchSemanticsNodes().isNotEmpty() }
-    assertTrue(input.fetchSemanticsNode().boundsInRoot.bottom <= attach.fetchSemanticsNode().boundsInRoot.top)
+    assertEquals(empty, attach.fetchSemanticsNode().boundsInRoot)
     input.performTextInput("Queue this")
     compose.onNode(stop).assertDoesNotExist()
     input.performTextClearance()
@@ -271,7 +348,7 @@ class LiveModelControlTest {
     backTwice()
     answer("claude", "{}")
     rig.waitFor("Couldn’t confirm with the host. Try again.")
-    compose.onNodeWithText(PickerWords.CANCEL).performClick()
+    compose.onNodeWithContentDescription(PickerWords.CANCEL).performClick()
     rig.waitFor { !rig.shows(PickerWords.OPTIONS) && closes == 1 }
     assertTrue(saves.isEmpty())
   }
@@ -398,11 +475,11 @@ class LiveModelControlTest {
     rig.show(dark = dark)
     rig.waitFor("Fix scroll jump")
     compose.onNodeWithText("Fix scroll jump").performClick()
-    rig.waitFor("gpt-5.4")
+    rig.waitFor { compose.onAllNodes(modelButton).fetchSemanticsNodes().isNotEmpty() }
     shot("compact")
     compose.onNodeWithTag(TEXT_BOX).performTextInput("Check the layout on small screens.\nKeep the keyboard open.")
     shot("expanded")
-    compose.onNodeWithText("gpt-5.4").performClick()
+    modelControl().performClick()
     rig.waitFor("Effort")
     shot("picker", true)
   }

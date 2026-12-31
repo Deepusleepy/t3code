@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -29,8 +30,12 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.PerfMarksItem
+import dev.deepu.fast.app.picker.horizontalSwipe
 import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.LocalFastTheme
 import dev.deepu.fast.app.ui.AssistantMessage
 import dev.deepu.fast.app.ui.AssistantPiece
 import dev.deepu.fast.app.ui.AuthorLine
@@ -61,6 +66,7 @@ import dev.deepu.fast.core.markdown.MdQuote
 import dev.deepu.fast.core.markdown.MdRule
 import dev.deepu.fast.core.markdown.MdTable
 import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
 import dev.deepu.fast.core.present.FeedRow
@@ -79,6 +85,7 @@ import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.sidechat.ForkPoint
 import kotlin.math.abs
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -239,8 +246,11 @@ class TranscriptActions(
   val onRead: (Reading) -> Unit = {},
   /** Whether something is drawn over the transcript, so nothing in it can be seen. */
   val covered: () -> Boolean = { false },
-  val afterReply: @Composable (AssistantMessageRow) -> Unit = {},
+  val playback: @Composable (AssistantMessageRow, String) -> Unit = { _, _ -> },
   val citations: @Composable (String) -> Unit = {},
+  val thread: ThreadRef? = null,
+  val insert: ((String) -> Unit)? = null,
+  val fork: ((ForkPoint.Reply, String) -> Unit)? = null,
 )
 
 private const val END_OFFSET = 1_000_000
@@ -372,10 +382,15 @@ fun Transcript(
   locating: Boolean = false,
   target: String? = null,
   core: T3Core? = null,
+  topInset: Dp = 0.dp,
+  bottomInset: Dp = 0.dp,
 ) {
+  var peek by remember { mutableStateOf(false) }
+  var keepTimes by rememberSaveable { mutableStateOf(false) }
   val list = handle.list
   if (core != null) ReportScroll(core, list)
   val theme = Fast.theme
+  val replyTheme = remember(theme) { theme.replyTheme() }
   var held by remember { mutableStateOf<String?>(null) }
   val live = remember(rows) { TranscriptItems.streamingSplitKey(rows) }
   if (live != null && live != held) SideEffect { held = live }
@@ -424,10 +439,10 @@ fun Transcript(
   LazyColumn(
     state = list,
     modifier =
-      modifier.pointerInput(handle) {
+      modifier.horizontalSwipe(!keepTimes, peek = { peek = it }).pointerInput(handle) {
         awaitPointerEventScope { while (true) handle.held(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) }
       }.layout { measurable, constraints ->
-        val height = constraints.maxHeight
+        val height = constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx()
         if (handle.lastHeight != height) {
           if (handle.lastHeight >= 0 && handle.followsFromHere() && handle.lastIndex >= 0) {
             list.requestScrollToItem(handle.lastIndex, END_OFFSET)
@@ -438,7 +453,7 @@ fun Transcript(
         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
       },
     contentPadding =
-      PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop, bottom = theme.space.feedBottom),
+      PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop + topInset, bottom = theme.space.feedBottom + bottomInset),
   ) {
     if (older != OlderHistory.None) {
       item(key = HISTORY_KEY, contentType = TranscriptItems.TYPE_HISTORY) { HistoryHeader(if (locating) OlderHistory.Loading else older, actions.onLoadOlder) }
@@ -450,14 +465,25 @@ fun Transcript(
       val next = shownRows.getOrNull(r + 1)
       val pieces = items.piecesOf(item)
       PerfMarksItem({ items.contentTypeOf(item) }) {
-        if (pieces != null && row is AssistantMessageRow) {
+        if (row is UserMessageRow || row is AssistantMessageRow) {
           val at = items.pieceIndexOf(item)
-          AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), { block -> cuts.getOrPut("$block:${row.key}") { CutBlock() } }, actions)
-        } else {
-          FeedRowView(row, next, expanded, actions)
-        }
-        if (row is AssistantMessageRow && !row.streaming && (pieces == null || items.pieceIndexOf(item) == pieces.lastIndex)) actions.afterReply(row)
-        if (row is UserMessageRow && "t3-citation://v1/" in row.text) actions.citations(row.text)
+          val showTime = (peek || keepTimes) && (pieces == null || at == pieces.lastIndex)
+          val fold = if (row is AssistantMessageRow) remember(items, r) { shownRows.replyFold(r) } else null
+          MessageActions(row, fold, actions, showTime, keepTimes, { keepTimes = !keepTimes }) {
+            if (row is AssistantMessageRow) {
+              CompositionLocalProvider(LocalFastTheme provides replyTheme) {
+                if (pieces != null) {
+                  AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = false,
+                    { block -> cuts.getOrPut("$block:${row.key}") { CutBlock() } }, actions)
+                } else AssistantMessage(row, final = false, actions)
+              }
+            } else if (row is UserMessageRow) {
+              if (row.delivery == Delivery.Sent) SentBubble(row, row.key in expanded, actions)
+              else FeedRowView(row, next, expanded, actions)
+              if ("t3-citation://v1/" in row.text) actions.citations(row.text)
+            }
+          }
+        } else FeedRowView(row, next, expanded, actions)
       }
     }
   }
@@ -478,8 +504,6 @@ private fun HistoryHeader(older: OlderHistory, onLoadOlder: () -> Unit) {
   }
 }
 
-private fun endsTurn(next: FeedRow?): Boolean = next == null || next is UserMessageRow || next is DividerRow
-
 @Composable
 private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, actions: TranscriptActions) {
   when (row) {
@@ -494,7 +518,7 @@ private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, act
         onDiscard = actions.onDiscard,
         open = actions.open,
       )
-    is AssistantMessageRow -> AssistantMessage(row, final = endsTurn(next), actions)
+    is AssistantMessageRow -> AssistantMessage(row, final = false, actions)
     is RunFoldRow -> RunFold(row, row.open, actions.onToggleFold)
     is WorkGroupRow -> WorkGroup(row, expanded, actions)
     is ReasoningRow -> Reasoning(row, row.key in expanded, actions.onToggle)

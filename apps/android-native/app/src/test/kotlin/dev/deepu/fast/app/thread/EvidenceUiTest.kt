@@ -1,7 +1,5 @@
 package dev.deepu.fast.app.thread
 
-import dev.deepu.fast.app.ui.AuthorLine
-import dev.deepu.fast.core.EnvironmentId
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
@@ -15,12 +13,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -29,15 +30,17 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
-import java.lang.ref.WeakReference
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.AuthorLine
 import dev.deepu.fast.app.ui.CutBlock
 import dev.deepu.fast.app.ui.Evidence
 import dev.deepu.fast.app.ui.MarkdownPiece
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.evidence.BodySection
@@ -55,12 +58,16 @@ import dev.deepu.fast.core.present.EvidenceKind
 import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.OlderHistory
 import dev.deepu.fast.core.present.ReplyPieces
+import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.present.WorkKind
+import dev.deepu.fast.core.sidechat.ForkPoint
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -70,8 +77,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -137,6 +144,21 @@ class EvidenceUiTest {
   }
 
   @Test
+  fun forkUsesTheLongPressedReplyInsteadOfTheLatestRun() {
+    fun fold(id: String) = RunFoldRow("fold-$id", null, RunId(id), FoldKind.Worked, 0, 100, 1, 0, false)
+    fun reply(id: String) = AssistantMessageRow(id, null, MessageId(id), TextChunks.of("Reply $id"), null, false)
+    val rows = listOf(fold("first"), reply("one"), fold("last"), reply("two"))
+    var fork: ForkPoint.Reply? = null
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) },
+      fork = { point, preview -> fork = point; assertEquals("Reply one", preview) })
+    compose.setContent { FastThemeProvider { Transcript(rows, OlderHistory.None, emptySet(), actions, rememberTranscriptHandle(), Modifier) } }
+    compose.onNode(hasText("Reply one")).performTouchInput { longClick() }
+    compose.onNode(hasText("Fork from reply")).performClick()
+    assertEquals(ForkPoint.Reply(RunId("first")), fork)
+    assertEquals(null, listOf(fold("first"), reply("one"), reply("unrelated")).replyFold(2))
+  }
+
+  @Test
   fun sentMessagesAndRepliesRenderMarkdownAndCopyTheirSource() {
     val sent = UserMessageRow("u", null, MessageId("u"), "Run **the checks**", emptyList(), 0, Delivery.Sent)
     val reply = AssistantMessageRow("a", null, MessageId("a"), TextChunks.of("All **green**."), MarkdownParser.parse("All **green**."), false)
@@ -144,8 +166,10 @@ class EvidenceUiTest {
     compose.onNode(hasText("Run the checks")).assertExists()
     compose.onNode(hasText("All green.")).assertExists()
     val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
-    val copied = (0..1).map {
-      compose.onAllNodes(hasContentDescription("Copy message"))[it].performClick()
+    compose.onNode(hasText("Copy message")).assertDoesNotExist()
+    val copied = listOf("Run the checks", "All green.").map { rendered ->
+      compose.onNode(hasText(rendered)).performTouchInput { longClick() }
+      compose.onNode(hasText("Copy message")).performClick()
       compose.waitForIdle()
       clipboard.primaryClip!!.getItemAt(0).text.toString()
     }
@@ -177,7 +201,8 @@ class EvidenceUiTest {
       if (source == links || source == continuation) compose.onNode(hasText(source.take(700))).assertExists()
       compose.onNode(hasText("Show full message")).performClick()
       assertTrue("Missing plain source for ${source.take(20)}", shows(source))
-      compose.onNode(hasContentDescription("Copy message")).performClick()
+      compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick) and hasAnyDescendant(hasText("Show less"))).performSemanticsAction(SemanticsActions.OnLongClick)
+      compose.onNode(hasText("Copy message")).performClick()
       assertEquals(source, clipboard.primaryClip!!.getItemAt(0).text.toString())
       compose.onNode(hasText("Show less")).performClick()
       compose.onNode(hasText("Show full message")).assertExists()
@@ -321,7 +346,8 @@ class EvidenceUiTest {
       FastThemeProvider { Transcript(listOf(AssistantMessageRow("a", null, MessageId("a"), TextChunks.of(text), null, false)), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }), rememberTranscriptHandle(), Modifier) }
     }
     fun share(): Intent {
-      compose.onNode(hasContentDescription("Share response")).performClick()
+      compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).onLast().performSemanticsAction(SemanticsActions.OnLongClick)
+      compose.onNode(hasText("Share response")).performClick()
       compose.waitUntil(5_000) { shadowOf(compose.activity).peekNextStartedActivity() != null }
       return shadowOf(compose.activity).nextStartedActivity
     }
