@@ -199,6 +199,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
   private val networkAvailable = AtomicBoolean(true)
   private val isMetered = AtomicBoolean(true)
+  private val scrollActive = AtomicBoolean(false)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
   private val vault = PairedVault(platform.vault, platform.proofKeys)
@@ -368,6 +369,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val known = hosts.value.byEnv.values
     val isThreadOpen = known.any { it.engine?.isWatched == true }
     for (host in known) host.engine?.let { if (!isThreadOpen || it.isWatched) it.touched() }
+  }
+
+  override fun setScrollActive(active: Boolean) {
+    if (scrollActive.exchange(active) == active) return
+    if (!active) for (host in hosts.value.byEnv.values) host.engine?.scrollIdle()
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
@@ -666,6 +672,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             uploader = images?.uploader(env) ?: Uploader.NONE,
             threadsChanged = { listNews.trySend(Unit) },
             patches = actionsState.value.listPatches(env),
+            scrollActive = scrollActive::load,
           )
         )
       Host(env, registration.label, registration.origin, engine, auth, routes, configMemory, storedConfigCache, MutableStateFlow(registration.nickname))

@@ -110,6 +110,7 @@ class EngineConfig internal constructor(
   internal val threadsChanged: () -> Unit = {},
   /** The user's changes to threads that the host does not have yet, for the first list this engine shows. */
   internal val patches: List<RowPatch> = emptyList(),
+  internal val scrollActive: () -> Boolean = { false },
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -262,6 +263,8 @@ private constructor(
 
     data object Shed : Call
 
+    data object ScrollIdle : Call
+
     class FromOwner(val message: EngineMessage) : Call
 
     class FromCache(val event: CacheEvent) : Call
@@ -313,11 +316,13 @@ private constructor(
         }
       }
     }
+  private val scrolling = AtomicBoolean(false)
   private val forms = FormLedger()
   private val parts =
     EngineParts(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
       config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills, config.grant, config.threadsChanged,
+      scrollActive = { scrolling.load() || config.scrollActive() },
     ) { message -> mailbox.post(Call.FromOwner(message)) }
   private val shellOwner = ShellOwner(parts, config.label, config.patches)
   private val wire =
@@ -633,6 +638,15 @@ private constructor(
     mailbox.post(Call.Shed)
   }
 
+  fun setScrollActive(active: Boolean) {
+    if (scrolling.exchange(active) == active) return
+    if (!active) scrollIdle()
+  }
+
+  internal fun scrollIdle() {
+    mailbox.post(Call.ScrollIdle)
+  }
+
   internal suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(grant, thread, revision, text)
 
   internal suspend fun confirm(operation: OperationId): Boolean {
@@ -710,6 +724,9 @@ private constructor(
       Call.NetworkKnown -> config.network().let { if (it != wire.networkAvailable) networkChangedOnTurn(it) }
       is Call.TrimMemory -> trimMemoryOnTurn(call.pressure)
       Call.Shed -> reconcile(trim = false)
+      Call.ScrollIdle -> if (!closing && !scrolling.load() && !config.scrollActive()) {
+        for (entry in residents.values) if (entry.owner.hasDeferredWrite) entry.owner.post(ThreadMessage.ScrollIdle)
+      }
       is Call.FromOwner -> fromOwner(call.message)
       is Call.FromCache -> fromCache(call.event)
       is Call.MirrorRead -> {

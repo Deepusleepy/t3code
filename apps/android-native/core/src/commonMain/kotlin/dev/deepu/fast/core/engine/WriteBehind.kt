@@ -17,12 +17,16 @@ internal class WriteBehind(
   private val wrote: (bytes: Long, failure: Exception?) -> Unit,
 ) {
   @Volatile private var retiring = false
+  @Volatile private var deferredForScroll = false
   private var finalRevision = 0L
   private var mark = 0L
   private var unwritten = false
   private var encoding = false
   private var settling = false
   private var handoff: Job? = null
+
+  val isDeferredForScroll: Boolean
+    get() = deferredForScroll
 
   /** What is held changed in a way the cache should learn. */
   fun moved() {
@@ -44,6 +48,7 @@ internal class WriteBehind(
   /** Nothing held is worth a write any more, as after a deletion. */
   fun dropped() {
     unwritten = false
+    deferredForScroll = false
   }
 
   fun settled(at: Long) {
@@ -53,6 +58,20 @@ internal class WriteBehind(
       settle()
       return
     }
+    val state = subscription.state ?: return
+    if (state.runs.any { it.status.isExecuting }) return
+    if (parts.scrollActive()) {
+      deferredForScroll = true
+      return
+    }
+    deferredForScroll = false
+    write(alone = true)
+  }
+
+  fun scrollIdle() {
+    if (!deferredForScroll) return
+    deferredForScroll = false
+    if (!unwritten) return
     val state = subscription.state ?: return
     if (state.runs.any { it.status.isExecuting }) return
     write(alone = true)
@@ -94,6 +113,7 @@ internal class WriteBehind(
     val revision = if (alone || !retiring) parts.storage.cacheRevisions.next() else finalRevision
     if (alone && retiring) return
     unwritten = false
+    deferredForScroll = false
     encoding = true
     handoff = parts.decodeScope.launch {
       var bytes = 0L

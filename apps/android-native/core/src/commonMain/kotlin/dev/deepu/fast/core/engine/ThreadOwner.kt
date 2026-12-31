@@ -88,6 +88,8 @@ internal sealed interface ThreadMessage {
 
   data object Flush : ThreadMessage
 
+  data object ScrollIdle : ThreadMessage
+
   data object WriteLost : ThreadMessage
 
   class AskAgain(val listed: Seq) : ThreadMessage
@@ -247,6 +249,9 @@ internal class ThreadOwner(
   val isViewed: Boolean
     get() = viewed.load()
 
+  val hasDeferredWrite: Boolean
+    get() = writes.isDeferredForScroll
+
   val markdownBytes: Long
     get() = presenter?.window?.bytes ?: 0L
 
@@ -393,6 +398,7 @@ internal class ThreadOwner(
       is ThreadMessage.Settled -> writes.settled(message.mark)
       is ThreadMessage.Encoded -> encoded(message)
       ThreadMessage.Flush -> flushAsked = true
+      ThreadMessage.ScrollIdle -> writes.scrollIdle()
       ThreadMessage.WriteLost -> writes.lost()
       is ThreadMessage.AskAgain -> askAgain(message.listed, subscription.state)
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)

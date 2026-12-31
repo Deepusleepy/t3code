@@ -141,6 +141,8 @@ interface T3Core {
    */
   fun touched()
 
+  fun setScrollActive(active: Boolean) = Unit
+
   fun trimMemory(pressure: MemoryPressure)
 
   /**
