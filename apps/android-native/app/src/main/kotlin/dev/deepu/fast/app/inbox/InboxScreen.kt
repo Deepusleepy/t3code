@@ -113,6 +113,7 @@ internal fun InboxScreen(
 ) {
   var selection by remember { mutableStateOf<Selected?>(null) }
   var resultKey by remember { mutableStateOf<String?>(null) }
+  val actions by core.actions.collectAsStateWithLifecycle()
   val selected = selection
   if (selected != null) {
     fun matches(request: InboxRequest) = request.row.ref == selected.parent && selected.matches(request.signal)
@@ -198,7 +199,10 @@ internal fun InboxScreen(
           if (expanded) Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp)) {
             Action("Open thread", false) { open(row.ref) }
             if (finished) Action("Mark seen", true, !batch.sending) { core.perform(row.ref, ThreadCommand.MarkSeen(result)) }
-            else Retry(core, row, result)
+            else {
+              val retrying = result.run?.let { actions.retrySetup(row.ref, it)?.isUnderWay } == true
+              Retry(core, row, result, retrying)
+            }
           }
         }
       }
@@ -249,14 +253,15 @@ private fun RowScope.Action(text: String, primary: Boolean, enabled: Boolean = t
 }
 
 @Composable
-private fun RowScope.Retry(core: T3Core, row: ThreadListRow, result: Attention.Result) {
+private fun RowScope.Retry(core: T3Core, row: ThreadListRow, result: Attention.Result, retrying: Boolean) {
   val handle = remember(core, row.ref) { Detail(core.thread(row.ref)) }.handle
   val model by handle.model.collectAsStateWithLifecycle()
   val setup = model.setup?.takeIf { result.failed && it.run == result.run && it.stage.canRetry }
-  var sending by remember(result) { mutableStateOf(false) }
-  Action("Retry", true, model.status == ThreadStatus.Current && setup != null && !sending) {
+  Action("Retry", true, model.status == ThreadStatus.Current && setup != null && !retrying) {
     if (setup == null || handle.model.value !== model || core.threads.value.rowOf(row.ref)?.attention != result) return@Action
-    sending = core.perform(row.ref, ThreadCommand.RetrySetup(setup.run)) != null
+    val previous = core.actions.value.retrySetup(row.ref, setup.run)
+    if (previous == null) core.perform(row.ref, ThreadCommand.RetrySetup(setup.run))
+    else if (!previous.isUnderWay) core.retryAction(previous.id)
   }
 }
 

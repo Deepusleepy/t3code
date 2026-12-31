@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.ThreadAnchor
@@ -20,6 +21,7 @@ import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.ChildRequests
+import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.Reply
 import kotlinx.serialization.json.Json
 import dev.deepu.fast.core.present.FoldKind
@@ -438,6 +440,28 @@ class InboxFlowTest {
   }
 
   @Test
+  fun reopeningAFailedRowCannotResubmitAnInFlightSetupRetry() {
+    val ref = app.pair("Fix scroll jump")
+    app.world.failSetup(ref.threadId.value, "Cannot fetch base")
+    app.host.onCall(CommandLedger.DISPATCH) { Reply.Silent }
+    app.show()
+    app.waitFor("Fix scroll jump")
+    tap("Inbox")
+    app.waitFor("Failed")
+    val title = compose.onNodeWithText("Fix scroll jump")
+    title.performClick()
+    app.waitFor { compose.onAllNodes(hasText("Retry") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    val retry = compose.onNodeWithText("Retry")
+    retry.performClick()
+    app.waitFor { app.host.requestsFor(CommandLedger.DISPATCH).any { it.payload.string("type") == "prepared-run.retry" } }
+    title.performClick()
+    retry.assertDoesNotExist()
+    title.performClick()
+    retry.assertIsNotEnabled().performTouchInput { click() }
+    assertEquals(1, app.core.actions.value.actions.count { it.ref == ref && it.isUnderWay })
+  }
+
+  @Test
   fun retryNeverResendsAnEarlierMessageAndOnlyRestartsTheFailedSetup() {
     val ref = app.pair("Fix scroll jump")
     val thread = ref.threadId.value
@@ -490,10 +514,17 @@ class InboxFlowTest {
     compose.onNodeWithContentDescription("Chats").assertIsSelected()
     tap("PRs")
     app.waitFor("Review 1")
-    compose.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
+    val list = compose.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
     compose.onNodeWithText("Review 1").assertDoesNotExist()
+    val axis = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+    val start = axis.value()
+    compose.mainClock.autoAdvance = false
     tap("PRs")
+    compose.mainClock.advanceTimeUntil { axis.value() < start }
+    assertTrue(axis.value() > 0f)
+    compose.mainClock.autoAdvance = true
     app.waitFor("Review 1")
+    assertEquals(0f, axis.value())
     compose.onNodeWithContentDescription("PRs").assertIsSelected()
   }
 

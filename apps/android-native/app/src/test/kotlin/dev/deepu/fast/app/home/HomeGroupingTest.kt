@@ -1,16 +1,27 @@
 package dev.deepu.fast.app.home
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.*
+import dev.deepu.fast.app.dock.dockDestinations
+import dev.deepu.fast.app.dock.scrollTabToTop
+import dev.deepu.fast.app.dock.tabContent
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.palette.TabDestination
+import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.FloatingDock
 import dev.deepu.fast.app.ui.CompositionCounts
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
@@ -23,6 +34,7 @@ import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -149,6 +161,52 @@ class HomeGroupingTest {
   }
 
   @Test
+  fun retappingAnEmptySecondaryTabKeepsItSelected() {
+    compose.setContent {
+      FastThemeProvider {
+        val view = LocalView.current
+        val scope = rememberCoroutineScope()
+        Column {
+          LazyColumn(Modifier.tabContent().weight(1f)) {}
+          FloatingDock(TabLayout.Default, RootTab.Pulls, true, 0, true, {}, {}, {}) { scope.launch { view.scrollTabToTop() } }
+        }
+      }
+    }
+    compose.onNode(hasScrollToIndexAction()).assertExists()
+    repeat(2) { compose.onNodeWithContentDescription("PRs").performClick() }
+    compose.onNodeWithContentDescription("PRs").assertIsSelected()
+  }
+
+  @Test
+  fun hiddenInboxAndEnabledIssuesKeepThreeDestinationsAndFixedSettings() {
+    val layout = TabLayout.Default.setVisible(TabDestination.Inbox, false).setVisible(TabDestination.Issues, true)
+    for (tab in RootTab.entries) {
+      val dock = dockDestinations(layout, tab)
+      assertEquals(4, dock.size)
+      assertEquals(TabDestination.Settings, dock.last())
+      assertTrue(TabDestination.Chats in dock)
+      assertFalse(TabDestination.Inbox in dock)
+      if (tab != RootTab.Inbox) assertTrue(dock.any { it.id == tab.key })
+    }
+  }
+
+  @Test
+  fun settingsOpensHiddenInboxWithoutRestoringItsDockCircle() {
+    compose.activity.getSharedPreferences("tabs", 0).edit().putString("layout",
+      """{"order":["home","inbox","pulls","usage","settings","issues"],"hidden":["inbox"]}""").apply()
+    app.pair()
+    app.show()
+    app.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("Settings").performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Inbox"))
+    compose.onNodeWithText("Inbox").performClick()
+    app.waitFor("Finished")
+    compose.onNodeWithContentDescription("Inbox").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Chats").assertIsNotSelected().performClick()
+    app.waitFor("Chats")
+  }
+
+  @Test
   fun aMinimalSavedLayoutHidesInboxAndKeepsTheOpenedDestinationSelected() {
     compose.activity.getSharedPreferences("tabs", 0).edit().putString("layout",
       """{"order":["home","inbox","pulls","usage","settings"],"hidden":["inbox","pulls","usage"]}""").apply()
@@ -188,9 +246,10 @@ class HomeGroupingTest {
     app.waitFor("Waiting on you")
     compose.onNodeWithContentDescription("Chats").assertIsNotSelected()
     compose.runOnUiThread { prefs.edit().putBoolean("inboxEnabled", false).apply() }
+    app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().isEmpty() }
+    compose.onNodeWithText("Waiting on you").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Chats").assertIsNotSelected().performClick()
     app.waitFor("Needs you")
-    compose.onNodeWithContentDescription("Chats").assertIsSelected()
-    compose.onNode(inbox).assertDoesNotExist()
   }
 
   @Test

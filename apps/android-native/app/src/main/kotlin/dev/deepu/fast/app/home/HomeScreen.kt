@@ -149,11 +149,7 @@ internal fun HomeScreen(
   val list = shownThreads.model
   val inboxInLayout = TabDestination.Inbox in layout.visible
   val inboxEnabled = inboxInLayout && prefs.inboxEnabled
-  val activeTab = if (tab == RootTab.Inbox && !inboxEnabled) RootTab.Chats else tab
-  val inbox = activeTab == RootTab.Inbox
-  LaunchedEffect(shown, tab, activeTab) {
-    if (shown && activeTab != tab) onTab(activeTab)
-  }
+  val inbox = tab == RootTab.Inbox
   val inboxList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   val batch = rememberInboxBatch()
   val search = rememberHomeSearch()
@@ -214,9 +210,9 @@ internal fun HomeScreen(
   var handoff by remember(shown) { mutableStateOf<ThreadRef?>(null) }
   var grouping by remember(shown) { mutableStateOf<ThreadRef?>(null) }
   var managing by remember(shown) { mutableStateOf<GroupTarget?>(null) }
-  val secondary = activeTab != RootTab.Chats && !inbox
+  val secondary = tab != RootTab.Chats && !inbox
   val searching = !secondary && !inbox && search.open
-  val showChats = shown && activeTab == RootTab.Chats && !search.open
+  val showChats = shown && tab == RootTab.Chats && !search.open
   if (showChats || shown && inbox) ReportScroll(core, if (inbox) inboxList else listState)
   LaunchedEffect(core, settledExpanded, settledLimit.intValue, showChats) {
     core.settledDemand(if (showChats && settledExpanded) settledLimit.intValue else 0)
@@ -249,7 +245,10 @@ internal fun HomeScreen(
       searching -> search.results
       else -> listState
     }
-    if (state == null) view.scrollTabToTop() else scope.launch { state.animateScrollToItem(0) }
+    scope.launch {
+      if (state == null) view.scrollTabToTop()
+      else if (state.layoutInfo.totalItemsCount > 0) state.animateScrollToItem(0)
+    }
   }
   CompositionLocalProvider(LocalChatStyles provides styles, LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
@@ -369,7 +368,7 @@ internal fun HomeScreen(
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           if (shown && prefs.loaded) HomeBar(core, unsent, onTryShareAgain, Modifier.padding(horizontal = 12.dp))
-          FloatingDock(layout, activeTab, inboxEnabled, inboxItems.badge, prefs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)
+          FloatingDock(layout, tab, inboxEnabled, inboxItems.badge, prefs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)
         }
         if (shown && prefs.loaded && palette) {
           val engine = remember(home, list, enabled) {
@@ -379,7 +378,6 @@ internal fun HomeScreen(
           CommandPaletteSheet(true, engine, { palette = false }, { command ->
             when (command) {
               Command.NewChat -> onNewThread(!prefs.quickComposeEnabled)
-              Command.Inbox -> onTab(if (inboxEnabled) RootTab.Inbox else RootTab.Chats)
               else -> onCommand(command)
             }
             if (command == Command.SwitchHost) search.filters = true
