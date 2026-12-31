@@ -23,7 +23,7 @@ enum class FontChoice { DMSans, System }
 internal fun FastColors.withPalette(palette: ThemePalette, context: Context): FastColors {
   val accent = when (palette) {
     ThemePalette.Default -> return this
-    ThemePalette.MaterialYou -> return materialYou(context)
+    ThemePalette.MaterialYou -> return materialYou(context::getColor)
     ThemePalette.Neutral -> if (isDark) Color(0xFFD4D4D8) else Color(0xFF3F3F46)
     ThemePalette.Grove -> if (isDark) Color(0xFF68DCAB) else Color(0xFF006B49)
     ThemePalette.Ocean -> if (isDark) Color(0xFF72D4EF) else Color(0xFF00647E)
@@ -42,9 +42,9 @@ private fun FastColors.accented(accent: Color, onAccent: Color) = copy(
   userBubble = accent.copy(alpha = 0.12f).compositeOver(screen),
 )
 
-private fun FastColors.materialYou(context: Context): FastColors {
+internal fun FastColors.materialYou(getColor: (Int) -> Int): FastColors {
   if (Build.VERSION.SDK_INT < 31) return this
-  fun tone(dark: Int, light: Int) = Color(context.getColor(if (isDark) dark else light))
+  fun tone(dark: Int, light: Int) = Color(getColor(if (isDark) dark else light))
   return try {
     val accent = tone(color.system_accent1_200, color.system_accent1_700)
     val onAccent = tone(color.system_accent1_800, color.system_accent1_0)
@@ -57,7 +57,7 @@ private fun FastColors.materialYou(context: Context): FastColors {
     fun layer(alpha: Float) = text.copy(alpha = alpha).compositeOver(surface)
     val panel = layer(0.045f)
     val group = layer(0.075f)
-    if (!accent.readableOn(group) || !muted.readableOn(group)) return this
+    if (!text.readableOn(group) || !accent.readableOn(group) || !muted.readableOn(group)) return this
     val border = outline.copy(alpha = 0.46f).compositeOver(surface)
     copy(
       screen = surface, headerForeground = text, card = panel, groupedCard = group, cardAlt = layer(0.13f),

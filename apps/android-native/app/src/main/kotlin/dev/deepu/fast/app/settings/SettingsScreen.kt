@@ -1,21 +1,27 @@
 package dev.deepu.fast.app.settings
 
 import android.app.NotificationManager
+import android.content.Context
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.BuildConfig
@@ -36,7 +42,9 @@ import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.present.FollowUp
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SettingsScreen(
@@ -49,16 +57,17 @@ internal fun SettingsScreen(
   appearancePrefs: AppearancePrefs? = null,
   notificationPrefs: NotificationPrefs? = null,
 ) {
-  val app = LocalContext.current.applicationContext
-  val preferences = appearancePrefs ?: remember(app) { AppearancePrefs(app) }
-  val notifications = notificationPrefs ?: remember(app) { NotificationPrefs(app) }
-  val appearance by preferences.state.collectAsStateWithLifecycle()
+  val preferences = appearancePrefs ?: loadPreferences(::AppearancePrefs)
+  val notifications = notificationPrefs ?: loadPreferences(::NotificationPrefs)
+  val appearance = preferences?.state?.collectAsStateWithLifecycle()?.value
   var customizing by rememberSaveable { mutableStateOf(false) }
   val list = rememberLazyListState()
   FastThemeProvider(appearance = appearance) {
+    SettingsStatusBar()
     if (customizing) {
       BackHandler { customizing = false }
-      AppearanceScreen(appearance, preferences::set, onBack = { customizing = false })
+      if (appearance == null) SettingsPage("Appearance", null, { customizing = false }) {}
+      else AppearanceScreen(appearance, preferences::set, onBack = { customizing = false })
       return@FastThemeProvider
     }
     val environments by core.environments.collectAsStateWithLifecycle()
@@ -88,9 +97,9 @@ internal fun SettingsScreen(
         GroupedCard(Modifier.padding(horizontal = Fast.space.gutter), header = "Preferences", footer = Words.followUp(followUp)) {
           GroupedRow(
             "Appearance",
-            value = appearance.mode.name,
+            value = appearance?.mode?.name,
             leading = { Icon(Glyphs.Eye, Fast.colors.icon, Fast.size.icon) },
-            onClick = { customizing = true },
+            onClick = if (appearance == null) null else { { customizing = true } },
           )
           GroupedDivider()
           GroupedRow(
@@ -101,7 +110,7 @@ internal fun SettingsScreen(
           )
         }
       }
-      item("notifications") {
+      if (notifications != null) item("notifications") {
         NotificationSettings(notifications, onRequestNotificationPermission)
       }
       item("about") {
@@ -126,12 +135,34 @@ internal fun SettingsScreen(
 }
 
 @Composable
+private fun <T : Any> loadPreferences(create: (Context) -> T): T? {
+  val app = LocalContext.current.applicationContext
+  return produceState<T?>(null, app) {
+    value = withContext(Dispatchers.IO) { create(app) }
+  }.value
+}
+
+@Composable
+private fun SettingsStatusBar() {
+  val window = LocalActivity.current?.window ?: return
+  val controller = remember(window) { WindowCompat.getInsetsController(window, window.decorView) }
+  val configuration = LocalConfiguration.current
+  val previous = remember(controller, configuration) { controller.isAppearanceLightStatusBars }
+  val light = !Fast.colors.isDark
+  DisposableEffect(controller, configuration, light) {
+    controller.isAppearanceLightStatusBars = light
+    onDispose { controller.isAppearanceLightStatusBars = previous }
+  }
+}
+
+@Composable
 private fun NotificationSettings(prefs: NotificationPrefs, onRequestPermission: (() -> Unit)?) {
   val mode by prefs.mode.collectAsStateWithLifecycle()
   val context = LocalContext.current
-  var allowed by remember { mutableStateOf(false) }
+  fun permissionGranted() = NotificationChannels.allowed(context, checkNotNull(context.getSystemService(NotificationManager::class.java)))
+  var allowed by remember(context) { mutableStateOf(permissionGranted()) }
   LifecycleResumeEffect(context) {
-    allowed = NotificationChannels.allowed(context, checkNotNull(context.getSystemService(NotificationManager::class.java)))
+    allowed = permissionGranted()
     onPauseOrDispose {}
   }
   val status = when {

@@ -2,9 +2,16 @@ package dev.deepu.fast.app.settings
 
 import android.Manifest
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.os.Looper
+import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -32,6 +39,8 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.runtime.ForgetResult
 import dev.deepu.fast.core.runtime.T3Core
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -54,12 +63,85 @@ class SettingsFlowTest {
   }
 
   @Test
+  @Config(qualifiers = "night")
+  fun statusIconsFollowAppearanceThroughBackAndRestoreOnHome() {
+    app.pair()
+    val controller = checkNotNull(compose.activity.window.insetsController)
+    val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+    fun assertLightStatusBar(expected: Boolean) = compose.runOnIdle {
+      assertEquals(expected, controller.systemBarsAppearance and light != 0)
+    }
+    controller.setSystemBarsAppearance(0, light)
+    app.show(dark = true)
+    compose.onNode(hasContentDescription("Settings")).performClick()
+    app.waitFor("System")
+    row("Appearance").performClick()
+    row("Light").performClick()
+    assertLightStatusBar(true)
+    row("Dark").performClick()
+    assertLightStatusBar(false)
+    row("Light").performClick()
+    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    row("Appearance").assertTextContains("Light")
+    assertLightStatusBar(true)
+    compose.onNode(hasContentDescription("Back")).performClick()
+    compose.onNode(hasContentDescription("Settings")).assertExists()
+    assertLightStatusBar(false)
+  }
+
+  @Test
+  @Config(qualifiers = "w400dp-h1000dp")
+  fun coldSettingsOpenKeepsCompositionFreeAndEditsOnlyLoadedPreferences() {
+    app.pair()
+    AppearancePrefs(compose.activity).set(AppearanceState(mode = ThemeMode.Dark))
+    NotificationPrefs(compose.activity).setMode(NotificationMode.All)
+    val reads = ConcurrentLinkedQueue<String>()
+    val release = CountDownLatch(1)
+    val context = object : ContextWrapper(compose.activity) {
+      override fun getApplicationContext() = this
+      override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+        val store = super.getSharedPreferences(name, mode)
+        if (name != "appearance" && name != "notifications") return store
+        return object : SharedPreferences by store {
+          override fun getAll(): Map<String, *> {
+            check(!Looper.getMainLooper().isCurrentThread) { "Read $name on the UI thread" }
+            reads.add(name)
+            release.await()
+            return store.all
+          }
+        }
+      }
+    }
+    try {
+      compose.setContent {
+        CompositionLocalProvider(LocalContext provides context) {
+          SettingsScreen(app.core, {}, {}, {}, {})
+        }
+      }
+      compose.onNode(hasText("Settings")).assertIsDisplayed()
+      compose.onNode(hasText("Appearance")).assertHasNoClickAction()
+      compose.onNode(hasText("All")).assertDoesNotExist()
+    } finally {
+      release.countDown()
+    }
+    app.waitFor { app.shows("Dark") && app.shows("All") }
+    row("Appearance").assertTextContains("Dark").performClick()
+    row("Light").performClick().assertIsSelected()
+    compose.onNode(hasContentDescription("Back")).performClick()
+    row("All").assertIsSelected()
+    row("Off").performClick().assertIsSelected()
+    assertEquals(ThemeMode.Light, AppearancePrefs(compose.activity).state.value.mode)
+    assertEquals(NotificationMode.Off, NotificationPrefs(compose.activity).mode.value)
+    assertEquals(listOf("appearance", "notifications"), reads.sorted())
+  }
+
+  @Test
   @Config(qualifiers = "w320dp-h640dp")
   fun appearanceUpdatesThePreviewAndBackReturnsToSettingsWithTheSavedChoices() {
     app.pair()
     app.show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    app.waitFor("Pair a host")
+    app.waitFor("System")
     compose.onNode(hasText("Hosts")).assertExists()
     row("Appearance").assertHeightIsAtLeast(48.dp).performClick()
     compose.onNode(hasText("System")).assertIsSelected()
@@ -114,10 +196,11 @@ class SettingsFlowTest {
   }
 
   @Test
-  @Config(sdk = [30])
+  @Config(sdk = [30], qualifiers = "w400dp-h1000dp")
   fun androidElevenDoesNotOfferDynamicColorsOrRuntimeNotificationPermission() {
     app.pair()
     compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}, onRequestNotificationPermission = { error("unexpected prompt") }) }
+    app.waitFor { app.shows("System") && app.shows("All") }
     row("All").performClick()
     compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
     row("Appearance").performClick()

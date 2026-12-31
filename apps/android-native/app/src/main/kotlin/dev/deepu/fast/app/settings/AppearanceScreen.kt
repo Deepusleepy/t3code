@@ -26,16 +26,10 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
   val colors = Fast.colors
   val gutter = Fast.space.gutter
   val inset = Modifier.padding(horizontal = gutter)
+  val pinPreview = LocalConfiguration.current.screenHeightDp >= 480
   SettingsPage("Appearance", null, onBack) {
-    stickyHeader("preview") {
-      GroupedCard(Modifier.background(colors.screen).padding(gutter), header = "Preview") {
-        GroupedRow(
-          "Ready for review",
-          subtitle = "All checks passed.",
-          leading = { Icon(Glyphs.CheckCircle, colors.primaryText, Fast.size.icon) },
-        )
-      }
-    }
+    if (pinPreview) stickyHeader("preview") { AppearancePreview() }
+    else item("preview") { AppearancePreview() }
     item("theme") {
       GroupedCard(inset, header = "Theme") {
         ChoiceRows(ThemeMode.entries, appearance.mode, label = { it.name }) { onChange(appearance.copy(mode = it)) }
@@ -68,5 +62,17 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
         ChoiceRows(TextSize.entries, appearance.textSize, label = { it.name }) { onChange(appearance.copy(textSize = it)) }
       }
     }
+  }
+}
+
+@Composable
+private fun AppearancePreview() {
+  val colors = Fast.colors
+  GroupedCard(Modifier.background(colors.screen).padding(Fast.space.gutter), header = "Preview") {
+    GroupedRow(
+      "Ready for review",
+      subtitle = "All checks passed.",
+      leading = { Icon(Glyphs.CheckCircle, colors.primaryText, Fast.size.icon) },
+    )
   }
 }
