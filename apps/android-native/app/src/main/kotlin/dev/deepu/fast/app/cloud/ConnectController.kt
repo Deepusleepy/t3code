@@ -235,6 +235,7 @@ internal class ConnectController(
     } catch (failure: CancellationException) {
       throw failure
     } catch (failure: Exception) {
+      machines = machines?.map { it.checkExpiry() }
       report(failure)
     }
     if (!limited) requests = withContext(Dispatchers.IO) { engine.requests() }.filter { it.status == "pending" }
@@ -302,10 +303,16 @@ internal class ConnectController(
     if (dial is CloudDial.Connected && engine.isCurrent(dial) && dial.credential.expiresAtEpochMs > nowMs()) {
       onRouteConnected(dial)
     }
-    update(id) {
-      if (dial is CloudDial.Connected && !engine.isCurrent(dial)) it.copy(dial = CloudDial.Revoked)
-      else it.copy(availability = Availability.Online, dial = dial).checkExpiry()
+    if (dial is CloudDial.Connected && !engine.isCurrent(dial)) {
+      if (id !in engine.plan(emptyList()).routes) {
+        update(id) { it.copy(dial = CloudDial.Revoked) }
+      } else {
+        unavailable(id)
+        checkStatus(id)
+      }
+      return@run
     }
+    update(id) { it.copy(availability = Availability.Online, dial = dial).checkExpiry() }
   }
 
   fun decide(request: HostRequest, approve: Boolean) = run {

@@ -300,6 +300,29 @@ class ConnectScreenTest {
   }
 
   @Test fun unlinkDuringRoutePublicationInvalidatesReusedGrant() {
+    invalidateDuringPublication(unlinked)
+    compose.onNodeWithText("Revoked").assertIsDisplayed()
+    compose.onNodeWithText("Connect").assertDoesNotExist()
+  }
+
+  @Test fun provisioningDuringRoutePublicationAllowsRetry() {
+    invalidateDuringPublication(provisioning)
+    compose.onNodeWithText("Unavailable").assertIsDisplayed()
+    compose.onNodeWithText("Revoked").assertDoesNotExist()
+    http.intercept = { null }
+    tap("Connect")
+    await("Connected")
+    assertTrue(engine.isCurrent(connected.last()))
+  }
+
+  @Test fun refusedStatusDuringRoutePublicationKeepsMembershipButBlocksAccess() {
+    invalidateDuringPublication(CloudResponse(HttpResponse(403, """{"code":"auth_invalid"}""")))
+    assertTrue(direct.id in engine.plan(emptyList()).routes)
+    compose.onNodeWithText("Revoked").assertIsDisplayed()
+    compose.onNodeWithText("Connect").assertDoesNotExist()
+  }
+
+  private fun invalidateDuringPublication(failure: CloudResponse) {
     http.pending = true
     show(signedIn = true)
     await("Online")
@@ -312,7 +335,7 @@ class ConnectScreenTest {
       if (url.endsWith("/status")) {
         started.complete(Unit)
         resumeStatus.await()
-        unlinked
+        failure
       } else null
     }
     val status = scope.async(Dispatchers.IO) {
@@ -331,7 +354,7 @@ class ConnectScreenTest {
     assertTrue(!engine.isCurrent(connected.single()))
     resumeCallback.complete(Unit)
     settle()
-    compose.onNodeWithText("Revoked").assertIsDisplayed()
+    compose.onNodeWithText("Also paired directly").assertIsDisplayed()
     compose.onNodeWithText("Connected").assertDoesNotExist()
     compose.onNodeWithText("Check approval").assertDoesNotExist()
   }
@@ -381,12 +404,19 @@ class ConnectScreenTest {
     assertTrue(connected.isEmpty())
   }
 
-  @Test fun expiredAccessCanReconnectAfterRefresh() {
+  @Test fun expiredAccessCanReconnectAfterRefresh() = reconnectAfterExpiry(discoveryFails = false)
+
+  @Test fun expiredAccessCanReconnectWhenDiscoveryFails() = reconnectAfterExpiry(discoveryFails = true)
+
+  private fun reconnectAfterExpiry(discoveryFails: Boolean) {
     show(signedIn = true)
     tap("Connect")
     await("Connected")
     http.now = connected.single().credential.expiresAtEpochMs
+    http.discoveryFails = discoveryFails
     refresh()
+    if (discoveryFails) compose.onNodeWithText("T3 Connect couldn’t complete the request. Try again.").assertIsDisplayed()
+    compose.onNodeWithText("Also paired directly").assertIsDisplayed()
     compose.onNodeWithText("Session expired").assertIsDisplayed()
     compose.onNodeWithText("Connected").assertDoesNotExist()
     tap("Reconnect")
