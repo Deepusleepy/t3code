@@ -1,0 +1,108 @@
+package dev.deepu.fast.app.git
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.theme.DarkTheme
+import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.theme.LightTheme
+import dev.deepu.fast.app.ui.FastSheet
+import dev.deepu.fast.core.git.*
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-320dpi")
+class GitSheetTest {
+  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+  private val announces = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+  private val status = GitStatus(true, "main", true, true, 3, 1, true, 4, null, "/repo")
+  private val ready = GitState(
+    status = status, canWrite = true, canSwitch = true,
+    branches = listOf(GitBranch("main", false, true, "/repo"), GitBranch("origin/feature", true, false, null)),
+  )
+
+  @Test
+  fun defaultBranchConfirmationKeepsTheMessageAndCannotCarryAcrossCheckouts() {
+    var state by mutableStateOf(ready)
+    val actions = mutableListOf<Pair<GitAction, String?>>()
+    compose.setContent {
+      FastThemeProvider(dark = false) {
+        FastSheet(true, {}) {
+          GitContent(state, {}, {}, {}, { action, branch -> actions.add(action to branch) }, {})
+        }
+      }
+    }
+    val commit = compose.onNodeWithText("Commit & Push")
+    commit.assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Commit message").performTextInput("Fix branch picker")
+    commit.assertIsEnabled().assertHeightIsAtLeast(48.dp).performScrollTo().assertIsDisplayed().performClick()
+    assertTrue(actions.isEmpty())
+    compose.onNodeWithText("Confirm push").performClick()
+    assertEquals(GitAction.Commit("Fix branch picker", true), actions.single().first)
+    assertEquals("main", actions.single().second)
+    compose.onNodeWithText("Push").performClick()
+    compose.runOnIdle { state = ready.copy(status = status.copy(branch = "topic", isDefault = false)) }
+    compose.onNodeWithText("Confirm push").assertDoesNotExist()
+    compose.runOnIdle { state = state.copy(busy = GitOperation.Push) }
+    compose.onNodeWithText(GitWords.progress(GitOperation.Push), useUnmergedTree = true).assert(announces)
+    commit.assertIsNotEnabled()
+    compose.onNodeWithText("Pull").assertIsNotEnabled()
+  }
+
+  @Test
+  fun branchCreationValidatesAndReadOnlyAccessRemovesWrites() {
+    var state by mutableStateOf(ready)
+    var sent: GitAction? = null
+    compose.setContent {
+      FastThemeProvider(dark = true) {
+        FastSheet(true, {}) {
+          GitContent(state, {}, { state = state.copy(query = it) }, {}, { action, _ -> sent = action }, {})
+        }
+      }
+    }
+    compose.onNodeWithContentDescription("Search branches").performTextInput("topic")
+    compose.onNodeWithText("Create branch").assertIsEnabled().performScrollTo().assertIsDisplayed().performClick()
+    val field = compose.onNodeWithContentDescription("New branch name")
+    field.assertTextContains("topic").performTextReplacement("-bad")
+    val create = compose.onNodeWithText("Create and switch")
+    create.assertIsNotEnabled()
+    compose.onNodeWithText(GitWords.invalidName, useUnmergedTree = true).assert(announces)
+    field.performTextReplacement("feature/mobile")
+    create.assertIsEnabled().performScrollTo().assertIsDisplayed().performClick()
+    assertEquals(GitAction.Create("feature/mobile"), sent)
+    compose.runOnIdle { state = ready.copy(canSwitch = false, canWrite = false) }
+    compose.onNodeWithText("Push").assertDoesNotExist()
+    compose.onNodeWithText("Commit").assertDoesNotExist()
+    compose.onNodeWithText("Create and switch").assertDoesNotExist()
+    compose.onNodeWithText("origin/feature").assertIsNotEnabled()
+  }
+
+  @Test
+  fun sheetTextMeetsContrastInBothThemes() {
+    for (colors in listOf(LightTheme.colors, DarkTheme.colors)) {
+      for (background in listOf(colors.groupedCard, colors.sheet)) {
+        for (text in listOf(colors.foreground, colors.foregroundMuted, colors.primaryText, colors.dangerForeground)) {
+          val a = text.luminance()
+          val b = background.luminance()
+          assertTrue((maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f) >= 4.5f)
+        }
+      }
+    }
+  }
+}
