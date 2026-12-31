@@ -1,0 +1,181 @@
+package dev.deepu.fast.app.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.palette.TabDestination
+import dev.deepu.fast.app.palette.TabLayout
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyph
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.ui.*
+import kotlinx.coroutines.flow.drop
+
+internal enum class Setting(val title: String, val icon: Glyph, val keywords: String = "") {
+  Account("T3 Account", Glyphs.Person, "sign in T3 Connect"),
+  Computers("Computers", Glyph("M3 4h18v13H3z M12 17v3 M8 20h8"), "connect pair address rename forget"),
+  Access("Sharing & access", Glyphs.Shield, "permissions clients devices"),
+  Notifications("Notifications", Glyph("M4 17h16l-2 -4V9a6 6 0 0 0 -12 0v4z M10 20h4"), "alerts permission needs attention"),
+  General("General", Glyphs.Settings, "language"),
+  Appearance("Appearance", Glyphs.Eye, "system light dark themes liquid glass accent font text size"),
+  Rows("Thread rows", Glyphs.Queue, "folders group project"),
+  Navigation("Customize tabs", Glyph("M3 4h18v16H3z M3 14h18 M9 14v6 M15 14v6"), "navigation order hide"),
+  Chat("Chat", Glyphs.Message, "while agent works steer queue follow up follow-up messages"),
+  Keyboard("Keyboard", Glyph("M2 5h20v14H2z M6 9h1 M10 9h1 M14 9h1 M18 9h.1 M7 15h10")),
+  Voice("Voice", Glyph("M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1 -6 0z M5 10a7 7 0 0 0 14 0 M12 17v4"), "dictation read aloud speech"),
+  Providers("Providers", Glyphs.Robot, "models"),
+  Threads("Threads", Glyphs.Queue, "auto settle after inactivity inactive days merge"),
+  Scheduled("Scheduled tasks", Glyphs.Clock, "schedules"),
+  Tools("Tools", Glyphs.Tool, "MCP servers"),
+  Widgets("Home Screen widgets", Glyph("M3 3h7v7H3z M14 3h7v7h-7z M3 14h18v7H3z")),
+  Projects("Projects", Glyphs.Folder),
+  Source("Source control & issues", Glyphs.PullRequest, "git pull requests workflows"),
+  Worktrees("Worktrees", Glyph("M6 3v18 M6 15c0 -6 12 0 12 -10 M16 3h4v4h-4z"), "workspace checkout"),
+  Diffs("Diffs", Glyphs.Changes, "code font text size"),
+  Maintenance("Maintenance", Glyphs.Refresh, "reset local data"),
+  Labs("Labs", Glyphs.Sparkle, "fast inbox quick compose"),
+  About("About", Glyphs.HelpCircle, "version licenses help copy diagnostics report a bug crash"),
+  Archive("Archive", Glyphs.Archive, "restore archived threads"),
+  Pulls("Pull requests", Glyphs.PullRequest, "pulls"),
+  Issues("Issues", Glyphs.AlertCircle),
+  Usage("Usage", Glyphs.Usage),
+  Inbox("Inbox", Glyphs.Inbox),
+  Chats("Chats", Glyphs.Message, "home"),
+}
+
+private val whitespace = Regex("""\s+""")
+
+internal enum class Section(val title: String? = null) {
+  Destinations("Tabs"), Connections("Connections"), Preferences, Agents("Agents"), Code("Code"), Support,
+}
+
+internal data class SettingsGroup(val id: Section, val rows: List<Setting>)
+
+internal class SettingsGroups(layout: TabLayout) {
+  private val destinations = layout.order.mapNotNull {
+    when (it) {
+      TabDestination.Chats -> Setting.Chats
+      TabDestination.Usage -> Setting.Usage
+      TabDestination.Inbox -> Setting.Inbox
+      TabDestination.Pulls -> Setting.Pulls
+      TabDestination.Issues -> Setting.Issues
+      TabDestination.Schedules, TabDestination.Settings -> null
+    }
+  }
+  private val overflow = destinations.filter {
+    when (it) {
+      Setting.Usage -> TabDestination.Usage in layout.hidden
+      Setting.Inbox -> TabDestination.Inbox in layout.hidden
+      Setting.Pulls, Setting.Issues -> TabDestination.Pulls in layout.hidden && TabDestination.Issues in layout.hidden
+      else -> false
+    }
+  }
+  private val sections = listOf(
+    SettingsGroup(Section.Connections, listOf(Setting.Account, Setting.Computers, Setting.Access, Setting.Notifications)),
+    SettingsGroup(Section.Preferences, listOf(Setting.General, Setting.Appearance, Setting.Rows, Setting.Navigation, Setting.Chat, Setting.Keyboard, Setting.Voice)),
+    SettingsGroup(Section.Agents, listOf(Setting.Providers, Setting.Threads, Setting.Scheduled, Setting.Tools, Setting.Widgets)),
+    SettingsGroup(Section.Code, listOf(Setting.Projects, Setting.Source, Setting.Worktrees, Setting.Diffs)),
+    SettingsGroup(Section.Support, listOf(Setting.Maintenance, Setting.Labs, Setting.About, Setting.Archive)),
+  )
+  private val groups = listOf(SettingsGroup(Section.Destinations, destinations)) + sections
+  private val browse = if (overflow.isEmpty()) sections else listOf(SettingsGroup(Section.Destinations, overflow)) + sections
+  private val searchable = buildMap {
+    for ((id, rows) in groups) for (row in rows) {
+      put(row, "${id.title.orEmpty()} ${row.title} ${row.keywords}".lowercase())
+    }
+  }
+
+  fun filter(query: String): List<SettingsGroup> {
+    if (query.isBlank()) return browse
+    val terms = query.trim().lowercase().split(whitespace)
+    return groups.mapNotNull { group ->
+      val matches = group.rows.filter { row ->
+        val text = searchable.getValue(row)
+        terms.all { it in text }
+      }
+      if (matches.isEmpty()) null else group.copy(rows = matches)
+    }
+  }
+}
+
+@Composable
+internal fun SettingsIndex(
+  layout: TabLayout,
+  mode: String?,
+  computerCount: Int,
+  notificationsReady: Boolean,
+  onBack: () -> Unit,
+  action: (Setting) -> (() -> Unit)?,
+) {
+  val field = rememberTextFieldState()
+  var searching by rememberSaveable { mutableStateOf(false) }
+  val focus = remember { FocusRequester() }
+  val baseGroups = remember(layout) { SettingsGroups(layout) }
+  val groups by remember(baseGroups) {
+    derivedStateOf(structuralEqualityPolicy()) { baseGroups.filter(field.text.toString()) }
+  }
+  val close = { field.clearText(); searching = false }
+  BackHandler(searching) { close() }
+  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+    if (searching) {
+      Row(Modifier.statusBarsPadding().padding(start = Fast.space.gutter, top = 6.dp, bottom = 6.dp)) {
+        Field(field, "Search settings", Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), label = "Search settings")
+        IconButton(Glyphs.Close, "Cancel search", close)
+      }
+      LaunchedEffect(Unit) { focus.requestFocus() }
+    } else {
+      AppBar("Settings", null, onBack) { IconButton(Glyphs.Search, "Search settings", { searching = true }) }
+    }
+    val list = rememberLazyListState()
+    val results = rememberLazyListState()
+    LaunchedEffect(searching) {
+      if (searching) snapshotFlow { field.text }.drop(1).collect { results.scrollToItem(0) }
+    }
+    LazyColumn(
+      Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
+      state = if (searching) results else list,
+      contentPadding = PaddingValues(horizontal = Fast.space.gutter, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
+      if (groups.isEmpty()) item(key = "empty", contentType = "empty") { Txt("No matching settings", Fast.type.body, Fast.colors.foregroundMuted) }
+      for ((id, rows) in groups) item(key = id, contentType = "group") {
+        SettingsCard(header = id.title) {
+          rows.forEachIndexed { index, row ->
+            if (index != 0) GroupedDivider()
+            val ready = when (row) {
+              Setting.Notifications -> notificationsReady
+              Setting.Appearance, Setting.Diffs, Setting.Labs -> mode != null
+              else -> true
+            }
+            GroupedRow(
+              row.title,
+              leading = { Icon(row.icon, Fast.colors.icon, 20.dp) },
+              subtitle = when (row) {
+                Setting.Account -> "T3 Connect"
+                Setting.Diffs -> "Uses the app’s text size."
+                else -> null
+              },
+              value = when (row) {
+                Setting.Appearance -> mode
+                Setting.Computers -> computerCount.toString()
+                else -> null
+              },
+              onClick = if (ready) remember(row, action) { action(row) } else null,
+            )
+          }
+        }
+      }
+    }
+  }
+}

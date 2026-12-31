@@ -82,16 +82,16 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val model = environments.firstOrNull { it.id == environment }
   if (model == null) {
     Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-      AppBar(title = "Host", subtitle = null, onBack = onBack)
+      AppBar(title = "Computer", subtitle = null, onBack = onBack)
       Box(Modifier.weight(1f).fillMaxWidth()) {
         if (forgetting) {
-          EmptyState("Removing host", "Deleting what it left on this phone.", Modifier.align(Alignment.Center))
+          EmptyState("Removing computer", "Deleting what it left on this phone.", Modifier.align(Alignment.Center))
         } else if (result == ForgetResult.Unfinished) {
-          EmptyState("Host removed", "Some of its data on this phone could not be deleted yet. The app tries again at its next start.", Modifier.align(Alignment.Center)) {
+          EmptyState("Computer removed", "Some of its data on this phone could not be deleted yet. The app tries again at its next start.", Modifier.align(Alignment.Center)) {
             FastButton("Try again now", ButtonTone.Primary, onClick = finish)
           }
         } else {
-          EmptyState("Host removed", "This host is no longer paired with this phone.", Modifier.align(Alignment.Center))
+          EmptyState("Computer removed", "This computer is no longer paired with this phone.", Modifier.align(Alignment.Center))
         }
       }
     }
@@ -102,10 +102,10 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val facts = allFacts[environment]
   val status = HostWords.status(model, host)
   SettingsPage(model.label, status.text, onBack) {
-    item(key = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
+    item(key = "status", contentType = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
     section("Name")
-    item(key = "name") { NameBlock(core, model) }
-    item(key = "home") {
+    item(key = "name", contentType = "name") { NameBlock(core, model) }
+    item(key = "home", contentType = "home") {
       val enabled = prefs.allows(environment)
       GroupedCard(footer = HostWords.HIDDEN) {
         GroupedRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = {
@@ -115,30 +115,30 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     }
     section("Addresses")
     if (handle == null || host == null) {
-      item(key = "no-routes") { Block { Txt(model.origin, Fast.type.footnoteMono, Fast.colors.foreground) } }
+      item(key = "no-routes", contentType = "no-routes") { Block { Txt(model.origin, Fast.type.footnoteMono, Fast.colors.foreground) } }
     } else {
       items(host.routes.size, key = { "route:${host.routes[it].origin}" }, contentType = { "route" }) { index ->
         RouteRow(host.routes[index], host, handle)
       }
-      item(key = "add-route") { AddRouteBlock(host, facts, handle) }
+      item(key = "add-route", contentType = "add-route") { AddRouteBlock(host, facts, handle) }
     }
-    section("About this host")
-    item(key = "about") { AboutBlock(model, facts) }
-    item(key = "forget") {
+    section("About this computer")
+    item(key = "about", contentType = "about") { AboutBlock(model, facts) }
+    item(key = "forget", contentType = "forget") {
       Block(Modifier.padding(top = Fast.space.unit * 4)) {
         Txt(
-          "Forget removes this host, its cached threads, its images and its unsent messages from this phone. A new thread you have not started yet keeps its text and photos and waits until you pick another host. The host keeps its threads.",
+          "Forget removes this computer, its cached threads, its images and its unsent messages from this phone. A new thread you have not started yet keeps its text and photos and waits until you pick another computer. The computer keeps its threads.",
           Fast.type.footnote,
           Fast.colors.foregroundMuted,
         )
         ConfirmButton(
-          if (forgetting) "Forgetting…" else "Forget this host",
+          if (forgetting) "Forgetting…" else "Forget this computer",
           "Tap again to forget",
           enabled = !forgetting,
           modifier = Modifier.fillMaxWidth(),
           onConfirm = forget,
         )
-        if (result == ForgetResult.Failed) Txt("This host could not be removed, so it is still paired. Try again.", Fast.type.footnote, Fast.colors.dangerForeground)
+        if (result == ForgetResult.Failed) Txt("This computer could not be removed, so it is still paired. Try again.", Fast.type.footnote, Fast.colors.dangerForeground)
       }
     }
   }
@@ -168,14 +168,14 @@ private fun NameBlock(core: T3Core, model: EnvironmentModel) {
   val nickname = model.label.takeIf { it != model.hostLabel }
   val field = rememberTextFieldState(nickname.orEmpty())
   Block {
-    Txt("A name for this host on this phone only. The host keeps its own name.", theme.type.footnote, theme.colors.foregroundMuted)
+    Txt("A name for this computer on this phone only. The computer keeps its own name.", theme.type.footnote, theme.colors.foregroundMuted)
     Field(field, model.hostLabel)
     Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
       val typed = field.text.toString().trim()
       FastButton("Save name", ButtonTone.Primary, enabled = typed.isNotEmpty() && typed != nickname, onClick = { core.rename(model.id, typed) })
       if (nickname != null) {
         FastButton(
-          "Use host's name",
+          "Use computer's name",
           ButtonTone.Secondary,
           onClick = {
             field.clearText()
@@ -223,7 +223,7 @@ private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle
   LaunchedEffect(host.edit, asked) { if (asked && host.edit == RouteEdit.Added) field.clearText() }
   Block {
     Txt(
-      "Add another address for this host, such as its Tailscale name or a tunnel. The app uses the last one that worked and tries the others in order.",
+      "Add another address for this computer, such as its Tailscale name or a tunnel. The app uses the last one that worked and tries the others in order.",
       theme.type.footnote,
       theme.colors.foregroundMuted,
     )
@@ -242,7 +242,7 @@ private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle
     if (message != null) Txt(message, theme.type.footnote, if (HostWords.editFailed(host.edit)) theme.colors.dangerForeground else theme.colors.foregroundMuted)
     val suggestions = remember(host, facts?.routes) { facts?.let { host.suggestions(it.routes) }.orEmpty() }
     if (suggestions.isNotEmpty()) {
-      Txt("The host also says it answers at", theme.type.labelMedium, theme.colors.foregroundTertiary)
+      Txt("The computer also says it answers at", theme.type.labelMedium, theme.colors.foregroundTertiary)
       for (hint in suggestions) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
           Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.space.unit)) {
@@ -281,7 +281,7 @@ private fun AboutBlock(model: EnvironmentModel, facts: HostFacts?) {
       if (providers.isNotEmpty()) Fact("Providers", providers)
       Fact("Projects", facts.projects.size.toString())
     }
-    Fact("Environment", model.id.value)
+    Fact("Computer ID", model.id.value)
   }
 }
 

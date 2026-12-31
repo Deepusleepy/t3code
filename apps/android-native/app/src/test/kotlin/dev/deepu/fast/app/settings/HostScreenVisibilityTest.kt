@@ -25,14 +25,17 @@ class HostScreenVisibilityTest {
     app.waitFor("Fix scroll jump")
     for (hidden in listOf(true, false)) {
       compose.onNodeWithContentDescription("Settings").performClick()
+      compose.onNodeWithText("Computers").performClick()
       app.waitFor(FakeWorld.LABEL)
       compose.onNodeWithText(FakeWorld.LABEL).performClick()
       compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Show on Home"))
-      val toggle = compose.onNodeWithContentDescription("Show on Home")
+      val switch = hasContentDescription("Show on Home") and isEnabled()
+      app.waitFor { compose.onAllNodes(switch).fetchSemanticsNodes().isNotEmpty() }
+      val toggle = compose.onNode(switch).performScrollTo().assertIsDisplayed()
       if (hidden) toggle.assertIsOn() else toggle.assertIsOff()
       toggle.performClick()
       app.waitFor(if (hidden) "Hidden on Home" else "Enabled")
-      repeat(2) { compose.onAllNodesWithContentDescription("Back")[0].performClick() }
+      repeat(3) { compose.onAllNodesWithContentDescription("Back")[0].performClick() }
       app.waitFor(if (hidden) "All computers are hidden" else "Fix scroll jump")
       if (hidden) compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
       assertEquals(ref.environmentId, app.core.environments.value.single().id)

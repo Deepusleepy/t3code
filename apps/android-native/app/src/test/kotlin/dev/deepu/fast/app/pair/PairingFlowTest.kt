@@ -13,6 +13,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -37,6 +38,7 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
@@ -133,12 +135,12 @@ class PairingFlowTest {
     pairNow()
     show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Pair a host") }
+    compose.waitUntil(WAIT_MS) { shows("Computers") }
 
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = THREAD) }
-    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() && !shows("Pair a host") }
+    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() && !shows("Computers") }
     back()
-    compose.waitUntil(WAIT_MS) { shows("Pair a host") }
+    compose.waitUntil(WAIT_MS) { shows("Computers") }
   }
 
   @Test
@@ -146,14 +148,14 @@ class PairingFlowTest {
     pairNow()
     show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Pair a host") }
+    compose.waitUntil(WAIT_MS) { shows("Computers") }
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
     compose.waitUntil(WAIT_MS) { shows("Host not paired") }
     tap("Pair a host")
     pasteAndPair(awayWorld)
     compose.waitUntil(WAIT_MS) { AWAY_THREAD in opened && !showsForm() }
     back()
-    compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) && shows("Pair a host") && !shows("Host not paired") }
+    compose.waitUntil(WAIT_MS) { shows("Computers") && !shows("Host not paired") }
   }
 
   @Test
@@ -272,6 +274,48 @@ class PairingFlowTest {
   }
 
   @Test
+  fun onboardingExplainsAllThreeStepsAndOffersConnect() {
+    show()
+    assertTrue(shows("Connect a computer"))
+    assertTrue(shows("1. Turn on Network access"))
+    assertTrue(shows("Settings → Sharing & access", substring = true))
+    assertTrue(shows("2. Create a pairing link"))
+    assertTrue(shows("Authorized clients → Create link", substring = true))
+    assertTrue(shows("3. Connect this phone"))
+    assertTrue(shows("Tap “Type it instead” and paste", substring = true))
+    tap("Type it instead")
+    compose.onNode(hasContentDescription("Address")).assertIsFocused()
+    assertTrue(shows("t3 up --lan, then t3 pair", substring = true))
+    assertTrue(shows("t3 pair --tailscale", substring = true))
+    assertTrue(shows("Sign in with T3 Connect"))
+    assertTrue(exchanges.isEmpty())
+  }
+
+  @Test
+  fun pairingErrorsKeepComputerNamesAndAddressesVerbatim() {
+    val unreachable = "http://host.local:3773 did not answer. Check the address and that this phone can reach it."
+    val saved = "This address says it is Studio Host, which is saved at another address. Pair at https://host.local, or forget Studio Host first and pair again here."
+    assertEquals(unreachable, PairResult.Failed(PairFailure.Unreachable, unreachable).forPhone().message)
+    assertEquals(saved, PairResult.Failed(PairFailure.AlreadySaved, saved).forPhone().message)
+    assertEquals("Computers", "Hosts".pairingCopy())
+  }
+
+  @Test fun preservesRenewableSessionGuidance() {
+    assertEquals("Update your computer to support renewable sessions.", PairResult.Failed(PairFailure.ProtocolMismatch, "Update the host to support renewable sessions").forPhone().message)
+  }
+
+  @Test
+  fun onlyProtocolMismatchesGetActionableUpgradeGuidance() {
+    val malformed = PairResult.Failed(PairFailure.Unreachable, "Not a compatible host").forPhone()
+    assertEquals(PairFailure.Unreachable, malformed.reason)
+    assertFalse(malformed.message.contains("Update"))
+    val failure = PairResult.Failed(PairFailure.ProtocolMismatch, "Host speaks protocol 1").forPhone()
+    assertTrue(failure.message.contains("T3 Code 0.1.16+"))
+    assertTrue(failure.message.contains("create a new link"))
+    assertFalse(failure.message.contains("Host"))
+  }
+
+  @Test
   fun aPhoneWithACameraOffersToScanAndAsksForNothingToTypeUnlessToldTo() {
     shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
     show()
@@ -338,7 +382,7 @@ class PairingFlowTest {
     show()
     compose.runOnIdle { pairings.offer(world.pairingLink, Pairings.Source.Scan) }
     pressPair()
-    compose.waitUntil(WAIT_MS) { shows("virtual adapter", substring = true) }
+    compose.waitUntil(WAIT_MS) { shows("same Wi-Fi", substring = true) }
     tap("Edit")
     exchange = null
     compose.onNode(hasContentDescription("Address")).performTextClearance()
@@ -412,7 +456,7 @@ class PairingFlowTest {
 
   private fun back() = compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
 
-  private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty() || shows("Pair with this host?")
+  private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty() || shows("Pair with this computer?")
 
   private fun shows(text: String, substring: Boolean = false) = compose.onAllNodes(hasText(text, substring)).fetchSemanticsNodes().isNotEmpty()
 

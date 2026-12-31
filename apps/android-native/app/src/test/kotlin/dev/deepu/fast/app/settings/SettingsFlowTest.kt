@@ -22,9 +22,25 @@ import dev.deepu.fast.app.theme.DarkTheme
 import dev.deepu.fast.app.theme.LightTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.runtime.mutableIntStateOf
+import dev.deepu.fast.app.palette.TabLayout
+import dev.deepu.fast.app.palette.TabDestination
+import dev.deepu.fast.core.present.FollowUp
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -62,6 +78,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -143,10 +160,11 @@ class SettingsFlowTest {
     } finally {
       release.countDown()
     }
-    app.waitFor { app.shows("Dark") && app.shows("All") }
+    app.waitFor("Dark")
     row("Appearance").assertTextContains("Dark").performClick()
     row("Light").performClick().assertIsSelected()
     compose.onNode(hasContentDescription("Back")).performClick()
+    row("Notifications").performClick()
     row("All").assertIsSelected()
     row("Off").performClick().assertIsSelected()
     assertEquals(ThemeMode.Light, AppearancePrefs(compose.activity).state.value.mode)
@@ -161,7 +179,7 @@ class SettingsFlowTest {
     app.show()
     compose.onNode(hasContentDescription("Settings")).performClick()
     app.waitFor("System")
-    compose.onNode(hasText("Hosts")).assertExists()
+    compose.onNode(hasText("Computers")).assertExists()
     row("Appearance").assertHeightIsAtLeast(48.dp).performClick()
     compose.onNode(hasText("System")).assertIsSelected()
     row("Dark").performClick().assertIsSelected()
@@ -179,6 +197,7 @@ class SettingsFlowTest {
     row("Appearance").assertTextContains("Dark").performClick()
     row("Violet").assertIsSelected()
     compose.onNode(hasContentDescription("Back")).performClick()
+    row("About").performClick()
     row("Open source licenses").performClick()
     app.waitFor("T3 Code")
     assertEquals(
@@ -205,6 +224,8 @@ class SettingsFlowTest {
         SettingsScreen(app.core, {}, {}, {}, {}, notificationPrefs = prefs)
       }
     }
+    row("Notifications").performClick()
+    compose.onNode(hasText("Remote push is coming in Beta 2", substring = true)).assertExists()
     row("Off").assertIsSelected()
     compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
     row("Needs attention only").assertHeightIsAtLeast(48.dp).performClick().assertIsSelected()
@@ -237,10 +258,12 @@ class SettingsFlowTest {
     app.pair()
     shadowOf(compose.activity.getSystemService(NotificationManager::class.java)!!).setNotificationsEnabled(false)
     compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}) }
-    app.waitFor { app.shows("System") && app.shows("All") }
+    app.waitFor("System")
+    row("Notifications").performClick()
     row("All").performClick()
     compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
     row("Open Android settings").assertHeightIsAtLeast(48.dp)
+    compose.onNode(hasContentDescription("Back")).performClick()
     row("Appearance").performClick()
     row("Ocean Blue").assertExists()
     compose.onNode(hasText("Material You")).assertDoesNotExist()
@@ -280,14 +303,16 @@ class SettingsFlowTest {
     app.show()
     app.waitFor(FakeWorld.LABEL)
     compose.onNode(hasContentDescription("Settings")).performClick()
+    row("Computers").performClick()
     app.waitFor { app.shows("Connected", substring = true) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     compose.onAllNodes(hasSetTextAction())[0].performTextInput("Desk")
     compose.onNode(hasText("Save name")).performClick()
     app.waitFor { app.core.environments.value.single().label == "Desk" }
-    compose.onNode(hasText("Use host's name")).assertExists()
+    compose.onNode(hasText("Use computer's name")).assertExists()
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
-    app.waitFor("Pair a host")
+    app.waitFor("Connect a computer")
+    compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
     app.waitFor { app.shows("Desk") && !app.shows(FakeWorld.LABEL) }
   }
@@ -297,12 +322,13 @@ class SettingsFlowTest {
     app.pair()
     app.show()
     compose.onNode(hasContentDescription("Settings")).performClick()
+    row("Computers").performClick()
     app.waitFor(FakeWorld.LABEL)
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
-    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this host"))
-    compose.onNode(hasText("Forget this host")).performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this computer"))
+    compose.onNode(hasText("Forget this computer")).performClick()
     compose.onNode(hasText("Tap again to forget")).performClick()
-    app.waitFor { app.shows("No hosts yet", substring = true) }
+    app.waitFor { app.shows("No computers yet", substring = true) }
     assertEquals(emptyList<Any>(), app.core.environments.value)
   }
 
@@ -324,11 +350,12 @@ class SettingsFlowTest {
       }
     app.show(core = core)
     compose.onNode(hasContentDescription("Settings")).performClick()
+    row("Computers").performClick()
     app.waitFor(FakeWorld.LABEL)
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     val forget = {
-      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this host"))
-      compose.onNode(hasText("Forget this host")).performClick()
+      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this computer"))
+      compose.onNode(hasText("Forget this computer")).performClick()
       compose.onNode(hasText("Tap again to forget")).performClick()
     }
     forget()
@@ -338,7 +365,7 @@ class SettingsFlowTest {
     compose.onNode(hasText("Try again now")).performClick()
     app.waitFor { finishes.size == 1 && app.shows("Try again now") }
     compose.onNode(hasText("Try again now")).performClick()
-    app.waitFor { app.shows("No hosts yet", substring = true) }
+    app.waitFor { app.shows("No computers yet", substring = true) }
   }
 
   @Test
@@ -351,5 +378,83 @@ class SettingsFlowTest {
     assertTrue(ui.text.orEmpty().startsWith("Apache License"))
     assertTrue(all.any { it.name == "org.jetbrains.kotlin:kotlin-stdlib" && it.text != null })
     assertTrue(all.all { it.licenses.isNotBlank() && it.text != null })
+  }
+
+  @Test
+  fun linkedTabsAndScheduledTasksNeverAppearTwice() {
+    fun entries(layout: TabLayout) = SettingsGroups(layout).filter("").flatMap { it.rows }
+    val default = entries(TabLayout.Default)
+    assertEquals(1, default.count { it == Setting.Scheduled })
+    assertTrue(Setting.Issues !in default && Setting.Pulls !in default)
+    val hidden = TabLayout.Default.setVisible(TabDestination.Pulls, false)
+    assertTrue(entries(hidden).containsAll(listOf(Setting.Issues, Setting.Pulls)))
+    val issues = entries(hidden.setVisible(TabDestination.Issues, true))
+    assertTrue(Setting.Pulls !in issues && Setting.Issues !in issues)
+    assertEquals(issues.distinct(), issues)
+    val groups = SettingsGroups(TabLayout.Default)
+    fun search(query: String) = groups.filter(query).flatMap { it.rows }
+    assertTrue(groups.filter("") === groups.filter("  "))
+    assertEquals(listOf(Setting.Threads), search("agents   inactive days"))
+    assertEquals(listOf(Setting.Chat), search("FOLLOW-UP"))
+    assertTrue(Setting.Inbox in search("inbox"))
+    assertEquals(listOf(Setting.Chats), search("chats"))
+    assertEquals(listOf(Setting.Usage), search("usage"))
+    assertEquals(listOf(Setting.Pulls), search("pulls"))
+    assertEquals(listOf(Setting.Scheduled), search("schedules"))
+  }
+
+  @Test
+  fun searchFindsGlassOnlyInAppearanceAndPersistsTheChoice() {
+    app.pair()
+    compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}) }
+    app.waitFor("System")
+    compose.onNodeWithText("Connections").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+    compose.onNodeWithContentDescription("Search settings").performClick()
+    compose.onNode(hasSetTextAction()).assertHeightIsAtLeast(48.dp).performTextInput("liquid glass")
+    compose.onNodeWithText("Labs").assertDoesNotExist()
+    row("Appearance").assertTextContains("System").performClick()
+    row("Liquid Glass").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+      .assertIsOn().performClick().assertIsOff()
+    compose.onAllNodes(isToggleable()).assertCountEquals(1)
+    assertEquals(false, AppearancePrefs(compose.activity).state.value.liquidGlass)
+    compose.onNodeWithContentDescription("Back").performClick()
+    compose.onNode(hasSetTextAction()).assertTextContains("liquid glass")
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun chatOffersExplicitChoicesWithoutChangingAnythingOnOpen() {
+    app.pair()
+    compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}) }
+    row("Chat").performClick()
+    val before = app.core.followUp.value
+    row("While agent works").performClick()
+    assertEquals(before, app.core.followUp.value)
+    compose.onNodeWithText("Send now to guide the current turn.").assertExists()
+    compose.onNodeWithText("Send when the current turn ends.").assertExists()
+    val queue = before == FollowUp.Steer
+    compose.onNodeWithText(if (queue) "Queue" else "Steer").performClick()
+    app.waitFor { app.core.followUp.value == if (queue) FollowUp.Queue else FollowUp.Steer }
+    row("While agent works").assertTextContains(if (queue) "Queue" else "Steer")
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun inactiveDaysAllowTappingAndEditingButNeverLeaveTheRange() {
+    val days = mutableIntStateOf(1)
+    compose.setContent { DayStepper(days.intValue, true) { days.intValue = it } }
+    compose.onNodeWithContentDescription("Decrease inactive days").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Increase inactive days").performClick()
+    compose.onNodeWithText("2 days").performClick()
+    for (invalid in listOf("0", "91", "")) {
+      compose.onNodeWithContentDescription("Number of days").performTextReplacement(invalid)
+      compose.onNodeWithText("Set days").assertIsNotEnabled()
+    }
+    compose.onNodeWithContentDescription("Number of days").performTextReplacement("90")
+    compose.onNodeWithText("Set days").performClick()
+    compose.onNodeWithText("90 days").assertExists()
+    compose.onNodeWithContentDescription("Increase inactive days").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Decrease inactive days").performClick()
+    compose.onNodeWithText("89 days").assertExists()
   }
 }
