@@ -22,6 +22,7 @@ class PullRequestsStoreTest {
     var checks = """{"state":"open","checks":[{"name":"test","status":"success"}]}"""
     val writes = mutableListOf<Pair<String, String>>()
     var reject = false
+    var holdWrite = false
     var current = true
     var activity: suspend () -> String = { """{"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]}""" }
     override fun current(owner: Owner) = current && hosts.value.any { it.owner == owner }
@@ -37,6 +38,7 @@ class PullRequestsStoreTest {
         "pullRequests.linkedThreads" -> """{"threads":[{"id":"t","projectId":"p","title":"Review"}]}"""
         "pullRequests.comment", "pullRequests.replyToThread", "pullRequests.submitReview", "pullRequests.setThreadResolution" -> {
           writes += tag to payload
+          if (holdWrite) awaitCancellation()
           if (reject) error("denied")
           "null"
         }
@@ -124,6 +126,53 @@ class PullRequestsStoreTest {
     assertFalse(store.state.value.selected!!.writing)
   }
 
+  @Test fun uncertainReviewCannotBeResentUntilDetailAndActivityRefreshSuccessfully() = runTest {
+    val client = writable()
+    val host = client.hosts.value.single()
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val action = PullWrite.Review(Verdict.Comment, "sha")
+    store.compose(action)
+    store.edit("First")
+    client.holdWrite = true
+    store.write(target, action, "First")
+    runCurrent()
+    client.hosts.value = listOf(host.copy(online = false))
+    runCurrent()
+    client.holdWrite = false
+    client.hosts.value = listOf(host)
+    runCurrent()
+    val retry = action.copy(verdict = Verdict.RequestChanges)
+    store.compose(retry)
+    store.edit("Revised")
+    store.write(target, retry, "Revised")
+    runCurrent()
+    assertEquals(PullRequestProblem.Unconfirmed, store.state.value.selected?.writeError)
+    assertEquals(1, client.writes.size)
+    val activity = client.activity
+    client.activity = { "[]" }
+    store.refreshDetail()
+    runCurrent()
+    assertTrue(store.state.value.selected!!.needsRefresh)
+    store.write(target, retry, "Revised")
+    runCurrent()
+    assertEquals(1, client.writes.size)
+    client.activity = activity
+    store.refreshDetail()
+    store.write(target, retry, "Revised")
+    runCurrent()
+    val view = assertNotNull(store.state.value.selected)
+    assertEquals(1, client.writes.size)
+    assertEquals(retry, view.draft)
+    assertEquals("Revised", view.body)
+    assertNull(view.writeError)
+    store.write(target, retry, view.body)
+    runCurrent()
+    assertEquals(2, client.writes.size)
+  }
+
   @Test fun failedCommentKeepsDraftAcrossVisitsAndCannotLeakToAReplacementHost() = runTest {
     val client = writable()
     client.reject = true
@@ -156,6 +205,30 @@ class PullRequestsStoreTest {
     client.hosts.value = listOf(laptop.copy(owner = Owner(mac, 2)))
     runCurrent()
     assertNull(store.state.value.selected)
+  }
+
+  @Test fun forgejoInvolvementFiltersEachComputersViewerBeforeCombiningRows() = runTest {
+    val client = Client(laptop, desktop)
+    val forge = listJson.replace("github.com", "codeberg.org", ignoreCase = true).replace("github", "forgejo")
+    client.list = { env, _ ->
+      if (env == mac) forge.replace("\"pat\"", "\"sam\"").replace("\"viewerReviewRequested\":true", "\"viewerReviewRequested\":false")
+      else forge
+    }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    assertEquals(2, store.state.value.rows().single().sources.size)
+    for (involvement in listOf(PullInvolvement.Author, PullInvolvement.Reviewer)) {
+      store.search(PullSearch(filters = PullFilters(involvement)))
+      runCurrent()
+      val row = store.state.value.rows().single()
+      assertEquals(msi, row.sources.single().environment)
+      assertEquals("pat", row.entry.viewer)
+      assertTrue(store.state.value.rows(PullRequestFilter(computer = mac)).isEmpty())
+    }
+    val entry = store.state.value.rows().single().entry
+    assertFalse(PullFilters(PullInvolvement.Author).matches(entry.copy(viewer = null)))
+    assertTrue(PullFilters(PullInvolvement.Reviewer).matches(entry.copy(viewer = null)))
   }
 
   @Test fun filtersUseOnlySupportedWireQualifiersAndExactLookupFindsUnlistedNumbers() = runTest {
@@ -388,6 +461,44 @@ class PullRequestsStoreTest {
     runCurrent()
     assertFalse(store.state.value.rows().single().stale)
     assertEquals(ProjectId("other"), store.state.value.sources.single().page.errors.single().projectId)
+  }
+
+  @Test fun headChangeDropsLoadedFilesAndCancelsLatePagesWithoutRetargetingApproval() = runTest {
+    val client = writable()
+    val release = CompletableDeferred<Unit>()
+    val store = store(client) {
+      if (it.cursor != null) withContext(NonCancellable) { release.await() }
+      """{"patch":"","nextCursor":"more"}"""
+    }
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.files()
+    runCurrent()
+    val original = assertNotNull(store.state.value.selected?.diff)
+    store.refreshDetail()
+    runCurrent()
+    assertSame(original, store.state.value.selected?.diff)
+    store.files(cursor = "more")
+    runCurrent()
+    assertTrue(PullRequestSection.Files in store.state.value.selected!!.loading)
+    val approval = PullWrite.Review(Verdict.Approve, "sha")
+    store.compose(approval)
+    store.edit("Reviewed")
+    client.detail = client.detail.replace("\"sha\"", "\"next\"")
+    store.refreshDetail()
+    runCurrent()
+    release.complete(Unit)
+    runCurrent()
+    val view = assertNotNull(store.state.value.selected)
+    assertEquals("next", view.detail?.headSha)
+    assertNull(view.diff)
+    assertFalse(PullRequestSection.Files in view.loading)
+    assertEquals("Reviewed", view.body)
+    assertFalse(approval.allowed(view))
+    store.write(target, approval)
+    runCurrent()
+    assertTrue(client.writes.isEmpty())
   }
 
   @Test fun firstPageFileCapabilitySurvivesContinuationOnlyForThatSelection() = runTest {

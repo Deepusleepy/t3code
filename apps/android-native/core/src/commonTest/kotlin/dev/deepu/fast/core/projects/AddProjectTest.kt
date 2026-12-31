@@ -3,7 +3,14 @@ package dev.deepu.fast.core.projects
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.pulls.MAX_REPLY
+import dev.deepu.fast.core.wire.WireFault
 import kotlin.test.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -62,6 +69,77 @@ class AddProjectTest {
     assertEquals("true", input["createWorkspaceRootIfMissing"])
     assertEquals("work", store.state.value.projects.single().title)
     assertEquals(folder.path, store.state.value.projects.single().workspacePath)
+  }
+
+  @Test fun pathsRespectTheConnectedComputersRoots() {
+    val posix = computer.copy(homeDirectory = "/Users/sam")
+    val windows = computer.copy(scratch = "C:\\Users\\sam\\scratch")
+    for (path in listOf("C:\\work", "D:/work", "\\\\server\\share")) {
+      assertNotNull(AddProject.Folder(path).problem(posix))
+      assertNotNull(AddProject.Clone("org/repo", path).problem(posix))
+      assertNull(AddProject.Folder(path).problem(windows))
+      assertNull(AddProject.Folder(path).problem(computer))
+    }
+    assertNotNull(AddProject.Folder("/home/sam/work").problem(windows))
+    assertNotNull(AddProject.Clone("org/repo", "/work").problem(windows))
+    assertNull(AddProject.Folder("/work").problem(posix))
+    assertNull(AddProject.Folder("~/work").problem(windows))
+  }
+
+  @Test fun browseLimitsEntriesAndUtf8BytesBeforeMaterializingRows() {
+    val row = """{"name":"work","fullPath":"/home/work"}"""
+    fun listing(count: Int) = """{"parentPath":"/home","entries":[${List(count) { row }.joinToString()}]}"""
+    assertEquals(1000, readFolders(listing(1000)).folders.size)
+    assertFailsWith<WireFault> { readFolders(listing(1001)) }
+    val tooLarge = "界".repeat(MAX_REPLY / 3 + 1)
+    assertFailsWith<WireFault> { readFolders("""{"parentPath":"/$tooLarge","entries":[]}""") }
+  }
+
+  @Test fun cancelledAddIgnoresAResponseThatArrivesAfterDismissal() = runTest {
+    val release = CompletableDeferred<Unit>()
+    val delayed = object : ProjectAdminClient by client {
+      override suspend fun request(owner: Owner, method: String, payload: String): String {
+        if (method == "projects.createNew") withContext(NonCancellable) { release.await() }
+        return client.request(owner, method, payload)
+      }
+    }
+    val store = ProjectAdminStore(backgroundScope, delayed, StandardTestDispatcher(testScheduler))
+    store.open(AdminPage.Projects)
+    runCurrent()
+    val request = store.add(owner, AddProject.New("Late")) { fail("Dismissed sheet received the callback") }
+    runCurrent()
+    assertTrue(store.state.value.hosts.single().busy)
+    assertNotNull(request).cancel()
+    release.complete(Unit)
+    runCurrent()
+    assertFalse(store.state.value.hosts.single().busy)
+    assertTrue(store.state.value.projects.isEmpty())
+    store.add(owner, AddProject.New("Next"))
+    runCurrent()
+    assertEquals("Next", store.state.value.projects.single().title)
+  }
+
+  @Test fun startingAnotherCloneReleasesThePreviousSubscription() = runTest {
+    var started = 0
+    var cancelled = 0
+    val observing = object : ProjectAdminClient by client {
+      override fun clones(owner: Owner) = flow<String> {
+        started++
+        try { awaitCancellation() } finally { cancelled++ }
+      }
+    }
+    val store = ProjectAdminStore(backgroundScope, observing, StandardTestDispatcher(testScheduler))
+    val visit = store.open(AdminPage.Projects)
+    runCurrent()
+    repeat(2) {
+      store.add(owner, AddProject.Clone("org/repo", "/work/repo"))
+      runCurrent()
+    }
+    assertEquals(2, started)
+    assertEquals(1, cancelled)
+    store.exit(visit)
+    runCurrent()
+    assertEquals(2, cancelled)
   }
 
   @Test fun rejectionKeepsTheListEmptyAndCreatedWithCommitErrorIsStillAdded() = runTest {

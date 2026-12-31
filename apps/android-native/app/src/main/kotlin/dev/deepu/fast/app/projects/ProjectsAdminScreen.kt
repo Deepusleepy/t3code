@@ -98,7 +98,7 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
   var checkout by remember(store) { mutableStateOf<ProjectRef?>(null) }
   val rows = remember(state.projects) { state.projects.associateBy { it.ref } }
   AdminList("Projects", state, store, onBack) {
-    if (state.hosts.isNotEmpty()) item("add") { SheetButton("Add project", { adding = true }) }
+    if (state.hosts.isNotEmpty()) item("add", contentType = "add") { SheetButton("Add project", { adding = true }) }
     items(
       state.hosts.filter { it.error != null || it.notice != null || !it.machine.online },
       key = { "issue:" + it.machine.owner.env.value },

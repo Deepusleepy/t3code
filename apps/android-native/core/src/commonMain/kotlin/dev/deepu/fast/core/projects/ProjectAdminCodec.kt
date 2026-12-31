@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.domain.*
 import dev.deepu.fast.core.newthread.checkout
 import dev.deepu.fast.core.present.ProjectCheckout
+import dev.deepu.fast.core.pulls.MAX_REPLY
 import dev.deepu.fast.core.wire.*
 import dev.deepu.fast.core.wire.JsonWriter.quote
 
@@ -26,10 +27,34 @@ internal fun Fields.json() = entries.joinToString(",", "{", "}") { (k, v) -> quo
 internal fun Fields.child(key: String) = get(key)?.takeUnless { it == "null" }?.fields().orEmpty()
 internal fun Fields.text(key: String) = get(key)?.let { JsonReader(it).readStringOrNull() }
 internal fun Fields.required(key: String) = text(key)?.takeIf { it.isNotBlank() } ?: throw WireFault("Missing $key")
-internal fun Fields.rows(key: String): List<Fields> = buildList {
+internal fun Fields.rows(key: String, limit: Int = Int.MAX_VALUE): List<Fields> = buildList {
   val reader = JsonReader(getValue(key))
   reader.beginArray()
-  while (reader.nextElement()) add(reader.readRaw().fields())
+  while (reader.nextElement()) {
+    if (size == limit) reader.fail("too many entries")
+    add(reader.readRaw().fields())
+  }
+}
+
+internal fun JsonReader.checkBrowseSize() {
+  val length = limit - pos
+  if (length <= MAX_REPLY / 3) return
+  if (length > MAX_REPLY) fail("folder listing too large")
+  var bytes = length
+  for (index in pos until limit) {
+    val char = text[index]
+    if (char < '\u0080') continue
+    bytes += if (char < '\u0800' || char.isSurrogate()) 1 else 2
+    if (bytes > MAX_REPLY) fail("folder listing too large")
+  }
+}
+
+internal fun readFolders(json: String): FolderListing {
+  JsonReader(json).checkBrowseSize()
+  val fields = json.fields()
+  return FolderListing(fields.required("parentPath"), fields.rows("entries", 1000).map {
+    HostFolder(it.required("name"), it.required("fullPath"))
+  })
 }
 
 internal data class ProjectSnapshot(val sequence: Long, val projects: List<ProjectCheckout>)

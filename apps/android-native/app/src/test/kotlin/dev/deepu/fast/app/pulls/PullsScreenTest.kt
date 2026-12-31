@@ -97,6 +97,32 @@ class PullsScreenTest {
   }
 
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun unconfirmedCommentRequiresInlineRefreshAndKeepsTheDraft() {
+    rig.world.scopes += " source-control:write"
+    details()
+    rig.host.onCall("pullRequests.detail") {
+      success(entry.dropLast(1) + ""","body":"Search by repository","checks":[],
+        "capabilities":{"comment":true},"viewerPermissions":{"comment":true}}""")
+    }
+    rig.host.onCall("pullRequests.comment") { Reply.Die("Lost response") }
+    show()
+    open()
+    click("Add comment")
+    val message = compose.onNodeWithContentDescription("Message")
+    message.performTextInput("Thanks")
+    click("Post comment")
+    rig.waitFor("Unconfirmed. Refresh before sending again.")
+    message.performTextReplacement("Thanks again")
+    compose.onNodeWithText("Post comment").assertIsNotEnabled()
+    compose.onNodeWithText("Refresh").assertIsEnabled().performScrollTo().performClick()
+    rig.waitFor { !rig.shows("Unconfirmed. Refresh before sending again.") }
+    message.assertTextContains("Thanks again")
+    compose.onNodeWithText("Post comment").assertIsEnabled()
+    assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+    assertEquals(2, rig.host.requestsFor("pullRequests.activity").size)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   @Test fun reviewActionsPostAgainstTheSelectedThreadAndRefreshPermissions() {
     rig.world.scopes += " source-control:write"
     details()

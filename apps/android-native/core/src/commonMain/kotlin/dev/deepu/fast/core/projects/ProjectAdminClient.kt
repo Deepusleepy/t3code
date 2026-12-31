@@ -35,6 +35,7 @@ data class AdminMachine(
   val models: List<ModelSelection> = emptyList(),
   val sourceWrite: Boolean = false,
   val filesRead: Boolean = false,
+  val homeDirectory: String? = null,
 )
 
 interface ProjectAdminClient {
@@ -57,14 +58,16 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
       val owner = registry.engines.find { it.owner.env == host.id }?.owner ?: return@mapNotNull null
       val grant = engine(owner)?.permissions ?: return@mapNotNull null
       val config = facts[host.id]
+      val live = config?.takeIf { it.live && it.confirmedSession === registry.tools(host.id).identity }
       AdminMachine(
         owner, host.label, host.link == LinkStatus.Online,
         grant.allows("orchestration:operate"), grant.allows("settings:write"),
-        config?.takeIf { it.live && it.confirmedSession === registry.tools(host.id).identity }?.scratchRoot,
+        live?.scratchRoot,
         config?.providers.orEmpty().filter { it.usable }.flatMap { provider ->
           provider.models.map { ModelSelection(provider.instanceId, it.slug) }
         },
         grant.allows("source-control:write"), grant.allows("filesystem:read"),
+        live?.homeDirectory ?: live?.newProjectsRoot,
       )
     }
   }.distinctUntilChanged()
@@ -126,7 +129,10 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
       context.ensureActive()
       throw AdminFailure("Connection changed")
     }
-    val rpc = Rpc<String, String>(method, { input, out -> out.append(input) }, JsonReader::readRaw)
+    val rpc = Rpc<String, String>(method, { input, out -> out.append(input) }) { reader ->
+      if (method == "filesystem.browse") reader.checkBrowseSize()
+      reader.readRaw()
+    }
     return when (val answer = port.callOn(session, rpc, payload, ::valid)) {
       is Outcome.Ok -> if (valid()) answer.value else throw AdminFailure("Connection changed")
       Outcome.Offline -> throw AdminFailure("Offline")

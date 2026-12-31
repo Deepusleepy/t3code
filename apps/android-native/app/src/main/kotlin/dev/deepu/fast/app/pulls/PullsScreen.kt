@@ -1,9 +1,9 @@
 package dev.deepu.fast.app.pulls
 
-import androidx.activity.compose.LocalActivity
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -93,7 +93,13 @@ internal class PullsModel : ViewModel() {
 
 @Composable
 fun rememberPullsStore(core: T3Core, diffTransport: PullRequestDiffTransport? = null): PullRequestsStore {
-  val owner = LocalActivity.current as ViewModelStoreOwner
+  val owner = LocalView.current.findViewTreeViewModelStoreOwner()
+  if (owner == null) {
+    val scope = rememberCoroutineScope()
+    val store = remember(core, diffTransport) { core.pullRequests(scope, diffTransport) }
+    DisposableEffect(store) { onDispose { store.close() } }
+    return store
+  }
   return remember(owner, core, diffTransport) {
     ViewModelProvider(owner)[PullsModel::class.java].store(core, diffTransport)
   }
@@ -205,8 +211,8 @@ fun PullsScreen(
       val reconciled = remember(sources, observations) { sources.map { it.reconcile(observations) } }
       val rows = remember(reconciled, filter, links, repository, scope, options.filters, lookup) {
         val scopedLinks = if (scope == null) links else links.filter { it.thread.environmentId == scope }
-        PullRequestAggregator.rows(reconciled, PullRequestFilter(if (lookup != null) PullsFilter.All else filter.state, repository = repository), scopedLinks)
-          .filter { (lookup != null || filter.exact == null || filter.exact == it.entry.state) && options.filters.matches(it.entry) }
+        PullRequestAggregator.rows(reconciled, PullRequestFilter(if (lookup != null) PullsFilter.All else filter.state, repository = repository), scopedLinks, options.filters)
+          .filter { lookup != null || filter.exact == null || filter.exact == it.entry.state }
       }
       val matches = remember(rows, search) {
         val query = search.trim()
@@ -239,28 +245,28 @@ fun PullsScreen(
             source?.stale == true -> "Refresh to load the latest changes"
             else -> null
           }
-          if (issue != null) item { Banner("${host.label} · $issue") }
+          if (issue != null) item(contentType = "banner") { Banner("${host.label} · $issue") }
           source?.page?.providers?.forEach { provider ->
-            if (!provider.configured) item { Banner("${host.label} · ${provider.host} unavailable") }
+            if (!provider.configured) item(contentType = "banner") { Banner("${host.label} · ${provider.host} unavailable") }
           }
           source?.page?.errors?.let { errors ->
-            items(errors) { error ->
+            items(errors, contentType = { "banner" }) { error ->
               Banner("${host.label} · ${source.projects[error.projectId] ?: error.projectId.value} · ${error.message}")
             }
           }
         }
-        if (loading) item { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
+        if (loading) item(contentType = "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
         val complete = sources.isNotEmpty() && sources.all { source ->
           source.online && !source.stale && source.page.errors.isEmpty() && source.page.providers.all { it.configured } &&
             !source.page.truncated && !source.page.hasMore
         }
-        items(targets, key = { "lookup:" + it.key.repositoryKey }) { ref ->
+        items(targets, key = { "lookup:" + it.key.repositoryKey }, contentType = { "lookup" }) { ref ->
           GroupedCard {
             GroupedRow("Open #${ref.key.number}", subtitle = ref.key.repositoryKey, onClick = { store.select(ref) })
           }
         }
         if (targets.isEmpty() && matches.isEmpty() && !loading && (hosts.isEmpty() || complete)) {
-          item {
+          item(contentType = "empty") {
             when {
               hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see pull requests.", Modifier.fillMaxWidth())
               options.filters != PullFilters() || repository != null || search.isNotBlank() || rows.isEmpty() && sources.any { it.page.entries.isNotEmpty() } ->
@@ -269,7 +275,7 @@ fun PullsScreen(
             }
           }
         }
-        items(matches, key = { "${it.entry.key.repositoryKey}#${it.entry.key.number}" }) { row ->
+        items(matches, key = { "${it.entry.key.repositoryKey}#${it.entry.key.number}" }, contentType = { "pull" }) { row ->
           val host = row.sources.map { it.environment }.distinct().joinToString(" · ") { labels[it] ?: it.value }
           GroupedCard {
             PullHeader(row.entry, host, observations[row.entry.key]?.checks, row.stale, Modifier.tap(row.online) { store.select(row.entry.ref) })
@@ -281,10 +287,10 @@ fun PullsScreen(
           }
         }
         sources.forEach { source ->
-          if (source.page.hasMore && source.online && !source.stale) item {
+          if (source.page.hasMore && source.online && !source.stale) item(contentType = "more") {
             val label = if (sources.size == 1) "Load more" else "Load more · ${labels[source.environment] ?: source.environment.value}"
             FastButton(label, ButtonTone.Secondary, { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)
-          } else if (source.page.truncated && !source.page.hasMore) item {
+          } else if (source.page.truncated && !source.page.hasMore) item(contentType = "banner") {
             Banner("${labels[source.environment] ?: source.environment.value} · Some pull requests aren’t shown.")
           }
         }
@@ -306,8 +312,8 @@ private fun RepositoryScope(sources: List<PullRequestSource>, selected: String?,
       showing = false
     }
     LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
-      item { FastMenuItem("All repositories", selected == null) { pick(null) } }
-      items(repositories, key = { it }) { name ->
+      item(contentType = "repository") { FastMenuItem("All repositories", selected == null) { pick(null) } }
+      items(repositories, key = { it }, contentType = { "repository" }) { name ->
         FastMenuItem(name, selected == name, leading = { ProjectChip(name.substringAfterLast('/')) }) { pick(name) }
       }
     }

@@ -6,6 +6,9 @@ import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
+private val forgejoReserved = setOf("explore", "notifications", "org", "repo", "user", "-")
+private val sourceRefs = setOf("branch", "tag", "commit")
+private val dotNames = setOf(".", "..")
 private val shorthand = Regex("""[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9-])?/[A-Za-z0-9_.-]+""")
 private val command = Regex("""(?:git|gh\s+repo)\s+clone\s+([^\s"'&;|]+)""")
 private val remote = Regex("""(https?|ssh|git)://((?:[\w.-]+@)?[\w.-]+(?::\d+)?)/(.+)""")
@@ -34,13 +37,13 @@ fun normalizeCloneUrl(input: String): String? {
   val rootForge = host == "codeberg.org" || host == "gitea.com"
   if (github || rootForge) {
     if (parts.size < 2 || github && forbiddenOwner.matches(parts.first())) return null
-    if (rootForge && (parts.first() in listOf("explore", "notifications", "org", "repo", "user", "-") || parts[1] == "-")) return null
+    if (rootForge && (parts.first() in forgejoReserved || parts[1] == "-")) return null
     if (parts[1] == ".git") return null
     if (parts.size > 2 && !(if (github) githubPage else forgejoPage).matches(parts[2])) return null
     return value.substringBefore("://") + "://" + authority + "/" + parts.take(2).joinToString("/")
   }
   if (!parts.last().endsWith(".git") && host.split('.').any { it == "forgejo" || it == "gitea" }) {
-    val index = (2 until parts.size - 2).find { parts[it] == "src" && parts[it + 1] in listOf("branch", "tag", "commit") }
+    val index = (2 until parts.size - 2).find { parts[it] == "src" && parts[it + 1] in sourceRefs }
     if (index != null) return value.substringBefore("://") + "://" + authority + "/" + parts.take(index).joinToString("/")
   }
   return value
@@ -48,11 +51,20 @@ fun normalizeCloneUrl(input: String): String? {
 
 private val drive = Regex("""[A-Za-z]:[\\/].*""")
 
-fun validHostPath(path: String): Boolean {
+private fun String.windowsPath() = drive.matches(this) || startsWith("\\\\") || startsWith("//")
+
+fun validHostPath(path: String, machine: AdminMachine? = null): Boolean {
   val value = path.trim()
-  return value.length in 1..4096 && value.none { it.isISOControl() } &&
-    (value.startsWith('/') || value.startsWith("~/") || value.startsWith("\\\\") || drive.matches(value)) &&
-    value.split('/', '\\').none { it == ".." || it == "." }
+  if (value.length !in 1..4096 || value.any { it.isISOControl() } || value.split('/', '\\').any { it in dotNames }) return false
+  if (value.startsWith("~/")) return true
+  val windows = value.windowsPath()
+  if (!windows && !value.startsWith('/')) return false
+  val root = machine?.homeDirectory ?: machine?.scratch ?: return true
+  return when {
+    root.windowsPath() -> windows
+    root.startsWith('/') -> !windows
+    else -> true
+  }
 }
 
 fun folderName(path: String) = path.trim().trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
@@ -77,10 +89,10 @@ sealed interface AddProject {
     !machine.online -> "Computer offline"
     this is Clone && !machine.sourceWrite -> "Source control write permission required"
     this !is Clone && !machine.operate -> "Project management permission required"
-    this is New && (name.trim().length !in 1..200 || name.trim() in listOf(".", "..") ||
+    this is New && (name.trim().length !in 1..200 || name.trim() in dotNames ||
       name.any { it.isISOControl() || it in "/\\" }) -> "Enter a project name"
     this is Clone && normalizeCloneUrl(url) == null -> "Enter a valid Git repository URL"
-    this is Clone && !validHostPath(destination) || this is Folder && !validHostPath(path) -> "Enter an absolute folder path"
+    this is Clone && !validHostPath(destination, machine) || this is Folder && !validHostPath(path, machine) -> "Enter an absolute folder path"
     else -> null
   }
 }

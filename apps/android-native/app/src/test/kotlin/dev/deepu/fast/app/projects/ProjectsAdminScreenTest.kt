@@ -18,7 +18,10 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.projects.*
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.*
@@ -42,6 +45,7 @@ class ProjectsAdminScreenTest {
   private var dark by mutableStateOf(false)
   private val stamp = "\"2026-12-01T08:22:00.000Z\""
   private var patch = ""
+  private val creation = CompletableDeferred<Unit>()
   private val writes = mutableListOf<Owner>()
 
   private fun snapshot(machine: String): String {
@@ -75,6 +79,11 @@ class ProjectsAdminScreenTest {
           val settings = Json.parseToJsonElement(request(owner, "server.getSettings", "{}")).jsonObject
           val changed = Json.parseToJsonElement(payload).jsonObject.getValue("patch").jsonObject
           JsonObject(settings + changed).toString()
+        }
+        "projects.createNew" -> {
+          writes.add(owner)
+          withContext(NonCancellable) { creation.await() }
+          """{"projectId":"late","workspaceRoot":"/work/late"}"""
         }
         "projects.mutate" -> {
           writes.add(owner)
@@ -181,6 +190,24 @@ class ProjectsAdminScreenTest {
     assertEquals("/work/tea", request.getValue("destinationPath").jsonPrimitive.content)
     rig.waitFor("Clone failed. Check the URL and host credentials, then clone again.")
     compose.onNodeWithContentDescription("Refresh").assertIsEnabled()
+  }
+
+  @Test fun cancellingCreationDoesNotCloseAReopenedSheetWhenTheHostReplies() {
+    show()
+    click("Add project")
+    sheet("Folder").assertIsSelected()
+    click("New")
+    sheet("New").assertIsSelected()
+    compose.onNodeWithContentDescription("Project name").performTextInput("Late")
+    click("Create project")
+    sheet("Working…").assertExists()
+    click("Cancel")
+    click("Add project")
+    compose.onNodeWithContentDescription("Folder path").performTextInput("/work/next")
+    compose.runOnIdle { creation.complete(Unit) }
+    sheet("Add folder").assertIsEnabled()
+    compose.onNodeWithContentDescription("Folder path").assertTextContains("/work/next")
+    assertEquals(1, writes.size)
   }
 
   @Test fun noWritesOrBrowsingWhenTheComputerOnlyAllowsReadingProjects() {

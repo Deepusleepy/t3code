@@ -48,13 +48,13 @@ internal fun PullFiltersSheet(search: PullSearch, close: () -> Unit, apply: (Pul
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
       Txt("Filter pull requests", Fast.type.titleBold, Fast.colors.foreground)
       Heading("Involvement")
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PullInvolvement.entries.forEach { option ->
           Pill(option.name, option == filters.involvement) { filters = filters.copy(involvement = option) }
         }
       }
       Heading("Checks")
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Pill("Any", filters.checks == null) { filters = filters.copy(checks = null) }
         ChecksState.entries.forEach { option ->
           Pill(option.name, filters.checks == option) { filters = filters.copy(checks = option) }

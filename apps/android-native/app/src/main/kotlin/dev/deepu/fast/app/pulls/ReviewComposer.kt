@@ -7,8 +7,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -20,7 +23,7 @@ import dev.deepu.fast.core.pulls.*
 internal fun LazyListScope.reviewActions(store: PullRequestsStore, view: PullRequestView) {
   val access = view.access
   if (!access.comment && access.verdicts.isEmpty()) return
-  item("compose") {
+  item("compose", contentType = "compose") {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       if (access.comment) FastButton("Add comment", ButtonTone.Secondary, { store.compose(PullWrite.Comment) },
         Modifier.weight(1f), !view.writing)
@@ -33,12 +36,17 @@ internal fun LazyListScope.reviewActions(store: PullRequestsStore, view: PullReq
 }
 
 internal fun PullRequestProblem.writeMessage() = if (this == PullRequestProblem.Failed)
-  "Couldn’t save. Check your access and try again." else words()
+  "Couldn’t save. Refresh before trying again." else words()
+
+@Composable
+internal fun WriteBanner(message: String) {
+  Banner(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+}
 
 private val Verdict.label get() = if (this == Verdict.RequestChanges) "Request changes" else name
 
 @Composable
-internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView) {
+internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, refresh: () -> Unit) {
   val draft = view.draft ?: return
   val title = when (draft) {
     PullWrite.Comment -> "Post comment"
@@ -52,11 +60,11 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView) {
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
       Txt("${view.ref.key.repository} #${view.ref.key.number}", Fast.type.titleBold, Fast.colors.foreground)
       if (draft is PullWrite.Reply) {
-        val thread = view.activity?.let { (it.reviewThreads + it.overviewThreads).find { row -> row.id == draft.thread } }
+        val thread = remember(view.activity, draft.thread) { view.activity?.thread(draft.thread) }
         if (thread != null) Heading(thread.heading())
       }
       if (draft is PullWrite.Review) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           view.access.verdicts.forEach { verdict ->
             Pill(verdict.label, draft.verdict == verdict) {
               store.compose(PullWrite.Review(verdict, view.detail?.headSha))
@@ -72,11 +80,19 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView) {
         enabled = !view.writing, minLines = 3, maxLines = 7,
         textStyle = Fast.type.body.copy(color = Fast.colors.foreground), cursorBrush = SolidColor(Fast.colors.primaryText),
       )
-      val allowed = draft.allowed(view)
-      if (!allowed && view.loading.isEmpty()) Banner("This review has changed. Check the latest details before posting.")
-      view.writeError?.let { Banner(it.writeMessage()) }
+      val allowed = remember(draft, view.detail, view.activity, view.access) { draft.allowed(view) }
+      val refreshing = PullRequestSection.Detail in view.loading || PullRequestSection.Activity in view.loading
+      if (!allowed && !refreshing) {
+        val issue = view.problems[PullRequestSection.Detail] ?: view.problems[PullRequestSection.Activity]
+        WriteBanner(issue?.words() ?: "This review has changed. Check the latest details before posting.")
+      }
+      view.writeError?.let { WriteBanner(it.writeMessage()) }
+      if (!allowed || view.needsRefresh) {
+        SheetButton(if (refreshing) "Refreshing…" else "Refresh", refresh, ButtonTone.Secondary,
+          enabled = !refreshing && !view.writing)
+      }
       SheetButton(if (view.writing) "Sending…" else title, { store.write(view.ref, draft, view.body) },
-        enabled = allowed && !view.writing && draft.validBody(view.body))
+        enabled = allowed && !view.needsRefresh && !view.writing && draft.validBody(view.body))
       SheetButton("Cancel", close, ButtonTone.Secondary, !view.writing)
     }
   }

@@ -5,6 +5,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
@@ -13,6 +17,7 @@ import dev.deepu.fast.core.present.ProjectRef
 import dev.deepu.fast.core.projects.*
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 
 @Composable
 fun AddProjectEntry(core: T3Core, environment: EnvironmentId, onAdded: (ProjectRef) -> Unit = {}) {
@@ -66,6 +71,12 @@ private fun AddProjectForm(
   var browsing by remember { mutableStateOf(false) }
   var choosing by remember { mutableStateOf(false) }
   var submitted by remember { mutableStateOf(false) }
+  var request by remember(store) { mutableStateOf<Job?>(null) }
+  DisposableEffect(store) { onDispose { request?.cancel() } }
+  fun dismiss() {
+    request?.cancel()
+    close()
+  }
   if (browsing && machine.online && machine.filesRead) {
     FolderBrowser(store, machine, folder, { browsing = false }) {
       folder = it
@@ -85,22 +96,24 @@ private fun AddProjectForm(
     return
   }
   val url = remember(remote) { normalizeCloneUrl(remote) }
-  val destination = if (url == null || folder.isBlank()) "" else cloneDestination(folder, url)
+  val destination = remember(folder, url) {
+    if (url == null || folder.isBlank()) "" else cloneDestination(folder, url)
+  }
   val input = when (mode) {
     Mode.Folder -> AddProject.Folder(folder)
     Mode.New -> AddProject.New(name)
     Mode.Clone -> AddProject.Clone(remote, destination)
   }
-  val problem = input.problem(machine)
+  val problem = remember(input, machine) { input.problem(machine) }
   val busy = host.busy || changing
-  ActionSheet("Add project", close) {
+  ActionSheet("Add project", ::dismiss) {
     GroupedCard {
       GroupedRow("Computer", value = machine.label, onClick = if (hosts.size > 1) ({ choosing = true }) else null)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       Mode.entries.forEach { option ->
         FastButton(option.label, if (mode == option) ButtonTone.Primary else ButtonTone.Secondary,
-          { mode = option; submitted = false }, Modifier.weight(1f).heightIn(min = 48.dp))
+          { mode = option; submitted = false }, Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = mode == option })
       }
     }
     if (mode == Mode.New) {
@@ -123,7 +136,8 @@ private fun AddProjectForm(
     }
     val message = if (submitted) host.error else problem?.takeIf { editing || !machine.online ||
       (if (mode == Mode.Clone) !machine.sourceWrite else !machine.operate) }
-    if (message != null) Txt(message, Fast.type.footnote, Fast.colors.foreground)
+    if (message != null) Txt(message, Fast.type.footnote, Fast.colors.foreground,
+      Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     val action = when (mode) {
       Mode.New -> "Create project"
       Mode.Clone -> "Clone repository"
@@ -131,7 +145,7 @@ private fun AddProjectForm(
     }
     SheetButton(if (busy && submitted) "Working…" else action, {
       submitted = true
-      store.add(machine.owner, input) { close(); onAdded(it) }
+      store.add(machine.owner, input) { close(); onAdded(it) }?.let { request = it }
     }, enabled = !busy && problem == null)
   }
 }
@@ -140,7 +154,7 @@ private fun AddProjectForm(
 private fun FolderBrowser(
   store: ProjectAdminStore, machine: AdminMachine, initial: String, close: () -> Unit, choose: (String) -> Unit,
 ) {
-  var path by remember { mutableStateOf(initial.trim().takeIf(::validHostPath) ?: "~/") }
+  var path by remember { mutableStateOf(initial.trim().takeIf { validHostPath(it, machine) } ?: "~/") }
   var listing by remember(path) { mutableStateOf<FolderListing?>(null) }
   var failed by remember(path) { mutableStateOf(false) }
   LaunchedEffect(path) {
@@ -167,8 +181,10 @@ private fun FolderBrowser(
         val current = result.path.trimEnd('/', '\\')
         val split = current.lastIndexOfAny(charArrayOf('/', '\\'))
         LazyColumn(Modifier.weight(1f, fill = false)) {
-          if (split >= 0) item { GroupedRow("Up one level", onClick = { enter(current.take(split + 1)) }) }
-          items(result.folders) { folder -> GroupedRow(folder.name, onClick = { enter(folder.path) }) }
+          if (split >= 0) item("up", contentType = "up") { GroupedRow("Up one level", onClick = { enter(current.take(split + 1)) }) }
+          items(result.folders, key = { it.path }, contentType = { "folder" }) { folder ->
+            GroupedRow(folder.name, onClick = { enter(folder.path) })
+          }
         }
         SheetButton("Use this folder", { choose(result.path) })
       }

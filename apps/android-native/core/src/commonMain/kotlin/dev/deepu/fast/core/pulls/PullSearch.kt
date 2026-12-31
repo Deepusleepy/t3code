@@ -26,7 +26,11 @@ data class PullFilters(
     if (filters.isNotEmpty()) append(filters.joinToString(",", ",\"filters\":{", "}"))
   }
 
-  fun matches(entry: PullRequestEntry) = (!drafts || entry.state == PullRequestState.Draft) &&
+  fun matches(entry: PullRequestEntry) = when (involvement) {
+    PullInvolvement.All -> true
+    PullInvolvement.Author -> !entry.viewer.isNullOrBlank() && entry.viewer.equals(entry.author?.login, true)
+    PullInvolvement.Reviewer -> entry.viewerReviewRequested
+  } && (!drafts || entry.state == PullRequestState.Draft) &&
     (checks == null || checks == entry.checksState) &&
     (label.isBlank() || entry.labels.any { it.name.equals(label.trim(), true) })
 }

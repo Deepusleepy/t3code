@@ -38,6 +38,8 @@ internal fun JsonReader.reviewAccess(): ReviewAccess {
   return ReviewAccess(comment, reply, resolve, verdicts)
 }
 
+fun PullRequestActivity.thread(id: String) = reviewThreads.find { it.id == id } ?: overviewThreads.find { it.id == id }
+
 sealed class PullWrite(val method: String) {
   data object Comment : PullWrite("pullRequests.comment")
   data class Reply(val thread: String) : PullWrite("pullRequests.replyToThread")
@@ -50,14 +52,11 @@ sealed class PullWrite(val method: String) {
   fun allowed(view: PullRequestView): Boolean {
     val detail = view.detail ?: return false
     val access = view.access
-    fun findThread(id: String) = view.activity?.let { activity ->
-      activity.reviewThreads.find { it.id == id } ?: activity.overviewThreads.find { it.id == id }
-    }
     return when (this) {
       Comment -> access.comment
       is Review -> verdict in access.verdicts && headSha == detail.headSha
-      is Reply -> access.reply && findThread(thread) != null
-      is Resolution -> access.resolve && findThread(thread)?.let { it.canResolve && it.isResolved != resolved } == true
+      is Reply -> access.reply && view.activity?.thread(thread) != null
+      is Resolution -> access.resolve && view.activity?.thread(thread)?.let { it.canResolve && it.isResolved != resolved } == true
     }
   }
 

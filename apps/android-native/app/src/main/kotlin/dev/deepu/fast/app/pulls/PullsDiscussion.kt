@@ -66,31 +66,31 @@ internal fun Discussion(store: PullRequestsStore, view: PullRequestView, list: L
     section(view, PullRequestSection.Activity, "Discussion")
     if (activity == null) return@LazyColumn
     val incomplete = activity.commentsTruncated || activity.commentCount > activity.comments.size
-    if (incomplete) item("missing-comments") { Banner("Some comments weren’t returned by this computer.") }
-    if (activity.reviewThreadsTruncated) item("missing-threads") { Banner("Some review threads aren’t shown.") }
+    if (incomplete) item("missing-comments", contentType = "banner") { Banner("Some comments weren’t returned by this computer.") }
+    if (activity.reviewThreadsTruncated) item("missing-threads", contentType = "banner") { Banner("Some review threads aren’t shown.") }
     if (standalone.isEmpty() && threads.isEmpty() && !incomplete && !activity.reviewThreadsTruncated) {
-      item("empty") { EmptyState("No discussion yet", "Comments and reviews will appear here.", Modifier.fillMaxWidth()) }
+      item("empty", contentType = "empty") { EmptyState("No discussion yet", "Comments and reviews will appear here.", Modifier.fillMaxWidth()) }
     }
-    items(minOf(replies.visible, standalone.size), key = { "comment:${standalone[it].id}" }) { Comment(standalone[it]) }
-    if (replies.visible < standalone.size) item("more-comments") {
+    items(minOf(replies.visible, standalone.size), key = { "comment:${standalone[it].id}" }, contentType = { "comment" }) { Comment(standalone[it]) }
+    if (replies.visible < standalone.size) item("more-comments", contentType = "more") {
       FastButton("Load more comments", ButtonTone.Secondary, { replies.visible += 20 }, Modifier.fillMaxWidth())
     }
     threads.forEach { thread ->
       val page = pages[thread.id] ?: CommentPage(thread.comments, thread.nextCommentsCursor)
-      item("thread:${thread.id}") { Heading(thread.heading()) }
-      items(page.comments, key = { "reply:${thread.id}:${it.id}" }) { Comment(it) }
-      if (view.access.reply || view.access.resolve && thread.canResolve) item("actions:${thread.id}") {
+      item("thread:${thread.id}", contentType = "thread") { Heading(thread.heading()) }
+      items(page.comments, key = { "reply:${thread.id}:${it.id}" }, contentType = { "comment" }) { Comment(it) }
+      if (view.access.reply || view.access.resolve && thread.canResolve) item("actions:${thread.id}", contentType = "actions") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           if (view.access.reply) FastButton("Reply", ButtonTone.Secondary,
             { store.compose(PullWrite.Reply(thread.id)) }, Modifier.weight(1f), !view.writing)
           if (view.access.resolve && thread.canResolve) {
             FastButton(if (thread.isResolved) "Reopen" else "Resolve", ButtonTone.Secondary,
-              { store.write(view.ref, PullWrite.Resolution(thread.id, !thread.isResolved)) }, Modifier.weight(1f), !view.writing)
+              { store.write(view.ref, PullWrite.Resolution(thread.id, !thread.isResolved)) }, Modifier.weight(1f), !view.writing && !view.needsRefresh)
           }
         }
       }
       if (page.nextCursor != null && transport != null) {
-        item("more:${thread.id}") {
+        item("more:${thread.id}", contentType = "more") {
           if (replies.failed[thread.id] == true) Banner("Couldn’t load replies. Try again.")
           val busy = replies.loading[thread.id] == true
           FastButton(if (busy) "Loading replies…" else "Load more replies", ButtonTone.Secondary, {
@@ -98,7 +98,7 @@ internal fun Discussion(store: PullRequestsStore, view: PullRequestView, list: L
           }, Modifier.fillMaxWidth(), !busy)
         }
       } else if (page.comments.size < thread.commentCount || page.nextCursor != null) {
-        item("hidden:${thread.id}") { Banner("Some replies aren’t shown.") }
+        item("hidden:${thread.id}", contentType = "banner") { Banner("Some replies aren’t shown.") }
       }
     }
   }

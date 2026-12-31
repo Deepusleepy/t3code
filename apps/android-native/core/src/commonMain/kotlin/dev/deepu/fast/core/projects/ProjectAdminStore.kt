@@ -77,6 +77,7 @@ class ProjectAdminStore(
   private var visit: Job? = null
   private var page = AdminPage.Projects
   private val work = mutableMapOf<Owner, Job>()
+  private val cloneJobs = mutableMapOf<Owner, Job>()
   private val pendingRefresh = mutableSetOf<Owner>()
 
   fun open(page: AdminPage): Job {
@@ -89,6 +90,7 @@ class ProjectAdminStore(
         val online = machines.filter { it.online }.mapTo(mutableSetOf()) { it.owner }
         val connected = online.filter { host(it)?.machine?.online != true }
         pendingRefresh.retainAll(online)
+        for (owner in cloneJobs.keys - online) cloneJobs.remove(owner)?.cancel()
         for (owner in work.keys - online) work.remove(owner)?.cancel()
         model.update { current ->
           val previous = current.hosts.associateBy { it.machine.owner }
@@ -103,6 +105,8 @@ class ProjectAdminStore(
                 machine = machine.copy(scratch = scratch),
                 projects = if (scratch == host.machine.scratch) host.projects else host.projects.withoutScratch(scratch),
                 busy = machine.online && host.busy,
+                cloning = host.cloning?.takeIf { machine.online },
+                notice = host.notice.takeIf { machine.online || host.cloning == null },
                 prompt = host.prompt?.takeIf { machine.online },
               )
             }
@@ -120,6 +124,7 @@ class ProjectAdminStore(
     visit = null
     token.cancel()
     work.clear()
+    cloneJobs.clear()
     pendingRefresh.clear()
     model.update { ProjectAdminState() }
   }
@@ -135,12 +140,13 @@ class ProjectAdminStore(
     }
   }
 
-  private fun run(owner: Owner, action: suspend (AdminMachine) -> Unit) {
-    val lifetime = visit ?: return
-    val host = host(owner) ?: return
-    if (!host.machine.online || host.busy || state.value.changing) return
+  private fun run(owner: Owner, action: suspend (AdminMachine) -> Unit): Job? {
+    val lifetime = visit ?: return null
+    val host = host(owner) ?: return null
+    if (!host.machine.online || host.busy || state.value.changing) return null
     update(owner) { it.copy(busy = true, error = null) }
-    val job = scope.launch(lifetime, start = CoroutineStart.LAZY) {
+    return scope.launch(lifetime, start = CoroutineStart.UNDISPATCHED) {
+      work[owner] = coroutineContext.job
       try {
         action(host.machine)
       } catch (e: Exception) {
@@ -153,8 +159,6 @@ class ProjectAdminStore(
         }
       }
     }
-    work[owner] = job
-    job.start()
   }
 
   private suspend fun call(owner: Owner, method: String, input: String = "{}"): String {
@@ -210,14 +214,9 @@ class ProjectAdminStore(
     fun canBrowse() = host(owner)?.machine?.let { it.online && it.filesRead } == true
     if (!canBrowse()) throw AdminFailure("Folder access required")
     val partial = path.trim().ifEmpty { "~/" }
-    require(validHostPath(partial))
+    require(validHostPath(partial, host(owner)?.machine))
     val raw = call(owner, "filesystem.browse", mapOf("partialPath" to quote(partial)).json())
-    val listing = withContext(decode) {
-      val fields = raw.fields()
-      FolderListing(fields.required("parentPath"), fields.rows("entries").map {
-        HostFolder(it.required("name"), it.required("fullPath"))
-      })
-    }
+    val listing = withContext(decode) { readFolders(raw) }
     if (!canBrowse()) throw AdminFailure("Connection changed")
     return listing
   }
@@ -227,27 +226,31 @@ class ProjectAdminStore(
     val id = projectId()
     val (method, payload) = input.request(id)
     val response = call(owner, method, payload)
-    val fields = response.fields()
-    val project = when (input) {
-      is AddProject.Folder -> readCheckout(response, owner.env, machine.scratch).also { require(it.ref.projectId == id) }
-      else -> {
-        val root = fields.required(if (input is AddProject.Clone) "cwd" else "workspaceRoot")
-        val title = if (input is AddProject.New) input.name.trim() else folderName(root)
-        readCheckout(mapOf("id" to quote(fields.required("projectId")), "title" to quote(title), "workspaceRoot" to quote(root)).json(),
-          owner.env, machine.scratch)
+    val (project, notice) = withContext(decode) {
+      val fields = if (input is AddProject.Folder) emptyMap() else response.fields()
+      val project = when (input) {
+        is AddProject.Folder -> readCheckout(response, owner.env, machine.scratch).also { require(it.ref.projectId == id) }
+        else -> {
+          val root = fields.required(if (input is AddProject.Clone) "cwd" else "workspaceRoot")
+          val title = if (input is AddProject.New) input.name.trim() else folderName(root)
+          readCheckout(mapOf("id" to quote(fields.required("projectId")), "title" to quote(title), "workspaceRoot" to quote(root)).json(),
+            owner.env, machine.scratch)
+        }
       }
+      if (project.isScratch) throw AdminFailure("Choose a folder outside the scratch workspace")
+      val notice = when {
+        input is AddProject.Clone -> "Cloning ${project.title}…"
+        fields.text("commitError") != null -> "Project created, but the first commit failed."
+        else -> null
+      }
+      project to notice
     }
-    if (project.isScratch) throw AdminFailure("Choose a folder outside the scratch workspace")
-    val notice = when {
-      input is AddProject.Clone -> "Cloning ${project.title}…"
-      fields.text("commitError") != null -> "Project created, but the first commit failed."
-      else -> null
-    }
+    currentCoroutineContext().ensureActive()
     update(owner) { host ->
       host.copy(
         projects = host.projects.filterNot { it.ref == project.ref } + project,
-        cloning = project.ref.projectId.takeIf { input is AddProject.Clone },
-        notice = notice,
+        cloning = if (input is AddProject.Clone) project.ref.projectId else host.cloning,
+        notice = notice ?: host.notice.takeIf { host.cloning != null },
       )
     }
     onAdded(project.ref)
@@ -256,13 +259,16 @@ class ProjectAdminStore(
 
   private fun followClone(owner: Owner, project: ProjectCheckout) {
     val lifetime = visit ?: return
-    scope.launch(lifetime) {
+    cloneJobs.remove(owner)?.cancel()
+    val job = scope.launch(lifetime, start = CoroutineStart.LAZY) {
       val phase = client.clones(owner).map { snapshot ->
         snapshot.elements().firstNotNullOfOrNull { raw ->
           val fields = raw.fields()
           if (fields.text("projectId") == project.ref.projectId.value) fields.text("phase") else null
         }
       }.flowOn(decode).catch { emit(null) }.firstOrNull { it != "running" }
+      ensureActive()
+      cloneJobs.remove(owner)
       update(owner) { host ->
         if (host.cloning != project.ref.projectId) return@update host
         host.copy(cloning = null, notice = when (phase) {
@@ -273,6 +279,8 @@ class ProjectAdminStore(
         })
       }
     }
+    cloneJobs[owner] = job
+    job.start()
   }
 
   fun change(members: Set<ProjectRef>, change: ProjectChange) {

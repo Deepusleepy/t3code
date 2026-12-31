@@ -36,19 +36,20 @@ internal fun PullsDetail(
   var replies by remember(view.sent) { mutableStateOf(Replies()) }
   val linked = remember(view.threads) { view.linkedThreads }
   val titles = remember(view.threads) { view.threads.associate { it.ref to it.title } }
-  val files = remember(detail?.entry?.ref) { FilePages() }
+  val files = remember(detail?.entry?.ref, detail?.headSha) { FilePages() }
+  fun refresh() {
+    replies = Replies()
+    store.refreshDetail()
+  }
   BackHandler(onBack = store::dismiss)
   AppBar("${ref.key.repository} #${ref.key.number}", host, store::dismiss) {
-    IconButton(Glyphs.Refresh, "Refresh pull request", {
-      replies = Replies()
-      store.refreshDetail()
-    }, enabled = !view.writing)
+    IconButton(Glyphs.Refresh, "Refresh pull request", ::refresh, enabled = !view.writing)
   }
   PillRow {
     PullTab.entries.forEach { option -> Pill(option.name, tab == option) { store.tab(option) } }
   }
-  if (view.draft != null) ReviewComposer(store, view)
-  else if (writeError != null) Banner(writeError.writeMessage())
+  if (view.draft != null) ReviewComposer(store, view, ::refresh)
+  else if (writeError != null) WriteBanner(writeError.writeMessage())
   else if (view.writing) SteppedShimmer("Saving…", Fast.type.footnote)
   when (tab) {
     PullTab.Overview -> LazyColumn(
@@ -115,7 +116,7 @@ internal fun PullsDetail(
       }
     }
     PullTab.Discussion -> key(replies) { Discussion(store, view, discussion, replies, comments) }
-    PullTab.Files -> PullFiles(store, view, files)
+    PullTab.Files -> key(detail?.headSha) { PullFiles(store, view, files) }
   }
 }
 
