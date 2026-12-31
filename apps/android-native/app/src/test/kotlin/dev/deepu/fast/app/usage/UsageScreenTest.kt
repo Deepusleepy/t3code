@@ -1,0 +1,381 @@
+package dev.deepu.fast.app.usage
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.ToolResult
+import dev.deepu.fast.core.usage.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class UsageScreenTest {
+  private val compose = createAndroidComposeRule<ComponentActivity>()
+  private val rig = AppRig(compose)
+  @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
+  private val laptop = EnvironmentId("Laptop")
+  private val desktop = EnvironmentId("Desktop")
+  private val checked = Timestamp(1_800_000_000_000)
+  private val quota = QuotaWindow("week", "weekly", "Weekly", 81.25)
+  private val account = UsageAccount("main", "codex", ProviderLimits(checked, listOf(quota)), email = "sam@example.com")
+
+  private fun show(
+    hosts: List<EnvironmentId> = listOf(laptop),
+    fetch: suspend (EnvironmentId) -> ToolResult<UsageSnapshot>,
+  ) {
+    val env = rig.pair().environmentId
+    val session = checkNotNull(rig.core.shell(env)?.value?.confirmedSession)
+    compose.setContent {
+      val scope = rememberCoroutineScope()
+      val monitor = remember { UsageMonitor(scope) { id, _ -> fetch(id) } }
+      LaunchedEffect(monitor) { monitor.setHosts(hosts.associateWith { session }) }
+      FastThemeProvider { UsageScreen(UsageState(monitor) { scope.launch { monitor.refresh() } }) }
+    }
+  }
+
+  private fun snapshot(vararg accounts: UsageAccount, summary: UsageSummary? = null): ToolResult<UsageSnapshot> {
+    val env = rig.core.environments.value.single().id
+    return ToolResult.Ok(UsageSnapshot(accounts.toList(), summary), checkNotNull(rig.core.shell(env)?.value?.confirmedSession))
+  }
+
+  @Test
+  fun visibleUsageKeepsFetchingThroughPauseAndStopsOnStopHideOrRemoval() {
+    rig.pair()
+    val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
+    owner.lifecycle.currentState = Lifecycle.State.STARTED
+    val mounted = mutableStateOf(true)
+    val shown = mutableStateOf(false)
+    val first = CompletableDeferred<Unit>()
+    var requests = 0
+    var cancelled = 0
+    compose.setContent {
+      CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+        val state = rememberUsageState(rig.core, rig.core.environments.value) { _, _, _ ->
+          if (++requests == 1) {
+            first.await()
+            snapshot(account)
+          } else {
+            try { awaitCancellation() } finally { cancelled++ }
+          }
+        }
+        if (mounted.value) FastThemeProvider { UsageScreen(state, visible = shown.value) }
+      }
+    }
+    compose.runOnIdle {
+      assertEquals(0, requests)
+      shown.value = true
+    }
+    compose.onNodeWithText("Checking usage…").assertIsDisplayed()
+    compose.onNodeWithText("Refreshing…").assertIsNotEnabled()
+    compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+    compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+    compose.runOnIdle {
+      assertEquals(1, requests)
+      first.complete(Unit)
+    }
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
+    compose.runOnIdle {
+      assertEquals(2, requests)
+      owner.lifecycle.currentState = Lifecycle.State.CREATED
+    }
+    compose.runOnIdle {
+      assertEquals(1, cancelled)
+      owner.lifecycle.currentState = Lifecycle.State.STARTED
+    }
+    compose.runOnIdle {
+      assertEquals(3, requests)
+      shown.value = false
+    }
+    compose.runOnIdle {
+      assertEquals(2, cancelled)
+      shown.value = true
+    }
+    compose.runOnIdle {
+      assertEquals(4, requests)
+      mounted.value = false
+    }
+    compose.runOnIdle { assertEquals(3, cancelled) }
+  }
+
+  @Test
+  fun quotaShowsExactProgressResetOverageAndAvailableCredits() {
+    show {
+      val reset = Timestamp(System.currentTimeMillis() + 90_000)
+      val limits = account.limits.copy(
+        windows = listOf(quota.copy(resetsAt = reset, overageAllowed = true), QuotaWindow("s", "session", "Session", 105.0)),
+        resetCredits = ResetCredits(2, Timestamp.None, null, emptyList()),
+        zeroSpendCap = true,
+      )
+      snapshot(account.copy(limits = limits, plan = "Pro"))
+    }
+    compose.onNodeWithText("Codex · Pro").assertIsDisplayed()
+    compose.onNodeWithText("Weekly").assertIsDisplayed()
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNode(hasContentDescription("Weekly") and hasProgressBarRangeInfo(ProgressBarRangeInfo(0.8125f, 0f..1f))).assertIsDisplayed()
+    compose.onNode(hasContentDescription("Session") and hasProgressBarRangeInfo(ProgressBarRangeInfo(1f, 0f..1f))).assertIsDisplayed()
+    compose.onNodeWithText("Limit reached").assertIsDisplayed()
+    compose.onNodeWithText("105% used").assertIsDisplayed()
+    compose.onNodeWithText("Resets in 1m").assertIsDisplayed()
+    compose.onNodeWithText("Overage allowed").assertIsDisplayed()
+    compose.onNodeWithText("Spending limit set to $0").assertIsDisplayed()
+    compose.onNodeWithText("2 available").assertIsDisplayed()
+  }
+
+  @Test
+  fun sharedLoginCollapsesAcrossHostsButKeepsSeparateWorkspaces() {
+    val work = account.copy(workspaceId = "Work")
+    show(listOf(laptop, desktop)) { host ->
+      if (host == laptop) snapshot(work, account.copy(workspaceId = "Studio")) else snapshot(work)
+    }
+    compose.onNodeWithText("sam@example.com · Work").assertIsDisplayed()
+    compose.onNodeWithText("Desktop · Laptop").assertIsDisplayed()
+    compose.onNodeWithText("sam@example.com · Studio").assertIsDisplayed()
+    compose.onAllNodesWithText("81.25% used").assertCountEquals(2)
+  }
+
+  @Test
+  fun refreshKeepsStaleQuotasWithTimestampThenClearsThemOnDenial() {
+    var calls = 0
+    show {
+      when (++calls) {
+        1 -> snapshot(account)
+        2 -> ToolResult.Stale
+        else -> ToolResult.Denied
+      }
+    }
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Laptop · Usage may be out of date · Last updated", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("81.25% used").assertDoesNotExist()
+    assertEquals(3, calls)
+  }
+
+  @Test
+  fun failedProbeMarksRetainedQuotaEvenWhenAnotherProviderIsRestricted() {
+    val failed = account.copy(limits = ProviderLimits(Timestamp(checked.epochMs + 7_200_000), emptyList(), unavailable = "probeFailed"))
+    val restricted = account.copy(driver = "claudeAgent", limits = account.limits.copy(usageAccessDenied = true))
+    var calls = 0
+    show {
+      when (++calls) {
+        1 -> snapshot(account)
+        2 -> snapshot(failed)
+        else -> snapshot(failed, restricted)
+      }
+    }
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Quota may be out of date · Last checked", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Last updated", substring = true).assertDoesNotExist()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Quota may be out of date · Last checked", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("Last updated", substring = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun refreshRequiresAConfirmedSessionEvenWhenComputersArePaired() {
+    rig.pair()
+    val paired = rig.core.environments.value.single()
+    val offline = paired.copy(id = laptop)
+    val connected = mutableStateOf(false)
+    var requests = 0
+    compose.setContent {
+      val hosts = if (connected.value) listOf(offline, paired) else listOf(offline)
+      val state = rememberUsageState(rig.core, hosts) { _, _, _ ->
+        requests++
+        ToolResult.Disconnected
+      }
+      FastThemeProvider { UsageScreen(state) }
+    }
+    compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").assertIsNotEnabled()
+    compose.runOnIdle {
+      assertEquals(0, requests)
+      connected.value = true
+    }
+    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
+    compose.runOnIdle {
+      assertEquals(2, requests)
+      connected.value = false
+    }
+    compose.onNodeWithText("Refresh").assertIsNotEnabled()
+  }
+
+  @Test
+  fun failedFirstLoadAndDisconnectedSessionCanRetryWithoutClaimingCachedData() {
+    var calls = 0
+    show {
+      when (++calls) {
+        1 -> ToolResult.Stale
+        2 -> ToolResult.Disconnected
+        else -> snapshot(account)
+      }
+    }
+    compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
+    compose.onNodeWithText("out of date", substring = true).assertDoesNotExist()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
+    compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+  }
+
+  @Test
+  fun restrictedProviderHidesQuotaWithoutHidingOtherAccounts() {
+    show {
+      snapshot(account, account.copy(driver = "claudeAgent", limits = account.limits.copy(usageAccessDenied = true)))
+    }
+    compose.onNodeWithText("Usage access denied").assertIsDisplayed()
+    compose.onNodeWithText("Claude").assertIsDisplayed()
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+  }
+
+  @Test
+  fun unpairedScreenExplainsHowToGetUsageWithoutRefreshing() {
+    compose.setContent {
+      val scope = rememberCoroutineScope()
+      val monitor = remember { UsageMonitor(scope) { _, _ -> error("Unexpected fetch") } }
+      FastThemeProvider { UsageScreen(UsageState(monitor, null)) }
+    }
+    compose.onNodeWithText("Pair a computer to see usage and quotas.").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").assertIsNotEnabled()
+  }
+
+  @Test
+  fun pairedComputerWithNoReportsDoesNotShowPairingPrompt() {
+    show { snapshot() }
+    compose.onNodeWithText("No usage yet").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").assertIsEnabled()
+  }
+
+  @Test
+  fun restrictedSummaryDoesNotClaimZeroCostOrHideOtherComputers() {
+    val summary = UsageSummary(
+      6, checked, UsageRange("2026-03-02", "2026-03-31", "UTC"), emptyList(), emptyList(),
+      listOf(UsageAccessRequest("main", "codex", "codex")),
+    )
+    show(listOf(laptop, desktop)) {
+      if (it == laptop) snapshot(summary = summary) else snapshot(account)
+    }
+    compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
+    compose.onNodeWithText("$0.00 estimated cost").assertDoesNotExist()
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+  }
+
+  @Test
+  fun adjacentRangesWarnAboutExcludedComputerUntilRefreshAlignsThem() {
+    val yesterday = UsageSummary(
+      6, checked, UsageRange("2026-03-02", "2026-03-31", "UTC"),
+      listOf(UsageBucket("2026-03-31", null, UsageModel("codex", "model"), null,
+        UsageTotals(TokenTotals(250), 1.25), "modelPriced", 1, null)),
+      listOf(UsageSource("codex", "laptop", "logs", "volume", null, "ok", 1, false)),
+    )
+    val today = yesterday.copy(
+      readAt = Timestamp(checked.epochMs + 60_000),
+      range = UsageRange("2026-03-03", "2026-04-01", "UTC"),
+      buckets = emptyList(), sources = emptyList(),
+    )
+    var refreshed = false
+    show(listOf(laptop, desktop)) { host ->
+      snapshot(summary = when {
+        host == desktop -> today
+        refreshed -> yesterday.copy(range = today.range, readAt = today.readAt)
+        else -> yesterday
+      })
+    }
+    compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("No usage in this period").assertDoesNotExist()
+    compose.onNodeWithText("250 tokens").assertDoesNotExist()
+    compose.onNodeWithText("30d").performClick()
+    compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
+    refreshed = true
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
+    compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("$1.25 estimated cost").assertIsDisplayed()
+  }
+
+  @Test
+  fun lateComputerShowsIncompleteTotalsInTheVisibleSummaryUntilRefresh() {
+    fun summary(host: EnvironmentId, input: Long, today: Boolean) = UsageSummary(
+      6, if (today) Timestamp(checked.epochMs + 60_000) else checked,
+      if (today) UsageRange("2026-03-03", "2026-04-01", "UTC") else UsageRange("2026-03-02", "2026-03-31", "UTC"),
+      listOf(UsageBucket("2026-03-31", null, UsageModel("codex", "model"), null,
+        UsageTotals(TokenTotals(input)), "modelPriced", 1, null)),
+      listOf(UsageSource("codex", host.value, "logs", "volume", null, "ok", 1, false)),
+    )
+    val accounts = Array(10) { account.copy(workspaceId = "Workspace $it") }
+    val desktopReady = CompletableDeferred<Unit>()
+    var laptopReads = 0
+    show(listOf(laptop, desktop)) { host ->
+      if (host == laptop) {
+        snapshot(*accounts, summary = summary(laptop, 250, today = ++laptopReads > 1))
+      } else {
+        desktopReady.await()
+        snapshot(summary = summary(desktop, 100, today = true))
+      }
+    }
+    compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("Workspace 9", substring = true).assertIsNotDisplayed()
+    compose.runOnIdle { desktopReady.complete(Unit) }
+    compose.onNodeWithText("100 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("350 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun rangeSwitchUsesSevenInclusiveCalendarDaysWithoutRefetchingOrDoubleCounting() {
+    fun bucket(day: String, input: Long, cost: Double) = UsageBucket(
+      day, null, UsageModel("codex", "model"), null, UsageTotals(TokenTotals(input, outputTokens = 50), cost),
+      "modelPriced", 1, null,
+    )
+    val summary = UsageSummary(
+      6, checked, UsageRange("2026-03-02", "2026-03-31", "UTC"),
+      listOf(bucket("2026-03-24", 950, 2.50), bucket("2026-03-25", 200, 1.25)),
+      listOf(UsageSource("codex", "shared", "logs", "volume", null, "ok", 1, false)),
+    )
+    var calls = 0
+    show(listOf(laptop, desktop)) {
+      calls++
+      snapshot(summary = summary)
+    }
+    compose.onNodeWithContentDescription("Last 7 days").assertIsSelected()
+    compose.onNodeWithText("200 input · 50 output").assertIsDisplayed()
+    compose.onNodeWithText("$1.25 estimated cost").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Last 30 days").performClick().assertIsSelected()
+    compose.onNodeWithText("1,150 input · 100 output").assertIsDisplayed()
+    compose.onNodeWithText("$3.75 estimated cost").assertIsDisplayed()
+    compose.onNodeWithText("7d").performClick().assertIsSelected()
+    compose.onNodeWithText("200 input · 50 output").assertIsDisplayed()
+    assertEquals(2, calls)
+  }
+}
