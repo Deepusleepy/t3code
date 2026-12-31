@@ -41,12 +41,12 @@ fun IssueDetailScreen(
     val timeline = remember(detail) { detail?.timeline.orEmpty() }
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(Fast.space.gutter),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      if (IssueSection.Detail in view.loading) item { SteppedShimmer("Loading issue…", Fast.type.footnote) }
-      view.problems[IssueSection.Detail]?.let { item { Notice(it.words()) } }
-      view.problems[IssueSection.Write]?.let { item { Notice(it.words()) } }
+      if (IssueSection.Detail in view.loading) item("loading", "loading") { SteppedShimmer("Loading issue…", Fast.type.footnote) }
+      view.problems[IssueSection.Detail]?.let { item("detail-error", "notice") { Notice(it.words()) } }
+      view.problems[IssueSection.Write]?.let { item("write-error", "notice") { Notice(it.words()) } }
       if (detail == null) return@LazyColumn
       val entry = detail.entry
-      item("overview") {
+      item("overview", "overview") {
         GroupedCard {
           Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             IssueHeader(entry)
@@ -60,8 +60,8 @@ fun IssueDetailScreen(
           }
         }
       }
-      if (!view.canWrite || !detail.writable) item { Notice("This issue is read-only.") }
-      item("actions") {
+      if (!view.canWrite || !detail.writable) item("read-only", "notice") { Notice("This issue is read-only.") }
+      item("actions", "actions") {
         GroupedCard {
           val moves = detail.states.filter { it.name != entry.state.name }
           if (view.allows("setState") && moves.isNotEmpty()) {
@@ -80,7 +80,7 @@ fun IssueDetailScreen(
             onClick = action(Editor.Labels, "labels"))
         }
       }
-      items(detail.linkedPullRequests, key = { "pull:${it.reference.url}" }) { pull ->
+      items(detail.linkedPullRequests, key = { "pull:${it.reference.url}" }, contentType = { "pull" }) { pull ->
         val ref = pull.reference
         val status = if (pull.isDraft) "Draft" else pull.state.replaceFirstChar { it.uppercase() }
         GroupedCard {
@@ -88,26 +88,26 @@ fun IssueDetailScreen(
             onClick = { onOpenPull(view.ref, ref) })
         }
       }
-      view.problems[IssueSection.Threads]?.let { item { Notice("Linked chats · ${it.words()}") } }
-      items(view.threads, key = { "chat:${it.ref.threadId.value}" }) { thread ->
+      view.problems[IssueSection.Threads]?.let { item("threads-error", "notice") { Notice("Linked chats · ${it.words()}") } }
+      items(view.threads, key = { "chat:${it.ref.threadId.value}" }, contentType = { "chat" }) { thread ->
         GroupedCard {
           GroupedRow(thread.title.ifBlank { "Linked chat" }, subtitle = if (thread.settled) "Settled chat" else "Linked chat",
             leading = { Icon(Glyphs.Message, Fast.colors.primaryText, Fast.size.iconSmall) },
             onClick = { onOpenThread(thread.ref) })
         }
       }
-      item("activity") { Txt("Activity", Fast.type.bodyBold, Fast.colors.foreground) }
-      if (detail.commentsUnavailable) item { Notice("Comments unavailable. Refresh to try again.") }
-      view.problems[IssueSection.Comments]?.let { item { Notice(it.words()) } }
-      if (detail.commentsCursor != null) item {
+      item("activity", "heading") { Txt("Activity", Fast.type.bodyBold, Fast.colors.foreground) }
+      if (detail.commentsUnavailable) item("unavailable", "notice") { Notice("Comments unavailable. Refresh to try again.") }
+      view.problems[IssueSection.Comments]?.let { item("comments-error", "notice") { Notice(it.words()) } }
+      if (detail.commentsCursor != null) item("more", "more") {
         when {
           !detail.canLoadComments -> Notice("Showing the most recent comments.")
           IssueSection.Comments in view.loading -> SteppedShimmer("Loading comments…", Fast.type.footnote)
           else -> FastButton("Load older comments", ButtonTone.Secondary, store::moreComments, Modifier.fillMaxWidth(), !view.busy)
         }
       }
-      if (timeline.isEmpty() && !detail.commentsUnavailable) item { Txt("No activity yet", Fast.type.body, Fast.colors.foregroundMuted) }
-      items(timeline, key = { (if (it is IssueEvent) "event:" else "comment:") + it.id }) { activity ->
+      if (timeline.isEmpty() && !detail.commentsUnavailable) item("empty", "empty") { Txt("No activity yet", Fast.type.body, Fast.colors.foregroundMuted) }
+      items(timeline, key = { (if (it is IssueEvent) "event:" else "comment:") + it.id }, contentType = { it::class }) { activity ->
         ActivityItem(activity) { onOpenPull(view.ref, it) }
       }
     }

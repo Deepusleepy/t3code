@@ -47,10 +47,10 @@ class IssuesScreenTest {
 
   private fun answer(json: String) = Reply.Success(Json.parseToJsonElement(json))
   private fun page(rows: String) = answer("""{"entries":[$rows],"viewers":{},"nextCursors":{},"trackers":[],"errors":[]}""")
-  private fun show(dark: Boolean = false) {
+  private fun show(dark: Boolean = false, extra: String = "") {
     rig.host.latencyMs = 0
     rig.world.scopes += " source-control:write"
-    rig.host.onCall("issues.list") { page("{$entry},{$tools},{$other},{$done}") }
+    rig.host.onCall("issues.list") { page("{$entry},{$tools},{$other},{$done}$extra") }
     rig.host.onCall("issues.detail") {
       answer("""{$entry,"body":"Returning to a project clears the last search. Keep the query and scroll position.",
         "writable":true,"states":[$open,$closed],"viewer":"alex","capabilities":{"comment":true,"labels":true,"assignees":true,"edit":true},
@@ -65,7 +65,7 @@ class IssuesScreenTest {
       answer("""{"comments":[{"id":"old","body":"First report","createdAt":"2026-01-01T00:00:00Z"}],"nextCursor":null}""")
     }
     rig.host.onCall("issues.candidates") {
-      answer("""{"assignees":[{"login":"sara","id":"user-2"}],"labels":[{"name":"feature","color":null}],"truncated":false}""")
+      answer("""{"assignees":[{"login":"jo","id":"user-1"},{"login":"sara","id":"user-2"}],"labels":[{"name":"feature","color":null}],"truncated":false}""")
     }
     rig.host.onCall("issues.update") {
       it.payload["title"]?.let { value -> entry = entry.replace(title, value.jsonPrimitive.content) }
@@ -99,6 +99,19 @@ class IssuesScreenTest {
     click(title)
     rig.waitFor("Edit issue")
     rig.waitFor { rig.shows("Returning to a project", true) }
+  }
+
+  @Test fun projectSelectionIncludesAllBindingsButExcludesOtherProjectsOnTheSameRepo() {
+    val shared = entry.replace("\"p\"", "\"web\"").replace("Mobile", "Web").replace("17", "19").replace(title, "Web issue")
+    show(extra = ",{$shared}")
+    button("Filter by project or computer").performClick()
+    click("Mobile")
+    compose.onNodeWithText(title).assertExists()
+    compose.onNodeWithText("Improve setup instructions").assertExists()
+    button("Search issues").performTextInput("Web")
+    compose.onNodeWithText("No matches").assertExists()
+    button("Clear project filter").performClick()
+    compose.onNodeWithText("Web issue").assertExists()
   }
 
   @Test fun filtersStayIndependentAndSearchDoesNotReadAgain() {
@@ -137,7 +150,9 @@ class IssuesScreenTest {
   @Test fun editThenPostAndFollowLinks() {
     show()
     openDetail()
+    button("1 comment").assertExists()
     click("Edit issue")
+    compose.onNodeWithText("Cancel").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
     button("Title").performTextReplacement("Preserve search")
     button("Description").performTextReplacement("  Updated")
     click("Save changes")
@@ -175,7 +190,7 @@ class IssuesScreenTest {
     click("@sara")
     click("Save changes")
     rig.waitFor { !rig.shows("Save changes") && !rig.shows("Loading issue…") }
-    assertEquals("""["jo","user-2"]""", rig.host.requestsFor("issues.update").single().payload["assignees"].toString())
+    assertEquals("""["user-1","user-2"]""", rig.host.requestsFor("issues.update").single().payload["assignees"].toString())
     click("Labels")
     rig.waitFor("feature")
     compose.onNode(hasText("bug") and isSelectable()).performClick()

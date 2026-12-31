@@ -20,8 +20,14 @@ data class IssueScope(val tracker: String, val host: String, val scope: String) 
   val canonical get() = copy(host = host.trim().lowercase(), scope = scope.trim().lowercase())
 }
 
-data class IssueRef(val environment: EnvironmentId, val projectId: ProjectId, val scope: IssueScope, val key: String) {
-  val identity = scope.canonical to key.trim().lowercase()
+data class IssueRef(
+  val environment: EnvironmentId,
+  val projectId: ProjectId,
+  val scope: IssueScope,
+  val key: String,
+  val instance: String? = null,
+) {
+  val identity = Triple(scope.canonical, instance, key.trim().lowercase())
 }
 
 data class IssueEntry(
@@ -50,6 +56,7 @@ data class IssuePage(
   val errors: List<IssueError>,
   val scopes: Map<ProjectId, Set<IssueScope>>,
   val truncated: Boolean = false,
+  val firstPageErrors: List<IssueError> = errors,
 ) {
   val hasMore get() = nextCursors.isNotEmpty() && entries.size < ROW_LIMIT
 }

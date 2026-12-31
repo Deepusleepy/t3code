@@ -22,12 +22,13 @@ private const val summary = """"tracker":"github","host":"github.com","scope":"g
   "state":$open,"author":null,"labels":[{"name":"bug","color":null}],"assignees":[{"login":"sam"}],"commentCount":1,
   "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-02-01T00:00:00Z","closedAt":null"""
 private const val comment = """{"id":"c","body":"Newest","author":null,"createdAt":"2026-03-01T00:00:00Z","url":null}"""
+private const val pull = """{"repository":"garden/mobile","number":9,"title":"Search","url":"https://example.org/9",
+  "state":"open","isDraft":false,"closesIssue":true}"""
 private const val detail = """{$summary,"body":"  code","writable":true,"viewer":"sam","commentAudiences":true,
   "capabilities":{"assignees":true,"labels":true,"edit":true,"comment":true},"states":[$open,$closed],
   "viewerPermissions":{"assignees":true,"labels":true,"edit":true,"comment":true,"setState":true},
   "comments":[$comment],"commentsCursor":"older","events":[{"id":"c","kind":"renamed","detail":"Fix search",
-  "actor":null,"createdAt":"2026-02-01T00:00:00Z"}],"linkedPullRequests":[{"repository":"garden/mobile",
-  "number":9,"title":"Search","url":"https://example.org/9","state":"open","isDraft":false,"closesIssue":true}]}"""
+  "actor":null,"createdAt":"2026-02-01T00:00:00Z"}],"linkedPullRequests":[$pull]}"""
 private fun page(rows: String = "{$summary}", next: String = "{}", errors: String = "") =
   """{"entries":[$rows],"nextCursors":$next,"viewers":{},"errors":[$errors],"trackers":[]}"""
 
@@ -56,6 +57,50 @@ private class Client(vararg hosts: IssuesHost) : IssuesTransport {
 @OptIn(ExperimentalCoroutinesApi::class)
 class IssuesStoreTest {
   private fun TestScope.store(client: Client) = IssuesStore(backgroundScope, client, StandardTestDispatcher(testScheduler))
+
+  @Test fun matchingKeysStayInTheirOwnWorkspaceAcrossComputers() = runTest {
+    val client = Client(laptop, studio)
+    fun issue(tracker: String, url: String) = summary
+      .replace("https://github.com/garden/mobile/issues/7", url)
+      .replace("github.com", if (tracker == "linear") "linear.app" else "atlassian.net")
+      .replace("github", tracker).replace("garden/mobile", "ENG").replace("\"7\"", "\"ENG-123\"")
+    val first = issue("linear", "https://linear.app/alpha/issue/ENG-123/old-title")
+    val second = first.replace("/alpha/", "/beta/")
+    val jira = issue("jira", "https://alpha.atlassian.net/browse/ENG-123")
+    client.list = { owner, _ ->
+      if (owner == laptop.owner) page("{$first},{$jira}")
+      else page("{$second},{${jira.replace("alpha.", "beta.")}},{${first.replace("old-title", "new-title")}}")
+    }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    val rows = store.state.value.rows()
+    assertEquals(4, rows.size)
+    assertEquals(2, rows.single { "/alpha/" in it.entry.url }.sources.size)
+    val ref = rows.single { "/beta/" in it.entry.url }.entry.ref
+    assertEquals(studio.owner.env, ref.environment)
+    assertFailsWith<WireFault> { IssueCodec.detail(ref, detail.replace(summary, first)) }
+  }
+
+  @Test fun unassigningRefreshesEveryComputerHoldingTheIssue() = runTest {
+    val client = Client(laptop, studio)
+    val store = store(client)
+    store.involvement(Involvement.Assigned)
+    store.open()
+    runCurrent()
+    assertEquals(2, store.state.value.rows().single().sources.size)
+    store.select(target)
+    runCurrent()
+    val refreshed = mutableSetOf<Owner>()
+    client.list = { owner, request ->
+      if (request["refresh"] == JsonPrimitive(true)) refreshed += owner
+      page("")
+    }
+    store.submit(IssueChange.Assign(emptyList()))
+    runCurrent()
+    assertTrue(store.state.value.rows().isEmpty())
+    assertEquals(setOf(laptop.owner, studio.owner), refreshed)
+  }
 
   @Test fun exactScopeAndNewestOnlineCopyWinBeforeStateFiltering() = runTest {
     val client = Client(laptop, studio)
@@ -103,7 +148,7 @@ class IssuesStoreTest {
     runCurrent()
     assertEquals(JsonPrimitive("token"), client.calls.last().second["cursors"]!!.jsonObject["github.com garden/mobile"])
     assertEquals(2, store.state.value.rows().size)
-    client.list = { _, _ -> "{}" }
+    client.list = { _, _ -> """{"entries":[]}""" }
     store.refresh()
     runCurrent()
     assertEquals(IssueProblem.Malformed, store.state.value.problems[env])
@@ -117,6 +162,55 @@ class IssuesStoreTest {
     runCurrent()
     assertTrue(store.state.value.rows().isEmpty())
     assertTrue(store.state.value.problems.isEmpty())
+  }
+
+  @Test fun continuationCanRetryTheSameCursorAndClearOnlyItsError() = runTest {
+    val client = Client(laptop)
+    val store = store(client)
+    val cursor = """{"github.com garden/mobile":"token"}"""
+    val firstError = """{"projectId":"other","projectTitle":"Other","message":"Offline"}"""
+    val failure = """{"projectId":"p","projectTitle":"Garden","message":"Rate limited"}"""
+    client.list = { _, _ -> page(next = cursor, errors = firstError) }
+    store.open()
+    runCurrent()
+    client.list = { _, _ -> page("", cursor, failure) }
+    store.more(env)
+    runCurrent()
+    assertTrue(store.state.value.rows().single().stale)
+    client.list = { _, _ -> page("") }
+    store.more(env)
+    runCurrent()
+    assertFalse(store.state.value.rows().single().stale)
+    val page = store.state.value.sources.single().page
+    assertEquals("Other", page.errors.single().projectTitle)
+    assertFalse(page.hasMore)
+  }
+
+  @Test fun lostCommentAcknowledgementRequiresSuccessfulRefreshBeforeRetry() = runTest {
+    val client = Client(laptop)
+    val store = store(client)
+    store.open()
+    runCurrent()
+    store.select(target)
+    runCurrent()
+    val draft = IssueChange.Comment("Thanks")
+    client.write = { throw IssueFailure(IssueProblem.Unconfirmed) }
+    store.submit(draft)
+    runCurrent()
+    client.read = { error("offline") }
+    store.refreshDetail()
+    runCurrent()
+    store.submit(draft)
+    runCurrent()
+    assertEquals(1, client.calls.count { it.first == "issues.comment" })
+    assertEquals(IssueProblem.Unconfirmed, store.state.value.selected!!.problems[IssueSection.Write])
+    client.read = { detail }
+    store.refreshDetail()
+    runCurrent()
+    client.write = { "null" }
+    store.submit(draft)
+    runCurrent()
+    assertEquals(2, client.calls.count { it.first == "issues.comment" })
   }
 
   @Test fun capsPagesAndResolvesOptionalHostFromTheTracker() {
@@ -136,6 +230,7 @@ class IssuesStoreTest {
   @Test fun activityDeduplicatesOverlappingPagesWithoutDroppingSameIdEvents() = runTest {
     val client = Client(laptop)
     val store = store(client)
+    client.read = { detail.replace(pull, "$pull,$pull") }
     store.open()
     runCurrent()
     store.select(target)

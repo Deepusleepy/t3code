@@ -121,13 +121,18 @@ private class Summary {
     }
   }
 
-  fun scope(r: JsonReader) = IssueScope(tracker ?: r.fail("missing tracker"), host ?: r.fail("missing host"), scope ?: r.fail("missing scope"))
-
   fun entry(r: JsonReader, env: EnvironmentId) = with(r) {
+    val binding = IssueScope(tracker ?: fail("missing tracker"), host ?: fail("missing host"), scope ?: fail("missing scope"))
+    val link = url ?: fail("missing url")
+    val instance = when (binding.tracker) {
+      "linear" -> link.substringAfter("://").substringBefore("/issue/").lowercase()
+      "jira" -> link.substringAfter("://").substringBefore("/browse/").lowercase()
+      else -> null
+    }
     IssueEntry(
-      IssueRef(env, project ?: fail("missing project"), scope(r), key ?: fail("missing key")),
+      IssueRef(env, project ?: fail("missing project"), binding, key ?: fail("missing key"), instance),
       projectTitle ?: fail("missing project title"), display ?: fail("missing display key"),
-      title ?: fail("missing title"), url ?: fail("missing url"), author, state ?: fail("missing state"),
+      title ?: fail("missing title"), link, author, state ?: fail("missing state"),
       created, updated, closed, assignees ?: fail("missing assignees"), labels ?: fail("missing labels"),
       count ?: fail("missing comment count"),
     )
@@ -239,10 +244,10 @@ private fun JsonReader.event(): IssueEvent {
 object IssueCodec {
   fun list(env: EnvironmentId, text: String) = decode(text) {
     var entries: List<IssueEntry>? = null
-    var viewers = emptyMap<String, String>()
-    var cursors = emptyMap<String, String>()
-    var trackers = emptyList<IssueTracker>()
-    var errors = emptyList<IssueError>()
+    var viewers: Map<String, String>? = null
+    var cursors: Map<String, String>? = null
+    var trackers: List<IssueTracker>? = null
+    var errors: List<IssueError>? = null
     var scopes = emptyList<Summary>()
     fields {
       when (it) {
@@ -256,14 +261,16 @@ object IssueCodec {
       }
     }
     val rows = entries ?: fail("missing entries")
+    val accounts = trackers ?: fail("missing trackers")
     val projects = scopes.groupBy { it.project ?: fail("missing project") }.mapValues { (_, refs) ->
       refs.mapNotNull { row ->
         val tracker = row.tracker ?: fail("missing tracker")
-        val host = row.host ?: trackers.singleOrNull { it.tracker == tracker }?.host ?: return@mapNotNull null
+        val host = row.host ?: accounts.singleOrNull { it.tracker == tracker }?.host ?: return@mapNotNull null
         IssueScope(tracker, host, row.scope ?: fail("missing scope"))
       }.toSet()
     }
-    IssuePage(rows.take(ROW_LIMIT), cursors, viewers, trackers, errors, projects, rows.size > ROW_LIMIT)
+    IssuePage(rows.take(ROW_LIMIT), cursors ?: fail("missing nextCursors"), viewers ?: fail("missing viewers"),
+      accounts, errors ?: fail("missing errors"), projects, rows.size > ROW_LIMIT)
   }
 
   fun detail(ref: IssueRef, text: String) = decode(text) {
@@ -293,7 +300,7 @@ object IssueCodec {
         "commentsCursor" -> cursor = if (readNull()) null else id()
         "commentsUnavailable" -> unavailable = readBoolean()
         "events" -> events = items(2048) { event() }.distinctBy { e -> e.id }
-        "linkedPullRequests" -> pulls = items(512) { reference(true) }
+        "linkedPullRequests" -> pulls = items(512) { reference(true) }.distinctBy { pull -> pull.reference.url }
         else -> row.read(this, it)
       }
     }

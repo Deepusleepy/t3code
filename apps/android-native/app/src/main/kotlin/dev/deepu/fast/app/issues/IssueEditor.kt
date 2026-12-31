@@ -10,7 +10,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.deepu.fast.app.actions.BarButton
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.issues.*
@@ -30,15 +29,20 @@ internal fun IssueEditor(editor: Editor, view: IssueView, detail: IssueDetail, s
           else -> editor.name
         }
         Txt(title, Fast.type.bodyBold, Fast.colors.foreground, Modifier.weight(1f))
-        if (saving) SteppedShimmer("Saving…", Fast.type.footnote) else BarButton("Cancel", dismiss)
+        if (saving) SteppedShimmer("Saving…", Fast.type.footnote) else Pressable(dismiss, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+          Txt("Cancel", Fast.type.footnoteBold, Fast.colors.primaryText)
+        }
       }
       view.problems[IssueSection.Write]?.let { Notice(it.words()) }
+      if (view.unconfirmed) {
+        FastButton("Refresh issue", ButtonTone.Secondary, store::refreshDetail, Modifier.fillMaxWidth(), !view.busy)
+      }
       when (editor) {
-        Editor.Edit, Editor.Comment -> TextEditor(editor == Editor.Edit, original, saving, store::submit)
+        Editor.Edit, Editor.Comment -> TextEditor(editor == Editor.Edit, original, view.busy || view.unconfirmed, store::submit)
         Editor.State -> LazyColumn {
-          items(original.states) { state ->
+          items(original.states.distinctBy { it.name }, key = { it.name }, contentType = { "state" }) { state ->
             val active = state.name == original.entry.state.name
-            FastMenuItem(state.name, active, enabled = !active && !saving) { store.submit(IssueChange.Move(state)) }
+            FastMenuItem(state.name, active, enabled = !active && !view.busy && !view.unconfirmed) { store.submit(IssueChange.Move(state)) }
           }
         }
         Editor.Assignees, Editor.Labels -> Picker(editor == Editor.Assignees, original, view, store)
@@ -81,7 +85,13 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
   var query by remember { mutableStateOf("") }
   val candidates = view.candidates
   val loading = IssueSection.Candidates in view.loading
-  val saving = IssueSection.Write in view.loading
+  LaunchedEffect(candidates) {
+    if (people && candidates != null) {
+      val byLogin = candidates.assignees.associateBy { it.actor.login.lowercase() }
+      assignees = assignees.map { byLogin[it.actor.login.lowercase()] ?: it }
+    }
+  }
+  val saving = view.busy || view.unconfirmed
   val searchable = people && candidates?.assigneeSearch == true
   LaunchedEffect(query, searchable) {
     if (searchable && query != view.candidateQuery) {
@@ -107,7 +117,7 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
     }
     LazyColumn(Modifier.weight(1f, fill = false)) {
       if (people) {
-        items(users, key = { it.actor.login }) { user ->
+        items(users, key = { "person:${it.actor.login}" }, contentType = { "person" }) { user ->
           val selected = assignees.any { it.actor.login.equals(user.actor.login, true) }
           val single = view.ref.singleAssignee
           FastMenuItem("@${user.actor.login}", selected, !saving && (single || selected || assignees.size < 25)) {
@@ -119,15 +129,15 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
           }
         }
       } else {
-        items(options, key = { it.name }) { label ->
+        items(options, key = { "label:${it.name}" }, contentType = { "label" }) { label ->
           val selected = labels.any { it.name == label.name }
           FastMenuItem(label.name, selected, !saving && (selected || labels.size < 50)) {
             labels = if (selected) labels.filterNot { it.name == label.name } else labels + label
           }
         }
       }
-      if (!loading && (if (people) users.isEmpty() else options.isEmpty())) item { Notice("No matches") }
-      if (candidates.truncated) item { Notice("Some choices aren’t shown.") }
+      if (!loading && (if (people) users.isEmpty() else options.isEmpty())) item("empty", "notice") { Notice("No matches") }
+      if (candidates.truncated) item("truncated", "notice") { Notice("Some choices aren’t shown.") }
     }
   }
   val changed = if (people) assignees.map { it.actor.login }.toSet() != current.map { it.actor.login }.toSet()

@@ -21,12 +21,14 @@ data class IssueView(
   val problems: Map<IssueSection, IssueProblem> = emptyMap(),
   val saved: Int = 0,
 ) {
+  val unconfirmed get() = problems[IssueSection.Write] == IssueProblem.Unconfirmed
   val busy get() = IssueSection.Write in loading || IssueSection.Detail in loading
   fun allows(action: String) = canWrite && detail?.allows(action) == true
 }
 
 data class IssuesState(
   val sources: List<IssueSource> = emptyList(),
+  val hostsLoaded: Boolean = false,
   val loading: Set<EnvironmentId> = emptySet(),
   val problems: Map<EnvironmentId, IssueProblem> = emptyMap(),
   val involvement: Involvement = Involvement.All,
@@ -74,6 +76,7 @@ class IssuesStore(
         hosts.forEach { (env, host) ->
           if (host.online && host != previous[env]) load(host)
         }
+        model.value = state.value.copy(hostsLoaded = true)
       }
     }
   }
@@ -93,7 +96,7 @@ class IssuesStore(
     dismiss()
     lists.values.forEach { it.cancel() }
     lists.clear()
-    model.value = IssuesState(involvement = value)
+    model.value = IssuesState(involvement = value, hostsLoaded = state.value.hostsLoaded)
     hosts.values.filter { it.online }.forEach { load(it) }
   }
 
@@ -215,7 +218,7 @@ class IssuesStore(
   fun submit(change: IssueChange) {
     val view = state.value.selected ?: return
     val detail = view.detail ?: return
-    if (!view.canWrite || view.busy) return
+    if (!view.canWrite || view.busy || view.unconfirmed) return
     val (method, payload) = try {
       change.request(view.ref, detail)
     } catch (_: IllegalArgumentException) {
@@ -224,19 +227,33 @@ class IssuesStore(
     }
     cancel(IssueSection.Comments)
     stopList(view.ref.environment)
-    val pending = detail.preview(change)
+    val pending = detail.copy(entry = detail.entry.preview(change), body = (change as? IssueChange.Edit)?.body ?: detail.body)
     change { copy(detail = pending) }
     run(IssueSection.Write, method, payload, {}, rollback = detail) {
-      reconcile(pending.entry)
+      reconcile(pending.entry, change)
       copy(saved = saved + 1)
     }
   }
 
-  private fun reconcile(entry: IssueEntry) {
-    source(entry.ref.environment) { source ->
-      source.copy(page = source.page.copy(entries = source.page.entries.map {
-        if (it.ref.identity == entry.ref.identity && it.ref.projectId == entry.ref.projectId) entry else it
-      }))
+  private fun reconcile(entry: IssueEntry, mutation: IssueChange? = null) {
+    val ref = entry.ref
+    val involvement = state.value.involvement
+    for (held in state.value.sources) {
+      if (mutation == null && held.environment != ref.environment) continue
+      if (held.page.entries.none { it.ref.identity == ref.identity }) continue
+      val entries = held.page.entries.mapNotNull { old ->
+        when {
+          old.ref.identity != ref.identity -> old
+          mutation is IssueChange.Assign && mutation.people.isEmpty() && involvement == Involvement.Assigned -> null
+          old.ref.environment == ref.environment && old.ref.projectId == ref.projectId -> entry
+          mutation != null -> old.preview(mutation)
+          else -> old
+        }
+      }
+      source(held.environment) { it.copy(page = it.page.copy(entries = entries)) }
+      if (mutation != null && held.online && involvement != Involvement.All) {
+        hosts[held.environment]?.let { load(it, refresh = true) }
+      }
     }
   }
 
@@ -268,7 +285,6 @@ class IssuesStore(
         if (section == IssueSection.Write) {
           clearCandidates()
           details(ref, true)
-          if (state.value.involvement != Involvement.All) load(host, refresh = true)
         }
       } catch (error: Exception) {
         val problem = error.problem()
@@ -294,19 +310,20 @@ private fun IssuePage.merge(previous: IssuePage?, more: Boolean): IssuePage {
   val combined = (entries + retained).distinctBy { it.ref.projectId to it.ref.identity }.sortedByDescending { it.updatedAt }
   return copy(
     entries = combined.take(ROW_LIMIT),
-    nextCursors = if (more && nextCursors == previous.nextCursors) emptyMap() else nextCursors,
+    nextCursors = if (more && errors.isEmpty() && nextCursors == previous.nextCursors) emptyMap() else nextCursors,
     viewers = if (more) previous.viewers + viewers else viewers,
     scopes = if (more) previous.scopes + scopes else scopes,
     trackers = if (more) (trackers + previous.trackers).distinctBy { it.tracker to it.host } else trackers,
-    errors = if (more) (errors + previous.errors).distinctBy { it.projectId } else errors,
+    firstPageErrors = if (more) previous.firstPageErrors else errors,
+    errors = if (more) previous.firstPageErrors + errors else errors,
     truncated = truncated || combined.size > ROW_LIMIT,
   )
 }
 
-private fun IssueDetail.preview(change: IssueChange) = when (change) {
-  is IssueChange.Move -> copy(entry = entry.copy(state = change.state))
-  is IssueChange.Edit -> copy(entry = entry.copy(title = change.title.trim()), body = change.body)
-  is IssueChange.Assign -> copy(entry = entry.copy(assignees = change.people.map { it.actor }))
-  is IssueChange.Labels -> copy(entry = entry.copy(labels = change.labels))
-  is IssueChange.Comment -> copy(entry = entry.copy(commentCount = entry.commentCount + 1))
+private fun IssueEntry.preview(change: IssueChange) = when (change) {
+  is IssueChange.Move -> copy(state = change.state)
+  is IssueChange.Edit -> copy(title = change.title.trim())
+  is IssueChange.Assign -> copy(assignees = change.people.map { it.actor })
+  is IssueChange.Labels -> copy(labels = change.labels)
+  is IssueChange.Comment -> copy(commentCount = commentCount + 1)
 }

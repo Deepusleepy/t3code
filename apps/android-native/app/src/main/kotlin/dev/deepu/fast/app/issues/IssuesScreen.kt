@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -20,6 +21,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.issues.*
 import dev.deepu.fast.core.runtime.EnvironmentModel
@@ -50,7 +52,7 @@ fun IssuesScreen(
     val list = rememberLazyListState()
     val labels = remember(computers) { computers.associate { it.id to it.label } }
     val view = state.selected
-    Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
+    Column(modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding().imePadding()) {
       if (view != null) {
         key(view.ref) { IssueDetailScreen(store, view, labels[view.ref.environment], onOpenPull, onOpenThread) }
         return@Column
@@ -80,26 +82,31 @@ fun IssuesScreen(
             LinkStatus.Offline -> "Computer offline"
             LinkStatus.Online -> null
           }
-          if (problem != null) item { Notice("${host.label} · $problem") }
+          if (problem != null) item("host:${host.id.value}", "notice") { Notice("${host.label} · $problem") }
         }
         sources.forEach { source ->
           val host = labels[source.environment] ?: source.environment.value
-          items(source.page.errors) { Notice("$host · ${it.projectTitle} · ${it.message}") }
-          items(source.page.trackers.filterNot { it.configured }) { Notice("$host · ${it.host} · ${it.detail ?: "Unavailable"}") }
+          val id = source.environment.value
+          itemsIndexed(source.page.errors, key = { index, error -> "error:$id:${error.projectId.value}:$index" }, contentType = { _, _ -> "notice" }) { _, error ->
+            Notice("$host · ${error.projectTitle} · ${error.message}")
+          }
+          items(source.page.trackers.filterNot { it.configured }, key = { "tracker:$id:${it.tracker}:${it.host}" }, contentType = { "notice" }) {
+            Notice("$host · ${it.host} · ${it.detail ?: "Unavailable"}")
+          }
         }
-        if (loading) item { SteppedShimmer("Loading issues…", Fast.type.footnote) }
-        val complete = hosts.all { it.link == LinkStatus.Online && it.id !in state.problems } &&
+        if (loading) item("loading", "loading") { SteppedShimmer("Loading issues…", Fast.type.footnote) }
+        val complete = (sources.isNotEmpty() || state.hostsLoaded) && hosts.all { it.link == LinkStatus.Online && it.id !in state.problems } &&
           sources.all { !it.stale && it.page.errors.isEmpty() && it.page.trackers.all { tracker -> tracker.configured } && !it.page.hasMore && !it.page.truncated }
-        if (rows.isEmpty() && !loading && complete) item {
+        if (rows.isEmpty() && !loading && complete) item("empty", "empty") {
           when {
             hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see issues.")
             sources.isEmpty() -> EmptyState("Issues unavailable", "Check access on this computer.")
-            active.search.isNotBlank() || active.project != null || state.involvement != Involvement.All || sources.any { it.page.entries.isNotEmpty() } ->
+            active.search.isNotBlank() || active.project != null || active.projectId != null || state.involvement != Involvement.All || sources.any { it.page.entries.isNotEmpty() } ->
               EmptyState("No matches", "Try another filter or search.")
             else -> EmptyState("No issues", "Refresh to check for new issues.")
           }
         }
-        items(rows, key = { it.entry.ref.identity.toString() }) { row ->
+        items(rows, key = { it.entry.ref.identity.toString() }, contentType = { "issue" }) { row ->
           val host = row.sources.map { labels[it.environment] ?: it.environment.value }.distinct().joinToString(" · ")
           GroupedCard {
             Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).tap(row.online) { store.select(row.entry.ref) }.padding(14.dp),
@@ -112,10 +119,10 @@ fun IssuesScreen(
         }
         sources.forEach { source ->
           val host = labels[source.environment] ?: source.environment.value
-          if (source.online && !source.stale && source.page.hasMore) item {
+          if (source.online && !source.stale && source.page.hasMore) item("more:${source.environment.value}", "more") {
             FastButton(if (sources.size == 1) "Load more" else "Load more · $host", ButtonTone.Secondary,
               { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)
-          } else if (source.page.truncated || source.page.nextCursors.isNotEmpty() && !source.page.hasMore) item {
+          } else if (source.page.truncated || source.page.nextCursors.isNotEmpty() && !source.page.hasMore) item("limit:${source.environment.value}", "notice") {
             Notice("$host · Some issues aren’t shown.")
           }
         }
@@ -142,11 +149,26 @@ private fun IssueFilters(
     IssueField(filter.search, "Search issues", Modifier.weight(1f)) { choose(filter.copy(search = it.take(200))) }
     if (filter.search.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", { choose(filter.copy(search = "")) })
   }
-  filter.project?.let { project ->
+  val pages = remember(state.sources, filter.computer) {
+    state.sources.filter { filter.computer == null || it.environment == filter.computer }.map { it.page }
+  }
+  val titles = remember(pages) {
+    val names = buildMap<ProjectId, String> {
+      for (page in pages) {
+        page.scopes.keys.forEach { putIfAbsent(it, it.value) }
+        page.errors.forEach { put(it.projectId, it.projectTitle) }
+        page.entries.forEach { put(it.ref.projectId, it.projectTitle) }
+      }
+    }
+    val counts = names.values.groupingBy { it }.eachCount()
+    names.mapValues { (id, title) -> if (counts[title] == 1) title else "$title · ${id.value}" }
+  }
+  val selection = filter.projectId?.let { titles[it] ?: it.value } ?: filter.project?.let { "${it.host}/${it.scope}" }
+  selection?.let { title ->
     Row(Modifier.padding(horizontal = Fast.space.gutter), verticalAlignment = Alignment.CenterVertically) {
-      ProjectChip(project.scope.substringAfterLast('/'))
-      Txt("${project.host}/${project.scope}", Fast.type.labelMedium, Fast.colors.foreground, Modifier.weight(1f).padding(start = 8.dp))
-      IconButton(Glyphs.Close, "Clear project filter", { choose(filter.copy(project = null)) })
+      ProjectChip(title.substringAfterLast('/'))
+      Txt(title, Fast.type.labelMedium, Fast.colors.foreground, Modifier.weight(1f).padding(start = 8.dp))
+      IconButton(Glyphs.Close, "Clear project filter", { choose(filter.copy(project = null, projectId = null)) })
     }
   }
   Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter),
@@ -166,27 +188,35 @@ private fun IssueFilters(
     }
   }
   FastSheet(projects, { projects = false }) {
-    val scopes = remember(state.sources, filter.computer) {
-      state.sources.filter { filter.computer == null || it.environment == filter.computer }.flatMap { source ->
-        source.page.scopes.values.flatten() + source.page.entries.map { it.ref.scope }
+    val choices = remember(titles) { titles.entries.sortedBy { it.value.lowercase() } }
+    val scopes = remember(pages) {
+      pages.flatMap { page ->
+        page.scopes.values.flatten() + page.entries.map { it.ref.scope }
       }.distinctBy { it.canonical }.sortedBy { it.scope.lowercase() }
     }
     LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
-      item { FastMenuItem("All computers", filter.computer == null) { choose(filter.copy(computer = null)) } }
-      items(computers) { host ->
-        FastMenuItem(host.label, host.id == filter.computer) { choose(filter.copy(computer = host.id, project = null)) }
+      item("all-computers", "choice") { FastMenuItem("All computers", filter.computer == null) { choose(filter.copy(computer = null)) } }
+      items(computers, key = { "computer:${it.id.value}" }, contentType = { "choice" }) { host ->
+        FastMenuItem(host.label, host.id == filter.computer) { choose(filter.copy(computer = host.id, project = null, projectId = null)) }
       }
-      item {
+      item("all-projects", "all-projects") {
         GroupedDivider()
-        FastMenuItem("All projects", filter.project == null) {
-          choose(filter.copy(project = null))
+        FastMenuItem("All projects", selection == null) {
+          choose(filter.copy(project = null, projectId = null))
           projects = false
         }
       }
-      items(scopes) { scope ->
+      items(choices, key = { "project:${it.key.value}" }, contentType = { "choice" }) { (id, title) ->
+        FastMenuItem(title, id == filter.projectId, leading = { ProjectChip(title) }) {
+          choose(filter.copy(projectId = id, project = null))
+          projects = false
+        }
+      }
+      if (scopes.isNotEmpty()) item("scopes", "divider") { GroupedDivider() }
+      items(scopes, key = { "scope:${it.canonical}" }, contentType = { "choice" }) { scope ->
         FastMenuItem("${scope.host}/${scope.scope}", filter.project?.canonical == scope.canonical,
           leading = { ProjectChip(scope.scope.substringAfterLast('/')) }) {
-          choose(filter.copy(project = scope))
+          choose(filter.copy(project = scope, projectId = null))
           projects = false
         }
       }
@@ -222,7 +252,7 @@ internal fun IssueHeader(entry: IssueEntry) {
   val scope = entry.ref.scope
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     ProjectChip(scope.scope.substringAfterLast('/'))
-    Txt(if (scope.host == "github.com") scope.scope else "${scope.host}/${scope.scope}",
+    Txt(if (scope.host == "github.com") scope.scope else "${entry.ref.instance ?: scope.host}/${scope.scope}",
       Fast.type.labelMedium, Fast.colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
     Txt(entry.displayKey, Fast.type.labelTnum, Fast.colors.foregroundMuted)
   }
@@ -231,7 +261,9 @@ internal fun IssueHeader(entry: IssueEntry) {
     Dot(if (entry.state.category == IssueCategory.Open) Fast.colors.statusEmerald else Fast.colors.statusIndigo, 8.dp)
     Txt(entry.state.name, Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.weight(1f))
     Icon(Glyphs.Message, Fast.colors.iconMuted, Fast.size.iconSmall)
-    Txt(entry.commentCount.toString(), Fast.type.labelTnum, Fast.colors.foregroundMuted)
+    Txt(entry.commentCount.toString(), Fast.type.labelTnum, Fast.colors.foregroundMuted, Modifier.clearAndSetSemantics {
+      contentDescription = if (entry.commentCount == 1) "1 comment" else "${entry.commentCount} comments"
+    })
   }
 }
 
