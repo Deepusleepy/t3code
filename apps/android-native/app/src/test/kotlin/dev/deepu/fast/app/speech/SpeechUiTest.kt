@@ -8,13 +8,19 @@ import android.media.AudioAttributes
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +36,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityOptionsCompat
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.Txt
@@ -43,6 +50,7 @@ import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.speech.Availability
 import dev.deepu.fast.core.speech.DictationInput
+import dev.deepu.fast.core.speech.MicrophoneDenied
 import dev.deepu.fast.core.speech.Speaker
 import dev.deepu.fast.core.speech.SpeechService
 import dev.deepu.fast.core.speech.SpeechSettings
@@ -52,6 +60,7 @@ import dev.deepu.fast.core.speech.Voice
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -60,6 +69,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -115,6 +125,10 @@ class SpeechUiTest {
   @Implements(MediaPlayer::class)
   class SpeedTrackingPlayer : ShadowMediaPlayer() {
     var rate = 1f
+    @Implementation override fun setDataSource(path: String) {
+      assertTrue(Looper.getMainLooper().isCurrentThread)
+      super.setDataSource(path)
+    }
     @Implementation override fun prepareAsync() = invokePreparedListener()
     @Implementation fun setPlaybackParams(params: PlaybackParams) { rate = params.speed }
   }
@@ -192,6 +206,85 @@ class SpeechUiTest {
       release.countDown()
       ShadowAudioRecord.clearSource()
     }
+  }
+
+  @Implements(AudioRecord::class)
+  class UnexpectedRecorder {
+    @Implementation fun startRecording(): Unit = error("Stopped retry opened the microphone")
+  }
+
+  @Config(shadows = [UnexpectedRecorder::class])
+  @Test fun stoppedRetriesNeverReopenTheMicrophoneAfterWaitingForIt() = runBlocking {
+    val app = compose.activity.application
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+    val input = AndroidDictation(app) { service { error("Unexpected request") } }
+    val first = launch(start = CoroutineStart.UNDISPATCHED) { input.record(hosts[0], CompletableDeferred()) {} }
+    val original = checkNotNull(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+    val stop = CompletableDeferred<Unit>()
+    val retries = hosts.take(2).map { host ->
+      async(start = CoroutineStart.UNDISPATCHED) { input.record(host, stop) {} }
+    }
+    stop.complete(Unit)
+    first.cancelAndJoin()
+    for (retry in retries) assertEquals("", retry.await())
+    assertEquals(original, ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+  }
+
+  @Test fun consecutiveEmptyReadsFailAndReleaseTheRecorder() = runBlocking {
+    val app = compose.activity.application
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    val input = AndroidDictation(app) { service { error("Unexpected request") } }
+    lateinit var recorder: AudioRecord
+    val source = object : ShadowAudioRecord.AudioRecordSource {
+      var reads = 0
+      override fun readInShortArray(data: ShortArray, offset: Int, size: Int, blocking: Boolean): Int {
+        reads++
+        require(reads <= 52)
+        return if (reads == 2) 1 else 0
+      }
+    }
+    ShadowAudioRecord.setSourceProvider {
+      recorder = it
+      source
+    }
+    try {
+      assertFailsWith<IllegalStateException> { input.record(hosts[1], CompletableDeferred()) {} }
+      assertEquals(52, source.reads)
+      assertEquals(AudioRecord.STATE_UNINITIALIZED, recorder.state)
+    } finally {
+      ShadowAudioRecord.clearSource()
+    }
+  }
+
+  @Test fun microphonePermissionCanOnlyBeRequestedAgainAfterAResult() {
+    val requests = mutableListOf<Int>()
+    val owner = object : ActivityResultRegistryOwner {
+      override val activityResultRegistry = object : ActivityResultRegistry() {
+        override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+          requests += requestCode
+        }
+      }
+    }
+    compose.setContent {
+      CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+        FastThemeProvider(false) {
+          val input = remember { DictationInput { _, _, _ -> throw MicrophoneDenied() } }
+          val controller = rememberDictationController(thread.value, draft, input)
+          DictationBar(thread.value, SpeechSettings(true), hosts, controller)
+        }
+      }
+    }
+    click("Dictate")
+    click("Allow mic")
+    click("Allow mic")
+    compose.runOnIdle { owner.activityResultRegistry.dispatchResult(requests.single(), false) }
+    click("Allow mic")
+    compose.runOnIdle {
+      assertEquals(2, requests.size)
+      owner.activityResultRegistry.dispatchResult(requests.last(), true)
+    }
+    compose.onNodeWithText("Dictate").assertIsDisplayed()
   }
 
   @Test fun corruptPreferencesFailClosedAndSelectionPersists() {

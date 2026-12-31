@@ -14,8 +14,11 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,7 +92,9 @@ internal fun DictationBar(
   controller: DictationController,
   modifier: Modifier = Modifier,
 ) {
+  var permissionInFlight by rememberSaveable { mutableStateOf(false) }
   val permission = rememberLauncherForActivityResult(remember { ActivityResultContracts.RequestPermission() }) { granted ->
+    permissionInFlight = false
     if (granted && controller.state.value == DictationState.PermissionDenied) controller.cancel()
   }
   if (!settings.enabled) return
@@ -118,7 +123,12 @@ internal fun DictationBar(
       if (state == DictationState.Recording) Action("Stop", Glyphs.Stop, controller::stop)
       if (state != DictationState.Idle) Action("Cancel", onClick = controller::cancel)
       if (state == DictationState.PermissionDenied) {
-        Action("Allow mic") { permission.launch(Manifest.permission.RECORD_AUDIO) }
+        Action("Allow mic") {
+          if (!permissionInFlight) {
+            permissionInFlight = true
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+          }
+        }
       } else if (state != DictationState.Recording && state != DictationState.Transcribing) {
         Action(if (state == DictationState.Idle) "Dictate" else "Retry", microphone) { controller.start(thread, settings, hosts) }
       }

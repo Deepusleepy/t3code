@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import dev.deepu.fast.core.speech.ResolvedVoice
@@ -46,7 +47,7 @@ internal class AndroidSpeaker private constructor(
       }
       val url = remote.stream(text, selected.voice)
       ensureActive()
-      playSource(url, selected.playbackRate, started)
+      playSource(selected.playbackRate, started) { setDataSource(url) }
     } else {
       val context = checkNotNull(local)
       var file: File? = null
@@ -54,7 +55,12 @@ internal class AndroidSpeaker private constructor(
         withContext(Dispatchers.IO) { file = File.createTempFile("speech-", ".wav", context.cacheDir) }
         val output = checkNotNull(file)
         synthesize(context, text, output)
-        playSource(output.path, 1f, started)
+        withContext(Dispatchers.IO) {
+          output.inputStream().use { input ->
+            val fd = input.fd
+            playSource(1f, started) { setDataSource(fd) }
+          }
+        }
       } finally {
         withContext(NonCancellable + Dispatchers.IO) { file?.delete() }
       }
@@ -88,7 +94,11 @@ internal class AndroidSpeaker private constructor(
     check(withTimeoutOrNull(60_000) { complete.await() } == true)
   }
 
-  private suspend fun playSource(source: String, rate: Float, started: () -> Unit) {
+  private suspend fun playSource(
+    rate: Float,
+    started: () -> Unit,
+    setSource: MediaPlayer.() -> Unit,
+  ) = withContext(Dispatchers.Main.immediate) {
     val media = MediaPlayer()
     player = media
     val prepared = CompletableDeferred<Unit>()
@@ -104,7 +114,7 @@ internal class AndroidSpeaker private constructor(
         done.completeExceptionally(IllegalStateException())
         true
       }
-      withContext(Dispatchers.IO) { media.setDataSource(source) }
+      media.setSource()
       media.prepareAsync()
       check(withTimeoutOrNull(30_000) { prepared.await() } != null)
       currentCoroutineContext().ensureActive()
@@ -119,8 +129,13 @@ internal class AndroidSpeaker private constructor(
     }
   }
 
-  override fun pause() = checkNotNull(player).pause()
-  override fun resume() = checkNotNull(player).start()
+  private fun activePlayer(): MediaPlayer {
+    check(Looper.getMainLooper().isCurrentThread)
+    return checkNotNull(player)
+  }
+
+  override fun pause() = activePlayer().pause()
+  override fun resume() = activePlayer().start()
 
   override fun stop() {
     playback?.cancel()

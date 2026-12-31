@@ -22,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +50,8 @@ internal class AndroidDictation(context: Context, private val service: (Environm
   }
 
   private suspend fun local(stop: Deferred<Unit>, transcribing: () -> Unit) = withContext(Dispatchers.Main.immediate) {
+    ensureActive()
+    if (stop.isCompleted) return@withContext ""
     check(Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(app))
     val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(app)
     val result = CompletableDeferred<String>()
@@ -91,6 +94,8 @@ internal class AndroidDictation(context: Context, private val service: (Environm
   }
 
   private suspend fun capture(stop: Deferred<Unit>) = withContext(Dispatchers.IO) {
+    ensureActive()
+    if (stop.isCompleted) return@withContext ShortArray(0)
     val channel = AudioFormat.CHANNEL_IN_MONO
     val encoding = AudioFormat.ENCODING_PCM_16BIT
     val min = AudioRecord.getMinBufferSize(sampleRate, channel, encoding)
@@ -102,12 +107,18 @@ internal class AndroidDictation(context: Context, private val service: (Environm
       val limit = sampleRate * 120
       var samples = ShortArray(sampleRate)
       var count = 0
+      var emptyReads = 0
       while (!stop.isCompleted && count < limit) {
         currentCoroutineContext().ensureActive()
         if (count == samples.size) samples = samples.copyOf(minOf(count * 2, limit))
         val read = recorder.read(samples, count, minOf(1024, samples.size - count))
         check(read >= 0)
-        if (read == 0) continue
+        if (read == 0) {
+          check(++emptyReads < 50) { "Microphone returned no samples" }
+          delay(10)
+          continue
+        }
+        emptyReads = 0
         count += read
       }
       if (count == samples.size) samples else samples.copyOf(count)
