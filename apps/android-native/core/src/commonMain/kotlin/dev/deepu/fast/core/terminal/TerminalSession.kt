@@ -1,0 +1,376 @@
+package dev.deepu.fast.core.terminal
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.StreamEnd
+import dev.deepu.fast.core.engine.StreamSink
+import dev.deepu.fast.core.engine.WireSession
+import dev.deepu.fast.core.runtime.Registry
+import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.WireFault
+import kotlin.concurrent.Volatile
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+fun T3Core.terminals(environment: EnvironmentId): TerminalHost? =
+  (this as? Registry)?.port(environment)?.sessions?.let { TerminalHost(it) }
+
+private class Chunk(val text: String, val start: Int, val end: Int) {
+  inline fun read(event: (JsonReader) -> Unit) {
+    val reader = JsonReader(text, start, end)
+    reader.beginArray()
+    while (reader.nextElement()) event(reader)
+    reader.expectEnd()
+  }
+}
+
+private class UnexpectedEnd : Exception("terminal stream ended unexpectedly")
+
+private suspend fun SessionPort.consume(
+  tag: String,
+  payload: String,
+  process: suspend (List<Chunk>) -> Boolean,
+) {
+  val chunks = Channel<Chunk>(WireSession.MAX_ACK_WINDOW * 2)
+  val stream = subscribe(tag, payload, object : StreamSink {
+    override fun chunk(text: String, start: Int, end: Int) {
+      if (!chunks.trySend(Chunk(text, start, end)).isSuccess) chunks.close(WireFault("terminal stream overflow"))
+    }
+
+    override fun ended(end: StreamEnd) {
+      chunks.close(when (end) {
+        is StreamEnd.Refused -> WireFault(end.detail)
+        StreamEnd.Completed -> UnexpectedEnd()
+        StreamEnd.Lost -> null
+      })
+    }
+  })
+  try {
+    var first = true
+    val batch = ArrayList<Chunk>()
+    for (chunk in chunks) {
+      batch.add(chunk)
+      while (batch.size < WireSession.MAX_ACK_WINDOW) batch.add(chunks.tryReceive().getOrNull() ?: break)
+      val more = process(batch)
+      if (first) {
+        stream.caughtUp()
+        first = false
+      }
+      repeat(batch.size) { stream.ack() }
+      batch.clear()
+      if (!more) return
+    }
+  } finally {
+    chunks.cancel()
+    stream.cancel()
+  }
+}
+
+class TerminalHost internal constructor(
+  private val sessions: StateFlow<SessionPort?>,
+  private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
+  fun list(): Flow<TerminalList> = channelFlow {
+    sessions.collectLatest { port ->
+      var latest: TerminalList? = null
+      port?.consume("subscribeTerminalMetadata", "{}") { batch ->
+        for (chunk in batch) chunk.read { latest = TerminalCodec.metadata(it, latest) }
+        latest?.let { send(it) }
+        true
+      }
+    }
+  }.flowOn(dispatcher)
+
+  private fun current() = checkNotNull(sessions.value?.takeUnless { it.ended.isCompleted }) { "terminal host offline" }
+
+  suspend fun open(key: TerminalKey, launch: TerminalLaunch): TerminalReplay {
+    val port = current()
+    return port.guardedCall("terminal.open", TerminalCodec.open(key, launch), { TerminalCodec.replay(it) }) { sessions.value === port }
+      .also { if (it.summary.key != key) throw WireFault("wrong terminal opened") }
+  }
+
+  suspend fun stopDevServer(pid: Int, port: Int) {
+    val host = current()
+    host.guardedCall("preview.stopLocalServer", TerminalCodec.stopDevServer(pid, port), { Unit }) { sessions.value === host }
+  }
+
+  fun attach(scope: CoroutineScope, key: TerminalKey, launch: TerminalLaunch = TerminalLaunch()) =
+    TerminalSession(scope, sessions, dispatcher, key, launch.copy(env = launch.env?.toMap()))
+
+  fun observe(scope: CoroutineScope, key: TerminalKey) = TerminalSession(scope, sessions, dispatcher, key, null)
+}
+
+data class TerminalFrame(
+  val screen: TerminalSnapshot,
+  val summary: TerminalSummary? = null,
+  val connected: Boolean = false,
+  val bracketedPaste: Boolean = false,
+  val error: String? = null,
+)
+
+class TerminalSession internal constructor(
+  scope: CoroutineScope,
+  private val sessions: StateFlow<SessionPort?>,
+  private val dispatcher: CoroutineDispatcher,
+  val key: TerminalKey,
+  private val launch: TerminalLaunch?,
+) {
+  private class Target(val port: SessionPort, val expectedPid: Int?)
+
+  private val grid = TerminalGrid(launch?.size?.cols ?: 80, launch?.size?.rows ?: 24)
+  private val parser = AnsiParser(grid)
+  private val drawing = Mutex()
+  private val writing = Mutex()
+  private val frames = MutableStateFlow(TerminalFrame(grid.snapshot()))
+  val state = frames.asStateFlow()
+  val readOnly = launch == null
+
+  private var generation: String? = null
+  private var sequence: Long? = null
+  private var summary: TerminalSummary? = null
+  private var error: String? = null
+  private var conditional = false
+  private var sharedSize = false
+  private var offset = 0
+  @Volatile private var requestedSize = launch?.size
+  @Volatile private var target: Target? = null
+
+  private val job = scope.launch(dispatcher) {
+    sessions.collectLatest { port ->
+      if (port == null || summary?.status == TerminalStatus.Closed) return@collectLatest
+      var retried = false
+      while (true) {
+        try {
+          follow(port)
+          break
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          frames.update { it.copy(connected = false, error = failure.message) }
+          if (failure !is UnexpectedEnd || retried || port.ended.isCompleted || sessions.value !== port) break
+          retried = true
+        } finally {
+          target = null
+          frames.update { it.copy(connected = false) }
+        }
+      }
+    }
+  }
+
+  private suspend fun follow(port: SessionPort) {
+    val payload = TerminalCodec.subscribe(key, launch?.copy(size = requestedSize), summary != null, generation, sequence)
+    val tag = if (readOnly) "terminal.observe" else "terminal.attach"
+    val events = ArrayList<TerminalEvent>()
+    var ready = false
+    port.consume(tag, payload) { batch ->
+      var cursor = generation?.takeIf { sequence != null }
+      var closed = false
+      for (chunk in batch) chunk.read { reader ->
+        if (closed) reader.fail("event after terminal close")
+        val event = TerminalCodec.event(reader, key)
+        when (event) {
+          is TerminalEvent.Snapshot -> {
+            val replay = event.replay
+            if (replay.incremental && (cursor == null || cursor != replay.sessionGeneration)) reader.fail("unexpected terminal delta")
+            cursor = replay.sessionGeneration?.takeIf { replay.sequence != null }
+            ready = true
+          }
+          TerminalEvent.Closed -> closed = true
+          else -> {
+            if (!ready) reader.fail("expected terminal snapshot")
+            if (event is TerminalEvent.Cleared) cursor = null
+          }
+        }
+        events.add(event)
+      }
+      drawing.withLock {
+        for (event in events) apply(event)
+        events.clear()
+        val connected = ready && !closed
+        val screen = grid.snapshot(offset)
+        offset = screen.offset
+        if (connected && !readOnly && target == null) target = Target(port, summary?.pid?.takeIf { conditional })
+        frames.value = TerminalFrame(screen, summary, connected, parser.bracketedPaste, error)
+      }
+      !closed
+    }
+  }
+
+  private fun apply(event: TerminalEvent) {
+    when (event) {
+      is TerminalEvent.Snapshot -> {
+        val replay = event.replay
+        if (!replay.incremental) {
+          parser.reset()
+          offset = 0
+        }
+        sharedSize = replay.size != null
+        (replay.size ?: requestedSize)?.let { grid.resize(it.cols, it.rows) }
+        if (!replay.incremental || replay.sequence == null || replay.sequence > checkNotNull(sequence)) {
+          parser.feed(replay.history)
+          replay.historySequenceState?.let(parser::skipContinuation)
+          sequence = replay.sequence
+        }
+        generation = replay.sessionGeneration
+        conditional = replay.supportsConditionalWrites
+        target = null
+        summary = replay.summary
+        error = replay.error
+      }
+      is TerminalEvent.Output -> {
+        if (event.sequence != null && event.sequence <= (sequence ?: -1L)) return
+        parser.feed(event.data)
+        if (event.sequence != null) sequence = event.sequence
+        error = null
+      }
+      is TerminalEvent.Activity -> {
+        summary = summary?.copy(label = event.label, hasRunningSubprocess = event.busy)
+        event.size?.let {
+          sharedSize = true
+          grid.resize(it.cols, it.rows)
+        }
+      }
+      is TerminalEvent.Cleared -> {
+        parser.clearHistory()
+        event.pending?.let(parser::feed)
+        generation = null
+        sequence = null
+        offset = 0
+        error = null
+      }
+      is TerminalEvent.Exited -> {
+        summary = summary?.copy(status = TerminalStatus.Exited, exitCode = event.code, exitSignal = event.signal, pid = null)
+        error = null
+      }
+      is TerminalEvent.Error -> {
+        summary = summary?.copy(status = TerminalStatus.Error)
+        error = event.message
+      }
+      TerminalEvent.Closed -> {
+        summary = summary?.copy(status = TerminalStatus.Closed, pid = null)
+        generation = null
+        sequence = null
+        target = null
+        error = null
+      }
+    }
+  }
+
+  suspend fun scrollTo(linesBack: Int) = withContext(dispatcher) {
+    drawing.withLock {
+      val screen = grid.snapshot(linesBack)
+      offset = screen.offset
+      frames.update { it.copy(screen = screen) }
+    }
+  }
+
+  private fun current(): Target {
+    check(!readOnly) { "observer cannot operate terminal" }
+    return checkNotNull(target?.takeIf { valid(it) }) { "terminal detached" }
+  }
+
+  private fun valid(bound: Target) =
+    job.isActive && target === bound && sessions.value === bound.port && !bound.port.ended.isCompleted
+
+  private suspend fun Target.send(tag: String, payload: String) {
+    port.guardedCall(tag, payload, { Unit }) {
+      valid(this) && (tag != "terminal.write" || state.value.summary?.status == TerminalStatus.Running)
+    }
+  }
+
+  private suspend fun Target.abort(bracketed: Boolean) = withContext(NonCancellable) {
+    val data = if (bracketed) TerminalCodec.PASTE_END else ""
+    val payload = TerminalCodec.write(key, data, WritePhase.Abort, bracketed, expectedPid)
+    runCatching {
+      port.guardedCall("terminal.write", payload, { Unit }) {
+        sessions.value === port && !port.ended.isCompleted &&
+          (if (expectedPid == null) valid(this@abort) else state.value.summary?.pid == expectedPid)
+      }
+    }
+  }
+
+  suspend fun write(data: String) = input(data, paste = false)
+
+  suspend fun paste(text: String) = input(text, paste = true)
+
+  private suspend fun input(text: String, paste: Boolean) {
+    if (text.isEmpty()) return
+    val bound = current()
+    writing.withLock {
+      check(valid(bound) && state.value.summary?.status == TerminalStatus.Running) { "terminal not running" }
+      val bracketed = paste && state.value.bracketedPaste
+      val data = if (!paste) text else buildString {
+        if (bracketed) append(TerminalCodec.PASTE_START)
+        for ((i, c) in text.withIndex()) when {
+          c == '\n' -> if (i == 0 || text[i - 1] != '\r') append('\r')
+          c == '\r' || c == '\t' || (c >= ' ' && c.code !in 127..159) -> append(c)
+          else -> append(' ')
+        }
+        if (bracketed) append(TerminalCodec.PASTE_END)
+      }
+      var start = 0
+      var split = false
+      try {
+        while (start < data.length) {
+          var end = minOf(data.length - start, TerminalCodec.MAX_WRITE) + start
+          if (end < data.length && data[end - 1].isHighSurrogate()) end--
+          val phase = when {
+            start == 0 && end == data.length -> null
+            start == 0 -> WritePhase.Start
+            end == data.length -> WritePhase.End
+            else -> WritePhase.Continue
+          }
+          split = phase != null
+          bound.send("terminal.write", TerminalCodec.write(key, data.substring(start, end), phase, bracketed, bound.expectedPid))
+          start = end
+        }
+        split = false
+      } finally {
+        if (split) bound.abort(bracketed)
+      }
+    }
+  }
+
+  suspend fun resize(cols: Int, rows: Int) {
+    val bound = current()
+    val size = TerminalSize.clamped(cols, rows)
+    requestedSize = size
+    bound.send("terminal.resize", TerminalCodec.resize(key, size))
+    withContext(dispatcher) {
+      drawing.withLock {
+        if (valid(bound) && !sharedSize && size == requestedSize) {
+          grid.resize(size.cols, size.rows)
+          frames.update { it.copy(screen = grid.snapshot(offset)) }
+        }
+      }
+    }
+  }
+
+  suspend fun clear() = current().send("terminal.clear", TerminalCodec.clear(key))
+
+  suspend fun close(deleteHistory: Boolean = false) {
+    current().send("terminal.close", TerminalCodec.close(key, deleteHistory))
+    detach()
+    job.join()
+    frames.update { it.copy(summary = it.summary?.copy(status = TerminalStatus.Closed, pid = null), connected = false) }
+  }
+
+  fun detach() = job.cancel()
+}
