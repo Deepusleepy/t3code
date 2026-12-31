@@ -73,8 +73,8 @@ interface ScheduleSource {
   fun transcript(host: ScheduleHost, thread: ThreadId): Flow<List<String>>
 }
 
-fun T3Core.schedules(scope: CoroutineScope) = SchedulesStore(scope, LiveSchedules(this as Registry, true))
-fun T3Core.workflowRuns(scope: CoroutineScope) = WorkflowRunsStore(scope, LiveSchedules(this as Registry, false))
+fun T3Core.schedules(scope: CoroutineScope) = SchedulesStore(scope, LiveSchedules(runtime as Registry, true))
+fun T3Core.workflowRuns(scope: CoroutineScope) = WorkflowRunsStore(scope, LiveSchedules(runtime as Registry, false))
 
 internal class AccessDenied : Exception("Access denied")
 

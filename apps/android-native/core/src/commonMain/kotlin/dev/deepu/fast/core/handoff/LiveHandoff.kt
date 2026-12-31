@@ -14,7 +14,7 @@ import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CoroutineScope
 
-fun T3Core.handoff(scope: CoroutineScope, ref: ThreadRef) = HandoffController(scope, LiveHandoff(this as? Registry, ref))
+fun T3Core.handoff(scope: CoroutineScope, ref: ThreadRef) = HandoffController(scope, LiveHandoff(runtime as? Registry, ref))
 
 private class LiveHandoff(private val core: Registry?, override val ref: ThreadRef) : HandoffHost {
   private val source = ref.environmentId

@@ -33,6 +33,7 @@ internal class AppPreferences(context: Context) {
 class FastApp : Application() {
   private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + reportFailure)
   internal val preferences = MutableStateFlow<AppPreferences?>(null)
+  internal val speech by lazy { dev.deepu.fast.app.speech.SpeechPrefs(this, io) }
   internal val activeThread = MutableStateFlow<ThreadRef?>(null)
   internal val transport by lazy { LazyTransport() }
   private var controller: ConnectController? = null
@@ -80,6 +81,7 @@ class FastApp : Application() {
       val prefs = AppPreferences(applicationContext)
       preferences.value = prefs
       firstFrame.await()
+      dev.deepu.fast.app.widget.WidgetSnapshotStore.observeAfterFirstFrame(this@FastApp, io)
       AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.notifications.mode)
     }
     if (BuildConfig.DEFAULT_CLIENT == "real") {

@@ -94,7 +94,8 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
     val builder = Request.Builder().url(request.url)
     for ((name, value) in request.headers) builder.addHeader(name, value)
     val body =
-      request.body?.toRequestBody((request.contentType ?: "application/json").toMediaType())
+      request.binaryBody?.toRequestBody(requireNotNull(request.contentType).toMediaType())
+        ?: request.body?.toRequestBody((request.contentType ?: "application/json").toMediaType())
         ?: if (request.method == "POST") ByteArray(0).toRequestBody(null) else null
     builder.method(request.method, body)
     val sent = builder.build()

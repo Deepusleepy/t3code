@@ -123,3 +123,20 @@ private fun SuggestionRow(item: Suggestion, onClick: () -> Unit) {
     Txt(CommandWords.badge(item.kind), Fast.type.captionMedium, Fast.colors.foregroundMuted, maxLines = 1)
   }
 }
+
+@Composable
+internal fun Suggestions(text: TextFieldState, source: @Composable () -> CommandSource?, model: () -> Unit, side: (() -> Unit)? = null) {
+  val triggered by remember(text) { derivedStateOf { text.trigger() != null } }
+  if (!triggered) return
+  val actions = if (side == null) setOf(BuiltIn.Model) else setOf(BuiltIn.Model, BuiltIn.Side, BuiltIn.Btw)
+  ComposerSuggestions(text, source(), actions) { edit ->
+    val ask = edit.action == BuiltIn.Side || edit.action == BuiltIn.Btw
+    if (ask && side == null) return@ComposerSuggestions
+    text.edit {
+      replace(0, length, if (ask) edit.text.substringAfter(' ', "") else edit.text)
+      selection = androidx.compose.ui.text.TextRange(if (ask) length else edit.cursor)
+    }
+    if (ask) side?.invoke()
+    if (edit.action == BuiltIn.Model) model()
+  }
+}

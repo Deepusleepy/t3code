@@ -292,6 +292,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   /** [env]'s plain lane, or null while it has no engine. */
   internal fun port(env: EnvironmentId): HostPort? = hosts.value.byEnv[env]?.port
 
+  internal fun activeHttp(env: EnvironmentId, session: dev.deepu.fast.core.engine.SessionPort) =
+    hosts.value.byEnv[env]?.routes?.activeHttp(session)
+
   internal val engines: List<EnvironmentEngine>
     get() = hosts.value.byEnv.values.mapNotNull { it.engine }
 

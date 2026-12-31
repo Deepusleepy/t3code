@@ -22,7 +22,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
 fun T3Core.git(workspace: Workspace, worktreePath: String?): GitStore? {
-  val registry = this as? Registry ?: return null
+  val registry = runtime as? Registry ?: return null
   val port = registry.port(workspace.environment) ?: return null
   val engine = registry.engines.firstOrNull { it.owner.env == workspace.environment } ?: return null
   fun savedBranch(): String? {

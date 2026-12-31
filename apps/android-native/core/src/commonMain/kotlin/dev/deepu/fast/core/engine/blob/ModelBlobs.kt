@@ -34,7 +34,7 @@ import dev.deepu.fast.core.persist.BlobReader
  * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
  */
 object ModelBlobs {
-  const val FORMAT = 13
+  const val FORMAT = 15
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
@@ -220,6 +220,7 @@ internal object ShellBlob {
     out.bool(thread.latestUserAuthoredMessageAt != null)
     thread.latestUserAuthoredMessageAt?.let(out::time)
     out.opt(thread.pullRequests)
+    out.opt(thread.limitRecovery)
     out.list(thread.backgroundTasks) { task ->
       out.str(task.id)
       out.code(StoredCodes.backgroundKind, task.kind)
@@ -227,6 +228,7 @@ internal object ShellBlob {
       out.optId(task.childThread?.value)
       out.bool(task.needsUser)
       out.time(task.needsUserAt)
+      out.optId(task.nativeItemId)
     }
     out.bool(thread.backgroundTaskNeedsUser)
     out.time(thread.backgroundTaskNeedsUserAt)
@@ -292,7 +294,8 @@ internal object ShellBlob {
       latestUserMessageAt = input.time(),
       latestUserAuthoredMessageAt = if (input.bool()) input.time() else null,
       pullRequests = input.opt(),
-      backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool(), input.time()) },
+      limitRecovery = input.opt(),
+      backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool(), input.time(), input.optId()) },
       backgroundTaskNeedsUser = input.bool(),
       backgroundTaskNeedsUserAt = input.time(),
       backgroundTaskHolds = input.bool(),

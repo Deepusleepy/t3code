@@ -3,6 +3,8 @@ package dev.deepu.fast.app
 import android.Manifest
 import android.app.NotificationManager
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.graphics.drawable.ColorDrawable
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -14,6 +16,8 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -25,7 +29,9 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.notify.AttentionNotifier
+import dev.deepu.fast.app.notify.NotificationIntents
 import dev.deepu.fast.app.notify.NotificationMode
+import dev.deepu.fast.app.widget.WidgetRenderer
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.settings.AppearancePrefs
 import dev.deepu.fast.app.settings.AppearanceState
@@ -91,6 +97,138 @@ class AppRootLaunchTest {
     compose.waitForIdle()
   }
 
+  private fun showPairedShell(initial: LaunchRequest = LaunchRequest(1)): MutableStateFlow<LaunchRequest> {
+    val core = AndroidCore(readyCore(), LazyTransport())
+    core.pairNow(world)
+    val launches = MutableStateFlow(initial)
+    val pairings = Pairings(core, scope)
+    val shares = noShares(core)
+    compose.setContent { FastAppRoot(core, pairings, shares, mutableIntStateOf(0), launches) }
+    return launches
+  }
+
+  @Test
+  fun widgetCreatesADraftOnColdAndWarmLaunchAndOpensItsThread() {
+    val task = Intent(Intent.ACTION_VIEW, Uri.parse(WidgetRenderer.NEW_TASK))
+    val launches = showPairedShell(LaunchRequest.from(task, 1))
+    compose.waitUntil(WAIT_MS) { shows("New thread") }
+    back()
+    val ref = ThreadRef(EnvironmentId(FakeWorld.ENVIRONMENT), ThreadId("thread-2"))
+    launches.value = LaunchRequest.from(Intent(Intent.ACTION_VIEW, NotificationIntents.uri(ref)), 2)
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") && !shows("Chats") }
+    launches.value = LaunchRequest.from(task, 3)
+    compose.waitUntil(WAIT_MS) { shows("New thread") }
+    back()
+    compose.onNode(hasContentDescription("Open thread details for Fix scroll jump")).assertExists()
+    assertFalse(LaunchRequest.from(task.addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY), 4).newChat)
+    assertTrue(dispatched().isEmpty())
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun externalThreadLaunchClearsHomeEditorAndBackReturnsDirectlyToChats() {
+    val launches = showPairedShell()
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    compose.onNode(hasContentDescription("Command palette")).performClick()
+    compose.onNode(hasText("Customize tabs")).performClick()
+    val editor = hasContentDescription("Close tab editor")
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(editor).fetchSemanticsNodes().isNotEmpty() }
+    val ref = ThreadRef(EnvironmentId(FakeWorld.ENVIRONMENT), ThreadId("thread-2"))
+    launches.value = LaunchRequest.from(Intent(Intent.ACTION_VIEW, NotificationIntents.uri(ref)), 2)
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") && !shows("Chats") }
+    compose.onNode(editor).assertDoesNotExist()
+    back()
+    compose.waitUntil(WAIT_MS) { shows("Chats") }
+    compose.onNode(editor).assertDoesNotExist()
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun settingsOpensTabEditorAndWidgetLaunchDismissesItWithoutReopeningOnBack() {
+    val launches = showPairedShell()
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    compose.onNode(hasContentDescription("Settings")).performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Customize tabs"))
+    compose.onNode(hasText("Customize tabs")).performClick()
+    val editor = hasContentDescription("Close tab editor")
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Show Inbox in tab bar")).fetchSemanticsNodes().isNotEmpty() }
+    compose.onNode(editor).assertExists()
+    launches.value = LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse(WidgetRenderer.NEW_TASK)), 2)
+    compose.waitUntil(WAIT_MS) { shows("New thread") }
+    compose.onNode(editor).assertDoesNotExist()
+    back()
+    compose.onNode(hasText("Settings")).assertExists()
+    compose.onNode(editor).assertDoesNotExist()
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun paletteCanReplaceInboxWithIssuesInTheTabBar() {
+    showPairedShell()
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    compose.onNode(hasContentDescription("Command palette")).performClick()
+    compose.onNode(hasText("Customize tabs")).performClick()
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Show Inbox in tab bar")).fetchSemanticsNodes().isNotEmpty() }
+    compose.onNode(hasContentDescription("Show Inbox in tab bar")).performClick()
+    compose.onNode(hasContentDescription("Show Issues in tab bar")).performScrollTo().performClick()
+    compose.onNode(hasContentDescription("Close tab editor")).performClick()
+    compose.onNode(hasContentDescription("Inbox")).assertDoesNotExist()
+    compose.onNode(hasContentDescription("Issues")).performClick()
+    compose.onNode(hasText("Issues")).assertExists()
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  fun settingsOpensManagementPagesAndHiddenTabs() {
+    showPairedShell()
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    compose.onNode(hasContentDescription("Settings")).performClick()
+    fun open(row: String, title: String = row) {
+      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(row))
+      compose.onNode(hasText(row)).performClick()
+      compose.onNode(hasText("Settings")).assertDoesNotExist()
+      compose.onNode(hasText(title)).assertExists()
+      back()
+    }
+    open("Access & Devices", "Sharing & access")
+    for (page in listOf("MCP servers", "Providers", "Projects", "Source control", "Workflow runs")) open(page)
+    open("Schedules", "Scheduled tasks")
+    compose.onNode(hasContentDescription("Settings")).performClick()
+    open("Issues")
+    compose.onNode(hasContentDescription("Command palette")).assertExists()
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun threadDetailsOpensAndDismissesEachToolOnTheSameThread() {
+    val ref = ThreadRef(EnvironmentId(FakeWorld.ENVIRONMENT), ThreadId("thread-2"))
+    showPairedShell(LaunchRequest(1, thread = ref))
+    val details = hasContentDescription("Open thread details for Fix scroll jump")
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    fun open(row: String) {
+      compose.onNode(details).performClick()
+      compose.waitUntil(WAIT_MS) { shows(row) }
+      compose.onNode(hasText(row)).performScrollTo().performClick()
+      compose.onNode(hasContentDescription("Close details")).assertDoesNotExist()
+    }
+    open("Hand off to another computer")
+    compose.waitUntil(WAIT_MS) { shows("Move thread") }
+    compose.onNode(hasContentDescription("Close move sheet")).performClick()
+    open("Git")
+    compose.onNode(hasContentDescription("Close Git")).performClick()
+    open("Share with guest")
+    compose.onNode(hasText("Guest access")).assertExists()
+    compose.onNode(hasText("Done")).performClick()
+    open("Thread group")
+    compose.onNode(hasText("Create group")).assertExists()
+    compose.onNode(hasText("Close")).performClick()
+    compose.onNode(details).assertExists()
+  }
+
   @Test
   fun firstFrameDoesNotWaitForAppearanceAndWindowFollowsMaterialYou() {
     val core = readyCore()
@@ -101,8 +239,8 @@ class AppRootLaunchTest {
     val context = object : ContextWrapper(activity) {
       override fun getApplicationContext() = this
       override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
-        if (name == "appearance" || name == "notifications") {
-          check(!Looper.getMainLooper().isCurrentThread)
+        check(!Looper.getMainLooper().isCurrentThread) { "Synchronous preference access: $name" }
+        if (name in setOf("appearance", "notifications", "tabs", "speech", "fast_widget")) {
           release.await()
         }
         return super.getSharedPreferences(name, mode)
@@ -467,6 +605,7 @@ class AppRootLaunchTest {
   private fun readyCore(http: HttpTransport = host): T3Core {
     val dir = File(compose.activity.filesDir, "launch").apply { deleteRecursively() }
     val core = T3Core(corePlatform(dir, InMemoryVault(), host, http, scope, { "test" }))
+    assertFalse("Core construction touched database storage before startup", dir.exists())
     core.startInFront()
     return core
   }

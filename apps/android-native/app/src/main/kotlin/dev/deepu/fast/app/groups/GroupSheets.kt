@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.groups
 
+import dev.deepu.fast.core.groups.groupAccess
+import dev.deepu.fast.core.groups.groupMembers
+import dev.deepu.fast.core.groups.groupTargets
+import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.ThreadRef
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -41,7 +46,6 @@ import dev.deepu.fast.app.ui.GroupedDivider
 import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.groups.Group
 import dev.deepu.fast.core.groups.GroupHosts
 import dev.deepu.fast.core.groups.GroupMember
@@ -225,4 +229,12 @@ private fun GroupFailures(report: GroupReport, retry: () -> Unit) {
     }
   }
   FastButton("Retry failed", ButtonTone.Primary, retry, Modifier.fillMaxWidth())
+}
+
+@Composable
+internal fun GroupDestination(core: T3Core, ref: ThreadRef, dismiss: () -> Unit) {
+  val members = remember(core, ref) { core.groupMembers(ref) }
+  val thread = members.find { it.ref == ref }
+  if (thread == null) androidx.compose.runtime.LaunchedEffect(ref) { dismiss() }
+  else ThreadGroupSheet(thread, remember(members) { groupTargets(members) }, remember(core) { core.groupAccess() }, dismiss)
 }

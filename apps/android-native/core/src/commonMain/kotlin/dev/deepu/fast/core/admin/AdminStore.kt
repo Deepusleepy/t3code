@@ -210,7 +210,7 @@ class AdminStore(
     val task = scope.launch(start = CoroutineStart.LAZY) {
       val request = coroutineContext.job
       fun publish(next: AdminRow) {
-        if (request.isActive && requests[owner] === request) replace(next)
+        if (request.isActive && requests[owner] === request) replace(if (next == row) row else next)
       }
       var latest = row
       try {

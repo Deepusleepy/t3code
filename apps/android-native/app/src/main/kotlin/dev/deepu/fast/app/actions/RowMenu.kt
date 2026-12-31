@@ -63,6 +63,8 @@ fun RowMenu(
   onFiles: (() -> Unit)? = null,
   onChanges: (() -> Unit)? = null,
   changesAvailable: Boolean = true,
+  onGroup: (() -> Unit)? = null,
+  onHandoff: (() -> Unit)? = null,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -88,6 +90,8 @@ fun RowMenu(
       when (step) {
         MenuStep.Choose ->
           Column {
+            if (onGroup != null) MenuButton(Glyphs.Folder, "Thread group") { sheet.finish(onGroup) }
+            if (onHandoff != null) MenuButton(Glyphs.Link, "Hand off to another computer") { sheet.finish(onHandoff) }
             if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = { sheet.finish(onFiles) })
             if (onChanges != null) MenuButton(Glyphs.Changes, "Changes", enabled = changesAvailable, onClick = { sheet.finish(onChanges) })
             if (choices != null) {

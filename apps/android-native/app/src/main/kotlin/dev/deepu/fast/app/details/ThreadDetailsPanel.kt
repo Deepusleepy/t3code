@@ -35,6 +35,11 @@ internal fun ThreadDetailsPanel(
   onOpenChanges: (Workspace) -> Unit,
   onDismiss: () -> Unit,
   onTerminal: ((Workspace) -> Unit)? = null,
+  onGroup: (() -> Unit)? = null,
+  onHandoff: (() -> Unit)? = null,
+  onShare: (() -> Unit)? = null,
+  onGit: (() -> Unit)? = null,
+  onFork: (() -> Unit)? = null,
   quickActions: @Composable (ThreadSheetState) -> Unit = {},
 ) {
   val theme = Fast.theme
@@ -87,6 +92,11 @@ internal fun ThreadDetailsPanel(
             }
           }, Modifier.fillMaxWidth())
         }
+        if (workspace != null && onGit != null) GroupedRow("Git", subtitle = header.branch, onClick = { sheet.finish(onGit) })
+        if (onHandoff != null) GroupedRow("Hand off to another computer", onClick = { sheet.finish(onHandoff) })
+        if (onGroup != null) GroupedRow("Thread group", onClick = { sheet.finish(onGroup) })
+        if (onShare != null) GroupedRow("Share with guest", onClick = { sheet.finish(onShare) })
+        if (model.confirmedSession != null && onFork != null) GroupedRow("Fork thread", onClick = { sheet.finish(onFork) })
         if (workspace == null) Detail("Workspace unavailable")
         val instance = header.selection?.instanceId ?: header.providerInstanceId
         val modelName = header.selection?.model ?: header.model

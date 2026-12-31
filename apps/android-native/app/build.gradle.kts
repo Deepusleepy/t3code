@@ -50,6 +50,10 @@ android {
   }
   testOptions {
     unitTests.isIncludeAndroidResources = true
+    unitTests.all {
+      it.maxHeapSize = "2g"
+      it.forkEvery = 100
+    }
   }
   kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
   androidResources {
@@ -208,6 +212,32 @@ val generatedStartupProfile = layout.projectDirectory.file("src/main/generated/b
 object StartupProfileHygiene {
   val excludedPrefixes =
     listOf(
+      "dev/deepu/fast/app/palette/",
+      "dev/deepu/fast/app/widget/",
+      "dev/deepu/fast/app/handoff/",
+      "dev/deepu/fast/app/groups/",
+      "dev/deepu/fast/app/git/",
+      "dev/deepu/fast/app/commands/",
+      "dev/deepu/fast/app/speech/",
+      "dev/deepu/fast/app/sidechat/",
+      "dev/deepu/fast/app/issues/",
+      "dev/deepu/fast/app/schedules/",
+      "dev/deepu/fast/app/access/",
+      "dev/deepu/fast/app/admin/",
+      "dev/deepu/fast/app/projects/",
+      "dev/deepu/fast/core/palette/",
+      "dev/deepu/fast/core/widget/",
+      "dev/deepu/fast/core/handoff/",
+      "dev/deepu/fast/core/groups/",
+      "dev/deepu/fast/core/git/",
+      "dev/deepu/fast/core/commands/",
+      "dev/deepu/fast/core/speech/",
+      "dev/deepu/fast/core/sidechat/",
+      "dev/deepu/fast/core/issues/",
+      "dev/deepu/fast/core/schedules/",
+      "dev/deepu/fast/core/access/",
+      "dev/deepu/fast/core/admin/",
+      "dev/deepu/fast/core/projects/",
       "dev/deepu/fast/app/usage/",
       "dev/deepu/fast/app/pulls/",
       "dev/deepu/fast/app/cloud/",
@@ -391,7 +421,7 @@ val verifyReleaseStartupProfileHygiene =
   tasks.register("verifyReleaseStartupProfileHygiene") {
     val startupProfile = generatedStartupProfile.asFile
     val report = layout.buildDirectory.file("intermediates/startup_profile_hygiene/release.txt")
-    mustRunAfter(filterStartupProfile)
+    mustRunAfter(filterStartupProfile, pruneReleaseBaselineProfile)
     inputs.file(generatedStartupProfile).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("excludedPrefixes", StartupProfileHygiene.excludedPrefixes)
     inputs.property("excludedExactTypes", StartupProfileHygiene.excludedExactTypes)
@@ -430,6 +460,7 @@ tasks.matching { it.name == "generateBaselineProfile" }.configureEach {
 }
 
 verifyReleaseBaselineProfile.configure {
+  mustRunAfter(pruneReleaseBaselineProfile)
   dependsOn(verifyReleaseStartupProfileHygiene)
 }
 

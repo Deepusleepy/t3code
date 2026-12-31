@@ -192,7 +192,12 @@ private fun Command.glyph() = when (this) {
   Command.Pulls -> Glyphs.PullRequest
   Command.Usage -> Glyphs.Usage
   Command.Issues -> Glyphs.AlertCircle
-  Command.Schedules -> Glyphs.Clock
+  Command.Schedules, Command.Workflows -> Glyphs.Clock
+  Command.Access -> Glyphs.Shield
+  Command.Mcp -> Glyphs.Terminal
+  Command.Providers -> Glyphs.Robot
+  Command.Projects -> Glyphs.Folder
+  Command.SourceControl -> Glyphs.PullRequest
   Command.Settings -> Glyphs.Settings
   Command.Appearance -> Glyphs.Eye
   Command.Connect -> Glyphs.Link

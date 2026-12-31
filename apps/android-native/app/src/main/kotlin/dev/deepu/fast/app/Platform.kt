@@ -63,9 +63,13 @@ fun corePlatform(
   driver: SQLiteDriver = AndroidSQLiteDriver(),
   screenOn: () -> Boolean = { false },
 ): CorePlatform {
-  dir.mkdirs()
   return CorePlatform(
-    driver = driver,
+    driver = object : SQLiteDriver by driver {
+      override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+        dir.mkdirs()
+        return driver.open(fileName)
+      }
+    },
     paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path),
     files = AndroidDatabaseFiles,
     fileExists = { File(it).exists() },
@@ -90,11 +94,11 @@ fun corePlatform(
 fun installedBuild(app: Application): () -> String = { app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime.toString() }
 
 /** Where prepared images wait until core takes them, and stay while any image names them. */
-fun imageDir(app: Application): File = File(app.noBackupFilesDir, "images")
+fun imageDir(app: Application): File = File(app.applicationInfo.dataDir, "no_backup/images")
 
 fun realCore(app: Application): T3Core {
   val transport = (app as? FastApp)?.transport ?: LazyTransport()
-  val databases = app.getDatabasePath("user.db").parentFile ?: app.filesDir
+  val databases = File(app.applicationInfo.dataDir, "databases")
   val core =
     T3Core(
       corePlatform(
@@ -105,7 +109,7 @@ fun realCore(app: Application): T3Core {
         http = transport,
         scope = coreScope(),
         appBuild = installedBuild(app),
-        blobs = FileBlobs(transport::okHttp, imageDir(app), File(app.cacheDir, "images")),
+        blobs = FileBlobs(transport::okHttp, imageDir(app), File(app.applicationInfo.dataDir, "cache/images")),
         screenOn = { app.getSystemService(PowerManager::class.java)?.isInteractive == true },
       )
     )
@@ -113,6 +117,8 @@ fun realCore(app: Application): T3Core {
 }
 
 internal class AndroidCore(private val core: T3Core, private val transport: LazyTransport) : T3Core by core {
+  override val runtime get() = core.runtime
+
   override fun trimMemory(pressure: MemoryPressure) {
     core.trimMemory(pressure)
     if (pressure == MemoryPressure.Low) transport.evictIdleConnections()

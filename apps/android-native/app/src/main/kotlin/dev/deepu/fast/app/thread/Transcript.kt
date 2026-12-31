@@ -239,6 +239,8 @@ class TranscriptActions(
   val onRead: (Reading) -> Unit = {},
   /** Whether something is drawn over the transcript, so nothing in it can be seen. */
   val covered: () -> Boolean = { false },
+  val afterReply: @Composable (AssistantMessageRow) -> Unit = {},
+  val citations: @Composable (String) -> Unit = {},
 )
 
 private const val END_OFFSET = 1_000_000
@@ -454,6 +456,8 @@ fun Transcript(
         } else {
           FeedRowView(row, next, expanded, actions)
         }
+        if (row is AssistantMessageRow && !row.streaming && (pieces == null || items.pieceIndexOf(item) == pieces.lastIndex)) actions.afterReply(row)
+        if (row is UserMessageRow && "t3-citation://v1/" in row.text) actions.citations(row.text)
       }
     }
   }

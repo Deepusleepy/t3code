@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.nav.AdminPage
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.palette.TabLayout
+import dev.deepu.fast.app.palette.TabDestination
+import dev.deepu.fast.app.speech.SpeechPreferences
 import android.Manifest
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
@@ -62,12 +67,17 @@ internal fun SettingsScreen(
   notificationPrefs: NotificationPrefs? = null,
   loadingPreferences: Boolean = false,
   onConnect: (() -> Unit)? = null,
+  initialAppearance: Boolean = false,
+  onCustomize: (() -> Unit)? = null,
+  onAdmin: ((AdminPage) -> Unit)? = null,
+  onTab: ((RootTab) -> Unit)? = null,
+  layout: TabLayout = TabLayout.Default,
   onReset: suspend () -> Unit = core::reset,
 ) {
   val preferences = appearancePrefs ?: if (loadingPreferences) null else loadPreferences(::AppearancePrefs)
   val notifications = notificationPrefs ?: if (loadingPreferences) null else loadPreferences(::NotificationPrefs)
   val appearance = preferences?.state?.collectAsStateWithLifecycle()?.value
-  var customizing by rememberSaveable { mutableStateOf(false) }
+  var customizing by rememberSaveable { mutableStateOf(initialAppearance) }
   val list = rememberLazyListState()
   if (customizing) {
     BackHandler { customizing = false }
@@ -122,6 +132,25 @@ internal fun SettingsScreen(
     if (notifications != null) item("notifications") {
       NotificationSettings(notifications)
     }
+    if (onCustomize != null) item("navigation") {
+      GroupedCard(Modifier.padding(Fast.space.gutter), header = "Navigation") {
+        GroupedRow("Customize tabs", onClick = onCustomize)
+        if (onTab != null) for (tab in layout.order) {
+          if (tab !in layout.hidden && tab != TabDestination.Issues && tab != TabDestination.Schedules) continue
+          GroupedDivider()
+          GroupedRow(tab.name, onClick = { onTab(RootTab.valueOf(tab.name)) })
+        }
+      }
+    }
+    if (onAdmin != null) item("manage") {
+      GroupedCard(Modifier.padding(horizontal = Fast.space.gutter), header = "Manage") {
+        AdminPage.entries.forEachIndexed { index, page ->
+          if (index > 0) GroupedDivider()
+          GroupedRow(page.title, onClick = { onAdmin(page) })
+        }
+      }
+    }
+    item("speech") { SpeechPreferences(core) }
     item("about") {
       GroupedCard(Modifier.padding(horizontal = Fast.space.gutter), header = "About") {
         GroupedRow("Version", value = appVersion())

@@ -125,6 +125,7 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val latestVisibleMessage = required("latestVisibleMessage")
   val latestUserAuthoredMessageAt = key("latestUserAuthoredMessageAt")
   val pullRequests = key("pullRequests")
+  val limitRecovery = key("limitRecovery")
   val latestUserMessageAt = time("latestUserMessageAt")
   val pendingBackgroundTasks = key("pendingBackgroundTasks")
   val itemCount = required("itemCount")
@@ -150,7 +151,7 @@ internal object ShellThreadKeys : KeyTable("thread") {
     skip(
       "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "forkedFrom", "goal", "handoff", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
       "lastErrorCode", "lastTitleRegeneration", "latestRunBackgroundWake", "latestRunStopRequested",
-      "limitRecovery", "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "runningSubagentCount",
+      "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "runningSubagentCount",
       "tags", "titleRegeneration", "toolOverrides", "usageLimitResetAt", "visibleItemCount", "workflowRun",
     )
   }
@@ -179,11 +180,12 @@ internal object BackgroundTaskKeys : KeyTable("backgroundTask") {
   val kind = key("kind")
   val childThreadId = key("childThreadId")
   val taskId = required("taskId")
+  val nativeItemId = key("nativeItemId")
   val description = key("description")
   val command = key("command")
 
   init {
-    skip("itemId", "nativeItemId", "parentTaskId", "providerInstanceId", "runId", "sourceThreadId")
+    skip("itemId", "parentTaskId", "providerInstanceId", "runId", "sourceThreadId")
   }
 }
 
@@ -537,6 +539,7 @@ class ShellStreamCodec {
     var preview: String? = null
     var latestUserAuthoredMessageAt: Timestamp? = null
     var pullRequests: String? = null
+    var limitRecovery: String? = null
     var latestUserMessageAt: Timestamp = Timestamp.None
     var itemCount: Int = 0
     var createdAt: Timestamp = Timestamp.None
@@ -595,6 +598,7 @@ class ShellStreamCodec {
       preview = null
       latestUserAuthoredMessageAt = null
       pullRequests = null
+      limitRecovery = null
       latestUserMessageAt = Timestamp.None
       itemCount = 0
       createdAt = Timestamp.None
@@ -661,6 +665,7 @@ class ShellStreamCodec {
         preview = preview,
         latestUserAuthoredMessageAt = latestUserAuthoredMessageAt,
         pullRequests = pullRequests,
+        limitRecovery = limitRecovery,
         latestUserMessageAt = latestUserMessageAt,
         backgroundTasks = backgroundTasks,
         backgroundTaskNeedsUser = backgroundTaskNeedsUser,
@@ -722,6 +727,7 @@ class ShellStreamCodec {
         pendingGuestMessageCount = if (has(ShellThreadKeys.pendingGuestMessageCount)) pendingGuestMessageCount else base.pendingGuestMessageCount,
         preview = if (has(ShellThreadKeys.latestVisibleMessage)) preview else base.preview,
         latestUserAuthoredMessageAt = if (has(ShellThreadKeys.latestUserAuthoredMessageAt)) latestUserAuthoredMessageAt else base.latestUserAuthoredMessageAt,
+        limitRecovery = if (has(ShellThreadKeys.limitRecovery)) limitRecovery else base.limitRecovery,
         pullRequests = if (has(ShellThreadKeys.pullRequests)) pullRequests else base.pullRequests,
         latestUserMessageAt = if (has(ShellThreadKeys.latestUserMessageAt)) latestUserMessageAt else base.latestUserMessageAt,
         backgroundTasks = if (has(ShellThreadKeys.pendingBackgroundTasks)) backgroundTasks else base.backgroundTasks,
@@ -799,6 +805,7 @@ class ShellStreamCodec {
           r.isString() -> r.readTimestamp()
           else -> null.also { r.skipValue() }
         }
+        ShellThreadKeys.limitRecovery -> row.limitRecovery = if (r.readNull()) null else r.readRaw()
         ShellThreadKeys.pullRequests -> row.pullRequests = if (r.isArray()) r.readRaw().takeUnless { it == "[]" } else null.also { r.skipValue() }
         ShellThreadKeys.latestUserMessageAt -> row.latestUserMessageAt = r.readTimestamp()
         ShellThreadKeys.pendingBackgroundTasks -> backgroundTasks(row)
@@ -885,6 +892,7 @@ class ShellStreamCodec {
       var command: String? = null
       var kind = BackgroundKind.Task
       var childThread: String? = null
+      var nativeItemId: String? = null
       var needsUser = false
       var needsUserAt = Timestamp.None
       var awaited = false
@@ -896,6 +904,7 @@ class ShellStreamCodec {
           BackgroundTaskKeys.kind -> kind = WireTokens.backgroundKind.readFrom(r)
           BackgroundTaskKeys.childThreadId -> childThread = r.readStringOrNull()
           BackgroundTaskKeys.taskId -> id = r.readString()
+          BackgroundTaskKeys.nativeItemId -> nativeItemId = r.readStringOrNull()
           BackgroundTaskKeys.description -> description = r.readStringOrNull()
           BackgroundTaskKeys.command -> command = r.readStringOrNull()
         }
@@ -904,7 +913,7 @@ class ShellStreamCodec {
       val ownThread = childThread != null
       if (id.startsWith(PULL_REQUEST_WATCH)) kind = BackgroundKind.PullRequestWatch
       val label = (description?.ifBlank { null } ?: command)?.trim()?.take(ThreadSummary.PREVIEW_LIMIT)?.ifEmpty { null }
-      (tasks ?: ArrayList<BackgroundTask>().also { tasks = it }).add(BackgroundTask(id, kind, label, childThread?.let(::ThreadId), needsUser, needsUserAt))
+      (tasks ?: ArrayList<BackgroundTask>().also { tasks = it }).add(BackgroundTask(id, kind, label, childThread?.let(::ThreadId), needsUser, needsUserAt, nativeItemId))
       if (awaited || !(leftRunning || ownThread)) row.backgroundTaskHolds = true
       if (needsUser) {
         row.backgroundTaskNeedsUser = true

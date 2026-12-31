@@ -40,7 +40,7 @@ fun IssuesScreen(
   computers: List<EnvironmentModel>,
   onOpenPull: (IssueRef, IssueReference) -> Unit,
   onOpenThread: (ThreadRef) -> Unit,
-  modifier: Modifier = Modifier,
+  modifier: Modifier = Modifier.navigationBarsPadding(),
 ) {
   LifecycleStartEffect(store) {
     store.open()
@@ -52,7 +52,7 @@ fun IssuesScreen(
     val list = rememberLazyListState()
     val labels = remember(computers) { computers.associate { it.id to it.label } }
     val view = state.selected
-    Column(modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding().imePadding()) {
+    Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
       if (view != null) {
         key(view.ref) { IssueDetailScreen(store, view, labels[view.ref.environment], onOpenPull, onOpenThread) }
         return@Column

@@ -32,6 +32,7 @@ data class LaunchRequest(
   val share: Share? = null,
   /** True when the text of [share] was cut to [SHARE_LIMIT] characters. */
   val shareCut: Boolean = false,
+  val newChat: Boolean = false,
 ) {
   override fun toString() = "LaunchRequest($seq)"
 
@@ -58,6 +59,7 @@ data class LaunchRequest(
         return base.copy(share = Share(UUID.randomUUID().toString(), text.take(end).toString(), images), shareCut = text.length > SHARE_LIMIT)
       }
       val uri = intent?.data ?: return base
+      if (uri.toString() == dev.deepu.fast.app.widget.WidgetRenderer.NEW_TASK) return LaunchRequest(seq, newChat = true)
       if (uri.scheme != SCHEME && uri.scheme != OFFICIAL_SCHEME) return base
       val segments = uri.pathSegments
       val pairingHost = if (uri.scheme == OFFICIAL_SCHEME) "pair" else "connections"

@@ -29,7 +29,7 @@ enum class IssueProblem { Offline, Denied, Unconfirmed, Malformed, Unsupported, 
 
 internal class IssueFailure(val problem: IssueProblem) : Exception()
 
-fun T3Core.issuesTransport(): IssuesTransport = LiveIssues(this as Registry)
+fun T3Core.issuesTransport(): IssuesTransport = LiveIssues(runtime as Registry)
 
 private class LiveIssues(private val registry: Registry) : IssuesTransport {
   private fun engine(owner: Owner) = registry.engines.firstOrNull { it.owner == owner && it.grantLease.isCurrent }

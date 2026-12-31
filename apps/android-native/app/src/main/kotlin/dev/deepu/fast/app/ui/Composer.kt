@@ -83,6 +83,8 @@ class QueuedRewrite(
   val onClose: () -> Unit,
 )
 
+internal fun composerField(text: TextFieldState, rewrite: TextFieldState?) = rewrite ?: text
+
 private class WaitingSend(val text: String, val composer: ComposerModel, val offer: SendOffer, val claims: Int, val approvalKey: String?)
 
 /** Why a [WaitingSend] sent nothing. It stands while the field still shows [text]. */
@@ -134,6 +136,8 @@ fun Composer(
     contentAlignment = Alignment.Center,
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
+      val field = composerField(text, rewrite?.text)
+      if (takesMessages && liveModel != null) dev.deepu.fast.app.speech.Dictation(liveModel.core, liveModel.handle.ref, field)
       val switching = liveModel?.switching?.collectAsStateWithLifecycle(liveModel.blocked)?.value == true
       val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
       val imagesNote = when {
@@ -174,7 +178,6 @@ fun Composer(
         if (images.stored == StoredRead.Failed) UnreadImages(onRetryImages, notePadding)
         ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       }
-      val field = rewrite?.text ?: text
       val tooLong by remember(field) { derivedStateOf { field.text.length > CommandWire.MAX_TEXT_CHARS } }
       if (tooLong) Txt(Words.MESSAGE_TOO_LONG, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
       var focused by remember { mutableStateOf(false) }

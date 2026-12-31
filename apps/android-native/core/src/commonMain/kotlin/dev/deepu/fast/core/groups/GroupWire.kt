@@ -50,7 +50,7 @@ fun groupTargets(threads: List<GroupMember>) = threads.filter { it.group != null
   .groupBy { it.group!!.id }.values.map(::GroupTarget).sortedBy { it.group.name.lowercase() }
 
 fun T3Core.groupMembers(selected: ThreadRef? = null): List<GroupMember> = buildList {
-  val engines = (this@groupMembers as? Registry)?.engines?.associateBy { it.owner.env } ?: return@buildList
+  val engines = (this@groupMembers.runtime as? Registry)?.engines?.associateBy { it.owner.env } ?: return@buildList
   for (host in environments.value) {
     val engine = engines[host.id] ?: continue
     engine.shell.value.state?.threads?.forEach { thread ->

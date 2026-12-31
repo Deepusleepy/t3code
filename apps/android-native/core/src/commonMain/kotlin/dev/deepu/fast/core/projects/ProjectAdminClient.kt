@@ -102,4 +102,4 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
   }
 }
 
-fun T3Core.projectAdmin(scope: CoroutineScope) = ProjectAdminStore(scope, LiveAdminClient(this as Registry))
+fun T3Core.projectAdmin(scope: CoroutineScope) = ProjectAdminStore(scope, LiveAdminClient(runtime as Registry))
