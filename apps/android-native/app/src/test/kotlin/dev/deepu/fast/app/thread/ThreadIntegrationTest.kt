@@ -1,11 +1,16 @@
 package dev.deepu.fast.app.thread
 
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.*
+import dev.deepu.fast.app.actions.MenuStep
+import dev.deepu.fast.app.actions.RowMenu
 import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.picker.LiveModelControl
@@ -16,6 +21,7 @@ import dev.deepu.fast.app.ui.TEXT_BOX
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.HostStream
@@ -37,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -238,13 +245,68 @@ class ThreadIntegrationTest {
   }
 
   @Test
+  fun cancelThenBackRejectsALateDeleteAndClosesOnce() {
+    val commands = mutableListOf<ThreadCommand>()
+    var closes = 0
+    compose.setContent {
+      FastThemeProvider { RowMenu(title, title, null, { commands.add(it) }, { closes++ }, first = MenuStep.ConfirmDelete) }
+    }
+    compose.waitForIdle()
+    val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+    compose.mainClock.autoAdvance = false
+    compose.onNodeWithText("Cancel").performSemanticsAction(SemanticsActions.OnClick)
+    back()
+    compose.mainClock.advanceTimeBy(80)
+    assertTrue(dialog.isShowing)
+    compose.onNodeWithText("Delete").performSemanticsAction(SemanticsActions.OnClick)
+    compose.mainClock.autoAdvance = true
+    compose.waitForIdle()
+    assertFalse(dialog.isShowing)
+    assertTrue(commands.isEmpty())
+    assertEquals(1, closes)
+  }
+
+  @Test
+  fun confirmingDeleteDispatchesOnceEvenBeforeTheNextFrame() {
+    val commands = mutableListOf<ThreadCommand>()
+    compose.setContent {
+      FastThemeProvider { RowMenu(title, title, null, { commands.add(it) }, {}, first = MenuStep.ConfirmDelete) }
+    }
+    compose.waitForIdle()
+    compose.mainClock.autoAdvance = false
+    repeat(2) { compose.onNodeWithText("Delete").performSemanticsAction(SemanticsActions.OnClick) }
+    assertEquals(listOf(ThreadCommand.Delete), commands)
+    compose.mainClock.autoAdvance = true
+  }
+
+  @Test
+  fun backDismissesEachThreadSheetWithoutLeavingTheDraft() {
+    rig.pair(title)
+    rig.show()
+    tap(title)
+    waitFor(hasTestTag(TEXT_BOX))
+    field.performTextInput("Keep this draft")
+    val details = "Open thread details for $title"
+    compose.onNodeWithContentDescription(details).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+    for ((trigger, action) in listOf(details to hasContentDescription("Close details"), "Thread actions" to hasContentDescription("Copy title"))) {
+      button(trigger)
+      waitFor(action)
+      val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+      compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
+      compose.waitForIdle()
+      assertFalse(dialog.isShowing)
+      field.assert(hasText("Keep this draft"))
+    }
+  }
+
+  @Test
   fun panelAndMenuSharePinAndUnpin() {
     rig.pair(title)
     rig.show()
     tap(title)
     waitFor(hasTestTag(TEXT_BOX))
     tap(title)
-    button("Back")
+    button("Close details")
     waitFor(hasTestTag(TEXT_BOX))
     compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     tap(title)
@@ -255,7 +317,10 @@ class ThreadIntegrationTest {
     rig.waitFor { "thread.unpin" in rig.committed() }
     tap(title)
     rig.waitFor("Pin")
-    tap("Snooze…")
+    compose.mainClock.autoAdvance = false
+    compose.onNodeWithText("Snooze…").performSemanticsAction(SemanticsActions.OnClick)
+    compose.mainClock.advanceTimeBy(500)
+    compose.mainClock.autoAdvance = true
     rig.waitFor("Snooze “$title”")
     back()
     waitFor(hasTestTag(TEXT_BOX))

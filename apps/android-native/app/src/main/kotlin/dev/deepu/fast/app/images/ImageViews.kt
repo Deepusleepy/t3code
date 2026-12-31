@@ -46,6 +46,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.Pressable
+import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
@@ -72,7 +73,7 @@ private const val MAX_FULL_EDGE = 4096
 @Composable
 fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier: Modifier = Modifier, onUnreadable: suspend () -> Unit = {}, path: suspend () -> String?) {
   val pictures = LocalPictures.current
-  val edge = with(LocalDensity.current) { size.roundToPx() }
+  val edge = with(LocalDensity.current) { size.roundToPx().coerceIn(1, ImagePrep.THUMB_EDGE) }
   var tries by remember(key) { mutableIntStateOf(0) }
   var failed by remember(key) { mutableStateOf(false) }
   var broken by remember(key) { mutableStateOf(false) }
@@ -93,6 +94,7 @@ fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier
   ) {
     bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     if (failed) Icon(Glyphs.Refresh, theme.colors.foregroundMuted, theme.size.iconSmall)
+    else if (bitmap == null && size >= THUMB_CELL) SteppedShimmer("Loading…", theme.type.caption)
   }
 }
 
@@ -111,7 +113,11 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
         }
       }
     }
-    repeat(preparing) { Box(Modifier.size(TRAY_CELL).clip(theme.radius.bubbleShape).background(theme.colors.subtle).semantics { contentDescription = "Preparing an image" }) }
+    repeat(preparing) {
+      Box(Modifier.size(TRAY_CELL).clip(theme.radius.bubbleShape).background(theme.colors.subtle), contentAlignment = Alignment.Center) {
+        SteppedShimmer("Preparing…", theme.type.caption, Modifier.semantics { contentDescription = "Preparing an image" })
+      }
+    }
   }
   images.firstOrNull { it.id == viewing }?.let { image -> key(image.id) { ImageViewer({ image.path }, onClose = { viewing = null }) } }
 }

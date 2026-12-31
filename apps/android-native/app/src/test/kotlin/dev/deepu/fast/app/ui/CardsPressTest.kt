@@ -729,8 +729,9 @@ class CardsPressTest {
     onHost { world.nest(THREAD, CHILD, byProvider = true) }
     awaitNode(hasText("This subagent takes no messages"))
     awaitNode(hasText("Subagent of $CHILD_TITLE"))
-    compose.onNode(hasText("Checkout · Full access", substring = true)).assertExists()
     compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    compose.onNode(hasText("Subagent of $CHILD_TITLE")).performClick()
+    awaitNode(hasText("Checkout · Full access", substring = true))
   }
 
   @Test

@@ -15,15 +15,12 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.ui.AppBar
-import dev.deepu.fast.app.ui.IconButton
-import dev.deepu.fast.app.ui.copyToClipboard
+import dev.deepu.fast.app.ui.CopyButton
 import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.toned
 import dev.deepu.fast.core.domain.TextCuts
@@ -37,14 +34,13 @@ class Reading(val title: String, val note: String?, val lines: TextLines, val mo
 fun Reader(reading: Reading, onClose: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  val context = LocalContext.current
   val style = if (reading.mono) theme.type.captionMono else theme.type.body
   val ends = remember(reading) { TextCuts.ends(reading.lines.text) }
   val list = rememberLazyListState(if (reading.fromEnd) ends.lastIndex.coerceAtLeast(0) else 0, if (reading.fromEnd) Int.MAX_VALUE / 2 else 0)
   BackHandler(onBack = onClose)
   Column(Modifier.fillMaxSize().background(colors.screen).modalBarrier()) {
     AppBar(reading.title, reading.note, onBack = onClose) {
-      IconButton(Glyphs.Copy, "Copy all", onClick = { copyToClipboard(context, reading.lines.text, reading.sensitive) })
+      CopyButton(reading.lines.text, "Copy all", reading.sensitive)
     }
     SelectionContainer(Modifier.weight(1f)) {
       LazyColumn(
