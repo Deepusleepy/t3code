@@ -190,7 +190,7 @@ private fun ProjectSheet(
   val host = single?.let { state.host(it.ref) }
   val removable = targets.all { ref ->
     val target = state.host(ref)
-    target.sequence != null && target.machine.online && target.machine.operate
+    target.hasClassifiedSnapshot && target.machine.online && target.machine.operate
   }
   val title = single?.title ?: group.title
   val remove = if (single == null) "Remove project" else "Remove checkout"

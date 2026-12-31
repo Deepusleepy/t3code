@@ -52,7 +52,7 @@ class ProjectsAdminScreenTest {
 
   private val client = object : ProjectAdminClient {
     override val machines = MutableStateFlow(listOf("Laptop", "Studio").map {
-      AdminMachine(Owner(EnvironmentId(it), 1), it, true, true, true)
+      AdminMachine(Owner(EnvironmentId(it), 1), it, true, true, true, scratch = "/scratch")
     })
     override suspend fun request(owner: Owner, method: String, payload: String): String {
       val laptop = owner.env.value == "Laptop"
@@ -158,6 +158,24 @@ class ProjectsAdminScreenTest {
     click("Remove project")
     click("Cancel")
     compose.onNodeWithText("Bloom").assertExists()
+  }
+
+  @Test fun removalWaitsForTheLastScratchRootWhileTheSheetIsOpen() {
+    val machines = client.machines.value
+    client.machines.value = listOf(machines.first(), machines.last().copy(scratch = null))
+    show()
+    click("Studio")
+    sheet("Archive").assertExists()
+    sheet("Remove checkout").assertDoesNotExist()
+    click("Cancel")
+    click("Garden")
+    sheet("Rename").assertExists()
+    sheet("Remove project").assertDoesNotExist()
+    compose.runOnIdle { client.machines.value = machines }
+    click("Remove project")
+    click("Delete conversations and remove")
+    compose.runOnIdle { assertEquals(machines.map { it.owner }, writes) }
+    compose.onNodeWithText("Garden").assertDoesNotExist()
   }
 
   @Test fun renameIncludesMachinesDiscoveredWhileEditing() {

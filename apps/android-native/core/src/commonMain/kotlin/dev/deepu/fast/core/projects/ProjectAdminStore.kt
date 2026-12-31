@@ -22,6 +22,7 @@ data class AdminHost(
 ) {
   fun defaultsFor(project: ProjectId?) = project?.let { overrides[it] } ?: defaults
   val editable get() = machine.settingsWrite && machine.online && !busy && defaults != null
+  val hasClassifiedSnapshot get() = sequence != null && !machine.scratch.isNullOrBlank()
 }
 
 class CheckoutFailure internal constructor(internal val edit: Edit, val reason: String) {
@@ -206,7 +207,7 @@ class ProjectAdminStore(
     val current = state.value
     val edits = current.projects.filter { it.ref in members }.map {
       val host = current.host(it.ref)
-      if (change == ProjectChange.Remove && host.sequence == null) return
+      if (change == ProjectChange.Remove && !host.hasClassifiedSnapshot) return
       Edit(host.machine.owner, it, change)
     }
     if (edits.size == members.size) applyEdits(edits)

@@ -15,7 +15,7 @@ class ProjectAdminStoreTest {
   private val laptop = Owner(EnvironmentId("laptop"), 1)
   private val desktop = Owner(EnvironmentId("desktop"), 2)
   private val id = ProjectId("garden")
-  private val hosts = listOf(laptop, desktop).map { AdminMachine(it, it.env.value, true, true, true) }
+  private val hosts = listOf(laptop, desktop).map { AdminMachine(it, it.env.value, true, true, true, scratch = "/scratch") }
   private val calls = mutableListOf<Triple<Owner, String, String>>()
   private var failed: Owner? = null
   private var mutation: CompletableDeferred<Unit>? = null
@@ -133,7 +133,29 @@ class ProjectAdminStoreTest {
     assertNotEquals(calls.filter { it.second == "projects.mutate" }.first().third, calls.last().third)
   }
 
+  @Test fun removalWaitsForEveryHostsScratchRoot() = runTest {
+    machineList.value = listOf(hosts.first(), hosts.last().copy(scratch = null))
+    val store = store()
+    val members = store.state.value.groups.single().members
+    fun remove() {
+      store.change(members, ProjectChange.Remove)
+      runCurrent()
+    }
+    remove()
+    assertTrue(calls.none { it.second == "projects.mutate" })
+    machineList.value = listOf(hosts.first(), hosts.last().copy(scratch = " "))
+    runCurrent()
+    remove()
+    assertTrue(calls.none { it.second == "projects.mutate" })
+    machineList.value = hosts
+    runCurrent()
+    remove()
+    assertEquals(listOf(laptop, desktop), calls.filter { it.second == "projects.mutate" }.map { it.first })
+    assertTrue(store.state.value.projects.isEmpty())
+  }
+
   @Test fun lateScratchRootRevokesAnAlreadyVisibleCheckout() = runTest {
+    machineList.value = listOf(hosts.first().copy(scratch = null), hosts.last())
     val store = store()
     val ref = store.state.value.projects.first().ref
     machineList.value = listOf(hosts.first().copy(scratch = "/garden/"), hosts.last())
