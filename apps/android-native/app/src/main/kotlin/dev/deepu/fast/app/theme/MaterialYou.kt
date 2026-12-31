@@ -8,17 +8,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 
-enum class ThemeMode { System, Dark, Light }
-enum class ThemePalette { Default, MaterialYou, Grove, Ocean, Ember, Iris }
+enum class ThemeMode { System, Light, Dark }
+enum class ThemePalette(val label: String) {
+  Default("Default"),
+  MaterialYou("Material You"),
+  Neutral("Neutral"),
+  Ocean("Ocean Blue"),
+  Grove("Emerald"),
+  Ember("Amber"),
+  Iris("Violet"),
+}
 enum class FontChoice { DMSans, System }
 
 internal fun FastColors.withPalette(palette: ThemePalette, context: Context): FastColors {
   val accent = when (palette) {
     ThemePalette.Default -> return this
     ThemePalette.MaterialYou -> return materialYou(context)
+    ThemePalette.Neutral -> if (isDark) Color(0xFFD4D4D8) else Color(0xFF3F3F46)
     ThemePalette.Grove -> if (isDark) Color(0xFF68DCAB) else Color(0xFF006B49)
     ThemePalette.Ocean -> if (isDark) Color(0xFF72D4EF) else Color(0xFF00647E)
-    ThemePalette.Ember -> if (isDark) Color(0xFFFFAB86) else Color(0xFFAC3F13)
+    ThemePalette.Ember -> if (isDark) Color(0xFFFFC45B) else Color(0xFF8F5000)
     ThemePalette.Iris -> if (isDark) Color(0xFFC3ACFF) else Color(0xFF6237BD)
   }
   return accented(accent, if (isDark) screen else Color.White)
@@ -48,6 +57,7 @@ private fun FastColors.materialYou(context: Context): FastColors {
     fun layer(alpha: Float) = text.copy(alpha = alpha).compositeOver(surface)
     val panel = layer(0.045f)
     val group = layer(0.075f)
+    if (!accent.readableOn(group) || !muted.readableOn(group)) return this
     val border = outline.copy(alpha = 0.46f).compositeOver(surface)
     copy(
       screen = surface, headerForeground = text, card = panel, groupedCard = group, cardAlt = layer(0.13f),

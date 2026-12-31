@@ -38,6 +38,9 @@ class PaletteTest {
           checkContrast(dockedUnselected, dockedBarBg, 4.5f)
           checkContrast(foregroundMuted, groupedCard, 4.5f)
           checkContrast(primaryText, card, 4.5f)
+          checkContrast(primaryText, screen, 4.5f)
+          checkContrast(primaryText, groupedCard, 4.5f)
+          checkContrast(primaryForeground, primary, 4.5f)
           assertEquals(0f, scrim.luminance())
           assertTrue(scrim.alpha in 0.2f..0.5f)
         }

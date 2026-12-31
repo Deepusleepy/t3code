@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.R
+import dev.deepu.fast.app.settings.AppearanceState
 import dev.deepu.fast.core.markdown.CodeToken
 
 @Immutable
@@ -786,10 +787,11 @@ object Fast {
 @Composable
 fun FastThemeProvider(
   dark: Boolean = isSystemInDarkTheme(),
-  mode: ThemeMode = ThemeMode.System,
-  palette: ThemePalette = ThemePalette.Default,
-  font: FontChoice = FontChoice.DMSans,
-  baseFontSp: Int = 16,
+  appearance: AppearanceState? = null,
+  mode: ThemeMode = appearance?.mode ?: ThemeMode.System,
+  palette: ThemePalette = appearance?.palette ?: ThemePalette.Default,
+  font: FontChoice = appearance?.font ?: FontChoice.DMSans,
+  baseFontSp: Int = appearance?.textSize?.sp ?: 16,
   content: @Composable () -> Unit,
 ) {
   val night = when (mode) {
