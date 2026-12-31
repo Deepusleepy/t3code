@@ -1,18 +1,25 @@
 package dev.deepu.fast.app.picker
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.facts.ModelFacts
 import dev.deepu.fast.core.picker.*
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadHandle
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -20,6 +27,13 @@ import kotlinx.coroutines.flow.map
 
 @Stable
 class LiveModelControl(val core: T3Core, val handle: ThreadHandle, val resolveUnlisted: Boolean = false) {
+  private fun ThreadModel.activeStop() = stop?.takeIf { status == ThreadStatus.Current && !it.leftBehind }
+
+  private val stops = handle.model.map { it.activeStop() }.distinctUntilChanged()
+
+  @Composable
+  internal fun activeStop() = stops.collectAsStateWithLifecycle(handle.model.value.activeStop()).value
+
   val switching = dev.deepu.fast.core.picker.switching(handle.ref)
   val blocked: Boolean get() = switchingNow(handle.ref)
 }
@@ -30,8 +44,10 @@ fun rememberLiveModelControl(core: T3Core, handle: ThreadHandle, resolveUnlisted
 
 private data class Current(val settings: RunSettings, val session: SessionIdentity?, val root: String?)
 
+private data class LearnedModel(val instanceId: String, val driver: String, val model: ModelFacts)
+
 @Composable
-fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
+fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boolean = control.activeStop() != null) {
   val core = control.core
   val handle = control.handle
   val ref = handle.ref
@@ -44,21 +60,43 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
   })
   val pick = current.settings.model
   var open by remember(control) { mutableStateOf(false) }
-  var learned by remember(control, current.session) { mutableStateOf<Pair<String, ModelFacts>?>(null) }
-  val row = learned?.takeIf { it.first == pick?.instanceId }?.second?.takeIf { it.slug == pick?.model || pick?.model in it.aliases }
+  var learned by remember(control, current.session) { mutableStateOf<LearnedModel?>(null) }
+  val provider = learned?.takeIf { it.instanceId == pick?.instanceId }
+  val row = provider?.model?.takeIf { it.slug == pick?.model || pick?.model in it.aliases }
   val label = row?.shortLabel ?: row?.label ?: pick?.model ?: PickerWords.MODEL
   val effort = pick?.effortLabel(row)
   if (blocked) LaunchedEffect(control) { core.watchSwitch(ref, handle.model) }
-  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-    Pressable({ open = true }, Modifier.heightIn(min = theme.size.touch).weight(1f, fill = false), enabled = !blocked) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.iconTextGap)) {
-        Txt(label, theme.type.footnoteMedium, theme.colors.foreground, Modifier.weight(1f, fill = false).alignByBaseline(), maxLines = 1)
-        if (effort != null) Txt(effort, theme.type.footnote, theme.colors.foregroundMuted, Modifier.alignByBaseline(), maxLines = 1)
-        Icon(Glyphs.ChevronDown, theme.colors.foregroundMuted, theme.size.iconSmall)
+  val access = PickerWords.access(current.settings.runtime)
+  val colors = theme.colors
+  BoxWithConstraints {
+    val wide = maxWidth >= 184.dp
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Pressable(
+        { open = true },
+        Modifier.weight(1f).heightIn(min = theme.size.touch).clip(CircleShape),
+        enabled = !blocked,
+        label = if (blocked) PickerWords.WAITING else "${PickerWords.MODEL}, $label",
+      ) {
+        Row(
+          Modifier.background(colors.card, CircleShape).padding(horizontal = 7.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          ProviderMark(provider?.driver ?: pick?.instanceId.orEmpty(), size = 16.dp)
+          Txt(if (blocked) PickerWords.SAVING else label, theme.type.labelMedium, colors.foreground, Modifier.weight(1f, fill = false), maxLines = 1)
+          if (wide) Icon(Glyphs.ChevronDown, colors.iconMuted, 12.dp)
+        }
+      }
+      Pressable(
+        { open = true },
+        Modifier.width(if (wide) 88.dp else theme.size.touch).heightIn(min = theme.size.touch).clip(CircleShape),
+        enabled = !blocked, label = listOfNotNull(effort, access).joinToString(", "),
+      ) {
+        Box(Modifier.background(colors.subtle, CircleShape).padding(horizontal = 6.dp, vertical = 6.dp)) {
+          if (effort != null || wide) Txt(effort ?: access, theme.type.labelMedium, colors.foregroundMuted, maxLines = 1)
+          else Icon(Glyphs.Shield, colors.icon, 16.dp)
+        }
       }
     }
-    if (!blocked) Txt(PickerWords.access(current.settings.runtime), theme.type.footnote, theme.colors.foregroundMuted, maxLines = 1)
-    if (blocked) Txt(PickerWords.WAITING, theme.type.label, theme.colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
   }
   if (open) {
     val shell = core.shell(ref.environmentId)
@@ -84,10 +122,16 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
     } else null
     val root = if (unlisted) fallback?.first?.root else current.root
     val policy = project ?: fallback?.second
-    ModelPicker(core, ref.environmentId, policy, root, current.settings, { open = false }, live = true, threadSession = current.session) { tools, base, target, catalog ->
+    ModelPicker(core, ref.environmentId, policy, root, current.settings, { open = false }, live = true, running = running, threadSession = current.session) { tools, base, target, catalog ->
       if (policy == null || tools.projectWorkspace(ref.threadId)?.second != policy) return@ModelPicker SwitchResult(SwitchIssue.Changed)
       val result = core.switchModel(tools, handle, root.orEmpty(), base, target)
-      if (result.issue == null || result.modelApplied) learned = target.model?.let { pick -> catalog.providers.provider(pick)?.modelFor(pick.model)?.let { pick.instanceId to it } }
+      if (result.issue == null || result.modelApplied) {
+        val chosen = target.model
+        val source = catalog.providers.provider(chosen)
+        learned = if (chosen == null || source == null) null else source.modelFor(chosen.model)?.let {
+          LearnedModel(source.instanceId, source.driver, it)
+        }
+      }
       result
     }
   }

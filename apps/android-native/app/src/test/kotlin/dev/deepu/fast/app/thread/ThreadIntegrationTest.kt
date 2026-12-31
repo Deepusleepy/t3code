@@ -123,8 +123,9 @@ class ThreadIntegrationTest {
     tap("GPT-5.3")
     tap("Permissions")
     tap("Ask first")
-    tap("Apply")
-    rig.waitFor { !rig.shows("Apply") && rig.shows("GPT-5.3") }
+    waitFor(hasText("Permissions") and hasText("Ask first") and isEnabled())
+    button(PickerWords.CLOSE)
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && rig.shows("GPT-5.3") }
     field.assert(hasText("Keep typing"))
     assertEquals(listOf("thread.model-selection.set", "thread.runtime-mode.set"), rig.committed())
     assertTrue(rig.world.ledger.texts().isEmpty())
@@ -161,12 +162,13 @@ class ThreadIntegrationTest {
     val shell = checkNotNull(core.shell(EnvironmentId("away")))
     assertNull(checkNotNull(shell.value.state).threads["thread-2"])
     tap("gpt-5.4")
+    assertNull(checkNotNull(shell.value.state).threads["thread-2"])
     tap("GPT-5.3")
     tap("Permissions")
     tap("Ask first")
-    assertNull(checkNotNull(shell.value.state).threads["thread-2"])
-    tap("Apply")
-    rig.waitFor { !rig.shows("Apply") && rig.shows("GPT-5.3") }
+    waitFor(hasText("Permissions") and hasText("Ask first") and isEnabled())
+    button(PickerWords.CLOSE)
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && rig.shows("GPT-5.3") }
     val limits = "server.getProviderRuntimeModeLimits"
     assertTrue(remote.requestsFor(limits).any { it.payload.string("cwd") == "/work/project-site" })
     assertTrue(rig.host.requestsFor(limits).isEmpty())
@@ -226,7 +228,7 @@ class ThreadIntegrationTest {
       assertTrue(rig.host.requestsFor(limits).isEmpty())
       val stream = checkNotNull(held.value)
       stream.emit(HostWire.shellSynchronized(checkNotNull(shell.value.state).cursor.value))
-      waitFor(hasText("Apply") and isEnabled())
+      waitFor(hasText(PickerWords.PERMISSIONS) and isEnabled())
       assertNull(checkNotNull(shell.value.state).threads["thread-2"])
       assertEquals("/work/project-site", rig.host.requestsFor(limits).single().payload.string("cwd"))
       assertTrue(rig.committed().isEmpty())

@@ -11,9 +11,16 @@ internal object PickerWords {
   const val FAVORITES = "Favorites"
   const val EFFORT = "Effort"
   const val PERMISSIONS = "Permissions"
-  const val APPLY = "Apply"
+  const val OPTIONS = "Options"
+  const val CANCEL = "Cancel"
+  const val PENDING = "Pending"
+  const val CHECKING = "Checking permissions…"
+  const val SAME_PROVIDER = "Switch providers after this run."
+  const val LEGACY = "Legacy"
+  const val SEARCH = "Search models"
+  const val CLEAR = "Clear search"
+  const val NO_RESULTS = "No matching models."
   const val NEXT_TURN = "Changes apply to the next turn."
-  const val NEXT = "Apply for next turn"
   const val EMPTY = "Star a model to see it here."
   const val NONE = "No models available."
   const val NO_MODES = "No permissions available here."
@@ -47,7 +54,7 @@ internal object PickerWords {
     ToolResult.Denied -> DENIED
     ToolResult.Stale, ToolResult.Disconnected -> DISCONNECTED
     is ToolResult.Refused -> answer.message ?: REFUSED
-    else -> "Couldn’t confirm with the host. Refresh and try again."
+    else -> "Couldn’t confirm with the host. Try again."
   }
 
   fun issue(result: SwitchResult): String? {
