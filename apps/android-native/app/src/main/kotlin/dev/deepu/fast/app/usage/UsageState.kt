@@ -17,6 +17,9 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+class UsageState(val monitor: UsageMonitor, val onRefresh: (() -> Unit)?)
 
 /**
  * [fetch] reads server.getConfig ({}) and server.getUsageSummary (range, resolution = day,
@@ -24,11 +27,11 @@ import kotlinx.coroutines.flow.map
  * and UsageCodec.summary(text, previous), returning ToolResult.Ok(snapshot, session).
  */
 @Composable
-fun rememberUsageMonitor(
+fun rememberUsageState(
   core: T3Core,
   environments: List<EnvironmentModel>,
   fetch: suspend (EnvironmentId, UsageRange, UsageSummary?) -> ToolResult<UsageSnapshot>,
-): UsageMonitor {
+): UsageState {
   val scope = rememberCoroutineScope()
   val currentFetch = rememberUpdatedState(fetch)
   val monitor = remember(core) {
@@ -48,7 +51,11 @@ fun rememberUsageMonitor(
     }
   }
   LaunchedEffect(monitor, sessions) { monitor.setHosts(sessions) }
-  return monitor
+  val hasSession = sessions.values.any { it != null }
+  return remember(monitor, hasSession) {
+    if (hasSession) UsageState(monitor) { scope.launch { monitor.refresh() } }
+    else UsageState(monitor, null)
+  }
 }
 
 internal fun AccountUsage.cardKey() = listOf(

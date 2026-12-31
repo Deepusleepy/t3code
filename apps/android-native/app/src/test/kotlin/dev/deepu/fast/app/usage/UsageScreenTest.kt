@@ -50,7 +50,7 @@ class UsageScreenTest {
       val scope = rememberCoroutineScope()
       val monitor = remember { UsageMonitor(scope) { id, _ -> fetch(id) } }
       LaunchedEffect(monitor) { monitor.setHosts(hosts.associateWith { session }) }
-      FastThemeProvider { UsageScreen(monitor, { scope.launch { monitor.refresh() } }) }
+      FastThemeProvider { UsageScreen(UsageState(monitor) { scope.launch { monitor.refresh() } }) }
     }
   }
 
@@ -71,7 +71,7 @@ class UsageScreenTest {
     var cancelled = 0
     compose.setContent {
       CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-        val monitor = rememberUsageMonitor(rig.core, rig.core.environments.value) { _, _, _ ->
+        val state = rememberUsageState(rig.core, rig.core.environments.value) { _, _, _ ->
           if (++requests == 1) {
             first.await()
             snapshot(account)
@@ -79,10 +79,7 @@ class UsageScreenTest {
             try { awaitCancellation() } finally { cancelled++ }
           }
         }
-        val scope = rememberCoroutineScope()
-        if (mounted.value) FastThemeProvider {
-          UsageScreen(monitor, { scope.launch { monitor.refresh() } }, visible = shown.value)
-        }
+        if (mounted.value) FastThemeProvider { UsageScreen(state, visible = shown.value) }
       }
     }
     compose.runOnIdle {
@@ -202,6 +199,35 @@ class UsageScreenTest {
   }
 
   @Test
+  fun refreshRequiresAConfirmedSessionEvenWhenComputersArePaired() {
+    rig.pair()
+    val paired = rig.core.environments.value.single()
+    val offline = paired.copy(id = laptop)
+    val connected = mutableStateOf(false)
+    var requests = 0
+    compose.setContent {
+      val hosts = if (connected.value) listOf(offline, paired) else listOf(offline)
+      val state = rememberUsageState(rig.core, hosts) { _, _, _ ->
+        requests++
+        ToolResult.Disconnected
+      }
+      FastThemeProvider { UsageScreen(state) }
+    }
+    compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").assertIsNotEnabled()
+    compose.runOnIdle {
+      assertEquals(0, requests)
+      connected.value = true
+    }
+    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
+    compose.runOnIdle {
+      assertEquals(2, requests)
+      connected.value = false
+    }
+    compose.onNodeWithText("Refresh").assertIsNotEnabled()
+  }
+
+  @Test
   fun failedFirstLoadAndDisconnectedSessionCanRetryWithoutClaimingCachedData() {
     var calls = 0
     show {
@@ -235,7 +261,7 @@ class UsageScreenTest {
     compose.setContent {
       val scope = rememberCoroutineScope()
       val monitor = remember { UsageMonitor(scope) { _, _ -> error("Unexpected fetch") } }
-      FastThemeProvider { UsageScreen(monitor, {}) }
+      FastThemeProvider { UsageScreen(UsageState(monitor, null)) }
     }
     compose.onNodeWithText("Pair a computer to see usage and quotas.").assertIsDisplayed()
     compose.onNodeWithText("Refresh").assertIsNotEnabled()
@@ -294,6 +320,36 @@ class UsageScreenTest {
     compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
     compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
     compose.onNodeWithText("$1.25 estimated cost").assertIsDisplayed()
+  }
+
+  @Test
+  fun lateComputerShowsIncompleteTotalsInTheVisibleSummaryUntilRefresh() {
+    fun summary(host: EnvironmentId, input: Long, today: Boolean) = UsageSummary(
+      6, if (today) Timestamp(checked.epochMs + 60_000) else checked,
+      if (today) UsageRange("2026-03-03", "2026-04-01", "UTC") else UsageRange("2026-03-02", "2026-03-31", "UTC"),
+      listOf(UsageBucket("2026-03-31", null, UsageModel("codex", "model"), null,
+        UsageTotals(TokenTotals(input)), "modelPriced", 1, null)),
+      listOf(UsageSource("codex", host.value, "logs", "volume", null, "ok", 1, false)),
+    )
+    val accounts = Array(10) { account.copy(workspaceId = "Workspace $it") }
+    val desktopReady = CompletableDeferred<Unit>()
+    var laptopReads = 0
+    show(listOf(laptop, desktop)) { host ->
+      if (host == laptop) {
+        snapshot(*accounts, summary = summary(laptop, 250, today = ++laptopReads > 1))
+      } else {
+        desktopReady.await()
+        snapshot(summary = summary(desktop, 100, today = true))
+      }
+    }
+    compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("Workspace 9", substring = true).assertIsNotDisplayed()
+    compose.runOnIdle { desktopReady.complete(Unit) }
+    compose.onNodeWithText("100 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("350 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
   }
 
   @Test

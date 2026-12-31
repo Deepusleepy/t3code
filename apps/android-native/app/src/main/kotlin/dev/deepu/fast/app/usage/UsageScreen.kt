@@ -33,14 +33,14 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun UsageScreen(
-  monitor: UsageMonitor,
-  onRefresh: () -> Unit,
+  state: UsageState,
   modifier: Modifier = Modifier,
   visible: Boolean = true,
   hostLabels: Map<EnvironmentId, String> = LocalHostLabels.current,
   bottom: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
 ) {
   if (!visible) return
+  val monitor = state.monitor
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   val hosts by produceState(monitor.hosts.value, lifecycle, monitor) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -55,10 +55,10 @@ fun UsageScreen(
   var days by rememberSaveable { mutableIntStateOf(7) }
   val usage = remember(hosts, days) { usageForDays(hosts, days) }
   val refreshing = hosts.any { it.refreshing }
-  val notices = remember(hosts, hostLabels, usage.range) {
+  val notices = remember(hosts, hostLabels) {
     hosts.mapNotNull { host ->
       val id = host.environment
-      host.notice(hostLabels[id] ?: id.value, usage.range)?.let { id to it }
+      host.notice(hostLabels[id] ?: id.value)?.let { id to it }
     }
   }
   val lastReset = remember(usage.accounts) {
@@ -79,8 +79,8 @@ fun UsageScreen(
   Column(modifier.fillMaxSize().background(theme.colors.screen)) {
     AppBar("Usage", null, null) {
       FastButton(
-        if (refreshing) "Refreshing…" else "Refresh", ButtonTone.Secondary, onRefresh,
-        enabled = !refreshing && hosts.isNotEmpty(),
+        if (refreshing) "Refreshing…" else "Refresh", ButtonTone.Secondary, state.onRefresh ?: {},
+        enabled = !refreshing && state.onRefresh != null,
       )
     }
     LazyColumn(
@@ -94,7 +94,7 @@ fun UsageScreen(
         }
       }
       if (usage.range != null) item(key = "summary", contentType = "summary") {
-        SummaryCard(usage, days) { days = it }
+        SummaryCard(usage, days, hostLabels) { days = it }
       }
       items(usage.accounts, key = { it.cardKey() }, contentType = { "quota" }) { row ->
         val computers = row.environments.joinToString(" · ") { hostLabels[it] ?: it.value }
@@ -111,6 +111,8 @@ fun UsageScreen(
           }
           hosts.all { it.status == UsageStatus.Online } ->
             EmptyState("No usage yet", "Usage will appear when a provider reports it.", Modifier.fillMaxWidth())
+          state.onRefresh == null ->
+            EmptyState("Usage unavailable", "Reconnect a computer to check usage.", Modifier.fillMaxWidth())
           else -> EmptyState("Usage unavailable", "Check your connection and permissions, then refresh.", Modifier.fillMaxWidth())
         }
       }
@@ -203,7 +205,12 @@ private fun Countdown(window: QuotaWindow, clock: State<Long>) {
 }
 
 @Composable
-private fun SummaryCard(usage: AggregatedUsage, days: Int, select: (Int) -> Unit) {
+private fun SummaryCard(
+  usage: AggregatedUsage,
+  days: Int,
+  hostLabels: Map<EnvironmentId, String>,
+  select: (Int) -> Unit,
+) {
   val colors = Fast.colors
   val type = Fast.type
   val totals = usage.totals
@@ -229,8 +236,16 @@ private fun SummaryCard(usage: AggregatedUsage, days: Int, select: (Int) -> Unit
           }
         }
       }
+      val excluded = usage.hosts.filter { it.excludedFrom(usage.range) }
+      if (excluded.isNotEmpty()) {
+        val computers = excluded.joinToString(", ") { hostLabels[it.environment] ?: it.environment.value }
+        Txt(
+          "$computers · Totals incomplete. Refresh to match date ranges.",
+          type.footnote, colors.warningForeground, Modifier.padding(bottom = 8.dp),
+        )
+      }
       if (usage.byProvider.isEmpty()) {
-        val incomplete = usage.hosts.any { it.status != UsageStatus.Online || it.excludedFrom(usage.range) }
+        val incomplete = excluded.isNotEmpty() || usage.hosts.any { it.status != UsageStatus.Online }
         val message = if (incomplete) "Usage unavailable" else "No usage in this period"
         Txt(message, type.footnote, colors.foregroundMuted)
         return@Column

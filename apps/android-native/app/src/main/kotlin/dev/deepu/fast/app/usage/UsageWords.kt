@@ -3,7 +3,6 @@ package dev.deepu.fast.app.usage
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.usage.HostUsage
 import dev.deepu.fast.core.usage.ProviderLimits
-import dev.deepu.fast.core.usage.UsageRange
 import dev.deepu.fast.core.usage.UsageStatus
 import dev.deepu.fast.core.usage.UsageTotals
 import java.text.DateFormat
@@ -23,11 +22,9 @@ internal val ProviderLimits.probeFailed get() = unavailable == "probeFailed"
 internal fun Timestamp.localTime(): String =
   DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMs))
 
-internal fun HostUsage.notice(label: String, range: UsageRange?): String? {
+internal fun HostUsage.notice(label: String): String? {
   val message = when (status) {
-    UsageStatus.Online -> return if (excludedFrom(range)) {
-      "$label · Totals incomplete. Refresh to include this computer’s usage for the same dates."
-    } else null
+    UsageStatus.Online -> return null
     UsageStatus.AccessDenied -> return "$label · Usage access restricted. Check permissions on this computer."
     UsageStatus.Disconnected -> "Offline"
     UsageStatus.Stale -> when {
