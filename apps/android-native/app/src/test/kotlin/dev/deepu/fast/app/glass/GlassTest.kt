@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.findNearestAncestor
@@ -47,7 +49,11 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -402,10 +408,8 @@ class GlassTest {
     compose.onNodeWithTag("panel").assertDoesNotExist()
   }
 
-  @Test
-  fun scrollingReachesTheTopBeforeRemainingDragDismissesTheSheet() {
+  private fun showScrollableSheet(scroll: ScrollState) {
     val visible = mutableStateOf(true)
-    val scroll = ScrollState(0)
     compose.setContent {
       GlassBackdropHost(GlassEnvironment.Frosted, backdrop = {
         FastSheet(visible.value, {
@@ -413,11 +417,68 @@ class GlassTest {
           visible.value = false
         }) {
           Column(Modifier.fillMaxWidth().height(300.dp).testTag("list").verticalScroll(scroll)) {
-            Box(Modifier.fillMaxWidth().height(410.dp))
+            Box(Modifier.fillMaxWidth().height(410.dp).testTag("item").focusable())
           }
         }
       })
     }
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun pageUpPastTheTopLeavesTheSheetOpenInPlace() {
+    val scroll = ScrollState(0)
+    showScrollableSheet(scroll)
+    val list = compose.onNodeWithTag("list")
+    val open = list.fetchSemanticsNode().boundsInRoot.top
+    compose.onNodeWithTag("item").requestFocus()
+    list.performKeyInput { pressKey(Key.PageDown) }
+    compose.runOnIdle { assertTrue(scroll.value > 0) }
+    list.performKeyInput { pressKey(Key.PageUp) }
+    compose.runOnIdle { assertEquals(0, scroll.value) }
+    assertEquals(open, list.fetchSemanticsNode().boundsInRoot.top, 1f)
+    assertEquals(0, dismissals)
+  }
+
+  @Test
+  fun mouseWheelPastTheTopLeavesTheSheetOpenInPlace() {
+    val scroll = ScrollState(0)
+    showScrollableSheet(scroll)
+    val list = compose.onNodeWithTag("list")
+    val open = list.fetchSemanticsNode().boundsInRoot.top
+    list.performMouseInput {
+      moveTo(center)
+      scroll(2f)
+    }
+    compose.runOnIdle { assertTrue(scroll.value > 0) }
+    list.performMouseInput { scroll(-12f) }
+    compose.runOnIdle { assertEquals(0, scroll.value) }
+    assertEquals(open, list.fetchSemanticsNode().boundsInRoot.top, 1f)
+    assertEquals(0, dismissals)
+  }
+
+  @Test
+  fun cancellingHandleDragPastHalfwayRestoresTheOpenSheet() {
+    showSheet()
+    val panel = compose.onNodeWithTag("panel")
+    val open = panel.fetchSemanticsNode().boundsInRoot.top
+    val root = compose.onRoot()
+    val height = root.fetchSemanticsNode().boundsInRoot.bottom - open + with(compose.density) { 28.dp.toPx() }
+    root.performTouchInput {
+      down(Offset(centerX, open - 14.dp.toPx()))
+      moveBy(Offset(0f, height * 0.3f))
+      moveBy(Offset(0f, height * 0.4f))
+    }
+    assertTrue(panel.fetchSemanticsNode().boundsInRoot.top > open + height * 0.5f)
+    root.performTouchInput { cancel() }
+    assertEquals(open, panel.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+    assertEquals(0, dismissals)
+  }
+
+  @Test
+  fun scrollingReachesTheTopBeforeRemainingDragDismissesTheSheet() {
+    val scroll = ScrollState(0)
+    showScrollableSheet(scroll)
     val list = compose.onNodeWithTag("list")
     val open = list.fetchSemanticsNode().boundsInRoot.top
     list.performTouchInput { swipeUp(durationMillis = 600) }

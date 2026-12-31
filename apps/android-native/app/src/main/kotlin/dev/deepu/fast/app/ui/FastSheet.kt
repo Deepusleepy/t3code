@@ -10,8 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
@@ -57,6 +56,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -143,6 +146,7 @@ private class SheetMotion(
   var drag by mutableFloatStateOf(0f)
   var completedDrags by mutableIntStateOf(0)
   var height = 0
+  var pointerDown = false
 
   fun move(delta: Float): Float {
     if (height == 0) return 0f
@@ -153,18 +157,22 @@ private class SheetMotion(
     return (drag - previous) * height
   }
 
-  fun release(velocity: Float) {
+  fun settle() {
     completedDrags++
+  }
+
+  fun release(velocity: Float) {
+    settle()
     if (velocity > fling || (velocity > -fling && offset.value + drag > 0.35f)) dismiss()
   }
 
   override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
-    if (source == NestedScrollSource.UserInput && available.y < 0f && drag != 0f) {
+    if (pointerDown && source == NestedScrollSource.UserInput && available.y < 0f && drag != 0f) {
       Offset(0f, move(available.y))
     } else Offset.Zero
 
   override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
-    if (source == NestedScrollSource.UserInput && available.y > 0f) {
+    if (pointerDown && source == NestedScrollSource.UserInput && available.y > 0f) {
       Offset(0f, move(available.y))
     } else Offset.Zero
 
@@ -235,17 +243,41 @@ fun FastSheet(
               true
             }
           }
+          .pointerInput(motion) {
+            try {
+              awaitPointerEventScope {
+                while (true) {
+                  motion.pointerDown = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+                }
+              }
+            } finally {
+              motion.pointerDown = false
+            }
+          }
           .then(if (visible) Modifier.nestedScroll(motion) else Modifier)
           .scrollable(rememberScrollableState { 0f }, Orientation.Vertical, enabled = visible)
           .imePadding().navigationBarsPadding(),
       ) {
         Box(
-          Modifier.fillMaxWidth().draggable(
-            state = rememberDraggableState { motion.move(it) },
-            orientation = Orientation.Vertical,
-            enabled = visible,
-            onDragStopped = { motion.release(it) },
-          ).padding(vertical = 12.dp),
+          Modifier.fillMaxWidth().pointerInput(motion, visible) {
+            if (!visible) return@pointerInput
+            val tracker = VelocityTracker()
+            detectDragGestures(
+              orientationLock = Orientation.Vertical,
+              onDragStart = { down, _, _ ->
+                tracker.resetTracking()
+                tracker.addPointerInputChange(down)
+              },
+              onDragEnd = { up ->
+                tracker.addPointerInputChange(up)
+                motion.release(tracker.calculateVelocity().y)
+              },
+              onDragCancel = motion::settle,
+            ) { change, delta ->
+              tracker.addPointerInputChange(change)
+              motion.move(delta.y)
+            }
+          }.padding(vertical = 12.dp),
           contentAlignment = Alignment.Center,
         ) {
           Spacer(Modifier.size(36.dp, 4.dp).background(colors.iconMuted, CircleShape))
