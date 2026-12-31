@@ -37,6 +37,17 @@ fun rememberPullsStore(core: T3Core, diffTransport: PullRequestDiffTransport? = 
   return store
 }
 
+private data class Observation(val state: PullRequestState, val checks: CheckSummary)
+
+private fun PullRequestSource.reconcile(observations: Map<PullRequestKey, Observation>): PullRequestSource {
+  if (observations.isEmpty()) return this
+  val entries = page.entries.map { entry ->
+    val state = observations[entry.key]?.state
+    if (entry.open && (state == PullRequestState.Merged || state == PullRequestState.Closed)) entry.copy(state = state) else entry
+  }
+  return copy(page = page.copy(entries = entries))
+}
+
 @Composable
 fun PullsScreen(
   store: PullRequestsStore,
@@ -56,25 +67,34 @@ fun PullsScreen(
     val labels = remember(computers) { computers.associate { it.id to it.label } }
     var computer by remember { mutableStateOf<EnvironmentId?>(null) }
     val scope = computer?.takeIf { it in labels }
+    var repository by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf(Filter.Open) }
     var search by remember { mutableStateOf("") }
     val list = rememberLazyListState()
-    val snapshots = remember(state.sources) { mutableStateMapOf<PullRequestRef, CheckSummary>() }
+    val snapshots = remember(state.sources) { mutableStateMapOf<PullRequestKey, Observation>() }
     val view = state.selected
     Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
       if (view != null) {
         key(view.ref) {
-          view.detail?.checks?.let { checks ->
-            val summary = remember(checks) { checks.summary }
-            SideEffect { snapshots[view.ref] = summary }
+          view.detail?.let { detail ->
+            val observed = remember(detail) { Observation(detail.entry.state, detail.checks.summary) }
+            SideEffect {
+              if (snapshots[detail.entry.key] != observed) snapshots[detail.entry.key] = observed
+            }
           }
           PullsDetail(store, view, labels[view.ref.environment], comments, onOpenThread)
         }
         return@Column
       }
+      val sources = remember(state.sources, scope) { state.sources.filter { scope == null || it.environment == scope } }
+      fun chooseRepository(value: String?) {
+        repository = value
+        list.requestScrollToItem(0)
+      }
       var choosing by remember { mutableStateOf(false) }
       Box {
         AppBar("Pull requests", labels[scope] ?: "All computers", null, onTitle = { choosing = true }) {
+          RepositoryScope(sources, repository, ::chooseRepository)
           IconButton(Glyphs.Refresh, "Refresh pull requests", store::refresh)
         }
         FastMenu(choosing, { choosing = false }) {
@@ -93,6 +113,16 @@ fun PullsScreen(
         search = it.take(200)
         list.requestScrollToItem(0)
       }
+      repository?.let { name ->
+        Row(
+          Modifier.padding(horizontal = Fast.space.gutter).background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(start = 12.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+          ProjectChip(name.substringAfterLast('/'))
+          Txt(name, Fast.type.labelMedium, Fast.colors.foreground, Modifier.weight(1f), maxLines = 2)
+          IconButton(Glyphs.Close, "Clear repository filter", { chooseRepository(null) })
+        }
+      }
       PillRow {
         Filter.entries.forEach { option ->
           Pill(option.label, option == filter, compact = true) {
@@ -101,15 +131,16 @@ fun PullsScreen(
           }
         }
       }
-      val rows = remember(state.sources, filter, links, scope) {
-        state.rows(PullRequestFilter(filter.state, computer = scope), links)
+      val observations = snapshots.toMap()
+      val reconciled = remember(sources, observations) { sources.map { it.reconcile(observations) } }
+      val rows = remember(reconciled, filter, links, repository) {
+        PullRequestAggregator.rows(reconciled, PullRequestFilter(filter.state, repository = repository), links)
           .filter { filter.exact == null || filter.exact == it.entry.state }
       }
       val matches = remember(rows, search) {
         val query = search.trim()
         if (query.isEmpty()) rows else rows.filter { it.entry.matches(query) }
       }
-      val sources = state.sources.filter { scope == null || it.environment == scope }
       val hosts = computers.filter { scope == null || it.id == scope }
       val loading = state.loading.any { scope == null || scope == it }
       LazyColumn(
@@ -121,11 +152,17 @@ fun PullsScreen(
           val problem = state.problems[host.id]
           val issue = when {
             problem != null -> problem.words()
-            host.link != LinkStatus.Online -> "Computer offline"
+            host.link == LinkStatus.NeedsPairing -> "Pair this computer again"
+            host.link == LinkStatus.Connecting -> "Connecting…"
+            host.link == LinkStatus.Failed -> "Connection failed"
+            host.link == LinkStatus.Offline -> "Computer offline"
             source?.stale == true -> "Refresh to load the latest changes"
             else -> null
           }
           if (issue != null) item { Banner("${host.label} · $issue") }
+          source?.page?.providers?.forEach { provider ->
+            if (!provider.configured) item { Banner("${host.label} · ${provider.host} unavailable") }
+          }
           source?.page?.errors?.let { errors ->
             items(errors) { error ->
               Banner("${host.label} · ${source.projects[error.projectId] ?: error.projectId.value} · ${error.message}")
@@ -133,11 +170,15 @@ fun PullsScreen(
           }
         }
         if (loading) item { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
-        if (matches.isEmpty() && !loading && (hosts.isEmpty() || sources.any { it.online && !it.stale && it.page.errors.isEmpty() })) {
+        val complete = sources.isNotEmpty() && sources.all { source ->
+          source.online && !source.stale && source.page.errors.isEmpty() && source.page.providers.all { it.configured } &&
+            !source.page.truncated && !source.page.hasMore
+        }
+        if (matches.isEmpty() && !loading && (hosts.isEmpty() || complete)) {
           item {
             when {
               hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see pull requests.", Modifier.fillMaxWidth())
-              search.isNotBlank() || rows.isEmpty() && sources.any { it.page.entries.isNotEmpty() } ->
+              repository != null || search.isNotBlank() || rows.isEmpty() && sources.any { it.page.entries.isNotEmpty() } ->
                 EmptyState("No matches", "Try another filter or search.", Modifier.fillMaxWidth())
               else -> EmptyState("No pull requests", "Refresh to check for new pull requests.", Modifier.fillMaxWidth())
             }
@@ -146,7 +187,7 @@ fun PullsScreen(
         items(matches, key = { "${it.entry.key.repositoryKey}#${it.entry.key.number}" }) { row ->
           val host = row.sources.map { it.environment }.distinct().joinToString(" · ") { labels[it] ?: it.value }
           GroupedCard {
-            PullHeader(row.entry, host, snapshots[row.entry.ref], row.stale, Modifier.tap(row.online) { store.select(row.entry.ref) })
+            PullHeader(row.entry, host, observations[row.entry.key]?.checks, row.stale, Modifier.tap(row.online) { store.select(row.entry.ref) })
             row.linkedThreads.forEach { ref ->
               GroupedDivider()
               ThreadLink(ref, threadTitle(ref), onOpenThread)
@@ -158,9 +199,30 @@ fun PullsScreen(
             val label = if (sources.size == 1) "Load more" else "Load more · ${labels[source.environment] ?: source.environment.value}"
             FastButton(label, ButtonTone.Secondary, { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)
           } else if (source.page.truncated && !source.page.hasMore) item {
-            Banner("${labels[source.environment]} · Some pull requests aren’t shown.")
+            Banner("${labels[source.environment] ?: source.environment.value} · Some pull requests aren’t shown.")
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun RepositoryScope(sources: List<PullRequestSource>, selected: String?, choose: (String?) -> Unit) {
+  var showing by remember { mutableStateOf(false) }
+  IconButton(Glyphs.Filters, "Filter by repository", { showing = true }, enabled = selected != null || sources.any { it.page.entries.isNotEmpty() })
+  FastSheet(showing, { showing = false }) {
+    val repositories = remember(sources) {
+      sources.flatMap { source -> source.page.entries.map { it.key.repositoryKey } }.distinct().sorted()
+    }
+    fun pick(value: String?) {
+      choose(value)
+      showing = false
+    }
+    LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
+      item { FastMenuItem("All repositories", selected == null) { pick(null) } }
+      items(repositories, key = { it }) { name ->
+        FastMenuItem(name, selected == name, leading = { ProjectChip(name.substringAfterLast('/')) }) { pick(name) }
       }
     }
   }
@@ -199,16 +261,16 @@ internal fun PillRow(content: @Composable RowScope.() -> Unit) {
 
 @Composable
 internal fun Pill(text: String, active: Boolean, compact: Boolean = false, press: () -> Unit) {
-  Pressable(press, Modifier.heightIn(min = Fast.size.touch).semantics { selected = active }) {
+  Pressable(press, Modifier.sizeIn(minWidth = Fast.size.touch, minHeight = Fast.size.touch).semantics { selected = active }) {
     Txt(text, if (compact) Fast.type.labelMedium else Fast.type.footnoteMedium, if (active) Fast.colors.primaryForeground else Fast.colors.foreground,
-      Modifier.background(if (active) Fast.colors.primary else Fast.colors.groupedCard, CircleShape).padding(horizontal = if (compact) 9.dp else 14.dp, vertical = 8.dp))
+      Modifier.background(if (active) Fast.colors.primary else Fast.colors.groupedCard, CircleShape).padding(horizontal = if (compact) 6.dp else 14.dp, vertical = 8.dp))
   }
 }
 
 @Composable
-internal fun Banner(message: String) {
-  Txt(message, Fast.type.footnote, Fast.colors.warningForeground,
-    Modifier.fillMaxWidth().background(Fast.colors.statusAmber.copy(alpha = 0.12f), Fast.radius.fieldShape).padding(12.dp))
+internal fun Banner(message: String, modifier: Modifier = Modifier) {
+  Txt(message, Fast.type.footnote, if (Fast.colors.isDark) Fast.colors.warningForeground else Fast.colors.foreground,
+    modifier.fillMaxWidth().background(Fast.colors.statusAmber.copy(alpha = 0.12f), Fast.radius.fieldShape).padding(12.dp))
 }
 
 @Composable

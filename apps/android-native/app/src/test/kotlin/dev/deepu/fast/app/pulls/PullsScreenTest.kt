@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
@@ -12,6 +13,8 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.pulls.*
 import dev.deepu.fast.core.runtime.LinkStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Rule
@@ -20,6 +23,7 @@ import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
@@ -39,8 +43,8 @@ class PullsScreenTest {
 
   private fun success(json: String) = Reply.Success(Json.parseToJsonElement(json))
 
-  private fun page(entries: String, cursors: String = "{}") =
-    success("""{"entries":[$entries],"viewers":{},"providers":[],"errors":[],"truncated":false,"nextCursors":$cursors}""")
+  private fun page(entries: String, cursors: String = "{}", providers: String = "[]") =
+    success("""{"entries":[$entries],"viewers":{},"providers":$providers,"errors":[],"truncated":false,"nextCursors":$cursors}""")
 
   private fun show(
     diff: PullRequestDiffTransport? = null,
@@ -101,6 +105,7 @@ class PullsScreenTest {
     show(links = PullRequestCodec.threadLinks(other, """[{"host":"github.com","repository":"garden/mobile",
       "number":12,"source":"manual","url":"https://github.com/garden/mobile/pull/12"}]"""))
     rig.waitFor("Passing")
+    compose.onNode(hasText("All") and isSelectable()).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
     compose.onNodeWithText("Draft").assertExists()
     compose.onNodeWithText("Pending").assertExists()
     click("Review search")
@@ -147,6 +152,126 @@ class PullsScreenTest {
     refresh()
     rig.waitFor("No pull requests")
     compose.onNodeWithText("Older change").assertDoesNotExist()
+  }
+
+  @Test fun unavailableProviderDoesNotClaimTheRepositoryIsEmpty() {
+    rig.host.onCall(list) { page("", providers = """[{"host":"forge.example","configured":false}]""") }
+    show()
+    rig.waitFor { rig.shows("No pull requests") || rig.shows("Laptop · forge.example unavailable") }
+    compose.onNodeWithText("No pull requests").assertDoesNotExist()
+    compose.onNodeWithText("Laptop · forge.example unavailable").assertExists()
+  }
+
+  @Test fun unavailableProviderLeavesOtherRepositoriesAndPaginationUsable() {
+    val providers = """[{"host":"github.com","configured":true},{"host":"forge.example","configured":false}]"""
+    rig.host.onCall(list) {
+      if ("cursors" in it.payload) page(entry.replace("12", "14"), providers = providers)
+      else page(entry, """{"garden":"next"}""", providers)
+    }
+    show()
+    rig.waitFor("Load more")
+    compose.onNodeWithText("Laptop · forge.example unavailable").assertExists()
+    compose.onNodeWithText("#12").assertExists()
+    click("Load more")
+    rig.waitFor("#14")
+    compose.onNodeWithText("Load more").assertDoesNotExist()
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun exactRepositoryScopeIncludesHostAndPreservesIndependentSearch() {
+    val tools = entry.replace("garden/mobile", "garden/mobile-tools").replace("Improve search results", "Search tools")
+    val mirror = entry.replace("github.com", "forge.example").replace("Improve search results", "Search mirror")
+    rig.host.onCall(list) { page("$entry,$tools,$mirror") }
+    show()
+    rig.waitFor("Improve search results")
+    compose.onNodeWithContentDescription("Filter by repository").performClick()
+    compose.onNodeWithText("github.com/garden/mobile").assertIsDisplayed().performClick()
+    compose.onNodeWithContentDescription("Clear repository filter").assertIsDisplayed()
+    compose.onNodeWithText("Improve search results").assertExists()
+    compose.onNodeWithText("Search tools").assertDoesNotExist()
+    compose.onNodeWithText("Search mirror").assertDoesNotExist()
+    compose.onNode(hasSetTextAction()).performTextInput("mirror")
+    compose.onNodeWithText("No matches").assertExists()
+    compose.onNodeWithContentDescription("Clear repository filter").performClick()
+    compose.onNodeWithText("Search mirror").assertExists()
+    compose.onNodeWithText("Improve search results").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Clear search").performClick()
+    scroll("Search tools")
+    assertEquals(1, rig.host.requestsFor(list).size)
+  }
+
+  @Test fun threadedAndStandaloneCommentsAppearOnceEvenAfterLoadingReplies() {
+    details()
+    rig.host.onCall("pullRequests.activity") {
+      success("""{"comments":[{"id":"1","body":"Standalone"},{"id":"2","body":"Inline"},{"id":"3","body":"Reply"}],
+        "commentCount":3,"commentsTruncated":false,"commits":[],"reviewThreads":[{"id":"inline","path":"Search.kt",
+        "line":7,"comments":[{"id":"2","body":"Inline"}],"commentCount":2,"nextCommentsCursor":"more"}]}""")
+    }
+    show(comments = ThreadComments { _, _, _ ->
+      val page = PullRequestCodec.activity("""{"comments":[{"id":"3","body":"Reply"}],"commentCount":1,
+        "commentsTruncated":false,"reviewThreads":[],"commits":[]}""")
+      CommentPage(page.comments, null)
+    })
+    open()
+    click("Discussion")
+    rig.waitFor("Inline")
+    rig.waitFor("Standalone")
+    rig.waitFor("Reply")
+    fun heading() = compose.onNodeWithText("Search.kt:7 · Unresolved").fetchSemanticsNode().boundsInRoot
+    assertTrue(compose.onNodeWithText("Inline").fetchSemanticsNode().boundsInRoot.top >= heading().bottom)
+    click("Load more replies")
+    rig.waitFor { !rig.shows("Load more replies") && rig.shows("Reply") }
+    listOf("Standalone", "Inline", "Reply").forEach { compose.onAllNodesWithText(it).assertCountEquals(1) }
+    assertTrue(compose.onNodeWithText("Reply").fetchSemanticsNode().boundsInRoot.top >= heading().bottom)
+  }
+
+  @Test fun mergedChecksMoveThePullRequestOutOfOpenOnBack() {
+    details()
+    rig.host.onCall("pullRequests.checks") { success("""{"state":"merged","checks":[]}""") }
+    show()
+    open()
+    scroll("Android build")
+    compose.onNodeWithContentDescription("Refresh checks").performClick()
+    rig.waitFor("No checks reported")
+    compose.onNodeWithContentDescription("Back").performClick()
+    compose.onNodeWithText("Improve search results").assertDoesNotExist()
+    filter("Merged")
+    compose.onNodeWithText("Improve search results").assertExists()
+    filter("Needs review")
+    compose.onNodeWithText("Improve search results").assertDoesNotExist()
+  }
+
+  @Test fun missingCommentsDoNotCountAsAnEmptyDiscussion() {
+    details()
+    rig.host.onCall("pullRequests.activity") {
+      success("""{"comments":[],"commentCount":1,"commentsTruncated":false,"commits":[],"reviewThreads":[]}""")
+    }
+    show()
+    open()
+    click("Discussion")
+    rig.waitFor("Some comments weren’t returned by this computer.")
+    compose.onNodeWithText("No discussion yet").assertDoesNotExist()
+  }
+
+  @Test fun refreshCancelsAnOutstandingReplyRead() {
+    details()
+    val cancelled = CompletableDeferred<Unit>()
+    show(comments = ThreadComments { _, _, _ ->
+      try {
+        awaitCancellation()
+      } finally {
+        cancelled.complete(Unit)
+      }
+    })
+    open()
+    click("Discussion")
+    rig.waitFor("Load more replies")
+    click("Load more replies")
+    rig.waitFor("Loading replies…")
+    compose.onNodeWithContentDescription("Refresh pull request").performClick()
+    rig.waitFor { rig.host.requestsFor("pullRequests.activity").size == 2 && rig.shows("Ready for review") }
+    assertTrue(cancelled.isCompleted)
+    compose.onNodeWithText("Load more replies").assertExists()
   }
 
   private fun details(supportsDiff: Boolean = true) {
@@ -233,7 +358,12 @@ class PullsScreenTest {
     compose.onNodeWithText("Load file").assertDoesNotExist()
     click("Next files")
     rig.waitFor("File withheld")
-    click("Load file")
+    val header = compose.onNodeWithText("Search.kt")
+    header.assert(hasStateDescription("Expanded")).performClick()
+    header.assert(hasStateDescription("Collapsed"))
+    compose.onNodeWithText("Load file").assertDoesNotExist()
+    header.performClick()
+    compose.onNodeWithContentDescription("Load file Search.kt").performClick()
     rig.waitFor { compose.onAllNodesWithContentDescription("New line 1").fetchSemanticsNodes().isNotEmpty() }
     assertEquals(listOf(null, "page2", null), calls.map { it.cursor })
     assertEquals(listOf(null, null, "Search.kt"), calls.map { it.path })

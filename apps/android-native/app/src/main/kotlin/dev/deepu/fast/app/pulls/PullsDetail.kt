@@ -34,11 +34,16 @@ internal fun PullsDetail(
   var tab by remember { mutableStateOf(Tab.Overview) }
   val overview = rememberLazyListState()
   val discussion = rememberLazyListState()
-  val replies = remember(view.activity) { Replies() }
+  var replies by remember { mutableStateOf(Replies()) }
+  val linked = remember(view.threads) { view.linkedThreads }
+  val titles = remember(view.threads) { view.threads.associate { it.ref to it.title } }
   val files = remember(detail?.entry?.ref) { FilePages() }
   BackHandler(onBack = store::dismiss)
   AppBar("${ref.key.repository} #${ref.key.number}", host, store::dismiss) {
-    IconButton(Glyphs.Refresh, "Refresh pull request", { store.select(ref) })
+    IconButton(Glyphs.Refresh, "Refresh pull request", {
+      replies = Replies()
+      store.select(ref)
+    })
   }
   PillRow {
     Tab.entries.forEach { option -> Pill(option.name, tab == option) { tab = option } }
@@ -51,7 +56,7 @@ internal fun PullsDetail(
       section(view, Detail, "Overview")
       if (detail != null) {
         val entry = detail.entry
-        item {
+        item("overview") {
           GroupedCard {
             PullHeader(entry, host ?: ref.environment.value, remember(detail.checks) { detail.checks.summary }, false)
             GroupedDivider()
@@ -66,14 +71,12 @@ internal fun PullsDetail(
         }
       }
       section(view, Threads, "Linked threads")
-      val linked = view.linkedThreads
       if (linked.isNotEmpty()) {
-        val titles = view.threads.associate { it.ref to it.title }
-        item { Heading("Linked threads") }
-        items(linked) { thread -> GroupedCard { ThreadLink(thread, titles[thread], open) } }
+        item("linked") { Heading("Linked threads") }
+        items(linked, key = { "thread:${it.environmentId.value}:${it.threadId.value}" }) { thread -> GroupedCard { ThreadLink(thread, titles[thread], open) } }
       }
       section(view, Activity, "Reviews")
-      if (detail != null || view.activity != null) item {
+      if (detail != null || view.activity != null) item("reviews") {
         GroupedCard(header = "Reviews") {
           Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             detail?.entry?.reviewDecision?.let { Txt(it.words(), Fast.type.bodyMedium, Fast.colors.foreground) }
@@ -89,15 +92,15 @@ internal fun PullsDetail(
         }
       }
       if (detail != null) {
-        item {
+        item("checks") {
           Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Txt("Checks", Fast.type.bodyBold, Fast.colors.foreground, Modifier.weight(1f))
             IconButton(Glyphs.Refresh, "Refresh checks", store::refreshChecks, enabled = Checks !in view.loading)
           }
         }
         section(view, Checks, "Checks")
-        if (detail.checks.checks.isEmpty()) item { Txt("No checks reported", Fast.type.footnote, Fast.colors.foregroundMuted) }
-        items(detail.checks.checks) { check ->
+        if (detail.checks.checks.isEmpty()) item("no-checks") { Txt("No checks reported", Fast.type.footnote, Fast.colors.foregroundMuted) }
+        itemsIndexed(detail.checks.checks, key = { index, check -> "check:$index:${check.name}" }) { _, check ->
           GroupedCard {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
               Txt(check.name, Fast.type.bodyMedium, Fast.colors.foreground)
@@ -108,14 +111,14 @@ internal fun PullsDetail(
         }
       }
     }
-    Tab.Discussion -> Discussion(view, discussion, replies, comments)
+    Tab.Discussion -> key(replies) { Discussion(view, discussion, replies, comments) }
     Tab.Files -> PullFiles(store, view, files)
   }
 }
 
 internal fun LazyListScope.section(view: PullRequestView, section: PullRequestSection, title: String) {
-  if (section in view.loading) item { SteppedShimmer("Loading ${title.lowercase()}…", Fast.type.footnote) }
-  view.problems[section]?.let { issue -> item { Banner("$title · ${issue.words()}") } }
+  if (section in view.loading) item("loading:$section") { SteppedShimmer("Loading ${title.lowercase()}…", Fast.type.footnote) }
+  view.problems[section]?.let { issue -> item("error:$section") { Banner("$title · ${issue.words()}") } }
 }
 
 @Composable

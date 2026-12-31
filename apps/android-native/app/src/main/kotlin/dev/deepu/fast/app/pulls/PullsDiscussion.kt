@@ -47,30 +47,39 @@ internal class Replies {
 @Composable
 internal fun Discussion(view: PullRequestView, list: LazyListState, replies: Replies, transport: ThreadComments?) {
   val scope = rememberCoroutineScope()
+  val activity = view.activity
+  val threads = remember(activity) { activity?.let { it.overviewThreads + it.reviewThreads }.orEmpty() }
+  val pages = replies.pages.toMap()
+  val standalone = remember(activity, pages) {
+    val threaded = buildSet {
+      for (thread in threads) {
+        (pages[thread.id]?.comments ?: thread.comments).mapTo(this) { it.id }
+      }
+    }
+    activity?.comments.orEmpty().filterNot { it.id in threaded }.distinctBy { it.id }
+  }
   LazyColumn(
     state = list, contentPadding = PaddingValues(Fast.space.gutter),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     section(view, PullRequestSection.Activity, "Discussion")
-    val activity = view.activity ?: return@LazyColumn
-    val threads = activity.overviewThreads + activity.reviewThreads
-    if (activity.commentsTruncated || activity.commentCount > activity.comments.size) {
-      item { Banner("Some comments weren’t returned by this computer.") }
+    if (activity == null) return@LazyColumn
+    val incomplete = activity.commentsTruncated || activity.commentCount > activity.comments.size
+    if (incomplete) item("missing-comments") { Banner("Some comments weren’t returned by this computer.") }
+    if (activity.reviewThreadsTruncated) item("missing-threads") { Banner("Some review threads aren’t shown.") }
+    if (standalone.isEmpty() && threads.isEmpty() && !incomplete && !activity.reviewThreadsTruncated) {
+      item("empty") { EmptyState("No discussion yet", "Comments and reviews will appear here.", Modifier.fillMaxWidth()) }
     }
-    if (activity.reviewThreadsTruncated) item { Banner("Some review threads aren’t shown.") }
-    if (activity.comments.isEmpty() && threads.isEmpty() && !activity.commentsTruncated && !activity.reviewThreadsTruncated) {
-      item { EmptyState("No discussion yet", "Comments and reviews will appear here.", Modifier.fillMaxWidth()) }
-    }
-    items(minOf(replies.visible, activity.comments.size)) { Comment(activity.comments[it]) }
-    if (replies.visible < activity.comments.size) item {
+    items(minOf(replies.visible, standalone.size), key = { "comment:${standalone[it].id}" }) { Comment(standalone[it]) }
+    if (replies.visible < standalone.size) item("more-comments") {
       FastButton("Load more comments", ButtonTone.Secondary, { replies.visible += 20 }, Modifier.fillMaxWidth())
     }
     threads.forEach { thread ->
-      val page = replies.pages[thread.id] ?: CommentPage(thread.comments, thread.nextCommentsCursor)
-      item { Heading(thread.heading()) }
-      items(page.comments) { Comment(it) }
+      val page = pages[thread.id] ?: CommentPage(thread.comments, thread.nextCommentsCursor)
+      item("thread:${thread.id}") { Heading(thread.heading()) }
+      items(page.comments, key = { "reply:${thread.id}:${it.id}" }) { Comment(it) }
       if (page.nextCursor != null && transport != null) {
-        item {
+        item("more:${thread.id}") {
           if (replies.failed[thread.id] == true) Banner("Couldn’t load replies. Try again.")
           val busy = replies.loading[thread.id] == true
           FastButton(if (busy) "Loading replies…" else "Load more replies", ButtonTone.Secondary, {
@@ -78,7 +87,7 @@ internal fun Discussion(view: PullRequestView, list: LazyListState, replies: Rep
           }, Modifier.fillMaxWidth(), !busy)
         }
       } else if (page.comments.size < thread.commentCount || page.nextCursor != null) {
-        item { Banner("Some replies aren’t shown.") }
+        item("hidden:${thread.id}") { Banner("Some replies aren’t shown.") }
       }
     }
   }
