@@ -42,7 +42,7 @@ private fun JsonReader.person(candidate: Boolean = false): Assignee {
     }
   }
   val actor = PullRequestActor(login ?: fail("missing login"), name, avatar, bot)
-  return Assignee(if (candidate) identifier ?: fail("missing assignee id") else actor.login, actor)
+  return Assignee(identifier ?: if (candidate) fail("missing assignee id") else actor.login, actor)
 }
 
 private fun JsonReader.actor() = if (readNull()) null else person().actor
@@ -95,7 +95,7 @@ private class Summary {
   var updated = Timestamp.None
   var closed = Timestamp.None
   var labels: List<PullRequestLabel>? = null
-  var assignees: List<PullRequestActor>? = null
+  var assignees: List<Assignee>? = null
   var count: Int? = null
 
   fun read(r: JsonReader, field: String) = with(r) {
@@ -115,7 +115,7 @@ private class Summary {
       "updatedAt" -> updated = readTimestamp()
       "closedAt" -> closed = readTimestamp()
       "labels" -> labels = items(512) { label() }
-      "assignees" -> assignees = items(256) { person().actor }
+      "assignees" -> assignees = items(256) { person() }
       "commentCount" -> count = readIndex()
       else -> skipValue()
     }

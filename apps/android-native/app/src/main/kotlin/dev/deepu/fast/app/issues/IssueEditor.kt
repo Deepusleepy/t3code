@@ -79,7 +79,7 @@ private fun ColumnScope.TextEditor(edit: Boolean, detail: IssueDetail, saving: B
 @Composable
 private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: IssueView, store: IssuesStore) {
   val entry = detail.entry
-  val current = remember { entry.assignees.map { Assignee(it.login, it) } }
+  var current by remember { mutableStateOf(entry.assignees) }
   var assignees by remember { mutableStateOf(current) }
   var labels by remember { mutableStateOf(entry.labels) }
   var query by remember { mutableStateOf("") }
@@ -87,8 +87,16 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
   val loading = IssueSection.Candidates in view.loading
   LaunchedEffect(candidates) {
     if (people && candidates != null) {
-      val byLogin = candidates.assignees.associateBy { it.actor.login.lowercase() }
-      assignees = assignees.map { byLogin[it.actor.login.lowercase()] ?: it }
+      val byId = candidates.assignees.associateBy { it.id }
+      val byLogin = candidates.assignees.groupBy { it.actor.login.lowercase() }
+      fun resolve(person: Assignee): Assignee {
+        byId[person.id]?.let { return it }
+        val login = person.actor.login
+        if (person.id != login || view.ref.scope.tracker == "jira" && login == person.actor.name?.trim()) return person
+        return byLogin[login.lowercase()]?.singleOrNull() ?: person
+      }
+      current = current.map(::resolve)
+      assignees = assignees.map(::resolve)
     }
   }
   val saving = view.busy || view.unconfirmed
@@ -107,9 +115,9 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
     FastButton("Try again", ButtonTone.Secondary, { store.candidates(query) }, Modifier.fillMaxWidth())
   }
   if (candidates != null) {
-    val users = remember(candidates, assignees, query, view.candidateQuery) {
+    val users = remember(candidates, assignees, current, query, view.candidateQuery) {
       val matches = if (searchable && view.candidateQuery == query) candidates.assignees.mapTo(mutableSetOf()) { it.id } else emptySet()
-      (candidates.assignees + assignees + current).distinctBy { it.actor.login.lowercase() }
+      (candidates.assignees + assignees + current).distinctBy { it.id }
         .filter { it.actor.login.contains(query, true) || it.actor.name?.contains(query, true) == true || it.id in matches }
     }
     val options = remember(candidates, query) {
@@ -117,12 +125,12 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
     }
     LazyColumn(Modifier.weight(1f, fill = false)) {
       if (people) {
-        items(users, key = { "person:${it.actor.login}" }, contentType = { "person" }) { user ->
-          val selected = assignees.any { it.actor.login.equals(user.actor.login, true) }
+        items(users, key = { "person:${it.id}" }, contentType = { "person" }) { user ->
+          val selected = assignees.any { it.id == user.id }
           val single = view.ref.singleAssignee
           FastMenuItem("@${user.actor.login}", selected, !saving && (single || selected || assignees.size < 25)) {
             assignees = when {
-              selected -> assignees.filterNot { it.actor.login.equals(user.actor.login, true) }
+              selected -> assignees.filterNot { it.id == user.id }
               single -> listOf(user)
               else -> assignees + user
             }
@@ -140,7 +148,7 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
       if (candidates.truncated) item("truncated", "notice") { Notice("Some choices aren’t shown.") }
     }
   }
-  val changed = if (people) assignees.map { it.actor.login }.toSet() != current.map { it.actor.login }.toSet()
+  val changed = if (people) assignees.map { it.id }.toSet() != current.map { it.id }.toSet()
     else labels.map { it.name }.toSet() != entry.labels.map { it.name }.toSet()
   FastButton("Save changes", ButtonTone.Primary, {
     store.submit(if (people) IssueChange.Assign(assignees) else IssueChange.Labels(labels))

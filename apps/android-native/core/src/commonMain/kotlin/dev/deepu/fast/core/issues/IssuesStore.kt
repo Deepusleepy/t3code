@@ -51,6 +51,7 @@ class IssuesStore(
 ) {
   private val model = MutableStateFlow(IssuesState())
   val state = model.asStateFlow()
+  val projects = transport.projects
   private var hosts = emptyMap<EnvironmentId, IssuesHost>()
   private val lists = mutableMapOf<EnvironmentId, Job>()
   private val sections = mutableMapOf<IssueSection, Job>()
@@ -238,7 +239,8 @@ class IssuesStore(
   private fun reconcile(entry: IssueEntry, mutation: IssueChange? = null) {
     val ref = entry.ref
     val involvement = state.value.involvement
-    for (held in state.value.sources) {
+    val sources = state.value.sources
+    for (held in sources) {
       if (mutation == null && held.environment != ref.environment) continue
       if (held.page.entries.none { it.ref.identity == ref.identity }) continue
       val entries = held.page.entries.mapNotNull { old ->
@@ -251,8 +253,13 @@ class IssuesStore(
         }
       }
       source(held.environment) { it.copy(page = it.page.copy(entries = entries)) }
-      if (mutation != null && held.online && involvement != Involvement.All) {
-        hosts[held.environment]?.let { load(it, refresh = true) }
+    }
+    if (mutation != null) {
+      for (source in sources) {
+        val host = hosts[source.environment] ?: continue
+        if (host.online && (source.environment == ref.environment || source.page.covers(ref.scope.canonical))) {
+          load(host, refresh = true)
+        }
       }
     }
   }
@@ -303,6 +310,11 @@ class IssuesStore(
   }
 }
 
+private fun IssuePage.covers(scope: IssueScope) =
+  trackers.any { it.tracker == scope.tracker && it.host.equals(scope.host, true) } ||
+    scopes.values.any { bindings -> bindings.any { it.canonical == scope } } ||
+    entries.any { it.ref.scope.canonical == scope }
+
 private fun IssuePage.merge(previous: IssuePage?, more: Boolean): IssuePage {
   if (previous == null) return this
   val failed = errors.mapTo(mutableSetOf()) { it.projectId }
@@ -323,7 +335,7 @@ private fun IssuePage.merge(previous: IssuePage?, more: Boolean): IssuePage {
 private fun IssueEntry.preview(change: IssueChange) = when (change) {
   is IssueChange.Move -> copy(state = change.state)
   is IssueChange.Edit -> copy(title = change.title.trim())
-  is IssueChange.Assign -> copy(assignees = change.people.map { it.actor })
+  is IssueChange.Assign -> copy(assignees = change.people)
   is IssueChange.Labels -> copy(labels = change.labels)
   is IssueChange.Comment -> copy(commentCount = commentCount + 1)
 }

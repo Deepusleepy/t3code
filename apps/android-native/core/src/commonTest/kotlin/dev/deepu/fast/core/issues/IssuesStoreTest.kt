@@ -3,10 +3,13 @@ package dev.deepu.fast.core.issues
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.facts.ProjectFacts
+import dev.deepu.fast.core.pulls.PullRequestActor
 import dev.deepu.fast.core.pulls.PullRequestLabel
 import dev.deepu.fast.core.wire.WireFault
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 import kotlin.test.*
@@ -29,11 +32,12 @@ private const val detail = """{$summary,"body":"  code","writable":true,"viewer"
   "viewerPermissions":{"assignees":true,"labels":true,"edit":true,"comment":true,"setState":true},
   "comments":[$comment],"commentsCursor":"older","events":[{"id":"c","kind":"renamed","detail":"Fix search",
   "actor":null,"createdAt":"2026-02-01T00:00:00Z"}],"linkedPullRequests":[$pull]}"""
-private fun page(rows: String = "{$summary}", next: String = "{}", errors: String = "") =
-  """{"entries":[$rows],"nextCursors":$next,"viewers":{},"errors":[$errors],"trackers":[]}"""
+private fun page(rows: String = "{$summary}", next: String = "{}", errors: String = "", scopes: String = "", trackers: String = "") =
+  """{"entries":[$rows],"nextCursors":$next,"viewers":{},"errors":[$errors],"scopes":[$scopes],"trackers":[$trackers]}"""
 
 private class Client(vararg hosts: IssuesHost) : IssuesTransport {
   override val hosts = MutableStateFlow(hosts.toList())
+  override val projects = flowOf(emptyMap<EnvironmentId, List<ProjectFacts>>())
   val calls = mutableListOf<Pair<String, JsonObject>>()
   var list: suspend (Owner, JsonObject) -> String = { _, _ -> page() }
   var read: suspend () -> String = { detail }
@@ -80,6 +84,37 @@ class IssuesStoreTest {
     val ref = rows.single { "/beta/" in it.entry.url }.entry.ref
     assertEquals(studio.owner.env, ref.environment)
     assertFailsWith<WireFault> { IssueCodec.detail(ref, detail.replace(summary, first)) }
+  }
+
+  @Test fun reassignmentReachesComputersWithEmptyAssignedLists() = runTest {
+    val trackerOnly = IssuesHost(Owner(EnvironmentId("desktop"), 3), true, true)
+    val unrelated = IssuesHost(Owner(EnvironmentId("other"), 4), true, true)
+    val client = Client(laptop, studio, trackerOnly, unrelated)
+    val refreshed = mutableSetOf<Owner>()
+    val scope = """{"projectId":"web","tracker":"github","host":"github.com","scope":"Garden/Mobile"}"""
+    val tracker = """{"tracker":"github","host":"GitHub.com","configured":true}"""
+    client.list = { owner, request ->
+      if (request["refresh"] == JsonPrimitive(true)) {
+        refreshed += owner
+        if (owner == studio.owner) page().replace("sam", "jo") else page("")
+      } else when (owner) {
+        laptop.owner -> page()
+        studio.owner -> page("", scopes = scope)
+        trackerOnly.owner -> page("", trackers = tracker)
+        else -> page("", trackers = tracker.replace("GitHub.com", "other.org"))
+      }
+    }
+    val store = store(client)
+    store.involvement(Involvement.Assigned)
+    store.open()
+    runCurrent()
+    assertEquals(target, store.state.value.rows().single().entry.ref)
+    store.select(target)
+    runCurrent()
+    store.submit(IssueChange.Assign(listOf(Assignee("jo", PullRequestActor("jo")))))
+    runCurrent()
+    assertEquals(setOf(laptop.owner, studio.owner, trackerOnly.owner), refreshed)
+    assertEquals(studio.owner.env, store.state.value.rows().single().entry.ref.environment)
   }
 
   @Test fun unassigningRefreshesEveryComputerHoldingTheIssue() = runTest {
@@ -215,10 +250,9 @@ class IssuesStoreTest {
 
   @Test fun capsPagesAndResolvesOptionalHostFromTheTracker() {
     val rows = (1..501).joinToString(",") { "{$summary}".replace("\"7\"", JsonPrimitive(it.toString()).toString()) }
-    val text = page(rows, """{"github.com garden/mobile":"cursor"}""").replace(
-      """"trackers":[]""",
-      """"scopes":[{"projectId":"p","tracker":"github","scope":"garden/mobile"}],
-        "trackers":[{"tracker":"github","host":"github.com","configured":true,"detail":null}]""",
+    val text = page(rows, """{"github.com garden/mobile":"cursor"}""",
+      scopes = """{"projectId":"p","tracker":"github","scope":"garden/mobile"}""",
+      trackers = """{"tracker":"github","host":"github.com","configured":true,"detail":null}""",
     )
     val result = IssueCodec.list(env, text)
     assertEquals(500, result.entries.size)

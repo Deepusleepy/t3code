@@ -73,7 +73,7 @@ fun IssueDetailScreen(
             GroupedRow(title, onClick = action(Editor.State, "setState"))
             GroupedDivider()
           }
-          GroupedRow("Assignees", subtitle = entry.assignees.joinToString { "@${it.login}" }.ifEmpty { "Unassigned" },
+          GroupedRow("Assignees", subtitle = entry.assignees.joinToString { "@${it.actor.login}" }.ifEmpty { "Unassigned" },
             onClick = action(Editor.Assignees, "assignees"))
           GroupedDivider()
           GroupedRow("Labels", subtitle = entry.labels.joinToString { it.name }.ifEmpty { "No labels" },

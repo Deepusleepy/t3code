@@ -65,7 +65,7 @@ class IssuesScreenTest {
       answer("""{"comments":[{"id":"old","body":"First report","createdAt":"2026-01-01T00:00:00Z"}],"nextCursor":null}""")
     }
     rig.host.onCall("issues.candidates") {
-      answer("""{"assignees":[{"login":"jo","id":"user-1"},{"login":"sara","id":"user-2"}],"labels":[{"name":"feature","color":null}],"truncated":false}""")
+      answer("""{"assignees":[{"login":"JO","id":"user-1"},{"login":"sara","id":"user-2"}],"labels":[{"name":"feature","color":null}],"truncated":false}""")
     }
     rig.host.onCall("issues.update") {
       it.payload["title"]?.let { value -> entry = entry.replace(title, value.jsonPrimitive.content) }
@@ -99,6 +99,48 @@ class IssuesScreenTest {
     click(title)
     rig.waitFor("Edit issue")
     rig.waitFor { rig.shows("Returning to a project", true) }
+  }
+
+  @Test fun pickerIncludesShellProjectsMissingFromTheIssueList() {
+    show()
+    button("Filter by project or computer").performClick()
+    compose.onNodeWithText("Mobile").assertExists()
+    click("Android app")
+    compose.onNodeWithText("No matches").assertExists()
+    button("Clear project filter").performClick()
+    compose.onNodeWithText(title).assertExists()
+  }
+
+  @Test fun jiraDisplayNameInTheLoginFieldDoesNotSelectAnotherAccount() {
+    entry = entry.replace(""""tracker":"github"""", """"tracker":"jira"""")
+      .replace("""{"login":"jo"}""", """{"login":"Jo Lee","name":"Jo Lee"}""")
+    show()
+    rig.host.onCall("issues.candidates") {
+      answer("""{"assignees":[{"login":"JO LEE","name":"JO LEE","id":"other"}],"labels":[],"truncated":false}""")
+    }
+    openDetail()
+    click("Assignees")
+    rig.waitFor("@JO LEE")
+    compose.onNode(hasText("@JO LEE") and isSelectable()).assertIsNotSelected()
+    compose.onNode(hasText("@Jo Lee") and isSelectable()).assertIsSelected()
+  }
+
+  @Test fun sameNamedAssigneesKeepTheirExactAccountIds() {
+    entry = entry.replace("""{"login":"jo"}""", """{"login":"jo","name":"Jo Lee","id":"original"}""")
+    show()
+    rig.host.onCall("issues.candidates") {
+      answer("""{"assignees":[{"login":"renamed","name":"Jo Lee","id":"original"},
+        {"login":"jo","name":"Jo Lee","id":"other"},{"login":"sara","id":"new"}],"labels":[],"truncated":false}""")
+    }
+    openDetail()
+    click("Assignees")
+    rig.waitFor("@sara")
+    compose.onNode(hasText("@renamed") and isSelectable()).assertIsSelected()
+    compose.onNode(hasText("@jo") and isSelectable()).assertIsNotSelected()
+    click("@sara")
+    click("Save changes")
+    rig.waitFor { rig.host.requestsFor("issues.update").isNotEmpty() }
+    assertEquals("""["original","new"]""", rig.host.requestsFor("issues.update").single().payload["assignees"].toString())
   }
 
   @Test fun projectSelectionIncludesAllBindingsButExcludesOtherProjectsOnTheSameRepo() {

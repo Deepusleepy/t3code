@@ -41,7 +41,7 @@ data class IssueEntry(
   val createdAt: Timestamp,
   val updatedAt: Timestamp,
   val closedAt: Timestamp,
-  val assignees: List<PullRequestActor>,
+  val assignees: List<Assignee>,
   val labels: List<PullRequestLabel>,
   val commentCount: Int,
 )
@@ -96,7 +96,7 @@ internal fun List<IssueSource>.aggregate(filter: IssueFilter): List<IssueRow> {
 
 private fun IssueEntry.matches(query: String) =
   listOfNotNull(title, displayKey, ref.key, projectTitle, ref.scope.host, ref.scope.scope, author?.login).any { it.contains(query, true) } ||
-    assignees.any { it.login.contains(query, true) } || labels.any { it.name.contains(query, true) }
+    assignees.any { it.actor.login.contains(query, true) } || labels.any { it.name.contains(query, true) }
 
 sealed interface IssueActivity {
   val id: String

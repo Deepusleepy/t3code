@@ -66,7 +66,7 @@ fun IssuesScreen(
         filter = next
         list.requestScrollToItem(0)
       }
-      IssueFilters(active, state, computers, store::refresh, ::choose) {
+      IssueFilters(active, state, computers, store, ::choose) {
         store.involvement(it)
         list.requestScrollToItem(0)
       }
@@ -133,7 +133,7 @@ fun IssuesScreen(
 
 @Composable
 private fun IssueFilters(
-  filter: IssueFilter, state: IssuesState, computers: List<EnvironmentModel>, refresh: () -> Unit,
+  filter: IssueFilter, state: IssuesState, computers: List<EnvironmentModel>, store: IssuesStore,
   choose: (IssueFilter) -> Unit, involvement: (Involvement) -> Unit,
 ) {
   var projects by remember { mutableStateOf(false) }
@@ -141,7 +141,7 @@ private fun IssueFilters(
   val computer = computers.find { it.id == filter.computer }?.label ?: "All computers"
   AppBar("Issues", computer, null) {
     IconButton(Glyphs.Filters, "Filter by project or computer", { projects = true })
-    IconButton(Glyphs.Refresh, "Refresh issues", refresh)
+    IconButton(Glyphs.Refresh, "Refresh issues", store::refresh)
   }
   Row(Modifier.padding(horizontal = Fast.space.gutter, vertical = 6.dp).background(Fast.colors.groupedCard, Fast.radius.fieldShape),
     verticalAlignment = Alignment.CenterVertically) {
@@ -152,8 +152,12 @@ private fun IssueFilters(
   val pages = remember(state.sources, filter.computer) {
     state.sources.filter { filter.computer == null || it.environment == filter.computer }.map { it.page }
   }
-  val titles = remember(pages) {
+  val shellProjects by store.projects.collectAsState(emptyMap())
+  val titles = remember(pages, shellProjects, filter.computer) {
     val names = buildMap<ProjectId, String> {
+      for ((env, projects) in shellProjects) {
+        if (filter.computer == null || filter.computer == env) projects.forEach { put(it.id, it.title) }
+      }
       for (page in pages) {
         page.scopes.keys.forEach { putIfAbsent(it, it.value) }
         page.errors.forEach { put(it.projectId, it.projectTitle) }
