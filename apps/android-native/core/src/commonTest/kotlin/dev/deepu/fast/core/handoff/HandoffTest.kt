@@ -36,36 +36,171 @@ class HandoffTest {
     ProjectId(id), id, path, RawJson("""{"canonicalKey":"org/repo","rootPath":"$root"}"""), Timestamp(1), Timestamp.None,
   )
 
-  private inner class Host : HandoffHost {
-    override val ref = here
+  private inner class Host(override val ref: ThreadRef = here) : HandoffHost {
     var online = true
     var busy = false
     var status = idle
     var offer = options
     var result: Outcome<String> = Outcome.Ok(moved)
+    var cancelFailure: Outcome<Nothing>? = null
+    var statusFailure: Outcome<Nothing>? = null
+    var mayAdopt = true
+    val adoptions = mutableListOf<ThreadRef>()
     var pause: CompletableDeferred<Unit>? = null
     val requests = mutableListOf<Pair<String, String>>()
 
     override fun blocked() = if (busy) "Running" else null
-    override fun targets(options: HandoffOptions) = options.options.map { it.target(source, options.scratch, online, projects, null) }
-    override fun available(target: HandoffTarget, folder: HandoffFolder?) = online
+    override fun targets(options: List<HandoffOption>) = options.map { it.target(source, if (online) projects else emptyList(), null) }
+    override fun available(target: HandoffTarget, folder: HandoffFolder) = folder.fromPeer || online
+
+    override suspend fun adopt(destination: ThreadRef): Outcome<Unit> {
+      adoptions += destination
+      return call(HandoffCodec.adopt, destination.threadId) { mayAdopt }
+    }
 
     override suspend fun <P, R> call(rpc: Rpc<P, R>, input: P, allowed: () -> Boolean): Outcome<R> {
       if (!allowed()) return Outcome.NotPermitted
       requests += rpc.tag to rpc.encode(input)
       val payload = when (rpc.tag) {
-        "orchestration.getThreadProjection" -> status.also { pause?.await() }
+        "orchestration.getThreadProjection" -> {
+          statusFailure?.let { return it }
+          status.also { pause?.await() }
+        }
         "threadHandoff.options" -> offer
         "threadHandoff.start" -> when (val reply = result) {
           is Outcome.Ok -> reply.value
           Outcome.Unconfirmed -> return Outcome.Unconfirmed
+          is Outcome.Refused -> return reply
           else -> error("Unexpected result")
         }
-        "threadHandoff.cancel" -> "{}"
+        "threadHandoff.cancel" -> {
+          cancelFailure?.let { return it }
+          "{}"
+        }
+        "threadHandoff.adopt" -> "{}"
         else -> error(rpc.tag)
       }
       val reader = JsonReader(payload)
       return Outcome.Ok(rpc.read(reader)).also { reader.expectEnd() }
+    }
+  }
+
+  @Test fun successfulDepartureAdoptsTheImportedThread() = runTest {
+    val host = Host()
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    controller.move(there, web)
+    testScheduler.advanceUntilIdle()
+    assertIs<HandoffState.Moved>(controller.state.value)
+    assertEquals(listOf(ThreadRef(there, ThreadId("imported"))), host.adoptions)
+    assertEquals(listOf("""{"threadId":"imported"}"""), host.requests.filter { it.first == "threadHandoff.adopt" }.map { it.second })
+  }
+
+  @Test fun onlyFencedImportsOfferAdoptionAndDenialDoesNotUndoDeparture() = runTest {
+    val imported = ThreadRef(there, ThreadId("thread:import:1"))
+    val host = Host(imported).apply {
+      status = """{"thread":{"id":"thread:import:1","linkOrigin":{"access":"workspace-write"}}}"""
+      mayAdopt = false
+    }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.AwaitingAdoption>(controller.state.value)
+    controller.adopt()
+    testScheduler.runCurrent()
+    assertNotNull(assertIs<HandoffState.AwaitingAdoption>(controller.state.value).error)
+    host.mayAdopt = true
+    host.status = """{"thread":{"id":"thread:import:1","linkOrigin":{"adopted":true}}}"""
+    controller.adopt()
+    controller.adopt()
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Choosing>(controller.state.value)
+    assertEquals(1, host.requests.count { it.first == "threadHandoff.adopt" })
+    assertTrue(host.adoptions.all { it == imported })
+
+    val sourceHost = Host().apply { mayAdopt = false }
+    val move = HandoffController(this, sourceHost)
+    testScheduler.runCurrent()
+    move.move(there, web)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Moved>(move.state.value)
+    assertFalse(sourceHost.requests.any { it.first == "threadHandoff.adopt" })
+  }
+
+  @Test fun lostImportAcknowledgementResumesConfirmationWithoutStartingAgain() = runTest {
+    val host = Host().apply { result = Outcome.Refused("ThreadHandoffError", "Import not confirmed") }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    host.status = projection(departing)
+    controller.move(there, web)
+    testScheduler.runCurrent()
+    assertTrue(assertIs<HandoffState.Departing>(controller.state.value).confirming)
+    host.status = projection(moved)
+    testScheduler.advanceUntilIdle()
+    assertEquals(listOf(assertIs<HandoffState.Moved>(controller.state.value).destination), host.adoptions)
+    assertEquals(1, host.requests.count { it.first == "threadHandoff.start" })
+  }
+
+  @Test fun refreshReplacesThePollWithoutAdoptingAnotherMove() = runTest {
+    val host = Host().apply { result = Outcome.Ok(pending) }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    controller.move(there, web)
+    testScheduler.runCurrent()
+    host.status = projection(pending)
+    controller.refresh()
+    testScheduler.runCurrent()
+    host.status = projection(moved.replace("move-1", "move-2"))
+    testScheduler.advanceUntilIdle()
+    assertIs<HandoffState.Moved>(controller.state.value)
+    assertTrue(host.adoptions.isEmpty())
+    assertEquals(3, host.requests.count { it.first == "orchestration.getThreadProjection" })
+  }
+
+  @Test fun cancelRacingDepartureFollowsTheSourceProjection() = runTest {
+    val host = Host().apply {
+      status = projection(pending)
+      cancelFailure = Outcome.Refused("ThreadHandoffError", "No move to cancel")
+    }
+    val controller = HandoffController(backgroundScope, host)
+    testScheduler.runCurrent()
+    host.status = projection(moved)
+    controller.cancel()
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Moved>(controller.state.value)
+  }
+
+  @Test fun refusedDismissalRetainsTheFailedMoveId() = runTest {
+    val host = Host().apply {
+      status = projection(failed)
+      cancelFailure = Outcome.Refused("ThreadHandoffError", "Try again")
+    }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    controller.cancel()
+    testScheduler.runCurrent()
+    assertEquals("move-1", assertIs<HandoffState.Failed>(controller.state.value).id)
+    host.statusFailure = Outcome.Offline
+    controller.cancel()
+    testScheduler.runCurrent()
+    assertEquals("move-1", assertIs<HandoffState.Failed>(controller.state.value).id)
+  }
+
+  @Test fun linkedComputerWithoutADirectSessionKeepsItsResolvedProjectAndChoices() {
+    val option = HandoffCodec.options.read(JsonReader(options)).single()
+    val resolved = option.copy(projectId = web, reason = null, selectionRequired = false, choices = emptyList())
+      .target(source, emptyList(), null)
+    assertNull(resolved.unavailable)
+    assertEquals(web, resolved.suggested)
+    val manual = option.target(source, emptyList(), null)
+    assertNull(manual.unavailable)
+    assertEquals(option.choices, manual.folders)
+  }
+
+  @Test fun ambiguousCheckoutsNeedAnExplicitChoice() {
+    val option = HandoffCodec.options.read(JsonReader(options)).single()
+    val other = project("other", "D:/repo/other")
+    for (folders in listOf(listOf(projects.first(), other), listOf(projects.last(), project("second", "E:/repo/web", "E:/repo")))) {
+      assertNull(option.target(source, folders, null).suggested)
     }
   }
 
@@ -87,14 +222,13 @@ class HandoffTest {
     assertEquals(ThreadRef(there, ThreadId("imported")), assertIs<HandoffState.Moved>(controller.state.value).destination)
   }
 
-  @Test fun rejectsOfflineReadOnlyArchivedAndTitleOnlyMatches() {
-    val option = HandoffCodec.options.read(JsonReader(options)).options.single()
-    assertNotNull(option.target(source, false, false, projects, null).unavailable)
-    assertNotNull(option.copy(selectionRequired = false).target(source, false, true, projects, null).unavailable)
-    assertNotNull(option.copy(environmentId = here.environmentId).target(source, false, true, projects, null).unavailable)
+  @Test fun rejectsReadOnlyArchivedAndTitleOnlyMatches() {
+    val option = HandoffCodec.options.read(JsonReader(options)).single()
+    assertNotNull(option.copy(selectionRequired = false).target(source, projects, null).unavailable)
+    assertNotNull(option.copy(environmentId = here.environmentId).target(source, projects, null).unavailable)
     val archived = projects.last().copy(archivedAt = Timestamp(1))
     val namesake = projects.first().copy(title = source.title, repositoryIdentity = null)
-    val target = option.target(source, false, true, listOf(archived, namesake), null)
+    val target = option.target(source, listOf(archived, namesake), null)
     assertNull(target.suggested)
     assertFalse(target.folders.any { it.id == archived.id })
   }
@@ -167,14 +301,17 @@ class HandoffTest {
     assertEquals(1, host.requests.count { it.first == "threadHandoff.start" })
   }
 
-  @Test fun scratchOmitsProjectAndInvalidTransfersNeverBecomeSuccess() = runTest {
-    val host = Host().apply { offer = """{"scratch":true,"options":[{"environmentId":"target","projectId":null,"reason":null,"label":"Office"}]}""" }
+  @Test fun peerProjectSurvivesAnUnknownScratchFieldAndInvalidTransfersNeverBecomeSuccess() = runTest {
+    val host = Host().apply {
+      online = false
+      offer = """{"scratch":true,"options":[{"environmentId":"target","projectId":"web","reason":null,"label":"Office"}]}"""
+    }
     val controller = HandoffController(this, host)
     testScheduler.runCurrent()
-    controller.move(there, web)
     controller.move(there, null)
+    controller.move(there, web)
     testScheduler.runCurrent()
-    assertEquals("""{"threadId":"chat","environmentId":"target"}""", host.requests.last().second)
+    assertEquals("""{"threadId":"chat","environmentId":"target","projectId":"web"}""", host.requests.single { it.first == "threadHandoff.start" }.second)
     assertFailsWith<WireFault> { HandoffCodec.start.read(JsonReader(pending.replace("pending", "departed"))) }
     assertFailsWith<WireFault> { HandoffCodec.start.read(JsonReader(pending.replace("pending", "unknown"))) }
     assertEquals("""{"threadId":"a\"b","handoffId":"one\\two"}""", HandoffCodec.cancel.encode(CancelMove(ThreadId("a\"b"), "one\\two")))

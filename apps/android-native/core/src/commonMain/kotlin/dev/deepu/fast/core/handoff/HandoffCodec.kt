@@ -9,21 +9,23 @@ import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter.quote
 
 internal object HandoffCodec {
-  val options = Rpc<ThreadId, HandoffOptions>("threadHandoff.options", { thread, out ->
+  private fun writeThread(thread: ThreadId, out: StringBuilder) {
     out.append("{\"threadId\":")
     quote(out, thread.value)
     out.append('}')
-  }) { reader ->
+  }
+
+  val adopt = Rpc("threadHandoff.adopt", ::writeThread) { reader -> reader.fields { reader.skipValue() } }
+
+  val options = Rpc("threadHandoff.options", ::writeThread) { reader ->
     var options: List<HandoffOption>? = null
-    var scratch = false
     reader.fields {
       when (it) {
         "options" -> options = reader.list { option() }
-        "scratch" -> scratch = reader.readBoolean()
         else -> reader.skipValue()
       }
     }
-    HandoffOptions(options ?: reader.fail("Missing options"), scratch)
+    options ?: reader.fail("Missing options")
   }
 
   val start = Rpc<StartMove, Transfer>("threadHandoff.start", { move, out ->
@@ -31,10 +33,8 @@ internal object HandoffCodec {
     quote(out, move.threadId.value)
     out.append(",\"environmentId\":")
     quote(out, move.environmentId.value)
-    move.projectId?.let {
-      out.append(",\"projectId\":")
-      quote(out, it.value)
-    }
+    out.append(",\"projectId\":")
+    quote(out, move.projectId.value)
     out.append('}')
   }) { it.transfer() }
 
@@ -165,8 +165,8 @@ internal object HandoffCodec {
     val moveId = move ?: fail("Missing handoffId")
     val progress = when (state) {
       "pending" -> HandoffState.Pending(moveId, name)
-      "departing" -> HandoffState.Departing(name, confirming)
-      "departed" -> HandoffState.Moved(name, ThreadRef(target, thread ?: fail("Missing destination thread")))
+      "departing" -> HandoffState.Departing(moveId, name, confirming)
+      "departed" -> HandoffState.Moved(moveId, name, ThreadRef(target, thread ?: fail("Missing destination thread")))
       "failed" -> HandoffState.Failed(error ?: fail("Missing lastError"), moveId)
       else -> fail("Unknown handoff state")
     }

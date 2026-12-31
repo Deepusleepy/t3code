@@ -21,18 +21,22 @@ private class LiveHandoff(private val core: Registry?, override val ref: ThreadR
   private val engine = core?.engines?.find { it.owner.env == source }
   private val port = core?.port(source)
 
-  private fun online(id: EnvironmentId) = core?.environments?.value?.any { it.id == id && it.link == LinkStatus.Online } == true
-
-  private fun valid(identity: SessionIdentity) = engine != null && port != null && core?.port(source) === port &&
+  private fun valid(identity: SessionIdentity, requireDetail: Boolean) = engine != null && port != null && core?.port(source) === port &&
     engine.grantLease.isCurrent && engine.mayRead(ref.threadId) && engine.permissions.allows("orchestration:operate") &&
-    engine.shell.value.confirmedSession === identity && engine.threadView(ref.threadId)?.value?.confirmedSession === identity
+    engine.shell.value.confirmedSession === identity && (!requireDetail || engine.threadView(ref.threadId)?.value?.confirmedSession === identity)
 
   override suspend fun <P, R> call(rpc: Rpc<P, R>, input: P, allowed: () -> Boolean): Outcome<R> {
     val session = port?.sessions?.value ?: return Outcome.Offline
     val identity = session.info.await().identity
-    if (!valid(identity)) return Outcome.NotPermitted
-    val result = port.callOn(session, rpc, input) { valid(identity) && allowed() }
-    return if (valid(identity)) result else Outcome.Unconfirmed
+    fun current() = valid(identity, rpc !== HandoffCodec.adopt)
+    if (!current()) return Outcome.NotPermitted
+    val result = port.callOn(session, rpc, input) { current() && allowed() }
+    return if (current()) result else Outcome.Unconfirmed
+  }
+
+  override suspend fun adopt(destination: ThreadRef): Outcome<Unit> {
+    val host = if (destination == ref) this else LiveHandoff(core, destination)
+    return host.call(HandoffCodec.adopt, destination.threadId) { true }
   }
 
   override fun blocked(): String? {
@@ -51,28 +55,27 @@ private class LiveHandoff(private val core: Registry?, override val ref: ThreadR
     }
   }
 
-  override fun targets(options: HandoffOptions): List<HandoffTarget> {
+  override fun targets(options: List<HandoffOption>): List<HandoffTarget> {
     val thread = engine?.threadView(ref.threadId)?.value?.state ?: return emptyList()
     val project = engine.shell.value.state?.projects?.get(thread.meta.projectId.value) ?: return emptyList()
     val checkout = project.checkout(source, core?.facts?.value?.get(source)?.scratchRoot)
     val paired = core?.environments?.value.orEmpty().associateBy { it.id }
-    return options.options.mapNotNull { option ->
+    return options.mapNotNull { option ->
       val id = option.environmentId
-      if (id == source || id !in paired) return@mapNotNull null
-      val shell = core?.shell(id)?.value
+      if (id == source) return@mapNotNull null
+      val shell = if (paired[id]?.link == LinkStatus.Online) core?.shell(id)?.value else null
       val projects = buildList<Project> {
         if (shell?.confirmedSession != null) shell.state?.projects?.forEach { add(it) }
       }
-      option.target(checkout, options.scratch, online(id), projects, core?.facts?.value?.get(id)?.scratchRoot)
+      option.target(checkout, projects, core?.facts?.value?.get(id)?.scratchRoot)
     }
   }
 
-  override fun available(target: HandoffTarget, folder: HandoffFolder?): Boolean {
-    if (!online(target.environmentId)) return false
-    if (folder == null) return target.scratch
+  override fun available(target: HandoffTarget, folder: HandoffFolder): Boolean {
+    if (folder.fromPeer) return true
     val shell = core?.shell(target.environmentId)?.value
-    if (shell?.confirmedSession == null) return folder.fromPeer
-    val project = shell.state?.projects?.get(folder.id.value) ?: return folder.fromPeer
+    if (shell?.confirmedSession == null) return false
+    val project = shell.state?.projects?.get(folder.id.value) ?: return false
     return !project.archivedAt.isPresent && project.workspaceRoot == folder.path
   }
 }

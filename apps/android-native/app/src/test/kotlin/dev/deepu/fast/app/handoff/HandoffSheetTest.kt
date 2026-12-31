@@ -22,11 +22,14 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.handoff.HandoffFolder
 import dev.deepu.fast.core.handoff.HandoffState
 import dev.deepu.fast.core.handoff.HandoffTarget
 import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.runtime.LinkStatus
 import java.io.File
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -46,8 +49,8 @@ class HandoffSheetTest {
   @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
   private val web = HandoffFolder(ProjectId("web"), "Storefront", "/projects/store/web")
   private val api = HandoffFolder(ProjectId("api"), "Store API", "/projects/store/api")
-  private val desktop = HandoffTarget(EnvironmentId("office"), "Office desktop", listOf(web, api), web.id, false, null)
-  private val laptop = desktop.copy(environmentId = EnvironmentId("laptop"), label = "Laptop", suggested = null)
+  private val desktop = HandoffTarget(EnvironmentId("office"), "Office desktop", listOf(web, api), web.id)
+  private val laptop = desktop.copy(environmentId = EnvironmentId("laptop"), label = "Laptop", suggested = null, reason = "Several checkouts match. Pick one.")
   private val offline = desktop.copy(environmentId = EnvironmentId("studio"), label = "Studio", unavailable = "Offline")
   private val dark = mutableStateOf(false)
   private val state = mutableStateOf<HandoffState>(HandoffState.Choosing(listOf(desktop, laptop, offline)))
@@ -55,13 +58,14 @@ class HandoffSheetTest {
   private var opened: ThreadRef? = null
   private var cancelled = false
   private var refreshed = false
+  private var adopted = false
 
   private fun show() {
     compose.setContent {
       FastThemeProvider(dark.value) {
         Box(Modifier.fillMaxSize().background(Fast.colors.screen))
         HandoffSheet(state.value, { env, project -> move = env to project }, { refreshed = true },
-          { cancelled = true }, {}, { opened = it })
+          { cancelled = true }, { adopted = true }, {}, { opened = it }, LinkStatus.Online, {})
       }
     }
     compose.mainClock.advanceTimeBy(350)
@@ -84,6 +88,34 @@ class HandoffSheetTest {
     }
   }
 
+  @Test fun sourceCanMoveToAnUnpairedPeerBeforeOpeningItsPairingForm() {
+    fun success(json: String) = Reply.Success(Json.parseToJsonElement(json))
+    val ref = rig.pair()
+    val handle = rig.core.thread(ref)
+    try {
+      rig.waitForCore { handle.model.value.status == ThreadStatus.Current }
+      rig.host.onCall("orchestration.getThreadProjection") { success("""{"thread":{"id":"${ref.threadId.value}"}}""") }
+      rig.host.onCall("threadHandoff.options") {
+        success("""{"options":[{"environmentId":"office","label":"Office","projectId":"web","reason":null}]}""")
+      }
+      rig.host.onCall("threadHandoff.start") {
+        success("""{"state":"departed","environmentId":"office","label":"Office","threadId":"thread:import:1","handoffId":"move"}""")
+      }
+      compose.setContent { FastThemeProvider { HandoffSheet(rig.core, ref, {}, { opened = it }) } }
+      rig.waitFor("Office")
+      action("Move thread").performClick()
+      rig.waitFor("Pair with Office")
+      assertEquals(1, rig.host.requestsFor("threadHandoff.start").size)
+      assertTrue(rig.host.requestsFor("threadHandoff.adopt").isEmpty())
+      action("Open thread").assertDoesNotExist()
+      action("Pair with Office").performClick()
+      rig.waitFor("Pair a host")
+      assertNull(opened)
+    } finally {
+      handle.close()
+    }
+  }
+
   @Test fun manualFolderIsScopedToTheChosenComputerAndMovingNeedsExplicitConfirmation() {
     show()
     action("Studio").assertIsNotEnabled()
@@ -91,6 +123,8 @@ class HandoffSheetTest {
     action("Storefront").assertHeightIsAtLeast(48.dp).performClick()
     action("Store API").performClick()
     action("Laptop").performClick()
+    compose.onNodeWithText(laptop.reason!!).assertIsDisplayed()
+    compose.onNodeWithText("Matched folder").assertDoesNotExist()
     action("Move thread").assertDoesNotExist()
     action("Choose a folder").performClick()
     action("Store API").performClick()
@@ -99,18 +133,26 @@ class HandoffSheetTest {
     assertEquals(laptop.environmentId to api.id, move)
   }
 
+  @Test fun limitedImportOffersOwnershipBeforeMoving() {
+    state.value = HandoffState.AwaitingAdoption()
+    show()
+    action("Move thread").assertDoesNotExist()
+    action("Take ownership").performClick()
+    assertTrue(adopted)
+  }
+
   @Test fun serverOwnedMoveHasNoCancelAndOpensTheReturnedThread() {
     state.value = HandoffState.Pending("move", desktop.label)
     show()
     action("Cancel move").performClick()
     assertTrue(cancelled)
-    compose.runOnIdle { state.value = HandoffState.Departing(desktop.label, true) }
+    compose.runOnIdle { state.value = HandoffState.Departing("move", desktop.label, true) }
     action("Cancel move").assertDoesNotExist()
     compose.runOnIdle { state.value = HandoffState.Failed("Busy", "move") }
     action("Try again").performClick()
     assertTrue(refreshed)
     val destination = ThreadRef(desktop.environmentId, ThreadId("imported"))
-    compose.runOnIdle { state.value = HandoffState.Moved(desktop.label, destination) }
+    compose.runOnIdle { state.value = HandoffState.Moved("move", desktop.label, destination) }
     action("Open thread").performClick()
     assertEquals(destination, opened)
   }

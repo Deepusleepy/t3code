@@ -13,6 +13,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.pair.PairScreen
+import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -21,6 +23,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.handoff.*
+import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
 
 @Composable
@@ -29,7 +32,25 @@ fun HandoffSheet(core: T3Core, ref: ThreadRef, onDismiss: () -> Unit, onOpen: (T
     val scope = rememberCoroutineScope()
     val controller = remember { core.handoff(scope, ref) }
     val state by controller.state.collectAsState()
-    HandoffSheet(state, controller::move, controller::refresh, controller::cancel, onDismiss, onOpen)
+    val destination = (state as? HandoffState.Moved)?.destination
+    val environments = if (destination != null) core.environments.collectAsState().value else emptyList()
+    val link = environments.find { it.id == destination?.environmentId }?.link
+    var pairing by remember(destination, link == LinkStatus.Online) { mutableStateOf(false) }
+    if (pairing && link != LinkStatus.Online) {
+      val pairings = remember { Pairings(core, scope) }
+      val close = {
+        pairings.cancel()
+        pairing = false
+      }
+      FastSheet(true, close) {
+        PairScreen(pairings, environments, { core.host(it)?.model?.value }, close)
+      }
+    } else {
+      HandoffSheet(state, controller::move, controller::refresh, controller::cancel, controller::adopt,
+        onDismiss, onOpen, link) { id ->
+        if (link == null || link == LinkStatus.NeedsPairing) pairing = true else core.host(id)?.reconnect()
+      }
+    }
   }
 }
 
@@ -39,8 +60,11 @@ internal fun HandoffSheet(
   move: (EnvironmentId, ProjectId?) -> Unit,
   refresh: () -> Unit,
   cancel: () -> Unit,
+  adopt: () -> Unit,
   onDismiss: () -> Unit,
   onOpen: (ThreadRef) -> Unit,
+  link: LinkStatus?,
+  connect: (EnvironmentId) -> Unit,
 ) {
   var foldersOpen by remember(state) { mutableStateOf(false) }
   FastSheet(true, { if (foldersOpen) foldersOpen = false else onDismiss() }) {
@@ -64,6 +88,8 @@ internal fun HandoffSheet(
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         val message = when (state) {
+          is HandoffState.AwaitingAdoption -> "This thread arrived over a limited link. Take ownership to let its agent use this computer’s normal access."
+          HandoffState.Adopting -> "Taking ownership…"
           HandoffState.Loading -> "Checking linked computers…"
           is HandoffState.Starting -> "Moving the conversation and code to ${state.label}…"
           is HandoffState.Pending -> "Waiting for the turn to finish before moving to ${state.label}."
@@ -77,12 +103,21 @@ internal fun HandoffSheet(
         Txt(message, type.body, if (state is HandoffState.Failed) colors.dangerForeground else colors.foreground,
           Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         when (state) {
+          is HandoffState.AwaitingAdoption -> {
+            state.error?.let { Txt(it, type.footnote, colors.dangerForeground) }
+            Action("Take ownership", adopt)
+          }
           is HandoffState.Failed -> {
             Action("Try again", refresh)
             if (state.id != null) Action("Dismiss failed move", cancel, ButtonTone.Secondary)
           }
           is HandoffState.Pending -> Action("Cancel move", cancel, ButtonTone.Secondary)
-          is HandoffState.Moved -> Action("Open thread", { onOpen(state.destination) })
+          is HandoffState.Moved -> when (link) {
+            LinkStatus.Online -> Action("Open thread", { onOpen(state.destination) })
+            null, LinkStatus.NeedsPairing -> Action("Pair with ${state.label}", { connect(state.destination.environmentId) })
+            LinkStatus.Connecting -> Txt("Connecting to ${state.label}…", type.body, colors.foregroundMuted)
+            else -> Action("Reconnect to ${state.label}", { connect(state.destination.environmentId) })
+          }
           HandoffState.Cancelled -> Action("Choose another computer", refresh)
           is HandoffState.Departing ->
             Txt("You can close this sheet. The move continues on the host.", type.footnote, colors.foregroundMuted)
@@ -105,11 +140,11 @@ private fun Picker(
   var target by remember(targets) { mutableStateOf(targets.singleOrNull { it.unavailable == null }) }
   val chosen = target
   var folder by remember(chosen) { mutableStateOf(chosen?.suggested) }
-  val selected = chosen?.folders?.find { it.id == folder }
+  val selected = remember(chosen, folder) { chosen?.folders?.find { it.id == folder } }
   if (foldersOpen && chosen != null) {
     BackHandler { showFolders(false) }
     LazyColumn(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 16.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
-      items(chosen.folders, key = { it.id.value }) { item ->
+      items(chosen.folders, key = { it.id.value }, contentType = { "folder" }) { item ->
         Choice(item.title, item.path, item == selected, project = true) {
           folder = item.id
           showFolders(false)
@@ -123,7 +158,7 @@ private fun Picker(
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
     if (targets.isEmpty()) {
-      Txt("No paired computers are linked to this host. Link one in Settings on desktop or web.", type.body, colors.foreground)
+      Txt("No computers are linked to this host. Link one in Settings on desktop or web.", type.body, colors.foreground)
       return@Column
     }
     Txt("Your conversation and code move together, including uncommitted changes. This copy becomes read-only.",
@@ -135,27 +170,24 @@ private fun Picker(
       }
     }
     if (chosen != null) {
-      if (chosen.scratch) {
-        Txt("The destination computer will create a scratch folder.", type.footnote, colors.foregroundMuted)
-      } else {
-        GroupedCard(header = if (selected != null && selected.id == chosen.suggested) "Matched folder" else "Destination folder") {
-          Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).tap { showFolders(true) }
-              .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            if (selected != null) ProjectChip(selected.title, Modifier.clearAndSetSemantics {}, 28.dp)
-            else Icon(Glyphs.Folder, colors.primaryText, 24.dp)
-            Column(Modifier.weight(1f)) {
-              Txt(selected?.title ?: "Choose a folder", type.bodyMedium, colors.foreground)
-              if (selected != null) Txt(selected.path, type.footnote, colors.foregroundMuted)
-            }
-            Icon(Glyphs.ChevronRight, colors.primaryText, 18.dp)
+      chosen.reason?.let { Txt(it, type.footnote, colors.foregroundMuted) }
+      GroupedCard(header = if (selected != null && selected.id == chosen.suggested) "Matched folder" else "Destination folder") {
+        Row(
+          Modifier.fillMaxWidth().heightIn(min = 56.dp).tap { showFolders(true) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          if (selected != null) ProjectChip(selected.title, Modifier.clearAndSetSemantics {}, 28.dp)
+          else Icon(Glyphs.Folder, colors.primaryText, 24.dp)
+          Column(Modifier.weight(1f)) {
+            Txt(selected?.title ?: "Choose a folder", type.bodyMedium, colors.foreground)
+            if (selected != null) Txt(selected.path, type.footnote, colors.foregroundMuted)
           }
+          Icon(Glyphs.ChevronRight, colors.primaryText, 18.dp)
         }
       }
-      if (chosen.scratch || selected != null) Action("Move thread", { move(chosen.environmentId, selected?.id) })
+      if (selected != null) Action("Move thread", { move(chosen.environmentId, selected.id) })
     }
   }
 }
@@ -179,7 +211,7 @@ private fun Choice(
   ) {
     if (project) ProjectChip(label, Modifier.clearAndSetSemantics {}, 28.dp)
     Column(Modifier.weight(1f)) {
-      Txt(label, Fast.type.bodyMedium, if (selected) colors.primaryText else colors.foreground)
+      Txt(label, Fast.type.bodyMedium, if (!enabled) colors.foregroundMuted else if (selected) colors.primaryText else colors.foreground)
       if (detail != null) Txt(detail, Fast.type.footnote, colors.foregroundMuted)
     }
     if (selected) Icon(Glyphs.Check, colors.primaryText, 20.dp)

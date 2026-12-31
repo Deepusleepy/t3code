@@ -6,16 +6,20 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 internal interface HandoffHost {
   val ref: ThreadRef
   fun blocked(): String?
-  fun targets(options: HandoffOptions): List<HandoffTarget>
-  fun available(target: HandoffTarget, folder: HandoffFolder?): Boolean
+  fun targets(options: List<HandoffOption>): List<HandoffTarget>
+  fun available(target: HandoffTarget, folder: HandoffFolder): Boolean
+  suspend fun adopt(destination: ThreadRef): Outcome<Unit>
   suspend fun <P, R> call(rpc: Rpc<P, R>, input: P, allowed: () -> Boolean): Outcome<R>
 }
 
@@ -23,6 +27,8 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
   private val current = MutableStateFlow<HandoffState>(HandoffState.Loading)
   val state = current.asStateFlow()
   private val thread = host.ref.threadId
+  private var polling: Job? = null
+  private var requestedMove: Pair<String, EnvironmentId>? = null
 
   init {
     load()
@@ -30,16 +36,37 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
 
   fun refresh() {
     val shown = current.value
-    if (shown !is HandoffState.Choosing && shown !is HandoffState.Cancelled && shown !is HandoffState.Failed) return
-    if (current.compareAndSet(shown, HandoffState.Loading)) load((shown as? HandoffState.Failed)?.id)
+    when (shown) {
+      is HandoffState.Choosing, HandoffState.Cancelled, is HandoffState.Failed,
+      is HandoffState.Pending, is HandoffState.Departing -> Unit
+      else -> return
+    }
+    if (!current.compareAndSet(shown, HandoffState.Loading)) return
+    polling?.cancel()
+    load((shown as? HandoffState.Failed)?.id)
+  }
+
+  fun adopt() {
+    val shown = current.value as? HandoffState.AwaitingAdoption ?: return
+    if (!current.compareAndSet(shown, HandoffState.Adopting)) return
+    scope.launch {
+      when (val reply = host.adopt(host.ref)) {
+        is Outcome.Ok -> {
+          current.value = HandoffState.Loading
+          load()
+        }
+        else -> current.value = HandoffState.AwaitingAdoption(
+          (reply as? Outcome.Refused)?.message ?: "Couldn’t take ownership. Check your connection and access.",
+        )
+      }
+    }
   }
 
   fun move(environmentId: EnvironmentId, projectId: ProjectId?) {
     val shown = current.value as? HandoffState.Choosing ?: return
     val target = shown.targets.singleOrNull { it.environmentId == environmentId } ?: return
     if (environmentId == host.ref.environmentId || target.unavailable != null) return
-    val folder = target.folders.singleOrNull { it.id == projectId }
-    if (target.scratch && projectId != null || !target.scratch && folder == null) return
+    val folder = target.folders.singleOrNull { it.id == projectId } ?: return
     val starting = HandoffState.Starting(target.label)
     if (!current.compareAndSet(shown, starting)) return
     scope.launch {
@@ -47,12 +74,13 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
       val result = if (!eligible()) {
         HandoffState.Failed(host.blocked() ?: "The destination changed. Check the available computers again.")
       } else {
-        val move = StartMove(thread, environmentId, projectId)
+        val move = StartMove(thread, environmentId, folder.id)
         when (val reply = host.call(HandoffCodec.start, move, ::eligible)) {
-          is Outcome.Ok -> if (reply.value.environmentId == environmentId) reply.value.state else unconfirmed()
-          else -> reply.failure()
+          is Outcome.Ok -> if (reply.value.environmentId == environmentId) reply.value.state else status() ?: unconfirmed()
+          else -> status() ?: reply.failure()
         }
       }
+      requestedMove = (result as? HandoffState.Move)?.let { it.id to environmentId }
       publish(starting, result)
     }
   }
@@ -65,9 +93,11 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
       else -> return
     }
     if (!current.compareAndSet(shown, HandoffState.Cancelling)) return
+    polling?.cancel()
     scope.launch {
       val reply = host.call(HandoffCodec.cancel, CancelMove(thread, id)) { true }
-      current.value = if (reply is Outcome.Ok) HandoffState.Cancelled else reply.failure()
+      val result = if (reply is Outcome.Ok) HandoffState.Cancelled else status(id) ?: HandoffState.Cancelled
+      publish(HandoffState.Cancelling, result)
     }
   }
 
@@ -83,23 +113,26 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
     publish(HandoffState.Loading, result)
   }
 
-  private suspend fun status(): HandoffState? {
+  private suspend fun status(fallbackId: String? = null): HandoffState? {
     val reply = host.call(HandoffCodec.status, thread) { true }
-    if (reply !is Outcome.Ok) return reply.failure()
+    if (reply !is Outcome.Ok) return reply.failure().copy(id = fallbackId)
     val source = reply.value
     return when {
-      source.id != thread || source.transfer?.environmentId == host.ref.environmentId -> unconfirmed()
+      source.id != thread || source.transfer?.environmentId == host.ref.environmentId -> unconfirmed().copy(id = fallbackId)
       source.transfer != null -> source.transfer.state
-      source.fenced -> HandoffState.Failed("Take ownership on this computer before moving this thread.")
+      source.fenced && thread.value.startsWith("thread:import:") -> HandoffState.AwaitingAdoption()
+      source.fenced -> HandoffState.Failed("This thread belongs to a limited link and can’t be moved.")
       else -> null
     }
   }
 
   private suspend fun publish(previous: HandoffState, next: HandoffState) {
+    if (next is HandoffState.Pending || next is HandoffState.Departing) polling = currentCoroutineContext().job
     var before = previous
     var after = next
     var interval = 1_000L
     while (current.compareAndSet(before, after)) {
+      if (after is HandoffState.Moved && requestedMove == (after.id to after.destination.environmentId)) host.adopt(after.destination)
       if (after !is HandoffState.Pending && after !is HandoffState.Departing) return
       delay(interval)
       if (current.value != after) return
