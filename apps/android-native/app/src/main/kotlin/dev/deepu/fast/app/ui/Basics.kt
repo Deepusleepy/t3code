@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -25,7 +26,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -60,8 +63,11 @@ fun Txt(
   )
 }
 
+internal fun Modifier.modalBarrier(onDismiss: (() -> Unit)? = null): Modifier =
+  pointerInput(onDismiss) { detectTapGestures { onDismiss?.invoke() } }
+
 fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
-  clickable(interactionSource = null, indication = null, enabled = enabled, onClick = onClick)
+  clickable(interactionSource = null, indication = FastPress, enabled = enabled, onClick = onClick)
 
 @Composable
 fun Pressable(
@@ -78,8 +84,8 @@ fun Pressable(
     modifier
       .then(if (!enabled && fadeWhenDisabled) Modifier.alpha(Fast.motion.disabledAlpha) else Modifier)
       .then(
-        if (onLongClick == null) Modifier.clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-        else Modifier.combinedClickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onLongClickLabel = longClickLabel, onLongClick = onLongClick, onClick = onClick)
+        if (onLongClick == null) Modifier.clickable(interactionSource = null, indication = FastPress, enabled = enabled, role = Role.Button, onClick = onClick)
+        else Modifier.combinedClickable(interactionSource = null, indication = FastPress, enabled = enabled, role = Role.Button, onLongClickLabel = longClickLabel, onLongClick = onLongClick, onClick = onClick)
       )
       .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
     contentAlignment = Alignment.Center,
@@ -98,7 +104,7 @@ fun IconButton(
   enabled: Boolean = true,
   iconSize: Dp = Fast.size.icon,
 ) {
-  Pressable(onClick, modifier.size(Fast.size.touch), enabled, label = label) { Icon(glyph, tint, iconSize) }
+  Pressable(onClick, modifier.size(Fast.size.touch).clip(CircleShape), enabled, label = label) { Icon(glyph, tint, iconSize) }
 }
 
 enum class ButtonTone { Primary, Secondary, Danger }
@@ -125,11 +131,11 @@ fun FastButton(
     modifier =
       modifier
         .heightIn(min = Fast.size.buttonMinHeight)
+        .clip(shape)
         .background(if (enabled) fill else fill.copy(alpha = fill.alpha * Fast.motion.disabledAlpha), shape)
-        .then(if (tone == ButtonTone.Secondary) Modifier.border(Fast.size.hairline, colors.secondaryBorder, shape) else Modifier)
-        .padding(horizontal = Fast.space.cardPad),
+        .then(if (tone == ButtonTone.Secondary) Modifier.border(Fast.size.hairline, colors.secondaryBorder, shape) else Modifier),
   ) {
-    Txt(label, Fast.type.footnoteMedium, text, maxLines = 1)
+    Txt(label, Fast.type.footnoteMedium, text, Modifier.padding(horizontal = Fast.space.cardPad), maxLines = 1)
   }
 }
 
@@ -205,5 +211,5 @@ class MutableSetHolder(initial: Set<String>) {
 
 @Composable
 fun ShimmerText(text: String, style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = 1) {
-  Txt(text, style, Fast.colors.foregroundMuted, modifier, maxLines = maxLines)
+  SteppedShimmer(text, style, modifier, maxLines)
 }

@@ -9,6 +9,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -27,7 +28,7 @@ import kotlin.math.tan
 
 @Immutable
 class Glyph(private val pathData: String, val filled: Boolean = false) {
-  val path: Path by lazy(LazyThreadSafetyMode.NONE) { parseSvgPath(pathData) }
+  val path: Path by lazy(LazyThreadSafetyMode.NONE) { parseSvgPath(pathData).apply { if (filled) fillType = PathFillType.EvenOdd } }
 }
 
 object Glyphs {

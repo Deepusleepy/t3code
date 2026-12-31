@@ -241,7 +241,7 @@ class AppRootLaunchTest {
     exchange.complete(Unit)
     compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
     compose.waitUntil(WAIT_MS) { !shows("Add environment") }
-    assertEquals(true, shows("Fast"))
+    assertEquals(true, shows("Chats"))
     assertEquals(1, core.environments.value.size)
   }
 

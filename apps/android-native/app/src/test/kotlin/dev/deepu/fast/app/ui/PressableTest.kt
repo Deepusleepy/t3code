@@ -42,12 +42,14 @@ class PressableTest {
   private val requester = FocusRequester()
   private lateinit var input: InputModeManager
   private var clicks = 0
+  private var compositions = 0
 
   private fun show(enabled: Boolean) =
     compose.setContent {
       input = LocalInputModeManager.current
       FastThemeProvider {
         Pressable(onClick = { clicks++ }, modifier = Modifier.size(64.dp).focusRequester(requester), enabled = enabled, label = LABEL) {
+          compositions++
           Box(Modifier.size(64.dp).background(Color.Red))
         }
       }
@@ -65,12 +67,15 @@ class PressableTest {
   }
 
   @Test
-  fun aPressNeverDims() {
+  fun pressHighlightsUntilReleaseWithoutRecomposingContent() {
     show(enabled = true)
     assertEquals(RED, drawn())
+    val before = compositions
     button.performTouchInput { down(center) }
-    assertEquals(RED, drawn())
+    assertNotEquals(RED, drawn())
     button.performTouchInput { up() }
+    assertEquals(RED, drawn())
+    assertEquals(before, compositions)
     assertEquals(1, clicks)
   }
 

@@ -16,11 +16,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.Layout
@@ -94,16 +91,17 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
     content = {
       tabs.forEachIndexed { index, tab ->
         val active = index == selected
-        val tint = if (active) colors.secondaryForeground else colors.headerForeground
+        val tint = if (active) colors.dockedSelected else colors.dockedUnselected
         Box(
           Modifier
             .layoutId(Part.Tap)
-            .clickable(interactionSource = null, indication = null, role = Role.Tab, onClick = tab.onClick)
+            .clip(CircleShape)
+            .clickable(interactionSource = null, indication = FastPress, role = Role.Tab, onClick = tab.onClick)
             .semantics {
               contentDescription = if (tab.badge > 0) "${tab.label}, ${tab.badge} waiting" else tab.label
               this.selected = active
             }
-            .then(if (active) Modifier.selectedFill(colors.navSelected) else Modifier)
+            .then(if (active) Modifier.background(colors.dockedIndicator) else Modifier)
         )
         Box(Modifier.layoutId(Part.Icon)) {
           Icon(tab.glyph, tint, size.icon)
@@ -116,7 +114,7 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
         Txt(tab.label, theme.type.labelMedium, tint, Modifier.layoutId(Part.Label).clearAndSetSemantics {}, maxLines = 1)
       }
     },
-    modifier = modifier.background(colors.navContainer, CircleShape).border(size.hairline, colors.border, CircleShape),
+    modifier = modifier.background(colors.dockedBarBg, CircleShape).border(size.hairline, colors.border, CircleShape),
   ) { measurables, constraints ->
     val free = Constraints()
     val icons = ArrayList<Placeable>(tabs.size)
@@ -128,7 +126,7 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
       }
     }
     val pad = inset.roundToPx()
-    val room = (constraints.maxWidth - 2 * pad) / tabs.size
+    val room = (constraints.maxWidth - 2 * pad).coerceAtLeast(0) / tabs.size
     val widest = labels.maxOf { it.width }
     val named = widest + 2 * pad <= room
     val fullTab = minOf(maxOf(size.navTab.roundToPx(), widest + 2 * pad), room)
@@ -139,18 +137,17 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
     val by = shrink.shrunk
     val tabWidth = lerp(fullTab, smallTab, by)
     val height = lerp(fullHeight, size.navBarShrunk.roundToPx(), by)
-    val taps = measurables.filter { it.layoutId == Part.Tap }.fastMap { it.measure(Constraints.fixed(tabWidth, height - 2 * pad)) }
+    val tapInset = minOf(pad, (height - size.touch.roundToPx()) / 2)
+    val taps = measurables.filter { it.layoutId == Part.Tap }.fastMap { it.measure(Constraints.fixed(tabWidth, height - 2 * tapInset)) }
     layout(tabWidth * tabs.size + 2 * pad, height) {
       val nameShows = if (named) 1f - by else 0f
       val iconTop = lerp((height - iconHeight) / 2, (height - iconHeight - labelHeight) / 2, nameShows)
       for (index in tabs.indices) {
         val left = pad + index * tabWidth
-        taps[index].place(left, pad)
+        taps[index].place(left, tapInset)
         icons[index].place(left + (tabWidth - icons[index].width) / 2, iconTop)
         if (nameShows > 0f) labels[index].placeWithLayer(left + (tabWidth - labels[index].width) / 2, iconTop + iconHeight) { alpha = nameShows }
       }
     }
   }
 }
-
-private fun Modifier.selectedFill(color: Color): Modifier = drawBehind { drawRoundRect(color, size = Size(size.width, size.height), cornerRadius = CornerRadius(size.height / 2)) }

@@ -86,7 +86,7 @@ import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.copyToClipboard
-import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.newthread.Branch
@@ -222,12 +222,12 @@ private fun NewThreadContent(
   val theme = Fast.theme
   val colors = theme.colors
   val enabled = !model.locked && model.phase != LaunchPhase.Starting
-  Box(Modifier.fillMaxSize().then(if (full) Modifier else Modifier.background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).tap(onClick = onBack)), contentAlignment = Alignment.BottomCenter) {
+  Box(Modifier.fillMaxSize().then(if (full) Modifier else Modifier.background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).modalBarrier(onBack)), contentAlignment = Alignment.BottomCenter) {
     Column(
       Modifier
         .then(growth.size)
         .fillMaxWidth()
-        .then(if (full) Modifier else Modifier.tap {}.semantics { paneTitle = "New thread" })
+        .then(if (full) Modifier else Modifier.modalBarrier().semantics { paneTitle = "New thread" })
         .background(if (full) colors.screen else colors.composerPanel)
         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       horizontalAlignment = Alignment.CenterHorizontally,

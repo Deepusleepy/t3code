@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -133,8 +134,8 @@ fun ActiveFilters(search: HomeSearch, core: T3Core, environments: List<Environme
 
 @Composable
 private fun Pill(label: String, clear: () -> Unit) {
-  Pressable(clear, Modifier.background(Fast.colors.secondary, CircleShape).padding(horizontal = Fast.space.cardPad).heightIn(min = Fast.size.touch), label = "Remove $label filter") {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit)) {
+  Pressable(clear, Modifier.clip(CircleShape).background(Fast.colors.secondary).heightIn(min = Fast.size.touch), label = "Remove $label filter") {
+    Row(Modifier.padding(horizontal = Fast.space.cardPad), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit)) {
       Txt(label, Fast.type.labelMedium, Fast.colors.secondaryForeground, maxLines = 1)
       Icon(Glyphs.Close, Fast.colors.icon, Fast.size.iconTiny)
     }

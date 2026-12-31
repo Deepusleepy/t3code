@@ -44,7 +44,7 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 
@@ -69,12 +69,12 @@ fun RowMenu(
   val colors = theme.colors
   var step by rememberSaveable(first) { mutableStateOf(first) }
   BackHandler(onBack = onClose)
-  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).tap(onClick = onClose), contentAlignment = Alignment.BottomCenter) {
+  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).modalBarrier(onClose), contentAlignment = Alignment.BottomCenter) {
     Column(
       Modifier
         .widthIn(max = theme.size.readableMaxWidth)
         .fillMaxWidth()
-        .tap {}
+        .modalBarrier()
         .background(colors.card, theme.radius.cardShape)
         .border(theme.size.hairline, colors.border, theme.radius.cardShape)
         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
