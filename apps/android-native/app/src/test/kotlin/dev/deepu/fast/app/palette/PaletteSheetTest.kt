@@ -1,22 +1,35 @@
 package dev.deepu.fast.app.palette
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.present.logicalProjectScopes
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import kotlin.test.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,15 +48,98 @@ class PaletteSheetTest {
   private val engine = CommandPaletteEngine(projects, rows)
   private val visible = mutableStateOf(true)
   private val events = mutableListOf<Any>()
+  private var dismissals = 0
   private val input get() = compose.onNode(hasSetTextAction())
 
   private fun showPalette() {
     compose.setContent {
       FastThemeProvider {
-        CommandPaletteSheet(visible.value, engine, { visible.value = false }, events::add, events::add, events::add)
+        CommandPaletteSheet(visible.value, engine, {
+          dismissals++
+          visible.value = false
+        }, events::add, events::add, events::add)
       }
     }
     input.assertIsFocused()
+  }
+
+  private fun enter() {
+    val view = ShadowDialog.getLatestDialog().window!!.decorView
+    view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+    view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+  }
+
+  @Test fun doneUsesTheEditBeforeRecomposition() {
+    showPalette()
+    val field = input.fetchSemanticsNode().config
+    compose.runOnUiThread {
+      field[SemanticsActions.SetText].action!!(AnnotatedString("theme"))
+      field[SemanticsActions.OnImeAction].action!!()
+    }
+    assertEquals(PaletteEntry.Command.ToggleTheme, events.single())
+    assertEquals(1, dismissals)
+  }
+
+  @Test fun enterWithNoMatchStaysOpenBeforeRecomposition() {
+    showPalette()
+    val field = input.fetchSemanticsNode().config
+    compose.runOnUiThread {
+      field[SemanticsActions.SetText].action!!(AnnotatedString("[.*]"))
+      enter()
+    }
+    assertEquals(0, dismissals)
+    assertTrue(events.isEmpty())
+    compose.onNodeWithText("No matches").assertIsDisplayed()
+    input.performTextReplacement("theme")
+    input.performImeAction()
+    assertEquals(PaletteEntry.Command.ToggleTheme, events.single())
+  }
+
+  @Test fun twoSubmitsInOneFrameDispatchOnce() {
+    showPalette()
+    val done = input.fetchSemanticsNode().config[SemanticsActions.OnImeAction].action!!
+    compose.runOnUiThread {
+      done()
+      done()
+    }
+    assertEquals(1, dismissals)
+    assertEquals(PaletteEntry.Command.NewChat, events.single())
+  }
+
+  @Test fun cancelRejectsEnterUntilReopenedDuringExit() {
+    showPalette()
+    val cancel = compose.onNodeWithText("Cancel").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+    compose.mainClock.autoAdvance = false
+    compose.runOnUiThread {
+      cancel()
+      enter()
+    }
+    assertEquals(1, dismissals)
+    assertTrue(events.isEmpty())
+    Snapshot.sendApplyNotifications()
+    compose.mainClock.advanceTimeBy(64)
+    input.assertExists()
+    compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).assertDoesNotExist()
+    compose.runOnUiThread { visible.value = true }
+    compose.mainClock.autoAdvance = true
+    input.performImeAction()
+    assertEquals(2, dismissals)
+    assertEquals(PaletteEntry.Command.NewChat, events.single())
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test fun escapeDismissesWithoutChoosingTheHighlightedButton() {
+    showPalette()
+    input.assertContentDescriptionEquals("Search everything")
+    compose.onNodeWithText("New chat").assertIsSelected()
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+    val prefix = "a".repeat(199)
+    input.performTextReplacement(prefix + "🚀")
+    input.assertTextEquals(prefix)
+    input.performKeyInput { pressKey(Key.Escape) }
+    input.assertDoesNotExist()
+    assertEquals(1, dismissals)
+    assertTrue(events.isEmpty())
   }
 
   @Test fun typingAndSubmittingPicksTheFirstResultOnlyAndCloses() {
@@ -75,14 +171,51 @@ class PaletteSheetTest {
     compose.waitForIdle()
     assertEquals(projects.single(), events.single())
     compose.runOnIdle { visible.value = true }
-    compose.onNodeWithContentDescription("Close palette").performClick()
+    compose.onNodeWithContentDescription("Cancel").performClick()
     compose.waitForIdle()
     assertFalse(visible.value)
     assertEquals(1, events.size)
   }
 
-  @Test fun moveHideOpenAndRestoreWithoutRepinningOnOpen() {
+  @Test fun tabReplacementWaitsForSavedLayoutAndSurvivesReload() = runBlocking {
+    val context = compose.activity.applicationContext
+    val saved = """{"order":["home","inbox","pulls","usage","settings","issues","schedules"],"hidden":["inbox","schedules"]}"""
+    context.getSharedPreferences("tabs", Context.MODE_PRIVATE).edit().putString("layout", saved).apply()
+    val reading = CompletableDeferred<Unit>()
+    val release = CountDownLatch(1)
+    val delayed = object : ContextWrapper(context) {
+      override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+        reading.complete(Unit)
+        release.await()
+        return super.getSharedPreferences(name, mode)
+      }
+    }
     val prefs = TabLayoutPrefs()
+    val load = launch { prefs.load(delayed) }
+    try {
+      reading.await()
+      compose.setContent { FastThemeProvider { TabCustomizationSheet(true, prefs) {} } }
+      compose.onNodeWithText("Customize tabs").assertIsDisplayed()
+      assertSame(TabLayout.Default, prefs.layout)
+      compose.onNodeWithContentDescription("Show Inbox in tab bar").assertDoesNotExist()
+      compose.onNodeWithContentDescription("Show Schedules in tab bar").assertDoesNotExist()
+    } finally {
+      release.countDown()
+    }
+    load.join()
+    compose.onNodeWithContentDescription("Show Issues in tab bar").assertIsOn().performClick()
+    compose.onNodeWithContentDescription("Show Schedules in tab bar").performScrollTo().performClick()
+    val reopened = TabLayoutPrefs()
+    reopened.load(context)
+    assertEquals(setOf(TabDestination.Inbox, TabDestination.Issues), reopened.layout.hidden)
+  }
+
+  private fun loadedPrefs() = TabLayoutPrefs().also {
+    runBlocking { it.load(compose.activity.applicationContext) }
+  }
+
+  @Test fun moveHideOpenAndRestoreWithoutRepinningOnOpen() {
+    val prefs = loadedPrefs()
     compose.setContent {
       FastThemeProvider {
         if (visible.value) TabCustomizationSheet(true, prefs) { visible.value = false }
@@ -112,7 +245,7 @@ class PaletteSheetTest {
   private fun render(dark: Boolean) {
     val folder = System.getenv("PALETTE_SHOTS")
     org.junit.Assume.assumeNotNull(folder)
-    val prefs = TabLayoutPrefs()
+    val prefs = loadedPrefs()
     compose.setContent {
       FastThemeProvider(dark) {
         Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {

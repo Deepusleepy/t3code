@@ -10,7 +10,8 @@ internal enum class TabDestination(val id: String, val required: Boolean = false
   Schedules("schedules"),
 }
 
-internal class TabLayout private constructor(val order: List<TabDestination>, val hidden: Set<TabDestination>) {
+@ConsistentCopyVisibility
+internal data class TabLayout private constructor(val order: List<TabDestination>, val hidden: Set<TabDestination>) {
   val visible = order.filterNot { it in hidden }
   val moreDestinations = order.filter { it in hidden }
 

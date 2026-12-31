@@ -1,10 +1,12 @@
 package dev.deepu.fast.app.palette
 
+import androidx.compose.runtime.Immutable
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.LogicalProjectScope
 import dev.deepu.fast.core.present.ThreadListRow
 
+@Immutable
 internal sealed interface PaletteEntry {
   val key: String
   val title: String
@@ -100,14 +102,26 @@ internal class CommandPaletteEngine(
     if (query.length > text.length) return 0
     val start = text.indexOf(query)
     if (start == 0) return if (text.length == query.length) 600 else 500
-    if (start > 0) return (if (text[start - 1].isLetterOrDigit()) 300 else 400) - minOf(start, 80)
+    if (start > 0) {
+      var hit = start
+      while (hit > 0) {
+        if (!Character.isLetterOrDigit(text.codePointBefore(hit))) return 400 - minOf(hit, 80)
+        hit = text.indexOf(query, hit + 1)
+      }
+      return 300 - minOf(start, 80)
+    }
+    var index = 0
     var next = 0
     var gaps = 0
-    for (char in query) {
-      val found = text.indexOf(char, next)
+    while (index < query.length) {
+      val point = query.codePointAt(index)
+      var found = text.indexOf(query[index], next)
+      while (found >= 0 && text.codePointAt(found) != point) found = text.indexOf(query[index], found + 1)
       if (found < 0) return 0
       gaps += found - next
-      next = found + 1
+      val width = Character.charCount(point)
+      next = found + width
+      index += width
     }
     return 200 - minOf(gaps, 100)
   }

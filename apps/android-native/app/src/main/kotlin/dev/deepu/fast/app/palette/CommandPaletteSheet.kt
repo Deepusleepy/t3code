@@ -16,8 +16,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -38,21 +41,35 @@ internal fun CommandPaletteSheet(
   onProject: (LogicalProjectScope) -> Unit,
   onThread: (ThreadRef) -> Unit,
 ) {
-  FastSheet(visible, onDismissRequest) {
+  var closed by remember(visible) { mutableStateOf(false) }
+  val close: (PaletteEntry?) -> Unit = { entry ->
+    if (visible && !closed) {
+      closed = true
+      onDismissRequest()
+      when (entry) {
+        is Command -> onCommand(entry)
+        is PaletteEntry.Project -> onProject(entry.scope)
+        is PaletteEntry.Thread -> onThread(entry.ref)
+        null -> Unit
+      }
+    }
+  }
+  val dismiss = { close(null) }
+  FastSheet(visible, dismiss, Modifier.onPreviewKeyEvent {
+    if (it.key != Key.Escape) return@onPreviewKeyEvent false
+    if (it.type == KeyEventType.KeyUp) dismiss()
+    true
+  }) {
     var query by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val scroll = rememberLazyListState()
-    val sections = remember(query, engine) { engine.search(query) }
+    val renderedQuery = query
+    val sections = remember(renderedQuery, engine) { engine.search(renderedQuery) }
     val top = sections.firstOrNull()?.entries?.first()
-    val select: (PaletteEntry) -> Unit = { entry ->
-      if (visible) {
-        onDismissRequest()
-        when (entry) {
-          is Command -> onCommand(entry)
-          is PaletteEntry.Project -> onProject(entry.scope)
-          is PaletteEntry.Thread -> onThread(entry.ref)
-        }
-      }
+    fun submit() {
+      val current = query
+      val result = if (current == renderedQuery) top else engine.search(current).firstOrNull()?.entries?.first()
+      result?.let(close)
     }
     val colors = Fast.colors
     LaunchedEffect(visible) {
@@ -68,19 +85,22 @@ internal fun CommandPaletteSheet(
     ) {
       BasicTextField(
         value = query,
-        onValueChange = { query = it.take(200); scroll.requestScrollToItem(0) },
+        onValueChange = {
+          query = it.cappedQuery()
+          scroll.requestScrollToItem(0)
+        },
         modifier = Modifier.weight(1f).focusRequester(focus)
-          .semantics { contentDescription = "Search commands, projects and threads" }
+          .semantics { contentDescription = "Search everything" }
           .onPreviewKeyEvent {
             if (it.key != Key.Enter && it.key != Key.NumPadEnter) return@onPreviewKeyEvent false
-            if (it.type == KeyEventType.KeyUp) top?.let(select)
+            if (it.type == KeyEventType.KeyUp) submit()
             true
           },
         singleLine = true,
         textStyle = Fast.type.body.copy(color = colors.foreground),
         cursorBrush = SolidColor(colors.primaryText),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { top?.let(select) }),
+        keyboardActions = KeyboardActions(onDone = { submit() }),
         decorationBox = { inner ->
           Row(
             Modifier.fillMaxWidth().background(colors.groupedCard, Fast.radius.fieldShape)
@@ -101,7 +121,7 @@ internal fun CommandPaletteSheet(
           }
         },
       )
-      Pressable(onDismissRequest, Modifier.heightIn(min = 48.dp), label = "Close palette") {
+      Pressable(dismiss, Modifier.heightIn(min = 48.dp), label = "Cancel") {
         Txt("Cancel", Fast.type.footnoteMedium, colors.primaryText, Modifier.padding(horizontal = 12.dp))
       }
     }
@@ -119,20 +139,30 @@ internal fun CommandPaletteSheet(
             Modifier.padding(start = 8.dp, top = 16.dp, bottom = 4.dp).semantics { heading() })
         }
         items(section.entries, key = { it.key }, contentType = { "result" }) { entry ->
-          PaletteRow(entry, entry === top) { select(entry) }
+          PaletteRow(entry, entry === top, close)
         }
       }
     }
   }
 }
 
+private fun String.cappedQuery(): String {
+  val limit = 200
+  if (length <= limit) return this
+  return take(if (Character.isSurrogatePair(this[limit - 1], this[limit])) limit - 1 else limit)
+}
+
 @Composable
-private fun PaletteRow(entry: PaletteEntry, first: Boolean, onClick: () -> Unit) {
+private fun PaletteRow(entry: PaletteEntry, first: Boolean, onSelect: (PaletteEntry) -> Unit) {
   val colors = Fast.colors
   Row(
     Modifier.fillMaxWidth().clip(Fast.radius.fieldShape)
       .then(if (first) Modifier.background(colors.secondary) else Modifier)
-      .tap(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+      .semantics {
+        role = Role.Button
+        selected = first
+      }
+      .tap { onSelect(entry) }.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {

@@ -49,6 +49,13 @@ class CommandPaletteEngineTest {
     assertTrue(engine.search("[.*]").isEmpty())
   }
 
+  @Test fun prefersLaterWordStartsAndMatchesWholeCodePoints() {
+    val titles = listOf("rebuild", "prebuild build", "a😀🪀", "a😀🚀")
+    val engine = CommandPaletteEngine(emptyList(), titles.map { thread(it) })
+    assertEquals("prebuild build", engine.search("build").single().entries.first().title)
+    assertEquals("a😀🚀", engine.search("a🚀").single().entries.single().title)
+  }
+
   @Test fun keepsHostIdentityAndLogicalRepositoryMembership() {
     val rows = listOf(thread("Settings"), thread("Settings", "Remote"))
     val projects = logicalProjectScopes(listOf(checkout("Studio"), checkout("Remote")), rows)

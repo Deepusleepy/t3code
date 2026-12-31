@@ -17,11 +17,12 @@ import dev.deepu.fast.app.ui.*
 @Composable
 internal fun TabCustomizationSheet(visible: Boolean, prefs: TabLayoutPrefs, onDismissRequest: () -> Unit) {
   FastSheet(visible, onDismissRequest) {
-    val layout = prefs.layout
     Row(Modifier.padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
       Txt("Customize tabs", Fast.type.headlineBold, Fast.colors.foreground, Modifier.weight(1f))
       IconButton(Glyphs.Close, "Close tab editor", onDismissRequest)
     }
+    if (!prefs.loaded) return@FastSheet
+    val layout = prefs.layout
     Column(
       Modifier.verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),

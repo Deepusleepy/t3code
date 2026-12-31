@@ -18,22 +18,21 @@ import org.json.JSONObject
 internal class TabLayoutPrefs {
   var layout by mutableStateOf(TabLayout.Default)
     private set
-  private var store: SharedPreferences? = null
+  private var store by mutableStateOf<SharedPreferences?>(null)
+  val loaded get() = store != null
   private val pending = mutableListOf<(TabLayout) -> TabLayout>()
 
   suspend fun load(context: Context) {
-    if (store != null) return
+    if (loaded) return
     val (storage, saved) = withContext(Dispatchers.IO) {
       val prefs = context.getSharedPreferences("tabs", Context.MODE_PRIVATE)
       prefs to decode(prefs.all["layout"] as? String)
     }
-    if (store != null) return
-    store = storage
+    if (loaded) return
     layout = pending.fold(saved) { current, edit -> edit(current) }
-    if (pending.isNotEmpty()) {
-      pending.clear()
-      save(storage)
-    }
+    pending.clear()
+    store = storage
+    if (layout != saved) save(storage)
   }
 
   fun move(tab: TabDestination, up: Boolean) = update { it.move(tab, up) }
@@ -41,9 +40,12 @@ internal class TabLayoutPrefs {
   fun reset() = update { TabLayout.Default }
 
   private fun update(edit: (TabLayout) -> TabLayout) {
-    layout = edit(layout)
     val storage = store
-    if (storage == null) pending.add(edit) else save(storage)
+    if (storage == null) pending.add(edit)
+    val next = edit(layout)
+    if (next == layout) return
+    layout = next
+    if (storage != null) save(storage)
   }
 
   private fun save(storage: SharedPreferences) {
