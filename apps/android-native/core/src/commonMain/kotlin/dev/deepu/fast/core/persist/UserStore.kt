@@ -293,6 +293,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     private const val REGISTRATION_COLUMNS = "env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname"
     private const val LONG_IN_REGISTRATION = "label, descriptor, nickname"
     private const val QUEUES_FOLLOW_UPS = "queues_follow_ups"
+    private val CONNECT_TABLES = listOf("drafts", "outbox", "images", "queued_edits")
     private const val DROPPED_SEPARATOR = "\n"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
@@ -389,11 +390,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       launchDrafts = sql.launchDrafts(),
       launchLast = sql.queryOne("SELECT env, project, scratch, instance, model, options FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4), it.text(5)) },
       threadActions = sql.queryWhole("action", "action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
-      queuedEdits =
-        sql.queryWhole("env, thread, run, text, dropped", "text, dropped", "queued_edits") {
-          val dropped = it.getText(4).split(DROPPED_SEPARATOR).filterTo(LinkedHashSet(), String::isNotEmpty)
-          ThreadRef(EnvironmentId(it.getText(0)), ThreadId(it.getText(1))) to QueuedEdit(RunId(it.getText(2)), it.getText(3), dropped)
-        }.toMap(),
+      queuedEdits = sql.queuedEdits("typeof(env) = 'text'"),
       queuesFollowUps = QUEUES_FOLLOW_UPS in meta,
     )
   }
@@ -403,6 +400,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       if (owner.gen < (firstGenerationAfterForget[owner.env] ?: 0L)) return@onStore false
       update("INSERT OR REPLACE INTO kept_actions(id, env, action) SELECT ?, env, ? FROM registrations WHERE env = ?", id, action, owner.env.value) > 0
     }
+
+  private fun Sql.queuedEdits(where: String, vararg args: String) =
+    queryWhole("env, thread, run, text, dropped", "text, dropped", "queued_edits WHERE $where", *args) {
+      val dropped = it.getText(4).split(DROPPED_SEPARATOR).filterTo(LinkedHashSet(), String::isNotEmpty)
+      ThreadRef(EnvironmentId(it.getText(0)), ThreadId(it.getText(1))) to QueuedEdit(RunId(it.getText(2)), it.getText(3), dropped)
+    }.toMap()
+
+  internal suspend fun queuedEdits(env: EnvironmentId) = onStore { queuedEdits("env = ?", env.value) }
 
   internal suspend fun keepQueuedEdit(ref: ThreadRef, edit: QueuedEdit?) =
     onStore {
@@ -514,12 +519,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private fun Sql.parkConnect(registration: Registration, launches: List<StoredLaunchDraft>) {
     val env = registration.owner.env.value
     launches.forEach { storeLaunchDraft(it) }
-    for (table in listOf("drafts", "outbox", "images")) {
+    for (table in CONNECT_TABLES) {
       exec("UPDATE $table SET env = CAST(? AS BLOB) WHERE env = ?", registration.credential.key, env)
     }
     exec("UPDATE images SET upload_env = NULL, upload_id = NULL, uploaded_at = NULL WHERE upload_env = ?", env)
     exec("UPDATE launch_drafts SET env = NULL, needs_host = 1 WHERE env = ?", env)
-    for (table in listOf("launch_last", "kept_actions", "queued_edits", "registrations")) {
+    for (table in listOf("launch_last", "kept_actions", "registrations")) {
       exec("DELETE FROM $table WHERE env = ?", env)
     }
   }
@@ -533,7 +538,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         val gen = allocateGen()
         if (credential.key.startsWith("connect.")) {
           check(previous == null)
-          for (table in listOf("drafts", "outbox", "images")) {
+          for (table in CONNECT_TABLES) {
             exec("UPDATE $table SET env = ? WHERE env = CAST(? AS BLOB)", env.value, credential.key)
           }
         }

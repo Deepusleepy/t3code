@@ -44,6 +44,7 @@ import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.cloud.CloudDial
+import dev.deepu.fast.core.cloud.ConnectPlanner
 import dev.deepu.fast.core.cloud.HostRequest
 import dev.deepu.fast.core.cloud.OkHttpCloudTransport
 import dev.deepu.fast.core.runtime.T3Core
@@ -57,9 +58,9 @@ internal fun connectController(core: T3Core, scope: CoroutineScope, transport: L
   return ConnectController(
     scope, engine, display,
     savedRoutes = core::connectRoutes,
-    onApplyCleanupPlan = core::applyConnectPlan,
+    disconnectRoutes = { core.applyConnectPlan(ConnectPlanner::signOut) },
     onRouteConnected = { core.attachConnect(engine, it) },
-    reconcile = { core.applyConnectPlan(engine.plan(core.connectRoutes())) },
+    reconcile = { core.applyConnectPlan { engine.plan(it) } },
   )
 }
 
@@ -69,6 +70,9 @@ internal fun ConnectDestination(core: T3Core, pop: () -> Unit) {
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   val controller = androidx.compose.runtime.remember(core) {
     if (app != null && app.core === core) app.connect else connectController(core, scope, LazyTransport())
+  }
+  LaunchedEffect(controller, core) {
+    core.environments.collect { controller.routesChanged() }
   }
   ConnectScreen(controller, pop)
 }

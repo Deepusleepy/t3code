@@ -1,5 +1,6 @@
 package dev.deepu.fast.app
 
+import android.graphics.drawable.ColorDrawable
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -37,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -103,8 +105,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-private fun ThreadChanges(core: T3Core, route: Route.Changes, pop: () -> Unit) {
-  val workspace = route.workspace
+internal fun olderThreadConfirmed(core: T3Core, workspace: Workspace): Boolean {
   val confirmed by produceState(false, core, workspace) {
     val shell = core.shell(workspace.environment) ?: return@produceState
     shell.map { view ->
@@ -123,7 +124,7 @@ private fun ThreadChanges(core: T3Core, route: Route.Changes, pop: () -> Unit) {
       }
     }
   }
-  key(confirmed) { ChangesScreen(core, workspace, route.scope, onBack = pop, onQuoted = pop) }
+  return confirmed
 }
 
 @Composable
@@ -136,7 +137,6 @@ fun FastAppRoot(
   automation: Boolean = BuildConfig.LAUNCH_AUTOMATION,
   window: ShareWindow = remember { ShareWindow() },
   systemDark: Boolean = Fast.colors.isDark,
-  onRequestNotificationPermission: (() -> Unit)? = null,
   activeThread: MutableStateFlow<ThreadRef?>? = null,
 ) {
   val context = LocalContext.current.applicationContext
@@ -149,13 +149,19 @@ fun FastAppRoot(
     val activityWindow = LocalActivity.current?.window
     if (activityWindow != null) {
       val controller = remember(activityWindow, LocalConfiguration.current) { WindowCompat.getInsetsController(activityWindow, activityWindow.decorView) }
+      val screen = Fast.colors.screen
+      val background = remember(screen) { ColorDrawable(screen.toArgb()) }
       val light = !Fast.colors.isDark
       SideEffect {
+        if (activityWindow.decorView.background !== background) activityWindow.setBackgroundDrawable(background)
         controller.isAppearanceLightStatusBars = light
         controller.isAppearanceLightNavigationBars = light
       }
     }
-    RootContent(core, pairings, shares, fronts, launches, automation, window, prefs, onRequestNotificationPermission, activeThread ?: app?.activeThread)
+    Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+      val reset = if (app?.core === core) app::resetLocalData else core::reset
+      RootContent(core, pairings, shares, fronts, launches, automation, window, prefs, activeThread ?: app?.activeThread, reset)
+    }
   }
 }
 
@@ -169,20 +175,17 @@ private fun RootContent(
   automation: Boolean,
   window: ShareWindow,
   preferences: AppPreferences?,
-  onRequestNotificationPermission: (() -> Unit)?,
   activeThread: MutableStateFlow<ThreadRef?>?,
+  reset: suspend () -> Unit,
 ) {
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
   when (val current = startup) {
     is Startup.Ready -> {}
-    Startup.Loading -> {
-      Box(Modifier.fillMaxSize().background(Fast.colors.screen))
-      return
-    }
+    Startup.Loading -> return
     is Startup.Failed -> {
-      StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { core.reset() } })
+      StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { reset() } })
       return
     }
   }
@@ -437,7 +440,7 @@ private fun RootContent(
               appearancePrefs = preferences?.appearance,
               notificationPrefs = preferences?.notifications,
               loadingPreferences = preferences == null,
-              onRequestNotificationPermission = onRequestNotificationPermission,
+              onReset = reset,
               onConnect = { stack.push { Route.Connect(it) } },
               onLicenses = { stack.push { id -> Route.Licenses(id) } },
             )
@@ -450,7 +453,9 @@ private fun RootContent(
               onForgotten = { if (stack.top == route) pop() },
             )
           is Route.Licenses -> LicensesScreen(onBack = pop)
-          is Route.Changes -> ThreadChanges(core, route, pop)
+          is Route.Changes -> key(olderThreadConfirmed(core, route.workspace)) {
+            ChangesScreen(core, route.workspace, route.scope, onBack = pop, onQuoted = pop)
+          }
           is Route.Files -> FilesScreen(core, route, onOpen = { path -> stack.push { id -> Route.File(id, route.workspace, path, route.project) } }, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
           is Route.File -> FileScreen(core, route, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
         }

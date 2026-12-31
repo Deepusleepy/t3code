@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.olderThreadConfirmed
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyphs
@@ -81,7 +82,8 @@ internal fun TerminalDestination(core: T3Core, route: Route.Terminal, pop: () ->
   val environment = workspace.environment
   val computers by core.environments.collectAsStateWithLifecycle()
   val shell = if (computers.any { it.id == environment }) core.shell(environment)?.collectAsStateWithLifecycle()?.value else null
-  val access = remember(core, route, shell) {
+  val confirmed = olderThreadConfirmed(core, workspace)
+  val access = remember(core, route, shell, confirmed) {
     val tools = core.tools(environment)
     try {
       when {

@@ -1,6 +1,5 @@
 package dev.deepu.fast.app
 
-import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
@@ -11,14 +10,12 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.core.os.BundleCompat
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.newthread.Share
 import dev.deepu.fast.app.newthread.ShareWindow
-import dev.deepu.fast.app.notify.NotificationMode
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -90,9 +87,6 @@ private fun imagesOf(intent: Intent): List<Uri> {
 }
 
 class MainActivity : ComponentActivity() {
-  private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-    if (!granted) (application as FastApp).preferences.value?.notifications?.setMode(NotificationMode.Off)
-  }
   private val launches = MutableStateFlow(LaunchRequest(0))
   private lateinit var shareWindow: ShareWindow
 
@@ -113,9 +107,6 @@ class MainActivity : ComponentActivity() {
         FastAppRoot(
           app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow,
           systemDark = isSystemInDarkTheme(),
-          onRequestNotificationPermission = {
-            if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-          },
         )
       }
     }
@@ -125,7 +116,6 @@ class MainActivity : ComponentActivity() {
     super.onConfigurationChanged(newConfig)
     theme.applyStyle(R.style.Theme_Fast, true)
     enableEdgeToEdge()
-    window.setBackgroundDrawableResource(R.color.window_background)
   }
 
   private fun take(request: LaunchRequest) {

@@ -18,6 +18,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
@@ -115,11 +116,13 @@ class CloudAccountEngine(
     vault.delete(aliasRef)
   }
 
+  fun invalidateAccess() {
+    active.getAndUpdate { null }?.life?.cancel()
+  }
+
   suspend fun signOut(saved: Collection<ConnectRoute> = emptyList()): ConnectPlan {
     val remove = lifecycle.withLock {
-      val previous = active.value
-      active.value = null
-      previous?.life?.cancel()
+      invalidateAccess()
       withContext(NonCancellable) {
         try {
           clerk.detach()

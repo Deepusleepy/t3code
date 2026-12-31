@@ -22,6 +22,7 @@ import dev.deepu.fast.core.cloud.CloudDial
 import dev.deepu.fast.core.cloud.CloudFailure
 import dev.deepu.fast.core.cloud.CloudResponse
 import dev.deepu.fast.core.cloud.ConnectPlan
+import dev.deepu.fast.core.cloud.ConnectPlanner
 import dev.deepu.fast.core.cloud.ConnectRoute
 import dev.deepu.fast.core.cloud.Membership
 import dev.deepu.fast.core.cloud.Provenance
@@ -66,7 +67,16 @@ class ConnectScreenTest {
   private var cleanup: ConnectPlan? = null
   private val connected = mutableListOf<CloudDial.Connected>()
   private var routeCallback: suspend (CloudDial.Connected) -> Unit = { connected.add(it) }
-  private val controller = ConnectController(scope, engine, display, { saved }, { cleanup = it }, { routeCallback(it) }, { http.now })
+  private val controller = ConnectController(scope, engine, display, { saved }, {
+    assertEquals(null, engine.account)
+    cleanup = ConnectPlanner.signOut(saved)
+  }, { dial ->
+    routeCallback(dial)
+    if (engine.isCurrent(dial)) {
+      saved.removeAll { it.source == Provenance.ManagedTunnel }
+      saved.add(engine.plan(saved).routes.getValue(direct.id).single { it.source == Provenance.ManagedTunnel })
+    }
+  }, { http.now })
   private val unlinked = refused("environment_link_not_found")
   private val provisioning = refused("managed_endpoint_allocation_not_ready")
 
@@ -111,6 +121,45 @@ class ConnectScreenTest {
     val input = compose.onNodeWithContentDescription(field)
     input.performTextReplacement(value)
     input.performImeAction()
+  }
+
+  @Test fun forgettingTheAttachedRouteAllowsConnectingAgain() {
+    show(signedIn = true)
+    await("Online")
+    tap("Connect")
+    await("Connected")
+    compose.runOnIdle {
+      saved.clear()
+      controller.restore()
+    }
+    compose.onNodeWithText("Connected").assertDoesNotExist()
+    compose.onNodeWithText("Also paired directly").assertDoesNotExist()
+    tap("Connect")
+    await("Connected")
+  }
+
+  @Test fun resetDrainsDiscoveryAndClearsAccountAndDisplay() {
+    show(signedIn = true)
+    await("Online")
+    val started = CompletableDeferred<Unit>()
+    http.intercept = { url ->
+      if (url.endsWith("/environments")) {
+        started.complete(Unit)
+        awaitCancellation()
+      }
+      null
+    }
+    compose.onNodeWithContentDescription("Refresh").performClick()
+    awaitMain { started.isCompleted }
+    val closing = MainScope().async { controller.close() }
+    awaitMain { closing.isCompleted }
+    runBlocking { closing.await() }
+    assertEquals(null, engine.account)
+    assertEquals(null, controller.signedInAs)
+    assertEquals(null, controller.machines)
+    assertEquals(null, controller.requests)
+    assertTrue(display.published.isEmpty())
+    assertTrue(!controller.restored)
   }
 
   @Test fun signedOutRestoreIsLocalAndResendRequiresATap() {

@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Looper
 import android.util.TypedValue
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
@@ -23,6 +24,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.annotation.Config
 
@@ -67,6 +69,7 @@ class FastAppLifecycleTest {
     val before = screen.get()
     val dark = Configuration(screen.get().resources.configuration).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
     screen.configurationChange(dark)
+    Shadows.shadowOf(Looper.getMainLooper()).idleFor(ShadowChoreographer.getFrameDelay())
     assertSame("the screen is not built again", before, screen.get())
     assertEquals("dark bars need light icons", false, lightIcons())
     val isLight = TypedValue().also { before.theme.resolveAttribute(android.R.attr.isLightTheme, it, true) }.data != 0

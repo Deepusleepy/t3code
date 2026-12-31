@@ -38,6 +38,7 @@ import dev.deepu.fast.core.cloud.CloudAccountEngine
 import dev.deepu.fast.core.cloud.CloudDial
 import dev.deepu.fast.core.cloud.CloudHttp
 import dev.deepu.fast.core.cloud.ConnectPlan
+import dev.deepu.fast.core.cloud.ConnectRoute
 import dev.deepu.fast.core.cloud.ConnectTunnel
 import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.domain.LoadState
@@ -833,6 +834,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       leaving = launcher?.leaving(env).orEmpty()
       if (disconnect) {
         val owner = checkNotNull(hosts.value.byEnv[env]?.engine).owner
+        held.edits.drain(env)
         held.storage.suspendConnect(owner, leaving.map { it.stored })
       } else {
         held.storage.forgetHost(env, leaving.map { it.stored }) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
@@ -974,10 +976,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           checkNotNull(host.engine)
           try {
             held.drafts.open(env)
+            val edits = held.storage.user.queuedEdits(env)
             check(account.isCurrent(access)) { "Connect access changed" }
+            held.edits.restore(edits)
             swap(hosts.value.byEnv + (env to host))
           } finally {
-            if (hosts.value.byEnv[env] !== host) host.engine.close()
+            if (hosts.value.byEnv[env] !== host) {
+              held.edits.hostGone(env)
+              host.engine.close()
+            }
           }
           begin(host, held.storage)
           held.drafts.hostChanged(env)
@@ -988,10 +995,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }.await()
   }
 
-  override suspend fun applyConnectPlan(plan: ConnectPlan) {
+  override suspend fun applyConnectPlan(planner: (List<ConnectRoute>) -> ConnectPlan) {
     scope.async {
       lifecycleLock.withLock {
         val held = stores.load() ?: return@withLock
+        val plan = planner(connectRoutes())
         for (removed in plan.removed) {
           val host = hosts.value.byEnv[removed.id] ?: continue
           val routes = host.routes ?: continue

@@ -2,8 +2,14 @@ package dev.deepu.fast.app
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.ContextWrapper
+import android.graphics.drawable.ColorDrawable
+import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasContentDescription
@@ -21,7 +27,14 @@ import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.notify.AttentionNotifier
 import dev.deepu.fast.app.notify.NotificationMode
 import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.settings.AppearancePrefs
+import dev.deepu.fast.app.settings.AppearanceState
+import dev.deepu.fast.app.theme.DarkTheme
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.theme.LightTheme
+import dev.deepu.fast.app.theme.ThemeMode
+import dev.deepu.fast.app.theme.ThemePalette
+import dev.deepu.fast.app.theme.withPalette
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -37,6 +50,7 @@ import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +89,39 @@ class AppRootLaunchTest {
   private fun back() {
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
     compose.waitForIdle()
+  }
+
+  @Test
+  fun firstFrameDoesNotWaitForAppearanceAndWindowFollowsMaterialYou() {
+    val core = readyCore()
+    core.pairNow(world)
+    val activity = compose.activity
+    AppearancePrefs(activity).set(AppearanceState(ThemeMode.Dark, ThemePalette.MaterialYou))
+    val release = CountDownLatch(1)
+    val context = object : ContextWrapper(activity) {
+      override fun getApplicationContext() = this
+      override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+        if (name == "appearance" || name == "notifications") {
+          check(!Looper.getMainLooper().isCurrentThread)
+          release.await()
+        }
+        return super.getSharedPreferences(name, mode)
+      }
+    }
+    fun background() = (activity.window.decorView.background as ColorDrawable).color
+    try {
+      compose.setContent {
+        CompositionLocalProvider(LocalContext provides context) {
+          FastAppRoot(core, Pairings(core, scope), noShares(core), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1)), systemDark = false)
+        }
+      }
+      compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+      compose.runOnIdle { assertEquals(LightTheme.colors.screen.toArgb(), background()) }
+    } finally {
+      release.countDown()
+    }
+    val resolved = DarkTheme.colors.withPalette(ThemePalette.MaterialYou, activity).screen.toArgb()
+    compose.waitUntil(WAIT_MS) { background() == resolved }
   }
 
   @Test

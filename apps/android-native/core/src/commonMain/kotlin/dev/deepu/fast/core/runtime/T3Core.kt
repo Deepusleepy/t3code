@@ -70,7 +70,7 @@ interface T3Core {
   fun cloudAccount(http: CloudHttp, appVersion: String): CloudAccountEngine
   fun connectRoutes(): List<ConnectRoute>
   suspend fun attachConnect(account: CloudAccountEngine, access: CloudDial.Connected)
-  suspend fun applyConnectPlan(plan: ConnectPlan)
+  suspend fun applyConnectPlan(planner: (List<ConnectRoute>) -> ConnectPlan)
 
   fun terminals(environment: EnvironmentId): TerminalHost?
 

@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import dev.deepu.fast.app.cloud.ConnectController
 import dev.deepu.fast.app.cloud.connectController
 import dev.deepu.fast.app.images.ImagePrep
 import dev.deepu.fast.app.images.Pictures
@@ -18,9 +19,11 @@ import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class AppPreferences(context: Context) {
   val appearance = AppearancePrefs(context)
@@ -32,9 +35,17 @@ class FastApp : Application() {
   internal val preferences = MutableStateFlow<AppPreferences?>(null)
   internal val activeThread = MutableStateFlow<ThreadRef?>(null)
   internal val transport by lazy { LazyTransport() }
-  internal val connect by lazy {
-    connectController(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + reportFailure), transport)
+  private var controller: ConnectController? = null
+  internal val connect: ConnectController
+    get() = controller ?: connectController(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + reportFailure), transport)
+      .also { controller = it }
+
+  internal suspend fun resetLocalData() = withContext(NonCancellable) {
+    controller?.close()
+    core.reset()
+    controller = null
   }
+
   internal val firstFrame = CompletableDeferred<Unit>()
   lateinit var core: T3Core
     private set

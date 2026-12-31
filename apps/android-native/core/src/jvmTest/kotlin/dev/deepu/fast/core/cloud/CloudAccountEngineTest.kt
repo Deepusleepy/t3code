@@ -2,6 +2,8 @@ package dev.deepu.fast.core.cloud
 
 import com.sun.net.httpserver.HttpServer
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.auth.TokenBinding
@@ -109,10 +111,11 @@ private class Fixture : CloudHttp {
     engine.discover()
   }
 
-  suspend fun approved(id: EnvironmentId): CloudDial.Connected {
+  suspend fun approved(id: EnvironmentId, user: String = "user"): CloudDial.Connected {
     fun host(value: String) = ok(value.replace("\"mac\"", "\"${id.value}\""))
     vault.write(nativeRef, "stored")
-    enqueue(ok(restored, "device"), ok(mint()), host(list), ok(token), host(grant), host(descriptor), ok(access.replace("chat:read", "orchestration:read")))
+    val account = restored.replace("\"id\":\"user\"", "\"id\":\"$user\"")
+    enqueue(ok(account, "device"), ok(mint(jwt(subject = user))), host(list), ok(token), host(grant), host(descriptor), ok(access.replace("chat:read", "orchestration:read")))
     engine.restore()
     engine.discover()
     return assertIs<CloudDial.Connected>(engine.connect(id))
@@ -150,6 +153,68 @@ private fun HttpRequest.verifyProof(expectedHash: String? = null): String {
 }
 
 class CloudAccountEngineTest {
+  @Test fun queuedRewriteSurvivesSignOutBeforeDebounce() = queuedRewrite(restart = false)
+
+  @Test fun queuedRewriteSurvivesStartupParking() = queuedRewrite(restart = true)
+
+  private fun queuedRewrite(restart: Boolean) = runTest {
+    val rig = CoreRig(this)
+    val core = rig.start()
+    val ref = rig.ref(1)
+    val id = ref.environmentId
+    val fixture = Fixture()
+    val dial = fixture.approved(id)
+    core.attachConnect(fixture.engine, dial)
+    rig.pass()
+    val edit = QueuedEdit(RunId("r"), "unfinished rewrite", setOf("removed"))
+    val handle = core.thread(ref)
+    handle.revise(edit)
+    assertEquals(edit, handle.editing.value)
+    if (restart) {
+      rig.pass(2000)
+      rig.restart()
+    } else {
+      core.applyConnectPlan(ConnectPlanner::signOut)
+      assertNull(handle.editing.value)
+    }
+    val other = Fixture()
+    rig.core.attachConnect(other.engine, other.approved(id, "other"))
+    val otherHandle = rig.core.thread(ref)
+    assertNull(otherHandle.editing.value)
+    rig.core.forget(id)
+    rig.core.attachConnect(fixture.engine, dial)
+    assertEquals(edit, rig.core.thread(ref).editing.value)
+    assertNull(otherHandle.editing.value)
+    rig.core.forget(id)
+    rig.core.attachConnect(fixture.engine, dial)
+    assertNull(rig.core.thread(ref).editing.value)
+    rig.assertQuiet()
+  }
+
+  @Test fun signOutIncludesQueuedManagedInstall() = signOutDuringInstall(direct = false)
+
+  @Test fun signOutRemovesQueuedTunnelButKeepsLan() = signOutDuringInstall(direct = true)
+
+  private fun signOutDuringInstall(direct: Boolean) = runTest {
+    val rig = CoreRig(this)
+    val core = rig.start()
+    val id = if (direct) rig.pair() else EnvironmentId(FakeWorld.ENVIRONMENT)
+    rig.pass()
+    val fixture = Fixture()
+    val dial = fixture.approved(id)
+    rig.registry.holding = true
+    val attach = async(start = UNDISPATCHED) { core.attachConnect(fixture.engine, dial) }
+    val cleanup = async(start = UNDISPATCHED) { core.applyConnectPlan(ConnectPlanner::signOut) }
+    rig.registry.release()
+    attach.await()
+    cleanup.await()
+    rig.pass()
+    assertEquals(if (direct) listOf(Provenance.Direct) else emptyList(), core.connectRoutes().map { it.source })
+    assertEquals(if (direct) 1 else 0, rig.host.connections.count { it.open })
+    assertEquals(if (direct) listOf(LinkStatus.Online) else emptyList(), core.environments.value.map { it.link })
+    rig.assertQuiet()
+  }
+
   @Test fun registrySharesTheDirectOwnerAndCleansUpOnlyConnectOnSignOut() = runTest {
     val rig = CoreRig(this)
     val core = rig.start()
@@ -161,7 +226,7 @@ class CloudAccountEngineTest {
     assertEquals(1, core.environments.value.size)
     assertEquals(setOf(Provenance.Direct, Provenance.ManagedTunnel), core.connectRoutes().map { it.source }.toSet())
     assertTrue(shell === core.shell(id))
-    core.applyConnectPlan(ConnectPlanner.signOut(core.connectRoutes()))
+    core.applyConnectPlan(ConnectPlanner::signOut)
     assertEquals(Provenance.Direct, core.connectRoutes().single().source)
     assertTrue(shell === core.shell(id))
     assertEquals(LinkStatus.Online, core.environments.value.single().link)
@@ -190,7 +255,7 @@ class CloudAccountEngineTest {
     screen.type("unfinished")
     screen.leave()
     rig.pass()
-    core.applyConnectPlan(ConnectPlanner.signOut(core.connectRoutes()))
+    core.applyConnectPlan(ConnectPlanner::signOut)
     assertTrue(core.environments.value.isEmpty())
     rig.restart()
     rig.pass()

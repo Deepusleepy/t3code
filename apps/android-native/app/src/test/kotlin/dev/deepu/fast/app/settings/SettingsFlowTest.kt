@@ -1,12 +1,25 @@
 package dev.deepu.fast.app.settings
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.ColorDrawable
+import android.provider.Settings
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.Looper
 import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.app.ActivityOptionsCompat
+import dev.deepu.fast.app.theme.DarkTheme
+import dev.deepu.fast.app.theme.LightTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
@@ -69,6 +82,8 @@ class SettingsFlowTest {
     val controller = checkNotNull(compose.activity.window.insetsController)
     val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
     fun assertLightStatusBar(expected: Boolean) = compose.runOnIdle {
+      val screen = if (expected) LightTheme.colors.screen else DarkTheme.colors.screen
+      assertEquals(screen.toArgb(), (compose.activity.window.decorView.background as ColorDrawable).color)
       assertEquals(expected, controller.systemBarsAppearance and light != 0)
       assertEquals(expected, controller.systemBarsAppearance and WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS != 0)
     }
@@ -177,8 +192,18 @@ class SettingsFlowTest {
     app.pair()
     val prefs = NotificationPrefs(compose.activity)
     var requests = 0
+    val refusing = object : ActivityResultRegistryOwner {
+      override val activityResultRegistry = object : ActivityResultRegistry() {
+        override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+          requests++
+          dispatchResult(requestCode, false)
+        }
+      }
+    }
     compose.setContent {
-      SettingsScreen(app.core, {}, {}, {}, {}, onRequestNotificationPermission = { requests++ }, notificationPrefs = prefs)
+      CompositionLocalProvider(LocalActivityResultRegistryOwner provides refusing) {
+        SettingsScreen(app.core, {}, {}, {}, {}, notificationPrefs = prefs)
+      }
     }
     row("Off").assertIsSelected()
     compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
@@ -187,6 +212,11 @@ class SettingsFlowTest {
     assertEquals(0, requests)
     row("Allow notifications").performClick()
     assertEquals(1, requests)
+    assertEquals(NotificationMode.NeedsAttentionOnly, NotificationPrefs(compose.activity).mode.value)
+    row("Open Android settings").assertHeightIsAtLeast(48.dp).performClick()
+    val intent = shadowOf(compose.activity).nextStartedActivity
+    assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, intent.action)
+    assertEquals(compose.activity.packageName, intent.getStringExtra(Settings.EXTRA_APP_PACKAGE))
     compose.onNode(hasText("Notifications are blocked", substring = true)).assertExists()
     row("All").performClick().assertIsSelected()
     assertEquals(NotificationMode.All, NotificationPrefs(compose.activity).mode.value)
@@ -194,6 +224,8 @@ class SettingsFlowTest {
     shadowOf(compose.activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     row("Android permission granted").assertExists()
+    compose.onNode(hasText("Open Android settings")).assertDoesNotExist()
+    row("All").assertIsSelected()
     compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
     row("Off").performClick().assertIsSelected()
     assertEquals(NotificationMode.Off, NotificationPrefs(compose.activity).mode.value)
@@ -203,13 +235,29 @@ class SettingsFlowTest {
   @Config(sdk = [30], qualifiers = "w400dp-h1000dp")
   fun androidElevenDoesNotOfferDynamicColorsOrRuntimeNotificationPermission() {
     app.pair()
-    compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}, onRequestNotificationPermission = { error("unexpected prompt") }) }
+    shadowOf(compose.activity.getSystemService(NotificationManager::class.java)!!).setNotificationsEnabled(false)
+    compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}) }
     app.waitFor { app.shows("System") && app.shows("All") }
     row("All").performClick()
     compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
+    row("Open Android settings").assertHeightIsAtLeast(48.dp)
     row("Appearance").performClick()
     row("Ocean Blue").assertExists()
     compose.onNode(hasText("Material You")).assertDoesNotExist()
+  }
+
+  @Test
+  fun missingNotificationSettingsFallsBackToThisAppsDetails() {
+    val context = object : ContextWrapper(compose.activity) {
+      override fun startActivity(intent: Intent) {
+        if (intent.action == Settings.ACTION_APP_NOTIFICATION_SETTINGS) throw ActivityNotFoundException()
+        super.startActivity(intent)
+      }
+    }
+    openNotificationSettings(context)
+    val intent = shadowOf(compose.activity).nextStartedActivity
+    assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, intent.action)
+    assertEquals("package:${context.packageName}", intent.dataString)
   }
 
   @Test

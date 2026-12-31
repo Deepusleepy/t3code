@@ -1,10 +1,20 @@
 package dev.deepu.fast.app.settings
 
+import android.Manifest
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -18,10 +28,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.BuildConfig
-import dev.deepu.fast.app.notify.NotificationChannels
 import dev.deepu.fast.app.notify.NotificationMode
 import dev.deepu.fast.app.notify.NotificationPrefs
 import dev.deepu.fast.app.theme.Fast
@@ -48,11 +58,11 @@ internal fun SettingsScreen(
   onOpenHost: (EnvironmentId) -> Unit,
   onPair: () -> Unit,
   onLicenses: () -> Unit,
-  onRequestNotificationPermission: (() -> Unit)? = null,
   appearancePrefs: AppearancePrefs? = null,
   notificationPrefs: NotificationPrefs? = null,
   loadingPreferences: Boolean = false,
   onConnect: (() -> Unit)? = null,
+  onReset: suspend () -> Unit = core::reset,
 ) {
   val preferences = appearancePrefs ?: if (loadingPreferences) null else loadPreferences(::AppearancePrefs)
   val notifications = notificationPrefs ?: if (loadingPreferences) null else loadPreferences(::NotificationPrefs)
@@ -110,7 +120,7 @@ internal fun SettingsScreen(
       }
     }
     if (notifications != null) item("notifications") {
-      NotificationSettings(notifications, onRequestNotificationPermission)
+      NotificationSettings(notifications)
     }
     item("about") {
       GroupedCard(Modifier.padding(horizontal = Fast.space.gutter), header = "About") {
@@ -126,7 +136,7 @@ internal fun SettingsScreen(
           Fast.type.footnote,
           Fast.colors.foregroundMuted,
         )
-        ConfirmButton("Reset local data", "Tap again to reset", onConfirm = { scope.launch { core.reset() } }, modifier = Modifier.fillMaxWidth())
+        ConfirmButton("Reset local data", "Tap again to reset", onConfirm = { scope.launch { onReset() } }, modifier = Modifier.fillMaxWidth())
       }
     }
   }
@@ -140,16 +150,39 @@ private fun <T : Any> loadPreferences(create: (Context) -> T): T? {
   }.value
 }
 
+private enum class NotificationAccess { Allowed, Requestable, Blocked }
+
+internal fun openNotificationSettings(context: Context) {
+  try {
+    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+  } catch (_: ActivityNotFoundException) {
+    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+  }
+}
+
 @Composable
-private fun NotificationSettings(prefs: NotificationPrefs, onRequestPermission: (() -> Unit)?) {
+private fun NotificationSettings(prefs: NotificationPrefs) {
   val mode by prefs.mode.collectAsStateWithLifecycle()
   val context = LocalContext.current
-  fun permissionGranted() = NotificationChannels.allowed(context, checkNotNull(context.getSystemService(NotificationManager::class.java)))
-  var allowed by remember(context) { mutableStateOf(permissionGranted()) }
-  LifecycleResumeEffect(context) {
-    allowed = permissionGranted()
+  val activity = LocalActivity.current
+  fun access(): NotificationAccess {
+    if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+      return if (!prefs.requested || activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true) {
+        NotificationAccess.Requestable
+      } else NotificationAccess.Blocked
+    }
+    val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+    return if (manager.areNotificationsEnabled()) NotificationAccess.Allowed else NotificationAccess.Blocked
+  }
+  var permission by remember(context, prefs) { mutableStateOf(access()) }
+  val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+    permission = access()
+  }
+  LifecycleResumeEffect(context, prefs) {
+    permission = access()
     onPauseOrDispose {}
   }
+  val allowed = permission == NotificationAccess.Allowed
   val status = when {
     !allowed && mode != NotificationMode.Off -> "Notifications are blocked. Allow them in Android settings to receive alerts."
     Build.VERSION.SDK_INT < 33 -> null
@@ -162,8 +195,16 @@ private fun NotificationSettings(prefs: NotificationPrefs, onRequestPermission: 
       label = { if (it == NotificationMode.NeedsAttentionOnly) "Needs attention only" else it.name },
       onSelect = prefs::setMode,
     )
-    if (!allowed && mode != NotificationMode.Off && Build.VERSION.SDK_INT >= 33 && onRequestPermission != null) {
-      FastButton("Allow notifications", ButtonTone.Primary, onRequestPermission, Modifier.padding(Fast.space.cardPad).fillMaxWidth())
+    if (!allowed && mode != NotificationMode.Off) {
+      val button = Modifier.padding(Fast.space.cardPad).fillMaxWidth().heightIn(min = 48.dp)
+      if (permission == NotificationAccess.Requestable && Build.VERSION.SDK_INT >= 33) {
+        FastButton("Allow notifications", ButtonTone.Primary, {
+          prefs.markRequested()
+          request.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }, button)
+      } else {
+        FastButton("Open Android settings", ButtonTone.Primary, { openNotificationSettings(context) }, button)
+      }
     }
   }
 }
