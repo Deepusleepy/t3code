@@ -48,6 +48,21 @@ class UsageMonitorTest {
     monitor.close()
   }
 
+  @Test fun repeatedHiddenStateKeepsAnExplicitForegroundRefresh() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val monitor = UsageMonitor(this) { _, _ ->
+      gate.await()
+      ToolResult.Ok(snapshot, session)
+    }
+    monitor.setHosts(mapOf(mac to session))
+    monitor.refresh()
+    runCurrent()
+    monitor.setVisible(false)
+    gate.complete(Unit)
+    runCurrent()
+    assertEquals(snapshot, monitor.hosts.value.single().snapshot)
+  }
+
   @Test fun leavingBackgroundingForgettingAndClosingCancelOnlyDemandedWork() = runTest {
     val live = mutableSetOf<EnvironmentId>()
     val monitor = UsageMonitor(this) { env, _ ->
@@ -160,6 +175,42 @@ class UsageMonitorTest {
     val denied = monitor.hosts.value.single()
     assertEquals(UsageStatus.AccessDenied, denied.status)
     assertTrue(denied.snapshot!!.accounts.single().limits.windows.isEmpty())
+    current = account.copy(limits = failed)
+    monitor.refresh()
+    runCurrent()
+    assertEquals(UsageStatus.Stale, monitor.hosts.value.single().status)
+    assertEquals(failed, monitor.hosts.value.single().snapshot?.accounts?.single()?.limits)
+  }
+
+  @Test fun failedProbeCannotBorrowWindowsFromAnAnonymousLoginOrRepointedHub() = runTest {
+    val anonymous = account.copy(email = null)
+    val hub = account.copy(sourceId = "hub")
+    var current = listOf(anonymous, hub)
+    val monitor = UsageMonitor(this) { _, _ -> ToolResult.Ok(UsageSnapshot(current), session) }
+    monitor.setHosts(mapOf(mac to session))
+    monitor.setVisible(true)
+    runCurrent()
+    val failed = ProviderLimits(Timestamp(20), emptyList(), unavailable = "probeFailed")
+    current = current.map { it.copy(limits = failed) }
+    monitor.refresh()
+    runCurrent()
+    assertEquals(UsageSnapshot(current), monitor.hosts.value.single().snapshot)
+  }
+
+  @Test fun repeatedFailuresRetainOnlyWindowsForAnIdentifiedLogin() = runTest {
+    val credits = ResetCredits(2, Timestamp.None, null, emptyList())
+    var current = account.copy(limits = limits.copy(resetCredits = credits, zeroSpendCap = true))
+    val monitor = UsageMonitor(this) { _, _ -> ToolResult.Ok(UsageSnapshot(listOf(current)), session) }
+    monitor.setHosts(mapOf(mac to session))
+    monitor.setVisible(true)
+    runCurrent()
+    val failed = ProviderLimits(Timestamp(20), emptyList(), unavailable = "probeFailed")
+    current = account.copy(limits = failed)
+    repeat(2) {
+      monitor.refresh()
+      runCurrent()
+      assertEquals(failed.copy(windows = limits.windows), monitor.hosts.value.single().snapshot?.accounts?.single()?.limits)
+    }
   }
 
   @Test fun malformedReplyFromOneHostDoesNotCancelItsPeers() = runTest {

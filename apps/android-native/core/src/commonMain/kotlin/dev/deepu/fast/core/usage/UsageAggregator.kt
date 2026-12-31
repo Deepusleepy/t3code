@@ -34,10 +34,10 @@ object UsageAggregator {
         providers[model.provider] = (providers[model.provider] ?: UsageTotals()) + bucket.totals
       }
       best.buckets.forEach(::include)
-      if (best.source.status == "ok" && scans.size > 1) {
+      if (best.source.status == "ok" && !best.filtered && scans.size > 1) {
         val seen = best.buckets.mapTo(mutableSetOf()) { it.cell() }
         for (scan in scans) {
-          if (scan.source.status != "partial" || scan.readAt <= best.readAt || scan.filtered || best.filtered) continue
+          if (scan.source.status != "partial" || scan.readAt <= best.readAt || scan.filtered) continue
           for (bucket in scan.buckets) {
             if (!seen.add(bucket.cell())) continue
             include(bucket)
@@ -76,7 +76,7 @@ private fun accounts(hosts: List<HostUsage>): List<AccountUsage> {
     val workspace = report.account.workspaceId ?: continue
     workspaces.getOrPut(login) { mutableSetOf() }.add(workspace)
   }
-  val grouped = reports.groupBy { report ->
+  val grouped = reports.asSequence().filter { it.account.limits.checkedAt.isPresent }.groupBy { report ->
     val account = report.account
     val known = workspaces[report.login]
     val workspace = account.workspaceId ?: known?.singleOrNull()

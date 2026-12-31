@@ -48,7 +48,7 @@ class UsageMonitor(
   }
 
   suspend fun setVisible(value: Boolean) = lock.withLock {
-    if (closed || (visible && value)) return@withLock
+    if (closed || visible == value) return@withLock
     visible = value
     updateDemand()
   }
@@ -138,12 +138,16 @@ private fun HostUsage.updated(value: UsageSnapshot): HostUsage {
   val accounts = value.accounts.map { account ->
     val limits = account.limits
     if (limits.unavailable != "probeFailed" || limits.restricted || limits.windows.isNotEmpty()) return@map account
+    val identified = !account.email.isNullOrBlank() || !account.workspaceId.isNullOrBlank() ||
+      !limits.credentialFingerprint.isNullOrBlank()
+    if (account.sourceId != null || !identified) return@map account
     val prior = snapshot?.accounts?.find {
-      it.driver == account.driver && it.id == account.id && it.sourceId == account.sourceId &&
+      !it.limits.restricted && it.limits.windows.isNotEmpty() &&
+        it.driver == account.driver && it.id == account.id && it.sourceId == null &&
         it.workspaceId == account.workspaceId && it.email.equals(account.email, ignoreCase = true) &&
         it.limits.credentialFingerprint == limits.credentialFingerprint
     } ?: return@map account
-    account.copy(limits = prior.limits.copy(unavailable = "probeFailed"))
+    account.copy(limits = limits.copy(windows = prior.limits.windows))
   }
   val status = when {
     accounts.any { it.limits.restricted } || !value.summary?.accessRequests.isNullOrEmpty() -> UsageStatus.AccessDenied

@@ -15,8 +15,9 @@ object UsageCodec {
     var sources = emptyList<UsageAccount>()
     fields {
       when (it) {
-        "providers", "accounts" -> providers = rows { account() }
-        "usageLimitSources" -> sources = rows { sourceAccounts() }.flatten()
+        "providers" -> providers = rows { account(unprobed) }
+        "accounts" -> providers = rows { account() }
+        "usageLimitSources" -> if (!readNull()) sources = rows { sourceAccounts() }.flatten()
         else -> skipValue()
       }
     }
@@ -40,18 +41,18 @@ object UsageCodec {
       when (it) {
         "contractVersion" -> version = readInt()
         "readAt" -> readAt = readTimestamp()
-        "sinceDay" -> since = day()
-        "untilDay" -> until = day()
+        "sinceDay" -> since = day(pool)
+        "untilDay" -> until = day(pool)
         "timeZone" -> zone = name()
         "buckets" -> buckets = rows { bucket(pool) }
         "sources" -> sources = rows { source() }
-        "revision" -> revision = name()
-        "notModified" -> notModified = readBoolean()
-        "modelFilter" -> {
+        "revision" -> if (!readNull()) revision = name()
+        "notModified" -> if (!readNull()) notModified = readBoolean()
+        "modelFilter" -> if (!readNull()) {
           filtered = true
           skipValue()
         }
-        "accessRequests" -> requests = rows { accessRequest() }
+        "accessRequests" -> if (!readNull()) requests = rows { accessRequest() }
         else -> skipValue()
       }
     }
@@ -93,8 +94,16 @@ private inline fun <T : Any> JsonReader.rows(read: () -> T?): List<T> = buildLis
 
 private fun JsonReader.name() = readString().trim().ifEmpty { fail("blank usage field") }
 private fun JsonReader.names() = rows { name() }
-private fun JsonReader.day(): String = name().also { if (!dayPattern.matches(it)) fail("invalid usage day") }
-private val dayPattern = Regex("""\d{4}-\d{2}-\d{2}""")
+
+private fun JsonReader.day(pool: StringPool): String {
+  val day = readPooled(pool).trim()
+  if (day.length != 10) fail("invalid usage day")
+  for (i in day.indices) {
+    val valid = if (i == 4 || i == 7) day[i] == '-' else day[i] in '0'..'9'
+    if (!valid) fail("invalid usage day")
+  }
+  return day
+}
 
 private fun JsonReader.number(): Double {
   if (!isNumber()) fail("expected number")
@@ -118,10 +127,10 @@ private fun JsonReader.window(): QuotaWindow {
       "label" -> label = name()
       "usedPercent" -> used = number()
       "resetsAt" -> reset = readTimestamp()
-      "windowDurationMins" -> duration = readCount()
-      "overageAllowed" -> overage = readBoolean()
-      "modelIds" -> models = names()
-      "providerIds" -> providers = names()
+      "windowDurationMins" -> if (!readNull()) duration = readCount()
+      "overageAllowed" -> if (!readNull()) overage = readBoolean()
+      "modelIds" -> if (!readNull()) models = names()
+      "providerIds" -> if (!readNull()) providers = names()
       else -> skipValue()
     }
   }
@@ -161,8 +170,8 @@ private fun JsonReader.credits(): ResetCredits {
     when (it) {
       "availableCount" -> count = readCount()
       "nextExpiresAt" -> expires = readTimestamp()
-      "nextCreditId" -> id = name()
-      "options" -> options = rows { creditOption() }
+      "nextCreditId" -> if (!readNull()) id = name()
+      "options" -> if (!readNull()) options = rows { creditOption() }
       else -> skipValue()
     }
   }
@@ -183,12 +192,12 @@ private fun JsonReader.limits(): ProviderLimits {
     when (it) {
       "checkedAt" -> checked = readTimestamp()
       "windows" -> windows = rows { window() }
-      "zeroSpendCap" -> cap = readBoolean()
-      "resetCredits" -> credits = credits()
-      "credentialFingerprint" -> fingerprint = name()
-      "needsUsageAccess" -> needsAccess = readBoolean()
-      "usageAccessDenied" -> denied = readBoolean()
-      "unavailable" -> fields { field -> if (field == "reason") reason = name() else skipValue() }
+      "zeroSpendCap" -> if (!readNull()) cap = readBoolean()
+      "resetCredits" -> if (!readNull()) credits = credits()
+      "credentialFingerprint" -> if (!readNull()) fingerprint = name()
+      "needsUsageAccess" -> if (!readNull()) needsAccess = readBoolean()
+      "usageAccessDenied" -> if (!readNull()) denied = readBoolean()
+      "unavailable" -> if (!readNull()) fields { field -> if (field == "reason") reason = name() else skipValue() }
       else -> skipValue()
     }
   }
@@ -199,7 +208,9 @@ private fun JsonReader.limits(): ProviderLimits {
   return ProviderLimits(checked, windows ?: fail("missing windows"), credits, cap, unavailable = reason, credentialFingerprint = fingerprint)
 }
 
-private fun JsonReader.account(): UsageAccount? {
+private val unprobed = ProviderLimits(Timestamp.None, emptyList())
+
+private fun JsonReader.account(defaultLimits: ProviderLimits? = null): UsageAccount? {
   var id = ""
   var driver = ""
   var enabled = true
@@ -207,25 +218,25 @@ private fun JsonReader.account(): UsageAccount? {
   var email: String? = null
   var workspace: String? = null
   var plan: String? = null
-  var limits: ProviderLimits? = null
+  var limits = defaultLimits
   fields {
     when (it) {
       "instanceId", "id" -> id = name()
       "driver" -> driver = name()
       "enabled" -> enabled = readBoolean()
       "displayName", "label" -> display = readStringOrNull()
-      "email" -> email = name()
-      "workspaceId" -> workspace = name()
-      "plan" -> plan = name()
-      "auth" -> fields { field ->
+      "email" -> if (!readNull()) email = name()
+      "workspaceId" -> if (!readNull()) workspace = name()
+      "plan" -> if (!readNull()) plan = name()
+      "auth" -> if (!readNull()) fields { field ->
         when (field) {
-          "email" -> email = name()
-          "workspaceId" -> workspace = name()
-          "label" -> plan = name()
+          "email" -> if (!readNull()) email = name()
+          "workspaceId" -> if (!readNull()) workspace = name()
+          "label" -> if (!readNull()) plan = name()
           else -> skipValue()
         }
       }
-      "usageLimits", "limits" -> limits = limits()
+      "usageLimits", "limits" -> if (!readNull()) limits = limits()
       else -> skipValue()
     }
   }
@@ -243,7 +254,7 @@ private fun JsonReader.sourceAccounts(): List<UsageAccount> {
       "id" -> id = name()
       "checkedAt" -> checked = readTimestamp()
       "accounts" -> accounts = rows { account() }
-      "quotaAccounts" -> quotas = rows {
+      "quotaAccounts" -> if (!readNull()) quotas = rows {
         var key = ""
         var label = ""
         var windows = emptyList<QuotaWindow>()
@@ -328,20 +339,20 @@ private fun JsonReader.bucket(pool: StringPool): UsageBucket {
   var sessions = 0L
   readMembers(Bucket) {
     when (it) {
-      Bucket.day -> day = day()
-      Bucket.hour -> hour = name()
+      Bucket.day -> day = day(pool)
+      Bucket.hour -> if (!readNull()) hour = name()
       Bucket.provider -> provider = readPooled(pool)
       Bucket.model -> model = readPooled(pool)
-      Bucket.path -> path = readPooled(pool)
+      Bucket.path -> if (!readNull()) path = readPooled(pool)
       Bucket.tokens -> tokens = tokens()
       Bucket.cost -> cost = number()
-      Bucket.t3 -> t3 = number()
+      Bucket.t3 -> if (!readNull()) t3 = number()
       Bucket.savings -> savings = number()
-      Bucket.priced -> priced = readCount()
+      Bucket.priced -> if (!readNull()) priced = readCount()
       Bucket.source -> source = readPooled(pool)
       Bucket.records -> records = readCount()
       Bucket.unpriced -> unpriced = readCount()
-      Bucket.unpricedTokens -> unpricedTokens = readCount()
+      Bucket.unpricedTokens -> if (!readNull()) unpricedTokens = readCount()
       Bucket.sessions -> sessions = readCount()
     }
   }
@@ -371,13 +382,13 @@ private fun JsonReader.source(): UsageSource {
           "provider" -> provider = name()
           "resolvedHomePath" -> path = readString()
           "volumeId" -> volume = readString()
-          "physicalSourceId" -> physical = name()
+          "physicalSourceId" -> if (!readNull()) physical = name()
           else -> skipValue()
         }
       }
       "status" -> status = name()
       "distinctSessions" -> sessions = readCount()
-      "refreshing" -> refreshing = readBoolean()
+      "refreshing" -> if (!readNull()) refreshing = readBoolean()
       else -> skipValue()
     }
   }

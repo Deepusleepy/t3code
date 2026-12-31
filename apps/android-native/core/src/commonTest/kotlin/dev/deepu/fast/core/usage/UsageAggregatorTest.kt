@@ -35,6 +35,23 @@ class UsageAggregatorTest {
     assertEquals(2L, result.distinctSessions)
   }
 
+  @Test fun enabledLoginWithoutLimitsPreventsAnAmbiguousWorkspaceMerge() {
+    fun provider(id: String, hour: Int, used: Int) = """{"instanceId":"$id","driver":"codex",
+      "auth":{"email":"shared@example.test"},"usageLimits":{"checkedAt":"2026-12-31T$hour:00:00Z",
+      "windows":[{"id":"5h","kind":"session","label":"5h","usedPercent":$used}]}}"""
+    val scoped = provider("a", 10, 20).replace("\"email\"", "\"workspaceId\":\"A\",\"email\"")
+    val other = """{"instanceId":"b","driver":"codex","enabled":true,"auth":{"email":"shared@example.test","workspaceId":"B"}}"""
+    fun config(env: EnvironmentId, providers: String) =
+      HostUsage(env, UsageStatus.Online, UsageSnapshot(UsageCodec.accounts("""{"providers":[$providers]}""")))
+    val second = config(msi, provider("c", 11, 100))
+    val first = config(mac, "$scoped,$other")
+    val result = UsageAggregator.aggregate(listOf(first, second))
+    assertEquals(listOf(100.0, 20.0), result.accounts.map { it.account.limits.windows.single().usedPercent })
+    assertEquals(result, UsageAggregator.aggregate(listOf(second, first)))
+    val disabled = config(mac, "$scoped,$other".replace("true", "false"))
+    assertEquals(setOf(mac, msi), UsageAggregator.aggregate(listOf(disabled, second)).accounts.single().environments)
+  }
+
   @Test fun separatesAmbiguousWorkspacesDriversAndAnonymousInstances() {
     val anonymous = account.copy(email = null)
     val identified = anonymous.copy(id = "key", limits = limits.copy(credentialFingerprint = "a"))

@@ -80,7 +80,8 @@ class UsageCodecTest {
 
   @Test fun skipsBrokenBucketsAndPreservesCostCoverageAndLargeCounts() {
     val bad = bucket.replace("5000000000", "-1")
-    val read = UsageCodec.summary(summary("$bad,42,$bucket,{}"))
+    val invalidDay = bucket.replace("2026-12-30", "2026-1x-30")
+    val read = UsageCodec.summary(summary("$bad,42,$bucket,$invalidDay,{}"))
     val totals = read.buckets.single().totals
     assertEquals(5000000037L, totals.tokens.totalTokens)
     assertEquals(3L, totals.tokens.reasoningTokens)
@@ -93,6 +94,34 @@ class UsageCodecTest {
       .replace("\"pricedCachedInputTokens\":17,", "").replace("\"t3CostUsd\":1.25,", ""))
     assertNull(older.buckets.single().totals.pricedCachedInputTokens)
     assertEquals(0.0, older.buckets.single().totals.t3CostUsd)
+  }
+
+  @Test fun nullQuotaFieldsBehaveLikeOmissions() {
+    val accounts = UsageCodec.accounts("""{"providers":[{"instanceId":"a","driver":"codex",
+      "workspaceId":null,"email":null,"plan":null,"auth":{"workspaceId":null,"email":null,"label":null},
+      "usageLimits":{"checkedAt":"2026-12-31T10:00:00Z","unavailable":null,"credentialFingerprint":null,
+      "zeroSpendCap":null,"needsUsageAccess":null,"usageAccessDenied":null,
+      "resetCredits":{"availableCount":1,"nextCreditId":null,"options":null},
+      "windows":[{"id":"w","label":"Week","kind":"weekly","usedPercent":42,"overageAllowed":null,
+      "windowDurationMins":null,"modelIds":null,"providerIds":null}]}},
+      {"instanceId":"b","driver":"codex","auth":null,"usageLimits":{"checkedAt":"2026-12-31T10:00:00Z",
+      "resetCredits":null,"windows":[]}}],"usageLimitSources":null}""")
+    assertEquals(listOf("a", "b"), accounts.map { it.id })
+    val quota = accounts.first().limits
+    assertEquals(1L, quota.resetCredits?.availableCount)
+    assertEquals(QuotaWindow("w", "weekly", "Week", 42.0), quota.windows.single())
+  }
+
+  @Test fun nullSummaryFieldsKeepTheBucketAndUnfilteredSource() {
+    val cell = bucket.replace("\"private-dir\"", "null").replace("\"t3CostUsd\":1.25", "\"t3CostUsd\":null")
+      .replace("\"pricedCachedInputTokens\":17", "\"pricedCachedInputTokens\":null,\"unpricedTokens\":null,\"hourStart\":null")
+    val read = UsageCodec.summary(summary(cell).replace("\"physicalSourceId\":\"d\"", "\"physicalSourceId\":null")
+      .replace("\"status\":\"ok\"", "\"status\":\"ok\",\"refreshing\":null")
+      .replaceFirst("{", """{"modelFilter":null,"notModified":null,"""))
+    assertFalse(read.filtered)
+    assertFalse(read.sources.single().refreshing)
+    assertEquals(0.0, read.buckets.single().totals.t3CostUsd)
+    assertNull(read.buckets.single().totals.pricedCachedInputTokens)
   }
 
   @Test fun onlyReusesMatchingConditionalReplies() {
