@@ -3,6 +3,7 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.long
@@ -21,6 +22,7 @@ import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
 import dev.deepu.fast.core.testing.decodePage
+import dev.deepu.fast.core.testing.decodeSnapshot
 import dev.deepu.fast.core.testing.replacing
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -825,6 +827,90 @@ class EngineStoreTest {
     assertEquals(Freshness.Deleted, lease.view.value.freshness)
     assertNull(lease.view.value.state)
     assertNull(rig.storage.cache.paint(rig.owner, T1))
+  }
+
+  @Test
+  fun aHeavyThreadUsesTheCompressedBlobFormatOnJvm() {
+    val heavy = decodeSnapshot(HeavyThread.plain().toString())
+    assertEquals(0xB8, ModelBlobs.thread.encode(heavy).toByteArray().first().toInt() and 0xFF)
+  }
+
+  @Test
+  fun scrollEndingDuringTheOwnersActiveReadDoesNotLoseTheOnlyIdleSignal() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+
+    var active = true
+    rig.scrollActive = {
+      val sampled = active
+      if (sampled) {
+        active = false
+        rig.turns.holding = true
+        rig.engine.scrollIdle()
+        rig.turns.runNext()
+        rig.turns.release()
+      }
+      sampled
+    }
+    thread.happen(lifecycle.event(75))
+    rig.pass(2_000)
+    rig.assertQuiet()
+    assertFalse(active)
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+  }
+
+  @Test
+  fun queuedScrollIdleWaitsForTheNextIdleWhenScrollingRestarts() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    rig.engine.setScrollActive(true)
+    thread.happen(lifecycle.event(75))
+    rig.pass(2_000)
+    assertTrue(rig.engine.owners.single().hasDeferredWrite)
+
+    rig.owners.holding = true
+    rig.engine.setScrollActive(false)
+    rig.testRunCurrent()
+    rig.engine.setScrollActive(true)
+    rig.owners.release()
+    rig.testRunCurrent()
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.engine.setScrollActive(false)
+    rig.testRunCurrent()
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun backgroundFlushDuringAnEncodeSavesTheNewerSequenceWithoutScrollIdle() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    thread.happen(lifecycle.event(75))
+    rig.pass(100)
+    rig.decode.holding = true
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+
+    rig.engine.setScrollActive(true)
+    thread.happen(lifecycle.event(76))
+    rig.pass(100)
+    assertEquals(76, lease.view.value.live().cursor.value)
+    rig.background()
+    rig.testRunCurrent()
+    rig.decode.release()
+    rig.testRunCurrent()
+    assertEquals(76, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.assertQuiet()
   }
 
   @Test

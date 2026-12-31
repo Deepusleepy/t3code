@@ -230,7 +230,6 @@ internal class ThreadOwner(
   private var approxBytes = 0L
   private var reportedBytes = 0L
   private var awaitingEcho: List<String> = emptyList()
-  private var flushAsked = false
   private var creditRefill: Job? = null
 
   init {
@@ -397,7 +396,7 @@ internal class ThreadOwner(
       is ThreadMessage.FillFailed -> fillFailed(message)
       is ThreadMessage.Settled -> writes.settled(message.mark)
       is ThreadMessage.Encoded -> encoded(message)
-      ThreadMessage.Flush -> flushAsked = true
+      ThreadMessage.Flush -> writes.requestFlush()
       ThreadMessage.ScrollIdle -> writes.scrollIdle()
       ThreadMessage.WriteLost -> writes.lost()
       is ThreadMessage.AskAgain -> askAgain(message.listed, subscription.state)
@@ -516,10 +515,7 @@ internal class ThreadOwner(
     }
     if (changes.any(Changes.Completed + Changes.Freshness) && freshness != Freshness.Syncing) parts.toEngine(EngineMessage.Answered(this))
     present(presentChanges, inPlace)
-    if (flushAsked) {
-      flushAsked = false
-      writes.flush()
-    }
+    writes.flush()
   }
 
   private fun present(changes: Changes, inPlace: Boolean) {

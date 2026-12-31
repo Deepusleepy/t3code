@@ -14,8 +14,8 @@ private val deflateScratch = AtomicReference<ByteArray?>(null)
 internal actual fun deflateBlobWithHeader(input: ByteArray, magic: Int, format: Int): ByteArray? {
   val rawSize = input.size
   if (rawSize <= HEADER_BYTES) return null
-  val deflater = Deflater(Deflater.BEST_SPEED, true)
   val out = deflateScratch.getAndSet(null)?.takeIf { it.size >= rawSize } ?: ByteArray(rawSize)
+  val deflater = Deflater(Deflater.BEST_SPEED, true)
   try {
     out[0] = magic.toByte()
     out[1] = format.toByte()
@@ -68,7 +68,7 @@ internal actual fun inflateBlob(input: ByteArray, offset: Int, length: Int, expe
       total += read
     }
     if (total != expectedSize || inflater.remaining != 0) throw BlobFormatException("corrupt compressed blob size")
-    return if (out.size == total) out else out.copyOf(total)
+    return out
   } catch (failure: DataFormatException) {
     throw BlobFormatException(failure.message ?: "corrupt compressed blob")
   } finally {

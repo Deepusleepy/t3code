@@ -120,7 +120,7 @@ internal object ThreadBlob {
   fun encode(state: ThreadState, format: Int = ModelBlobs.FORMAT): Blob {
     val raw = encodeRaw(state, format)
     val bytes = raw.shared()
-    if (bytes.size < COMPRESS_MIN_BYTES) return raw
+    if (bytes.size !in COMPRESS_MIN_BYTES..MAX_DECOMPRESSED_BYTES) return raw
     val compressed = deflateBlobWithHeader(bytes, COMPRESSED_MAGIC, format) ?: return raw
     return Blob.adopt(compressed)
   }
