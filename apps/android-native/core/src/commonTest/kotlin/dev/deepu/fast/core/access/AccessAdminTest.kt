@@ -5,7 +5,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
-import dev.deepu.fast.core.cloud.CloudResponse
+import dev.deepu.fast.core.cloud.Membership
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
@@ -365,17 +365,29 @@ class AccessAdminTest {
     assertNotNull(store.state.value.getValue(phone).grant)
   }
 
-  @Test fun deregistrationTargetsTheAccountAndEnvironment() = runTest {
-    registration = ServerRegistration("account", desk, {
-      calls += it.method to it.url
-      CloudResponse(HttpResponse(200, """{"ok":true}"""))
-    }) { if (it == "account") "test" else null }
+  @Test fun deregistrationRequiresTheExactRegistrationShownAndAConfirmedRemoval() = runTest {
+    var confirmations = 0
+    var ok = false
+    val original = ServerRegistration(desk, Membership("account", 1)) { _, _ -> error("stale") }
+    val replacement = ServerRegistration(desk, Membership("account", 2)) { _, _ -> confirmations++; ok }
+    registration = original
     val store = store()
     store.open()
     runCurrent()
-    store.deregister(desk)
+    registration = replacement
+    store.refresh()
     runCurrent()
-    assertEquals("DELETE" to "https://relay.t3.codes/v1/client/environment-links/desk", calls.last())
+    store.deregister(original, { error("unused") }, "test")
+    runCurrent()
+    assertEquals(0, confirmations)
+    store.deregister(replacement, { error("unused") }, "test")
+    runCurrent()
+    assertTrue(store.state.value.getValue(desk).registered)
+    assertNotNull(store.state.value.getValue(desk).error)
+    ok = true
+    store.deregister(replacement, { error("unused") }, "test")
+    runCurrent()
     assertFalse(store.state.value.getValue(desk).registered)
+    assertEquals(2, confirmations)
   }
 }

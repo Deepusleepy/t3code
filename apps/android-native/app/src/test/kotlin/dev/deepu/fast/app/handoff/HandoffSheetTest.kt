@@ -80,9 +80,40 @@ class HandoffSheetTest {
     try {
       rig.waitForCore { handle.model.value.status == ThreadStatus.Current && handle.model.value.queue.messages.isNotEmpty() }
       compose.setContent { FastThemeProvider { HandoffSheet(rig.core, ref, {}, {}) } }
-      rig.waitFor("Wait for the turn to finish or stop it before moving.")
+      rig.waitFor("Send or discard the held message before moving.")
       assertTrue(rig.host.requestsFor("threadHandoff.options").isEmpty())
       assertTrue(rig.host.requestsFor("threadHandoff.start").isEmpty())
+    } finally {
+      handle.close()
+    }
+  }
+
+  @Test fun activeTurnCanScheduleAndCancelAScratchMoveWithoutStoppingTheRun() {
+    fun success(json: String) = Reply.Success(Json.parseToJsonElement(json))
+    val ref = rig.pair()
+    rig.world.work(ref.threadId.value)
+    val handle = rig.core.thread(ref)
+    try {
+      rig.waitForCore { handle.model.value.status == ThreadStatus.Current }
+      val pending = """{"state":"pending","environmentId":"office","label":"Office","handoffId":"move"}"""
+      rig.host.onCall("orchestration.getThreadProjection") {
+        val handoff = if (rig.host.requestsFor("threadHandoff.start").isEmpty()) "null" else pending
+        success("""{"thread":{"id":"${ref.threadId.value}","handoff":$handoff}}""")
+      }
+      rig.host.onCall("threadHandoff.options") {
+        success("""{"scratch":true,"options":[{"environmentId":"office","label":"Office","projectId":null,"reason":null}]}""")
+      }
+      rig.host.onCall("threadHandoff.start") { success(pending) }
+      rig.host.onCall("threadHandoff.cancel") { success("{}") }
+      compose.setContent { FastThemeProvider { HandoffSheet(rig.core, ref, {}, {}) } }
+      rig.waitFor("Office")
+      action("Move thread").performClick()
+      rig.waitFor("Waiting for the turn to finish before moving to Office.")
+      assertFalse("projectId" in rig.host.requestsFor("threadHandoff.start").single().payload)
+      action("Cancel move").performClick()
+      rig.waitFor("The thread stayed on this computer.")
+      assertEquals(1, rig.host.requestsFor("threadHandoff.cancel").size)
+      assertTrue(rig.host.requestsFor("threadHandoff.adopt").isEmpty())
     } finally {
       handle.close()
     }

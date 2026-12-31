@@ -47,9 +47,9 @@ fun HandoffSheet(core: T3Core, ref: ThreadRef, onDismiss: () -> Unit, onOpen: (T
       }
     } else {
       HandoffSheet(state, controller::move, controller::refresh, controller::cancel, controller::adopt,
-        onDismiss, onOpen, link) { id ->
-        if (link == null || link == LinkStatus.NeedsPairing) pairing = true else core.host(id)?.reconnect()
-      }
+        onDismiss, onOpen, link, { id ->
+          if (link == null || link == LinkStatus.NeedsPairing) pairing = true else core.host(id)?.reconnect()
+        }, core::scratchHandoffGzip)
     }
   }
 }
@@ -65,6 +65,7 @@ internal fun HandoffSheet(
   onOpen: (ThreadRef) -> Unit,
   link: LinkStatus?,
   connect: (EnvironmentId) -> Unit,
+  supportsGzip: suspend (EnvironmentId) -> Boolean = { false },
 ) {
   var foldersOpen by remember(state) { mutableStateOf(false) }
   FastSheet(true, { if (foldersOpen) foldersOpen = false else onDismiss() }) {
@@ -81,7 +82,7 @@ internal fun HandoffSheet(
       })
     }
     if (state is HandoffState.Choosing) {
-      Picker(state.targets, foldersOpen, { foldersOpen = it }, move)
+      Picker(state, foldersOpen, { foldersOpen = it }, move, supportsGzip)
     } else {
       Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -130,11 +131,13 @@ internal fun HandoffSheet(
 
 @Composable
 private fun Picker(
-  targets: List<HandoffTarget>,
+  state: HandoffState.Choosing,
   foldersOpen: Boolean,
   showFolders: (Boolean) -> Unit,
   move: (EnvironmentId, ProjectId?) -> Unit,
+  supportsGzip: suspend (EnvironmentId) -> Boolean,
 ) {
+  val targets = state.targets
   val colors = Fast.colors
   val type = Fast.type
   var target by remember(targets) { mutableStateOf(targets.singleOrNull { it.unavailable == null }) }
@@ -161,6 +164,10 @@ private fun Picker(
       Txt("No computers are linked to this host. Link one in Settings on desktop or web.", type.body, colors.foreground)
       return@Column
     }
+    if (state.requestId != null) {
+      Txt("Your agent requested a move. If the turn is still running, the move will wait until it finishes.",
+        type.body, colors.foreground)
+    }
     Txt("Your conversation and code move together, including uncommitted changes. This copy becomes read-only.",
       type.footnote, colors.foregroundMuted)
     GroupedCard(Modifier.selectableGroup(), header = "Destination computer") {
@@ -170,6 +177,14 @@ private fun Picker(
       }
     }
     if (chosen != null) {
+      if (chosen.scratch) {
+        key(chosen.environmentId) {
+          val gzip by produceState(false) { value = supportsGzip(chosen.environmentId) }
+          Txt(if (gzip) "No project · Supports compressed transfers" else "No project", type.footnote, colors.foregroundMuted)
+        }
+        Action("Move thread", { move(chosen.environmentId, null) })
+        return@Column
+      }
       chosen.reason?.let { Txt(it, type.footnote, colors.foregroundMuted) }
       GroupedCard(header = if (selected != null && selected.id == chosen.suggested) "Matched folder" else "Destination folder") {
         Row(

@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 internal interface HandoffHost {
   val ref: ThreadRef
   fun blocked(): String?
+  fun requestId(): String? = null
   fun targets(options: List<HandoffOption>): List<HandoffTarget>
   fun available(target: HandoffTarget, folder: HandoffFolder): Boolean
   suspend fun adopt(destination: ThreadRef): Outcome<Unit>
@@ -66,15 +67,19 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
     val shown = current.value as? HandoffState.Choosing ?: return
     val target = shown.targets.singleOrNull { it.environmentId == environmentId } ?: return
     if (environmentId == host.ref.environmentId || target.unavailable != null) return
-    val folder = target.folders.singleOrNull { it.id == projectId } ?: return
+    val folder = target.folders.singleOrNull { it.id == projectId }
+    if (target.scratch) {
+      if (projectId != null) return
+    } else if (folder == null) return
     val starting = HandoffState.Starting(target.label)
     if (!current.compareAndSet(shown, starting)) return
     scope.launch {
-      fun eligible() = host.blocked() == null && host.available(target, folder)
+      fun eligible() = host.blocked() == null && (folder == null || host.available(target, folder)) &&
+        (shown.requestId == null || host.requestId() == shown.requestId)
       val result = if (!eligible()) {
         HandoffState.Failed(host.blocked() ?: "The destination changed. Check the available computers again.")
       } else {
-        val move = StartMove(thread, environmentId, folder.id)
+        val move = StartMove(thread, environmentId, projectId, shown.requestId)
         val reply = host.call(HandoffCodec.start, move, ::eligible)
         val started = (reply as? Outcome.Ok)?.value?.takeIf { it.environmentId == environmentId }?.state
         requestedMove = (started as? HandoffState.Move)?.let { it.id to environmentId }
@@ -105,7 +110,13 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
     val retry = retrying != null && existing is HandoffState.Failed && existing.id == retrying
     val result = existing?.takeUnless { retry } ?: host.blocked()?.let { HandoffState.Failed(it) } ?: run {
       when (val reply = host.call(HandoffCodec.options, thread) { true }) {
-        is Outcome.Ok -> HandoffState.Choosing(host.targets(reply.value))
+        is Outcome.Ok -> {
+          val request = host.requestId()?.let { MoveRequest(thread, it) }
+          val pending = request?.takeIf {
+            (host.call(HandoffCodec.request, it) { true } as? Outcome.Ok)?.value == it
+          }
+          HandoffState.Choosing(host.targets(reply.value), pending?.itemId)
+        }
         else -> reply.failure()
       }
     }
@@ -148,7 +159,7 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
       if (tag == "Unsupported") "Update this computer to move threads."
       else message?.takeIf { it.isNotBlank() } ?: "The computer refused the move.",
     )
-    Outcome.NotPermitted -> HandoffState.Failed("Check your access and make sure the thread is still idle.")
+    Outcome.NotPermitted -> HandoffState.Failed("Check your access and refresh the thread.")
     Outcome.Offline -> HandoffState.Failed("Reconnect to the source computer and try again.")
     else -> unconfirmed()
   }

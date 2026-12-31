@@ -2,6 +2,7 @@ package dev.deepu.fast.core.issues
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.facts.ProjectFacts
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
@@ -9,14 +10,22 @@ import dev.deepu.fast.core.pulls.MAX_REPLY
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 
-data class IssuesHost(val owner: Owner, val online: Boolean, val canWrite: Boolean)
+data class IssuesHost(
+  val owner: Owner,
+  val online: Boolean,
+  val canWrite: Boolean,
+  val session: SessionIdentity? = null,
+)
 
 interface IssuesTransport {
   val hosts: Flow<List<IssuesHost>>
@@ -31,16 +40,22 @@ internal class IssueFailure(val problem: IssueProblem) : Exception()
 
 fun T3Core.issuesTransport(): IssuesTransport = LiveIssues(runtime as Registry)
 
+@OptIn(ExperimentalCoroutinesApi::class)
 private class LiveIssues(private val registry: Registry) : IssuesTransport {
   private fun engine(owner: Owner) = registry.engines.firstOrNull { it.owner == owner && it.grantLease.isCurrent }
 
-  override val hosts = registry.environments.map { environments ->
+  override val hosts = registry.environments.flatMapLatest { environments ->
     val engines = registry.engines.associateBy { it.owner.env }
-    environments.mapNotNull { env ->
+    val links = environments.mapNotNull { env ->
       val engine = engines[env.id] ?: return@mapNotNull null
-      if (env.link == LinkStatus.NeedsPairing || !engine.grantLease.isCurrent || !engine.permissions.allows("orchestration:read")) null
-      else IssuesHost(engine.owner, env.link == LinkStatus.Online, engine.permissions.allows("source-control:write"))
+      if (env.link == LinkStatus.NeedsPairing) return@mapNotNull null
+      engine.sessions.map { session ->
+        if (!engine.grantLease.isCurrent || !engine.permissions.allows("orchestration:read")) return@map null
+        val live = session?.takeIf { env.link == LinkStatus.Online && !it.ended.isCompleted }
+        IssuesHost(engine.owner, live != null, engine.permissions.allows("source-control:write"), live?.info?.await()?.identity)
+      }
     }
+    if (links.isEmpty()) flowOf(emptyList()) else combine(links) { it.filterNotNull() }
   }.distinctUntilChanged()
 
   override val projects = combine(hosts, registry.facts) { computers, facts ->
@@ -62,7 +77,9 @@ private class LiveIssues(private val registry: Registry) : IssuesTransport {
     }
     return when (val result = port.callOn(session, rpc, payload, ::valid)) {
       is Outcome.Ok -> if (valid()) result.value else throw IssueFailure(IssueProblem.Offline)
-      Outcome.NotPermitted -> throw IssueFailure(IssueProblem.Denied)
+      Outcome.NotPermitted -> throw IssueFailure(
+        if (port.sessions.value !== session || session.ended.isCompleted) IssueProblem.Offline else IssueProblem.Denied,
+      )
       Outcome.Unconfirmed -> throw IssueFailure(IssueProblem.Unconfirmed)
       Outcome.Offline -> throw IssueFailure(IssueProblem.Offline)
       is Outcome.Unreadable -> throw IssueFailure(IssueProblem.Malformed)

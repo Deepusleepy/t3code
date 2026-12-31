@@ -42,9 +42,10 @@ fun IssuesScreen(
   onOpenThread: (ThreadRef) -> Unit,
   modifier: Modifier = Modifier.navigationBarsPadding(),
 ) {
+  DisposableEffect(store) { onDispose { store.exit() } }
   LifecycleStartEffect(store) {
     store.open()
-    onStopOrDispose { store.exit() }
+    onStopOrDispose { store.pause() }
   }
   key(store) {
     val state by store.state.collectAsState()

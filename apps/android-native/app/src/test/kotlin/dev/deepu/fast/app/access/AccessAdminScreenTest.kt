@@ -24,7 +24,7 @@ import dev.deepu.fast.core.access.AccessHost
 import dev.deepu.fast.core.access.AccessRpc
 import dev.deepu.fast.core.access.ServerRegistration
 import dev.deepu.fast.core.auth.Origin
-import dev.deepu.fast.core.cloud.CloudResponse
+import dev.deepu.fast.core.cloud.Membership
 import dev.deepu.fast.core.net.HttpResponse
 import java.io.File
 import kotlin.test.assertEquals
@@ -62,10 +62,10 @@ class AccessAdminScreenTest {
   private var guest = 1
   private var connectAllowed = true
   private val requests = mutableListOf<String>()
-  private val relay = ServerRegistration("account", desk, {
-    requests += it.method
-    CloudResponse(HttpResponse(200, """{"ok":true}"""))
-  }) { "token" }
+  private val relay = ServerRegistration(desk, Membership("account", 1)) { _, _ ->
+    requests += "DELETE"
+    true
+  }
   private val rpc = object : AccessRpc {
     override fun events() = flow {
       emit("""{"version":1,"revision":1,"type":"snapshot","payload":{"clientSessions":[$CLIENT],"pairingLinks":[$LINK]}}""")

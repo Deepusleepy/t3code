@@ -4,6 +4,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.Timestamp
@@ -39,6 +40,8 @@ class HandoffTest {
   private inner class Host(override val ref: ThreadRef = here) : HandoffHost {
     var online = true
     var busy = false
+    var request: String? = null
+    override fun requestId() = request
     var status = idle
     var offer = options
     var result: Outcome<String> = Outcome.Ok(moved)
@@ -66,6 +69,7 @@ class HandoffTest {
           statusFailure?.let { return it }
           status.also { pause?.await() }
         }
+        "orchestration.getTurnItem" -> """{"item":{"id":"item","threadId":"chat","type":"handoff_request","handoffStatus":"pending"}}"""
         "threadHandoff.options" -> offer
         "threadHandoff.start" -> when (val reply = result) {
           is Outcome.Ok -> reply.value
@@ -83,6 +87,48 @@ class HandoffTest {
       val reader = JsonReader(payload)
       return Outcome.Ok(rpc.read(reader)).also { reader.expectEnd() }
     }
+  }
+
+  @Test fun pendingAgentRequestMovesScratchWithoutAProjectAndAdoptsOnlyAfterDeparture() = runTest {
+    val host = Host().apply {
+      request = "item"
+      offer = """{"options":[{"environmentId":"target","projectId":null,"label":"Office","reason":null}],"scratch":true}"""
+      result = Outcome.Ok(pending)
+    }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    val choosing = assertIs<HandoffState.Choosing>(controller.state.value)
+    assertEquals("item", choosing.requestId)
+    assertTrue(choosing.targets.single().scratch)
+    controller.move(there, web)
+    controller.move(there, null)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Pending>(controller.state.value)
+    assertEquals("""{"threadId":"chat","environmentId":"target","turnItemId":"item"}""", host.requests.last().second)
+    assertTrue(host.adoptions.isEmpty())
+    host.status = projection(moved)
+    testScheduler.advanceUntilIdle()
+    assertEquals(listOf(ThreadRef(there, ThreadId("imported"))), host.adoptions)
+  }
+
+  @Test fun aReplacedAgentRequestCannotAuthorizeTheDisplayedMove() = runTest {
+    val host = Host().apply { request = "item" }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    assertEquals("""{"threadId":"chat","itemId":"item"}""", host.requests.last().second)
+    host.request = "new-item"
+    controller.move(there, web)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Failed>(controller.state.value)
+    assertTrue(host.requests.none { it.first == "threadHandoff.start" })
+  }
+
+  @Test fun scratchCompressionOnlyAppliesToTheAdvertisingDestination() {
+    val descriptor = EnvironmentDescriptor.decodeJson(
+      """{"environmentId":"target","label":"Office","capabilities":{"scratchHandoffGzip":true}}""")
+    assertTrue(descriptor.supportsScratchGzip(there))
+    assertFalse(descriptor.supportsScratchGzip(here.environmentId))
+    assertFalse(descriptor.copy(capabilities = emptyMap()).supportsScratchGzip(there))
   }
 
   @Test fun successfulDepartureAdoptsTheImportedThread() = runTest {

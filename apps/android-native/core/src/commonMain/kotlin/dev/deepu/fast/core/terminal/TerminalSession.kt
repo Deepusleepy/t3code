@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.terminal
 
+import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.StreamEnd
 import dev.deepu.fast.core.engine.StreamSink
@@ -19,6 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -80,9 +83,19 @@ private suspend fun SessionPort.consume(
 class TerminalHost internal constructor(
   private val sessions: StateFlow<SessionPort?>,
   private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+  private val approval: StateFlow<SessionIdentity?>? = null,
 ) {
+  fun confirmed(identity: StateFlow<SessionIdentity?>) = TerminalHost(sessions, dispatcher, identity)
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  internal fun current(port: SessionPort) = sessions.value === port && !port.ended.isCompleted &&
+    (approval == null || approval.value === port.info.getCompleted().identity)
+
+  internal val streams: Flow<SessionPort?> = if (approval == null) sessions else
+    sessions.combine(approval) { port, _ -> port?.takeIf(::current) }.distinctUntilChanged()
+
   fun list(): Flow<TerminalList> = channelFlow {
-    sessions.collectLatest { port ->
+    streams.collectLatest { port ->
       var latest: TerminalList? = null
       port?.consume("subscribeTerminalMetadata", "{}") { batch ->
         for (chunk in batch) chunk.read { latest = TerminalCodec.metadata(it, latest) }
@@ -92,23 +105,23 @@ class TerminalHost internal constructor(
     }
   }.flowOn(dispatcher)
 
-  private fun current() = checkNotNull(sessions.value?.takeUnless { it.ended.isCompleted }) { "terminal host offline" }
+  private fun current() = checkNotNull(sessions.value?.takeIf(::current)) { "terminal host offline" }
 
   suspend fun open(key: TerminalKey, launch: TerminalLaunch): TerminalReplay {
     val port = current()
-    return port.guardedCall("terminal.open", TerminalCodec.open(key, launch), { TerminalCodec.replay(it) }) { sessions.value === port }
+    return port.guardedCall("terminal.open", TerminalCodec.open(key, launch), { TerminalCodec.replay(it) }) { current(port) }
       .also { if (it.summary.key != key) throw WireFault("wrong terminal opened") }
   }
 
   suspend fun stopDevServer(pid: Int, port: Int) {
     val host = current()
-    host.guardedCall("preview.stopLocalServer", TerminalCodec.stopDevServer(pid, port), { Unit }) { sessions.value === host }
+    host.guardedCall("preview.stopLocalServer", TerminalCodec.stopDevServer(pid, port), { Unit }) { current(host) }
   }
 
   fun attach(scope: CoroutineScope, key: TerminalKey, launch: TerminalLaunch = TerminalLaunch()) =
-    TerminalSession(scope, sessions, dispatcher, key, launch.copy(env = launch.env?.toMap()))
+    TerminalSession(scope, this, dispatcher, key, launch.copy(env = launch.env?.toMap()))
 
-  fun observe(scope: CoroutineScope, key: TerminalKey) = TerminalSession(scope, sessions, dispatcher, key, null)
+  fun observe(scope: CoroutineScope, key: TerminalKey) = TerminalSession(scope, this, dispatcher, key, null)
 }
 
 data class TerminalFrame(
@@ -121,7 +134,7 @@ data class TerminalFrame(
 
 class TerminalSession internal constructor(
   scope: CoroutineScope,
-  private val sessions: StateFlow<SessionPort?>,
+  private val host: TerminalHost,
   private val dispatcher: CoroutineDispatcher,
   val key: TerminalKey,
   private val launch: TerminalLaunch?,
@@ -140,6 +153,7 @@ class TerminalSession internal constructor(
   private var sequence: Long? = null
   private var summary: TerminalSummary? = null
   private var error: String? = null
+  private var attempted = false
   private var conditional = false
   private var sharedSize = false
   private var offset = 0
@@ -147,7 +161,7 @@ class TerminalSession internal constructor(
   @Volatile private var target: Target? = null
 
   private val job = scope.launch(dispatcher) {
-    sessions.collectLatest { port ->
+    host.streams.collectLatest { port ->
       if (port == null || summary?.status == TerminalStatus.Closed) return@collectLatest
       var retried = false
       while (true) {
@@ -158,7 +172,7 @@ class TerminalSession internal constructor(
           throw cancelled
         } catch (failure: Exception) {
           frames.update { it.copy(connected = false, error = failure.message) }
-          if (failure !is UnexpectedEnd || retried || port.ended.isCompleted || sessions.value !== port) break
+          if (failure !is UnexpectedEnd || retried || !host.current(port)) break
           retried = true
         } finally {
           target = null
@@ -169,7 +183,9 @@ class TerminalSession internal constructor(
   }
 
   private suspend fun follow(port: SessionPort) {
-    val payload = TerminalCodec.subscribe(key, launch?.copy(size = requestedSize), summary != null, generation, sequence)
+    val options = if (attempted && !readOnly) TerminalLaunch(size = requestedSize) else launch?.copy(size = requestedSize)
+    val payload = TerminalCodec.subscribe(key, options, attempted, generation, sequence)
+    attempted = true
     val tag = if (readOnly) "terminal.observe" else "terminal.attach"
     val events = ArrayList<TerminalEvent>()
     var ready = false
@@ -281,7 +297,7 @@ class TerminalSession internal constructor(
   }
 
   private fun valid(bound: Target) =
-    job.isActive && target === bound && sessions.value === bound.port && !bound.port.ended.isCompleted
+    job.isActive && target === bound && host.current(bound.port)
 
   private suspend fun Target.send(tag: String, payload: String) {
     port.guardedCall(tag, payload, { Unit }) {
@@ -294,7 +310,7 @@ class TerminalSession internal constructor(
     val payload = TerminalCodec.write(key, data, WritePhase.Abort, bracketed, expectedPid)
     runCatching {
       port.guardedCall("terminal.write", payload, { Unit }) {
-        sessions.value === port && !port.ended.isCompleted &&
+        host.current(port) &&
           (if (expectedPid == null) valid(this@abort) else state.value.summary?.pid == expectedPid)
       }
     }

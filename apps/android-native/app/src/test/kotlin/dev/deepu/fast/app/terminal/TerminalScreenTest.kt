@@ -102,7 +102,9 @@ class TerminalScreenTest {
     sharedRows: Int? = null,
     defaultMissing: Boolean = false,
     waitForStream: Boolean = true,
+    destination: Boolean = false,
   ) {
+    if (destination) rig.world.scopes += " terminal:read terminal:operate"
     permission.value = writable
     val ref = rig.pair()
     val thread = ref.threadId.value
@@ -134,7 +136,10 @@ class TerminalScreenTest {
     }
     compose.setContent {
       FastThemeProvider(dark.value) {
-        if (visible.value) TerminalScreen(rig.core, ref, "/workspace", permission.value, { visible.value = false }, Modifier.padding(horizontal = side.value).padding(bottom = inset.value))
+        if (destination) {
+          val workspace = Workspace(ref.environmentId, ref.threadId, "/work/project-app")
+          TerminalDestination(rig.core, Route.Terminal("retry", workspace)) {}
+        } else if (visible.value) TerminalScreen(rig.core, ref, "/workspace", permission.value, { visible.value = false }, Modifier.padding(horizontal = side.value).padding(bottom = inset.value))
       }
     }
     compose.waitForIdle()
@@ -304,6 +309,36 @@ class TerminalScreenTest {
     assertTrue(rig.host.requestsFor("terminal.resize").isEmpty())
   }
 
+  @Test fun destinationKeepsTheSecondShellReadOnlyUntilItsSnapshotReturns() {
+    show(destination = true, states = listOf("running", "running", "hold"))
+    compose.onNodeWithContentDescription("Switch terminal").performClick()
+    compose.onNodeWithText("bash").performClick()
+    compose.waitForIdle()
+    rig.waitFor("Connected")
+    assertEquals("term-2", streams.last().request.payload.string("terminalId"))
+    compose.onNodeWithText("bash").assertExists()
+    rig.host.refuseUpgrades = 503
+    rig.host.killAll()
+    rig.waitFor("Reconnecting")
+    viewport.assertExists()
+    compose.onNodeWithText("bash").assertExists()
+    compose.onNodeWithTag("terminal-input").assertDoesNotExist()
+    rig.host.refuseUpgrades = null
+    rig.core.network(dev.deepu.fast.core.runtime.NetworkEvent.Available)
+    rig.waitFor { streams.size == 3 }
+    val stream = streams.last()
+    val payload = stream.request.payload
+    assertEquals("term-2", payload.string("terminalId"))
+    assertFalse("cwd" in payload || "restartIfNotRunning" in payload)
+    compose.onNodeWithTag("terminal-input").assertDoesNotExist()
+    stream.emit(Json.parseToJsonElement("""{"type":"snapshot","snapshot":{"threadId":"thread-1","terminalId":"term-2",
+      "cwd":"/workspace","worktreePath":null,"status":"running","exitCode":null,"exitSignal":null,"label":"bash","updatedAt":"now","pid":77,"history":"ready"}}"""))
+    rig.waitFor("Connected")
+    compose.onNodeWithTag("terminal-input").performTextInput("x")
+    rig.waitFor { writes().isNotEmpty() }
+    assertEquals("term-2", rig.host.requestsFor("terminal.write").single().payload.string("terminalId"))
+  }
+
   @Test fun reconnectAfterSnapshotCannotRecreateARemotelyClosedShell() {
     show(states = listOf("starting", "running"))
     rig.waitFor("Starting")
@@ -429,7 +464,7 @@ class TerminalScreenTest {
     compose.onNodeWithTag("terminal-input").assertDoesNotExist()
     compose.onNodeWithContentDescription("Reconnect").performClick()
     rig.waitFor("Exited")
-    assertEquals("/workspace", streams.last().request.payload.string("cwd"))
+    assertFalse("cwd" in streams.last().request.payload)
     assertFalse("restartIfNotRunning" in streams.last().request.payload)
     compose.onNodeWithContentDescription("Restart").performClick()
     rig.waitFor("Error")

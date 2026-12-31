@@ -13,6 +13,7 @@ enum class IssueSection { Detail, Threads, Comments, Candidates, Write }
 data class IssueView(
   val ref: IssueRef,
   val canWrite: Boolean,
+  val online: Boolean = true,
   val detail: IssueDetail? = null,
   val threads: List<LinkedThread> = emptyList(),
   val candidates: IssueCandidates? = null,
@@ -22,7 +23,7 @@ data class IssueView(
   val saved: Int = 0,
 ) {
   val unconfirmed get() = problems[IssueSection.Write] == IssueProblem.Unconfirmed
-  val busy get() = IssueSection.Write in loading || IssueSection.Detail in loading
+  val busy get() = !online || IssueSection.Write in loading || IssueSection.Detail in loading
   fun allows(action: String) = canWrite && detail?.allows(action) == true
 }
 
@@ -67,10 +68,11 @@ class IssuesStore(
           val host = hosts[env]
           if (host?.owner != old.owner) purge(env)
           else if (host != old) {
-            if (state.value.selected?.ref?.environment == env) dismiss()
-            if (!host.online) {
-              stopList(env)
-              source(env) { it.copy(online = false, stale = true) }
+            if (!host.online) suspendHost(env)
+            else if (state.value.selected?.ref?.environment == env) {
+              pauseDetail()
+              change { copy(online = true) }
+              refreshDetail()
             }
           }
         }
@@ -82,12 +84,33 @@ class IssuesStore(
     }
   }
 
-  fun exit() {
+  private fun pauseDetail() {
+    stopSections()
+    change {
+      val interrupted = IssueSection.Write in loading
+      copy(online = false, canWrite = false, loading = emptySet(),
+        problems = if (interrupted) problems + (IssueSection.Write to IssueProblem.Unconfirmed) else problems)
+    }
+  }
+
+  private fun suspendHost(env: EnvironmentId) {
+    stopList(env)
+    source(env) { it.copy(online = false, stale = true) }
+    if (state.value.selected?.ref?.environment == env) pauseDetail()
+  }
+
+  fun pause() {
     observer?.cancel()
     observer = null
+    hosts = hosts.mapValues { (env, host) ->
+      suspendHost(env)
+      host.copy(online = false)
+    }
+  }
+
+  fun exit() {
+    pause()
     hosts = emptyMap()
-    lists.values.forEach { it.cancel() }
-    lists.clear()
     dismiss()
     model.value = IssuesState(involvement = state.value.involvement)
   }
@@ -155,9 +178,13 @@ class IssuesStore(
     }
   }
 
-  fun dismiss() {
+  private fun stopSections() {
     sections.values.forEach { it.cancel() }
     sections.clear()
+  }
+
+  fun dismiss() {
+    stopSections()
     model.value = state.value.copy(selected = null)
   }
 
@@ -181,7 +208,7 @@ class IssuesStore(
     val payload = ref.payload(if (refresh) """"refresh":true""" else "")
     run(IssueSection.Detail, "issues.detail", payload, { IssueCodec.detail(ref, it) }) { result ->
       reconcile(result.entry)
-      copy(detail = result, problems = problems - IssueSection.Write)
+      copy(detail = result, canWrite = hosts[ref.environment]?.canWrite == true, problems = problems - IssueSection.Write)
     }
   }
 
@@ -280,7 +307,7 @@ class IssuesStore(
     rollback: IssueDetail? = null, apply: IssueView.(T) -> IssueView,
   ) {
     val ref = state.value.selected?.ref ?: return
-    val host = hosts[ref.environment] ?: return
+    val host = hosts[ref.environment]?.takeIf { it.online } ?: return
     cancel(section)
     change { copy(loading = loading + section) }
     sections[section] = scope.launch {

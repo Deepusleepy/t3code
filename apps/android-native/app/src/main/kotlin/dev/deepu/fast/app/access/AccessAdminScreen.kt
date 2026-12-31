@@ -12,14 +12,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.BuildConfig
+import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -34,9 +38,11 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.access.AccessAdminStore
 import dev.deepu.fast.core.access.MachineAccess
 import dev.deepu.fast.core.access.Permission
+import dev.deepu.fast.core.access.ServerRegistration
+import dev.deepu.fast.core.cloud.OkHttpCloudTransport
 
 private enum class Detail { Permissions, Client, Link, Mint, Guest, Registration }
-private data class Selection(val host: EnvironmentId, val detail: Detail, val id: String = "")
+private data class Selection(val host: EnvironmentId, val detail: Detail, val id: String = "", val registration: ServerRegistration? = null)
 
 @Composable
 fun AccessAdminScreen(
@@ -150,7 +156,7 @@ fun AccessAdminScreen(
         }
         if (machine.registered && grant.canManage) item("account:${id.value}", contentType = "account") {
           GroupedCard(header = "T3 Connect") {
-            GroupedRow("Deregister server", onClick = { select(Detail.Registration) })
+            GroupedRow("Deregister server", onClick = { selection = Selection(id, Detail.Registration, registration = machine.registration) })
           }
         }
       }
@@ -213,12 +219,20 @@ private fun Details(machine: MachineAccess, target: Selection, store: AccessAdmi
         }
         Permissions(link.permissions)
       } else Note("This link is no longer pending.")
-      Detail.Registration -> if (machine.registered && grant.canManage) {
+      Detail.Registration -> if (machine.registration == null) {
+        val app = LocalContext.current.applicationContext as? FastApp
+        LaunchedEffect(target) { app?.connect?.takeIf { it.signedInAs != null }?.refresh() }
+        Note("Server deregistered.")
+      } else if (!grant.canManage || machine.registration !== target.registration) {
+        Note("Access changed. Check the current link before trying again.")
+      } else {
+        val app = LocalContext.current.applicationContext as? FastApp
         Note("Remove ${machine.name} from T3 Connect? Remote connections through this account will stop.")
         Action("Confirm deregister server", ButtonTone.Danger, !machine.busy) {
-          store.deregister(machine.id)
+          val transport by lazy { OkHttpCloudTransport(checkNotNull(app).transport.okHttp) }
+          store.deregister(checkNotNull(target.registration), { transport.execute(it) }, BuildConfig.VERSION_NAME)
         }
-      } else Note("Server deregistered.")
+      }
       else -> Unit
     }
   }

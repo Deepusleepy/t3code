@@ -2,19 +2,40 @@ package dev.deepu.fast.core.handoff
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
+import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.newthread.checkout
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 
 fun T3Core.handoff(scope: CoroutineScope, ref: ThreadRef) = HandoffController(scope, LiveHandoff(runtime as? Registry, ref))
+
+suspend fun T3Core.scratchHandoffGzip(id: EnvironmentId): Boolean {
+  val registry = runtime as? Registry ?: return false
+  val session = registry.port(id)?.sessions?.value ?: return false
+  val (origin, http) = registry.activeHttp(id, session) ?: return false
+  return try {
+    val reply = http.execute(HttpRequest("GET", "${origin.value}/.well-known/t3/environment"))
+    reply.code == 200 && EnvironmentDescriptor.decodeJson(reply.body).supportsScratchGzip(id)
+  } catch (cancelled: CancellationException) {
+    throw cancelled
+  } catch (_: Exception) {
+    false
+  }
+}
+
+internal fun EnvironmentDescriptor.supportsScratchGzip(id: EnvironmentId) =
+  environmentId == id.value && capability("scratchHandoffGzip")
 
 private class LiveHandoff(private val core: Registry?, override val ref: ThreadRef) : HandoffHost {
   private val source = ref.environmentId
@@ -39,14 +60,23 @@ private class LiveHandoff(private val core: Registry?, override val ref: ThreadR
     return host.call(HandoffCodec.adopt, destination.threadId) { true }
   }
 
+  override fun requestId(): String? {
+    val detail = engine?.threadView(ref.threadId)?.value?.state ?: return null
+    var latest: TurnItem.HandoffRequest? = null
+    detail.items.forEach { item ->
+      if (item is TurnItem.HandoffRequest && item.header.runId != null && item.header.nodeId != null &&
+        item.header.ordinal > (latest?.header?.ordinal ?: -1L)) latest = item
+    }
+    return latest?.header?.id?.value
+  }
+
   override fun blocked(): String? {
     val detail = engine?.threadView(ref.threadId)?.value?.state ?: return "Wait for the thread to reconnect."
     val row = engine.shell.value.state?.threads?.get(ref.threadId.value)
     return when {
       detail.meta.id != ref.threadId || detail.meta.deletedAt.isPresent -> "This thread is no longer available."
       detail.meta.archivedAt.isPresent || row?.archivedAt?.isPresent == true -> "Unarchive this thread before moving it."
-      row?.activeRunId != null || row?.status?.isActive == true || detail.runs.any { it.status.isActive } ->
-        "Wait for the turn to finish or stop it before moving."
+      detail.runs.any { it.queueHeld } && requestId() == null -> "Send or discard the held message before moving."
       engine.receipts.value.values.any {
         it.thread == ref.threadId && it.kind is OperationKind.Message &&
           it.status != ReceiptStatus.Accepted && it.status != ReceiptStatus.Echoed

@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.ThreadRef
@@ -53,7 +54,7 @@ class IssuesScreenTest {
     rig.host.onCall("issues.list") { page("{$entry},{$tools},{$other},{$done}$extra") }
     rig.host.onCall("issues.detail") {
       answer("""{$entry,"body":"Returning to a project clears the last search. Keep the query and scroll position.",
-        "writable":true,"states":[$open,$closed],"viewer":"alex","capabilities":{"comment":true,"labels":true,"assignees":true,"edit":true},
+        "writable":true,"commentAudiences":true,"states":[$open,$closed],"viewer":"alex","capabilities":{"comment":true,"labels":true,"assignees":true,"edit":true},
         "viewerPermissions":{"setState":true,"edit":true,"labels":true,"assignees":true,"comment":true},
         "comments":[$comments],"commentsCursor":"past","events":[],"linkedPullRequests":[{"repository":"garden/mobile","number":34,
         "title":"Restore scroll position","url":"https://github.com/garden/mobile/pull/34","isDraft":false,"closesIssue":true,"state":"open"}]}""")
@@ -201,6 +202,40 @@ class IssuesScreenTest {
     button("Refresh issues").performClick()
     rig.waitFor("No issues")
     compose.onNodeWithText(title).assertDoesNotExist()
+  }
+
+  @Test fun appSwitchAndReconnectKeepTheEditorAndSeparateCommentAudiences() {
+    show()
+    openDetail()
+    fun switchApps() {
+      compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+      compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+      rig.waitFor { rig.shows("Edit issue") && !rig.shows("Loading issue…") }
+    }
+    click("Edit issue")
+    button("Title").performTextReplacement("Draft title")
+    button("Description").performTextReplacement("Draft body")
+    switchApps()
+    button("Title").assert(hasText("Draft title"))
+    button("Description").assert(hasText("Draft body"))
+    click("Cancel")
+    click("Add comment")
+    button("Write a comment").performTextInput("Private investigation")
+    click("Public reply")
+    button("Write a comment").assert(hasText(""))
+    button("Write a comment").performTextInput("Public answer")
+    switchApps()
+    button("Write a comment").assert(hasText("Public answer"))
+    rig.core.network(dev.deepu.fast.core.runtime.NetworkEvent.Unavailable)
+    rig.host.killAll()
+    rig.waitFor("Reconnecting… Your draft is still here.")
+    compose.onNodeWithText("Post comment").assertIsNotEnabled()
+    rig.core.network(dev.deepu.fast.core.runtime.NetworkEvent.Available)
+    rig.waitFor { compose.onAllNodes(hasText("Post comment") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    button("Write a comment").assert(hasText("Public answer"))
+    click("Internal note")
+    button("Write a comment").assert(hasText("Private investigation"))
+    assertTrue(rig.host.requestsFor("issues.comment").isEmpty())
   }
 
   @Test fun editThenPostAndFollowLinks() {
