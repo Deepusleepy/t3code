@@ -51,6 +51,16 @@ fun rememberUsageMonitor(
   return monitor
 }
 
+internal fun AccountUsage.cardKey() = listOf(
+  account.driver, account.sourceId, account.id, account.fromReport, account.workspaceId,
+  environments.map { it.value },
+)
+
+internal fun HostUsage.excludedFrom(range: UsageRange?): Boolean {
+  val reported = snapshot?.summary?.range ?: return false
+  return reported != range
+}
+
 internal fun usageForDays(hosts: List<HostUsage>, days: Int): AggregatedUsage {
   val range = hosts.mapNotNull { it.snapshot?.summary }.maxByOrNull { it.readAt }?.range
     ?: return UsageAggregator.aggregate(hosts)

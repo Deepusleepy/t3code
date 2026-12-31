@@ -15,6 +15,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.usage.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
@@ -59,44 +60,66 @@ class UsageScreenTest {
   }
 
   @Test
-  fun onlyResumedVisibleScreenFetchesAndPauseOrDisposalCancelsInFlightWork() {
+  fun visibleUsageKeepsFetchingThroughPauseAndStopsOnStopHideOrRemoval() {
     rig.pair()
     val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
     owner.lifecycle.currentState = Lifecycle.State.STARTED
+    val mounted = mutableStateOf(true)
     val shown = mutableStateOf(false)
+    val first = CompletableDeferred<Unit>()
     var requests = 0
     var cancelled = 0
     compose.setContent {
       CompositionLocalProvider(LocalLifecycleOwner provides owner) {
         val monitor = rememberUsageMonitor(rig.core, rig.core.environments.value) { _, _, _ ->
-          requests++
-          try { awaitCancellation() } finally { cancelled++ }
+          if (++requests == 1) {
+            first.await()
+            snapshot(account)
+          } else {
+            try { awaitCancellation() } finally { cancelled++ }
+          }
         }
-        FastThemeProvider { UsageScreen(monitor, {}, visible = shown.value) }
+        val scope = rememberCoroutineScope()
+        if (mounted.value) FastThemeProvider {
+          UsageScreen(monitor, { scope.launch { monitor.refresh() } }, visible = shown.value)
+        }
       }
     }
-    compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
     compose.runOnIdle {
       assertEquals(0, requests)
-      owner.lifecycle.currentState = Lifecycle.State.STARTED
       shown.value = true
-    }
-    compose.runOnIdle {
-      assertEquals(0, requests)
-      owner.lifecycle.currentState = Lifecycle.State.RESUMED
     }
     compose.onNodeWithText("Checking usage…").assertIsDisplayed()
     compose.onNodeWithText("Refreshing…").assertIsNotEnabled()
+    compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
     compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
     compose.runOnIdle {
-      assertEquals(1, cancelled)
-      owner.lifecycle.currentState = Lifecycle.State.RESUMED
+      assertEquals(1, requests)
+      first.complete(Unit)
     }
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
     compose.runOnIdle {
       assertEquals(2, requests)
+      owner.lifecycle.currentState = Lifecycle.State.CREATED
+    }
+    compose.runOnIdle {
+      assertEquals(1, cancelled)
+      owner.lifecycle.currentState = Lifecycle.State.STARTED
+    }
+    compose.runOnIdle {
+      assertEquals(3, requests)
       shown.value = false
     }
-    compose.runOnIdle { assertEquals(2, cancelled) }
+    compose.runOnIdle {
+      assertEquals(2, cancelled)
+      shown.value = true
+    }
+    compose.runOnIdle {
+      assertEquals(4, requests)
+      mounted.value = false
+    }
+    compose.runOnIdle { assertEquals(3, cancelled) }
   }
 
   @Test
@@ -104,7 +127,7 @@ class UsageScreenTest {
     show {
       val reset = Timestamp(System.currentTimeMillis() + 90_000)
       val limits = account.limits.copy(
-        windows = listOf(quota.copy(resetsAt = reset, overageAllowed = true), QuotaWindow("s", "session", "Session", 100.0)),
+        windows = listOf(quota.copy(resetsAt = reset, overageAllowed = true), QuotaWindow("s", "session", "Session", 105.0)),
         resetCredits = ResetCredits(2, Timestamp.None, null, emptyList()),
         zeroSpendCap = true,
       )
@@ -113,8 +136,10 @@ class UsageScreenTest {
     compose.onNodeWithText("Codex · Pro").assertIsDisplayed()
     compose.onNodeWithText("Weekly").assertIsDisplayed()
     compose.onNodeWithText("81.25% used").assertIsDisplayed()
-    compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo(0.8125f, 0f..1f))).assertIsDisplayed()
-    compose.onNodeWithText("100% used").assertIsDisplayed()
+    compose.onNode(hasContentDescription("Weekly") and hasProgressBarRangeInfo(ProgressBarRangeInfo(0.8125f, 0f..1f))).assertIsDisplayed()
+    compose.onNode(hasContentDescription("Session") and hasProgressBarRangeInfo(ProgressBarRangeInfo(1f, 0f..1f))).assertIsDisplayed()
+    compose.onNodeWithText("Limit reached").assertIsDisplayed()
+    compose.onNodeWithText("105% used").assertIsDisplayed()
     compose.onNodeWithText("Resets in 1m").assertIsDisplayed()
     compose.onNodeWithText("Overage allowed").assertIsDisplayed()
     compose.onNodeWithText("Spending limit set to $0").assertIsDisplayed()
@@ -151,6 +176,48 @@ class UsageScreenTest {
     compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
     compose.onNodeWithText("81.25% used").assertDoesNotExist()
     assertEquals(3, calls)
+  }
+
+  @Test
+  fun failedProbeMarksRetainedQuotaEvenWhenAnotherProviderIsRestricted() {
+    val failed = account.copy(limits = ProviderLimits(Timestamp(checked.epochMs + 7_200_000), emptyList(), unavailable = "probeFailed"))
+    val restricted = account.copy(driver = "claudeAgent", limits = account.limits.copy(usageAccessDenied = true))
+    var calls = 0
+    show {
+      when (++calls) {
+        1 -> snapshot(account)
+        2 -> snapshot(failed)
+        else -> snapshot(failed, restricted)
+      }
+    }
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Quota may be out of date · Last checked", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Last updated", substring = true).assertDoesNotExist()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Quota may be out of date · Last checked", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("Last updated", substring = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun failedFirstLoadAndDisconnectedSessionCanRetryWithoutClaimingCachedData() {
+    var calls = 0
+    show {
+      when (++calls) {
+        1 -> ToolResult.Stale
+        2 -> ToolResult.Disconnected
+        else -> snapshot(account)
+      }
+    }
+    compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
+    compose.onNodeWithText("out of date", substring = true).assertDoesNotExist()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
+    compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
+    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
+    compose.onNodeWithText("81.25% used").assertIsDisplayed()
   }
 
   @Test
@@ -197,6 +264,39 @@ class UsageScreenTest {
   }
 
   @Test
+  fun adjacentRangesWarnAboutExcludedComputerUntilRefreshAlignsThem() {
+    val yesterday = UsageSummary(
+      6, checked, UsageRange("2026-03-02", "2026-03-31", "UTC"),
+      listOf(UsageBucket("2026-03-31", null, UsageModel("codex", "model"), null,
+        UsageTotals(TokenTotals(250), 1.25), "modelPriced", 1, null)),
+      listOf(UsageSource("codex", "laptop", "logs", "volume", null, "ok", 1, false)),
+    )
+    val today = yesterday.copy(
+      readAt = Timestamp(checked.epochMs + 60_000),
+      range = UsageRange("2026-03-03", "2026-04-01", "UTC"),
+      buckets = emptyList(), sources = emptyList(),
+    )
+    var refreshed = false
+    show(listOf(laptop, desktop)) { host ->
+      snapshot(summary = when {
+        host == desktop -> today
+        refreshed -> yesterday.copy(range = today.range, readAt = today.readAt)
+        else -> yesterday
+      })
+    }
+    compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("No usage in this period").assertDoesNotExist()
+    compose.onNodeWithText("250 tokens").assertDoesNotExist()
+    compose.onNodeWithText("30d").performClick()
+    compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
+    refreshed = true
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
+    compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("$1.25 estimated cost").assertIsDisplayed()
+  }
+
+  @Test
   fun rangeSwitchUsesSevenInclusiveCalendarDaysWithoutRefetchingOrDoubleCounting() {
     fun bucket(day: String, input: Long, cost: Double) = UsageBucket(
       day, null, UsageModel("codex", "model"), null, UsageTotals(TokenTotals(input, outputTokens = 50), cost),
@@ -212,10 +312,10 @@ class UsageScreenTest {
       calls++
       snapshot(summary = summary)
     }
-    compose.onNodeWithText("7d").assertIsSelected()
+    compose.onNodeWithContentDescription("Last 7 days").assertIsSelected()
     compose.onNodeWithText("200 input · 50 output").assertIsDisplayed()
     compose.onNodeWithText("$1.25 estimated cost").assertIsDisplayed()
-    compose.onNodeWithText("30d").performClick().assertIsSelected()
+    compose.onNodeWithContentDescription("Last 30 days").performClick().assertIsSelected()
     compose.onNodeWithText("1,150 input · 100 output").assertIsDisplayed()
     compose.onNodeWithText("$3.75 estimated cost").assertIsDisplayed()
     compose.onNodeWithText("7d").performClick().assertIsSelected()

@@ -14,6 +14,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -41,7 +43,7 @@ fun UsageScreen(
   if (!visible) return
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   val hosts by produceState(monitor.hosts.value, lifecycle, monitor) {
-    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       try {
         monitor.setVisible(true)
         monitor.hosts.collect { value = it }
@@ -53,15 +55,18 @@ fun UsageScreen(
   var days by rememberSaveable { mutableIntStateOf(7) }
   val usage = remember(hosts, days) { usageForDays(hosts, days) }
   val refreshing = hosts.any { it.refreshing }
-  val notices = remember(hosts, hostLabels) {
-    hosts.mapNotNull { it.notice(hostLabels[it.environment] ?: it.environment.value) }
+  val notices = remember(hosts, hostLabels, usage.range) {
+    hosts.mapNotNull { host ->
+      val id = host.environment
+      host.notice(hostLabels[id] ?: id.value, usage.range)?.let { id to it }
+    }
   }
   val lastReset = remember(usage.accounts) {
     usage.accounts.asSequence().map { it.account.limits }.filterNot { it.restricted }
       .flatMap { it.windows }.maxOfOrNull { it.resetsAt.epochMs } ?: 0L
   }
   val clock = produceState(System.currentTimeMillis(), lifecycle, lastReset) {
-    if (lastReset > 0) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    if (lastReset > 0) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       while (true) {
         value = System.currentTimeMillis()
         if (value >= lastReset) break
@@ -75,7 +80,7 @@ fun UsageScreen(
     AppBar("Usage", null, null) {
       FastButton(
         if (refreshing) "Refreshing…" else "Refresh", ButtonTone.Secondary, onRefresh,
-        enabled = !refreshing && hosts.any { it.status != UsageStatus.Disconnected },
+        enabled = !refreshing && hosts.isNotEmpty(),
       )
     }
     LazyColumn(
@@ -83,17 +88,19 @@ fun UsageScreen(
       contentPadding = PaddingValues(gutter, gutter, gutter, bottom + gutter),
       verticalArrangement = Arrangement.spacedBy(theme.space.cardGap),
     ) {
-      items(notices) { notice ->
+      items(notices, key = { "notice:${it.first.value}" }, contentType = { "notice" }) { (_, notice) ->
         GroupedCard {
           Txt(notice, theme.type.footnote, theme.colors.warningForeground, Modifier.padding(theme.space.cardPad))
         }
       }
-      if (usage.range != null) item { SummaryCard(usage, days) { days = it } }
-      items(usage.accounts) { row ->
+      if (usage.range != null) item(key = "summary", contentType = "summary") {
+        SummaryCard(usage, days) { days = it }
+      }
+      items(usage.accounts, key = { it.cardKey() }, contentType = { "quota" }) { row ->
         val computers = row.environments.joinToString(" · ") { hostLabels[it] ?: it.value }
         QuotaCard(row.account, computers, clock)
       }
-      if (usage.accounts.isEmpty() && usage.range == null) item {
+      if (usage.accounts.isEmpty() && usage.range == null) item(key = "empty", contentType = "empty") {
         when {
           hosts.isEmpty() -> EmptyState("No computers paired", "Pair a computer to see usage and quotas.", Modifier.fillMaxWidth())
           refreshing -> GroupedCard {
@@ -104,6 +111,7 @@ fun UsageScreen(
           }
           hosts.all { it.status == UsageStatus.Online } ->
             EmptyState("No usage yet", "Usage will appear when a provider reports it.", Modifier.fillMaxWidth())
+          else -> EmptyState("Usage unavailable", "Check your connection and permissions, then refresh.", Modifier.fillMaxWidth())
         }
       }
     }
@@ -135,6 +143,12 @@ private fun QuotaCard(account: UsageAccount, computers: String, clock: State<Lon
       Txt(reason, type.footnote, colors.warningForeground, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
       return@GroupedCard
     }
+    if (limits.probeFailed && limits.windows.isNotEmpty()) {
+      Txt(
+        "Quota may be out of date · Last checked ${limits.checkedAt.localTime()}",
+        type.footnote, colors.warningForeground, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+      )
+    }
     for (window in limits.windows) {
       GroupedDivider()
       QuotaRow(window, clock)
@@ -164,15 +178,19 @@ private fun QuotaRow(window: QuotaWindow, clock: State<Long>) {
     else -> colors.primaryText
   }
   val percent = BigDecimal.valueOf(window.usedPercent).stripTrailingZeros().toPlainString()
-  val fraction = (window.usedPercent / 100).toFloat()
+  val fraction = (window.usedPercent / 100).toFloat().coerceIn(0f, 1f)
   Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Txt(window.label, type.footnoteMedium, colors.foreground, Modifier.weight(1f))
       Txt("$percent% used", type.footnoteMedium, color)
     }
-    Box(Modifier.fillMaxWidth().height(6.dp).progressSemantics(fraction).background(colors.border, CircleShape)) {
+    Box(
+      Modifier.fillMaxWidth().height(6.dp).semantics { contentDescription = window.label }
+        .progressSemantics(fraction).background(colors.border, CircleShape),
+    ) {
       Spacer(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(color, CircleShape))
     }
+    if (window.blocked) Txt("Limit reached", type.label, colors.dangerForeground)
     if (window.resetsAt.isPresent) Countdown(window, clock)
     if (window.overageAllowed) Txt("Overage allowed", type.label, colors.foregroundMuted)
   }
@@ -199,6 +217,7 @@ private fun SummaryCard(usage: AggregatedUsage, days: Int, select: (Int) -> Unit
             val selected = days == option
             Box(
               Modifier.size(Fast.size.touch).clip(CircleShape)
+                .semantics { contentDescription = "Last $option days" }
                 .selectable(selected, interactionSource = null, indication = FastPress, role = Role.RadioButton) { select(option) },
               contentAlignment = Alignment.Center,
             ) {
@@ -211,7 +230,8 @@ private fun SummaryCard(usage: AggregatedUsage, days: Int, select: (Int) -> Unit
         }
       }
       if (usage.byProvider.isEmpty()) {
-        val message = if (usage.hosts.any { it.status != UsageStatus.Online }) "Usage unavailable" else "No usage in this period"
+        val incomplete = usage.hosts.any { it.status != UsageStatus.Online || it.excludedFrom(usage.range) }
+        val message = if (incomplete) "Usage unavailable" else "No usage in this period"
         Txt(message, type.footnote, colors.foregroundMuted)
         return@Column
       }
