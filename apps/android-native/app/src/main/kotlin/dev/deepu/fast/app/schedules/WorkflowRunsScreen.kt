@@ -9,6 +9,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.deepu.fast.app.theme.Fast
@@ -16,6 +20,8 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.schedules.*
+
+private val runLabels = listOf("Needs Input", "Running", "All")
 
 @Composable
 fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
@@ -42,7 +48,7 @@ fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
         IconButton(Glyphs.Refresh, "Refresh", store::refresh)
       }
       Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Segments(listOf("Needs Input", "Running", "All"), tab.ordinal) { filter = RunFilter.entries[it] }
+        Segments(runLabels, tab.ordinal) { filter = RunFilter.entries[it] }
       }
       key(tab) {
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -51,7 +57,8 @@ fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
             RunFilter.Running -> "Nothing is running."
             RunFilter.All -> "No workflow runs yet."
           })
-          items(rows, key = { it.owner.gen.toString() + "/" + it.owner.env.value.length + "/" + it.owner.env.value + it.run.id }) { row ->
+          items(rows, key = { it.owner.gen.toString() + "/" + it.owner.env.value.length + "/" + it.owner.env.value + it.run.id },
+            contentType = { "run" }) { row ->
             val host = pages.getValue(row.owner).host
             val run = row.run
             GroupedCard {
@@ -91,7 +98,7 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
     IconButton(Glyphs.Refresh, "Refresh", store::refresh)
   }
   LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    item {
+    item("header", "header") {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (view.loading) SteppedShimmer("Loading steps…", Fast.type.footnoteMedium)
         Warning(view.problem ?: page.actionError ?: page.problem)
@@ -103,12 +110,12 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
         }
       }
     }
-    items(questions, key = { "question/" + it.name }) { question ->
+    items(questions, key = { "question/" + it.name }, contentType = { "question" }) { question ->
       GroupedCard {
         GroupedRow(question.title, subtitle = "Answer question", onClick = { answering = question })
       }
     }
-    if (run?.active == true) item {
+    if (run?.active == true) item("actions", "actions") {
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (run.status == "paused" && !run.retired) {
           FastButton("Resume", ButtonTone.Primary, { store.resume(view) }, Modifier.heightIn(min = 48.dp), page.writable)
@@ -116,12 +123,12 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
         Action("Cancel run", enabled = page.writable, danger = true) { cancelling = true }
       }
     }
-    items(children, key = { "child/" + it.id }) { child ->
+    items(children, key = { "child/" + it.id }, contentType = { "child" }) { child ->
       GroupedCard { GroupedRow(child.title, subtitle = child.status, onClick = { store.select(view.owner, child.id) }) }
     }
     if (detail != null) {
-      item { Txt("Steps", Fast.type.headlineBold, Fast.colors.foreground) }
-      itemsIndexed(detail.steps, key = { index, step -> "step/$index/" + step.name }) { index, step ->
+      item("steps", "heading") { Txt("Steps", Fast.type.headlineBold, Fast.colors.foreground) }
+      itemsIndexed(detail.steps, key = { index, step -> "step/$index/" + step.name }, contentType = { _, _ -> "step" }) { index, step ->
         GroupedCard {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -146,7 +153,10 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
       question.body?.let { Txt(it, Fast.type.body, Fast.colors.foreground) }
       GroupedCard {
         question.choices.forEach { option ->
-          GroupedRow(option.value, subtitle = option.description, onClick = { choice = option }, trailing = {
+          GroupedRow(option.value, Modifier.semantics {
+            role = Role.RadioButton
+            selected = option == choice
+          }, subtitle = option.description, onClick = { choice = option }, trailing = {
             if (option == choice) Icon(Glyphs.Check, Fast.colors.primaryText, 20.dp)
           })
         }
@@ -175,9 +185,12 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
         Action("Close", onClick = store::closeTranscript)
       }
       LazyColumn(reverseLayout = true, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (log.problem != null) item { Warning(log.problem) }
-        else if (log.lines.isEmpty()) item { Txt("No messages yet.", Fast.type.body, Fast.colors.foregroundMuted) }
-        items(log.lines.asReversed()) { Txt(it, Fast.type.body, Fast.colors.foreground) }
+        if (log.problem != null) item("error", "warning") { Warning(log.problem) }
+        else if (log.lines.isEmpty()) item("empty", "empty") { Txt("No messages yet.", Fast.type.body, Fast.colors.foregroundMuted) }
+        itemsIndexed(log.lines.asReversed(), key = { index, _ -> log.lines.lastIndex - index },
+          contentType = { _, _ -> "message" }) { _, line ->
+          Txt(line, Fast.type.body, Fast.colors.foreground)
+        }
       }
     }
   }

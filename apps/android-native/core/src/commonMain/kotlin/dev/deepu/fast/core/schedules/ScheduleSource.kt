@@ -4,13 +4,18 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ModelSelection
+import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.engine.*
+import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.facts.runtimeMode
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.BranchQuery
 import dev.deepu.fast.core.lane.wire.PlainRpcs
+import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntime
 import dev.deepu.fast.core.newthread.BRANCHES_SHOWN
 import dev.deepu.fast.core.newthread.branches
+import dev.deepu.fast.core.picker.*
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -27,10 +32,33 @@ data class ScheduleHost(
   val label: String,
   val online: Boolean,
   val canOperate: Boolean,
-  val projects: Map<ProjectId, String> = emptyMap(),
-  val models: List<ModelSelection> = emptyList(),
+  val facts: HostFacts? = null,
   val connection: ScheduleConnection? = null,
-)
+) {
+  val projects = facts?.projects.orEmpty().associate { it.id to it.title }
+
+  fun models(project: ProjectId?): List<ModelSelection> = facts?.providersIn(project).orEmpty()
+    .filter { it.usable }.flatMap { provider -> provider.visibleModels().map { ModelSelection(provider.instanceId, it.slug) } }
+
+  fun defaultModel(project: ProjectId?) = facts?.let {
+    resolveModel(it.providersIn(project), null, it.projectDefaults[project], it.defaults, null)?.selection()
+  }
+
+  fun permissions(project: ProjectId?, model: ModelSelection?): TaskPermissions {
+    if (facts == null) return TaskPermissions(listOf(RuntimeMode.ApprovalRequired), RuntimeMode.ApprovalRequired)
+    val provider = facts.providersIn(project).firstOrNull { it.instanceId == model?.instanceId && it.usable }
+      ?: return TaskPermissions(emptyList(), null)
+    val modes = runtimeChoices(provider, facts.maxRuntime)
+    val configured = facts.projectDefaults[project]?.runtimeMode ?: facts.defaults.runtimeMode
+    val wanted = configured?.takeUnless { it == RuntimeMode.Unknown } ?: RuntimeMode.ApprovalRequired
+    return TaskPermissions(modes, modes.lastOrNull { it <= wanted })
+  }
+}
+
+data class TaskPermissions(val modes: List<RuntimeMode>, val default: RuntimeMode?)
+
+private val wireModes = WireRuntime.entries.associateBy { runtimeMode(it) }
+val RuntimeMode.taskWire get() = wireModes.getValue(this).wire
 
 class ScheduleConnection internal constructor(internal val session: SessionPort) {
   override fun equals(other: Any?) = other is ScheduleConnection && other.session === session
@@ -70,15 +98,7 @@ private class LiveSchedules(private val core: Registry, tasks: Boolean) : Schedu
     if (links.isEmpty()) flowOf(emptyList()) else combine(links) { it.filterNotNull() }
   }.let { connections ->
     if (!tasks) connections else connections.combine(core.facts) { hosts, facts ->
-      hosts.map { host ->
-        val info = facts[host.owner.env] ?: return@map host
-        host.copy(
-          projects = info.projects.associate { it.id to it.title },
-          models = info.providers.filter { it.usable }.flatMap { provider ->
-            provider.models.map { ModelSelection(provider.instanceId, it.slug) }
-          },
-        )
-      }
+      hosts.map { host -> host.copy(facts = facts[host.owner.env]) }
     }
   }.distinctUntilChanged()
 

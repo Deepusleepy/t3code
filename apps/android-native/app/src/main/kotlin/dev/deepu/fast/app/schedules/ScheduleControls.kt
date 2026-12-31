@@ -85,12 +85,16 @@ internal fun Warning(message: String?) {
 }
 
 internal fun LazyListScope.hostStatus(pages: Collection<HostPage<*>>, empty: Boolean, fallback: String) {
-  if (pages.any { it.loading }) item { SteppedShimmer("Refreshing…", Fast.type.footnoteMedium) }
+  if (pages.any { it.loading }) item("loading", "loading") { SteppedShimmer("Refreshing…", Fast.type.footnoteMedium) }
   for (page in pages) {
     val message = page.problem ?: page.actionError ?: if (!page.host.online) "Offline" else null
-    if (message != null) item { Warning(page.host.label + " · " + message) }
+    if (message != null) item("host/${page.host.owner}", "warning") {
+      Warning(page.host.label + " · " + message)
+    }
   }
-  if (empty && pages.none { it.loading || it.problem != null }) item {
-    Txt(if (pages.isEmpty()) "No hosts available" else fallback, Fast.type.body, Fast.colors.foregroundMuted, Modifier.padding(12.dp))
+  if (empty && (pages.isEmpty() || pages.any { it.host.online }) && pages.none { it.loading || it.problem != null }) {
+    item("empty", "empty") {
+      Txt(if (pages.isEmpty()) "No hosts available" else fallback, Fast.type.body, Fast.colors.foregroundMuted, Modifier.padding(12.dp))
+    }
   }
 }

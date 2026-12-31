@@ -59,8 +59,12 @@ sealed interface Schedule {
   data object Webhook : Schedule
 }
 
+private val cronSeparator = Regex("\\s+")
+private val runAtPattern = Regex("""\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)""")
+private val timePattern = Regex("""([01]?\d|2[0-3]):[0-5]\d""")
+
 fun parseCron(expression: String): Schedule.Fixed? {
-  val parts = expression.trim().split(Regex("\\s+"))
+  val parts = expression.trim().split(cronSeparator)
   if (parts.size != 5 || parts[2] != "*" || parts[3] != "*") return null
   fun number(text: String, limit: Int) = text.takeIf { it.all(Char::isDigit) }?.toIntOrNull()?.takeIf { it in 0..limit }
   val minute = number(parts[0], 59) ?: return null
@@ -77,7 +81,7 @@ fun parseCron(expression: String): Schedule.Fixed? {
 
 @OptIn(ExperimentalTime::class)
 fun validRunAt(value: String): Boolean {
-  if (!Regex("""\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)""").matches(value)) return false
+  if (!runAtPattern.matches(value)) return false
   val complete = if (value[16] == ':') value else value.take(16) + ":00" + value.drop(16)
   return try {
     Instant.parse(complete).toString()[4] == '-'
@@ -94,7 +98,7 @@ data class TaskDraft(
   val schedule: Schedule,
   val branch: String,
   val enabled: Boolean = true,
-  val runtimeMode: String = "full-access",
+  val runtimeMode: String? = null,
   val interactionMode: String = "default",
   val startFromOrigin: Boolean = true,
 )
@@ -118,7 +122,7 @@ private fun Fields.schedule(): Schedule? = when (required("type")) {
   "fixed_time" -> {
     val time = required("timeOfDay")
     val days = array("weekdays", true).map { it.toIntOrNull()?.takeIf { day -> day in 0..6 } ?: throw WireFault("Invalid day") }
-    if (!Regex("""([01]?\d|2[0-3]):[0-5]\d""").matches(time)) throw WireFault("Invalid time")
+    if (!timePattern.matches(time)) throw WireFault("Invalid time")
     Schedule.Fixed(time, days)
   }
   "webhook" -> Schedule.Webhook
@@ -163,7 +167,7 @@ private fun Schedule.encode() = when (this) {
     json("type" to quote("interval"), "everyMs" to everyMs.toString())
   }
   is Schedule.Fixed -> {
-    require(Regex("""([01]?\d|2[0-3]):[0-5]\d""").matches(time) && weekdays.all { it in 0..6 })
+    require(timePattern.matches(time) && weekdays.all { it in 0..6 })
     json("type" to quote("fixed_time"), "timeOfDay" to quote(time), "weekdays" to weekdays.takeIf { it.isNotEmpty() }?.toString())
   }
   Schedule.Webhook -> error("Webhook editing is unavailable")
@@ -183,7 +187,7 @@ internal fun TaskDraft.upsert(original: ScheduledTask?): String {
     "title" to quote(title.trim()), "prompt" to quote(prompt.trim()), "enabled" to enabled.toString(),
     "projectId" to quote(project.value), "schedule" to schedule.encode(), "workspaceStrategy" to workspace,
     "modelSelection" to json("instanceId" to quote(provider), "model" to quote(model.model), "options" to model.options?.encodeOptions()),
-    "runtimeMode" to quote(runtimeMode), "interactionMode" to quote(interactionMode),
+    "runtimeMode" to quote(requireNotNull(runtimeMode)), "interactionMode" to quote(interactionMode),
     "unbindThread" to "true".takeIf { original != null && !sameProject },
     "creationSource" to quote("mobile").takeIf { original == null },
   )

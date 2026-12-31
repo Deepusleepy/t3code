@@ -132,7 +132,7 @@ private class HostFeed<T>(
   }
 }
 
-class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, worker: CoroutineDispatcher = Dispatchers.Default) {
+class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, private val worker: CoroutineDispatcher = Dispatchers.Default) {
   private val feed = HostFeed<TaskList>(scope, source, worker, "scheduledTasks.subscribe", "{}") { _, text -> taskList(text) }
   val state = feed.state
   fun open() = feed.open()
@@ -141,7 +141,7 @@ class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, 
 
   suspend fun branches(owner: Owner, project: dev.deepu.fast.core.ProjectId): List<String> {
     val host = state.value[owner]?.host?.takeIf { it.online } ?: return emptyList()
-    return source.branches(host, project)
+    return withContext(worker) { source.branches(host, project) }
   }
 
   private fun change(owner: Owner, method: String, input: String, id: String?, done: () -> Unit) {
@@ -157,8 +157,19 @@ class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, 
     }, done)
   }
 
-  fun save(owner: Owner, draft: TaskDraft, original: ScheduledTask? = null, done: () -> Unit = {}) =
-    change(owner, "upsert", draft.upsert(original), original?.id, done)
+  fun save(owner: Owner, draft: TaskDraft, original: ScheduledTask? = null, done: () -> Unit = {}) {
+    val host = state.value[owner]?.host ?: return
+    val bound = original?.threadId != null && original.draft.project == draft.project
+    val task = if (bound) {
+      original.draft.copy(title = draft.title, prompt = draft.prompt, schedule = draft.schedule, enabled = draft.enabled)
+    } else {
+      val permissions = host.permissions(draft.project, draft.model)
+      val mode = draft.runtimeMode ?: permissions.default?.taskWire
+      if (permissions.modes.none { it.taskWire == mode }) return
+      draft.copy(runtimeMode = mode)
+    }
+    change(owner, "upsert", task.upsert(original), original?.id, done)
+  }
 
   fun enabled(owner: Owner, id: String, enabled: Boolean) =
     change(owner, "setEnabled", json("id" to quote(id), "enabled" to enabled.toString()), id) {}
@@ -189,6 +200,14 @@ data class RunView(
 )
 
 data class Transcript(val ref: ThreadRef, val lines: List<String> = emptyList(), val problem: String? = null)
+
+private data class DetailKey(
+  val host: ScheduleHost,
+  val loading: Boolean,
+  val revision: Long?,
+  val runs: List<WorkflowRun>,
+  val questions: List<Question>,
+)
 
 class WorkflowRunsStore(
   private val scope: CoroutineScope,
@@ -253,8 +272,19 @@ class WorkflowRunsStore(
     if (owner !in state.value) return
     dismiss()
     view.value = RunView(owner, id)
+    watchDetail(owner, id)
+  }
+
+  private fun watchDetail(owner: Owner, id: String) {
+    detailJob?.cancel()
     detailJob = scope.launch {
-      state.map { it[owner] }.distinctUntilChangedBy { Triple(it?.host, it?.data, it?.loading) }.collectLatest { page ->
+      state.map { it[owner] }.distinctUntilChangedBy { page ->
+        page?.let {
+          DetailKey(it.host, it.loading, it.data?.revision,
+            it.data?.runs.orEmpty().filter { run -> run.id == id || run.parent == id },
+            it.data?.questions.orEmpty().filter { question -> question.runId == id })
+        }
+      }.collectLatest { page ->
         if (page == null || page.data == null && page.problem != null) {
           dismiss()
           return@collectLatest
@@ -284,8 +314,8 @@ class WorkflowRunsStore(
     val input = json("runId" to quote(run.id), *extra.toTypedArray())
     feed.mutate(run.owner, "workflows.$method", input, { list, _ -> list }) {
       if (view.value?.owner == run.owner && view.value?.id == run.id) {
+        watchDetail(run.owner, run.id)
         done()
-        select(run.owner, run.id)
       }
     }
   }

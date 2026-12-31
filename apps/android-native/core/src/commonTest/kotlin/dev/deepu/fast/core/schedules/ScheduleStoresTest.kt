@@ -25,6 +25,7 @@ class ScheduleStoresTest {
     val events = mapOf(first.owner to MutableSharedFlow<String>(1), other.owner to MutableSharedFlow<String>(1))
     val lines = MutableSharedFlow<List<String>>(1)
     val requests = mutableListOf<Triple<Owner, String, JsonObject>>()
+    var response = detail
     var fail = false
     var block: CompletableDeferred<Unit>? = null
     var cancelled = false
@@ -44,7 +45,7 @@ class ScheduleStoresTest {
         if (!currentCoroutineContext().isActive) cancelled = true
       }
       return when (method) {
-        "workflows.get" -> detail
+        "workflows.get" -> response
         "scheduledTasks.delete" -> """{"id":"t"}"""
         "scheduledTasks.setEnabled" -> """{"task":${task.replace("true", data.getValue("enabled").toString())}}"""
         "scheduledTasks.runNow", "scheduledTasks.upsert" -> """{"task":$task}"""
@@ -56,6 +57,37 @@ class ScheduleStoresTest {
       check(host == other && thread.value == "link")
       return lines
     }
+  }
+
+  @Test fun stepChangesRefreshOnlyTheSelectedRun() = runTest {
+    val source = Source()
+    val store = WorkflowRunsStore(backgroundScope, source, StandardTestDispatcher(testScheduler))
+    val events = source.events.getValue(first.owner)
+    val otherRun = run.replace("\"r\"", "\"other\"")
+    events.emit("""{"runs":[$run,$otherRun],"questions":[]}""")
+    source.response = """{"run":$run,"steps":[],"questions":[$ask,$ask]}"""
+    store.open()
+    runCurrent()
+    store.select(first.owner, "r")
+    runCurrent()
+    val initial = assertNotNull(store.selected.value?.detail)
+    assertTrue(initial.steps.isEmpty())
+    assertEquals("ship", initial.questions?.single()?.name)
+
+    suspend fun change(runs: String) {
+      events.emit("""{"_tag":"changed","runs":[$runs],"removed":[],"questions":[],"closed":[]}""")
+      runCurrent()
+    }
+    source.response = detail
+    change("")
+    assertEquals("link", store.selected.value?.detail?.steps?.firstOrNull()?.thread?.value)
+    source.response = detail.replace("\"running\"", "\"completed\"")
+    change(run)
+    assertEquals("completed", store.selected.value?.detail?.steps?.single()?.status)
+    change(otherRun.replace("waiting", "running"))
+    change(otherRun)
+    assertEquals(3, source.requests.size)
+    store.exit()
   }
 
   @Test fun crossHostChangesQuestionsAndLinkedTranscript() = runTest {
@@ -83,15 +115,18 @@ class ScheduleStoresTest {
     source.lines.emit(listOf("live"))
     runCurrent()
     assertEquals("live", store.transcript.value?.lines?.single())
-    store.closeTranscript()
-    runCurrent()
-    assertEquals(0, source.lines.subscriptionCount.value)
     val question = store.state.value.getValue(first.owner).data!!.questions.single()
     store.answer(view, question, question.choices.last(), " ")
     runCurrent()
     assertEquals(1, source.requests.size)
     store.answer(view, question, question.choices.last(), "  needs changes  ")
     runCurrent()
+    assertEquals("live", store.transcript.value?.lines?.single())
+    assertEquals(1, source.lines.subscriptionCount.value)
+    assertEquals(2, source.requests.count { it.second == "workflows.get" })
+    store.closeTranscript()
+    runCurrent()
+    assertEquals(0, source.lines.subscriptionCount.value)
     assertEquals(Json.parseToJsonElement("""{"runId":"r","name":"ship","choice":"No","reason":"needs changes"}"""),
       source.requests.single { it.second == "workflows.answer" }.third)
     source.events.getValue(first.owner).emit("""{"_tag":"changed","runs":[${run.replace("waiting","paused")}],"removed":[],"questions":[],"closed":[{"runId":"r","name":"ship"}]}""")
@@ -131,6 +166,7 @@ class ScheduleStoresTest {
     runCurrent()
     val create = source.requests.last().third
     assertFalse("id" in create)
+    assertEquals(JsonPrimitive("approval-required"), create["runtimeMode"])
     assertEquals(draft.prompt, create.getValue("prompt").jsonPrimitive.content)
     assertEquals("feature", create.getValue("workspaceStrategy").jsonObject.getValue("baseRef").jsonPrimitive.content)
     assertEquals("once", create.getValue("schedule").jsonObject.getValue("type").jsonPrimitive.content)
