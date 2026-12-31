@@ -81,6 +81,10 @@ class RepoMatchTest {
     assertEquals(mixed.single().members, distinct.single { windowsApi.ref in it.members }.members)
     val unc = project("unc", "//PC/Share/packages/API", """{"canonicalKey":"org/app","rootPath":"//pc/share"}""").checkout(msi)
     assertEquals(1, logicalProjectScopes(listOf(upper, unc), emptyList(), mode).size)
+    val ambiguous = listOf(api, upper, unc)
+    val tied = logicalProjectScopes(ambiguous, emptyList(), mode)
+    assertEquals(tied, logicalProjectScopes(ambiguous.reversed(), emptyList(), mode))
+    assertEquals(setOf(upper.ref, unc.ref), tied.single { unc.ref in it.members }.members)
   }
 
   @Test

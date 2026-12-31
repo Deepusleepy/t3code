@@ -67,6 +67,46 @@ class HomeOrganizationTest {
   }
 
   @Test
+  fun savedFolderSurvivesComputerFiltersAndLateSnapshots() {
+    val upper = mac.copy(relativeFolder = "Packages/API")
+    val api = msi.copy(relativeFolder = "Packages/API", windows = true)
+    val web = api.copy(ref = api.ref.copy(projectId = ProjectId("web")), relativeFolder = "packages/web")
+    val apiRows = List(7) { row(api, it.toString()) }
+    val webRow = row(web, "web")
+    val options = HomeOptions(mode = ProjectGroupingMode.RepositoryPath, foldersMode = true)
+    val projects = listOf(upper, api, web)
+    val all = HomeOrganization(list(*apiRows.toTypedArray(), webRow), projects, options = options)
+    val saved = all.picker.single { api.ref in it.members }.key
+    val collapsed = options.copy(selectedProjectKey = saved, collapsedFolderKeys = setOf(saved))
+    val selected = all.next(options = collapsed)
+    for (home in listOf(
+      selected.next(options = collapsed.copy(environmentId = api.ref.environmentId)),
+      selected.next(options = collapsed.copy(disabledEnvironmentIds = setOf("mac"))),
+    )) {
+      assertEquals(setOf(api.ref), home.selectedScope?.members)
+      assertTrue(home.includes(apiRows.first()))
+      assertFalse(home.includes(webRow))
+      assertTrue(home.folder().collapsed)
+    }
+
+    val windows = all.next(projects = listOf(api, web))
+    val first = windows.picker.single { api.ref in it.members }.key
+    val expanded = windows.next(options = options.copy(selectedProjectKey = first, showAllFolderKeys = setOf(first)))
+    val loaded = expanded.next(projects = projects)
+    assertEquals(setOf(upper.ref, api.ref), loaded.selectedScope?.members)
+    assertFalse(loaded.includes(webRow))
+    assertEquals(apiRows, loaded.folder().rows)
+    assertTrue(loaded.folder().canShowLess)
+
+    val lower = cloud.copy(canonicalKey = upper.canonicalKey, relativeFolder = "packages/api")
+    val siblings = all.next(projects = projects + lower)
+    val exact = siblings.picker.single { api.ref in it.members }.key
+    val narrowed = siblings.next(options = options.copy(selectedProjectKey = exact, environmentId = api.ref.environmentId))
+    assertEquals(setOf(api.ref), narrowed.selectedScope?.members)
+    assertFalse(narrowed.includes(webRow))
+  }
+
+  @Test
   fun scratchArchivedAndPhysicalFallbacksKeepPickerOrderStable() {
     val scratch = listOf(mac, cloud).map { it.copy(isScratch = true) }
     val physical = msi.copy(canonicalKey = null)
