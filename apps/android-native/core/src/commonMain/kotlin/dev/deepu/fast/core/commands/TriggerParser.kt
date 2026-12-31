@@ -1,0 +1,86 @@
+package dev.deepu.fast.core.commands
+
+object TriggerParser {
+  inline fun <T> parse(text: CharSequence, cursor: Int, match: (start: Int, end: Int) -> T): T? {
+    if (cursor <= 0 || cursor > text.length) return null
+    var start = cursor
+    while (start > 0 && !text[start - 1].isWhitespace()) start--
+    if (start == cursor) return null
+    val marker = text[start]
+    if (marker != '/' && marker != '@' && marker != '$') return null
+
+    var end = start + 1
+    while (end < text.length && !text[end].isWhitespace()) {
+      val ch = text[end]
+      if (ch == '`' || (ch == '@' && marker != '@') || ch == ',' || ch == ';' || ch == ')' || ch == '!' || ch == '?') break
+      if (marker == '/' && (ch == '/' || ch == '\\')) return null
+      if (marker == '/' && ch == '.' && (end + 1 == text.length || text[end + 1].isWhitespace())) break
+      if (marker == '@' && ch == ':' && end + 1 < text.length && (text[end + 1].isDigit() || text[end + 1] == '/')) return null
+      if (marker == '$' && end == start + 1 && ch.isDigit()) return null
+      end++
+    }
+    if (cursor > end || inCode(text, start)) return null
+    return match(start, end)
+  }
+
+  @PublishedApi
+  internal fun inCode(text: CharSequence, until: Int): Boolean {
+    var fence = ' '
+    var width = 0
+    var inline = 0
+    var lineStart = true
+    var i = 0
+    while (i < until) {
+      val ch = text[i++]
+      if (ch == '\n' || ch == '\r') {
+        lineStart = true
+        inline = 0
+      } else if (ch == '`' || ch == '~') {
+        val first = i - 1
+        while (i < until && text[i] == ch) i++
+        val count = i - first
+        if (lineStart && count >= 3) {
+          if (width == 0) {
+            fence = ch
+            width = count
+          } else if (ch == fence && count >= width) {
+            width = 0
+          }
+        } else if (width == 0 && ch == '`') {
+          if (inline == 0) inline = count else if (inline == count) inline = 0
+        }
+        lineStart = false
+      } else if (!ch.isWhitespace()) lineStart = false
+    }
+    return width != 0 || inline != 0
+  }
+}
+
+data class Trigger(val marker: Char, val query: String, val start: Int, val end: Int, val promptStart: Boolean) {
+  companion object {
+    fun at(text: CharSequence, cursor: Int): Trigger? = TriggerParser.parse(text, cursor) { start, end ->
+      Trigger(text[start], text.substring(start + 1, cursor), start, end, (0 until start).all { text[it].isWhitespace() })
+    }
+  }
+
+  fun select(text: CharSequence, item: Suggestion): ComposerEdit {
+    val insertion = when (item.action) {
+      BuiltIn.Model, BuiltIn.Clear, BuiltIn.Usage -> ""
+      else -> when (item.kind) {
+        Kind.Command -> "/${item.name}"
+        Kind.Skill -> "\$${item.name}"
+        Kind.File, Kind.Folder -> fileLink(item.name)
+      }
+    }
+    val next = buildString {
+      append(text, 0, start)
+      append(insertion)
+      if (insertion.isNotEmpty() && end == text.length) append(' ')
+      append(text, end, text.length)
+    }
+    val space = insertion.isNotEmpty() && (end == text.length || text[end] == ' ')
+    return ComposerEdit(next, start + insertion.length + if (space) 1 else 0, item.action)
+  }
+}
+
+data class ComposerEdit(val text: String, val cursor: Int, val action: BuiltIn?)
