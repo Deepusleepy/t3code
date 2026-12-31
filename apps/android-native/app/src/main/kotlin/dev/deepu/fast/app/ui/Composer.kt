@@ -81,6 +81,8 @@ import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.speech.*
 
+private val ComposerShape = RoundedCornerShape(28.dp)
+
 class QueuedRewrite(
   val text: TextFieldState,
   val messageId: String?,
@@ -140,7 +142,6 @@ fun Composer(
   val colors = theme.colors
   val type = theme.type
   val size = theme.size
-  val pill = RoundedCornerShape(28.dp)
   Box(
     modifier
       .fillMaxWidth()
@@ -206,7 +207,7 @@ fun Composer(
         modifier = Modifier
           .fillMaxWidth()
           .horizontalSwipe(resting, beforeChildren = true) { if (liveModel != null && liveModel.swipe == 0) liveModel.swipe = it }
-          .chrome(pill, 14.dp)
+          .chrome(ComposerShape, 14.dp)
           .animateContentSize(tween(150), Alignment.BottomCenter)
           .padding(vertical = 2.dp),
         content = {

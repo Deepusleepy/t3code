@@ -88,12 +88,15 @@ internal fun ThreadDetailsPanel(
       .modalBarrier().padding(10.dp)) {
       Column(Modifier.weight(1f, fill = false).verticalScroll(scroll)) {
         Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-          Txt(lead ?: DetailsWords.status(model, visible.row), theme.type.bodyMedium, theme.colors.foreground,
-            Modifier.weight(1f).then(if (request != null) Modifier.tap(onClick = onDismiss) else Modifier), maxLines = 2)
+          val action = if (request != null) Modifier.tap(onClick = onDismiss).heightIn(min = theme.size.touch) else Modifier
+          Box(Modifier.weight(1f).then(action), contentAlignment = Alignment.CenterStart) {
+            Txt(lead ?: DetailsWords.status(model, visible.row), theme.type.bodyMedium, theme.colors.foreground, maxLines = 2)
+          }
           if (tools != null) IconButton(Glyphs.Refresh, "Refresh details", { refresh++ }, iconSize = 18.dp)
           IconButton(Glyphs.Close, "Close details", onDismiss, iconSize = 18.dp)
         }
-        val place = listOfNotNull(header.project, header.forDisplay().branch).joinToString(" · ")
+        val place = if (!header.family.takesMessages) Words.place(header.forDisplay(), null).orEmpty()
+          else listOfNotNull(header.project, header.forDisplay().branch).joinToString(" · ")
         if (place.isNotBlank()) Txt(place, theme.type.footnote, theme.colors.foregroundMuted,
           Modifier.padding(start = 10.dp, bottom = 10.dp), maxLines = 1)
         GroupedDivider()
@@ -155,7 +158,7 @@ internal fun ThreadDetailsPanel(
 internal fun DetailRow(glyph: Glyph, label: String, value: String? = null, enabled: Boolean = true, onClick: (() -> Unit)? = null) {
   val colors = Fast.colors
   val action = if (onClick == null) Modifier else Modifier.tap(enabled, onClick)
-  Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(Fast.radius.fieldShape).then(action).padding(horizontal = 10.dp),
+  Row(Modifier.fillMaxWidth().heightIn(min = Fast.size.touch).clip(Fast.radius.fieldShape).then(action).padding(horizontal = 10.dp),
     Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
     Icon(glyph, colors.iconMuted, 18.dp)
     Txt(label, Fast.type.footnoteMedium, if (enabled) colors.foreground else colors.foregroundMuted, maxLines = 1)

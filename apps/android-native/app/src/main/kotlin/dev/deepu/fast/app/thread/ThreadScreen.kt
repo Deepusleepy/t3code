@@ -37,6 +37,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -281,20 +282,21 @@ fun ThreadScreen(
           }
         },
         content = { top, bottom ->
-          if (model.rows.isEmpty()) ThreadEmpty(model.status, model.header.isLoaded, Modifier.align(Alignment.Center))
+          if (model.rows.isEmpty()) ThreadEmpty(model.status, model.header.isLoaded, Modifier.align(Alignment.Center).padding(top = top, bottom = bottom))
           val visible = location?.frozen ?: model
           Transcript(
             visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
             core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
             topInset = top, bottomInset = bottom,
           )
-          val lower = Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)
-          if (location == null) ScrollToEndButton(transcript, lower)
-          else LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
-          ActionBar(core, lower.padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
+          Column(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (location == null) ScrollToEndButton(transcript)
+            ActionBar(core, Modifier.padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
+          }
+          if (location != null) LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
         },
+        reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
       ) {
-        reading?.let { Reader(it, onClose = { reading = null }) }
         fork?.let { ReplyFork(route.ref, it, live, { fork = null }, onOpenThread) }
         if (location == null) PresentedMark(handle, model, fronts)
         if (showsRunning) {
@@ -343,6 +345,7 @@ fun ThreadScreen(
           ThreadTools(
             core, route.ref, model, menu,
             onFiles = {
+              details = false
               val header = model.header
               if (header.projectRoot != null || header.worktreePath != null || header.workspace != ThreadWorkspace.Checkout) {
                 files.browse()
@@ -357,9 +360,9 @@ fun ThreadScreen(
                 else files.browse()
               }
             },
-            onTerminal = { workspace -> onPush { id -> Route.Terminal(id, workspace, model.header.worktreePath) } },
-            onChanges = { workspace -> onPush { id -> Route.Changes(id, workspace) } },
-            onTool = { menu = null; tool = it },
+            onTerminal = { workspace -> details = false; onPush { id -> Route.Terminal(id, workspace, model.header.worktreePath) } },
+            onChanges = { workspace -> details = false; onPush { id -> Route.Changes(id, workspace) } },
+            onTool = { details = false; menu = null; tool = it },
             onAgents = { showsRunning = true },
             onHost = { onPush { Route.Host(it, env) } },
             onModel = { control.open = true },
@@ -530,11 +533,10 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    val circle = Modifier.size(48.dp).padding(2.dp).chrome(CircleShape)
-    IconButton(Glyphs.ArrowLeft, "Back", onBack, circle)
+    IconButton(Glyphs.ArrowLeft, "Back", onBack, Modifier.chrome(CircleShape))
     Pressable(
       onDetails,
-      Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).widthIn(min = 48.dp).heightIn(min = 46.dp).chrome(CircleShape),
+      Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).widthIn(min = 48.dp).heightIn(min = theme.size.touch).chrome(CircleShape),
       label = "Open thread details for ${header.title}",
     ) {
       Column(Modifier.padding(horizontal = unit * 2), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -552,21 +554,21 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
         }
       }
     }
-    IconButton(Glyphs.Dots, "Thread actions", onActions, circle)
+    IconButton(Glyphs.Dots, "Thread actions", onActions, Modifier.chrome(CircleShape))
   }
 }
 
 @Composable
-private fun ScrollToEndButton(handle: TranscriptHandle, modifier: Modifier) {
+private fun ScrollToEndButton(handle: TranscriptHandle) {
   if (!handle.atEnd) {
     val theme = Fast.theme
     Pressable(
       onClick = handle::scrollToEnd,
       label = "Scroll to latest",
       modifier =
-        modifier
+        Modifier
           .padding(bottom = theme.space.panelGap)
-          .size(theme.size.scrollButton)
+          .size(theme.size.touch)
           .clip(CircleShape)
           .background(theme.colors.floatingFill, CircleShape)
           .border(theme.size.hairline, theme.colors.border, CircleShape),
@@ -610,6 +612,7 @@ private fun BottomPanels(
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val card = requests.shown(selected?.let(::RuntimeRequestId))
   SideEffect { if (card != null && card.answerable) selected = card.request.value }
+  val cardStates = rememberPendingCardStates(requests, card, status == ThreadStatus.Current)
   val asking = family.asking
   val inline = rememberInlineApproval(core, handle.ref, asking, wanted = card == null)
   val answered by core.childAnswers.collectAsState()
@@ -709,7 +712,7 @@ private fun BottomPanels(
       }
       val cards: @Composable ColumnScope.() -> Unit = {
         if (card != null) {
-          PinnedRequest(requests, card, if (asking.isEmpty()) null else Words.FROM_THIS_THREAD, status, handle, composer) {
+          PinnedRequest(requests, card, cardStates, if (asking.isEmpty()) null else Words.FROM_THIS_THREAD, status, handle, composer) {
             selected = it.request.value
           }
         } else if (inline != null) {
@@ -721,18 +724,21 @@ private fun BottomPanels(
           }
         }
       }
+      val placeCards = remember {
+        movableContentOf<ColumnScope, @Composable ColumnScope.() -> Unit> { column, content -> column.content() }
+      }
       val panels = Modifier.weight(1f, fill = false).heightIn(max = maxPanel)
         .padding(horizontal = 12.dp).padding(top = 6.dp)
       val gap = Arrangement.spacedBy(theme.space.panelGap)
       if (split) {
         Row(panels.fillMaxWidth(), horizontalArrangement = gap) {
           Box(Modifier.weight(1f)) { lists() }
-          Column(Modifier.weight(2f), verticalArrangement = gap, content = cards)
+          Column(Modifier.weight(2f), verticalArrangement = gap) { placeCards(this, cards) }
         }
       } else {
         Column(panels, verticalArrangement = gap) {
           lists()
-          cards()
+          placeCards(this, cards)
         }
       }
     }

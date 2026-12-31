@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -113,12 +114,49 @@ class ThreadIntegrationTest {
     assertTrue(text, text.startsWith("Keep this\n\nUncommitted"))
     assertEquals(1, text.split("Explain this").size - 1)
     assertEquals(1, text.split("Uncommitted").size - 1)
-    button("Close details")
     compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     back()
     rig.waitFor("Inbox")
     back()
     rig.waitFor("Chats")
+  }
+
+  private fun openReplyMenu() {
+    rig.pair(title)
+    rig.show()
+    tap(title)
+    val message = SemanticsMatcher("Message actions") { it.config.getOrNull(SemanticsActions.OnLongClick)?.label == "Message actions" }
+    waitFor(message)
+    compose.onAllNodes(message).onLast().performSemanticsAction(SemanticsActions.OnLongClick)
+  }
+
+  @Test
+  fun addingACitationClosesTheMenuAndInsertsThePassageFromTheSheet() {
+    openReplyMenu()
+    tap("Add citation")
+    compose.onNodeWithText("Select a passage to cite").assertIsDisplayed()
+    compose.onNodeWithText("Copy message").assertDoesNotExist()
+    tap("Add citation")
+    compose.onNodeWithText("Select a passage to cite").assertDoesNotExist()
+    field.assert(hasText("[Assistant quote](t3-citation://v1/", substring = true))
+  }
+
+  @Test
+  fun aSubagentApprovalCanBeTappedWhileSelectingReplyText() {
+    openReplyMenu()
+    tap("Select text")
+    waitFor(hasContentDescription("Copy all"))
+    rig.world.nest("thread-4", "thread-2")
+    rig.world.ask("thread-4", listOf("child" to "Deploy to staging?"))
+    waitFor(hasText("Allow once"))
+    compose.onNodeWithText("Allow once").assertIsDisplayed().performTouchInput { click() }
+    rig.waitFor { "runtime-request.respond" in rig.committed() }
+    val response = synchronized(rig.world) { rig.world.ledger.committed.values.single { it.string("type") == "runtime-request.respond" } }
+    assertEquals("thread-4", response.string("threadId"))
+    assertEquals("child", response.string("requestId"))
+    compose.onNodeWithContentDescription("Copy all").assertIsDisplayed()
+    back()
+    compose.onNodeWithContentDescription("Copy all").assertDoesNotExist()
   }
 
   @Test
@@ -189,7 +227,9 @@ class ThreadIntegrationTest {
     tap("Files")
     rig.waitFor("away.txt")
     back()
-    waitFor(hasContentDescription("Close details"))
+    waitFor(hasTestTag(TEXT_BOX))
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
+    tap(title)
     tap("Changes")
     rig.waitFor("Uncommitted")
     restore.emulateSavedInstanceStateRestore()
@@ -198,7 +238,7 @@ class ThreadIntegrationTest {
     assertTrue(remote.requestsFor("review.getDiffPreview").isNotEmpty())
     assertTrue(rig.host.requestsFor("review.getDiffPreview").isEmpty())
     back()
-    button("Close details")
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     button("Thread actions")
     compose.onNodeWithText("Files").assertExists()
     tap("Changes")
@@ -288,7 +328,7 @@ class ThreadIntegrationTest {
     waitFor(hasTestTag(TEXT_BOX))
     field.performTextInput("Keep this draft")
     val details = "Open thread details for $title"
-    compose.onNodeWithContentDescription(details).assertHeightIsAtLeast(46.dp).assertWidthIsAtLeast(48.dp)
+    compose.onNodeWithContentDescription(details).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
     button(details)
     waitFor(hasContentDescription("Close details"))
     back()

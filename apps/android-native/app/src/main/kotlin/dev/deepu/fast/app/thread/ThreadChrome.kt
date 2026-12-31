@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -33,18 +34,22 @@ internal fun ThreadChrome(
   top: @Composable ColumnScope.() -> Unit,
   bottom: @Composable BoxScope.() -> Unit,
   content: @Composable BoxScope.(Dp, Dp) -> Unit,
+  reader: @Composable () -> Unit = {},
   overlays: @Composable BoxScope.() -> Unit,
 ) {
   val backdrop = if (Build.VERSION.SDK_INT >= 31 && LocalView.current.isHardwareAccelerated) {
     val layer = rememberGraphicsLayer()
     remember(layer) { Backdrop(layer) }
   } else null
+  val headerContent: @Composable () -> Unit = remember(top) { { Column(content = top) } }
+  val dockContent: @Composable () -> Unit = remember(bottom) { { Box(content = bottom) } }
   CompositionLocalProvider(LocalBackdrop provides backdrop) {
     Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
       SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
         val loose = constraints.copy(minHeight = 0)
-        val header = subcompose("header") { Column(content = top) }.single().measure(loose)
-        val dock = subcompose("dock") { Box(content = bottom) }.single().measure(loose)
+        val header = subcompose("header", headerContent).single().measure(loose)
+        val dockSpace = if (constraints.maxHeight > constraints.maxWidth) loose.copy(maxHeight = constraints.maxHeight - header.height) else loose
+        val dock = subcompose("dock", dockContent).single().measure(dockSpace)
         val feed = subcompose("feed") {
           val capture = if (backdrop == null) Modifier else Modifier
             .onGloballyPositioned { backdrop.origin = it.positionInRoot() }
@@ -54,9 +59,10 @@ internal fun ThreadChrome(
             }
           Box(capture) { content(header.height.toDp(), dock.height.toDp()) }
         }.single().measure(constraints)
+        val reading = subcompose("reader", reader).singleOrNull()?.measure(loose.copy(maxHeight = constraints.maxHeight - dock.height))
         layout(constraints.maxWidth, constraints.maxHeight) {
           feed.place(0, 0)
-          header.place(0, 0, 1f)
+          (reading ?: header).place(0, 0, 1f)
           dock.place(0, constraints.maxHeight - dock.height, 1f)
         }
       }
@@ -65,8 +71,7 @@ internal fun ThreadChrome(
   }
 }
 
-@Composable
-internal fun Modifier.chrome(shape: Shape, blur: Dp = 6.dp): Modifier {
+internal fun Modifier.chrome(shape: Shape, blur: Dp = 6.dp): Modifier = composed {
   val colors = Fast.colors
   val backdrop = LocalBackdrop.current
   val tint = colors.composerSurface
@@ -74,10 +79,10 @@ internal fun Modifier.chrome(shape: Shape, blur: Dp = 6.dp): Modifier {
     Brush.verticalGradient(listOf(Color.White.copy(alpha = if (colors.isDark) .32f else .9f), colors.borderSubtle, colors.border))
   }
   val surface = clip(shape).border(1.dp, rim, shape)
-  if (backdrop == null) return surface.background(tint)
+  if (backdrop == null) return@composed surface.background(tint)
   val sample = rememberGraphicsLayer()
   var origin by remember { mutableStateOf(Offset.Zero) }
-  return surface.onGloballyPositioned { origin = it.positionInRoot() }.drawWithContent {
+  surface.onGloballyPositioned { origin = it.positionInRoot() }.drawWithContent {
     if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
       drawRect(tint)
       drawContent()

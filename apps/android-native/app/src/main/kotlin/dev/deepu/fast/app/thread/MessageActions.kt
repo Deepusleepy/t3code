@@ -10,7 +10,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.onLongClick
@@ -94,8 +93,6 @@ internal fun MessageActions(
   val reply = row as? AssistantMessageRow
   var open by remember(row.key) { mutableStateOf(false) }
   var citing by remember(row.key) { mutableStateOf(false) }
-  val context = LocalContext.current
-  val scope = rememberCoroutineScope()
   Column(Modifier.fillMaxWidth().pointerInput(row.key) {
     detectTapGestures(onLongPress = { open = true })
   }.semantics { onLongClick("Message actions") { open = true; true } }) {
@@ -107,12 +104,22 @@ internal fun MessageActions(
         Fast.type.caption, Fast.colors.foregroundMuted, Modifier.align(if (user == null) Alignment.Start else Alignment.End))
     }
     if (open || citing) {
+      val context = LocalContext.current
+      val scope = rememberCoroutineScope()
       val text = remember(row) { user?.text ?: reply?.text?.toString().orEmpty() }
-      FastMenu(open, { open = false }) {
+      if (citing && reply != null && actions.thread != null && actions.insert != null) {
+        val message = remember(reply, actions.thread) { AssistantMessage(actions.thread, reply.messageId, text) }
+        CitationSheet(message, actions.insert) { citing = false }
+      } else FastMenu(open, { open = false }) {
         if (text.isNotBlank()) {
           FastMenuItem("Copy message") { open = false; copyToClipboard(context, text) }
           FastMenuItem("Select text") { open = false; actions.onRead(Reading("Select text", null, TextLines.of(text), mono = false)) }
-          FastMenuItem("Share response") { open = false; scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) { shareText(context, text) } }
+          FastMenuItem("Share response") {
+            scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+              shareText(context, text)
+              open = false
+            }
+          }
           actions.insert?.let { insert ->
             FastMenuItem("Quote") { open = false; insert(text.prependIndent("> ")) }
             if (user != null) FastMenuItem("Edit in composer") { open = false; insert(text) }
@@ -131,26 +138,28 @@ internal fun MessageActions(
         }
         FastMenuItem(if (keepTimes) "Hide timestamps" else "Keep timestamps visible") { open = false; toggleTimes() }
       }
-      if (citing && reply != null && actions.thread != null) {
-        val field = remember { TextFieldState(text) }
-        FastSheet(true, { citing = false }) {
-          Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Txt("Select a passage to cite", Fast.type.bodyMedium, Fast.colors.foreground)
-            BasicTextField(state = field, readOnly = true, textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
-              modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp))
-            val range = field.selection
-            val start = if (range.collapsed) 0 else range.min
-            val end = if (range.collapsed) text.length else range.max
-            val valid = end - start in 1..8000 && text.substring(start, end).isNotBlank()
-            if (!valid) Txt("Choose up to 8,000 characters.", Fast.type.footnote, Fast.colors.foregroundMuted)
-            FastButton("Add citation", ButtonTone.Primary, {
-              val citation = dev.deepu.fast.core.sidechat.AssistantMessage(actions.thread, reply.messageId, text).cite(start, end)
-              actions.insert?.invoke(citation.markdown())
-              citing = false
-            }, enabled = valid)
-          }
-        }
-      }
+    }
+  }
+}
+
+@Composable
+private fun CitationSheet(message: AssistantMessage, insert: (String) -> Unit, dismiss: () -> Unit) {
+  val text = message.text
+  val field = remember(text) { TextFieldState(text) }
+  FastSheet(true, dismiss) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Txt("Select a passage to cite", Fast.type.bodyMedium, Fast.colors.foreground)
+      BasicTextField(state = field, readOnly = true, textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
+        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 240.dp))
+      val range = field.selection
+      val start = if (range.collapsed) 0 else range.min
+      val end = if (range.collapsed) text.length else range.max
+      val valid = end - start in 1..8000 && text.substring(start, end).isNotBlank()
+      if (!valid) Txt("Choose up to 8,000 characters.", Fast.type.footnote, Fast.colors.foregroundMuted)
+      FastButton("Add citation", ButtonTone.Primary, {
+        insert(message.cite(start, end).markdown())
+        dismiss()
+      }, enabled = valid)
     }
   }
 }
@@ -195,31 +204,39 @@ private fun String.canRenderUserMarkdown(): Boolean {
 internal fun SentBubble(row: UserMessageRow, expanded: Boolean, actions: TranscriptActions) {
   val theme = Fast.theme
   val colors = theme.colors
+  val markdown = remember(colors, theme.type) {
+    colors.copy(mdBody = colors.userBubbleForeground, mdStrong = colors.userBubbleForeground, mdCodeBg = colors.mdUserFenceBg).assistantMarkdown(theme.type)
+  }
   val author = row.author?.let { actions.author(it) }
   Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.End) {
-    if (author != null) Row {
+    if (author != null) Row(verticalAlignment = Alignment.CenterVertically) {
       Txt(author.text, theme.type.labelMedium, colors.foregroundMuted)
-      author.open?.let { Txt("Open thread", theme.type.labelMedium, colors.primaryText, actions.open(it)) }
+      author.open?.let {
+        Box(actions.open(it).heightIn(min = theme.size.touch), contentAlignment = Alignment.Center) {
+          Txt("Open thread", theme.type.labelMedium, colors.primaryText)
+        }
+      }
     }
     Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth(.85f), horizontalAlignment = Alignment.End) {
-      Column(Modifier.background(if (colors.isDark) Color(0xFF19191A) else Color(0xFFF2F2F3), RoundedCornerShape(18.dp))
+      Column(Modifier.background(colors.userBubble, RoundedCornerShape(18.dp))
         .padding(horizontal = 12.dp, vertical = 8.dp)) {
         val collapsible = row.text.length > COLLAPSIBLE_USER_CHARS
         if (collapsible && !expanded) {
-          val preview = remember(row.text, theme.assistantMd) {
+          val preview = remember(row.text, markdown) {
             val text = row.text.take(COLLAPSIBLE_USER_CHARS)
-            if (text.canRenderUserMarkdown()) InlineParser.parse(text).toAnnotated(theme.assistantMd) else AnnotatedString(text)
+            if (text.canRenderUserMarkdown()) InlineParser.parse(text).toAnnotated(markdown) else AnnotatedString(text)
           }
-          BasicText(preview, style = theme.type.body, color = { colors.foreground }, maxLines = COLLAPSED_USER_LINES, overflow = TextOverflow.Ellipsis)
+          BasicText(preview, style = theme.type.body, color = { colors.userBubbleForeground }, maxLines = COLLAPSED_USER_LINES, overflow = TextOverflow.Ellipsis)
         } else if (row.text.isNotBlank()) {
           val blocks = remember(row.text) { row.text.takeIf { it.canRenderUserMarkdown() }?.let(MarkdownParser::parse) }
-          if (blocks == null) Txt(row.text, theme.type.body, colors.foreground)
-          else MarkdownBlocks(blocks, theme.assistantMd)
+          if (blocks == null) Txt(row.text, theme.type.body, colors.userBubbleForeground)
+          else MarkdownBlocks(blocks, markdown)
         }
         if (row.attachments.any { it.isImage }) MessageImages(row.messageId.value, row.attachments, Modifier.padding(top = 4.dp))
-        for (file in row.attachments) if (!file.isImage) Txt(file.name, theme.type.label, colors.foregroundMuted)
-        if (collapsible) Txt(if (expanded) "Show less" else "Show full message", theme.type.labelMedium, colors.foregroundMuted,
-          Modifier.align(Alignment.End).tap { actions.onToggle(row.key) }.padding(vertical = 6.dp))
+        for (file in row.attachments) if (!file.isImage) Txt(file.name, theme.type.label, colors.userBubbleForegroundMuted)
+        if (collapsible) Pressable({ actions.onToggle(row.key) }, Modifier.align(Alignment.End).heightIn(min = theme.size.touch)) {
+          Txt(if (expanded) "Show less" else "Show full message", theme.type.labelMedium, colors.userBubbleForegroundMuted)
+        }
       }
     }
   }

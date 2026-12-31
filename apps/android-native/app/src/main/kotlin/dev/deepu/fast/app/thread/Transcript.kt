@@ -442,7 +442,7 @@ fun Transcript(
       modifier.horizontalSwipe(!keepTimes, peek = { peek = it }).pointerInput(handle) {
         awaitPointerEventScope { while (true) handle.held(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) }
       }.layout { measurable, constraints ->
-        val height = constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx()
+        val height = (constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx()).coerceAtLeast(0)
         if (handle.lastHeight != height) {
           if (handle.lastHeight >= 0 && handle.followsFromHere() && handle.lastIndex >= 0) {
             list.requestScrollToItem(handle.lastIndex, END_OFFSET)

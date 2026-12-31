@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
@@ -18,9 +20,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -144,6 +148,53 @@ class RunControlTest {
     compose.onNode(hasText("Back")).performClick()
     compose.onNode(hasText("api")).assertIsSelected()
     assertTrue(sent("runtime-request.respond").isEmpty())
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w900dp-h540dp-land-xhdpi")
+  fun aLandscapeQuestionKeepsItsStepAndDraftAsTheQueueAppearsAndEmpties() {
+    open()
+    rig.world.askQuestions(thread, listOf("q" to "Release plan"))
+    rig.waitFor("Which targets?")
+    compose.onNode(hasText("api")).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
+    compose.onNode(hasText("Next")).performClick()
+    compose.onNode(hasText("Other answer")).performScrollTo().performClick()
+    val answer = compose.onNode(hasContentDescription("Type your answer"))
+    answer.performScrollTo().performTextInput("release")
+    rig.world.queue(thread, listOf("Publish later"), paused = false)
+    rig.waitFor { has("Take out of the queue") }
+    answer.assert(hasText("release"))
+    tap("Take out of the queue")
+    rig.waitFor { !has("Take out of the queue") }
+    answer.assert(hasText("release"))
+    compose.onNode(hasText("Submit answers")).performClick()
+    assertEquals("""{"targets":["api"],"branch":"release"}""", awaitSent("runtime-request.respond")["answers"].toString())
+  }
+
+  @Test
+  fun hiddenFeedbackCannotDisableDeclineOrSendAnOldDraft() {
+    open()
+    for ((id, draft) in listOf("first" to "Do not send", "second" to "")) {
+      rig.world.askOne(thread, "question-$id", "Which branch?")
+      rig.waitFor("Which branch?")
+      rig.world.ask(thread, listOf(id to "Deploy?"), feedback = true, sameRun = true)
+      tap("Next request")
+      rig.waitFor("Decline with feedback")
+      compose.onNode(hasText("Decline with feedback")).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
+      val field = compose.onNode(hasContentDescription("Feedback"))
+      field.performScrollTo()
+      if (draft.isNotEmpty()) field.performTextInput(draft)
+      rig.world.resolve(thread, "question-$id")
+      rig.waitFor("Type to decline and redirect")
+      field.assertDoesNotExist()
+      compose.onNode(hasText("Decline")).assertIsEnabled().performClick()
+      rig.waitFor { sent("runtime-request.respond").any { it.string("requestId") == id } }
+      val response = sent("runtime-request.respond").last()
+      assertEquals("decline", response.string("decision"))
+      assertEquals(null, response.string("feedback"))
+      rig.waitFor { !rig.shows("Decline") }
+      rig.world.complete(thread)
+    }
   }
 
   @Test

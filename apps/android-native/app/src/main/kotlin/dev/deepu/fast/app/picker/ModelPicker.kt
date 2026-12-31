@@ -260,7 +260,7 @@ internal fun PickerBody(
   val peersByDriver = remember(providers) { providers.groupBy { it.driver } }
   val focus = LocalFocusManager.current
   Row(
-    Modifier.fillMaxWidth().height(568.dp).padding(horizontal = 10.dp).padding(bottom = 10.dp)
+    Modifier.fillMaxWidth().heightIn(max = 568.dp).padding(horizontal = 10.dp).padding(bottom = 10.dp)
       .semantics { paneTitle = PickerWords.MODEL },
     horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {

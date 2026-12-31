@@ -104,9 +104,15 @@ fun PromptSuggestion(text: TextFieldState, suggestion: String) {
       Txt(suggestion, Fast.type.footnote, Fast.colors.foregroundMuted,
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Use suggested prompt") {
           if (text.text.isEmpty()) text.setTextAndPlaceCursorAtEnd(suggestion)
-        }.padding(12.dp), maxLines = 2)
+        }.heightIn(min = Fast.size.touch).padding(12.dp), maxLines = 2)
     }
   }
+}
+
+@Composable
+private fun rememberTrigger(text: TextFieldState): Trigger? {
+  val active by remember(text) { derivedStateOf(structuralEqualityPolicy()) { text.trigger() } }
+  return active
 }
 
 @Composable
@@ -116,11 +122,11 @@ fun ComposerSuggestions(
   actions: Set<BuiltIn>,
   modifier: Modifier = Modifier,
   pulls: @Composable () -> List<Suggestion> = { emptyList() },
+  trigger: Trigger? = rememberTrigger(text),
   onSelect: (ComposerEdit) -> Unit,
 ) {
-  val active by remember(text) { derivedStateOf(structuralEqualityPolicy()) { text.trigger() } }
   var cachedCatalog by remember(source) { mutableStateOf<CommandCatalog?>(null) }
-  val trigger = active ?: return
+  if (trigger == null) return
   key(source) {
     val results = if (trigger.marker == '#') {
       val entries = pulls()
@@ -208,15 +214,16 @@ internal fun Suggestions(
   prompt: String? = null,
 ) {
   if (prompt != null) PromptSuggestion(text, prompt)
-  val triggered by remember(text) { derivedStateOf { text.trigger() != null } }
-  if (!triggered) return
-  val actions = buildSet {
-    add(BuiltIn.Model)
-    if (side != null) addAll(listOf(BuiltIn.Side, BuiltIn.Btw))
-    if (clear != null) add(BuiltIn.Clear)
-    if (usage != null) add(BuiltIn.Usage)
+  val trigger = rememberTrigger(text) ?: return
+  val actions = remember(side != null, clear != null, usage != null) {
+    buildSet {
+      add(BuiltIn.Model)
+      if (side != null) addAll(listOf(BuiltIn.Side, BuiltIn.Btw))
+      if (clear != null) add(BuiltIn.Clear)
+      if (usage != null) add(BuiltIn.Usage)
+    }
   }
-  ComposerSuggestions(text, source(), actions, pulls = pulls) { edit ->
+  ComposerSuggestions(text, source(), actions, pulls = pulls, trigger = trigger) { edit ->
     val ask = edit.action == BuiltIn.Side || edit.action == BuiltIn.Btw
     if (ask && side == null) return@ComposerSuggestions
     text.edit {

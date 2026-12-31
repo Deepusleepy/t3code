@@ -1,13 +1,22 @@
 package dev.deepu.fast.app.thread
 
+import android.view.View
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.GraphicsContext
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -59,6 +68,35 @@ class TranscriptCostTest {
     }.flatten()
 
   @Test
+  fun reusingChromeStillAllocatesOneSampleLayerPerNode() {
+    val layers = mutableSetOf<GraphicsLayer>()
+    compose.setContent {
+      FastThemeProvider {
+        val context = LocalView.current.context
+        val hardware = remember { object : View(context) { override fun isHardwareAccelerated() = true } }
+        val graphics = LocalGraphicsContext.current
+        val counted = remember(graphics) {
+          object : GraphicsContext by graphics {
+            override fun createGraphicsLayer() = graphics.createGraphicsLayer().also { layers.add(it) }
+          }
+        }
+        CompositionLocalProvider(LocalView provides hardware) {
+          ThreadChrome(top = {
+            CompositionLocalProvider(LocalGraphicsContext provides counted) {
+              Row {
+                val shared = Modifier.size(48.dp).chrome(CircleShape)
+                Spacer(shared)
+                Spacer(shared)
+              }
+            }
+          }, bottom = {}, content = { _, _ -> }) {}
+        }
+      }
+    }
+    compose.runOnIdle { assertEquals(2, layers.size) }
+  }
+
+  @Test
   fun fullBleedTranscriptKeepsTheReadingAnchorAndFollowsTheEndWhenTheDockResizes() {
     val rows = replies(listOf("A short reply"), 40)
     var dock by mutableStateOf(52.dp)
@@ -69,7 +107,7 @@ class TranscriptCostTest {
         handle = rememberTranscriptHandle()
         ThreadChrome({ Spacer(Modifier.height(56.dp)) }, { Spacer(Modifier.height(dock)) }, { top, bottom ->
           Transcript(rows, OlderHistory.None, emptySet(), actions, handle, Modifier.fillMaxSize(), topInset = top, bottomInset = bottom)
-        }, {})
+        }, overlays = {})
       }
     }
     val before = compose.runOnIdle { handle.list.layoutInfo }

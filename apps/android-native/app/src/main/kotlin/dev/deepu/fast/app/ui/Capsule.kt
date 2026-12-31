@@ -68,14 +68,14 @@ fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boo
   Row(
     modifier
       .chrome(shape, 12.dp)
-      .heightIn(min = theme.size.capsule),
+      .heightIn(min = theme.size.touch),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Row(
       Modifier
         .weight(1f, fill = false)
         .clickable(interactionSource = null, indication = null, enabled = shown.isNotEmpty(), onClickLabel = "Show what runs", role = Role.Button, onClick = onOpen)
-        .heightIn(min = theme.size.capsule)
+        .heightIn(min = theme.size.touch)
         .padding(start = theme.space.unit * 4, end = if (stop == null) theme.space.unit * 4 else theme.space.unit),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
@@ -113,7 +113,7 @@ private fun StopButton(stop: StopControl, onStop: (StopControl) -> Unit) {
   val waits = stop.isUnderWay
   Pressable(
     onClick = { onStop(stop) },
-    modifier = Modifier.size(theme.size.composerRow, theme.size.capsule).clip(CircleShape),
+    modifier = Modifier.size(theme.size.touch).clip(CircleShape),
     enabled = !waits,
     fadeWhenDisabled = false,
     label = if (waits) "Stopping" else if (stop.leftBehind) "Stop all" else "Stop",
@@ -140,9 +140,9 @@ fun StopNote(stop: StopControl?, forceStop: ForceStopOffer, modifier: Modifier =
   Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
     Txt(
       note, type.labelMedium, if (forceStop.note == null) colors.dangerForeground else colors.foregroundMuted,
-      Modifier.weight(1f).then(forceStop.dismiss?.let { Modifier.tap(onClick = it) } ?: Modifier), maxLines = 3,
+      Modifier.weight(1f).then(forceStop.dismiss?.let { Modifier.tap(onClick = it).heightIn(min = theme.size.touch) } ?: Modifier), maxLines = 3,
     )
-    forceStop.ask?.let { ask -> Txt("Force stop", type.labelMedium, colors.dangerForeground, Modifier.tap(onClick = ask).padding(vertical = theme.space.unit * 2), maxLines = 1) }
+    forceStop.ask?.let { ask -> Txt("Force stop", type.labelMedium, colors.dangerForeground, Modifier.tap(onClick = ask).heightIn(min = theme.size.touch).padding(vertical = theme.space.unit * 2), maxLines = 1) }
   }
 }
 

@@ -37,7 +37,7 @@ class ThreadDetailsPanelTest {
     }
     for (cell in cells) assertEquals(cells.first().width, cell.width, 1f)
     val usage = compose.onNodeWithText("Usage")
-    usage.performScrollTo()
+    usage.assertHeightIsAtLeast(48.dp).performScrollTo()
     val top = usage.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
     assertEquals(cells.last(), compose.onNodeWithText("Pin").fetchSemanticsNode().boundsInRoot)
     usage.performClick()

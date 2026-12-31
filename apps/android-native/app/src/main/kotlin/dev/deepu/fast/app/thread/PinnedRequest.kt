@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +33,7 @@ import dev.deepu.fast.core.runtime.ThreadHandle
 internal fun ColumnScope.PinnedRequest(
   requests: List<RequestCard>,
   card: RequestCard,
+  states: SaveableStateHolder,
   owner: String?,
   status: ThreadStatus,
   handle: ThreadHandle,
@@ -39,7 +41,6 @@ internal fun ColumnScope.PinnedRequest(
   onSelect: (RequestCard) -> Unit,
 ) {
   var collapsed by rememberSaveable { mutableStateOf(false) }
-  val states = rememberPendingCardStates(requests, card, status == ThreadStatus.Current)
   val title = when (card) {
     is ApprovalCard -> if (card.pushHooks != null) Words.PUSH_HOOKS_QUESTION else Words.requestType(card.type)
     is QuestionCard -> if (card.prompts.all { it.requirement == Requirement.Optional }) "Optional question" else "Question"
@@ -83,8 +84,9 @@ internal fun ColumnScope.ApprovalBody(
   val colors = Fast.colors
   val decline = card.choices.firstOrNull { it.kind == ChoiceKind.Decline }
   val scopes = card.choices.filter { it.kind == ChoiceKind.AllowForSession || it.kind == ChoiceKind.AllowAlways }
-  val feedback = rememberSaveable(saver = TextFieldState.Saver) { TextFieldState() }
-  var writing by rememberSaveable { mutableStateOf(false) }
+  val inlineFeedback = card.takesFeedback && decline != null && !redirects
+  val feedback = rememberSaveable(redirects, saver = TextFieldState.Saver) { TextFieldState() }
+  var writing by rememberSaveable(redirects) { mutableStateOf(false) }
   Column(Modifier.weight(1f, false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp)) {
     card.appName?.let { Txt(it, Fast.type.caption, colors.foregroundMuted) }
@@ -103,8 +105,10 @@ internal fun ColumnScope.ApprovalBody(
     }
     card.operation?.let { OperationStatus(it, retry, discard) }
     if (!card.answerable && card.operation == null) Txt(Words.notAnswerable(status), Fast.type.footnote, colors.foregroundMuted)
-    if (card.answerable && card.takesFeedback && decline != null && !redirects) {
-      Txt("Decline with feedback", Fast.type.footnoteMedium, colors.primaryText, Modifier.tap { writing = !writing }.padding(vertical = 8.dp))
+    if (card.answerable && inlineFeedback) {
+      Pressable({ writing = !writing }, Modifier.heightIn(min = Fast.size.touch)) {
+        Txt("Decline with feedback", Fast.type.footnoteMedium, colors.primaryText)
+      }
       if (writing) AnswerField(feedback, "Feedback")
     }
   }
@@ -114,7 +118,7 @@ internal fun ColumnScope.ApprovalBody(
     for (choice in card.choices.sortedBy { it.kind == ChoiceKind.AllowOnce }) {
       if (choice in scopes) continue
       val allow = choice.kind == ChoiceKind.AllowOnce
-      val withFeedback = writing && choice == decline
+      val withFeedback = inlineFeedback && writing && choice == decline
       FastButton(if (allow) "Allow once" else choice.label ?: Words.choice(choice.kind),
         if (allow) ButtonTone.Primary else ButtonTone.Secondary,
         { respond(choice, if (withFeedback) feedback.text.toString().trim() else null) },
@@ -207,7 +211,7 @@ internal fun AnswerOption(label: String, description: String?, multiple: Boolean
     .then(if (checked) Modifier.background(colors.selectedRow) else Modifier)
     .selectable(checked, interactionSource = null, indication = FastPress, enabled = enabled,
       role = if (multiple) Role.Checkbox else Role.RadioButton, onClick = select)
-    .heightIn(min = 44.dp).padding(8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    .heightIn(min = Fast.size.touch).padding(8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
     Box(Modifier.size(18.dp).border(1.dp, colors.iconMuted, indicator), contentAlignment = Alignment.Center) {
       if (checked && multiple) Icon(Glyphs.Check, colors.foreground, 14.dp)
       else if (checked) Spacer(Modifier.size(10.dp).background(colors.foreground, CircleShape))
