@@ -30,6 +30,7 @@ internal class FastLabsPrefs(context: Context, scope: CoroutineScope, firstFrame
     },
   )
 
+@Immutable
 internal data class ExperimentalState(
   val warningDismissed: Boolean = false,
   val earlyAccessUnlocked: Boolean = false,

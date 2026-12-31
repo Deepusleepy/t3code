@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
@@ -15,6 +16,7 @@ import dev.deepu.fast.app.labs.LocalFastLabs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -65,6 +67,7 @@ internal open class DevicePrefs<T>(
 
 internal fun Map<String, *>.defaultOn(key: String) = !containsKey(key) || this[key] == true
 
+@Immutable
 internal data class ThemePreferences(val liquidGlassEnabled: Boolean = true)
 
 internal class ThemePrefs(context: Context, scope: CoroutineScope, firstFrame: Deferred<Unit>?) :
@@ -75,19 +78,21 @@ internal class ThemePrefs(context: Context, scope: CoroutineScope, firstFrame: D
   )
 
 internal class DevicePreferences private constructor(private val app: Context) {
-  private val scope = CoroutineScope(Dispatchers.IO)
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val firstFrame = (app as? FastApp)?.firstFrame
   val labs = FastLabsPrefs(app, scope, firstFrame)
   val experiments by lazy { ExperimentalPrefs(app, scope, firstFrame) }
   val theme = ThemePrefs(app, scope, firstFrame)
 
   companion object {
-    private var instance: DevicePreferences? = null
+    @Volatile private var instance: DevicePreferences? = null
 
-    @Synchronized
     fun get(context: Context): DevicePreferences {
       val app = context.applicationContext
-      return instance?.takeIf { it.app === app } ?: DevicePreferences(app).also { instance = it }
+      instance?.takeIf { it.app === app }?.let { return it }
+      return synchronized(this) {
+        instance?.takeIf { it.app === app } ?: DevicePreferences(app).also { instance = it }
+      }
     }
   }
 }

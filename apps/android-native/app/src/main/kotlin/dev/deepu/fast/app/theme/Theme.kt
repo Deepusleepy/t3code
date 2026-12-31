@@ -90,6 +90,9 @@ data class FastColors(
   val statusAmber: Color,
   val selection: Color,
 ) {
+  val switchThumb = Color.White
+  val switchTrackOff = if (isDark) Color(0xFF828289) else Color(0xFF78787F)
+  val switchTrackOn = if (isDark) Color(0xFF209B53) else Color(0xFF188649)
   val sendDisabledFill = foreground.copy(alpha = 0.12f)
   val sendDisabledIcon = foreground.copy(alpha = 0.38f)
   val failedIcon = dangerForeground.copy(alpha = 0.4f)
@@ -103,7 +106,7 @@ data class FastColors(
   val inlineCodeBg = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000)
   val blockquoteBg = primary.copy(alpha = if (isDark) 0.08f else 0.06f)
   val blockquoteBorder = primary.copy(alpha = if (isDark) 0.34f else 0.26f)
-  val fileLink = if (isDark) Color(0xFF22B8CF) else Color(0xFF007C91)
+  val fileLink = if (isDark) Color(0xFF22B8CF) else Color(0xFF00788C)
   val dockedBarBg = control
   val dockedIndicator = choice.copy(alpha = if (isDark) 0.14f else 0.09f).compositeOver(dockedBarBg)
   val dockedSelected = foreground
@@ -492,7 +495,7 @@ private fun makeColors(dark: Boolean): FastColors {
   val accent = tone(0xFF469AFF, 0xFF0066D6)
   val warning = tone(0xFFFFB449, 0xFF965400)
   val error = tone(0xFFFF605A, 0xFFCF302A)
-  val success = tone(0xFF49CE79, 0xFF168243)
+  val success = tone(0xFF49CE79, 0xFF157E41)
   return FastColors(
     isDark = dark,
     screen = canvas,
@@ -507,7 +510,7 @@ private fun makeColors(dark: Boolean): FastColors {
     focus = tone(0xFF79B7FF, 0xFF154CCB),
     foreground = text,
     foregroundMuted = muted,
-    foregroundTertiary = tone(0xFF8C8C93, 0xFF75757A),
+    foregroundTertiary = tone(0xFF909097, 0xFF6D6D72),
     icon = text,
     iconMuted = muted,
     border = border,
@@ -540,7 +543,7 @@ private fun makeColors(dark: Boolean): FastColors {
     floatingFill = control.copy(alpha = 0.95f),
     statusSky = accent,
     statusIndigo = tone(0xFFA9B4CE, 0xFF565B7C),
-    statusFuchsia = tone(0xFFF4A8FF, 0xFFC800DE),
+    statusFuchsia = tone(0xFFF4A8FF, 0xFFBC00D2),
     statusDone = success,
     statusEmerald = success,
     statusRose = error,

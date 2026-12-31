@@ -65,10 +65,11 @@ internal fun LabsScreen(hosts: List<LabsHost>, onBack: () -> Unit) {
       contentAlignment = Alignment.Center,
     ) {
       Box(
-        Modifier.align(Alignment.CenterStart).size(FastGeometry.toolbarCircle).clip(CircleShape)
-          .background(Fast.colors.control)
+        Modifier.align(Alignment.CenterStart).size(Fast.size.touch)
           .fastClickable(FastPress.Circle, onClick = onBack)
-          .semantics { contentDescription = "Back" },
+          .semantics { contentDescription = "Back" }
+          .padding((Fast.size.touch - FastGeometry.toolbarCircle) / 2)
+          .background(Fast.colors.control, CircleShape),
         contentAlignment = Alignment.Center,
       ) { Icon(Glyphs.ArrowLeft, Fast.colors.foreground, Fast.size.icon) }
       Txt("Labs", Fast.type.secondaryHeader, Fast.colors.foreground, Modifier.semantics { heading() })
@@ -77,15 +78,16 @@ internal fun LabsScreen(hosts: List<LabsHost>, onBack: () -> Unit) {
       Modifier.verticalScroll(rememberScrollState()).padding(horizontal = FastGeometry.rootInset).padding(top = 8.dp, bottom = 50.dp),
       verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-      FastLabsSection(LocalFastLabs.current, prefs.labs::update)
-      ExperimentalSections(prefs.experiments)
+      FastLabsSection(prefs.labs::update)
+      ExperimentalSections(prefs.experiments, hosts.any { it.machine.online && it.machine.settingsWrite })
       HostSections(hosts)
     }
   }
 }
 
 @Composable
-internal fun FastLabsSection(state: FastLabsState, update: ((FastLabsState) -> FastLabsState) -> Unit) {
+internal fun FastLabsSection(update: ((FastLabsState) -> FastLabsState) -> Unit) {
+  val state = LocalFastLabs.current
   Section("Fast") {
     PreferenceSwitch("Inbox", state.inboxEnabled, "See requests together or in Chats.") { enabled ->
       update { it.copy(inboxEnabled = enabled) }
@@ -98,7 +100,7 @@ internal fun FastLabsSection(state: FastLabsState, update: ((FastLabsState) -> F
 }
 
 @Composable
-private fun ExperimentalSections(prefs: ExperimentalPrefs) {
+private fun ExperimentalSections(prefs: ExperimentalPrefs, canWrite: Boolean) {
   val state by prefs.state.collectAsStateWithLifecycle()
   if (!state.warningDismissed) {
     Row(
@@ -117,8 +119,8 @@ private fun ExperimentalSections(prefs: ExperimentalPrefs) {
   }
   if (state.earlyAccessUnlocked || state.foldBackgroundUpdates) {
     Section("Early access", "Collapse earlier agent and PR updates when a newer reply arrives.") {
-      PreferenceSwitch("Fold background updates", state.foldBackgroundUpdates) { enabled ->
-        prefs.update { it.copy(foldBackgroundUpdates = enabled) }
+      PreferenceSwitch("Fold background updates", state.foldBackgroundUpdates, enabled = canWrite) { enabled ->
+        if (canWrite) prefs.update { it.copy(foldBackgroundUpdates = enabled) }
       }
       if (!state.foldBackgroundUpdates) {
         Divider()
@@ -161,7 +163,7 @@ private fun HostSwitch(machine: AdminMachine, experiment: HostExperiment, settin
   }
   if (confirming && change != null) {
     Dialog(onDismissRequest = { confirming = false }) {
-      Column(Modifier.clip(Fast.radius.cardShape).background(Fast.colors.card).padding(16.dp)) {
+      Column(Modifier.clip(Fast.radius.cardShape).background(Fast.colors.card).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Txt("Delete old tool calls on ${machine.label}?", Fast.type.secondaryHeader, Fast.colors.foreground)
         Txt("This permanently removes old tool calls. You can’t undo it.", Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(vertical = 12.dp))
         Action("Cancel") { confirming = false }

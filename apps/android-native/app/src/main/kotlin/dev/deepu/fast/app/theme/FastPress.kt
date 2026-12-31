@@ -5,12 +5,9 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.CornerRadius
@@ -21,11 +18,16 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
-import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.node.TraversableNode
 import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.findNearestAncestor
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.requireDensity
+import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -49,10 +51,25 @@ enum class FastPress : IndicationNodeFactory {
   override fun create(interactionSource: InteractionSource): DelegatableNode = PressNode(interactionSource, this)
 }
 
-@Composable
-fun Modifier.fastClickable(target: FastPress, enabled: Boolean = true, onClick: () -> Unit): Modifier {
-  val source = remember { MutableInteractionSource() }
-  return indication(source, target).clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+fun Modifier.fastClickable(target: FastPress, enabled: Boolean = true, onClick: () -> Unit): Modifier =
+  then(PressInput).clickable(interactionSource = null, indication = target, enabled = enabled, role = Role.Button, onClick = onClick)
+
+internal data object PressInput : ModifierNodeElement<PressInputNode>() {
+  override fun create() = PressInputNode()
+  override fun update(node: PressInputNode) = Unit
+}
+
+internal class PressInputNode : Modifier.Node(), PointerInputModifierNode, TraversableNode {
+  override val traverseKey = PressInput
+  var indication: PointerInputModifierNode? = null
+
+  override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+    indication?.onPointerEvent(pointerEvent, pass, bounds)
+  }
+
+  override fun onCancelPointerInput() {
+    indication?.onCancelPointerInput()
+  }
 }
 
 private val releaseEase = CubicBezierEasing(0.22f, 0.6f, 0.3f, 1f)
@@ -61,15 +78,29 @@ private class PressNode(private val source: InteractionSource, private val targe
   Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode, PointerInputModifierNode {
   private val opacity = Animatable(0f)
   private var animation: Job? = null
+  private var input: PressInputNode? = null
+  private var focus: FocusInteraction.Focus? = null
   private var press: PressInteraction.Press? = null
   private var down = Offset.Unspecified
   private var dragged = false
 
   override fun onAttach() {
+    input = (findNearestAncestor(PressInput) as? PressInputNode)?.takeIf {
+      it.requireLayoutCoordinates() === requireLayoutCoordinates()
+    }
+    input?.indication = this
     coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
       opacity.snapTo(0f)
       source.interactions.collect { event ->
         when (event) {
+          is FocusInteraction.Focus -> {
+            focus = event
+            invalidateDraw()
+          }
+          is FocusInteraction.Unfocus -> if (event.focus === focus) {
+            focus = null
+            invalidateDraw()
+          }
           is PressInteraction.Press -> if (!dragged) {
             press = event
             down = event.pressPosition
@@ -103,7 +134,7 @@ private class PressNode(private val source: InteractionSource, private val targe
   }
 
   override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
-    if (pass != PointerEventPass.Initial) return
+    if (pass != PointerEventPass.Main) return
     val change = pointerEvent.changes.firstOrNull() ?: return
     if (!change.pressed) {
       dragged = false
@@ -118,16 +149,20 @@ private class PressNode(private val source: InteractionSource, private val targe
 
   override fun onCancelPointerInput() {
     cancelPress()
+    dragged = false
   }
 
   override fun onDetach() {
+    input?.indication = null
+    input = null
+    focus = null
     press = null
     dragged = false
   }
 
   override fun ContentDrawScope.draw() {
     drawContent()
-    val alpha = opacity.value
+    val alpha = if (focus != null) maxOf(0.65f, opacity.value) else opacity.value
     if (alpha <= 0f) return
     val color = target.overlay(currentValueOf(LocalFastTheme).colors.isDark)
     when (target) {

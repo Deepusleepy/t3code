@@ -2,6 +2,7 @@ package dev.deepu.fast.app.theme
 
 import android.content.Context
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
@@ -50,12 +51,12 @@ class ThemeTokensTest {
     ).joinToString(" ") { it.toArgb().toUInt().toString(16) }
     assertEquals(
       "ff0a0a0a ff0a0a0a ff1c1c1e ff29292b ff363638 ff252527 ff19191a " +
-        "fffafafa ffa5a5ab ff8c8c93 1cffffff 22ffffff ff469aff ffffb449 ffff605a ff49ce79 ffd2d3d9 ff79b7ff",
+        "fffafafa ffa5a5ab ff909097 1cffffff 22ffffff ff469aff ffffb449 ffff605a ff49ce79 ffd2d3d9 ff79b7ff",
       DarkTheme.colors.tokens(),
     )
     assertEquals(
       "ffffffff fff2f2f6 ffffffff fff1f1f3 ffe4e4e7 ffffffff fff2f2f3 " +
-        "ff111111 ff66666b ff75757a 17141419 1c16161b ff0066d6 ff965400 ffcf302a ff168243 ff454956 ff154ccb",
+        "ff111111 ff66666b ff6d6d72 17141419 1c16161b ff0066d6 ff965400 ffcf302a ff157e41 ff454956 ff154ccb",
       LightTheme.colors.tokens(),
     )
     for (theme in listOf(LightTheme, DarkTheme)) {
@@ -63,6 +64,39 @@ class ThemeTokensTest {
       for (fill in listOf(colors.dockedIndicator, colors.choice, colors.selection)) {
         assertEquals(fill.red, fill.blue, 0.02f)
         assertEquals(fill.red, fill.green, 0.02f)
+      }
+    }
+  }
+
+  private fun assertContrast(a: Color, b: Color, minimum: Float) {
+    val x = a.luminance() + 0.05f
+    val y = b.luminance() + 0.05f
+    val ratio = maxOf(x, y) / minOf(x, y)
+    assertTrue("Expected at least $minimum, got $ratio for $a and $b", ratio >= minimum)
+  }
+
+  @Test
+  fun textIsReadableOnAllThreeSurfacesInBothThemes() {
+    for (theme in listOf(LightTheme, DarkTheme)) with(theme.colors) {
+      val text = listOf(
+        foreground, foregroundMuted, foregroundTertiary, headerForeground, primaryText, secondaryForeground,
+        dangerForeground, warningForeground, placeholder, userBubbleForeground, userBubbleForegroundMuted,
+        mdBody, mdStrong, mdLink, mdCodeText, fileLink, statusSky, statusIndigo, statusFuchsia, statusDone,
+        statusEmerald, statusRose, statusAmber,
+      )
+      for (surface in listOf(card, groupedBackground, secondary)) {
+        for (color in text) assertContrast(color, surface, 4.5f)
+      }
+    }
+  }
+
+  @Test
+  fun switchTracksContrastWithThumbAndSurfacesInBothThemes() {
+    for (theme in listOf(LightTheme, DarkTheme)) with(theme.colors) {
+      for (track in listOf(switchTrackOff, switchTrackOn)) {
+        for (adjacent in listOf(switchThumb, card, groupedBackground, secondary)) {
+          assertContrast(track, adjacent, 3f)
+        }
       }
     }
   }
