@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -28,6 +30,7 @@ import org.robolectric.annotation.GraphicsMode
 class GitSheetTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+  private val announces = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
   private val status = GitStatus(true, "main", true, true, 3, 1, true, 4, null, "/repo")
   private val ready = GitState(
     status = status, canWrite = true, canSwitch = true,
@@ -57,6 +60,7 @@ class GitSheetTest {
     compose.runOnIdle { state = ready.copy(status = status.copy(branch = "topic", isDefault = false)) }
     compose.onNodeWithText("Confirm push").assertDoesNotExist()
     compose.runOnIdle { state = state.copy(busy = GitOperation.Push) }
+    compose.onNodeWithText(GitWords.progress(GitOperation.Push), useUnmergedTree = true).assert(announces)
     commit.assertIsNotEnabled()
     compose.onNodeWithText("Pull").assertIsNotEnabled()
   }
@@ -78,6 +82,7 @@ class GitSheetTest {
     field.assertTextContains("topic").performTextReplacement("-bad")
     val create = compose.onNodeWithText("Create and switch")
     create.assertIsNotEnabled()
+    compose.onNodeWithText(GitWords.invalidName, useUnmergedTree = true).assert(announces)
     field.performTextReplacement("feature/mobile")
     create.assertIsEnabled().performScrollTo().assertIsDisplayed().performClick()
     assertEquals(GitAction.Create("feature/mobile"), sent)

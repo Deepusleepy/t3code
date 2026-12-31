@@ -63,7 +63,6 @@ internal fun GitContent(
       GitOperation.Create -> {
         creating = false
         name = ""
-        search("")
       }
       else -> Unit
     }
@@ -81,10 +80,10 @@ internal fun GitContent(
         Icon(Glyphs.Close, colors.foreground, 20.dp)
       }
     }
-    Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+    Column {
       val action = pending
       if (action != null && branch != null) {
-        Txt(GitWords.confirm(branch), Fast.type.bodyMedium, colors.foreground)
+        Txt(GitWords.confirm(branch), Fast.type.bodyMedium, colors.foreground, Modifier.announce())
         Row {
           Action(GitWords.cancel, true, Modifier.weight(1f)) { pending = null }
           Action(GitWords.confirm, state.ready, Modifier.weight(1f)) {
@@ -109,7 +108,7 @@ internal fun GitContent(
       return@Column
     }
     LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
-      item("status") {
+      item("status", contentType = "status") {
         GroupedCard {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Txt(branch ?: GitWords.detached, Fast.type.headline, colors.foreground, Modifier.semantics { heading() })
@@ -129,12 +128,12 @@ internal fun GitContent(
           }
         }
       }
-      if (state.canWrite && status.dirty && branch != null) item("commit") {
+      if (state.canWrite && status.dirty && branch != null) item("commit", contentType = "commit") {
         GroupedCard(Modifier.padding(top = 16.dp), header = GitWords.quickCommit) {
           Field(GitWords.message, message, ready, multiline = true) { message = it }
           val invalid = message.isNotBlank() && !validCommitMessage(message)
           Txt(if (invalid) GitWords.invalidMessage else GitWords.commitScope, Fast.type.footnote,
-            if (invalid) colors.dangerForeground else colors.foregroundMuted, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+            if (invalid) colors.dangerForeground else colors.foregroundMuted, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).announce())
           GroupedDivider()
           Row {
             Action(GitWords.commit, canCommit, Modifier.weight(1f)) { submit(GitAction.Commit(message), branch) }
@@ -142,7 +141,7 @@ internal fun GitContent(
           }
         }
       }
-      item("search") {
+      item("search", contentType = "search") {
         Row(Modifier.padding(top = 8.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
           Txt(GitWords.branches, Fast.type.bodyMedium, colors.foreground, Modifier.weight(1f).semantics { heading() })
           if (state.canSwitch) Action(if (creating) GitWords.cancel else GitWords.create, switch) {
@@ -159,7 +158,7 @@ internal fun GitContent(
         }
       }
       if (!creating || !state.canSwitch) {
-        items(state.branches, key = { "${it.remote}:${it.name}" }) { ref ->
+        items(state.branches, key = { "${it.remote}:${it.name}" }, contentType = { "branch" }) { ref ->
           val active = !ref.remote && ref.name == branch
           val occupied = !active && ref.worktree != null
           val label = when {
@@ -168,19 +167,20 @@ internal fun GitContent(
             ref.remote -> GitWords.remote
             else -> GitWords.local
           }
+          val enabled = switch && !active && !occupied && !ref.current && !state.searching && state.branchError == null
           Pressable({ submit(GitAction.Checkout(ref), branch) },
             Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(Fast.radius.smallShape).semantics { selected = active },
-            enabled = switch && !active && !occupied && !ref.current && !state.searching && state.branchError == null, fadeWhenDisabled = false) {
+            enabled = enabled, fadeWhenDisabled = false) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
               Column(Modifier.weight(1f)) {
-                Txt(ref.name, Fast.type.bodyMedium, colors.foreground)
+                Txt(ref.name, Fast.type.bodyMedium, if (enabled) colors.foreground else colors.foregroundMuted)
                 Txt(label, Fast.type.footnote, colors.foregroundMuted)
               }
               if (active) Icon(Glyphs.Check, colors.primaryText, 22.dp)
             }
           }
         }
-        item("end") {
+        item("end", contentType = "end") {
           val branchError = state.branchError
           when {
             state.searching -> Loading(GitWords.searching)
@@ -222,12 +222,14 @@ private fun Badge(label: String, modifier: Modifier) {
   Txt(label, Fast.type.labelMediumTnum, Fast.colors.foreground, modifier.background(Fast.colors.sheet, CircleShape).padding(horizontal = 12.dp, vertical = 5.dp))
 }
 
+private fun Modifier.announce() = semantics { liveRegion = LiveRegionMode.Polite }
+
 @Composable
 private fun Loading(text: String) {
-  SteppedShimmer(text, Fast.type.footnoteMedium, Modifier.padding(vertical = 8.dp), maxLines = 2)
+  SteppedShimmer(text, Fast.type.footnoteMedium, Modifier.padding(vertical = 8.dp).announce(), maxLines = 2)
 }
 
 @Composable
 private fun Notice(text: String, error: Boolean) {
-  Txt(text, Fast.type.footnoteMedium, if (error) Fast.colors.dangerForeground else Fast.colors.foreground, Modifier.padding(12.dp), maxLines = 4)
+  Txt(text, Fast.type.footnoteMedium, if (error) Fast.colors.dangerForeground else Fast.colors.foreground, Modifier.padding(12.dp).announce(), maxLines = 4)
 }

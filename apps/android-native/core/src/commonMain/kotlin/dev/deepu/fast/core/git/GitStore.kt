@@ -41,8 +41,13 @@ fun T3Core.git(workspace: Workspace, worktreePath: String?): GitStore? {
 private const val READ = "orchestration:read"
 private const val WRITE = "source-control:write"
 private const val OPERATE = "orchestration:operate"
-private const val UNCERTAIN = "The host did not confirm the result. Check Git status before retrying."
-private val writes = MutableStateFlow(emptySet<Pair<EnvironmentId, String>>())
+private const val UNCERTAIN = "The host did not confirm the previous Git action. Check Git status before retrying."
+private const val BRANCH_CHANGED = "The branch changed. Check the current branch."
+private class Unconfirmed : Exception(UNCERTAIN)
+private typealias CheckoutKey = Pair<EnvironmentId, String>
+private val writes = MutableStateFlow(emptySet<CheckoutKey>())
+private val unconfirmed = MutableStateFlow(emptySet<CheckoutKey>())
+private val observers = MutableStateFlow(emptySet<GitStore>())
 
 @OptIn(ExperimentalUuidApi::class)
 private fun newId() = Uuid.random().toString()
@@ -51,12 +56,11 @@ private fun Exception.problem(): String = when (this) {
   is CancellationException -> throw this
   is RpcFailed -> GitCodec.failure(failure)
   is DispatchDenied -> "This workspace or its permissions changed. Reopen Git."
-  is ConnectionLost, is ReplyTimeout -> UNCERTAIN
+  is ConnectionLost, is ReplyTimeout -> "The host did not respond. Refresh and try again."
   is WireFault -> "Could not read the Git response. Refresh before retrying."
   else -> message ?: "Git request failed"
 }
 
-/** Call on the UI dispatcher. Run observe once while the sheet is visible. Cancellation releases its requests and never replays writes. */
 class GitStore internal constructor(
   private val workspace: Workspace,
   private val worktree: String?,
@@ -69,10 +73,19 @@ class GitStore internal constructor(
   private var reading: Job? = null
   private var listing: Job? = null
 
+  private fun checkout(status: GitStatus? = state.value.status) = workspace.environment to (status?.root ?: workspace.root)
+
+  private fun invalidate(key: CheckoutKey) {
+    if (checkout() != key) return
+    model.update { it.copy(result = null, error = UNCERTAIN.takeIf { key in unconfirmed.value }) }
+    refresh()
+  }
+
   suspend fun observe() {
+    observers.update { it + this }
     try {
       sessions.collectLatest { session ->
-        val interrupted = if (state.value.busy != null) UNCERTAIN else state.value.error
+        val interrupted = if (checkout() in unconfirmed.value) UNCERTAIN else state.value.error
         live = null
         if (session == null || session.ended.isCompleted || !allowed(READ)) {
           model.value = GitState(statusError = if (session == null || session.ended.isCompleted) "Host offline" else "Git access denied", error = interrupted)
@@ -87,7 +100,7 @@ class GitStore internal constructor(
       }
     } finally {
       live = null
-      model.value = GitState()
+      observers.update { it - this }
     }
   }
 
@@ -98,9 +111,13 @@ class GitStore internal constructor(
     model.update { it.copy(refreshing = true, statusError = null) }
     reading = connection.scope.launch {
       try {
-        val status = connection.call("vcs.refreshStatus", GitCodec.cwd(workspace.root), READ, GitCodec::status)
+        val status = connection.status()
         val write = allowed(WRITE)
-        model.update { it.copy(status = status, refreshing = false, canWrite = write, canSwitch = write && allowed(OPERATE)) }
+        val warning = UNCERTAIN.takeIf { checkout(status) in unconfirmed.value }
+        model.update {
+          val error = it.error?.takeUnless { message -> message == UNCERTAIN } ?: warning
+          it.copy(status = status, refreshing = false, canWrite = write, canSwitch = write && allowed(OPERATE), error = error)
+        }
       } catch (e: Exception) {
         val error = e.problem()
         model.update { it.copy(refreshing = false, statusError = error, canWrite = false, canSwitch = false) }
@@ -130,7 +147,7 @@ class GitStore internal constructor(
         val payload = GitCodec.refs(workspace.root, query, cursor, refresh)
         val page = connection.call("vcs.listRefs", payload, READ, GitCodec::branches)
         model.update {
-          val refs = if (cursor == null) page.refs else (it.branches + page.refs).distinctBy { ref -> ref.remote to ref.name }
+          val refs = (if (cursor == null) page.refs else it.branches + page.refs).distinctBy { ref -> ref.remote to ref.name }
           it.copy(branches = refs, next = page.next?.takeIf { n -> n > (cursor ?: 0) }, searching = false)
         }
       } catch (e: Exception) {
@@ -146,7 +163,7 @@ class GitStore internal constructor(
     val status = before.status ?: return
     if (!before.ready || !connection.scope.isActive) return
     val problem = when {
-      expectedBranch != status.branch -> "The branch changed. Check the current branch."
+      expectedBranch != status.branch -> BRANCH_CHANGED
       action is GitAction.Create && !validBranchName(action.name) -> "Enter a valid branch name."
       action is GitAction.Checkout && (action.branch.current || action.branch !in before.branches || action.branch.worktree != null) -> "Branch is unavailable."
       action is GitAction.Commit && !validCommitMessage(action.message) -> "Enter a commit message of up to 10,000 characters."
@@ -159,7 +176,7 @@ class GitStore internal constructor(
       model.update { it.copy(error = problem, result = null) }
       return
     }
-    val key = workspace.environment to (status.root ?: workspace.root)
+    val key = checkout(status)
     while (true) {
       val active = writes.value
       if (key in active) {
@@ -169,25 +186,43 @@ class GitStore internal constructor(
       if (writes.compareAndSet(active, active + key)) break
     }
     model.update { it.copy(busy = action.operation, result = null, error = null) }
-    connection.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+    val job = connection.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      var dispatched = false
       try {
+        val latest = connection.status()
+        if (!latest.isRepo || checkout(latest) != key || latest.branch != expectedBranch) error(BRANCH_CHANGED)
+        dispatched = true
         val result = connection.run(action, expectedBranch)
-        model.update { it.copy(result = result) }
+        unconfirmed.update { it - key }
+        model.update { it.copy(result = result, query = if (action is GitAction.Create) "" else it.query) }
       } catch (e: Exception) {
-        val message = e.problem()
-        model.update { it.copy(error = message) }
+        val uncertain = when (e) {
+          is CancellationException, is ConnectionLost, is ReplyTimeout, is WireFault, is Unconfirmed -> dispatched
+          else -> false
+        }
+        if (uncertain) {
+          unconfirmed.update { it + key }
+          model.update { it.copy(error = UNCERTAIN) }
+        } else {
+          val message = e.problem()
+          model.update { it.copy(error = message) }
+        }
+        if (e is CancellationException) throw e
       } finally {
-        writes.update { it - key }
-        if (isActive) {
-          model.update { it.copy(busy = null, progress = null) }
-          refresh()
+        model.update { it.copy(busy = null, progress = null) }
+        if (isActive) refresh()
+        if (dispatched) {
+          for (other in observers.value) if (other !== this@GitStore) other.invalidate(key)
         }
       }
     }
+    job.invokeOnCompletion { writes.update { it - key } }
   }
 
   private inner class Connection(val scope: CoroutineScope, val session: SessionPort) {
     fun valid(permission: String) = scope.isActive && session === sessions.value && !session.ended.isCompleted && allowed(permission)
+
+    suspend fun status() = call("vcs.refreshStatus", GitCodec.cwd(workspace.root), READ, GitCodec::status)
 
     suspend fun <T> call(tag: String, payload: String, permission: String, read: (JsonReader) -> T): T {
       val context = currentCoroutineContext()
@@ -208,7 +243,7 @@ class GitStore internal constructor(
           val ref = call(if (create) "vcs.createRef" else "vcs.switchRef", payload, WRITE, GitCodec::switched).branch
           val message = if (ref == null) "Detached HEAD" else "Switched to $ref"
           try {
-            call("orchestration.dispatchCommand", GitCodec.metadata(workspace, worktree, ref, newId()), OPERATE, Dispatched::read)
+            call("orchestration.dispatchCommand", GitCodec.metadata(workspace, worktree, branch, ref, newId()), OPERATE, Dispatched::read)
           } catch (e: Exception) {
             error("$message. Could not update the thread. ${e.problem()}")
           }
@@ -234,7 +269,7 @@ class GitStore internal constructor(
         override fun ended(end: StreamEnd) {
           chunks.close(when (end) {
             StreamEnd.Completed -> null
-            StreamEnd.Lost -> IllegalStateException(UNCERTAIN)
+            StreamEnd.Lost -> Unconfirmed()
             is StreamEnd.Refused -> RpcFailed("git.runStackedAction", end.failure)
           })
         }
@@ -243,7 +278,7 @@ class GitStore internal constructor(
         var result: GitResult? = null
         for (r in chunks) {
           currentCoroutineContext().ensureActive()
-          if (!valid(READ)) error(UNCERTAIN)
+          if (!valid(READ)) throw Unconfirmed()
           r.beginArray()
           while (r.nextElement()) {
             result = GitCodec.event(r, id, action, op) { label -> model.update { it.copy(progress = label) } } ?: result
@@ -252,7 +287,7 @@ class GitStore internal constructor(
           stream.caughtUp()
           stream.ack()
         }
-        return result ?: error(UNCERTAIN)
+        return result ?: throw Unconfirmed()
       } finally {
         stream.cancel()
         chunks.cancel()

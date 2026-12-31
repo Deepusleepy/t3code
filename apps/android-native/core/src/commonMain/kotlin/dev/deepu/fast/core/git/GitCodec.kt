@@ -34,12 +34,13 @@ internal object GitCodec {
     append('}')
   }
 
-  fun metadata(workspace: Workspace, worktree: String?, branch: String?, id: String) = buildString {
+  fun metadata(workspace: Workspace, worktree: String?, expectedBranch: String?, branch: String?, id: String) = buildString {
     append("""{"type":"thread.metadata.update","commandId":""")
     quote(this, id)
     append(""","threadId":""")
     quote(this, workspace.thread.value)
     append(""","expectedWorktreePath":""").append(worktree?.let { quote(it) } ?: "null")
+    append(""","expectedBranch":""").append(expectedBranch?.let { quote(it) } ?: "null")
     append(""","branch":""").append(branch?.let { quote(it) } ?: "null")
     append('}')
   }

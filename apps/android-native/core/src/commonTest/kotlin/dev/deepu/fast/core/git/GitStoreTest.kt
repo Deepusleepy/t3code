@@ -60,12 +60,80 @@ class GitStoreTest {
       scope.runCurrent()
     }
 
-    fun show(target: GitStore = store) = scope.backgroundScope.launch { target.observe() }.also {
-      scope.runCurrent()
-      socket.answer("vcs.refreshStatus", status)
-      socket.answer("vcs.listRefs", refs)
+    fun submit(action: GitAction, target: GitStore = store, latest: String = status) {
+      target.submit(action, "topic")
+      socket.answer("vcs.refreshStatus", latest)
       scope.runCurrent()
     }
+
+    fun show(target: GitStore = store, page: String = refs) = scope.backgroundScope.launch { target.observe() }.also {
+      scope.runCurrent()
+      socket.answer("vcs.refreshStatus", status)
+      socket.answer("vcs.listRefs", page)
+      scope.runCurrent()
+    }
+  }
+
+  @Test
+  fun switchingInvalidatesOtherThreadsOnTheSameCheckout() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    val other = GitStore(workspace.copy(thread = ThreadId("other")), null, host.sessions) { true }
+    host.show(other)
+    host.submit(GitAction.Checkout(host.store.state.value.branches.last()))
+    host.socket.answer("vcs.switchRef", """{"refName":"wip"}""")
+    runCurrent()
+    host.socket.answer("orchestration.dispatchCommand", """{"sequence":12}""")
+    runCurrent()
+    other.submit(GitAction.Pull, "topic")
+    assertTrue(host.socket.calls("vcs.pull").isEmpty())
+    assertTrue(other.state.value.refreshing)
+  }
+
+  @Test
+  fun externalBranchChangeBlocksPullAndCreateBeforeDispatch() = runTest {
+    val host = Host(this)
+    host.connect()
+    for (action in listOf(GitAction.Pull, GitAction.Create("feature"))) {
+      val observer = host.show()
+      host.submit(action, latest = status.replace("topic", "other"))
+      assertTrue(host.socket.calls("vcs.pull").isEmpty())
+      assertTrue(host.socket.calls("vcs.createRef").isEmpty())
+      assertContains(assertNotNull(host.store.state.value.error), "branch changed")
+      observer.cancelAndJoin()
+    }
+  }
+
+  @Test
+  fun closingDuringPushPreservesTheSheetAndWarnsOnReopen() = runTest {
+    val host = Host(this)
+    host.connect()
+    val observer = host.show()
+    host.submit(GitAction.Push)
+    observer.cancelAndJoin()
+    val unrelated = GitStore(workspace.copy(environment = EnvironmentId("other")), null, host.sessions) { true }
+    host.show(unrelated)
+    assertNull(unrelated.state.value.error)
+    val reopened = GitStore(workspace, null, host.sessions) { true }
+    host.show(reopened)
+    assertContains(assertNotNull(reopened.state.value.error), "did not confirm")
+    assertEquals("topic", host.store.state.value.status?.branch)
+    assertEquals(1, host.socket.calls("git.runStackedAction").size)
+    host.submit(GitAction.Pull, target = reopened)
+    host.socket.answer("vcs.pull", """{"status":"skipped_up_to_date"}""")
+    runCurrent()
+    host.show(host.store)
+    assertNull(host.store.state.value.error)
+  }
+
+  @Test
+  fun firstPageKeepsOnlyOneRowPerRemoteAndName() = runTest {
+    val host = Host(this)
+    host.connect()
+    val ref = """"name":"topic","current":false,"worktreePath":null"""
+    host.show(page = """{"refs":[{$ref},{$ref},{"isRemote":true,$ref}]}""")
+    assertEquals(listOf(false, true), host.store.state.value.branches.map { it.remote })
   }
 
   @Test
@@ -94,19 +162,20 @@ class GitStoreTest {
     assertFalse("cursor" in socket.last("vcs.listRefs"))
     socket.answer("vcs.listRefs", refs)
     runCurrent()
-    store.submit(GitAction.Checkout(store.state.value.branches.last()), "topic")
+    host.submit(GitAction.Checkout(store.state.value.branches.last()))
     assertContains(socket.last("vcs.switchRef"), """"refName":"origin/wip"""")
     socket.answer("vcs.switchRef", """{"refName":"wip"}""")
     runCurrent()
     val update = socket.last("orchestration.dispatchCommand")
     assertContains(update, """"branch":"wip"""")
     assertContains(update, """"expectedWorktreePath":null""")
+    assertContains(update, """"expectedBranch":"topic"""")
     socket.answer("orchestration.dispatchCommand", """{"sequence":12}""")
     runCurrent()
     assertEquals(GitOperation.Checkout, store.state.value.result?.operation)
-    assertEquals(2, socket.calls("vcs.refreshStatus").size)
+    assertEquals(3, socket.calls("vcs.refreshStatus").size)
     observer.cancelAndJoin()
-    assertNull(store.state.value.status)
+    assertEquals(snapshot, store.state.value.status)
   }
 
   @Test
@@ -120,7 +189,7 @@ class GitStoreTest {
     for (message in listOf("  ", "a".repeat(10001), "a\u0000")) store.submit(GitAction.Commit(message), "topic")
     store.submit(GitAction.Push, "old")
     assertTrue(socket.calls(tag).isEmpty())
-    store.submit(GitAction.Commit("  fix \"it\"\nnow ", true), "topic")
+    host.submit(GitAction.Commit("  fix \"it\"\nnow ", true))
     assertContains(socket.last(tag), """"action":"commit_push","expectedBranch":"topic","threadId":"chat","commitMessage":"fix \"it\"\nnow"""")
     socket.chunk("commit_push", """"kind":"phase_started","label":"Pushing","phase":"push"""")
     runCurrent()
@@ -143,13 +212,17 @@ class GitStoreTest {
     val other = GitStore(workspace.copy(thread = ThreadId("other")), null, host.sessions) { true }
     host.show(other)
     val socket = host.socket
-    host.store.submit(GitAction.Push, "topic")
+    host.submit(GitAction.Push)
     other.submit(GitAction.Pull, "topic")
     assertTrue(socket.calls("vcs.pull").isEmpty())
     assertNotNull(other.state.value.error)
     first.cancelAndJoin()
-    assertContains(socket.frames.last(), "Interrupt")
-    other.submit(GitAction.Pull, "topic")
+    val push = socket.id("git.runStackedAction")
+    assertTrue(socket.frames.any { "Interrupt" in it && """"requestId":"$push"""" in it })
+    socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    assertContains(assertNotNull(other.state.value.error), "did not confirm")
+    host.submit(GitAction.Pull, target = other)
     socket.answer("vcs.pull", """{"status":"skipped_up_to_date","refName":"topic","upstreamRef":"origin/topic"}""")
     runCurrent()
     assertEquals("Already up to date", other.state.value.result?.message)
@@ -166,12 +239,12 @@ class GitStoreTest {
     host.connect()
     host.show()
     val store = host.store
-    store.submit(GitAction.Commit("fix", true), "topic")
+    host.submit(GitAction.Commit("fix", true))
     host.socket.chunk("commit_push", """"kind":"action_failed","phase":"push","message":"Remote rejected push"""")
     runCurrent()
     assertEquals("Remote rejected push", store.state.value.error)
     assertNull(store.state.value.busy)
-    assertEquals(2, host.socket.calls("vcs.refreshStatus").size)
+    assertEquals(3, host.socket.calls("vcs.refreshStatus").size)
     val id = host.socket.id("vcs.refreshStatus")
     host.socket.listener.onMessage("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"GitCommandError","detail":"Access denied"}}]}}""")
     runCurrent()
@@ -188,7 +261,15 @@ class GitStoreTest {
     host.show()
     for (name in listOf("-bad", "refs/../bad", "bad.lock", "bad name")) host.store.submit(GitAction.Create(name), "topic")
     assertTrue(host.socket.calls("vcs.createRef").isEmpty())
-    host.store.submit(GitAction.Create("feature/one"), "topic")
+    host.store.search("feature")
+    host.submit(GitAction.Create("feature/one"))
     assertContains(host.socket.last("vcs.createRef"), """"refName":"feature/one","switchRef":true""")
+    host.socket.answer("vcs.createRef", """{"refName":"feature/one"}""")
+    runCurrent()
+    host.socket.answer("orchestration.dispatchCommand", """{"sequence":13}""")
+    runCurrent()
+    assertEquals("", host.store.state.value.query)
+    assertContains(host.socket.last("vcs.listRefs"), """"refresh":true""")
+    assertFalse("query" in host.socket.last("vcs.listRefs"))
   }
 }
