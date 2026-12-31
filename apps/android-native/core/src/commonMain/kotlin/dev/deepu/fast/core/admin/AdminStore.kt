@@ -53,10 +53,12 @@ class AdminStore(
     rows.update { emptyList() }
   }
 
-  fun refresh() = rows.value.forEach { if (!it.busy && it.setup == null) load(it) }
+  fun refresh() = rows.value.forEach {
+    if (!it.busy && it.setup == null) load(it, follow = page == AdminPage.Providers && it.host.canManage)
+  }
 
-  private fun load(row: AdminRow) {
-    if (row.host.canRead) run(row) { host, _ -> snapshot(host) }
+  private fun load(row: AdminRow, follow: Boolean = false) {
+    if (row.host.canRead) run(row, follow = follow) { host, _ -> snapshot(host) }
   }
 
   private suspend fun snapshot(host: AdminHost): AdminRow {
@@ -131,7 +133,7 @@ class AdminStore(
       requests.remove(row.host.owner)?.cancel()
       val closed = row.copy(setup = null, busy = false)
       rows.update { all -> all.map { if (it === row) closed else it } }
-      if (row.writable && active.flowId != null) run(closed) { host, _ ->
+      if (closed.writable && active.flowId != null) run(closed, markBusy = false) { host, _ ->
         checkNotNull(host.connection).call("provider.auth.cancel", AdminCodec.respond(active, false))
         snapshot(host)
       }
@@ -192,14 +194,19 @@ class AdminStore(
     }
   }
 
-  private fun run(row: AdminRow, follow: Boolean = false, action: suspend (AdminHost, (AdminRow) -> Unit) -> AdminRow) {
+  private fun run(
+    row: AdminRow,
+    follow: Boolean = false,
+    markBusy: Boolean = true,
+    action: suspend (AdminHost, (AdminRow) -> Unit) -> AdminRow,
+  ) {
     if (row.host.connection == null || rows.value.none { it === row } || !scope.isActive) return
     val owner = row.host.owner
     requests.remove(owner)?.cancel()
     fun replace(next: AdminRow) {
       rows.update { all -> all.map { if (it.host == row.host) next else it } }
     }
-    replace(row.copy(busy = true, problem = null))
+    if (markBusy) replace(row.copy(busy = true, problem = null))
     val task = scope.launch(start = CoroutineStart.LAZY) {
       val request = coroutineContext.job
       fun publish(next: AdminRow) {

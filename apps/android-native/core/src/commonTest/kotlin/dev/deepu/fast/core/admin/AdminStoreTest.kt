@@ -68,6 +68,9 @@ class AdminStoreTest {
   @Test fun validatesReferencesPortsAndSensitiveReplacements() {
     val server = McpServer("remote", Transport.Url, "\${MCP_URL}")
     assertNull(server.validation())
+    assertNull(server.copy(endpoint = "\${SCHEME}://example.org/mcp").validation())
+    assertNull(server.copy(endpoint = "\${SCHEME}://\${HOST}:65535/\${PATH}").validation())
+    assertNotNull(server.copy(endpoint = "\${SCHEME}://\${HOST}:65536/\${PATH}").validation())
     assertNull(server.copy(endpoint = "https://\${env:HOST}:\${PORT}/mcp").validation())
     assertNull(server.copy(endpoint = "\${MCP_URL:-https://example.org/mcp}").validation())
     assertNull(server.copy(endpoint = "https://example.org:65535").validation())
@@ -114,11 +117,15 @@ class AdminStoreTest {
   @Test fun dismissingInFlightCredentialsStopsTheRequestAndCannotAdoptAnotherFlow() = runTest {
     val client = Host()
     val reply = CompletableDeferred<String>()
+    lateinit var submission: Job
     val prompt = """{"instanceId":"work","flowId":"f","phase":"waiting","interaction":{"type":"credentials","id":"c","fields":[{"name":"key","label":"API key","secret":true}]}}"""
     client.respond = { method ->
       when (method) {
         "provider.auth.start" -> prompt
-        "provider.auth.respond" -> withContext(NonCancellable) { reply.await() }
+        "provider.auth.respond" -> {
+          submission = currentCoroutineContext().job
+          withContext(NonCancellable) { reply.await() }
+        }
         else -> config
       }
     }
@@ -132,9 +139,13 @@ class AdminStoreTest {
     runCurrent()
     assertEquals(Json.parseToJsonElement("""{"instanceId":"work","flowId":"f","interactionId":"c","response":{"type":"credentials","values":{"key":"private"}}}"""),
       client.last("provider.auth.respond"))
-    assertFalse(row().writable)
+    assertTrue(row().busy)
     store.cancel(row())
+    assertTrue(submission.isCancelled)
     assertNull(row().setup)
+    assertFalse(row().busy)
+    runCurrent()
+    assertEquals(Json.parseToJsonElement("""{"instanceId":"work","flowId":"f"}"""), client.last("provider.auth.cancel"))
     reply.complete(waiting.replace("\"f\"", "\"other\""))
     runCurrent()
     assertNull(row().setup)
@@ -142,7 +153,7 @@ class AdminStoreTest {
     assertEquals(0, client.events.subscriptionCount.value)
   }
 
-  @Test fun followsProviderReconciliationAfterAnInitiallyStaleSnapshot() = runTest {
+  @Test fun followsProviderReconciliationAcrossRefreshAfterAnInitiallyStaleSnapshot() = runTest {
     val client = Host()
     val store = AdminStore(backgroundScope, flowOf(listOf(client.host)), StandardTestDispatcher(testScheduler))
     fun row() = store.state.value.single()
@@ -154,6 +165,13 @@ class AdminStoreTest {
     runCurrent()
     val disabled = config.replace("\"enabled\":true", "\"enabled\":false")
     client.configs.emit("""{"version":1,"type":"snapshot","config":$config}""")
+    client.configs.emit("""{"version":1,"type":"providerStatuses","payload":$disabled}""")
+    runCurrent()
+    assertFalse(row().providers.single().enabled)
+    store.refresh()
+    runCurrent()
+    assertTrue(row().providers.single().enabled)
+    assertEquals(1, client.configs.subscriptionCount.value)
     client.configs.emit("""{"version":1,"type":"providerStatuses","payload":$disabled}""")
     runCurrent()
     assertFalse(row().providers.single().enabled)

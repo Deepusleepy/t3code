@@ -82,7 +82,11 @@ private val address = Regex("""(https?://(?:[a-z0-9._-]+|\[[0-9a-f:]+])(?::(\d{1
 private fun mcpAddress(url: String): Boolean {
   if (url.length > 16384) return false
   val expanded = reference.replace(url) {
-    it.groups[1]?.value ?: if (it.range.first == 0) "https://example.org" else "1"
+    it.groups[1]?.value ?: when {
+      it.range.first != 0 -> "1"
+      url.startsWith("://", it.range.last + 1) -> "https"
+      else -> "https://example.org"
+    }
   }
   return "\${" !in expanded && webAddress(expanded)
 }
