@@ -1,0 +1,80 @@
+package dev.deepu.fast.app.diagnostics
+
+import dev.deepu.fast.core.actions.ActionFailure
+import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.runtime.LinkStatus
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class DiagnosticExportTest {
+  @get:Rule val folder = TemporaryFolder()
+
+  private val privateData = listOf(
+    "192.168.10.17", "2001:db8:0:1::42", "[fe80::a%wlan0]:3773", "workstation", "build.local",
+    "https://desk.private.ts.net:3773/pair#token=abcd", "person@example.com",
+    "Bearer abc123", "ghp_abc123", "eyJhbGciOi.abc.123", "secret12345",
+    "/home/alex/project", """C:\Users\me\secret""", "please fix the order form", "0.1.16\nChat: hello",
+  )
+
+  @Test
+  fun arbitraryDeviceAndServerFieldsNeverEnterTheReport() {
+    for (secret in privateData) {
+      val report = DiagnosticExport.render(secret, 34, listOf(LinkStatus.Online to secret), emptyList(), emptyList(), null, null)
+      assertFalse(report, report.contains(secret))
+      assertTrue(report, report.contains("model withheld"))
+      assertTrue(report, report.contains("T3 Code unknown"))
+    }
+  }
+
+  @Test
+  fun keepsUsefulStructuredFieldsAndBoundsTheErrorHistory() {
+    val report = DiagnosticExport.render(
+      "Pixel 9 Pro", 35, listOf(LinkStatus.Online to "0.1.16", LinkStatus.Offline to null),
+      listOf(ActionFailure.NotSaved), List(9) { PairFailure.CodeRejected }, 26, 154,
+    )
+    for (expected in listOf("Fast ", "debug", "API 35", "Pixel 9 Pro", "connected", "offline", "0.1.16", "ACTION_NOTSAVED", "26 ms", "154 ms")) {
+      assertTrue(report, expected in report)
+    }
+    assertEquals(5, Regex("PAIR_CODEREJECTED").findAll(report).count())
+  }
+
+  @Test
+  fun onlyTheLatestCrashSurvivesWithoutMessagesPathsOrInjectedFrames() {
+    val file = CrashFile(folder.newFile())
+    assertNull(file.read())
+    file.save(IllegalStateException("old"))
+    val error = IllegalArgumentException(privateData.joinToString(), SecurityException("secret"))
+    error.stackTrace = privateData.map { StackTraceElement(it, it, it, 42) }.toTypedArray()
+    file.save(error)
+    val trace = checkNotNull(file.read())
+    assertFalse(trace.contains("Illegal state"))
+    assertTrue(trace.contains("Invalid argument"))
+    assertTrue(trace.contains("Permission denied"))
+    assertTrue(trace.contains("#42"))
+    for (secret in privateData) assertFalse(trace, trace.contains(secret))
+    file.dismiss()
+    assertNull(file.read())
+  }
+
+  @Test
+  fun writesOffTheCrashingThreadAndAlwaysChainsToAndroid() {
+    val caller = Thread.currentThread()
+    val failure = IllegalStateException()
+    var writer: Thread? = null
+    var chained = false
+    val capture = CrashCapture({
+      writer = Thread.currentThread()
+      throw java.io.IOException()
+    }) { thread, error ->
+      assertSame(caller, thread)
+      assertSame(failure, error)
+      chained = true
+    }
+    capture.uncaughtException(caller, failure)
+    assertNotNull(writer)
+    assertNotSame(caller, writer)
+    assertTrue(chained)
+  }
+}

@@ -17,7 +17,7 @@ class HostStatus(val text: String, val tone: HostTone)
 object HostWords {
   fun visibility(enabled: Boolean) = if (enabled) "Enabled" else "Hidden on Home"
   const val HOME = "Show on Home"
-  const val HIDDEN = "Hides chats, search results and new task choices on this phone. The computer stays paired."
+  const val HIDDEN = "Hides threads, search results and new thread choices on this phone. The computer stays paired."
 
   fun status(environment: EnvironmentModel, host: HostModel?): HostStatus {
     val session = environment.session
@@ -44,7 +44,7 @@ object HostWords {
 
   fun session(session: SessionModel): String =
     when (session) {
-      SessionModel.Renewing -> "Signed in. The session renews while you use it. After 30 days without use the host signs this phone out."
+      SessionModel.Renewing -> "Signed in. The session renews while you use it. After 30 days without use the computer signs this phone out."
       is SessionModel.SignedOut -> signedOut(session.why)
     }
 
@@ -52,10 +52,10 @@ object HostWords {
     when (why) {
       SignOutReason.LegacyBearer -> "Paired by an older version of this app. Pair again once to get a session that lasts."
       SignOutReason.Expired -> "Signed out after 30 days without use. Pair again to reconnect."
-      SignOutReason.Revoked -> "Access for this phone was removed on the host. Pair again to reconnect."
+      SignOutReason.Revoked -> "Access for this phone was removed on the computer. Pair again to reconnect."
       SignOutReason.KeyLost -> "This phone's sign-in key is gone, for example after a restore. Pair again to reconnect."
-      SignOutReason.Refused -> "The host no longer accepts this phone's session. Pair again to reconnect."
-      SignOutReason.ClockSkew -> "This phone's clock is too far from the host's. Set the right time, then pair again."
+      SignOutReason.Refused -> "The computer no longer accepts this phone's session. Pair again to reconnect."
+      SignOutReason.ClockSkew -> "This phone's clock is too far from the computer's. Set the right time, then pair again."
     }
 
   fun kind(kind: RouteKind): String =
@@ -77,8 +77,8 @@ object HostWords {
       RouteState.Active -> "In use"
       RouteState.Standby -> "Standby"
       RouteState.Unreachable -> "Not reachable"
-      RouteState.WrongHost -> "Answers as a different host"
-      RouteState.Blocked -> "Blocked: plain http for a host paired over https"
+      RouteState.WrongHost -> "Answers as a different computer"
+      RouteState.Blocked -> "Blocked: plain http for a computer paired over https"
     }
 
   fun edit(edit: RouteEdit): String? =
@@ -88,11 +88,11 @@ object HostWords {
       RouteEdit.Added -> "Address added."
       RouteEdit.Removed -> "Address removed."
       RouteEdit.InvalidAddress -> "That is not an address. Use a form like http://192.168.1.20:3773."
-      RouteEdit.Duplicate -> "This host already has that address."
-      RouteEdit.WrongHost -> "That address answers as a different host. Nothing was sent to it."
-      RouteEdit.Unreachable -> "Could not reach this host at that address."
-      RouteEdit.WouldDowngrade -> "This host was paired over https. Plain http is allowed only on Tailscale."
-      RouteEdit.LastRoute -> "A host needs at least one address. Forget the host to remove it."
+      RouteEdit.Duplicate -> "This computer already has that address."
+      RouteEdit.WrongHost -> "That address answers as a different computer. Nothing was sent to it."
+      RouteEdit.Unreachable -> "Could not reach this computer at that address."
+      RouteEdit.WouldDowngrade -> "This computer was paired over https. Plain http is allowed only on Tailscale."
+      RouteEdit.LastRoute -> "A computer needs at least one address. Forget the computer to remove it."
       RouteEdit.Missing -> "That address was already removed."
       RouteEdit.StorageFailed -> "Could not save that change on this phone."
     }

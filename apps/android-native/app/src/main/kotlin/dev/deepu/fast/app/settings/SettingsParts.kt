@@ -44,6 +44,7 @@ import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.DividerHeader
 import dev.deepu.fast.app.ui.Dot
 import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.FastSwitch
 import dev.deepu.fast.app.ui.FastPress
 import dev.deepu.fast.app.ui.GroupedDivider
 import dev.deepu.fast.app.ui.GroupedRow
@@ -87,6 +88,7 @@ internal fun <T> ChoiceRows(
   selected: T,
   label: (T) -> String,
   leading: (@Composable (T) -> Unit)? = null,
+  detail: ((T) -> String)? = null,
   onSelect: (T) -> Unit,
 ) {
   Column(Modifier.selectableGroup()) {
@@ -95,6 +97,7 @@ internal fun <T> ChoiceRows(
       val checked = choice == selected
       GroupedRow(
         label(choice),
+        subtitle = detail?.invoke(choice),
         modifier = Modifier.selectable(checked, interactionSource = null, indication = FastPress, role = Role.RadioButton) { onSelect(choice) },
         leading = if (leading == null) null else { { leading(choice) } },
         trailing = { if (checked) Icon(Glyphs.Check, Fast.colors.primaryText, Fast.size.icon) },
@@ -170,4 +173,11 @@ fun ConfirmButton(label: String, confirm: String, onConfirm: () -> Unit, modifie
       } else armed = true
     },
   )
+}
+
+@Composable
+internal fun SwitchRow(label: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+  GroupedRow(label, trailing = {
+    FastSwitch(checked, change, Modifier.semantics { contentDescription = label }, enabled)
+  })
 }

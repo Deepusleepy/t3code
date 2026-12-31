@@ -31,8 +31,13 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
     if (pinPreview) stickyHeader("preview") { AppearancePreview() }
     else item("preview") { AppearancePreview() }
     item("theme") {
-      GroupedCard(inset, header = "Theme") {
-        ChoiceRows(ThemeMode.entries, appearance.mode, label = { it.name }) { onChange(appearance.copy(mode = it)) }
+      GroupedCard(inset, header = "Color scheme") {
+        ChoiceRows(ThemeMode.entries, appearance.mode, label = { it.label }) { onChange(appearance.copy(mode = it)) }
+      }
+    }
+    item("glass") {
+      GroupedCard(Modifier.padding(gutter)) {
+        SwitchRow("Liquid Glass", appearance.liquidGlass) { onChange(appearance.copy(liquidGlass = it)) }
       }
     }
     item("accent") {
@@ -40,7 +45,7 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
       val context = LocalContext.current
       val config = LocalConfiguration.current
       val palettes = remember { ThemePalette.entries.filter { it != ThemePalette.MaterialYou || Build.VERSION.SDK_INT >= 31 } }
-      GroupedCard(Modifier.padding(gutter), header = "Accent color") {
+      GroupedCard(inset, header = "Themes") {
         ChoiceRows(
           palettes, appearance.palette, label = { it.label },
           leading = { palette ->
@@ -51,15 +56,15 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
       }
     }
     item("font") {
-      GroupedCard(inset, header = "Font") {
+      GroupedCard(Modifier.padding(gutter), header = "Font") {
         ChoiceRows(FontChoice.entries, appearance.font, label = { if (it == FontChoice.DMSans) "DM Sans" else "System Sans" }) {
           onChange(appearance.copy(font = it))
         }
       }
     }
     item("size") {
-      GroupedCard(Modifier.padding(gutter), header = "Text size") {
-        ChoiceRows(TextSize.entries, appearance.textSize, label = { it.name }) { onChange(appearance.copy(textSize = it)) }
+      GroupedCard(inset, header = "Text size") {
+        ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) { onChange(appearance.copy(textSize = it)) }
       }
     }
   }
@@ -75,4 +80,16 @@ private fun AppearancePreview() {
       leading = { Icon(Glyphs.CheckCircle, colors.primaryText, Fast.size.icon) },
     )
   }
+}
+
+internal val ThemeMode.label get() = when (this) {
+  ThemeMode.System -> "System"
+  ThemeMode.Light -> "Light"
+  ThemeMode.Dark -> "Dark"
+}
+
+internal val TextSize.label get() = when (this) {
+  TextSize.Compact -> "Compact"
+  TextSize.Default -> "Default"
+  TextSize.Large -> "Large"
 }

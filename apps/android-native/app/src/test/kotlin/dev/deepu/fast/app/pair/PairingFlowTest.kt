@@ -133,12 +133,12 @@ class PairingFlowTest {
     pairNow()
     show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Pair a host") }
+    compose.waitUntil(WAIT_MS) { shows("Computers") }
 
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = THREAD) }
-    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() && !shows("Pair a host") }
+    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() && !shows("Computers") }
     back()
-    compose.waitUntil(WAIT_MS) { shows("Pair a host") }
+    compose.waitUntil(WAIT_MS) { shows("Computers") }
   }
 
   @Test
@@ -146,14 +146,14 @@ class PairingFlowTest {
     pairNow()
     show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Pair a host") }
+    compose.waitUntil(WAIT_MS) { shows("Computers") }
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
     compose.waitUntil(WAIT_MS) { shows("Host not paired") }
     tap("Pair a host")
     pasteAndPair(awayWorld)
     compose.waitUntil(WAIT_MS) { AWAY_THREAD in opened && !showsForm() }
     back()
-    compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) && shows("Pair a host") && !shows("Host not paired") }
+    compose.waitUntil(WAIT_MS) { shows("Computers") && !shows("Host not paired") }
   }
 
   @Test
@@ -272,6 +272,29 @@ class PairingFlowTest {
   }
 
   @Test
+  fun onboardingExplainsAllThreeStepsAndOffersConnect() {
+    show()
+    assertTrue(shows("Connect a computer"))
+    assertTrue(shows("1. Turn on Network access"))
+    assertTrue(shows("Settings → Sharing & access", substring = true))
+    assertTrue(shows("2. Create a pairing link"))
+    assertTrue(shows("Authorized clients → Create link", substring = true))
+    assertTrue(shows("3. Connect this phone"))
+    assertTrue(shows("t3 up --lan, then t3 pair", substring = true))
+    assertTrue(shows("t3 pair --tailscale", substring = true))
+    assertTrue(shows("Sign in with T3 Connect"))
+    assertTrue(exchanges.isEmpty())
+  }
+
+  @Test
+  fun oldComputersGetActionableUpgradeGuidance() {
+    val failure = PairResult.Failed(dev.deepu.fast.core.auth.PairFailure.ProtocolMismatch, "Host speaks protocol 1").forPhone()
+    assertTrue(failure.message.contains("T3 Code 0.1.16+"))
+    assertTrue(failure.message.contains("create a new link"))
+    assertFalse(failure.message.contains("Host"))
+  }
+
+  @Test
   fun aPhoneWithACameraOffersToScanAndAsksForNothingToTypeUnlessToldTo() {
     shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
     show()
@@ -338,7 +361,7 @@ class PairingFlowTest {
     show()
     compose.runOnIdle { pairings.offer(world.pairingLink, Pairings.Source.Scan) }
     pressPair()
-    compose.waitUntil(WAIT_MS) { shows("virtual adapter", substring = true) }
+    compose.waitUntil(WAIT_MS) { shows("same Wi-Fi", substring = true) }
     tap("Edit")
     exchange = null
     compose.onNode(hasContentDescription("Address")).performTextClearance()
@@ -412,7 +435,7 @@ class PairingFlowTest {
 
   private fun back() = compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
 
-  private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty() || shows("Pair with this host?")
+  private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty() || shows("Pair with this computer?")
 
   private fun shows(text: String, substring: Boolean = false) = compose.onAllNodes(hasText(text, substring)).fetchSemanticsNodes().isNotEmpty()
 

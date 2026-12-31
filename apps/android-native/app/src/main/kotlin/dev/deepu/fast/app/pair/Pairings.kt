@@ -7,6 +7,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.deepu.fast.app.diagnostics.DiagnosticExport
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.PairingLinks
@@ -19,7 +20,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** The app's one pairing form and attempt. Both outlast the activity but not the process, so a one-time code never reaches saved state. */
 @Stable
 class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
   val address by lazy(LazyThreadSafetyMode.NONE) { TextFieldState() }
@@ -27,7 +27,6 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
 
   var scanning by mutableStateOf(false)
 
-  /** The user chose to write the address and code. */
   var typing by mutableStateOf(false)
 
   var source by mutableStateOf<Source?>(null)
@@ -56,7 +55,6 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
   val isSettled: Boolean
     get() = attempt == null && outcome == null
 
-  /** Nothing is waiting in the form, not even a link that could not be read. */
   val isBlank: Boolean
     get() = address.text.isEmpty() && code.text.isEmpty() && error == null
 
@@ -70,7 +68,6 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     typing = knownAddress.isNotEmpty()
   }
 
-  /** Fills the form from [link] and pairs nothing. */
   fun offer(link: String, from: Source): Boolean {
     clear()
     return when (val parsed = PairingLinks.parse(link)) {
@@ -81,7 +78,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
         true
       }
       is PairingParse.Invalid -> {
-        error = parsed.reason
+        error = parsed.reason.pairingCopy()
         false
       }
     }
@@ -111,7 +108,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
       when (val parsed = typed()) {
         is PairingParse.Ok -> parsed.target
         is PairingParse.Invalid -> {
-          error = parsed.reason
+          error = parsed.reason.pairingCopy()
           return
         }
       }
@@ -128,7 +125,10 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     pairing = scope.launch {
       val result =
         try {
-          core.pair(target)
+          when (val response = core.pair(target)) {
+            is PairResult.Failed -> response.forPhone().also { DiagnosticExport.record(it.reason) }
+            is PairResult.Paired -> response
+          }
         } catch (_: CancellationException) {
           null
         }
@@ -141,13 +141,12 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
           error = result.message
           if (unreachable) typing = false
         }
-        null -> if (untouched) error = "Pairing was cancelled. If this code no longer works, make a new one on the host."
+        null -> if (untouched) error = "Pairing was cancelled. If this code no longer works, make a new one on the computer."
       }
       outcome = result
     }
   }
 
-  /** Calls the attempt off, unless the host already granted it. */
   fun cancel() {
     pairing?.cancel()
   }
@@ -174,4 +173,22 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     unreachable = false
     error = null
   }
+}
+
+internal fun String.pairingCopy() = replace(Regex("\\bhosts?\\b", RegexOption.IGNORE_CASE)) {
+  when (it.value) {
+    "Host" -> "Computer"
+    "hosts" -> "computers"
+    else -> "computer"
+  }
+}
+
+internal fun PairResult.Failed.forPhone(): PairResult.Failed {
+  val incompatible = reason == PairFailure.ProtocolMismatch || message == "Not a compatible host"
+  val detail = when {
+    incompatible -> "Update your computer to T3 Code 0.1.16+ and create a new link in Settings → Sharing & access."
+    reason == PairFailure.CodeRejected -> "This code was rejected. Create a new link on your computer and try again."
+    else -> message.pairingCopy()
+  }
+  return copy(reason = if (incompatible) PairFailure.ProtocolMismatch else reason, message = detail)
 }

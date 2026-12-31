@@ -62,7 +62,7 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
             pairings.offer(text, Pairings.Source.Scan)
             null
           }
-          is PairingParse.Invalid -> parsed.reason
+          is PairingParse.Invalid -> parsed.reason.pairingCopy()
         }
       },
       onType = {
@@ -75,7 +75,7 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
   }
   val theme = Fast.theme
   Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-    AppBar(title = "Pair a host", subtitle = null, onBack = onBack)
+    AppBar(title = "Connect a computer", subtitle = null, onBack = onBack)
     Box(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       contentAlignment = Alignment.TopCenter,
@@ -86,6 +86,7 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
       ) {
         Form(pairings, environments, routesOf, scans)
         if (onConnect != null && pairings.attempt == null && pairings.confirmation == null) {
+          Txt("Already use T3 Connect? Sign in to find your computers without a pairing link.", theme.type.footnote, theme.colors.foregroundMuted)
           FastButton("Sign in with T3 Connect", ButtonTone.Secondary, onConnect, Modifier.fillMaxWidth())
         }
       }
@@ -114,25 +115,19 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
   }
   when (pairings.source) {
     Pairings.Source.Link -> {
-      Txt("Pair with this host?", type.headlineBold, colors.foreground)
-      Txt("A link asked to pair this phone. Only pair if you made that link and the address below is your host.", type.footnote, colors.foregroundMuted)
+      Txt("Pair with this computer?", type.headlineBold, colors.foreground)
+      Txt("A link asked to pair this phone. Only pair if you made that link and the address below belongs to your computer.", type.footnote, colors.foregroundMuted)
     }
     Pairings.Source.Scan -> {
-      Txt("Pair with this host?", type.headlineBold, colors.foreground)
-      Txt("Check that the address below is your host.", type.footnote, colors.foregroundMuted)
+      Txt("Pair with this computer?", type.headlineBold, colors.foreground)
+      Txt("Check that the address below belongs to your computer.", type.footnote, colors.foregroundMuted)
     }
-    null ->
-      Txt(
-        "On your computer, open T3 Code, then Settings › Sharing & access. Turn on Network access and tap Create link, or run t3 pair.${if (scans) " Then scan the code it shows." else ""}",
-        type.footnote,
-        colors.foregroundMuted,
-      )
+    null -> if (!recover && !busy) ConnectionGuide(scans)
   }
   if (scans && pairings.source == null && !recover) {
     FastButton("Scan QR code", if (writes) ButtonTone.Secondary else ButtonTone.Primary, enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
   }
   if (writes) {
-    if (pairings.source == null) Txt("Paste the pairing link as the address, or type both.", type.footnote, colors.foregroundMuted)
     val pastedLink = remember(pairings) { splitsPastedLink(pairings) }
     Labelled("Address") {
       Field(
@@ -165,7 +160,7 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
   }
   pairings.error?.let { Txt(it, type.footnote, colors.dangerForeground) }
   if (pairings.unreachable) {
-    Txt("A QR code can point to a virtual adapter such as ZeroTier, Tailscale or Docker. Try the computer’s LAN address on the same Wi-Fi and keep the same port.", type.footnote, colors.foregroundMuted)
+    Txt("Check that both devices are on the same Wi-Fi or Tailscale network. Try the computer’s local address with the same port.", type.footnote, colors.foregroundMuted)
   }
   if (recover) FastButton("Edit", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
   if (!writes && !recover && pairings.source == null) {
@@ -190,7 +185,21 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
   }
 }
 
-/** The form shows a one-time code, and the camera may too, so neither is kept as the app's picture among recent apps. */
+@Composable
+private fun ConnectionGuide(scans: Boolean) {
+  val theme = Fast.theme
+  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+    Txt("1. Turn on Network access", theme.type.bodyMedium, theme.colors.foreground)
+    Txt("On your computer, open T3 Code → Settings → Sharing & access and turn on Network access.", theme.type.footnote, theme.colors.foregroundMuted)
+    Txt("2. Create a pairing link", theme.type.bodyMedium, theme.colors.foreground)
+    Txt("Under Authorized clients → Create link, make a link for this phone.", theme.type.footnote, theme.colors.foregroundMuted)
+    Txt("3. Connect this phone", theme.type.bodyMedium, theme.colors.foreground)
+    val action = if (scans) "Scan the QR code or choose Type it instead and paste" else "Paste"
+    Txt("$action the link into Address. Check the computer’s address, then tap Pair.", theme.type.footnote, theme.colors.foregroundMuted)
+    Txt("Using a terminal? Run t3 up --lan, then t3 pair. For Tailscale, use t3 pair --tailscale.", theme.type.footnote, theme.colors.foregroundMuted)
+  }
+}
+
 @Composable
 private fun HiddenFromRecents() {
   val activity = LocalActivity.current ?: return
@@ -214,7 +223,6 @@ private fun Labelled(label: String, field: @Composable () -> Unit) {
   }
 }
 
-/** A whole pairing link pasted into the address becomes the address its code goes to, and the code. */
 @OptIn(ExperimentalFoundationApi::class)
 private fun splitsPastedLink(pairings: Pairings) = InputTransformation {
   if (changes.changeCount != 1) return@InputTransformation
