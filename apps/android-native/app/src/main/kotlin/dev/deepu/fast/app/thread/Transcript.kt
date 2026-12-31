@@ -43,6 +43,7 @@ import dev.deepu.fast.app.ui.Notice
 import dev.deepu.fast.app.ui.PlanCard
 import dev.deepu.fast.app.ui.Reasoning
 import dev.deepu.fast.app.ui.RunFold
+import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Subagent
 import dev.deepu.fast.app.ui.Unsupported
 import dev.deepu.fast.app.ui.UserBubble
@@ -457,16 +458,15 @@ fun Transcript(
 @Composable
 private fun HistoryHeader(older: OlderHistory, onLoadOlder: () -> Unit) {
   Box(Modifier.fillMaxWidth().padding(bottom = Fast.space.unit * 3), contentAlignment = Alignment.Center) {
-    FastButton(
-      when (older) {
-        OlderHistory.Loading -> "Loading earlier activity"
-        OlderHistory.Failed -> "Couldn't load earlier activity. Retry"
-        else -> "Load earlier activity"
-      },
-      ButtonTone.Secondary,
-      onClick = onLoadOlder,
-      enabled = older != OlderHistory.Loading,
-    )
+    if (older == OlderHistory.Loading) {
+      SteppedShimmer("Loading earlier activity", Fast.type.footnoteMedium, Modifier.padding(vertical = Fast.space.unit * 3))
+    } else {
+      FastButton(
+        if (older == OlderHistory.Failed) "Couldn't load earlier activity. Retry" else "Load earlier activity",
+        ButtonTone.Secondary,
+        onClick = onLoadOlder,
+      )
+    }
   }
 }
 

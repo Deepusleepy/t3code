@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import dev.deepu.fast.app.theme.FastThemeProvider
@@ -96,6 +97,26 @@ class MessageImagesTest {
   }
 
   private fun waitFor(name: String, color: Int) = compose.waitUntil(WAIT_MS) { drawn(name) == color }
+
+  @Test
+  fun aLargeOriginalIsDecodedAndCachedAtThumbnailSize() {
+    val photo = File.createTempFile("large", ".png").apply {
+      deleteOnExit()
+      outputStream().use { createBitmap(2048, 1024).compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+    val pictures = Pictures(Host(unused()), null, compose.activity, 8 * 1024 * 1024)
+    compose.setContent {
+      FastThemeProvider {
+        CompositionLocalProvider(LocalPictures provides pictures) {
+          ImageThumb("large", 512.dp, "Photo", {}) { photo.path }
+        }
+      }
+    }
+    compose.waitUntil(WAIT_MS) { pictures.cached("large") != null }
+    val thumb = checkNotNull(pictures.cached("large"))
+    assertEquals(ImagePrep.THUMB_EDGE, thumb.width)
+    assertEquals(ImagePrep.THUMB_EDGE / 2, thumb.height)
+  }
 
   @Test
   fun aPhotoRemovedOnAnotherDeviceLeavesAndTheOneThatMovesUpShowsItself() {

@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -70,7 +71,7 @@ import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.appBarTop
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
@@ -100,7 +101,6 @@ import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.countComposition
 import dev.deepu.fast.app.ui.opensThread
 import dev.deepu.fast.app.ui.stringSetSaver
-import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.RunId
@@ -208,22 +208,12 @@ fun ThreadScreen(
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
           Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
-              val statusWords = statusWords(model.status, hasContent = model.rows.isNotEmpty())
-              AppBar(
-                title = model.header.title,
-                subtitle =
-                  remember(statusWords, model.header) {
-                    statusWords ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
-                  },
-                subtitleAccent = statusWords != null && (model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering),
-                onBack = { if (details) details = false else onBack() },
-                onTitle = { details = !details },
-              ) {
-                IconButton(Glyphs.Dots, "Thread actions", onClick = { details = false; menu = MenuStep.Choose })
-              }
-              val hostLabel by remember(core, route.ref.environmentId) { core.environments.map { all -> all.firstOrNull { it.id == route.ref.environmentId }?.label }.distinctUntilChanged() }
-                .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
-              Place(model.header, hostLabel)
+              ThreadHeaderBar(
+                model.header, statusWords(model.status, hasContent = model.rows.isNotEmpty()),
+                onBack = onBack,
+                onDetails = { details = true },
+                onActions = { menu = MenuStep.Choose },
+              )
               Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (model.rows.isEmpty()) ThreadEmpty(model.status, isLoaded = model.header.isLoaded, Modifier.align(Alignment.Center))
                 val visible = location?.frozen ?: model
@@ -320,25 +310,22 @@ private fun ThreadTools(
     if (id != null && command.leavesTheThread && core.actions.value.of(id)?.phase !is ActionPhase.Failed) onLeave()
   }
   if (menu == null) {
-    val size = Fast.size
-    Box(Modifier.fillMaxSize().padding(top = appBarTop() + size.appBarHeight + size.appBarBottomPad)) {
-      ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose) {
-        if (choices != null) {
-          val gap = Arrangement.spacedBy(Fast.space.unit * 2)
-          FlowRow(
-            Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.cardShape).padding(Fast.space.unit * 2),
-            horizontalArrangement = gap,
-            verticalArrangement = gap,
-          ) {
-            if (choices.snooze) {
-              FastButton("Snooze…", ButtonTone.Secondary, { onMenu(MenuStep.Snooze) }, enabled = choices.snoozeBlock == null)
-            }
-            val confirm = choices.leadStakes.isNotEmpty()
-            FastButton(leadLabel(choices.lead) + if (confirm) "…" else "", ButtonTone.Secondary, {
-              if (confirm) onMenu(MenuStep.ConfirmLead) else perform(choices.lead)
-            }, enabled = choices.leadBlock == null)
-            FastButton(if (choices.pin == ThreadCommand.Pin) "Pin" else "Unpin", ButtonTone.Secondary, { perform(choices.pin) })
+    ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose) {
+      if (choices != null) {
+        val gap = Arrangement.spacedBy(Fast.space.unit * 2)
+        FlowRow(
+          Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.cardShape).padding(Fast.space.unit * 2),
+          horizontalArrangement = gap,
+          verticalArrangement = gap,
+        ) {
+          if (choices.snooze) {
+            FastButton("Snooze…", ButtonTone.Secondary, { onMenu(MenuStep.Snooze) }, enabled = choices.snoozeBlock == null)
           }
+          val confirm = choices.leadStakes.isNotEmpty()
+          FastButton(leadLabel(choices.lead) + if (confirm) "…" else "", ButtonTone.Secondary, {
+            if (confirm) onMenu(MenuStep.ConfirmLead) else perform(choices.lead)
+          }, enabled = choices.leadBlock == null)
+          FastButton(if (choices.pin == ThreadCommand.Pin) "Pin" else "Unpin", ButtonTone.Secondary, { perform(choices.pin) })
         }
       }
     }
@@ -408,7 +395,7 @@ internal const val CATCHES_UP_SILENTLY_MS = 1_500L
 private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modifier) {
   when (status) {
     ThreadStatus.Opening, ThreadStatus.Syncing, ThreadStatus.Retrying, ThreadStatus.Recovering ->
-      EmptyState("Loading messages", "Reading this conversation from the environment.", modifier)
+      SteppedShimmer("Loading messages", Fast.type.bodyMedium, modifier)
     ThreadStatus.Current, ThreadStatus.Paused, ThreadStatus.Offline ->
       if (isLoaded) EmptyState("No conversation yet", "Ask the agent to inspect the repo, run a command, or continue the active thread.", modifier)
       else EmptyState("Messages not cached", "Reconnect this environment to load the conversation.", modifier)
@@ -417,17 +404,42 @@ private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modif
   }
 }
 
-/** One line that says where the thread runs. A tap opens it to whole paths and names, and another closes it. */
 @Composable
-private fun Place(header: ThreadHeader, host: String?) {
+private fun ThreadHeaderBar(header: ThreadHeader, status: String?, onBack: () -> Unit, onDetails: () -> Unit, onActions: () -> Unit) {
   val theme = Fast.theme
-  var whole by rememberSaveable { mutableStateOf(false) }
-  val place = remember(header, host, whole) { Words.place(header, host)?.let { if (whole) Words.placeInFull(header, host) else it } } ?: return
-  Txt(
-    place, theme.type.footnote, theme.colors.foregroundMuted,
-    Modifier.fillMaxWidth().tap { whole = !whole }.padding(horizontal = theme.space.gutter, vertical = theme.space.unit),
-    maxLines = if (whole) Int.MAX_VALUE else 1,
-  )
+  val unit = theme.space.unit
+  val subtitle = remember(header, status) {
+    status ?: when {
+      header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header, null)
+      header.family.parent != null -> header.family.parent?.let(Words::parentOf)
+      else -> listOfNotNull(header.project, header.branch).joinToString(" · ")
+    }
+  }
+  Row(
+    Modifier.fillMaxWidth().background(theme.colors.header)
+      .padding(start = unit, end = unit, top = appBarTop(), bottom = theme.size.appBarBottomPad)
+      .heightIn(min = theme.size.appBarHeight),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    IconButton(Glyphs.ArrowLeft, "Back", onBack)
+    Pressable(
+      onDetails,
+      Modifier.weight(1f, fill = false).widthIn(min = theme.size.touch).heightIn(min = theme.size.touch).clip(theme.radius.fieldShape),
+      label = "Open thread details for ${header.title}",
+    ) {
+      Column(Modifier.padding(horizontal = unit * 2), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(unit)) {
+          Txt(header.title, theme.type.titleBold, theme.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
+          Icon(Glyphs.ChevronDown, theme.colors.icon, theme.size.iconSmall)
+        }
+        if (!subtitle.isNullOrBlank()) {
+          Txt(subtitle, theme.type.label, if (status == null) theme.colors.foregroundMuted else theme.colors.primaryText, maxLines = 1)
+        }
+      }
+    }
+    IconButton(Glyphs.Dots, "Thread actions", onActions)
+  }
 }
 
 @Composable
@@ -441,6 +453,7 @@ private fun ScrollToEndButton(handle: TranscriptHandle, modifier: Modifier) {
         modifier
           .padding(bottom = theme.space.panelGap)
           .size(theme.size.scrollButton)
+          .clip(CircleShape)
           .background(theme.colors.floatingFill, CircleShape)
           .border(theme.size.hairline, theme.colors.border, CircleShape),
     ) {

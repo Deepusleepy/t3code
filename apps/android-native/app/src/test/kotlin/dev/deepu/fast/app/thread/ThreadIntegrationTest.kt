@@ -1,10 +1,12 @@
 package dev.deepu.fast.app.thread
 
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.*
 import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
@@ -37,6 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -236,13 +239,33 @@ class ThreadIntegrationTest {
   }
 
   @Test
+  fun backDismissesEachThreadSheetWithoutLeavingTheDraft() {
+    rig.pair(title)
+    rig.show()
+    tap(title)
+    waitFor(hasTestTag(TEXT_BOX))
+    field.performTextInput("Keep this draft")
+    val details = "Open thread details for $title"
+    compose.onNodeWithContentDescription(details).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+    for ((trigger, action) in listOf(details to hasContentDescription("Close details"), "Thread actions" to hasContentDescription("Copy title"))) {
+      button(trigger)
+      waitFor(action)
+      val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+      compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
+      compose.waitForIdle()
+      assertFalse(dialog.isShowing)
+      field.assert(hasText("Keep this draft"))
+    }
+  }
+
+  @Test
   fun panelAndMenuSharePinAndUnpin() {
     rig.pair(title)
     rig.show()
     tap(title)
     waitFor(hasTestTag(TEXT_BOX))
     tap(title)
-    button("Back")
+    button("Close details")
     waitFor(hasTestTag(TEXT_BOX))
     compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     tap(title)

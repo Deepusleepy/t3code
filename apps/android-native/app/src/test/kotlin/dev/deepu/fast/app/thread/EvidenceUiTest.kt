@@ -131,17 +131,57 @@ class EvidenceUiTest {
   }
 
   @Test
-  fun sentMessagesAndRepliesCopyWhole() {
-    val sent = UserMessageRow("u", null, MessageId("u"), "Run the checks", emptyList(), 0, Delivery.Sent)
+  fun sentMessagesAndRepliesRenderMarkdownAndCopyTheirSource() {
+    val sent = UserMessageRow("u", null, MessageId("u"), "Run **the checks**", emptyList(), 0, Delivery.Sent)
     val reply = AssistantMessageRow("a", null, MessageId("a"), TextChunks.of("All **green**."), MarkdownParser.parse("All **green**."), false)
     compose.setContent { FastThemeProvider { Transcript(listOf(sent, reply), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }), rememberTranscriptHandle(), Modifier) } }
+    compose.onNode(hasText("Run the checks")).assertExists()
+    compose.onNode(hasText("All green.")).assertExists()
     val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
     val copied = (0..1).map {
       compose.onAllNodes(hasContentDescription("Copy message"))[it].performClick()
       compose.waitForIdle()
       clipboard.primaryClip!!.getItemAt(0).text.toString()
     }
-    assertEquals(listOf("Run the checks", "All **green**."), copied)
+    assertEquals(listOf(sent.text, reply.text.toString()), copied)
+  }
+
+  @Test
+  fun aStreamingTableRevealsEachRowAtNewlineOrCompletion() {
+    val header = "Results\n\n| Name | Time |\n| --- | --- |\n| First | 1 ms |\n"
+    fun reply(tail: String, streaming: Boolean = true): AssistantMessageRow {
+      val text = header + tail
+      return AssistantMessageRow("a", null, MessageId("a"), TextChunks.of(text), MarkdownParser.parse(text), streaming)
+    }
+    var row by mutableStateOf(reply("| Second | 2"))
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
+    compose.setContent { FastThemeProvider { Transcript(listOf(row), OlderHistory.None, emptySet(), actions, rememberTranscriptHandle(), Modifier) } }
+    compose.onNode(hasText("First")).assertExists()
+    compose.onNode(hasText("Second")).assertDoesNotExist()
+    row = reply("| Second | 2 ms |")
+    compose.onNode(hasText("Second")).assertDoesNotExist()
+    row = reply("| Second | 2 ms |\n")
+    compose.onNode(hasText("Second")).assertExists()
+    row = reply("| Second | 2 ms |\n  ")
+    compose.onNode(hasText("Second")).assertExists()
+    row = reply("| Second | 2 ms |\n| Third | 3 ms |", streaming = false)
+    compose.onNode(hasText("Third")).assertExists()
+  }
+
+  @Test
+  fun copyingCodeConfirmsBrieflyAndLeavesTheFenceOutOfTheClipboard() {
+    val text = "```kt\nval answer = 42\n```"
+    val row = UserMessageRow("u", null, MessageId("u"), text, emptyList(), 0, Delivery.Sent)
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
+    compose.setContent { FastThemeProvider { Transcript(listOf(row), OlderHistory.None, emptySet(), actions, rememberTranscriptHandle(), Modifier) } }
+    compose.onNode(hasText("Kotlin")).assertExists()
+    compose.onNode(hasContentDescription("Copy code")).performClick()
+    compose.onNode(hasText("Copied") and hasContentDescription("Copied")).assertExists()
+    val clip = compose.activity.getSystemService(ClipboardManager::class.java).primaryClip!!
+    assertEquals("val answer = 42", clip.getItemAt(0).text.toString().trimEnd())
+    compose.mainClock.advanceTimeBy(2_100)
+    compose.onNode(hasContentDescription("Copy code")).assertExists()
+    compose.onNode(hasText("Copied")).assertDoesNotExist()
   }
 
   @Test

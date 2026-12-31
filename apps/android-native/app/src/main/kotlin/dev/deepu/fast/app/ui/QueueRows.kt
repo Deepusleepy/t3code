@@ -24,6 +24,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -178,7 +179,8 @@ private fun QueuedRow(message: QueuedMessage, sends: Boolean, author: @Composabl
     Column(
       Modifier
         .weight(1f)
-        .clickable(interactionSource = null, indication = null, enabled = actions.onEdit != null && message.canEdit && !message.isLeaving, onClickLabel = "Edit", role = Role.Button) { actions.onEdit?.invoke(message) }
+        .clip(theme.radius.fieldShape)
+        .clickable(interactionSource = null, indication = FastPress, enabled = actions.onEdit != null && message.canEdit && !message.isLeaving, onClickLabel = "Edit", role = Role.Button) { actions.onEdit?.invoke(message) }
         .fillMaxHeight(),
       verticalArrangement = Arrangement.Center,
     ) {

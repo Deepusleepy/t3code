@@ -6,19 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,13 +18,16 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -43,8 +38,11 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.FastPress
+import dev.deepu.fast.app.ui.FastSheet
+import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.app.ui.modalBarrier
+import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 
@@ -68,21 +66,18 @@ fun RowMenu(
   val theme = Fast.theme
   val colors = theme.colors
   var step by rememberSaveable(first) { mutableStateOf(first) }
-  BackHandler(onBack = onClose)
-  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).modalBarrier(onClose), contentAlignment = Alignment.BottomCenter) {
-    Column(
-      Modifier
-        .widthIn(max = theme.size.readableMaxWidth)
-        .fillMaxWidth()
-        .modalBarrier()
-        .background(colors.card, theme.radius.cardShape)
-        .border(theme.size.hairline, colors.border, theme.radius.cardShape)
-        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-        .verticalScroll(rememberScrollState())
-        .padding(theme.space.cardPad),
-      verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
-    ) {
-      Txt(if (step == MenuStep.Snooze) "Snooze “$title”" else title, theme.type.bodyMedium, colors.foreground, maxLines = 2)
+  val context = LocalContext.current
+  ThreadSheet(onClose) { dismiss ->
+    Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Txt(if (step == MenuStep.Snooze) "Snooze “$title”" else title, theme.type.bodyMedium, colors.foreground, Modifier.weight(1f), maxLines = 2)
+        if (step == MenuStep.Choose) {
+          IconButton(Glyphs.Copy, "Copy title", {
+            copyToClipboard(context, title)
+            dismiss()
+          }, tint = colors.iconMuted, iconSize = theme.size.iconSmall)
+        }
+      }
       when (step) {
         MenuStep.Choose ->
           Column {
@@ -98,7 +93,6 @@ fun RowMenu(
               choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { onPick(command) } }
               if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { onPick(ThreadCommand.MarkUnread) }
             }
-            if (changes) MenuButton(Glyphs.Pencil, "Rename") { step = MenuStep.Rename }
             if (archived) MenuButton(Glyphs.ArrowBackUp, "Restore to the list") { onPick(ThreadCommand.Unarchive) }
             if (choices != null) {
               val asks = choices.archiveBlock == null && choices.archiveStakes.isNotEmpty()
@@ -106,10 +100,10 @@ fun RowMenu(
                 if (asks) step = MenuStep.ConfirmArchive else onPick(ThreadCommand.Archive)
               }
             }
+            if (changes) MenuButton(Glyphs.Pencil, "Rename") { step = MenuStep.Rename }
             if (changes) MenuButton(Glyphs.Trash, "Delete…", danger = true) { step = MenuStep.ConfirmDelete }
           }
         MenuStep.Snooze -> {
-          val context = LocalContext.current
           if (choices?.snoozeHides == true) Txt("What it asks of you stays out of sight until then.", theme.type.footnote, colors.foregroundMuted)
           val times = remember { SnoozeTimes(System.currentTimeMillis(), DateFormat.is24HourFormat(context)) }
           Column {
@@ -136,12 +130,12 @@ fun RowMenu(
           )
           Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
             FastButton("Save", ButtonTone.Primary, onClick = { onPick(ThreadCommand.Rename(field.text.toString())) })
-            FastButton("Cancel", ButtonTone.Secondary, onClick = onClose)
+            FastButton("Cancel", ButtonTone.Secondary, onClick = dismiss)
           }
         }
-        MenuStep.ConfirmLead -> if (choices != null) Confirm(ActionWords.settling(choices.leadStakes), leadLabel(choices.lead), ButtonTone.Primary, onClose) { onPick(choices.lead) }
-        MenuStep.ConfirmArchive -> if (choices != null) Confirm(ActionWords.archiving(choices.archiveStakes), "Archive", ButtonTone.Primary, onClose) { onPick(ThreadCommand.Archive) }
-        MenuStep.ConfirmDelete -> Confirm(ActionWords.deleting(choices?.deleteStakes.orEmpty()), "Delete", ButtonTone.Danger, onClose) { onPick(ThreadCommand.Delete) }
+        MenuStep.ConfirmLead -> if (choices != null) Confirm(ActionWords.settling(choices.leadStakes), leadLabel(choices.lead), ButtonTone.Primary, dismiss) { onPick(choices.lead) }
+        MenuStep.ConfirmArchive -> if (choices != null) Confirm(ActionWords.archiving(choices.archiveStakes), "Archive", ButtonTone.Primary, dismiss) { onPick(ThreadCommand.Archive) }
+        MenuStep.ConfirmDelete -> Confirm(ActionWords.deleting(choices?.deleteStakes.orEmpty()), "Delete", ButtonTone.Danger, dismiss) { onPick(ThreadCommand.Delete) }
       }
     }
   }
@@ -179,9 +173,10 @@ private fun MenuButton(glyph: Glyph, label: String, detail: String? = null, dang
   Row(
     Modifier
       .fillMaxWidth()
-      .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+      .clip(theme.radius.fieldShape)
+      .clickable(interactionSource = null, indication = FastPress, enabled = enabled, role = Role.Button, onClick = onClick)
       .heightIn(min = theme.size.touch)
-      .padding(vertical = theme.space.unit * 2),
+      .padding(theme.space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4),
   ) {
@@ -191,4 +186,21 @@ private fun MenuButton(glyph: Glyph, label: String, detail: String? = null, dang
   }
 }
 
-private const val SCRIM_ALPHA = 0.6f
+@Composable
+internal fun ThreadSheet(onClose: () -> Unit, content: @Composable (dismiss: () -> Unit) -> Unit) {
+  var visible by remember { mutableStateOf(true) }
+  val close by rememberUpdatedState(onClose)
+  val dismiss = { visible = false }
+  BackHandler { if (visible) onClose() }
+  FastSheet(visible, dismiss) {
+    DisposableEffect(Unit) {
+      onDispose { if (!visible) close() }
+    }
+    Column(
+      Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter).padding(bottom = Fast.space.gutter),
+      verticalArrangement = Arrangement.spacedBy(Fast.space.cardGap),
+    ) {
+      content(dismiss)
+    }
+  }
+}

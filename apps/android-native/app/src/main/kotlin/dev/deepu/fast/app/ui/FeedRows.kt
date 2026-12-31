@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -21,11 +22,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.images.MessageImages
@@ -36,7 +40,10 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.thread.Reading
 import dev.deepu.fast.app.thread.TranscriptActions
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.evidence.TextLines
+import dev.deepu.fast.core.markdown.InlineParser
+import dev.deepu.fast.core.markdown.MarkdownParser
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
@@ -102,12 +109,12 @@ fun UserBubble(
           .padding(horizontal = space.userBubblePadH, vertical = space.userBubblePadV)
       ) {
         if (row.text.isNotBlank()) {
-          Txt(
-            row.text,
-            type.body,
-            colors.userBubbleForeground,
-            maxLines = if (collapsible && !expanded) COLLAPSED_USER_LINES else Int.MAX_VALUE,
-          )
+          if (collapsible && !expanded) {
+            val preview = remember(row.text, theme) { InlineParser.parse(row.text.take(COLLAPSIBLE_USER_CHARS)).toAnnotated(theme.assistantMd) }
+            BasicText(preview, style = type.body, color = { colors.userBubbleForeground }, maxLines = COLLAPSED_USER_LINES, overflow = TextOverflow.Ellipsis)
+          } else {
+            MarkdownBlocks(remember(row.text) { MarkdownParser.parse(row.text) }, theme.assistantMd)
+          }
         }
         val files = row.attachments.filterNot { it.isImage }
         if (row.attachments.size != files.size) MessageImages(row.messageId.value, row.attachments, Modifier.padding(top = if (row.text.isBlank()) 0.dp else space.unit * 2))
@@ -174,6 +181,17 @@ private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetr
   if (operation.canDiscard) Txt(Words.forget(operation), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
 }
 
+private fun TextChunks.hasUnfinishedLine(): Boolean {
+  for (part in chunks.size downTo 0) {
+    val text = if (part == chunks.size) tail else chunks[part]
+    for (index in text.indices.reversed()) {
+      if (text[index] == '\n') return false
+      if (!text[index].isWhitespace()) return true
+    }
+  }
+  return false
+}
+
 @Composable
 fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: TranscriptActions) {
   val theme = Fast.theme
@@ -185,7 +203,7 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
       .padding(bottom = if (finished) theme.space.assistantGapFinal else theme.space.assistantGap)
   ) {
     val blocks = row.blocks
-    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd)
+    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedLine())
     else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground)
     if (finished) ReplyActions(row, actions)
   }
@@ -208,7 +226,7 @@ fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, 
     if (blocks == null || piece.kind == PieceKind.Text) {
       Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body, theme.colors.foreground)
     } else {
-      MarkdownPiece(blocks, piece, theme.assistantMd, cutOf)
+      MarkdownPiece(blocks, piece, theme.assistantMd, cutOf, unfinishedLine = last && row.streaming && row.text.hasUnfinishedLine())
     }
     if (finished) ReplyActions(row, actions)
   }
@@ -299,9 +317,11 @@ private fun WorkLine(
   Row(
     Modifier
       .fillMaxWidth()
-      .heightIn(min = theme.size.workRowMinHeight)
+      .heightIn(min = if (onClick == null) theme.size.workRowMinHeight else theme.size.touch)
+      .clip(theme.radius.fieldShape)
       .then(if (onClick != null) Modifier.tap(onClick = onClick) else Modifier)
-      .padding(horizontal = theme.space.unit / 2),
+      .then(if (chevron == null) Modifier else Modifier.semantics { stateDescription = if (chevron) "Expanded" else "Collapsed" })
+      .padding(horizontal = theme.space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f),
   ) {
@@ -309,18 +329,18 @@ private fun WorkLine(
       Icon(glyph, if (failed) colors.statusRose else colors.iconMuted, theme.size.iconCode)
     }
     Box(Modifier.weight(1f)) {
-      if (live) ShimmerText(label, labelStyle)
-      else Txt(label, labelStyle, if (failed) colors.statusRose else colors.foregroundMuted, maxLines = 1)
+      if (live) SteppedShimmer(label, labelStyle)
+      else Txt(label, labelStyle, if (failed) colors.statusRose else colors.foreground, maxLines = if (chevron == true) 3 else 1)
     }
     if (failed) Icon(Glyphs.Close, colors.failedIcon, theme.size.iconTiny)
-    if (chevron != null) Icon(if (chevron) Glyphs.ChevronUp else Glyphs.ChevronDown, colors.iconMuted, theme.size.iconTiny)
+    if (chevron != null) Icon(if (chevron) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
   }
 }
 
 @Composable
 fun WorkGroup(row: WorkGroupRow, expanded: Set<String>, actions: TranscriptActions) {
   val theme = Fast.theme
-  Column(Modifier.fillMaxWidth().padding(bottom = theme.space.unit)) {
+  GroupedCard(Modifier.padding(bottom = theme.space.unit * 2)) {
     if (row.entries.size == 1) {
       WorkEntryView(row.entries[0], expanded, actions)
     } else {
@@ -334,8 +354,9 @@ fun WorkGroup(row: WorkGroupRow, expanded: Set<String>, actions: TranscriptActio
         onClick = { actions.onToggle(row.key) },
       )
       if (open) {
+        GroupedDivider()
         Column(
-          Modifier.heightIn(max = theme.size.workGroupMaxHeight).verticalScroll(rememberScrollState()),
+          Modifier.padding(start = theme.space.unit * 3).heightIn(max = theme.size.workGroupMaxHeight).verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(theme.size.hairline),
         ) {
           for (entry in row.entries) key(entry.itemId.value) { WorkEntryView(entry, expanded, actions) }
@@ -365,7 +386,9 @@ private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, actions: Tran
   if (!open) return
   val type = theme.type
   Column(
-    Modifier.padding(start = theme.size.workIconSlot + theme.space.unit * 2, bottom = theme.space.unit),
+    Modifier.fillMaxWidth().padding(horizontal = theme.space.unit * 2).padding(bottom = theme.space.unit * 2)
+      .background(if (entry.kind == WorkKind.Edit) theme.colors.blockquoteBg else theme.colors.card, theme.radius.fieldShape)
+      .padding(theme.space.unit * 3),
     verticalArrangement = Arrangement.spacedBy(theme.space.unit),
   ) {
     if (detail != null) {
@@ -465,7 +488,7 @@ fun PlanCard(row: PlanRow, actions: TranscriptActions) {
       }
     }
     val blocks = row.blocks
-    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd)
+    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedLine())
     else Txt(remember(row) { row.text.toString() }, theme.type.body, colors.foreground)
   }
 }
