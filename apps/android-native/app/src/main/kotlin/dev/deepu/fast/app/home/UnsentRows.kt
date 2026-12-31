@@ -78,26 +78,34 @@ class UnsentThreads(private val core: T3Core, val open: (draft: String) -> Unit,
   }
 }
 
-fun LazyListScope.unsentRows(rows: List<UnsentThread>, unsent: UnsentThreads) {
+internal fun LazyListScope.unsentRows(rows: List<UnsentThread>, unsent: UnsentThreads, queue: LaunchQueue) {
   if (rows.isEmpty()) return
   item(key = "unsent", contentType = "unsent-title") { DividerHeader("Not started") }
-  items(rows, key = { "unsent:${it.draft}" }, contentType = { "unsent" }) { UnsentRow(it, unsent) }
+  items(rows, key = { "unsent:${it.draft}" }, contentType = { "unsent" }) { UnsentRow(it, unsent, queue) }
   item(key = "unsent-end", contentType = "unsent-end") { Spacer(Modifier.height(Fast.space.listTop)) }
 }
 
 @Composable
-private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads) {
+private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads, queue: LaunchQueue) {
   val theme = Fast.theme
   val colors = theme.colors
   val space = theme.space
   val context = LocalContext.current
   val state = row.state
+  val queued = queue.queued(row.draft)
+  val status = when {
+    row.unsaved && state == UnsentState.Draft -> "Draft not saved on this phone"
+    state == UnsentState.Draft && queue.review(row.draft) -> "Not sent · Review before starting"
+    state == UnsentState.Draft && queued -> "Queued · Waiting for connection"
+    else -> stateWords(state)
+  }
   val failed = row.unsaved || state is UnsentState.Failed || state is UnsentState.Unreadable
   val underWay = state == UnsentState.Starting || state is UnsentState.Started
   Row(
     Modifier
       .fillMaxWidth()
       .clickable(interactionSource = null, indication = null, enabled = state != UnsentState.Starting, role = Role.Button) {
+        queue.cancel(row.draft)
         if (state is UnsentState.Started) unsent.openThread(state.ref) else unsent.open(row.draft)
       }
       .heightIn(min = theme.size.touch)
@@ -108,13 +116,14 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads) {
     Column(Modifier.weight(1f).padding(vertical = space.unit * 2), verticalArrangement = Arrangement.spacedBy(space.unit / 2)) {
       Txt(titleOf(row), theme.type.body, colors.foreground, maxLines = 1)
       val place = listOfNotNull(row.project, row.folder, row.host?.takeIf { LocalManyHosts.current })
-      Txt((listOf(if (row.unsaved && state == UnsentState.Draft) "Draft not saved on this phone" else stateWords(state)) + place).joinToString(" · "), theme.type.label, if (failed) colors.dangerForeground else colors.foregroundMuted, maxLines = if (failed) 3 else 1)
+      Txt((listOf(status) + place).joinToString(" · "), theme.type.label, if (failed) colors.dangerForeground else colors.foregroundMuted, maxLines = if (failed) 3 else 1)
     }
     when {
+      queued -> BarButton("Unqueue") { queue.cancel(row.draft) }
       state is UnsentState.Unreadable -> BarButton("Copy") { copyToClipboard(context, state.text) }
       state is UnsentState.Failed && state.reason != LaunchFailure.NotCleared -> BarButton("Retry") { unsent.retry(row.draft) }
     }
-    if (!underWay) IconButton(Glyphs.Close, "Discard ${titleOf(row)}", onClick = { unsent.discard(row.draft) }, tint = colors.foregroundMuted, iconSize = theme.size.iconSmall)
+    if (!underWay) IconButton(Glyphs.Close, "Discard ${titleOf(row)}", onClick = { queue.cancel(row.draft); unsent.discard(row.draft) }, tint = colors.foregroundMuted, iconSize = theme.size.iconSmall)
   }
 }
 

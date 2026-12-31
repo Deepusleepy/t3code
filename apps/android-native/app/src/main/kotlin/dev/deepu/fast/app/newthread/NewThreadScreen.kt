@@ -65,6 +65,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.content.Context
+import dev.deepu.fast.app.home.checkouts
+import dev.deepu.fast.app.home.launchSignature
+import dev.deepu.fast.app.home.rememberHomePrefs
+import dev.deepu.fast.app.home.rememberLaunchQueue
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.newthread.matchDraftProject
 import dev.deepu.fast.app.files.LineField
 import dev.deepu.fast.app.images.ImageTray
 import dev.deepu.fast.app.images.LocalPictures
@@ -129,7 +136,68 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val open = remember(route.id) { core.newThread(route.draft).let { OpenNewThread(it, TextFieldState(it.model.value.run { joinWritten(text, it.takeArrived()) }), isLeft) } }
   val handle = open.handle
   val field = open.field
-  val model by handle.model.collectAsStateWithLifecycle()
+  val live by handle.model.collectAsStateWithLifecycle()
+  val disabled = rememberHomePrefs().options.disabledEnvironmentIds
+  val queue = rememberLaunchQueue()
+  val choices = LocalContext.current.getSharedPreferences("pending-project", Context.MODE_PRIVATE)
+  var needsProject by remember(handle) { mutableStateOf(choices.getBoolean(handle.draft, false)) }
+  fun requireProject(required: Boolean) {
+    needsProject = required
+    val edit = choices.edit()
+    if (required) edit.putBoolean(handle.draft, true) else edit.remove(handle.draft)
+    edit.apply()
+  }
+  LaunchedEffect(handle, disabled, live.host) {
+    if (live.host?.value in disabled && !live.locked && live.text.isBlank() && live.images.isEmpty()) {
+      live.hosts.firstOrNull { it.id.value !in disabled }?.let {
+        handle.pickHost(it.id)
+        requireProject(true)
+      }
+    }
+  }
+  val model = remember(live, disabled, needsProject) {
+    if (disabled.isEmpty() && !needsProject) return@remember live
+    val hidden = live.host?.value in disabled
+    val allowed = live.hosts.filterNot { it.id.value in disabled }
+    when {
+      hidden -> live.copy(hosts = allowed, host = null, project = null, projects = emptyList(), blockers = setOf(StartBlocker.NoHost))
+      needsProject -> live.copy(hosts = allowed, project = null, blockers = setOf(StartBlocker.NoProject))
+      else -> live.copy(hosts = allowed)
+    }
+  }
+  val pickHost: (EnvironmentId) -> Unit = { target ->
+    if (target != model.host && target.value !in disabled) {
+      val facts = core.facts.value
+      val projects = live.hosts.flatMap { host -> core.shell(host.id)?.value?.state?.checkouts(host.id, facts[host.id]?.scratchRoot).orEmpty() }
+      val source = projects.firstOrNull { it.ref.environmentId == live.host && it.ref.projectId == (model.project as? ProjectPick.Existing)?.id }
+      val match = source?.let { matchDraftProject(it, target, projects, disabled) }
+      handle.pickHost(target)
+      val destination = handle.model.value
+      if (destination.host == target) {
+        val pick = when {
+          match != null -> ProjectPick.Existing(match.ref.projectId)
+          model.project == ProjectPick.Scratch || source?.isScratch == true -> destination.projects.firstOrNull { it.isScratch }?.pick
+          else -> null
+        }
+        requireProject(pick == null)
+        if (pick != null) handle.pickProject(pick)
+      }
+    }
+  }
+  val pickProject: (ProjectPick) -> Unit = { pick ->
+    handle.pickProject(pick)
+    requireProject(false)
+  }
+  val enqueue: () -> Unit = {
+    val text = field.text.toString()
+    handle.edit(text)
+    val now = handle.model.value
+    if (now.canQueue && now.launchSignature(now.text) == model.launchSignature(text)) {
+      if (now.settledWorkspace == null) handle.pickWorkspace(WorkspaceMode.Local)
+      queue.enqueue(handle.draft, now.launchSignature(text))
+      onBack()
+    }
+  }
   val currentBack by rememberUpdatedState(onBack)
   LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
   LaunchedEffect(handle) {
@@ -157,8 +225,8 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
-  NewThreadContent(model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack) { choosing = true }
-  if (choosing && host != null && !model.locked && !model.phase.holdsDraft) {
+  NewThreadContent(model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) { choosing = true }
+  if (choosing && !needsProject && host != null && !model.locked && !model.phase.holdsDraft) {
     val project = (model.project as? ProjectPick.Existing)?.id
     ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
       val now = handle.model.value
@@ -217,6 +285,9 @@ private fun NewThreadContent(
   onFull: () -> Unit,
   onDiscard: () -> Unit,
   onBack: () -> Unit,
+  pickHost: (EnvironmentId) -> Unit,
+  pickProject: (ProjectPick) -> Unit,
+  enqueue: () -> Unit,
   onPicker: () -> Unit,
 ) {
   val theme = Fast.theme
@@ -233,9 +304,11 @@ private fun NewThreadContent(
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       if (full) AppBar(title = "New thread", subtitle = model.hosts.firstOrNull { it.id == model.host }?.label, onBack = onBack)
-      else SheetTop(model, handle, enabled, growth, onFull, onBack)
+      else SheetTop(model, pickHost, pickProject, enabled, growth, onFull, onBack)
       if (full || growth.shows) {
         NewThreadPickers(
+          pickHost = pickHost,
+          pickProject = pickProject,
           hosts = model.hosts,
           host = model.host,
           projects = model.projects,
@@ -254,13 +327,13 @@ private fun NewThreadContent(
           modifier = Modifier.weight(1f).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.screen),
         )
       }
-      NewThreadComposer(model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard)
+      NewThreadComposer(model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard, enqueue)
     }
   }
 }
 
 @Composable
-private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit) {
+private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val images = model.images
@@ -329,12 +402,13 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
           when {
             model.phase.holdsDraft -> "Starting…"
             model.locked -> "Retry"
+            model.canQueue -> "Queue"
             else -> "Start"
           },
           ButtonTone.Primary,
-          enabled = model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading } && !model.phase.holdsDraft && (model.locked || holds),
+          enabled = (model.canQueue || model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading }) && !model.phase.holdsDraft && (model.locked || holds),
           modifier = Modifier.weight(1f),
-          onClick = { handle.start(model, field.text.toString()) },
+          onClick = { if (model.canQueue) enqueue() else handle.start(model, field.text.toString()) },
         )
       }
     }
@@ -346,6 +420,7 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
 private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
+  if (model.project == null) return
   val pick = model.model
   val host = model.hosts.firstOrNull { it.id == model.host }?.label ?: return
   val row = pick?.let { model.providers.provider(it)?.modelFor(it.model) }
@@ -362,7 +437,7 @@ private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> U
 private enum class Place { Host, Project }
 
 @Composable
-private fun SheetTop(model: NewThreadModel, handle: NewThreadHandle, enabled: Boolean, growth: Growth, onFull: () -> Unit, onBack: () -> Unit) {
+private fun SheetTop(model: NewThreadModel, pickHost: (EnvironmentId) -> Unit, pickProject: (ProjectPick) -> Unit, enabled: Boolean, growth: Growth, onFull: () -> Unit, onBack: () -> Unit) {
   val theme = Fast.theme
   val scope = rememberCoroutineScope()
   var picking by remember { mutableStateOf<Place?>(null) }
@@ -409,14 +484,14 @@ private fun SheetTop(model: NewThreadModel, handle: NewThreadHandle, enabled: Bo
         Place.Host ->
           items(model.hosts, key = { it.id.value }) { each ->
             PlaceRow(each.label, null, each.id == model.host, enabled) {
-              handle.pickHost(each.id)
+              pickHost(each.id)
               picking = null
             }
           }
         Place.Project ->
           items(model.projects) { each ->
             PlaceRow(each.title, each.path, each.pick == model.project, enabled) {
-              handle.pickProject(each.pick)
+              pickProject(each.pick)
               picking = null
             }
           }
@@ -456,6 +531,8 @@ private val CHIP_MAX_WIDTH = 180.dp
 
 @Composable
 private fun NewThreadPickers(
+  pickHost: (EnvironmentId) -> Unit,
+  pickProject: (ProjectPick) -> Unit,
   hosts: List<dev.deepu.fast.core.runtime.EnvironmentModel>,
   host: dev.deepu.fast.core.EnvironmentId?,
   projects: List<ProjectChoice>,
@@ -480,17 +557,17 @@ private fun NewThreadPickers(
     verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
   ) {
     if (hosts.size > 1 || (host == null && hosts.isNotEmpty())) {
-      Section("Host") { for (each in hosts) Choice(each.label, each.id == host, enabled) { handle.pickHost(each.id) } }
+      Section("Host") { for (each in hosts) Choice(each.label, each.id == host, enabled) { pickHost(each.id) } }
     }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
       Txt("Project", theme.type.labelMedium, colors.foregroundMuted, maxLines = 1)
-      for (each in projects) PlaceRow(each.title, each.path, each.pick == project, enabled) { handle.pickProject(each.pick) }
+      for (each in projects) PlaceRow(each.title, each.path, each.pick == project, enabled) { pickProject(each.pick) }
     }
     if (canPlan || plan) Section("Plan first") {
       Choice("Off", !plan, enabled) { handle.pickPlan(false) }
       Choice("On", plan, enabled && canPlan) { handle.pickPlan(true) }
     }
-    if (workspaces.size > 1 || workspace !in workspaces) {
+    if (workspaces.size > 1 || workspace !in workspaces || settledWorkspace == null) {
       Section("Workspace") {
         for (mode in WorkspaceMode.entries) {
           if (mode in workspaces || mode == workspace) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == settledWorkspace, enabled && mode in workspaces) { handle.pickWorkspace(mode) }
@@ -647,13 +724,23 @@ private fun failureText(failure: LaunchPhase.Failed): String =
     LaunchFailure.ImagesNotUploaded -> "The images could not be uploaded yet. Nothing was sent. Tap Start to try again."
   }
 
+private val NewThreadModel.canQueue: Boolean
+  get() = !locked && !unsaved && !imagesUnread && !elsewhere && arrived.isEmpty() && !phase.holdsDraft &&
+    StartBlocker.HostOffline in blockers && blockers.all {
+      it == StartBlocker.HostOffline || it == StartBlocker.EmptyMessage ||
+        it == StartBlocker.WorkspaceDefaultReading || it == StartBlocker.WorkspaceDefaultUnreadable
+    }
+
 private fun blockerText(model: NewThreadModel): String? {
-  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it != StartBlocker.ImagesLoading && it in model.blockers } ?: return null
+  if (model.canQueue) return if (model.settledWorkspace == null)
+    "Offline. Queue in the project folder when this computer reconnects and the app is open."
+  else "Offline. Queue to start when this computer reconnects and the app is open."
+  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it != StartBlocker.ImagesLoading && (it != StartBlocker.HostOffline || model.blockers.size == 1) && it in model.blockers } ?: return null
   return when (blocker) {
     StartBlocker.NoHost -> if (model.hosts.isEmpty()) "Pair a host to start threads." else "Pick a host for this thread."
     StartBlocker.HostOffline -> "The host is offline. Your draft is kept."
     StartBlocker.NeedsPairing -> "This host needs pairing again. Your draft is kept."
-    StartBlocker.NoProject -> if (model.projects.isEmpty()) "This host has no projects yet." else "That project is gone. Pick a project."
+    StartBlocker.NoProject -> if (model.projects.isEmpty()) "This host has no projects yet." else "Pick a project on this computer."
     StartBlocker.NoModel -> if (model.providers.none { it.usable }) "No usable model on this host yet." else "The model you picked can't be used now. Pick a model."
     StartBlocker.RuntimeUnsupported -> "This model no longer offers the access you picked. Pick the access to start with."
     StartBlocker.PlanUnsupported -> "This model no longer offers Plan first. Turn it off to start."

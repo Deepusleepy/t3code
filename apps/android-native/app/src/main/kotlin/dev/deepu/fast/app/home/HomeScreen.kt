@@ -58,8 +58,10 @@ import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.app.inbox.InboxScreen
 import dev.deepu.fast.app.inbox.rememberInboxBatch
 import dev.deepu.fast.app.search.*
-import dev.deepu.fast.core.search.SearchScope
-import dev.deepu.fast.core.present.Attention
+import dev.deepu.fast.core.present.HomeSection
+import dev.deepu.fast.core.present.toggleGroup
+import dev.deepu.fast.app.ui.LocalDrivers
+import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -95,76 +97,6 @@ import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
 
-@Immutable
-sealed interface HomeItem {
-  val key: String
-
-  data class Divider(val label: String) : HomeItem {
-    override val key = "divider:$label"
-  }
-
-  data class Thread(val row: ThreadListRow, val slim: Boolean) : HomeItem {
-    override val key: String
-      get() = "thread:${row.ref.environmentId.value.length}:${row.ref.environmentId.value}/${row.ref.threadId.value}"
-  }
-
-  data class Shelf(val section: ThreadListSection, val count: Int, val expanded: Boolean) : HomeItem {
-    override val key = "shelf:$section"
-  }
-
-  data class ShowMore(val count: Int, val loading: Boolean = false, val failed: Boolean = false) : HomeItem {
-    override val key = "more"
-  }
-}
-
-private val shelfLabels =
-  mapOf(ThreadListSection.Working to "Working", ThreadListSection.Snoozed to "Snoozed", ThreadListSection.Settled to "Settled")
-
-const val SETTLED_FIRST_PAGE = 10
-const val SETTLED_PAGE = 25
-
-fun homeItems(list: ThreadListModel, expandedShelves: Set<String>, settledLimit: Int, scope: SearchScope = SearchScope()): List<HomeItem> {
-  val items = ArrayList<HomeItem>()
-  for (section in ThreadListSection.entries) {
-    if (section == ThreadListSection.Active) {
-      val waiting = list.waiting.filter { scope.includes(it) }
-      if (waiting.isNotEmpty()) {
-        items += HomeItem.Divider("Needs you")
-        waiting.mapTo(items) { HomeItem.Thread(it, slim = false) }
-      }
-    }
-    val all = list.section(section)
-    val rows = if (scope.computer == null && list.waiting.none { it.section == section }) all else all.filter { scope.includes(it) && it.attention !is Attention.Waiting }
-    val count = when {
-      section != ThreadListSection.Settled -> rows.size
-      scope.computer != null -> rows.size + list.shelf.remaining(checkNotNull(scope.computer), scope.project)
-      else -> rows.size + (list.shelf.total - all.size).coerceAtLeast(0)
-    }
-    if (count == 0) continue
-    when (section) {
-      ThreadListSection.Unsent -> {
-        items += HomeItem.Divider("Not confirmed")
-        rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
-      }
-      ThreadListSection.Pinned, ThreadListSection.Active -> {
-        if (section == ThreadListSection.Pinned) items += HomeItem.Divider("Pinned")
-        else if (items.isNotEmpty()) items += HomeItem.Divider("Recent")
-        rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
-      }
-      ThreadListSection.Working, ThreadListSection.Snoozed, ThreadListSection.Settled -> {
-        val expanded = section.name in expandedShelves
-        items += HomeItem.Shelf(section, count, expanded)
-        if (!expanded) continue
-        val shown = if (section == ThreadListSection.Settled) rows.take(settledLimit) else rows
-        shown.mapTo(items) { HomeItem.Thread(it, slim = section != ThreadListSection.Working) }
-        val short = section == ThreadListSection.Settled && shown.size < settledLimit
-        if (shown.size < count) items += HomeItem.ShowMore(minOf(SETTLED_PAGE, count - shown.size), loading = short && list.shelf.loading, failed = short && list.shelf.failed)
-      }
-    }
-  }
-  return items
-}
-
 private fun HomeItem.ticks(): Boolean =
   this is HomeItem.Thread && !slim && (row.status == RowStatus.Working || row.status == RowStatus.Preparing || row.status == RowStatus.Waiting)
 
@@ -186,6 +118,8 @@ fun HomeScreen(
   onTryShareAgain: (() -> Unit)?,
   onNewThread: (full: Boolean) -> Unit,
   onSettings: () -> Unit,
+  folderSendTimes: Map<ThreadRef, Long> = emptyMap(),
+  selectedThread: ThreadRef? = null,
 ) {
   val theme = Fast.theme
   val shownThreads = remember(core) { ShownThreads(core.threads) }
@@ -197,8 +131,33 @@ fun HomeScreen(
   val inboxList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   val batch = rememberInboxBatch()
   val search = rememberHomeSearch()
-  val filtering = search.scope
-  val notStarted = core.unsent.valueWhile(shown).filter { filtering.project == null && (filtering.computer == null || it.environment == filtering.computer) }
+  val prefs = rememberHomePrefs()
+  val options = prefs.options
+  val environments = core.environments.valueWhile(shown)
+  val enabled = remember(environments, options.disabledEnvironmentIds) {
+    environments.filterNot { it.id.value in options.disabledEnvironmentIds }
+  }
+  val computer = search.computer?.takeUnless { it.value in options.disabledEnvironmentIds }
+  LaunchedEffect(search.computer, options.disabledEnvironmentIds) {
+    if (search.computer?.value in options.disabledEnvironmentIds) search.computer = null
+  }
+  val hosts = remember(enabled, computer) { enabled.filter { computer == null || it.id == computer } }
+  val catalog = rememberCatalog(core, environments, shown)
+  val home = shownThreads.organize(
+    catalog,
+    options.copy(
+      environmentId = computer,
+      selectedProjectKey = search.projectKey,
+      selectedThread = selectedThread,
+      folderSendTimes = folderSendTimes,
+    ),
+  )
+  val drafts = core.unsent.valueWhile(shown)
+  val notStarted = remember(drafts, computer, options.disabledEnvironmentIds) {
+    drafts.filter { it.environment?.value !in options.disabledEnvironmentIds && (computer == null || it.environment == computer) }
+  }
+  val queue = rememberLaunchQueue()
+  ResumeLaunches(core, queue, options.disabledEnvironmentIds)
   var menu by remember { mutableStateOf<OpenMenu?>(null) }
   if (!shown) menu = null
   val openMenu: (ThreadRef) -> Unit = remember(core) { { ref -> menu = OpenMenu(ref, core.choices(ref), MenuStep.Choose) } }
@@ -213,7 +172,6 @@ fun HomeScreen(
       }
     }
   val shrink = key(shown, tab) { rememberBarShrink() }
-  val environments = core.environments.valueWhile(shown)
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val settledExpanded = ThreadListSection.Settled.name in shelves.value
@@ -221,8 +179,8 @@ fun HomeScreen(
   LaunchedEffect(core, settledExpanded, settledLimit.intValue, showChats) {
     core.settledDemand(if (showChats && settledExpanded) settledLimit.intValue else 0)
   }
-  val items = remember(list, shelves.value, settledLimit.intValue, filtering, inbox, search.open) {
-    if (inbox || search.open) emptyList() else homeItems(list, shelves.value, settledLimit.intValue, filtering)
+  val items = remember(home, hosts, shelves.value, settledLimit.intValue, inbox, search.open) {
+    if (inbox || search.open) emptyList() else homeItems(list, shelves.value, settledLimit.intValue, home, list.shelf.remaining(home, hosts.map { it.id }))
   }
   val anyTicking = remember(items) { items.any { it.ticks() } }
   val currentOpen by rememberUpdatedState(onOpen)
@@ -233,14 +191,14 @@ fun HomeScreen(
   }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   val overBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (environments.isEmpty()) 0.dp else theme.size.navBar + theme.space.unit * 2
-  CompositionLocalProvider(LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
+  CompositionLocalProvider(LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
           if (search.open) SearchHeader(search, shown)
           else AppBar(
             title = if (inbox) "Inbox" else "Chats",
-            subtitle = linkSubtitle(environments),
+            subtitle = linkSubtitle(if (inbox) environments else enabled),
             subtitleAccent = false,
             onBack = null,
           ) {
@@ -256,16 +214,20 @@ fun HomeScreen(
             }
             IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
           }
-          if (!inbox) ActiveFilters(search, core, environments, list)
+          if (!inbox) ActiveFilters(search, enabled, home)
           Box(Modifier.weight(1f).fillMaxWidth()) {
             if (inbox) {
               if (shown) InboxScreen(core, list, environments, inboxList, batch, shrink, overBar, openThread) { onTab(RootTab.Chats) }
             } else if (search.open) {
-              if (shown) SearchResults(core, search, list, environments, onSearchHit)
+              if (shown) SearchResults(core, search, list, hosts, home, onSearchHit)
             } else if (items.isEmpty() && notStarted.isEmpty()) {
-              if (filtering.computer == null) HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
+              if (enabled.isEmpty() && environments.isNotEmpty()) {
+                EmptyState("All computers are hidden", "Enable a computer in Settings to see its chats.", Modifier.align(Alignment.Center)) {
+                  FastButton("Manage computers", ButtonTone.Secondary, onSettings)
+                }
+              } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, onPair, Modifier.align(Alignment.Center))
               else EmptyState("No matching chats", "Try another computer or project.", Modifier.align(Alignment.Center)) {
-                FastButton("Reset filters", ButtonTone.Secondary, { search.scope = SearchScope() })
+                FastButton("Reset filters", ButtonTone.Secondary, search::reset)
               }
             } else {
               LazyColumn(
@@ -274,12 +236,15 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = overBar + theme.space.gutter),
               ) {
                 item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(theme.space.listTop)) }
-                unsentRows(notStarted, unsent)
+                unsentRows(notStarted, unsent, queue)
                 items(
                   items.size,
                   key = { items[it].key },
                   contentType = { index ->
                     when (val item = items[index]) {
+                      is HomeItem.Folder -> "folder"
+                      is HomeItem.Group -> "group"
+                      is HomeItem.Preview -> "preview"
                       is HomeItem.Divider -> TYPE_DIVIDER
                       is HomeItem.Thread -> if (item.slim) TYPE_SLIM else TYPE_CARD
                       is HomeItem.Shelf -> TYPE_SHELF
@@ -289,6 +254,11 @@ fun HomeScreen(
                 ) { index ->
                   when (val item = items[index]) {
                     is HomeItem.Divider -> DividerHeader(item.label)
+                    is HomeItem.Folder -> FolderHeader(item.block) { prefs.collapsed(home.toggleFolderCollapse(item.block.scope.key)) }
+                    is HomeItem.Preview -> PreviewToggle(item.block) { prefs.expanded(home.toggleFolderShowAll(item.block.scope.key)) }
+                    is HomeItem.Group -> ShelfHeader(item.block.name, item.block.members.size, !item.block.collapsed) {
+                      prefs.groups(options.toggledGroupKeys.toggleGroup(item.block.collapseKey))
+                    }
                     is HomeItem.Thread -> {
                       val row = item.row
                       val menuOnPress = if (row.onHost) openMenu else null
@@ -304,8 +274,8 @@ fun HomeScreen(
                       if (item.slim) ThreadSlimRow(row, warm, openThread, touch, menuOnPress) else ThreadCardRow(row, warm, openThread, touch, menuOnPress)
                     }
                     is HomeItem.Shelf ->
-                      ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) {
-                        if (item.section == ThreadListSection.Settled && item.expanded) settledLimit.intValue = SETTLED_FIRST_PAGE
+                      ShelfHeader(item.section.name, item.count, item.expanded) {
+                        if (item.section == HomeSection.Settled && item.expanded) settledLimit.intValue = SETTLED_FIRST_PAGE
                         shelves.toggle(item.section.name)
                       }
                     is HomeItem.ShowMore ->
@@ -313,7 +283,7 @@ fun HomeScreen(
                         core.retryOlderSettled()
                         if (!item.failed) {
                           val loaded = list.section(ThreadListSection.Settled).size
-                          val base = if (filtering.computer == null) settledLimit.intValue else maxOf(loaded, settledLimit.intValue)
+                          val base = if (computer == null && home.selectedScope == null && options.disabledEnvironmentIds.isEmpty()) settledLimit.intValue else maxOf(loaded, settledLimit.intValue)
                           settledLimit.intValue = base + SETTLED_PAGE
                         }
                       }
@@ -342,13 +312,13 @@ fun HomeScreen(
                       shrink = shrink,
                     )
                   }
-                  ComposeButton(onNewThread)
+                  if (enabled.isNotEmpty()) ComposeButton(onNewThread)
                 }
               }
             }
           }
         }
-        if (shown && search.filters) Filters(search, core, environments)
+        if (shown) Filters(search, enabled, home, prefs)
         val opened = menu
         val openedRow = opened?.let { list.rowOf(it.ref) }
         if (opened != null && openedRow == null) LaunchedEffect(opened) { menu = null }
@@ -373,7 +343,7 @@ fun HomeScreen(
 
 /** The newest value while [shown], and the last one seen otherwise. */
 @Composable
-private fun <T> StateFlow<T>.valueWhile(shown: Boolean): T {
+internal fun <T> StateFlow<T>.valueWhile(shown: Boolean): T {
   val seen = remember(this) { Seen(value) }
   if (shown) seen.value = collectAsState().value
   return seen.value
@@ -435,7 +405,7 @@ private fun HomeEmpty(environments: List<EnvironmentModel>, onPair: () -> Unit, 
         FastButton("Pair again", ButtonTone.Primary, onClick = onPair)
       }
     environments.any { it.link == LinkStatus.Connecting } ->
-      EmptyState("Loading threads", "Loading projects and threads from the saved environment.", modifier)
+      SteppedShimmer("Loading threads", Fast.type.bodyMedium, modifier)
     environments.none { it.link == LinkStatus.Online } ->
       EmptyState("Environment unavailable", "The saved environment is offline. Check that it is running and reachable.", modifier)
     else -> EmptyState("No threads yet", "Create a task to start a new coding runtime in one of your connected projects.", modifier)

@@ -22,6 +22,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import dev.deepu.fast.app.home.rememberHomePrefs
+import dev.deepu.fast.app.ui.GroupedCard
+import dev.deepu.fast.app.ui.GroupedRow
+import dev.deepu.fast.app.ui.FastSwitch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.AppBar
@@ -44,6 +50,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: (address: String) -> Unit, onForgotten: () -> Unit) {
+  val prefs = rememberHomePrefs()
   val environments by core.environments.collectAsStateWithLifecycle()
   val allFacts by core.facts.collectAsStateWithLifecycle()
   val scope = rememberCoroutineScope()
@@ -55,7 +62,10 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     scope.launch {
       result = core.forget(environment)
       forgetting = false
-      if (result == ForgetResult.Forgotten) onForgotten()
+      if (result == ForgetResult.Forgotten) {
+        prefs.enable(environment, true)
+        onForgotten()
+      }
     }
   }
   val finish: () -> Unit = {
@@ -63,7 +73,10 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     scope.launch {
       if (core.finishForgetting()) result = ForgetResult.Forgotten
       forgetting = false
-      if (result == ForgetResult.Forgotten) onForgotten()
+      if (result == ForgetResult.Forgotten) {
+        prefs.enable(environment, true)
+        onForgotten()
+      }
     }
   }
   val model = environments.firstOrNull { it.id == environment }
@@ -90,6 +103,14 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val status = HostWords.status(model, host)
   SettingsPage(model.label, status.text, onBack) {
     item(key = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
+    item(key = "home") {
+      val enabled = environment.value !in prefs.options.disabledEnvironmentIds
+      GroupedCard(footer = HostWords.HIDDEN) {
+        GroupedRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = {
+          FastSwitch(enabled, { prefs.enable(environment, it) }, Modifier.semantics { contentDescription = HostWords.HOME })
+        })
+      }
+    }
     section("Name")
     item(key = "name") { NameBlock(core, model) }
     section("Addresses")
