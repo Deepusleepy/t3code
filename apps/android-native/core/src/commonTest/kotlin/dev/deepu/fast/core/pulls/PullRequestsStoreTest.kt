@@ -181,6 +181,97 @@ class PullRequestsStoreTest {
     assertTrue(store.state.value.rows().isEmpty())
   }
 
+  @Test fun projectDenialCancelsPrivateReadsOnRefreshAndContinuation() = runTest {
+    for (continuation in listOf(false, true)) {
+      val client = Client(laptop)
+      client.list = { _, _ -> listJson.replace("\"nextCursors\":{}", """"nextCursors":{"repo":"next"}""") }
+      var cancelled = false
+      client.activity = { try { awaitCancellation() } finally { cancelled = true } }
+      val store = store(client)
+      store.open()
+      runCurrent()
+      store.select(target)
+      runCurrent()
+      val selected = assertNotNull(store.state.value.selected)
+      assertEquals("a\nb", selected.detail?.body)
+      assertTrue(PullRequestSection.Activity in selected.loading)
+      val denied = """{"projectId":"p","reason":"forbidden","message":"denied"}"""
+      fun healthyProject(json: String) = json.replace("\"p\"", "\"healthy\"").replace("\"number\":7", "\"number\":8")
+      client.list = { _, _ -> healthyProject(listJson).replace("\"errors\":[]", """"errors":[$denied]""") }
+      if (continuation) store.more(mac) else store.refresh()
+      runCurrent()
+      assertNull(store.state.value.selected)
+      assertTrue(cancelled)
+      val healthy = store.state.value.rows().single().entry.ref
+      assertEquals(ProjectId("healthy"), healthy.projectId)
+      client.detail = healthyProject(detailJson)
+      store.select(healthy)
+      runCurrent()
+      assertEquals(healthy, store.state.value.selected?.detail?.entry?.ref)
+      store.close()
+    }
+  }
+
+  @Test fun otherComputersOtherProjectsAndTemporaryErrorsLeaveSelectionAlone() = runTest {
+    val client = Client(laptop, desktop)
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val detail = assertNotNull(store.state.value.selected?.detail)
+    val denied = """{"projectId":"p","reason":"forbidden","message":"denied"}"""
+    for (error in listOf("", denied.replace("\"p\"", "\"other\""), denied.replace("forbidden", "unavailable"))) {
+      client.list = { env, _ -> page(errors = if (env == msi) denied else error) }
+      store.refresh()
+      runCurrent()
+      assertEquals(detail, store.state.value.selected?.detail)
+    }
+  }
+
+  @Test fun emptyFinalRetryClearsOnlyContinuationErrors() = runTest {
+    val client = Client(laptop)
+    client.list = { _, _ -> page(1..1, "next", """{"projectId":"other","message":"offline"}""") }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    client.list = { _, _ -> page(cursor = "next", errors = """{"projectId":"p","message":"offline"}""") }
+    store.more(mac)
+    runCurrent()
+    assertTrue(store.state.value.rows().single().stale)
+    client.list = { _, _ -> page() }
+    store.more(mac)
+    runCurrent()
+    assertFalse(store.state.value.rows().single().stale)
+    assertEquals(ProjectId("other"), store.state.value.sources.single().page.errors.single().projectId)
+  }
+
+  @Test fun firstPageFileCapabilitySurvivesContinuationOnlyForThatSelection() = runTest {
+    val store = store(Client(laptop)) {
+      if (it.cursor == null) """{"patch":"","nextCursor":"next","withheldFilesReadable":true}"""
+      else """{"patch":"","omittedFileStats":[{"path":"large"}]}"""
+    }
+    store.open()
+    store.select(target)
+    store.files()
+    runCurrent()
+    store.files(cursor = "next")
+    runCurrent()
+    val diff = assertNotNull(store.state.value.selected?.diff)
+    assertTrue(diff.withheldFilesReadable)
+    assertEquals(setOf("large"), diff.withheldPaths)
+    store.select(target)
+    store.files(cursor = "next")
+    runCurrent()
+    assertFalse(assertNotNull(store.state.value.selected?.diff).withheldFilesReadable)
+  }
+
+  @Test fun omittedWorkflowApprovalCountIsNotAnExplicitZero() {
+    val detail = PullRequestCodec.detail(target, detailJson.replaceFirst("{", """{"workflowApprovalsRequired":2,"""))
+    val update = PullRequestChecks(PullRequestState.Open, emptyList())
+    assertEquals(2, detail.withChecks(update).checks.summary.actionRequired)
+    assertEquals(0, detail.withChecks(update.copy(workflowApprovalsRequired = 0)).checks.summary.actionRequired)
+  }
+
   @Test fun explicitPaginationAppendsOnlyDistinctRowsAndDoesNotLoopOnRepeatedCursors() = runTest {
     val client = Client(laptop)
     val store = store(client)

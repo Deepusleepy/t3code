@@ -217,6 +217,8 @@ class PullRequestsStore internal constructor(
         }
         ensureActive()
         if (!client.current(host.owner)) return@launch purge(env)
+        val selected = state.value.selected?.ref
+        if (selected?.environment == env && fresh.page.errors.any { it.projectId == selected.projectId && !it.mayRetain }) dismiss()
         val old = state.value.sources.find { it.environment == env }
         val page = when {
           previous != null -> previous.append(fresh.page)
@@ -265,7 +267,10 @@ class PullRequestsStore internal constructor(
     read(PullRequestSection.Files, {
       val transport = diff ?: throw ReadFailure(PullRequestProblem.Unsupported)
       PullRequestCodec.diff(transport.fetch(PullRequestDiffRequest(ref, cursor, path)))
-    }) { copy(diff = it) }
+    }) { page ->
+      val readable = page.withheldFilesReadable || ((cursor != null || path != null) && diff?.withheldFilesReadable == true)
+      copy(diff = page.copy(withheldFilesReadable = readable))
+    }
   }
 
   private fun <T> read(section: PullRequestSection, fetch: suspend (Owner) -> T, apply: PullRequestView.(T) -> PullRequestView) {
@@ -312,6 +317,7 @@ private fun PullRequestList.append(page: PullRequestList): PullRequestList {
   val denied = page.errors.filterNot { it.mayRetain }.mapTo(mutableSetOf()) { it.projectId }
   val combined = (page.entries + entries.filterNot { it.ref.projectId in denied }).newestEntries()
   val answered = page.entries.mapTo(mutableSetOf()) { it.ref.projectId }
+  if (!page.truncated && page.nextCursors.isEmpty() && page.errors.isEmpty()) answered += cursorErrors
   val remaining = if (nextCursors.isEmpty()) emptyList() else errors.filterNot { it.projectId in answered }
   val retry = page.truncated && page.errors.isNotEmpty()
   return page.copy(
@@ -319,6 +325,7 @@ private fun PullRequestList.append(page: PullRequestList): PullRequestList {
     viewers = viewers + page.viewers,
     providers = (page.providers + providers).distinctBy { it.host.lowercase() },
     errors = (page.errors + remaining).distinctBy { it.projectId },
+    cursorErrors = if (nextCursors.isEmpty()) emptySet() else (cursorErrors - answered) + page.errors.map { it.projectId },
     nextCursors = if (!retry && page.nextCursors == nextCursors) emptyMap() else page.nextCursors,
     truncated = page.truncated || combined.size > MAX_ROWS,
   )

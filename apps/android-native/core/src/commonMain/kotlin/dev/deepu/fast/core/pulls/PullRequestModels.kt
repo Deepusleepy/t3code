@@ -62,6 +62,7 @@ data class PullRequestList(
   val truncated: Boolean = false,
   val nextCursors: Map<String, String> = emptyMap(),
   val limit: Int = PAGE_SIZE,
+  internal val cursorErrors: Set<ProjectId> = emptySet(),
 ) {
   val hasMore get() = entries.size < MAX_ROWS && (nextCursors.isNotEmpty() || truncated && limit < MAX_ROWS)
 }
@@ -129,7 +130,8 @@ data class PullRequestDetail(
     val previous = checks.observedAt
     if (previous != null && update.observedAt != null && update.observedAt < previous) return this
     val state = if (!entry.open || update.state == PullRequestState.Open) entry.state else update.state
-    val latest = update.copy(state = state, observedAt = update.observedAt ?: previous)
+    val approvals = update.workflowApprovalsRequired ?: checks.workflowApprovalsRequired
+    val latest = update.copy(state = state, observedAt = update.observedAt ?: previous, workflowApprovalsRequired = approvals)
     return copy(entry = entry.copy(state = state, checksState = latest.summary.state), checks = latest)
   }
 }
