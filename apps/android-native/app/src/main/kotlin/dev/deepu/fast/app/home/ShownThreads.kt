@@ -91,7 +91,7 @@ internal fun ShellState.checkouts(host: EnvironmentId, scratchRoot: String?) = b
 }
 
 @Composable
-internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, shown: Boolean): HomeCatalog {
+internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, visible: List<EnvironmentModel>, shown: Boolean): HomeCatalog {
   val facts = core.facts.valueWhile(shown)
   val checkouts = ArrayList<List<ProjectCheckout>>(hosts.size)
   val memberships = ArrayList<Map<ThreadRef, NamedGroup>>(hosts.size)
@@ -99,7 +99,7 @@ internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, shown:
   for (host in hosts) {
     key(host.id) {
       val state = core.shell(host.id)?.valueWhile(shown)?.state
-      if (state == null && host.link == LinkStatus.Connecting) ready = false
+      if (state == null && host in visible && (host.link == LinkStatus.Connecting || host.link == LinkStatus.Online)) ready = false
       val shell = state ?: ShellState.Empty
       val root = facts[host.id]?.scratchRoot
       val projects = remember(shell.projects, root) { shell.checkouts(host.id, root) }

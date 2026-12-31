@@ -131,7 +131,33 @@ class HomeGroupingTest {
       .putInt("groups", 1).putString("folders", "invalid").apply()
     app.show()
     app.waitFor("All computers are hidden")
+    compose.onNodeWithContentDescription("New thread").assertDoesNotExist()
     compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
+  }
+
+  @Test
+  fun switchingDirectlyBetweenComputersKeepsTheSharedRepositoryAndScopesSearch() {
+    val core = hosts.start(compose.activity.filesDir)
+    app.waitForCore { core.threads.value.rows.size == 12 }
+    app.show(core = core)
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNodeWithText("Shared · 2 computers").performClick()
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    for ((computer, project) in listOf("Away" to "Shared", "Desk" to "Android app")) {
+      compose.onNode(hasText(computer) and hasAnyAncestor(isDialog())).performClick()
+      compose.onNode(hasText(project) and hasAnyAncestor(isDialog())).assertIsSelected()
+    }
+    compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
+    compose.onNodeWithContentDescription("Remove Desk filter").assertExists()
+    compose.onNodeWithContentDescription("Remove Android app filter").assertExists()
+    compose.onNodeWithText("Approval card layout").assertExists()
+    compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Search chats").performClick()
+    compose.onNode(hasSetTextAction()).performTextInput("approval")
+    val rpc = "orchestration.searchThreads"
+    app.waitFor { hosts.local.requestsFor(rpc).isNotEmpty() }
+    assertEquals("""["project-app"]""", hosts.local.requestsFor(rpc).single().payload["projectIds"].toString())
+    assertTrue(hosts.remote.requestsFor(rpc).isEmpty())
   }
 
   @Test

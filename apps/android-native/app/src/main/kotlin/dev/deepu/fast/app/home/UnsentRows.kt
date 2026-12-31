@@ -100,6 +100,7 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads, queue: LaunchQue
   val status = when {
     row.unsaved && state == UnsentState.Draft -> "Draft not saved on this phone"
     review -> "Not sent · Review before starting"
+    queued && row.draft in queue.preparing -> "Queued · Loading images"
     queued -> "Queued · Waiting for connection"
     else -> stateWords(state)
   }

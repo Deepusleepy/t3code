@@ -141,7 +141,7 @@ fun HomeScreen(
   }
   val computer = search.computer?.takeIf { id -> enabled.any { it.id == id } }
   val hosts = remember(enabled, computer) { enabled.filter { computer == null || it.id == computer } }
-  val catalog = rememberCatalog(core, environments, shown)
+  val catalog = rememberCatalog(core, environments, hosts, shown)
   val selection = remember(options, computer, search.projectKey, selectedThread, folderSendTimes) {
     options.copy(
       environmentId = computer,
@@ -160,9 +160,11 @@ fun HomeScreen(
   }
   val drafts = core.unsent.valueWhile(shown)
   val queue = rememberLaunchQueue()
-  val notStarted = remember(drafts, computer, options.disabledEnvironmentIds, search.projectKey, queue.loaded) {
-    if (search.projectKey != null || !queue.loaded) emptyList()
-    else drafts.filter { it.environment?.value !in options.disabledEnvironmentIds && (computer == null || it.environment == computer) }
+  val preparing = queue.preparing.toMap()
+  val notStarted = remember(drafts, preparing, computer, options.disabledEnvironmentIds, search.projectKey, queue.loaded) {
+    if (search.projectKey != null || !queue.loaded) return@remember emptyList()
+    val rows = if (preparing.isEmpty()) drafts else (drafts + preparing.values).distinctBy { it.draft }
+    rows.filter { it.environment?.value !in options.disabledEnvironmentIds && (computer == null || it.environment == computer) }
   }
   ResumeLaunches(core, queue, prefs)
   var menu by remember { mutableStateOf<OpenMenu?>(null) }
@@ -321,7 +323,7 @@ fun HomeScreen(
                       shrink = shrink,
                     )
                   }
-                  if (enabled.isNotEmpty()) ComposeButton(onNewThread)
+                  if (!prefs.loaded || enabled.isNotEmpty()) ComposeButton(onNewThread)
                 }
               }
             }

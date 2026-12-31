@@ -49,6 +49,7 @@ internal fun NewThreadModel.launchSignature(text: String, scratchRoot: String?):
 internal class LaunchQueue {
   private var store by mutableStateOf<SharedPreferences?>(null)
   val loaded get() = store != null
+  val preparing = mutableStateMapOf<String, UnsentThread>()
   var entries by mutableStateOf(emptyMap<String, String>())
     private set
 
@@ -103,6 +104,7 @@ internal fun ResumeLaunches(core: T3Core, queue: LaunchQueue, prefs: HomePrefs) 
         }
         val handle = core.newThread(draft)
         try {
+          if (StartBlocker.ImagesLoading in handle.model.value.blockers) queue.preparing[draft] = row
           val ready = withTimeoutOrNull(15_000) {
             handle.model.first { it.elsewhere || StartBlocker.ImagesLoading !in it.blockers }
           }
@@ -113,6 +115,7 @@ internal fun ResumeLaunches(core: T3Core, queue: LaunchQueue, prefs: HomePrefs) 
           }
           if (handle.model.value.phase.holdsDraft) queue.cancel(draft) else queue.enqueue(draft, REVIEW)
         } finally {
+          queue.preparing.remove(draft)
           handle.close()
         }
       }

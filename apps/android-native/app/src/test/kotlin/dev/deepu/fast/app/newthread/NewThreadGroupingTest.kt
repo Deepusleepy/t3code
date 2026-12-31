@@ -108,6 +108,19 @@ class NewThreadGroupingTest {
   }
 
   @Test
+  fun unqueueWhileTheWorkerHasTheDraftOpenStopsDelivery() {
+    val delivery = queueRetry()
+    delivery.reconnect(restored = true, loading = true)
+    app.waitFor { delivery.opens == 2 }
+    compose.runOnUiThread { delivery.unsent.value = emptyList() }
+    compose.waitForIdle()
+    compose.onNodeWithText("Unqueue").performClick()
+    compose.runOnUiThread { delivery.model.value = delivery.model.value.copy(blockers = emptySet()) }
+    app.waitFor { delivery.closes > 0 }
+    assertEquals(0, delivery.starts)
+  }
+
+  @Test
   fun hidingWhileImagesLoadPausesDeliveryUntilReenabled() {
     val delivery = queueRetry()
     delivery.reconnect(restored = true, loading = true)

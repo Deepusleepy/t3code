@@ -177,10 +177,7 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
         Option("All computers", search.computer == null) { search.computer = null }
       }
       items(hosts, key = { "host:${it.id.value}" }, contentType = { "host" }) { host ->
-        Option(host.label, search.computer == host.id) {
-          if (home.selectedScope?.members?.none { it.environmentId == host.id } == true) search.projectKey = null
-          search.computer = host.id
-        }
+        Option(host.label, search.computer == host.id) { search.computer = host.id }
       }
       item(key = "project-header", contentType = "project-header") {
         DividerHeader("Project")
