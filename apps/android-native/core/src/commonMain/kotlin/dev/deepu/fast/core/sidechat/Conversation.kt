@@ -102,8 +102,12 @@ data class Conversation(
   }
 
   fun remove(id: ThreadId): Conversation {
-    if (chats.none { it.id == id }) return this
-    return copy(chats = chats.filterNot { it.id == id }, open = open?.takeUnless { it == id })
+    if (pending?.target != id && chats.none { it.id == id }) return this
+    return copy(
+      chats = chats.filterNot { it.id == id },
+      open = open?.takeUnless { it == id },
+      pending = pending?.takeUnless { it.target == id },
+    )
   }
 
   fun select(id: ThreadId?): Conversation {
@@ -116,9 +120,25 @@ sealed interface StopTarget {
   val threadId: ThreadId
   val subagentId: String
 
-  data class Agent(override val threadId: ThreadId, override val subagentId: String, val runId: RunId) : StopTarget {
-    fun stop(commandId: String) =
-      dispatch("subagent.stop", commandId, """${fields()},"runId":${id(runId.value)}""")
+  data class Agent(
+    override val threadId: ThreadId,
+    override val subagentId: String,
+    val runId: RunId?,
+    val appOwnedChild: ThreadId?,
+  ) : StopTarget {
+    init {
+      require(appOwnedChild != threadId && (runId != null || appOwnedChild != null))
+    }
+
+    fun stop(commandId: String) = buildList {
+      if (runId != null) {
+        val taskId = if (appOwnedChild == null) commandId else "$commandId:parent"
+        add(dispatch("subagent.stop", taskId, """${fields()},"runId":${id(runId.value)}"""))
+      }
+      if (appOwnedChild != null) {
+        add(dispatch("thread.stop", commandId, """"threadId":${id(appOwnedChild.value)}"""))
+      }
+    }
   }
 
   data class Workflow(override val threadId: ThreadId, override val subagentId: String) : StopTarget {

@@ -4,12 +4,16 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicSecureTextField
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -19,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.*
+import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.sidechat.*
 import java.io.File
 import kotlin.test.*
@@ -45,7 +50,7 @@ class ConversationToolsTest {
   private val reply = AssistantMessage(parent, MessageId("msg"), "Keep the cache local to each host.")
   private val citation = reply.cite(0, reply.text.length)
   private val request = SecretRequest(parent.threadId, ItemId("item"), "Access token",
-    "Read the build logs for this project.", SecretStatus.Pending)
+    "Read the build logs for this project.", SecretStatus.Pending, Visibility.Local)
 
   @Test fun secretIsPrivateEvenWhenRevealedAndNeverSurvivesASendFailure() {
     var attempts = 0
@@ -53,7 +58,7 @@ class ConversationToolsTest {
     lateinit var borrowed: CharArray
     compose.setContent {
       FastThemeProvider {
-        SecretRequestSheet(request, { _, payload ->
+        SecretRequestSheet(parent.environmentId, request, { _, payload ->
           borrowed = payload
           if (++attempts == 1) error("Transport failure")
         }) { dismissed = true }
@@ -66,6 +71,10 @@ class ConversationToolsTest {
     compose.onNodeWithText("Hide").assertIsDisplayed()
     val config = field.fetchSemanticsNode().config
     assertTrue(SemanticsProperties.Password in config)
+    assertTrue(config[SemanticsProperties.IsEditable])
+    assertTrue(SemanticsActions.RequestFocus in config && SemanticsActions.OnImeAction in config)
+    assertEquals("•".repeat("sample-private".length), config[SemanticsProperties.EditableText].text)
+    assertEquals(config[SemanticsProperties.EditableText], config[SemanticsProperties.InputText])
     assertFalse(config.toString().contains("sample-private"))
     assertTrue(ShadowDialog.getLatestDialog().window!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
     compose.onNodeWithText("Submit").performClick()
@@ -73,6 +82,8 @@ class ConversationToolsTest {
     assertTrue(borrowed.all { it == '\u0000' })
     compose.onNodeWithText("Show").assertIsDisplayed()
     assertFalse(dismissed)
+    compose.onNodeWithText("Couldn’t send the answer. Try again.")
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
     field.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("replacement")) }
     compose.onNodeWithText("Submit").performClick()
     compose.onNodeWithText("Submit").assertDoesNotExist()
@@ -80,12 +91,70 @@ class ConversationToolsTest {
     assertTrue(dismissed && borrowed.all { it == '\u0000' })
   }
 
+  @Test fun identicalRequestsNeverCarryValuesToAnotherHost() {
+    var environment by mutableStateOf(parent.environmentId)
+    var item by mutableStateOf(request)
+    var transport by mutableStateOf(SecretTransport { _, _ -> fail("First host") })
+    compose.setContent {
+      FastThemeProvider { SecretRequestSheet(environment, item, transport) {} }
+    }
+    val field = compose.onNodeWithContentDescription("Access token")
+    field.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("private")) }
+    compose.onNodeWithText("Show").performClick()
+    compose.onNodeWithText("Submit").assertIsEnabled()
+    compose.runOnIdle { environment = EnvironmentId("other") }
+    compose.onNodeWithText("Submit").assertIsNotEnabled()
+    compose.onNodeWithText("Show").assertIsDisplayed()
+    field.performTextInput("other value")
+    compose.onNodeWithText("Submit").assertIsEnabled()
+    compose.runOnIdle { transport = SecretTransport { _, _ -> fail("Second host") } }
+    compose.onNodeWithText("Submit").assertIsNotEnabled()
+    compose.onNodeWithText("Show").assertIsDisplayed()
+    compose.runOnIdle { item = request.copy(visibility = Visibility.Inherited) }
+    compose.onNodeWithText("Submit").assertDoesNotExist()
+  }
+
+  @OptIn(ExperimentalFoundationApi::class)
+  @Test fun clearingAnAlreadyEmptySecretAlsoErasesItsEditHistory() {
+    val entry = TextFieldState()
+    compose.setContent { BasicSecureTextField(entry) }
+    val field = compose.onNode(hasSetTextAction())
+    field.performTextInput("private")
+    field.performTextClearance()
+    compose.runOnIdle {
+      assertTrue(entry.text.isEmpty() && entry.undoState.canUndo)
+      entry.clearEntry()
+      assertFalse(entry.undoState.canUndo || entry.undoState.canRedo)
+      entry.undoState.undo()
+      assertTrue(entry.text.isEmpty())
+    }
+  }
+
+  @Test fun plainFieldsAreReadableAndBothKindsClearOnFailure() {
+    val mixed = request.copy(fields = listOf(SecretField("user", "User", secret = false), SecretField("key", "Key")))
+    compose.setContent {
+      FastThemeProvider { SecretRequestSheet(parent.environmentId, mixed, { _, _ -> error("Offline") }) {} }
+    }
+    val user = compose.onNodeWithContentDescription("User")
+    val key = compose.onNodeWithContentDescription("Key")
+    user.performTextInput("account")
+    val config = user.fetchSemanticsNode().config
+    assertFalse(SemanticsProperties.Password in config)
+    assertEquals("account", config[SemanticsProperties.EditableText].text)
+    key.performTextInput("sensitive")
+    compose.onNodeWithText("Submit").performClick()
+    compose.onNodeWithText("Submit").assertIsNotEnabled()
+    for (field in listOf(user, key)) {
+      assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+    }
+  }
+
   @Test fun dismissDoesNotDeclineOrCarryInputIntoAnotherRequest() {
     var item by mutableStateOf(request)
     var action: String? = null
     compose.setContent {
       FastThemeProvider {
-        SecretRequestSheet(item, { _, payload ->
+        SecretRequestSheet(parent.environmentId, item, { _, payload ->
           val response = Json.parseToJsonElement(payload.concatToString()).jsonObject.getValue("answer").jsonObject
           action = response.getValue("type").jsonPrimitive.content
           assertEquals(setOf("type"), response.keys)
@@ -139,13 +208,24 @@ class ConversationToolsTest {
     assertEquals(chat.id, state.open)
     compose.onNodeWithText("Main chat").assertWidthIsAtLeast(80.dp).performClick()
     assertNull(state.open)
-    compose.onNodeWithContentDescription("Jump to quoted reply").assertHeightIsAtLeast(48.dp).performClick()
+    compose.onNodeWithContentDescription("Jump to quoted reply: ${citation.text}").assertHeightIsAtLeast(48.dp).performClick()
     assertEquals(CitationJump(0, reply.text.indices), jump)
     compose.onNodeWithText("Resume at reset").performClick()
     compose.onNodeWithText("Cancel auto-resume").performClick()
     compose.runOnIdle { time++ }
     compose.onNodeWithText("Resume now").performClick()
     assertTrue(recovery.autoResume)
+  }
+
+  @Test fun citationPreviewIsBoundedForBothTextAndComment() {
+    val long = "x".repeat(118) + "🔑" + "y".repeat(7880)
+    var quote by mutableStateOf(citation.copy(text = long))
+    compose.setContent { FastThemeProvider { CitationPill(quote, {}) } }
+    val preview = "x".repeat(118) + "…"
+    compose.onNodeWithContentDescription("Jump to quoted reply: $preview").assertTextEquals("“$preview”")
+    compose.runOnIdle { quote = quote.copy(comment = "Note\n" + long.take(200)) }
+    val note = "Note " + "x".repeat(114) + "…"
+    compose.onNodeWithContentDescription("Jump to quoted reply: $note").assertTextEquals("“$note”")
   }
 
   @Test fun contrastAndLayoutsInBothThemes() {
@@ -166,7 +246,7 @@ class ConversationToolsTest {
           RateLimitBanner(limit, 0L, {})
         }
         when (sheet) {
-          "secret" -> SecretRequestSheet(request, { _, _ -> }) {}
+          "secret" -> SecretRequestSheet(parent.environmentId, request, { _, _ -> }) {}
           "side" -> SideChatSheet({}, {})
           "fork" -> ForkThreadSheet(ForkPoint.Reply(run), reply.text, {}, {})
         }

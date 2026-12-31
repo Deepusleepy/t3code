@@ -2,6 +2,7 @@ package dev.deepu.fast.core.sidechat
 
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter.quote
 
@@ -25,11 +26,13 @@ data class SecretRequest(
   val label: String,
   val reason: String,
   val status: SecretStatus,
+  val visibility: Visibility,
   val file: Boolean = false,
   val url: String? = null,
   val placeholder: String? = null,
   val fields: List<SecretField>? = null,
 ) {
+  val answerable = status == SecretStatus.Pending && visibility == Visibility.Local
   val inputs = fields ?: listOf(SecretField("", label, placeholder))
 
   init {
@@ -39,11 +42,11 @@ data class SecretRequest(
   }
 
   fun canSubmit(hasValue: (Int) -> Boolean): Boolean =
-    status == SecretStatus.Pending && inputs.indices.all { inputs[it].optional || hasValue(it) } &&
+    answerable && inputs.indices.all { inputs[it].optional || hasValue(it) } &&
       inputs.indices.any(hasValue)
 
   fun decline(transport: SecretTransport) {
-    check(status == SecretStatus.Pending)
+    check(answerable)
     val answer = """$header{"type":"decline"}}"""
     send(answer.length, transport) { answer.toCharArray(it) }
   }
@@ -97,7 +100,7 @@ data class SecretRequest(
   }
 }
 
-fun decodeSecretRequest(json: String): SecretRequest = with(JsonReader(json)) {
+fun decodeSecretRequest(json: String, visibility: Visibility): SecretRequest = with(JsonReader(json)) {
   var thread: String? = null
   var item: String? = null
   var label: String? = null
@@ -140,7 +143,7 @@ fun decodeSecretRequest(json: String): SecretRequest = with(JsonReader(json)) {
   require(type == "secret_request")
   SecretRequest(
     ThreadId(requireNotNull(thread)), ItemId(requireNotNull(item)), requireNotNull(label),
-    requireNotNull(reason), requireNotNull(status), file, url, placeholder, fields,
+    requireNotNull(reason), requireNotNull(status), visibility, file, url, placeholder, fields,
   )
 }
 

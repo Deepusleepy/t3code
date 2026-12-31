@@ -5,6 +5,7 @@ import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.testing.shellValues
 import kotlinx.serialization.json.*
@@ -17,7 +18,7 @@ class ConversationTest {
   private val card = """{"type":"secret_request","threadId":"thread","id":"item","secretStatus":"pending","label":"Key","reason":"Connect","delivery":"file","extra":{}}"""
 
   @Test fun singleValueUsesOnlyTheSecretEndpointAndWipesBothBuffers() {
-    val request = decodeSecretRequest(card)
+    val request = decodeSecretRequest(card, Visibility.Local)
     assertTrue(request.file)
     val input = " a\n\"🔑 ".toCharArray()
     lateinit var wire: CharArray
@@ -35,7 +36,7 @@ class ConversationTest {
 
   @Test fun multiValueOmitsBlankOptionalFieldsAndWipesOnFailure() {
     val fields = """[{"name":"user","label":"Email","secret":false},{"name":"token","label":"Token"},{"name":"otp","label":"OTP","optional":true}]"""
-    val request = decodeSecretRequest(card.dropLast(1) + ""","fields":$fields}""")
+    val request = decodeSecretRequest(card.dropLast(1) + ""","fields":$fields}""", Visibility.Local)
     assertFalse(request.inputs.first().secret)
     val input = listOf(" user ", "key", "  ").map { it.toCharArray() }
     lateinit var wire: CharArray
@@ -52,16 +53,18 @@ class ConversationTest {
     assertTrue(missing.all { it.cleared() })
   }
 
-  @Test fun staleRequestsCannotBeAnswered() {
-    for (status in listOf("saved", "declined", "cancelled")) {
-      val request = decodeSecretRequest(card.replace("pending", status))
+  @Test fun onlyLocalPendingRequestsCanBeAnswered() {
+    val nonLocal = listOf(Visibility.Inherited, Visibility.Synthetic, Visibility.Unknown)
+    val ended = listOf("saved", "declined", "cancelled").map { decodeSecretRequest(card.replace("pending", it), Visibility.Local) }
+    for (request in ended + nonLocal.map { decodeSecretRequest(card, it) }) {
+      assertFalse(request.canSubmit { true })
       val input = "private".toCharArray()
       assertFailsWith<IllegalArgumentException> { request.submit(listOf(input)) { _, _ -> fail() } }
       assertTrue(input.cleared())
       assertFailsWith<IllegalStateException> { request.decline { _, _ -> fail() } }
     }
-    assertFails { decodeSecretRequest(card.replace("secret_request", "link_request")) }
-    assertFails { decodeSecretRequest(card.replace("pending", "unknown")) }
+    assertFails { decodeSecretRequest(card.replace("secret_request", "link_request"), Visibility.Local) }
+    assertFails { decodeSecretRequest(card.replace("pending", "unknown"), Visibility.Local) }
   }
 
   @Test fun forkChoosesTheRequestedReplyWithoutOpeningASideChat() {
@@ -110,8 +113,35 @@ class ConversationTest {
     assertEquals(empty, open.update(env, child.copy(archivedAt = Timestamp(1))))
   }
 
+  @Test fun removalBeforeForkConfirmationCannotReopenTheChild() {
+    val shell = shellValues("shell/two-projects-same-titles").first() as ShellStreamValue.Snapshot
+    val child = shell.threads["t1"]!!.copy(
+      id = target, lineage = Lineage(parent.threadId, parent.threadId, LineageKind.SideChat),
+    )
+    val other = SideChat(parent, ThreadId("other"), "Keep open")
+    val initial = Conversation(parent, listOf(other), other.id)
+    val pending = initial.begin(ThreadFork("cmd", parent, target, sideChat = true))
+    for (state in listOf(pending, pending.update(parent.environmentId, child))) {
+      for (removed in listOf(child.copy(archivedAt = Timestamp(1)), child.copy(deletedAt = Timestamp(1)))) {
+        val after = state.update(parent.environmentId, removed)
+        assertEquals(initial, after.complete("cmd", true))
+      }
+    }
+  }
+
+  @Test fun boundAgentAlsoStopsTheChildWithoutPassingTheParentRun() {
+    val agent = StopTarget.Agent(parent.threadId, "agent", run, appOwnedChild = target)
+    val calls = agent.stop("child-cmd")
+    assertEquals(2, calls.size)
+    assertTrue(calls.all { it.method == CommandWire.DISPATCH })
+    assertEquals(calls.last().payload, agent.copy(runId = null).stop("child-cmd").single().payload)
+    assertFails { agent.copy(appOwnedChild = parent.threadId) }
+    assertJson("""{"type":"subagent.stop","commandId":"child-cmd:parent","threadId":"thread","runId":"run","subagentId":"agent"}""", calls.first().payload)
+    assertJson("""{"type":"thread.stop","commandId":"child-cmd","threadId":"child"}""", calls.last().payload)
+  }
+
   @Test fun stoppingOnlyTheNamedAgentOrWorkflowNeverInterruptsTheParent() {
-    val stop = StopTarget.Agent(parent.threadId, "agent", run).stop("cmd")
+    val stop = StopTarget.Agent(parent.threadId, "agent", run, appOwnedChild = null).stop("cmd").single()
     assertEquals("orchestration.dispatchCommand", stop.method)
     assertJson("""{"type":"subagent.stop","commandId":"cmd","threadId":"thread","runId":"run","subagentId":"agent"}""", stop.payload)
     val workflow = StopTarget.Workflow(parent.threadId, "flow").stop()

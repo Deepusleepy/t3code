@@ -92,7 +92,9 @@ fun ForkThreadSheet(point: ForkPoint, preview: String, onDismiss: () -> Unit, on
 @Composable
 fun RateLimitBanner(limit: RateLimit, nowMs: Long, onChange: (RateLimit) -> Unit, modifier: Modifier = Modifier, busy: Boolean = false) {
   val action = limit.action(nowMs)
-  val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(limit.resetMs))
+  val time = remember(limit.resetMs) {
+    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(limit.resetMs))
+  }
   val detail = when (action) {
     ResumeAction.Cancel -> if (nowMs < limit.resetMs) "Resumes at $time." else "Waiting to resume."
     ResumeAction.Now -> "The limit reset at $time."
@@ -115,8 +117,13 @@ fun RateLimitBanner(limit: RateLimit, nowMs: Long, onChange: (RateLimit) -> Unit
 
 @Composable
 fun CitationPill(citation: Citation, onJump: (Citation) -> Unit, modifier: Modifier = Modifier) {
-  val label = (citation.comment?.takeIf { it.isNotBlank() } ?: citation.text).trim().replace('\n', ' ')
-  ToolChip("“$label”", Glyphs.ArrowBackUp, { onJump(citation) }, modifier.semantics { contentDescription = "Jump to quoted reply" })
+  val preview = remember(citation.comment, citation.text) {
+    val text = (citation.comment?.takeIf { it.isNotBlank() } ?: citation.text).trim()
+    val excerpt = if (text.length <= 120) text else text.take(119).dropLastWhile { it.isHighSurrogate() } + "…"
+    excerpt.replace('\n', ' ').replace('\r', ' ')
+  }
+  ToolChip("“$preview”", Glyphs.ArrowBackUp, { onJump(citation) },
+    modifier.semantics { contentDescription = "Jump to quoted reply: $preview" })
 }
 
 @Composable
