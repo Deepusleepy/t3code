@@ -52,6 +52,31 @@ class WidgetSnapshotStoreTest {
 
   @Test
   @Config(application = FastApp::class)
+  fun disablingCancelsObservationImmediatelyAndRepinningStartsOneNewJob() {
+    val context = RuntimeEnvironment.getApplication() as FastApp
+    val manager = shadowOf(AppWidgetManager.getInstance(context))
+    val provider = ComponentName(context, FastWidgetProvider::class.java)
+    manager.bindAppWidgetId(1, provider)
+    WidgetSnapshotStore.observeIfPinned(context)
+    val first = checkNotNull(context.widgetObserver)
+    assertTrue(first.isActive)
+
+    manager.bindAppWidgetId(1, ComponentName(context, "Removed"))
+    FastWidgetProvider().onDisabled(context)
+    assertTrue(first.isCancelled)
+    assertNull(context.widgetObserver)
+
+    manager.bindAppWidgetId(2, provider)
+    WidgetSnapshotStore.observeIfPinned(context)
+    val restarted = checkNotNull(context.widgetObserver)
+    assertNotSame(first, restarted)
+    assertTrue(restarted.isActive)
+    WidgetSnapshotStore.observeIfPinned(context)
+    assertSame(restarted, context.widgetObserver)
+  }
+
+  @Test
+  @Config(application = FastApp::class)
   fun removingTheLastWidgetStopsObservationAndReinstallingStartsOneNewJob() {
     val app = RuntimeEnvironment.getApplication() as FastApp
     val manager = AppWidgetManager.getInstance(app)

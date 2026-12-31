@@ -28,6 +28,11 @@ internal object WidgetSnapshotStore {
     app.observeWidgets(AppWidgetManager.getInstance(app).ids(app).isNotEmpty())
   }
 
+  @Synchronized
+  fun stopObserving(context: Context) {
+    (context.applicationContext as? FastApp)?.observeWidgets(false)
+  }
+
   suspend fun observe(app: FastApp) {
     app.core.startup.first { it is Startup.Ready }
     app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
@@ -38,7 +43,7 @@ internal object WidgetSnapshotStore {
     val manager = AppWidgetManager.getInstance(context)
     val ids = manager.ids(context)
     if (ids.isEmpty()) {
-      (context.applicationContext as? FastApp)?.observeWidgets(false)
+      stopObserving(context)
       return
     }
     val summary = build()
