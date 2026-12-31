@@ -39,6 +39,8 @@ import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.FollowUp
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.pulls.PullRequestDiffTransport
+import dev.deepu.fast.core.pulls.PullRequestsStore
 import dev.deepu.fast.core.setup.SetupProgress
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +60,8 @@ interface T3Core {
   fun shell(environment: EnvironmentId): StateFlow<ShellView>?
 
   fun tools(environment: EnvironmentId): HostTools
+
+  fun pullRequests(scope: CoroutineScope, diff: PullRequestDiffTransport? = null): PullRequestsStore
 
   val followUp: StateFlow<FollowUp>
 

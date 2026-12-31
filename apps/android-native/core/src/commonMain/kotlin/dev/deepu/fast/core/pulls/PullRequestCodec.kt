@@ -37,6 +37,13 @@ internal fun JsonReader.id(): String = readString().also {
   if (it.isBlank() || it.length > 4096) fail("invalid identifier")
 }
 
+private fun JsonReader.optionalId() = if (readNull()) null else id()
+
+private fun JsonReader.observation(): Double {
+  if (!isNumber()) fail("invalid observation time")
+  return readRaw().toDoubleOrNull()?.takeIf { it.isFinite() } ?: fail("invalid observation time")
+}
+
 private fun JsonReader.positive() = readIndex().also { if (it == 0) fail("expected a positive integer") }
 
 private fun JsonReader.strings(): Map<String, String> {
@@ -130,7 +137,7 @@ private fun JsonReader.check(): PullRequestCheck {
         "neutral" -> CheckStatus.Neutral
         else -> CheckStatus.Unknown
       }
-      "attemptId" -> attempt = id()
+      "attemptId" -> attempt = optionalId()
       "description" -> description = readStringOrNull()
       "url" -> url = readStringOrNull()
       "required" -> required = readBoolean()
@@ -194,7 +201,8 @@ private class Details {
   var body: String? = null
   var headSha: String? = null
   var changedFiles = 0
-  var checks = emptyList<PullRequestCheck>()
+  var checks: List<PullRequestCheck>? = null
+  var observedAt: Double? = null
   var approvals: Int? = null
   var blocks: Boolean? = null
   var reviewers = emptyList<PullRequestActor>()
@@ -239,8 +247,9 @@ private fun JsonReader.entry(env: EnvironmentId, target: PullRequestRef? = null,
       "rebaseRequired" -> rebase = readBoolean()
       "labels" -> labels = items(256) { label() }
       "visibility" -> visibility = readString()
+      "observedAt" -> if (details != null) details.observedAt = observation() else skipValue()
       "body" -> if (details != null) details.body = readString() else skipValue()
-      "headSha" -> if (details != null) details.headSha = id() else skipValue()
+      "headSha" -> if (details != null) details.headSha = optionalId() else skipValue()
       "changedFiles" -> if (details != null) details.changedFiles = readIndex() else skipValue()
       "checks" -> if (details != null) details.checks = items(2048) { check() } else skipValue()
       "workflowApprovalsRequired" -> if (details != null) details.approvals = readIndex() else skipValue()
@@ -315,7 +324,7 @@ private fun JsonReader.conversation(): PullRequestReviewThread {
       "isOutdated" -> outdated = readBoolean()
       "comments" -> comments = items(2048) { comment(true) }
       "commentCount" -> count = readIndex()
-      "nextCommentsCursor" -> next = id()
+      "nextCommentsCursor" -> next = optionalId()
       else -> skipValue()
     }
   }
@@ -356,14 +365,30 @@ private fun JsonReader.snapshot(): PullRequestSnapshot {
 object PullRequestCodec {
   fun list(environment: EnvironmentId, text: String) = decodePulls(text) {
     var entries: List<PullRequestEntry>? = null
-    var providers = emptyList<PullRequestProvider>()
-    var errors = emptyList<PullRequestError>()
-    var truncated = false
-    var viewers = emptyMap<String, String>()
-    var cursors = emptyMap<String, String>()
+    var providers: List<PullRequestProvider>? = null
+    var errors: List<PullRequestError>? = null
+    var truncated: Boolean? = null
+    var viewers: Map<String, String>? = null
+    var cursors: Map<String, String>? = null
+    var clipped = false
     fields {
       when (it) {
-        "entries" -> entries = items(MAX_ROWS) { entry(environment) }
+        "entries" -> {
+          beginArray()
+          val rows = mutableListOf<PullRequestEntry>()
+          fun trim() {
+            val newest = rows.newestEntries()
+            if (newest.size > MAX_ROWS) clipped = true
+            rows.clear()
+            rows.addAll(newest.take(MAX_ROWS))
+          }
+          while (nextElement()) {
+            rows.add(entry(environment))
+            if (rows.size == MAX_ROWS * 2) trim()
+          }
+          trim()
+          entries = rows
+        }
         "viewers" -> viewers = strings().mapKeys { (host, _) -> host.lowercase() }
         "providers" -> providers = items(1000) { provider() }
         "errors" -> errors = items(1000) { projectError() }
@@ -372,13 +397,20 @@ object PullRequestCodec {
         else -> skipValue()
       }
     }
-    PullRequestList(entries ?: fail("missing entries"), viewers, providers, errors, truncated, cursors)
+    PullRequestList(
+      entries ?: fail("missing entries"),
+      viewers ?: fail("missing viewers"),
+      providers ?: fail("missing providers"),
+      errors ?: fail("missing errors"),
+      (truncated ?: fail("missing truncated")) || clipped,
+      cursors ?: fail("missing cursors"),
+    )
   }
 
   fun detail(ref: PullRequestRef, text: String) = decodePulls(text) {
     val details = Details()
     val entry = entry(ref.environment, ref, details)
-    val checks = PullRequestChecks(entry.state, details.checks, details.approvals)
+    val checks = PullRequestChecks(entry.state, details.checks ?: fail("missing checks"), details.approvals, details.observedAt)
     PullRequestDetail(
       entry.copy(checksState = checks.summary.state), details.body ?: fail("missing body"), details.headSha,
       details.changedFiles, checks, details.blocks, details.reviewers, details.diff,
@@ -390,26 +422,28 @@ object PullRequestCodec {
     var status: PullRequestState? = null
     var checks: List<PullRequestCheck>? = null
     var approvals: Int? = null
+    var observedAt: Double? = null
     fields {
       when (it) {
+        "observedAt" -> observedAt = observation()
         "state" -> status = state()
         "checks" -> checks = items(2048) { check() }
         "workflowApprovalsRequired" -> approvals = readIndex()
         else -> skipValue()
       }
     }
-    PullRequestChecks(status ?: fail("missing state"), checks ?: fail("missing checks"), approvals)
+    PullRequestChecks(status ?: fail("missing state"), checks ?: fail("missing checks"), approvals, observedAt)
   }
 
   fun activity(text: String) = decodePulls(text) {
     var comments: List<PullRequestComment>? = null
     var count: Int? = null
-    var truncated = false
-    var review = emptyList<PullRequestReviewThread>()
+    var truncated: Boolean? = null
+    var review: List<PullRequestReviewThread>? = null
     var overview = emptyList<PullRequestReviewThread>()
     var reviewsTruncated = false
     var approvers: List<PullRequestActor>? = null
-    var newest = Timestamp.None
+    var newest: Timestamp? = null
     fields {
       when (it) {
         "comments" -> comments = items(4096) { comment(false) }
@@ -420,16 +454,23 @@ object PullRequestCodec {
         "reviewThreadsTruncated" -> reviewsTruncated = readBoolean()
         "currentApprovers" -> approvers = items(512) { actor() }
         "commits" -> {
+          var latest = Timestamp.None
           beginArray()
           while (nextElement()) fields { key ->
-            if (key == "committedDate") newest = maxOf(newest, readTimestamp()) else skipValue()
+            if (key == "committedDate") latest = maxOf(latest, readTimestamp()) else skipValue()
           }
+          newest = latest
         }
         else -> skipValue()
       }
     }
-    val loaded = comments ?: fail("missing comments")
-    PullRequestActivity(loaded, count ?: loaded.size, truncated, review, overview, reviewsTruncated, approvers, newest)
+    PullRequestActivity(
+      comments ?: fail("missing comments"),
+      count ?: fail("missing comment count"),
+      truncated ?: fail("missing comments truncation"),
+      review ?: fail("missing review threads"),
+      overview, reviewsTruncated, approvers, newest ?: fail("missing commits"),
+    )
   }
 
   fun linkedThreads(environment: EnvironmentId, text: String) = decodePulls(text) {

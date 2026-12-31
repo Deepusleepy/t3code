@@ -89,7 +89,7 @@ data class CheckSummary(
   val state get() = when {
     failed > 0 -> ChecksState.Failing
     pending + actionRequired + unreported > 0 -> ChecksState.Pending
-    total == 0 || incomplete -> null
+    passed == 0 || incomplete -> null
     else -> ChecksState.Passing
   }
 }
@@ -98,6 +98,7 @@ data class PullRequestChecks(
   val state: PullRequestState,
   val checks: List<PullRequestCheck>,
   val workflowApprovalsRequired: Int? = null,
+  val observedAt: Double? = null,
 ) {
   val summary: CheckSummary
     get() {
@@ -123,7 +124,15 @@ data class PullRequestDetail(
   val unresolvedThreadsBlockMerge: Boolean?,
   val reviewers: List<PullRequestActor>,
   val supportsDiff: Boolean,
-)
+) {
+  internal fun withChecks(update: PullRequestChecks): PullRequestDetail {
+    val previous = checks.observedAt
+    if (previous != null && update.observedAt != null && update.observedAt < previous) return this
+    val state = if (!entry.open || update.state == PullRequestState.Open) entry.state else update.state
+    val latest = update.copy(state = state, observedAt = update.observedAt ?: previous)
+    return copy(entry = entry.copy(state = state, checksState = latest.summary.state), checks = latest)
+  }
+}
 
 data class PullRequestComment(
   val id: String,
@@ -186,7 +195,13 @@ data class PullRequestActivity(
   }
 }
 
-data class PullRequestDiff(val files: List<ChangeFile>, val truncated: Boolean, val nextCursor: String?, val withheldFilesReadable: Boolean)
+data class PullRequestDiff(
+  val files: List<ChangeFile>,
+  val truncated: Boolean,
+  val nextCursor: String?,
+  val withheldFilesReadable: Boolean,
+  val withheldPaths: Set<String>,
+)
 
 data class LinkedThread(val ref: ThreadRef, val projectId: ProjectId, val title: String, val archivedAt: Timestamp, val settled: Boolean)
 

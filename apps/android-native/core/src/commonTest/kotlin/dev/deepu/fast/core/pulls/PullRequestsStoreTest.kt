@@ -17,17 +17,20 @@ class PullRequestsStoreTest {
     override val hosts = MutableStateFlow(initial.toList())
     val calls = mutableListOf<Pair<EnvironmentId, String>>()
     var list: suspend (EnvironmentId, String) -> String = { _, _ -> listJson }
-    var activity: suspend () -> String = { """{"comments":[],"reviewThreads":[]}""" }
-    override fun current(owner: Owner) = hosts.value.any { it.owner == owner }
+    var detail = detailJson
+    var checks = """{"state":"open","checks":[{"name":"test","status":"success"}]}"""
+    var current = true
+    var activity: suspend () -> String = { """{"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]}""" }
+    override fun current(owner: Owner) = current && hosts.value.any { it.owner == owner }
     override fun projects(owner: Owner) = emptyMap<ProjectId, String>()
     override suspend fun request(owner: Owner, tag: String, payload: String): String {
       calls += owner.env to tag
       return when (tag) {
         "pullRequests.list" -> list(owner.env, payload)
         "pullRequests.invalidate" -> "null"
-        "pullRequests.detail" -> detailJson
+        "pullRequests.detail" -> detail
         "pullRequests.activity" -> activity()
-        "pullRequests.checks" -> """{"state":"open","checks":[{"name":"test","status":"success"}]}"""
+        "pullRequests.checks" -> checks
         "pullRequests.linkedThreads" -> """{"threads":[{"id":"t","projectId":"p","title":"Review"}]}"""
         else -> error("unexpected RPC")
       }
@@ -78,7 +81,7 @@ class PullRequestsStoreTest {
     store.open()
     runCurrent()
     client.list = { env, _ ->
-      if (env == mac) """{"entries":[],"errors":[{"projectId":"p","message":"unavailable"}]}"""
+      if (env == mac) page(errors = """{"projectId":"p","message":"unavailable"}""")
       else listJson.replace("quotes", "new")
     }
     store.refresh()
@@ -87,7 +90,7 @@ class PullRequestsStoreTest {
     val saved = store.state.value.rows(PullRequestFilter(computer = mac)).single()
     assertTrue(saved.stale)
     assertEquals("pat", saved.entry.viewer)
-    client.list = { env, _ -> if (env == mac) "{}" else """{"entries":[]}""" }
+    client.list = { env, _ -> if (env == mac) "{}" else page() }
     store.refresh()
     runCurrent()
     assertEquals(PullRequestProblem.Malformed, store.state.value.problems[mac])
@@ -172,7 +175,7 @@ class PullRequestsStoreTest {
     runCurrent()
     assertEquals(listOf("""{"state":"all","limit":30}""", """{"state":"all","limit":60}"""), requests)
     assertEquals(1, store.state.value.rows().size)
-    client.list = { _, _ -> """{"entries":[],"errors":[{"projectId":"p","reason":"forbidden","message":"denied"}]}""" }
+    client.list = { _, _ -> page(errors = """{"projectId":"p","reason":"forbidden","message":"denied"}""") }
     store.refresh()
     runCurrent()
     assertTrue(store.state.value.rows().isEmpty())
@@ -194,5 +197,143 @@ class PullRequestsStoreTest {
     runCurrent()
     assertEquals(2, client.calls.size)
     assertEquals(listOf(7, 8), store.state.value.rows().map { it.entry.key.number })
+  }
+
+  private fun page(numbers: IntProgression = IntRange.EMPTY, cursor: String? = null, errors: String = "", configured: Boolean = true): String {
+    val rows = numbers.joinToString { n ->
+      val date = if (n <= 480) "2026-12-31" else "2026-12-30"
+      val repo = "org/repo-${(n - 1) / 30}"
+      """{"number":$n,"title":"PR $n","repository":"$repo","projectId":"p","host":"github.com","state":"open",
+         "headBranch":"feature","baseBranch":"main","url":"https://github.com/$repo/pull/$n","updatedAt":"${date}T00:00:00Z"}"""
+    }
+    val cursors = if (cursor == null) "{}" else """{"repo":"$cursor"}"""
+    return """{"entries":[$rows],"viewers":{},"truncated":${cursor != null},"nextCursors":$cursors,
+      "providers":[{"host":"github.com","configured":$configured,"projectIds":["p"]}],"errors":[$errors]}"""
+  }
+
+  @Test fun multiRepositoryRepliesRetainTheNewestDistinctRowsWithinBudget() {
+    for (size in listOf(510, 1020)) {
+      val result = PullRequestCodec.list(mac, page(size downTo 1))
+      assertEquals(500, result.entries.size)
+      assertTrue(result.truncated)
+      assertFalse(result.hasMore)
+      assertEquals(480, result.entries.count { it.key.number <= 480 })
+    }
+  }
+
+  @Test fun continuationCannotEvictTheNewerHead() = runTest {
+    val client = Client(laptop)
+    client.list = { _, input -> if ("cursors" in input) page(481..510) else page(1..480, "next") }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    store.more(mac)
+    runCurrent()
+    val result = store.state.value.sources.single().page
+    assertEquals(500, result.entries.size)
+    assertTrue(result.truncated)
+    assertEquals(480, result.entries.count { it.key.number <= 480 })
+  }
+
+  @Test fun pagingRetriesTheFailedCursorAndReplacesRecoveredProjectMetadata() = runTest {
+    val client = Client(laptop)
+    val requests = mutableListOf<String>()
+    client.list = { _, input ->
+      requests += input
+      when (requests.size) {
+        1 -> page(1..1, "next")
+        2 -> page(cursor = "next", errors = """{"projectId":"p","message":"offline"}""", configured = false)
+        else -> page(2..2)
+      }
+    }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    store.more(mac)
+    runCurrent()
+    val failed = store.state.value.sources.single().page
+    assertFalse(failed.providers.single().configured)
+    assertEquals("next", failed.nextCursors["repo"])
+    store.more(mac)
+    runCurrent()
+    assertEquals(requests[1], requests[2])
+    val recovered = store.state.value.sources.single().page
+    assertTrue(recovered.errors.isEmpty())
+    assertTrue(recovered.providers.single().configured)
+    assertTrue(store.state.value.rows().none { it.stale })
+  }
+
+  @Test fun loadingMoreAfterReconnectCannotCertifyCachedRows() = runTest {
+    val client = Client(laptop)
+    client.list = { _, input -> if ("cursors" in input) page(2..2) else page(1..1, "next") }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    client.hosts.value = listOf(laptop.copy(online = false))
+    runCurrent()
+    client.hosts.value = listOf(laptop)
+    runCurrent()
+    store.more(mac)
+    runCurrent()
+    assertTrue(store.state.value.rows().first { it.entry.key.number == 1 }.stale)
+  }
+
+  @Test fun onlyCompleteEmptyListsCanClearAPreviousPage() = runTest {
+    val client = Client(laptop)
+    val store = store(client)
+    store.open()
+    runCurrent()
+    client.list = { _, _ -> """{"entries":[]}""" }
+    store.refresh()
+    runCurrent()
+    assertEquals(PullRequestProblem.Malformed, store.state.value.problems[mac])
+    assertTrue(store.state.value.rows().single().stale)
+    client.list = { _, _ -> page() }
+    store.refresh()
+    runCurrent()
+    assertTrue(store.state.value.rows().isEmpty())
+    assertTrue(store.state.value.problems.isEmpty())
+  }
+
+  @Test fun obsoleteFailuresDoNotResurrectForgottenComputers() = runTest {
+    val client = Client(laptop)
+    val store = store(client)
+    store.open()
+    runCurrent()
+    client.list = { _, _ ->
+      client.current = false
+      error("revoked")
+    }
+    store.refresh()
+    runCurrent()
+    assertEquals(PullRequestsState(), store.state.value)
+  }
+
+  @Test fun checksRespectObservationOrderAndCannotReopenTerminalStates() = runTest {
+    val client = Client(laptop)
+    val store = store(client)
+    store.open()
+    for (state in listOf("merged", "closed")) {
+      client.detail = detailJson.replace("\"open\"", "\"$state\"").replaceFirst("{", """{"observedAt":200,""")
+      store.select(target)
+      runCurrent()
+      val initial = assertNotNull(store.state.value.selected?.detail)
+      fun refresh(at: Int) {
+        client.checks = """{"state":"open","observedAt":$at,"checks":[{"name":"job $at","status":"success"}]}"""
+        store.refreshChecks()
+        runCurrent()
+      }
+      refresh(100)
+      assertEquals(initial, store.state.value.selected?.detail)
+      refresh(300)
+      refresh(250)
+      val updated = assertNotNull(store.state.value.selected?.detail)
+      assertEquals(initial.entry.state, updated.entry.state)
+      assertEquals("job 300", updated.checks.checks.single().name)
+      client.checks = "null"
+      store.refreshChecks()
+      runCurrent()
+      assertEquals(updated, store.state.value.selected?.detail)
+    }
   }
 }

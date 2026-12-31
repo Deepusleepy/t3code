@@ -43,6 +43,8 @@ data class PullRequestRow(
   val linkedThreads: List<ThreadRef>,
 )
 
+internal fun List<PullRequestEntry>.newestEntries() = sortedByDescending { it.updatedAt }.distinctBy { it.key }
+
 object PullRequestAggregator {
   fun rows(
     sources: List<PullRequestSource>,
@@ -50,8 +52,7 @@ object PullRequestAggregator {
     links: List<ThreadPullRequestLink> = emptyList(),
   ): List<PullRequestRow> {
     val selected = sources.filter { filter.computer == null || it.environment == filter.computer }
-    val active = selected.mapTo(mutableSetOf()) { it.environment }
-    val byKey = links.asSequence().filter { it.thread.environmentId in active && it.source != "stack-dismissed" }
+    val byKey = links.asSequence().filter { it.source != "stack-dismissed" }
       .groupBy { it.key.canonical }
     val coverage = coverage(selected)
     val scoped = filter.authored || filter.state == PullsFilter.NeedsReview

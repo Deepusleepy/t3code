@@ -90,11 +90,12 @@ suspend fun PullRequestCodec.diff(text: String): PullRequestDiff {
     val deletions = file.hunks.sumOf { hunk -> hunk.lines.count { it.new == null } }
     val stat = stats.remove(file.path)
     val info = DiffFile(file.path, file.previous, if (file.deleted) "deleted" else null, stat?.additions ?: additions, stat?.deletions ?: deletions, null)
-    files += ChangeFile(info, file)
+    val patchFile = if (stat == null) file else Patch(file.path, file.previous, file.deleted, emptyList(), SourceText(""), Omission.Truncated, file.index)
+    files += ChangeFile(info, patchFile)
   }
   for (info in stats.values) {
     if (!budget.takeFile()) break
     files += ChangeFile(info, Patch(info.path, null, false, emptyList(), SourceText(""), Omission.Truncated, null))
   }
-  return PullRequestDiff(files, truncated || budget.truncated || omitted.isNotEmpty(), cursor, readable)
+  return PullRequestDiff(files, truncated || budget.truncated || omitted.isNotEmpty(), cursor, readable, omitted.mapTo(mutableSetOf()) { it.path })
 }

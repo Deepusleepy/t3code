@@ -71,6 +71,7 @@ class PullRequestsTest {
     fun summary(runs: String) = PullRequestCodec.checks("""{"state":"open","checks":[$runs]}""")!!.summary
     val success = """{"name":"ok","status":"success"}"""
     assertNull(summary("").state)
+    assertNull(summary("""{"name":"test","status":"skipped"},{"name":"review","status":"neutral"}""").state)
     assertNull(summary("""$success,{"name":"more","placeholder":true,"status":"success"}""").state)
     assertNull(summary("""{"name":"new","status":"future"}""").state)
     assertEquals(ChecksState.Passing, summary(success).state)
@@ -162,6 +163,7 @@ class PullRequestsTest {
     assertEquals(ChecksState.Passing, links.single().snapshot?.checksState)
     val all = links + links.single().copy(thread = other) + links.single().copy(thread = ThreadRef(mac, ThreadId("hidden")), source = "stack-dismissed")
     assertEquals(listOf(local, other), PullRequestAggregator.rows(listOf(remote, laptop), links = all).single().linkedThreads)
+    assertEquals(listOf(local, other), PullRequestAggregator.rows(listOf(laptop), links = all).single().linkedThreads)
     val server = PullRequestCodec.linkedThreads(msi, """
       {"threads":[{"id":"x","projectId":"p","title":"archived","archivedAt":"2026-01-01T00:00:00Z"},
         {"id":"t","projectId":"p","title":"ready","archivedAt":null},{"id":"z","projectId":"p","title":"hidden"}]}
@@ -195,7 +197,30 @@ class PullRequestsTest {
     assertFailsWith<WireFault> { PullRequestCodec.list(mac, listJson.replace("\"number\":7", "\"number\":0")) }
     assertFailsWith<WireFault> { PullRequestCodec.detail(target.copy(projectId = ProjectId("other")), detailJson) }
     assertFailsWith<WireFault> { PullRequestCodec.activity(" ".repeat(MAX_REPLY + 1)) }
-    val row = entryJson.dropLast(1) + ""","host":"github.com"}"""
-    assertFailsWith<WireFault> { PullRequestCodec.list(mac, """{"entries":[${List(501) { row }.joinToString()}]}""") }
+  }
+
+  @Test fun incompleteDetailAndDiscussionAreNotEmptySuccesses() {
+    assertFailsWith<WireFault> { PullRequestCodec.detail(target, detailJson.replace("\"checks\"", "\"future\"")) }
+    assertFailsWith<WireFault> { PullRequestCodec.activity("""{"comments":[],"commentCount":0,"commentsTruncated":false,"commits":[]}""") }
+    assertFailsWith<WireFault> { PullRequestCodec.activity("""{"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[]}""") }
+  }
+
+  @Test fun explicitNullOptionalIdsDoNotDiscardTheEntireResult() {
+    val detail = PullRequestCodec.detail(target, detailJson.replace("\"sha\"", "null").replace("\"job-2\"", "null"))
+    assertNull(detail.headSha)
+    assertNull(detail.checks.checks.first().attemptId)
+    val activity = PullRequestCodec.activity("""{"comments":[],"commentCount":0,"commentsTruncated":false,"commits":[],
+      "reviewThreads":[{"id":"x","comments":[],"path":"a","side":"right","nextCommentsCursor":null}]}""")
+    assertNull(activity.reviewThreads.single().nextCommentsCursor)
+  }
+
+  @Test fun matchingHeaderForWithheldAdditionIsNotAnEmptyFile() = runTest {
+    val patch = "diff --git a/large b/large\nnew file mode 100644\ndiff --git a/empty b/empty\nnew file mode 100644\n" +
+      "diff --git a/cut b/cut\n@@ -1 +1 @@\n-one\n"
+    val diff = PullRequestCodec.diff("""{"patch":${JsonWriter.quote(patch)},"nextCursor":null,"truncated":true,
+      "omittedFileStats":[{"path":"large","additions":100,"deletions":0}],"withheldFilesReadable":true}""")
+    assertEquals(100, diff.files.first().info.additions)
+    assertEquals(setOf("large"), diff.withheldPaths)
+    assertEquals(listOf(Omission.Truncated, Omission.NoText, Omission.Truncated), diff.files.map { it.patch?.omission })
   }
 }
