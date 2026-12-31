@@ -237,6 +237,7 @@ class NewThreadFlowTest {
   }
 
   @Test
+  @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
   fun emptyFavoritesKeepTheSheetSizeAndTheChosenEffortReachesLaunch() {
     world.codexCapabilities = Json.parseToJsonElement("""{"optionProfileId":"shared"}""") as JsonObject
     world.modelCapabilityProfiles = Json.parseToJsonElement("""{"shared":[{"id":"reasoningEffort","type":"select","label":"Effort","options":[{"id":"low","label":"Low","isDefault":true},{"id":"high","label":"High"}]}]}""") as JsonObject
@@ -245,7 +246,7 @@ class NewThreadFlowTest {
     compose.onNode(FIELD).performTextInput("Use my pick")
     await(hasText("Full access"))
     compose.onNode(hasText("Full access")).performClick()
-    await(hasText("Apply") and isEnabled())
+    await(hasText("Permissions") and isEnabled())
     val tab = hasContentDescription("Favorites")
     val top = compose.onNode(tab).fetchSemanticsNode().boundsInRoot.top
     compose.onNode(tab).performClick()
@@ -258,7 +259,8 @@ class NewThreadFlowTest {
     compose.onNode(hasText("GPT-5.4")).assertIsSelected()
     compose.onNode(hasText("Effort")).performClick()
     compose.onNode(hasText("High")).performClick()
-    compose.onNode(hasText("Apply")).performClick()
+    await(hasText("Effort") and hasText("High") and isEnabled())
+    compose.onNode(hasContentDescription("Close model picker")).performClick()
     await(START)
     compose.onNode(START).performClick()
     until { world.launched.size == 1 }
@@ -267,6 +269,7 @@ class NewThreadFlowTest {
   }
 
   @Test
+  @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
   fun theSheetSaysWhatStartWillDoAndAccessPickedOnThePageSurvivesARebuiltScreen() {
     val restore = show()
     compose.onNode(NEW_THREAD).performClick()
@@ -275,8 +278,8 @@ class NewThreadFlowTest {
     await(hasText("Permissions") and isEnabled())
     compose.onNode(hasText("Permissions")).performClick()
     compose.onNode(hasText("Ask first")).performClick()
-    await(hasText("Apply") and isEnabled())
-    compose.onNode(hasText("Apply")).performClick()
+    await(hasText("Permissions") and hasText("Ask first") and isEnabled())
+    compose.onNode(hasContentDescription("Close model picker")).performClick()
     await(hasText("Ask first"))
     restore.emulateSavedInstanceStateRestore()
     await(FIELD)

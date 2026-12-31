@@ -1,31 +1,22 @@
 package dev.deepu.fast.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
-import dev.deepu.fast.app.theme.Glyph
-import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -37,29 +28,47 @@ import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.deepu.fast.app.picker.LiveModelControl
-import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.theme.Glyphs
-import dev.deepu.fast.app.theme.Icon
-import androidx.compose.runtime.key
-import dev.deepu.fast.core.outbox.CommandWire
-import dev.deepu.fast.core.present.ComposerModel
-import dev.deepu.fast.core.present.SendOffer
-import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.app.images.ImageTray
 import dev.deepu.fast.app.images.QueuedImageTray
 import dev.deepu.fast.app.images.UnreadImages
+import dev.deepu.fast.app.picker.LiveModelControl
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyph
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.StoredRead
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.present.AttachmentChip
+import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.SendOffer
+import dev.deepu.fast.core.runtime.ThreadAction
 
 class QueuedRewrite(
   val text: TextFieldState,
@@ -126,7 +135,6 @@ fun Composer(
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
       val switching = liveModel?.switching?.collectAsStateWithLifecycle(liveModel.blocked)?.value == true
-      if (liveModel != null) LiveModelControl(liveModel, switching)
       val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
       val imagesNote = when {
         rewrite != null -> null
@@ -169,56 +177,105 @@ fun Composer(
       val field = rewrite?.text ?: text
       val tooLong by remember(field) { derivedStateOf { field.text.length > CommandWire.MAX_TEXT_CHARS } }
       if (tooLong) Txt(Words.MESSAGE_TOO_LONG, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
-      Row(
-        Modifier
+      var focused by remember { mutableStateOf(false) }
+      val hasText by remember(field) { derivedStateOf { field.text.isNotBlank() } }
+      val hasImages = images.images.isNotEmpty() || images.preparing > 0
+      val stop = if (rewrite == null && !hasText && !hasImages) liveModel?.activeStop() else null
+      val caption = rewrite == null && (hasText || (offer != SendOffer.Redirect && offer != SendOffer.Answer))
+      Layout(
+        modifier = Modifier
           .fillMaxWidth()
+          .shadow(2.dp, pill)
           .background(colors.composerSurface, pill)
-          .border(size.hairline, colors.composerBorder, pill)
+          .border(size.hairline, if (focused) colors.primaryText else colors.composerBorder, pill)
+          .animateContentSize(tween(150), Alignment.BottomCenter)
           .padding(vertical = theme.space.composerPillPadV),
-        verticalAlignment = Alignment.Bottom,
-      ) {
-        if (rewrite != null) {
-          IconButton(Glyphs.Close, if (rewrite.taken) "Discard" else "Stop editing", onClick = rewrite.onClose, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.composerRow))
-        } else {
-          IconButton(Glyphs.Plus, "Attach", onClick = { onAttach?.invoke() }, enabled = onAttach != null, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.composerRow))
-        }
-        BasicTextField(
-          state = field,
-          enabled = takesMessages,
-          modifier = Modifier.weight(1f).focusRequester(focus).testTag(TEXT_BOX).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
-          textStyle = theme.composerTextStyle,
-          cursorBrush = theme.cursorBrush,
-          lineLimits = TextFieldLineLimits.MultiLine(1, size.composerMaxLines),
-          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-          decorator = { inner ->
-            Box(contentAlignment = Alignment.CenterStart) {
-              if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 2)
-              inner()
-            }
-          },
-        )
-        val hasText by remember(field) { derivedStateOf { field.text.isNotBlank() } }
-        if (rewrite == null && (hasText || (offer != SendOffer.Redirect && offer != SendOffer.Answer))) BoxCaption(offer, modelName.takeIf { liveModel == null })
-        if (rewrite != null) {
-          key(rewrite.taken) {
-            if (rewrite.taken) SendButton(rewrite.offer, enabled = !switching && hasText && !tooLong && rewrite.offer != SendOffer.Unavailable, emptyList()) { if (liveModel?.blocked != true) rewrite.onSend() }
-            else SendButton(null, enabled = hasText && !tooLong && rewrite.unavailable == null, emptyList()) { rewrite.onSave() }
+        content = {
+          if (rewrite != null) {
+            IconButton(Glyphs.Close, if (rewrite.taken) "Discard" else "Stop editing", onClick = rewrite.onClose, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.touch))
+          } else {
+            IconButton(Glyphs.Plus, "Attach", onClick = { onAttach?.invoke() }, enabled = onAttach != null, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.touch))
           }
-        } else {
-          val seenClaims = claims.intValue
-          val hasImages = images.images.isNotEmpty() || images.preparing > 0
-          key(offer, seenClaims, approvalKey) {
-            SendButton(
-              offer,
-              enabled = !switching && !redirecting && !tooLong && offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
-              others = composer.offers.filter { it != offer },
-            ) { chosen ->
-              if (claims.intValue == seenClaims && liveModel?.blocked != true) {
-                unsent = null
-                if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, chosen, seenClaims, approvalKey) else onSend(chosen)
+          BasicTextField(
+            state = field,
+            enabled = takesMessages,
+            modifier = Modifier.focusRequester(focus).onFocusChanged { focused = it.isFocused }.testTag(TEXT_BOX).heightIn(min = size.touch).padding(vertical = theme.space.composerFieldPadV),
+            textStyle = theme.composerTextStyle,
+            cursorBrush = theme.cursorBrush,
+            lineLimits = TextFieldLineLimits.MultiLine(1, size.composerMaxLines),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            decorator = { inner ->
+              Box(contentAlignment = Alignment.CenterStart) {
+                if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 1)
+                inner()
+              }
+            },
+          )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            if (caption) BoxCaption(offer, modelName.takeIf { liveModel == null })
+            if (liveModel != null) LiveModelControl(liveModel, switching)
+          }
+          if (stop != null && liveModel != null) {
+            key(stop.run) {
+              Pressable(
+                { liveModel.handle.act(ThreadAction.Stop(stop)) },
+                Modifier.size(size.touch).clip(CircleShape),
+                enabled = !stop.isUnderWay,
+                label = if (stop.isUnderWay) "Stopping run" else "Stop run",
+              ) {
+                Box(Modifier.size(size.sendCircle).background(colors.foreground, CircleShape), contentAlignment = Alignment.Center) {
+                  Icon(Glyphs.Stop, colors.screen, size.iconSmall)
+                }
+              }
+            }
+          } else if (rewrite != null) {
+            key(rewrite.taken) {
+              if (rewrite.taken) SendButton(rewrite.offer, enabled = !switching && hasText && !tooLong && rewrite.offer != SendOffer.Unavailable, emptyList()) { if (liveModel?.blocked != true) rewrite.onSend() }
+              else SendButton(null, enabled = hasText && !tooLong && rewrite.unavailable == null, emptyList()) { rewrite.onSave() }
+            }
+          } else {
+            val seenClaims = claims.intValue
+            key(offer, seenClaims, approvalKey) {
+              SendButton(
+                offer,
+                enabled = !switching && !redirecting && !tooLong && offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
+                others = composer.offers.filter { it != offer },
+              ) { chosen ->
+                if (claims.intValue == seenClaims && liveModel?.blocked != true) {
+                  unsent = null
+                  if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, chosen, seenClaims, approvalKey) else onSend(chosen)
+                }
               }
             }
           }
+        },
+      ) { (leading, input, controls, trailing), constraints ->
+        val width = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val left = leading.measure(loose)
+        val right = trailing.measure(loose)
+        val middle = (width - left.width - right.width).coerceAtLeast(0)
+        val compact = if (liveModel == null && modelName == null) 0 else
+          (middle - 96.dp.roundToPx()).coerceIn(96.dp.roundToPx(), 156.dp.roundToPx()).coerceAtMost(middle)
+        val value = field.text
+        val expand = value.isNotEmpty() && (
+          value.length > 100 || '\n' in value ||
+            (caption && (offer == SendOffer.Redirect || offer == SendOffer.Answer)) ||
+            input.maxIntrinsicWidth(Constraints.Infinity) > middle - compact
+          )
+        val chips = controls.measure(loose.copy(maxWidth = if (expand) middle else compact))
+        val actions = maxOf(left.height, right.height, chips.height)
+        val inset = if (expand) 16.dp.roundToPx() else 0
+        val line = if (expand) (width - 2 * inset).coerceAtLeast(0) else middle - chips.width
+        val editor = input.measure(loose.copy(minWidth = line, maxWidth = line,
+          maxHeight = if (expand) (loose.maxHeight - actions).coerceAtLeast(0) else loose.maxHeight))
+        val height = if (expand) editor.height + actions else maxOf(actions, editor.height)
+        layout(width, height) {
+          val y = height - actions
+          left.placeRelative(0, y + (actions - left.height) / 2)
+          editor.placeRelative(if (expand) inset else left.width, if (expand) 0 else (height - editor.height) / 2)
+          chips.placeRelative(if (expand) left.width else width - right.width - chips.width, y + (actions - chips.height) / 2)
+          right.placeRelative(width - right.width, y + (actions - right.height) / 2)
         }
       }
     }
@@ -250,10 +307,11 @@ private fun SendButton(offer: SendOffer?, enabled: Boolean, others: List<SendOff
   var choosing by remember { mutableStateOf(false) }
   Box(
     Modifier
-      .size(theme.size.composerRow)
+      .size(theme.size.touch)
+      .clip(CircleShape)
       .combinedClickable(
         interactionSource = null,
-        indication = null,
+        indication = FastPress,
         enabled = enabled,
         role = Role.Button,
         onLongClickLabel = if (others.isEmpty()) null else "Other ways to send",

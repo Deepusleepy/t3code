@@ -1,20 +1,22 @@
 package dev.deepu.fast.app.picker
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,9 +25,8 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.IconButton
-import dev.deepu.fast.app.ui.Pressable
-import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.theme.ProviderMark
+import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.domain.*
@@ -39,10 +40,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private enum class Page { Models, Effort, Permissions }
-
 private data class RowModel(val provider: ProviderFacts, val row: ModelFacts) {
   val key = ModelFavorite(provider.instanceId, row.slug)
+  val id = "${provider.instanceId.length}:${provider.instanceId}${row.slug}"
+  val name = row.shortLabel ?: row.label
+  val search = (listOf(name, row.label, row.slug) + row.aliases).joinToString("\n").lowercase()
 }
 
 @Composable
@@ -65,248 +67,356 @@ internal fun ModelPicker(
     confirmed
   }
   var refresh by remember { mutableIntStateOf(0) }
-  key(environment, project, root, session, refresh) {
-    val tools = remember { core.tools(environment) }
-    DisposableEffect(tools) { onDispose { tools.close() } }
-    var facts by remember { mutableStateOf<HostFacts?>(null) }
-    var issue by remember { mutableStateOf<String?>(null) }
-    var applying by remember { mutableStateOf(false) }
-    var writing by remember { mutableStateOf(false) }
-    var base by remember { mutableStateOf(current) }
-    var target by remember { mutableStateOf(current) }
-    val scope = rememberCoroutineScope()
-    val available = session != null && tools.identity === session && (!live || session === threadSession)
-    LaunchedEffect(tools, available) {
-      if (!available) return@LaunchedEffect
-      when (val reply = tools.config()) {
-        is ToolResult.Ok -> if (reply.value.facts.confirmedSession === tools.identity) facts = reply.value.facts
-        else -> issue = PickerWords.failure(reply)
+  var closing by remember { mutableStateOf(false) }
+  var applying by remember { mutableStateOf(false) }
+  val close = { if (!applying) closing = true }
+  val finish by rememberUpdatedState(onClose)
+  FastSheet(!closing, close) {
+    DisposableEffect(Unit) {
+      onDispose { if (closing) finish() }
+    }
+    key(environment, project, root, session, refresh) {
+      val tools = remember { core.tools(environment) }
+      DisposableEffect(tools) { onDispose { tools.close() } }
+      var facts by remember { mutableStateOf<HostFacts?>(null) }
+      var issue by remember { mutableStateOf<String?>(null) }
+      var pending by remember { mutableStateOf<RunSettings?>(null) }
+      var writing by remember { mutableStateOf(false) }
+      var base by remember { mutableStateOf(current) }
+      val target = pending ?: base
+      val scope = rememberCoroutineScope()
+      val available = session != null && tools.identity === session && (!live || session === threadSession)
+      LaunchedEffect(tools, available) {
+        if (!available) return@LaunchedEffect
+        when (val reply = tools.config()) {
+          is ToolResult.Ok -> if (reply.value.facts.confirmedSession === tools.identity) facts = reply.value.facts
+          else -> issue = PickerWords.failure(reply)
+        }
       }
-    }
-    val catalog = facts
-    val providers = remember(catalog, project) { catalog?.providersIn(project).orEmpty() }
-    val provider = providers.provider(target.model)
-    val folder = root ?: catalog?.scratchRoot?.takeUnless { live }
-    var limits by remember(provider?.instanceId, folder) { mutableStateOf<List<RuntimeLimit>?>(null) }
-    LaunchedEffect(tools, provider?.instanceId, folder) {
-      if (provider == null || !provider.usable || folder.isNullOrBlank()) return@LaunchedEffect
-      when (val reply = tools.runtimeLimits(provider.instanceId, folder)) {
-        is ToolResult.Ok -> limits = reply.value
-        ToolResult.Unsupported -> limits = emptyList()
-        else -> issue = PickerWords.failure(reply)
+      val catalog = facts
+      val providers = remember(catalog, project) { catalog?.providersIn(project).orEmpty() }
+      val provider = providers.provider(target.model)
+      val folder = root ?: catalog?.scratchRoot?.takeUnless { live }
+      var limits by remember(provider?.instanceId, folder) { mutableStateOf<List<RuntimeLimit>?>(null) }
+      LaunchedEffect(tools, provider?.instanceId, folder) {
+        if (provider == null || !provider.usable || folder.isNullOrBlank()) return@LaunchedEffect
+        when (val reply = tools.runtimeLimits(provider.instanceId, folder)) {
+          is ToolResult.Ok -> limits = reply.value
+          ToolResult.Unsupported -> limits = emptyList()
+          else -> issue = PickerWords.failure(reply)
+        }
       }
-    }
-    val modes = runtimeChoices(provider, catalog?.maxRuntime, limits.orEmpty())
-    val drift = current != base && !applying
-    val ready = available && !applying && !writing && catalog != null
-    val selected = target.model
-    val valid = ready && !drift && provider?.usable == true && selected != null && provider.modelFor(selected.model) != null &&
-      limits != null && target.runtime in modes
-    val message = when {
-      !available -> PickerWords.DISCONNECTED
-      applying -> PickerWords.SAVING
-      drift && live -> PickerWords.winner(current.model?.model, current.runtime)
-      issue != null -> issue
-      drift -> PickerWords.CHANGED
-      catalog == null -> PickerWords.LOADING
-      folder.isNullOrBlank() -> PickerWords.DISCONNECTED
-      limits != null && modes.isEmpty() -> PickerWords.NO_MODES
-      limits != null && target.runtime !in modes -> limits?.firstOrNull { it.mode == target.runtime }?.reason ?: PickerWords.CHECK
-      live -> PickerWords.NEXT_TURN
-      else -> null
-    }
-    val close = { if (!applying) onClose() }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.BottomCenter) {
-        Box(Modifier.matchParentSize().clickable(interactionSource = null, indication = null, onClick = close).clearAndSetSemantics {})
-        PickerBody(
-          providers, catalog?.favoriteRows().orEmpty(), target, if (limits == null) emptyList() else modes, message, live, ready, valid,
-          onPick = { target = it; issue = null },
-          onFavorite = { item, add ->
-            if (catalog != null && !writing) {
-              writing = true
-              scope.launch {
-                val initial = if (catalog.favorites == null) emptyList<ModelFavorite>() else null
-                when (val reply = tools.setFavorite(item, add, initial, catalog)) {
-                  is ToolResult.Ok -> {
-                    facts = catalog.copy(favorites = reply.value)
-                    issue = null
-                  }
-                  else -> issue = PickerWords.failure(reply)
+      val modes = runtimeChoices(provider, catalog?.maxRuntime, limits.orEmpty())
+      val drift = current != base && !applying
+      val ready = available && !closing && !applying && !writing && !drift && catalog != null
+      val selected = target.model
+      LaunchedEffect(pending, limits, available, writing) {
+        val request = pending ?: return@LaunchedEffect
+        if (!ready || provider?.usable != true || selected == null ||
+          provider.modelFor(selected.model) == null || limits == null || request.runtime !in modes) return@LaunchedEffect
+        applying = true
+        try {
+          val result = onApply(tools, base, request, catalog)
+          issue = PickerWords.issue(result)
+          if (result.issue == null) base = request
+          else if (result.modelApplied) base = base.copy(model = request.model)
+          pending = null
+        } finally {
+          applying = false
+        }
+      }
+      val message = when {
+        !available -> PickerWords.DISCONNECTED
+        applying -> PickerWords.SAVING
+        drift && live -> PickerWords.winner(current.model?.model, current.runtime)
+        issue != null -> issue
+        drift -> PickerWords.CHANGED
+        catalog == null -> PickerWords.LOADING
+        folder.isNullOrBlank() -> PickerWords.DISCONNECTED
+        limits != null && modes.isEmpty() -> PickerWords.NO_MODES
+        limits != null && target.runtime !in modes -> limits?.firstOrNull { it.mode == target.runtime }?.reason ?: PickerWords.CHECK
+        pending != null -> PickerWords.LOADING
+        live -> PickerWords.NEXT_TURN
+        else -> null
+      }
+      PickerBody(
+        providers, remember(catalog) { catalog?.favoriteRows().orEmpty() }, target,
+        if (limits == null) emptyList() else modes, message, ready,
+        onPick = {
+          if (ready && !applying) {
+            pending = it
+            issue = null
+          }
+        },
+        onFavorite = { item, add ->
+          if (ready && !writing && !applying) {
+            writing = true
+            scope.launch {
+              val initial = if (catalog.favorites == null) emptyList<ModelFavorite>() else null
+              when (val reply = tools.setFavorite(item, add, initial, catalog)) {
+                is ToolResult.Ok -> {
+                  facts = catalog.copy(favorites = reply.value)
+                  issue = null
                 }
-                writing = false
+                else -> issue = PickerWords.failure(reply)
               }
+              writing = false
             }
-          },
-          onRefresh = { if (!writing && !applying) refresh++ },
-          onClose = close,
-          onApply = {
-            if (valid && !applying) {
-              applying = true
-              scope.launch {
-                val result = onApply(tools, base, target, catalog)
-                issue = PickerWords.issue(result)
-                applying = false
-                if (result.issue == null) onClose()
-                else if (result.modelApplied) base = base.copy(model = target.model)
-              }
-            }
-          },
-        )
-      }
+          }
+        },
+        onRefresh = { if (!writing && !applying) refresh++ },
+        onClose = close,
+      )
     }
   }
 }
 
 @Composable
-private fun PickerBody(
+internal fun PickerBody(
   providers: List<ProviderFacts>,
   favorites: Set<ModelFavorite>,
   target: RunSettings,
   modes: List<RuntimeMode>,
   message: String?,
-  live: Boolean,
   ready: Boolean,
-  valid: Boolean,
   onPick: (RunSettings) -> Unit,
   onFavorite: (ModelFavorite, Boolean) -> Unit,
   onRefresh: () -> Unit,
   onClose: () -> Unit,
-  onApply: () -> Unit,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
-  val shape = theme.radius.cardShape
   val pick = target.model
   val active = providers.provider(pick)
-  val row = pick?.let { active?.modelFor(it.model) }
-  val effort = row?.effort()
-  var page by remember { mutableStateOf(Page.Models) }
+  val selected = pick?.let { active?.modelFor(it.model) }
   var tab by remember(providers) { mutableStateOf(active?.instanceId ?: providers.firstOrNull { it.usable }?.instanceId) }
-  val rows = remember(providers, favorites, tab) {
-    providers.flatMap { provider ->
-      if (tab != null && provider.instanceId != tab) emptyList()
-      else provider.visibleModels().map { RowModel(provider, it) }.filter { tab != null || it.key in favorites }
+  val group = providers.firstOrNull { it.instanceId == tab }
+  val rows = remember(providers, group, if (group == null) favorites else null) {
+    buildList {
+      for (provider in providers) {
+        if (group != null && provider != group) continue
+        for (model in provider.visibleModels()) {
+          val item = RowModel(provider, model)
+          if (group != null || item.key in favorites) add(item)
+        }
+      }
     }
   }
-  Column(
-    Modifier.padding(theme.space.cardGap).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().height(496.dp)
-      .background(colors.card, shape).border(theme.size.hairline, colors.border, shape)
-      .padding(theme.space.unit * 2).semantics { paneTitle = PickerWords.MODEL },
+  val peersByDriver = remember(providers) { providers.groupBy { it.driver } }
+  val focus = LocalFocusManager.current
+  Row(
+    Modifier.fillMaxWidth().height(568.dp).padding(start = 8.dp, end = 12.dp, bottom = 12.dp)
+      .semantics { paneTitle = PickerWords.MODEL },
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-        Tab(Star, PickerWords.FAVORITES, tab == null) { tab = null; page = Page.Models }
-        for (provider in providers) {
-          val peers = providers.filter { it.driver == provider.driver }
-          val label = if (peers.size == 1) provider.label else "${provider.label}, ${provider.instanceId}"
-          Tab(providerIcon(provider.driver), label, tab == provider.instanceId, if (peers.size > 1) peers.indexOf(provider) + 1 else null) {
-            tab = provider.instanceId
-            page = Page.Models
-          }
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Tab(PickerWords.FAVORITES, tab == null, { tab = null }) {
+        Icon(Star, if (tab == null) colors.primaryText else colors.icon, theme.size.icon)
+      }
+      for (provider in providers) {
+        val peers = peersByDriver.getValue(provider.driver)
+        val multiple = peers.size > 1
+        val label = if (multiple) "${provider.label}, ${provider.instanceId}" else provider.label
+        Tab(label, provider == group, { tab = provider.instanceId }) {
+          ProviderMark(provider.driver, account = if (multiple) (peers.indexOf(provider) + 1).toString() else null)
         }
       }
-      IconButton(Refresh, PickerWords.REFRESH, onRefresh, tint = colors.foregroundMuted)
-      IconButton(Glyphs.Close, PickerWords.CLOSE, onClose, tint = colors.foregroundMuted)
     }
-    val group = providers.firstOrNull { it.instanceId == tab }
-    val label = when {
-      group == null -> null
-      !group.usable -> group.unavailableReason ?: PickerWords.UNAVAILABLE
-      providers.count { it.driver == group.driver } > 1 -> group.label
-      else -> null
-    }
-    key(page, tab) {
-      LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-        if (page == Page.Models && label != null) item { Hint(label) }
-        when (page) {
-          Page.Models -> {
-            if (rows.isEmpty() && ready) item { Hint(if (tab == null) PickerWords.EMPTY else PickerWords.NONE) }
-            items(rows, key = { "${it.provider.instanceId.length}:${it.provider.instanceId}${it.row.slug}" }) { item ->
-              val favorite = item.key in favorites
-              val selected = item.provider == active && item.row == row
-              val name = item.row.shortLabel ?: item.row.label
-              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.background(if (selected) colors.cardAlt else colors.card, theme.radius.buttonShape)) {
-                Option(name, selected, ready && item.provider.usable, Modifier.weight(1f), providerIcon(item.provider.driver)) {
-                  onPick(target.copy(model = item.provider.pick(item.row, pick)))
+    Spacer(Modifier.fillMaxHeight().width(theme.size.hairline).background(colors.border))
+    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+      val optionsHeight = maxHeight * 0.43f
+      Column {
+        key(tab) {
+          ModelList(rows, favorites, group, active, selected, ready, onRefresh, onClose, onFavorite) {
+            focus.clearFocus()
+            onPick(target.copy(model = it.provider.pick(it.row, pick)))
+          }
+        }
+        if (message != null) Hint(message)
+        GroupedCard(Modifier.heightIn(max = optionsHeight).verticalScroll(rememberScrollState()), header = PickerWords.OPTIONS) {
+          PermissionMenu(target, modes, ready && pick != null, onPick)
+          if (selected != null) {
+            for (descriptor in selected.descriptors) {
+              if (descriptor.type == OptionType.Select && descriptor.options.isEmpty()) continue
+              GroupedDivider()
+              key(descriptor.id) {
+                ProviderOption(descriptor, pick, ready) { value ->
+                  val other = pick.options.orEmpty().filterNot { it.id == descriptor.id }
+                  onPick(target.copy(model = pick.copy(options = other + ModelOption(descriptor.id, value))))
                 }
-                IconButton(if (favorite) FilledStar else Star, PickerWords.star(name, favorite), { onFavorite(item.key, !favorite) },
-                  enabled = ready, tint = if (favorite) colors.foreground else colors.foregroundMuted)
               }
-            }
-          }
-          Page.Effort -> if (effort != null) {
-            items(effort.options) { choice ->
-              Option(choice.label, choice.label == pick.effortLabel(row), ready) {
-                onPick(target.copy(model = pick.withEffort(row, choice.id)))
-                page = Page.Models
-              }
-            }
-          }
-          Page.Permissions -> items(modes) { mode ->
-            Option(PickerWords.access(mode), mode == target.runtime, ready) {
-              onPick(target.copy(runtime = mode))
-              page = Page.Models
             }
           }
         }
       }
     }
-    if (message != null) Hint(message)
-    Spacer(Modifier.fillMaxWidth().height(theme.size.hairline).background(colors.border))
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-      if (effort != null) Footer(PickerWords.EFFORT, pick?.effortLabel(row) ?: PickerWords.DEFAULT, page == Page.Effort, ready, Modifier.weight(1f)) {
-        page = if (page == Page.Effort) Page.Models else Page.Effort
-      }
-      Footer(PickerWords.PERMISSIONS, PickerWords.access(target.runtime), page == Page.Permissions, ready && modes.isNotEmpty(), Modifier.weight(1f)) {
-        page = if (page == Page.Permissions) Page.Models else Page.Permissions
-      }
-      Pressable(onApply, Modifier.heightIn(min = theme.size.touch).background(colors.cardAlt, theme.radius.buttonShape).padding(horizontal = theme.space.cardPad), enabled = valid) {
-        Txt(PickerWords.APPLY, theme.type.footnoteBold, colors.foreground, Modifier.semantics { if (live) contentDescription = PickerWords.NEXT }, maxLines = 1)
-      }
+  }
+}
+
+@Composable
+private fun ColumnScope.ModelList(
+  rows: List<RowModel>,
+  favorites: Set<ModelFavorite>,
+  group: ProviderFacts?,
+  active: ProviderFacts?,
+  selected: ModelFacts?,
+  ready: Boolean,
+  onRefresh: () -> Unit,
+  onClose: () -> Unit,
+  onFavorite: (ModelFavorite, Boolean) -> Unit,
+  onPick: (RowModel) -> Unit,
+) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  var query by remember { mutableStateOf("") }
+  val list = rememberLazyListState()
+  fun search(value: String) {
+    query = value
+    list.requestScrollToItem(0)
+  }
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+      Modifier.weight(1f).background(colors.groupedCard, CircleShape).padding(start = 12.dp),
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Icon(Glyphs.Search, colors.iconMuted, 16.dp)
+      BasicTextField(
+        query, ::search, singleLine = true, textStyle = theme.type.footnote.copy(color = colors.foreground),
+        cursorBrush = theme.cursorBrush,
+        modifier = Modifier.weight(1f).heightIn(min = theme.size.touch).semantics { contentDescription = PickerWords.SEARCH },
+        decorationBox = { inner ->
+          Box(contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) Txt(PickerWords.SEARCH, theme.type.footnote, colors.placeholder, maxLines = 1)
+            inner()
+          }
+        },
+      )
+      if (query.isNotEmpty()) IconButton(Glyphs.Close, PickerWords.CLEAR, { search("") }, iconSize = 16.dp)
     }
+    IconButton(Refresh, PickerWords.REFRESH, onRefresh, tint = colors.iconMuted)
+    IconButton(Glyphs.Close, PickerWords.CLOSE, onClose, tint = colors.icon)
+  }
+  val term = query.trim().lowercase()
+  LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
+    if (group != null) item { Hint(if (group.usable) group.label else group.unavailableReason ?: PickerWords.UNAVAILABLE) }
+    var cursor = 0
+    var found = false
+    while (cursor < rows.size) {
+      val start = cursor
+      if (term.isEmpty()) cursor = rows.size
+      else while (cursor < rows.size && term in rows[cursor].search) cursor++
+      if (cursor > start) {
+        found = true
+        items(cursor - start, key = { rows[start + it].id }) { index ->
+          val model = rows[start + index]
+          val chosen = active == model.provider && selected == model.row
+          val favorite = model.key in favorites
+          Row(
+            Modifier.fillMaxWidth().clip(theme.radius.fieldShape).background(if (chosen) colors.primary.copy(alpha = 0.1f) else Color.Transparent),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Pressable({ onPick(model) }, Modifier.weight(1f).heightIn(min = theme.size.touch).semantics { this.selected = chosen }, ready && model.provider.usable) {
+              Row(Modifier.fillMaxWidth().padding(start = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                if (group == null) ProviderMark(model.provider.driver, size = 18.dp)
+                Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                  Txt(model.name, theme.type.footnoteMedium, if (chosen) colors.primaryText else colors.foreground, maxLines = 2)
+                  if (model.row.isDefault || model.row.isLegacy) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                      if (model.row.isDefault) Badge(PickerWords.DEFAULT)
+                      if (model.row.isLegacy) Badge(PickerWords.LEGACY)
+                    }
+                  }
+                }
+                if (chosen) Icon(Glyphs.Check, colors.primaryText, theme.size.iconSmall)
+              }
+            }
+            IconButton(if (favorite) FilledStar else Star, PickerWords.star(model.name, favorite), { onFavorite(model.key, !favorite) },
+              enabled = ready, tint = if (favorite) colors.primaryText else colors.iconMuted, iconSize = 18.dp)
+          }
+        }
+      }
+      cursor++
+    }
+    if (!found && ready) item {
+      Hint(when {
+        term.isNotEmpty() -> PickerWords.NO_RESULTS
+        group == null -> PickerWords.EMPTY
+        else -> PickerWords.NONE
+      })
+    }
+  }
+}
+
+@Composable
+private fun Tab(label: String, chosen: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
+  val colors = Fast.colors
+  Box(
+    Modifier.size(Fast.size.touch).clip(Fast.radius.fieldShape)
+      .background(if (chosen) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
+      .clickable(interactionSource = null, indication = FastPress, role = Role.Tab, onClick = onClick)
+      .semantics { selected = chosen; contentDescription = label },
+    contentAlignment = Alignment.Center,
+  ) {
+    if (chosen) Spacer(Modifier.align(Alignment.CenterStart).size(3.dp, 20.dp).background(colors.primaryText, CircleShape))
+    content()
   }
 }
 
 @Composable
 private fun Hint(message: String) {
-  Txt(message, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(Fast.space.cardGap).semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 3)
+  Txt(message, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 3)
 }
 
 @Composable
-private fun Tab(icon: Glyph, label: String, chosen: Boolean, number: Int? = null, onClick: () -> Unit) {
-  val theme = Fast.theme
-  Box(
-    Modifier.size(theme.size.touch).background(if (chosen) theme.colors.cardAlt else theme.colors.card, theme.radius.buttonShape)
-      .clickable(interactionSource = null, indication = null, role = Role.Tab, onClick = onClick)
-      .semantics { selected = chosen; contentDescription = label },
-    contentAlignment = Alignment.Center,
-  ) {
-    Icon(icon, if (chosen) theme.colors.foreground else theme.colors.foregroundMuted, theme.size.icon)
-    if (number != null) Txt(number.toString(), theme.type.micro, theme.colors.foreground, Modifier.align(Alignment.BottomEnd))
-  }
+private fun Badge(title: String) {
+  Txt(title, Fast.type.micro, Fast.colors.foregroundMuted, Modifier.background(Fast.colors.subtle, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1)
 }
 
 @Composable
-private fun Option(label: String, chosen: Boolean, enabled: Boolean, modifier: Modifier = Modifier, icon: Glyph? = null, onClick: () -> Unit) {
-  val theme = Fast.theme
-  Pressable(onClick, modifier.fillMaxWidth().heightIn(min = theme.size.touch).semantics { selected = chosen }, enabled) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = theme.space.cardGap), horizontalArrangement = Arrangement.spacedBy(theme.space.iconTextGap), verticalAlignment = Alignment.CenterVertically) {
-      if (icon != null) Icon(icon, theme.colors.foregroundMuted, theme.size.icon)
-      Txt(label, theme.type.footnoteMedium, theme.colors.foreground, Modifier.weight(1f), maxLines = 2)
-      if (chosen) Icon(Glyphs.Check, theme.colors.foreground, theme.size.iconSmall)
+private fun PermissionMenu(target: RunSettings, modes: List<RuntimeMode>, ready: Boolean, onPick: (RunSettings) -> Unit) {
+  ChoiceMenu(PickerWords.PERMISSIONS, PickerWords.access(target.runtime), ready && modes.isNotEmpty()) { close ->
+    for (mode in modes) FastMenuItem(PickerWords.access(mode), mode == target.runtime) {
+      close()
+      onPick(target.copy(runtime = mode))
     }
   }
 }
 
 @Composable
-private fun Footer(title: String, value: String, chosen: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
-  val theme = Fast.theme
-  Pressable(onClick, modifier.heightIn(min = theme.size.touch).background(if (chosen) theme.colors.cardAlt else theme.colors.card, theme.radius.buttonShape).padding(theme.space.unit), enabled) {
-    Column {
-      Txt(title, theme.type.label, theme.colors.foregroundMuted, maxLines = 1)
-      Txt(value, theme.type.footnoteMedium, theme.colors.foreground, maxLines = 1)
+private fun ProviderOption(option: OptionDescriptor, pick: ModelPick, ready: Boolean, onChange: (OptionValue) -> Unit) {
+  val value = pick.options?.lastOrNull { it.id == option.id }?.value ?: option.currentValue
+  when (option.type) {
+    OptionType.Boolean -> GroupedRow(option.label, trailing = {
+      FastSwitch((value as? OptionValue.Flag)?.enabled == true, { onChange(OptionValue.Flag(it)) },
+        Modifier.semantics { contentDescription = option.label }, enabled = ready)
+    })
+    OptionType.Select -> {
+      val id = (value as? OptionValue.Text)?.text ?: option.options.firstOrNull { it.isDefault }?.id
+      val label = option.options.firstOrNull { it.id == id }?.label ?: id ?: PickerWords.DEFAULT
+      ChoiceMenu(option.label, label, ready) { close ->
+        for (choice in option.options) FastMenuItem(choice.label, choice.id == id) {
+          close()
+          onChange(OptionValue.Text(choice.id))
+        }
+      }
     }
+  }
+}
+
+@Composable
+private fun ChoiceMenu(title: String, value: String, enabled: Boolean, items: @Composable ColumnScope.(() -> Unit) -> Unit) {
+  var open by remember { mutableStateOf(false) }
+  Box {
+    Pressable({ open = true }, Modifier.fillMaxWidth().heightIn(min = Fast.size.touch), enabled) {
+      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Txt(title, Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.weight(1f), maxLines = 2)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+          Txt(value, Fast.type.footnote, Fast.colors.foregroundMuted, maxLines = 2)
+        }
+        Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 14.dp)
+      }
+    }
+    FastMenu(open && enabled, { open = false }) { items { open = false } }
   }
 }
 
@@ -314,16 +424,3 @@ private const val StarPath = "M12 3l2.9 5.9 6.5 .9 -4.7 4.6 1.1 6.5 -5.8 -3 -5.8
 private val Star = Glyph(StarPath)
 private val FilledStar = Glyph(StarPath, filled = true)
 private val Refresh = Glyph("M20 11a8 8 0 1 0 -2 6 M20 4v7h-7")
-private val Claude = Glyph("M12 3v18 M3 12h18 M5.6 5.6l12.8 12.8 M5.6 18.4l12.8 -12.8 M8 4l8 16 M4 8l16 8 M4 16l16 -8 M8 20l8 -16")
-private val Cursor = Glyph("M12 3l9 5v9l-9 5 -9 -5v-9z M3 8l9 5 9 -5 M12 13v9 M3 8l9 14")
-private val Orbit = Glyph("M3 19c4 -1 5 -14 9 -14c4 0 5 13 9 14 M8 15l4 -5 4 5")
-
-private fun providerIcon(driver: String) = when (driver) {
-  "claudeAgent", "claude" -> Claude
-  "codex" -> Glyphs.Terminal
-  "antigravity" -> Orbit
-  "cursor" -> Cursor
-  "opencode" -> Glyphs.Stop
-  "gemini" -> Glyphs.Sparkle
-  else -> Glyphs.Robot
-}
