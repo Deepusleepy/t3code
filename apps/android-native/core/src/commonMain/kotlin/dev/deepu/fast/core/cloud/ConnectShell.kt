@@ -59,7 +59,10 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
     val session = connect { send ->
       socket.complete(send)
       launch {
-        if (withTimeoutOrNull(30) { response.await() } == null) preload.cancel()
+        val completed = withTimeoutOrNull(500) {
+          if (withTimeoutOrNull(30) { response.await() } != null) preload.join() else null
+        }
+        if (completed == null) preload.cancel()
       }
     }
     try {

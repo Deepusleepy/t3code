@@ -13,6 +13,7 @@ import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.UserStore
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -64,7 +65,7 @@ class CloudAccountEngine(
   private class Tunnel(
     val access: CloudDial.Connected? = null,
     val pending: Bootstrap? = null,
-    val failed: Boolean = false,
+    @Volatile var failed: Boolean = false,
     val approval: Any = Any(),
     val life: Job = Job(),
   )
@@ -154,7 +155,7 @@ class CloudAccountEngine(
       val previous = machines.value.orEmpty()
       val links = relay.environments().associateBy { it.id }
       val next = links.mapValues { (id, link) ->
-        previous[id]?.takeIf { it.link.origin == link.origin && it.link.linkedAtMs == link.linkedAtMs } ?: Machine(link)
+        previous[id]?.takeIf { it.link.origin == link.origin && it.link.linkedAtMs == link.linkedAtMs && it.link.hostOnly == link.hostOnly } ?: Machine(link)
       }
       val installed = machines.updateAndGet { current ->
         if (current == previous) next else next.filterKeys { it !in previous || current?.containsKey(it) == true }
@@ -170,6 +171,12 @@ class CloudAccountEngine(
     val user = account?.userId ?: return false
     return UserStore.selected(selections, link.id, marker(link.id, user), link.linkedAtMs)
   }
+
+  internal fun networkChanged(id: EnvironmentId) {
+    active.value?.machines?.value?.get(id)?.tunnel?.value?.failed = false
+  }
+
+  internal fun hostOnly(id: EnvironmentId) = active.value?.machines?.value?.get(id)?.link?.hostOnly
 
   internal fun tunnelFirst(id: EnvironmentId) =
     cellular() && active.value?.machines?.value?.get(id)?.tunnel?.value?.failed == false
@@ -268,7 +275,7 @@ class CloudAccountEngine(
     val freshGrant = grant != null && grant !== observed.pending
     val renewal = if (grant == null) checkNotNull(observed.access) else null
     val origin = grant?.origin ?: checkNotNull(Origin.parse(checkNotNull(renewal).credential.origin))
-    check(origin.scheme == "https")
+    check(origin.scheme == "https" && origin.reachableFromDevice(machine.link.hostOnly))
     val id = machine.link.id
     val attempt = if (observed.pending == null) observed else Tunnel(approval = observed.approval, life = observed.life)
     if (!machine.tunnel.compareAndSet(observed, attempt)) return CloudDial.Revoked

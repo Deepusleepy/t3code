@@ -20,6 +20,8 @@ internal class ConnectTunnel(
 ) {
   val marker get() = account.marker(route.id, checkNotNull(route.membership).accountId)
   val first get() = account.tunnelFirst(route.id)
+  val hostOnly get() = account.hostOnly(route.id)
+  fun networkChanged() = account.networkChanged(route.id)
 
   private suspend fun approved(current: () -> Boolean): CloudDial.Connected {
     check(current())
@@ -73,7 +75,7 @@ internal class ConnectTunnel(
         }
       } catch (failure: ConnectFailure) {
         if (failure.kind == ConnectFailureKind.Unauthorized) account.revoke(access)
-        else account.tunnelFailed(access)
+        else if (current()) account.tunnelFailed(access)
         throw failure
       }
   }

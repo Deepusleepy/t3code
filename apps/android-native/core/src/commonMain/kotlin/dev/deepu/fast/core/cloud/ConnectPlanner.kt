@@ -64,7 +64,7 @@ object ConnectPlanner {
     tunnelFailed: Set<EnvironmentId> = emptySet(),
     hostOnly: Origin? = null,
   ): ConnectPlan {
-    val links = discovered.filter { it.origin.reachableFromDevice(hostOnly) }.associateBy { it.id }
+    val links = discovered.filter { it.origin.reachableFromDevice(it.hostOnly ?: hostOnly) }.associateBy { it.id }
     val routes = linkedSetOf<ConnectRoute>()
     val tunnels = mutableSetOf<EnvironmentId>()
     val removed = mutableListOf<ConnectRoute>()
@@ -83,7 +83,7 @@ object ConnectPlanner {
         }
       }
     }
-    val grouped = routes.filter { it.origin.reachableFromDevice(hostOnly) }.groupBy { it.id }.mapValues { (id, entries) ->
+    val grouped = routes.filter { it.origin.reachableFromDevice(links[it.id]?.hostOnly ?: hostOnly) }.groupBy { it.id }.mapValues { (id, entries) ->
       entries.sortedBy {
         when {
           it.source == Provenance.ManagedTunnel -> if (id in tunnelFailed) 4 else if (cellular) 0 else 3

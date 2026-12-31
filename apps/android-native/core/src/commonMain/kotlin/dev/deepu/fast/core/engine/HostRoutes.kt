@@ -32,6 +32,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -45,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalAtomicApi::class)
@@ -70,11 +72,12 @@ internal class HostRoutes(
     tunnel?.let { add(it.route) }
   }
 
-  suspend fun setTunnel(next: ConnectTunnel?) {
+  suspend fun setTunnel(next: ConnectTunnel?) = writes.withLock {
     val old = tunnel
-    val change = next ?: old ?: return
-    store.selectConnect(owner.env, change.marker, next?.route?.membership?.linkedAtMs)
-    tunnel = next
+    withContext(NonCancellable) {
+      store.selectConnect(owner, next?.marker, next?.route?.membership?.linkedAtMs)
+      tunnel = next
+    }
     if (old != null && held.load()?.tunnel === old) networkChanged()
     if (held.load() == null && (next != null || !connectOnly)) reconnect()
   }
@@ -114,6 +117,7 @@ internal class HostRoutes(
   override fun networkChanged() {
     insisted()
     dialing.exchange(null)?.job?.cancel()
+    tunnel?.networkChanged()
     val old = held.exchange(null) ?: return
     old.session.close()
     inactive()
@@ -130,7 +134,7 @@ internal class HostRoutes(
 
   override fun addRoute(address: String) = edit {
     if (connectOnly) return@edit RouteEdit.InvalidAddress
-    val origin = routeAddress(address)?.takeIf { it.reachableFromDevice() } ?: return@edit RouteEdit.InvalidAddress
+    val origin = routeAddress(address)?.takeIf { it.reachableFromDevice(tunnel?.hostOnly) } ?: return@edit RouteEdit.InvalidAddress
     if (state.value.routes.any { it.origin == origin.value }) return@edit RouteEdit.Duplicate
     try {
       withTimeoutOrNull(5000) { auth.verify(origin) } ?: return@edit RouteEdit.Unreachable
@@ -232,8 +236,9 @@ internal class HostRoutes(
     dialing.store(attempt)
     try {
       val first = preferred
-      val saved = state.value.routes
       val path = tunnel
+      val excluded = path?.hostOnly?.value
+      val saved = if (excluded == null) state.value.routes else state.value.routes.filterNot { it.origin == excluded }
       if (connectOnly || saved.isEmpty()) {
         if (path == null) throw ConnectFailure(ConnectFailureKind.Unreachable)
         dialTunnel(attempt, path, ackWindow, opened)
@@ -322,7 +327,7 @@ internal class HostRoutes(
           }
         }
       }
-      if (refused.load() && attempt.winner.load() == null && isCurrent(attempt)) auth.grantRefused()
+      if (refused.load() && tunnel == null && attempt.winner.load() == null && isCurrent(attempt)) auth.grantRefused()
       ready.complete(Unit)
     }
     ready.await()

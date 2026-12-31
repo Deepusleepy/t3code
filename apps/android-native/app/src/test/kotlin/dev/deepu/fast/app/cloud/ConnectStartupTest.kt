@@ -29,10 +29,13 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.cloud.CloudDial
 import dev.deepu.fast.core.cloud.CloudHttp
+import dev.deepu.fast.core.cloud.CloudResponse
+import dev.deepu.fast.core.cloud.ConnectPlanner
 import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.MessageCommand
 import dev.deepu.fast.core.outbox.SendMode
@@ -43,6 +46,7 @@ import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.persist.UserStore
+import dev.deepu.fast.core.runtime.ForgetResult
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.NetworkEvent
 import dev.deepu.fast.core.runtime.T3Core
@@ -50,6 +54,7 @@ import java.io.File
 import java.util.Base64
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -97,6 +102,153 @@ class ConnectStartupTest {
     core.startInFront()
   }
 
+  private val attached = mutableListOf<EnvironmentId>()
+  private val controller by lazy {
+    ConnectController(main, engine, display, core::connectRoutes, { core.applyConnectPlan(ConnectPlanner::signOut) }, {
+      attached.add(it.credential.environmentId)
+      core.attachConnect(engine, it)
+    }, nowMs = { http.now })
+  }
+
+  private fun select(name: String) {
+    val digest = SealedProofKeys(vault).sha256("4:user$name".encodeToByteArray())
+    val marker = Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    driver.open(path).use { db ->
+      db.prepare("INSERT INTO meta(key, value) VALUES (?, 0)").use {
+        it.bindText(1, "resume:${name.length}:$name:connect.$marker")
+        it.step()
+      }
+    }
+  }
+
+  private fun restoreSelected() {
+    compose.runOnUiThread {
+      controller.start(clear = { UserStore.clearConnectSelections(driver, path) }) { UserStore.connectSelections(driver, path) }
+    }
+  }
+
+  private fun awaitMain(condition: () -> Boolean) {
+    compose.waitUntil(10_000) {
+      shadowOf(Looper.getMainLooper()).idle()
+      condition()
+    }
+  }
+
+  @Test fun handoffsDuringRestoreTriggerOneFollowUpOnlyIfNeeded() {
+    start()
+    select("desk")
+    val entered = CompletableDeferred<Unit>()
+    val resume = CompletableDeferred<Unit>()
+    http.intercept = { url ->
+      if (url.endsWith("/client") && entered.complete(Unit)) {
+        resume.await()
+        CloudResponse(HttpResponse(503, "{}"))
+      } else null
+    }
+    restoreSelected()
+    awaitMain { entered.isCompleted }
+    compose.runOnUiThread { repeat(20) { controller.retryStartup() } }
+    resume.complete(Unit)
+    awaitMain { !controller.busy && attached.isNotEmpty() }
+    assertEquals(listOf(id), attached)
+    assertEquals(2, http.calls.count { it.url.substringBefore('?').endsWith("/client") })
+    compose.runOnUiThread { controller.retryStartup() }
+    assertTrue(!controller.busy)
+  }
+
+  @Test fun noisyHandoffsOnlyRetryTheUnattachedHostAndSignOutClearsParkedSelections() {
+    start()
+    core.network(NetworkEvent.Unavailable)
+    select("desk")
+    select("away")
+    val entered = CompletableDeferred<Unit>()
+    val resume = CompletableDeferred<Unit>()
+    http.intercept = { url ->
+      when {
+        url.endsWith("/environments") -> http.twoComputers()
+        url.endsWith("/away/connect") -> {
+          if (entered.complete(Unit)) resume.await()
+          CloudResponse(HttpResponse(502, "{}"))
+        }
+        else -> null
+      }
+    }
+    restoreSelected()
+    awaitMain { entered.isCompleted }
+    compose.runOnUiThread { repeat(20) { controller.retryStartup() } }
+    resume.complete(Unit)
+    awaitMain { !controller.busy && http.calls.count { it.url.endsWith("/away/connect") } == 2 }
+    assertEquals(listOf(id), attached)
+    assertEquals(1, http.calls.count { it.url.endsWith("/desk/connect") })
+    compose.runOnUiThread {
+      repeat(20) { controller.retryStartup() }
+      assertTrue(!controller.busy)
+      controller.signOut()
+    }
+    awaitMain { !controller.signingOut }
+    assertTrue(!controller.cleanupFailed)
+    assertTrue(core.connectRoutes().isEmpty())
+    assertTrue(UserStore.connectSelections(driver, path).isEmpty())
+    assertEquals(2, http.calls.count { it.url.endsWith("/away/connect") })
+  }
+
+  @Test fun forgetDuringExchangeCannotRecreateTheDirectHostAsConnectOnly() = withdrawSelection(direct = true)
+
+  @Test fun removingAParkedSelectionDuringExchangeCancelsItsAttachment() = withdrawSelection(direct = false)
+
+  private fun withdrawSelection(direct: Boolean) {
+    start()
+    if (direct) core.pairNow(world)
+    select("desk")
+    val entered = CompletableDeferred<Unit>()
+    val resume = CompletableDeferred<Unit>()
+    http.intercept = { url ->
+      if (url.endsWith("/oauth/token")) {
+        entered.complete(Unit)
+        resume.await()
+      }
+      null
+    }
+    restoreSelected()
+    awaitMain { entered.isCompleted }
+    if (direct) assertEquals(ForgetResult.Forgotten, runBlocking { core.forget(id) })
+    else UserStore.clearConnectSelections(driver, path)
+    resume.complete(Unit)
+    awaitMain { !controller.busy }
+    assertTrue(attached.isEmpty())
+    assertTrue(core.environments.value.isEmpty())
+    assertTrue(UserStore.connectSelections(driver, path).isEmpty())
+    compose.runOnUiThread { controller.retryStartup() }
+    assertTrue(!controller.busy)
+  }
+
+  @Test fun restartingTheMonitorPublishesInitialFlagsAndIgnoresOldCallbacks() {
+    val manager = compose.activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val current = manager.activeNetwork!!
+    val caps = ShadowNetworkCapabilities.newInstance()
+    shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    shadowOf(manager).setNetworkCapabilities(current, caps)
+    val routes = mutableListOf<Boolean>()
+    val metered = mutableListOf<Boolean>()
+    val monitor = NetworkMonitor(manager, {}, metered::add, onRouteChange = routes::add)
+    monitor.start()
+    try {
+      val old = shadowOf(manager).networkCallbacks.single()
+      val mobile = ShadowNetworkCapabilities.newInstance()
+      shadowOf(mobile).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+      old.onCapabilitiesChanged(current, mobile)
+      monitor.stop()
+      monitor.start()
+      old.onCapabilitiesChanged(current, mobile)
+      assertEquals(listOf(false, true, false), routes)
+      assertEquals(listOf(false, true, false), metered)
+    } finally {
+      monitor.stop()
+    }
+    assertTrue(shadowOf(manager).networkCallbacks.isEmpty())
+  }
+
   @Test fun pairingThroughConnectOpensChatsWithoutPressingBack() {
     start()
     core.network(NetworkEvent.Unavailable)
@@ -136,13 +288,9 @@ class ConnectStartupTest {
     start()
     core.network(NetworkEvent.Unavailable)
     assertTrue(core.environments.value.isEmpty())
-    val controller = ConnectController(main, engine, display, core::connectRoutes, {}, { core.attachConnect(engine, it) })
     assertEquals(1, UserStore.connectSelections(driver, path).size)
-    compose.runOnIdle { controller.start { UserStore.connectSelections(driver, path) } }
-    compose.waitUntil(10_000) {
-      shadowOf(Looper.getMainLooper()).idle()
-      !controller.busy && (controller.restored || controller.error != null)
-    }
+    restoreSelected()
+    awaitMain { !controller.busy && (controller.restored || controller.error != null) }
     assertEquals(null, controller.error)
     assertEquals(id, core.environments.value.single().id)
     assertEquals(Provenance.ManagedTunnel, core.connectRoutes().single().source)

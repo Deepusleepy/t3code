@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.persist
 
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import dev.deepu.fast.core.EnvironmentId
@@ -264,8 +265,20 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     private fun resumePrefix(env: EnvironmentId) = "resume:${env.value.length}:${env.value}:"
     private fun resumeKey(env: EnvironmentId, marker: String) = resumePrefix(env) + marker
 
-    fun connectSelections(driver: SQLiteDriver, path: String): Map<String, Long> =
+    private fun <T> selections(driver: SQLiteDriver, path: String, block: (SQLiteConnection) -> T): T =
       driver.open(path).use { db ->
+        db.prepare("PRAGMA busy_timeout=2000").use { it.step() }
+        block(db)
+      }
+
+    fun clearConnectSelections(driver: SQLiteDriver, path: String) {
+      selections(driver, path) { db ->
+        db.prepare("DELETE FROM meta WHERE key GLOB 'resume:*'").use { it.step() }
+      }
+    }
+
+    fun connectSelections(driver: SQLiteDriver, path: String): Map<String, Long> =
+      selections(driver, path) { db ->
         db.prepare("SELECT key, value FROM meta WHERE key GLOB 'resume:*'").use { rows ->
           buildMap { while (rows.step()) put(rows.getText(0), rows.getLong(1)) }
         }
@@ -523,10 +536,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     changingRegistrations { exec("UPDATE registrations SET nickname = ? WHERE env = ?", nickname, env.value) }
   }
 
-  internal suspend fun selectConnect(env: EnvironmentId, marker: String, linkedAt: Long?) = onStore {
-    val key = resumeKey(env, marker)
-    if (linkedAt == null) exec("DELETE FROM meta WHERE key = ?", key)
-    else exec("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", key, linkedAt)
+  internal suspend fun selectConnect(owner: Owner, marker: String?, linkedAt: Long?) = onStore {
+    transaction {
+      if (!registered(owner)) throw GrantRevoked(owner)
+      removeSelection(owner.env)
+      if (marker != null) exec("INSERT INTO meta(key, value) VALUES (?, ?)", resumeKey(owner.env, marker), checkNotNull(linkedAt))
+    }
   }
 
   private fun Sql.removeSelection(env: EnvironmentId) {

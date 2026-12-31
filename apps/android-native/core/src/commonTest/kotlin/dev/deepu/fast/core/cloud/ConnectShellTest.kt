@@ -65,6 +65,32 @@ class ConnectShellTest {
     assertTrue(session === socket)
   }
 
+  @Test fun stalledBodyYieldsToTheOpenSocketAndSubscribesWithoutASnapshot() = runTest {
+    val reading = CompletableDeferred<Unit>()
+    val stopped = CompletableDeferred<Unit>()
+    val shell = ConnectShell { started ->
+      started()
+      reading.complete(Unit)
+      try {
+        awaitCancellation()
+      } finally {
+        stopped.complete(Unit)
+      }
+    }
+    val session = shell.open({ it(fresh) }) { open ->
+      reading.await()
+      delay(900)
+      open(socket::askAhead)
+      socket
+    }
+    assertEquals(1400L, testScheduler.currentTime)
+    assertTrue(stopped.isCompleted)
+    assertTrue(session === socket)
+    session.subscribe(fresh.tag, fresh.payload, socket)
+    assertEquals(fresh.payload, socket.payload)
+    assertEquals("", socket.chunk)
+  }
+
   @Test fun closingTheSocketCancelsAResponseThatAlreadyStarted() = runTest {
     val reading = CompletableDeferred<Unit>()
     val stopped = CompletableDeferred<Unit>()

@@ -11,11 +11,14 @@ import dev.deepu.fast.core.auth.unpadded
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.MemoryVault
 import dev.deepu.fast.core.runtime.CoreRig
 import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.NetworkEvent
+import dev.deepu.fast.core.persist.UserStore
 import java.io.IOException
 import java.io.InputStream
 import java.math.BigInteger
@@ -212,6 +215,53 @@ class CloudAccountEngineTest {
     assertEquals(if (direct) listOf(Provenance.Direct) else emptyList(), core.connectRoutes().map { it.source })
     assertEquals(if (direct) 1 else 0, rig.host.connections.count { it.open })
     assertEquals(if (direct) listOf(LinkStatus.Online) else emptyList(), core.environments.value.map { it.link })
+    rig.assertQuiet()
+  }
+
+  @Test fun handoffClearsTunnelFailureBeforeTheNextDial() = runTest {
+    val rig = CoreRig(this)
+    val core = rig.start()
+    val id = rig.pair()
+    rig.pass()
+    val f = Fixture()
+    val dial = f.approved(id)
+    core.attachConnect(f.engine, dial)
+    f.engine.tunnelFailed(dial)
+    f.engine.cellular = { true }
+    assertEquals(Provenance.Direct, f.engine.plan(core.connectRoutes()).routes.getValue(id).first().source)
+    fun host(value: String) = ok(value.replace("\"mac\"", "\"${id.value}\""))
+    f.enqueue(host(grant), host(descriptor), ok(access))
+    val before = rig.host.connections.size
+    core.network(NetworkEvent.Available)
+    rig.pass()
+    assertEquals(Provenance.ManagedTunnel, f.engine.plan(core.connectRoutes()).routes.getValue(id).first().source)
+    assertTrue(rig.host.connections.drop(before).single().url.startsWith("wss://mac.example/"))
+    assertEquals(LinkStatus.Online, core.environments.value.single().link)
+    rig.assertQuiet()
+  }
+
+  @Test fun rejectedDirectRenewalStillLetsTheDeferredTunnelConnect() = runTest {
+    val rig = CoreRig(this)
+    var rejected = false
+    rig.http = HttpTransport { request ->
+      if (request.url.endsWith("/oauth/token") && rig.host.connections.isNotEmpty()) {
+        rejected = true
+        HttpResponse(401, "{}")
+      } else rig.host.execute(request)
+    }
+    val core = rig.start()
+    val id = rig.pair()
+    rig.pass()
+    val f = Fixture()
+    core.attachConnect(f.engine, f.approved(id))
+    rig.wallAheadMs += 3_600_000
+    core.network(NetworkEvent.Available)
+    rig.pass()
+    assertTrue(rejected)
+    assertTrue(rig.host.connections.last().url.startsWith("wss://mac.example/"))
+    assertEquals(LinkStatus.Online, core.environments.value.single().link)
+    core.applyConnectPlan(ConnectPlanner::signOut)
+    assertTrue(UserStore.connectSelections(rig.driver, rig.temp.paths.user).isEmpty())
     rig.assertQuiet()
   }
 
@@ -589,6 +639,22 @@ class CloudAccountEngineTest {
         assertTrue(f.responses.isEmpty())
       }
     }
+  }
+
+  @Test fun discoveryExcludesOnlyTheReportedHostLocalAddress() = runTest {
+    val f = Fixture()
+    f.discover()
+    val local = """{"hostOnlyHttpBaseUrl":"${lan.origin.value}/",${record.drop(1)}"""
+    f.enqueue(ok("""{"environments":[$local]}"""))
+    f.engine.discover()
+    val other = lan.copy(origin = Origin("http", "10.0.0.2", 3000))
+    val plan = f.engine.plan(listOf(lan, other))
+    assertEquals(listOf(other.origin, Origin("https", "mac.example", null)), plan.routes.getValue(mac).map { it.origin })
+    assertTrue(plan.deleteCredentials.isEmpty())
+    f.enqueue(ok(token), ok("""{"hostOnlyHttpBaseUrl":"https://mac.example/",${grant.drop(1)}"""))
+    assertFailsWith<IllegalStateException> { f.engine.connect(mac) }
+    assertTrue(f.responses.isEmpty())
+    assertTrue(f.calls.none { it.url.startsWith("https://mac.example/") })
   }
 
   @Test fun publishOnlyLinksAreNeverDialedAndRenamesKeepAccess() = runTest {
