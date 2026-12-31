@@ -19,22 +19,30 @@ class CloudResponse(
   val response: HttpResponse,
   val authorization: String? = null,
   val retryAfter: String? = null,
+  private val interrupted: Boolean = false,
 ) {
   fun checked(): HttpResponse {
-    if (response.code in 200..299) return response
+    if (response.code in 200..299) {
+      if (interrupted) throw WireFault("Incomplete cloud response")
+      return response
+    }
     var code: String? = null
     var reason: String? = null
     try {
-      JsonReader(response.body).fields {
+      val reader = JsonReader(response.body)
+      reader.fields {
         when (it) {
-          "code", "error" -> if (isString()) code = readString() else skipValue()
-          "reason" -> reason = readStringOrNull()
-          "errors" -> elements {
-            fields { if (it == "code") code = readString() else skipValue() }
-          }
+          "code", "error" -> if (code == null && isString()) code = readString() else skipValue()
+          "reason" -> if (isString()) reason = readString() else skipValue()
+          "errors" -> if (isArray()) elements {
+            if (isObject()) fields {
+              if (it == "code" && code == null && isString()) code = readString() else skipValue()
+            } else skipValue()
+          } else skipValue()
           else -> skipValue()
         }
       }
+      reader.expectEnd()
     } catch (_: WireFault) {
       code = null
       reason = null

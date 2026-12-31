@@ -31,7 +31,18 @@ internal class ClerkClient(
     private set
 
   suspend fun restore() = lock.withLock {
-    if (!hydrated) hydrate()
+    if (hydrated) return@withLock account
+    if (vault.read(ref) == null) return@withLock null
+    try {
+      hydrate()
+    } catch (failure: CloudFailure) {
+      if (failure.status != 401 && failure.status != 403) throw failure
+    }
+    if (account == null) {
+      clientId = null
+      hydrated = false
+      vault.delete(ref)
+    }
     account
   }
 

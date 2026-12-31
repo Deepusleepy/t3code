@@ -8,8 +8,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Authenticator
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,14 +20,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.BufferedSink
 
-class OkHttpCloudTransport internal constructor(private val client: OkHttpClient) : CloudHttp {
-  constructor() : this(
-    OkHttpClient.Builder()
-      .followRedirects(false)
-      .retryOnConnectionFailure(false)
-      .callTimeout(15, TimeUnit.SECONDS)
-      .build()
-  )
+class OkHttpCloudTransport(base: OkHttpClient = OkHttpClient()) : CloudHttp {
+  private val client = base.newBuilder()
+    .cookieJar(CookieJar.NO_COOKIES)
+    .authenticator(Authenticator.NONE)
+    .followRedirects(false)
+    .retryOnConnectionFailure(false)
+    .callTimeout(15, TimeUnit.SECONDS)
+    .build()
 
   override suspend fun execute(request: HttpRequest): CloudResponse = suspendCancellableCoroutine { continuation ->
     val builder = Request.Builder().url(request.url).header("Cache-Control", "no-store")
@@ -35,19 +37,24 @@ class OkHttpCloudTransport internal constructor(private val client: OkHttpClient
     continuation.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {
       override fun onFailure(call: Call, e: IOException) {
+        if (!continuation.isActive) return
         continuation.resumeWithException(TransportUnreachable("Cloud request interrupted"))
       }
 
       override fun onResponse(call: Call, response: Response) {
-        try {
-          val result = response.use {
+        val body = try {
+          response.use {
             if (it.body?.source()?.request(1_048_577) == true) throw IOException()
-            CloudResponse(HttpResponse(it.code, it.body?.string().orEmpty()), it.header("Authorization"), it.header("Retry-After"))
+            it.body?.string().orEmpty()
           }
-          continuation.resume(result)
-        } catch (failure: IOException) {
-          onFailure(call, failure)
+        } catch (_: IOException) {
+          null
         }
+        val result = CloudResponse(
+          HttpResponse(response.code, body.orEmpty()), response.header("Authorization"), response.header("Retry-After"),
+          interrupted = body == null,
+        )
+        continuation.resume(result)
       }
     })
   }

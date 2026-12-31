@@ -11,6 +11,8 @@ import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.MemoryVault
+import java.io.IOException
+import java.io.InputStream
 import java.math.BigInteger
 import java.net.InetSocketAddress
 import java.net.URLDecoder
@@ -31,6 +33,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart.UNDISPATCHED
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -38,8 +41,17 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.buffer
+import okio.source
 
 private val mac = EnvironmentId("mac")
+private val nativeRef = CredentialRef("connect.clerk")
+private val lan = ConnectRoute(mac, Origin("http", "10.0.0.1", 3000), Provenance.Direct, credential = CredentialRef("direct"))
+private const val missing = """{"code":"environment_connect_not_authorized","reason":"environment_link_not_found"}"""
 private const val date = "2030-01-01T00:00:00.000Z"
 private const val endpoint = """{"httpBaseUrl":"https://mac.example/","wsBaseUrl":"wss://mac.example/ws","providerKind":"cloudflare_tunnel"}"""
 private const val session = """{"id":"client","last_active_session_id":"sid","sessions":[{"id":"sid","status":"active","user":{"id":"user"}}]}"""
@@ -72,6 +84,7 @@ private class Fixture : CloudHttp {
   var count = 0
   val calls = mutableListOf<HttpRequest>()
   val responses = LinkedBlockingQueue<CloudResponse>()
+  var transport: CloudHttp? = null
   var intercept: (suspend (HttpRequest) -> Unit)? = null
   fun engine(http: CloudHttp = this) = CloudAccountEngine(http, vault, keys, { now }, { "nonce-${count++}" }, "test")
   val engine = engine()
@@ -79,7 +92,7 @@ private class Fixture : CloudHttp {
   override suspend fun execute(request: HttpRequest): CloudResponse {
     calls.add(request)
     intercept?.invoke(request)
-    return responses.remove()
+    return transport?.execute(request) ?: responses.remove()
   }
 
   fun enqueue(vararg next: CloudResponse) {
@@ -87,6 +100,7 @@ private class Fixture : CloudHttp {
   }
 
   suspend fun discover() {
+    vault.write(nativeRef, "stored")
     enqueue(ok(restored, "device"), ok(mint()), ok(list))
     engine.restore()
     engine.discover()
@@ -234,7 +248,7 @@ class CloudAccountEngineTest {
   @Test fun deniedDeliveryDoesNotRetryOrDiscardRotation() = runTest {
     val f = Fixture()
     f.enqueue(ok("""{"response":{"id":"client","sessions":[]}}""", "before"), ok(started),
-      CloudResponse(HttpResponse(429, """{"errors":[{"code":"rate_limited"}]}"""), "after", "15"))
+      CloudResponse(HttpResponse(429, """{"errors":[{"code":"rate_limited"},{"code":"other"},{"code":null}]}"""), "after", "15"))
     f.engine.begin("test@example.org")
     val failure = assertFailsWith<CloudFailure> { f.engine.prepareEmail() }
     assertEquals("rate_limited", failure.code)
@@ -245,6 +259,7 @@ class CloudAccountEngineTest {
 
   @Test fun staleAndWrongIdentityNeverReachTheRelayOrSpendAGrant() = runTest {
     val f = Fixture()
+    f.vault.write(nativeRef, "stored")
     f.enqueue(ok(restored, "device"), ok(mint(jwt(""""aud":"other""""))))
     f.engine.restore()
     assertFails { f.engine.discover() }
@@ -286,14 +301,13 @@ class CloudAccountEngineTest {
     assertFalse(f.calls.any { "account_token" in it.params() })
   }
 
-  @Test fun failedTunnelAndFailedDiscoveryPreserveUsableAccessUntilConfirmedUnlink() = runTest {
+  @Test fun failedTunnelAndFailedDiscoveryPreserveIndependentAccessUntilConfirmedUnlink() = runTest {
     val f = Fixture()
     val original = f.connected()
-    val lan = ConnectRoute(mac, Origin("http", "10.0.0.1", 3000), Provenance.Direct)
     f.enqueue(ok(grant), error(502), error(500), ok("""{"environments":[]}"""))
     assertFailsWith<CloudFailure> { f.engine.connect(mac, refresh = true) }
     assertFailsWith<CloudFailure> { f.engine.discover() }
-    assertEquals(original, f.engine.connect(mac))
+    assertFalse(f.engine.isCurrent(original))
     assertEquals(lan, f.engine.plan(listOf(lan), true).routes.getValue(mac).first())
     f.engine.discover()
     assertFalse(f.engine.isCurrent(original))
@@ -404,6 +418,178 @@ class CloudAccountEngineTest {
     assertFalse(f.engine.isCurrent(first))
     assertTrue(f.engine.status(mac).online)
     assertEquals(2, f.calls.count { it.url.endsWith("/dpop-token") })
+  }
+
+  @Test fun signedOutRestoreIsLocalAndBeginStillBootstraps() = runTest {
+    val f = Fixture()
+    assertNull(f.engine.restore())
+    assertTrue(f.calls.isEmpty())
+    f.enqueue(ok("""{"response":{"id":"client","sessions":[]}}""", "new"), ok(started))
+    f.engine.begin("me@example.org")
+    assertEquals("new", f.calls.last().header("Authorization"))
+  }
+
+  @Test fun staleClerkSessionIsDiscardedOnlyOnDefinitiveAnswers() = runTest {
+    for (reply in listOf(error(401), error(403), ok("""{"response":{"sessions":[]}}""", "anonymous"))) {
+      val f = Fixture()
+      f.vault.write(nativeRef, "old")
+      f.enqueue(error(503), reply)
+      assertFailsWith<CloudFailure> { f.engine.restore() }
+      assertEquals("old", f.vault.read(nativeRef))
+      assertNull(f.engine.restore())
+      assertNull(f.vault.read(nativeRef))
+      assertNull(f.engine().restore())
+      assertEquals(2, f.calls.size)
+    }
+  }
+
+  @Test fun mismatchedRefreshOrRenewalStopsExistingHeadersAndCachedDials() = runTest {
+    for (wrong in listOf(descriptor.replace("mac", "other"), descriptor.replace("Version\":2", "Version\":1"))) {
+      for (reply in listOf(ok(grant), error(503))) {
+        val f = Fixture()
+        val old = f.connected()
+        f.enqueue(reply, ok(wrong), ok(grant), ok(descriptor), ok(access))
+        assertFails { f.engine.connect(mac, refresh = true) }
+        assertFalse(f.engine.isCurrent(old))
+        assertFails { f.engine.headers(old, "GET", "https://mac.example/ws") }
+        assertIs<CloudDial.Connected>(f.engine.connect(mac))
+        assertTrue(f.responses.isEmpty())
+      }
+    }
+  }
+
+  @Test fun publishOnlyLinksAreNeverDialedAndRenamesKeepAccess() = runTest {
+    val f = Fixture()
+    val live = f.connected()
+    val manual = record.replace(endpoint, """{"providerKind":"manual","httpBaseUrl":"http://127.0.0.1:3773","wsBaseUrl":"ws://127.0.0.1:3773/ws"}""")
+    val other = manual.replace("mac", "other")
+    val renamed = record.replace("Mac", "Work")
+    for (rows in listOf("$renamed,$other", "$other,$renamed")) {
+      f.enqueue(ok("""{"environments":[$rows]}"""))
+      assertEquals("Work", f.engine.discover().single().label)
+      assertTrue(f.engine.isCurrent(live))
+    }
+    val saved = f.engine.plan(listOf(lan)).routes.getValue(mac)
+    f.enqueue(ok("""{"environments":[$manual]}"""))
+    assertTrue(f.engine.discover().isEmpty())
+    assertEquals(listOf(lan), f.engine.plan(saved).routes.getValue(mac))
+    assertFalse(f.engine.isCurrent(live))
+    assertFails { f.engine.connect(mac) }
+    assertTrue(f.calls.none { "127.0.0.1" in it.url })
+  }
+
+  @Test fun endpointErrorsDemoteTheTunnelWithoutUnlinkingOrReusingAccess() = runTest {
+    for (reply in listOf(error(403, missing.replace("environment_link_not_found", "managed_endpoint_allocation_not_ready")),
+      error(502, """{"code":"environment_endpoint_unavailable"}"""), error(504, """{"code":"environment_endpoint_timed_out"}"""))) {
+      val f = Fixture()
+      val live = f.connected()
+      f.enqueue(reply, ok(grant), ok(descriptor), ok(access))
+      assertFailsWith<CloudFailure> { f.engine.connect(mac, refresh = true) }
+      val routes = f.engine.plan(listOf(lan), cellular = true).routes.getValue(mac)
+      assertEquals(lan, routes.first())
+      assertEquals(Provenance.ManagedTunnel, routes.last().source)
+      assertFalse(f.engine.isCurrent(live))
+      assertIs<CloudDial.Connected>(f.engine.connect(mac))
+      assertTrue(f.responses.isEmpty())
+    }
+  }
+
+  @Test fun confirmedUnlinkSurvivesAnOlderDiscoveryResponse() = runTest {
+    val f = Fixture()
+    val live = f.connected()
+    val tunnel = f.engine.plan(emptyList()).routes.getValue(mac).single()
+    val paired = tunnel.copy(source = Provenance.PairedOverConnect, credential = CredentialRef("paired"))
+    val saved = listOf(lan, tunnel, paired, paired.copy(source = Provenance.Learned, credential = lan.credential))
+    val resume = CompletableDeferred<Unit>()
+    f.intercept = { if (it.url.endsWith("/environments")) resume.await() }
+    f.enqueue(error(403, missing), ok(list))
+    val older = async(start = UNDISPATCHED) { f.engine.discover() }
+    assertEquals(CloudDial.Revoked, f.engine.connect(mac, refresh = true))
+    resume.complete(Unit)
+    assertTrue(older.await().isEmpty())
+    assertFalse(f.engine.isCurrent(live))
+    val plan = f.engine.plan(saved)
+    assertEquals(listOf(lan), plan.routes.getValue(mac))
+    assertEquals(setOf(CredentialRef("paired")), plan.deleteCredentials)
+    assertEquals(setOf(mac), f.engine.plan(listOf(tunnel)).hidden)
+  }
+
+  @Test fun refusalWhileRenewingFencesMintSendAndPublication() = runTest {
+    val steps = listOf("/.well-known/t3/environment", "/tokens?", "/oauth/token")
+    for ((index, pause) in steps.withIndex()) {
+      val f = Fixture()
+      val old = f.connected()
+      val resume = CompletableDeferred<Unit>()
+      f.intercept = { if (pause in it.url) resume.await() }
+      val replies = mutableListOf(error(503), ok(descriptor), ok(mint(jwt(""""sid":"sid""""))), ok(access))
+      replies.add(index + 1, error(403, missing))
+      f.enqueue(*replies.toTypedArray())
+      val refresh = async(start = UNDISPATCHED) { f.engine.connect(mac, refresh = true) }
+      assertTrue(pause in f.calls.last().url)
+      val status = async(start = UNDISPATCHED) { assertFailsWith<CloudFailure> { f.engine.status(mac) } }
+      resume.complete(Unit)
+      status.await()
+      refresh.join()
+      assertTrue(refresh.isCancelled)
+      assertFalse(f.engine.isCurrent(old))
+      assertTrue(f.engine.plan(emptyList()).routes.isEmpty())
+      if (index == 0) assertFalse(f.calls.any { "/tokens?" in it.url })
+      if (index < 2) assertFalse(f.calls.any { "account_token" in it.params() })
+    }
+  }
+
+  @Test fun trafficRevocationWhileCheckingDescriptorPreventsPlainMintWithoutUnlinking() = runTest {
+    val f = Fixture()
+    val old = f.connected()
+    val resume = CompletableDeferred<Unit>()
+    f.intercept = { if (it.url.endsWith("/environment")) resume.await() }
+    f.enqueue(error(503), ok(descriptor))
+    val refresh = async(start = UNDISPATCHED) { f.engine.connect(mac, refresh = true) }
+    val revocation = async(start = UNDISPATCHED) { f.engine.revoke(old) }
+    resume.complete(Unit)
+    revocation.await()
+    refresh.join()
+    assertFalse(f.calls.any { "/tokens?" in it.url })
+    assertFalse(f.engine.isCurrent(old))
+    assertTrue(mac in f.engine.plan(emptyList()).routes)
+  }
+
+  @Test fun lateStatusRefusalCannotClearANewerRelayApproval() = runTest {
+    val f = Fixture()
+    f.connected()
+    val resume = CompletableDeferred<Unit>()
+    f.intercept = { if (it.url.endsWith("/status")) resume.await() }
+    f.enqueue(ok(grant), ok(descriptor), ok(access), error(403, missing))
+    val stale = async(start = UNDISPATCHED) { assertFailsWith<CloudFailure> { f.engine.status(mac) } }
+    val latest = assertIs<CloudDial.Connected>(f.engine.connect(mac, refresh = true))
+    resume.complete(Unit)
+    stale.await()
+    assertTrue(f.engine.isCurrent(latest))
+  }
+
+  @Test fun interruptedAndOversizedRefusalsNeverBecomeOutagesAndClerkRotationSurvives() = runBlocking {
+    val client = OkHttpClient.Builder().addInterceptor { chain ->
+      val clerk = chain.request().url.host == "clerk.t3.codes"
+      val broken = object : InputStream() {
+        override fun read(): Int = throw IOException("truncated")
+      }
+      val body = if (chain.request().url.encodedPath.endsWith("/status")) ByteArray(1_048_577).toResponseBody()
+        else broken.source().buffer().asResponseBody()
+      Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("test")
+        .code(if (clerk) 200 else 403).header("Authorization", "rotated").body(body).build()
+    }.build()
+    try {
+      val f = Fixture()
+      f.connected()
+      f.transport = OkHttpCloudTransport(client)
+      assertEquals(CloudDial.Revoked, f.engine.connect(mac, refresh = true))
+      assertEquals(403, assertFailsWith<CloudFailure> { f.engine.status(mac) }.status)
+      assertFalse(f.calls.any { "/tokens?" in it.url })
+      assertFails { f.engine().restore() }
+      assertEquals("rotated", f.vault.read(nativeRef))
+    } finally {
+      client.dispatcher.executorService.shutdownNow()
+    }
   }
 
   @Test fun hostDecisionsBindDisplayedKeyAndRequestToTheCurrentAccount() = runTest {

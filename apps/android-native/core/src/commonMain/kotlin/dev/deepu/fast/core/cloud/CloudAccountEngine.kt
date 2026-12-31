@@ -18,6 +18,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,19 +56,31 @@ class CloudAccountEngine(
     val machines = MutableStateFlow<Map<EnvironmentId, Machine>?>(null)
   }
 
+  private class Tunnel(
+    val access: CloudDial.Connected? = null,
+    val pending: Bootstrap? = null,
+    val failed: Boolean = false,
+    val approval: Job = Job(),
+  )
+
   private class Machine(val link: CloudEnvironment) {
     val life = Job()
     val dial = Mutex()
-    val access = MutableStateFlow<CloudDial.Connected?>(null)
-    val tunnelFailed = MutableStateFlow(false)
-    val pending = MutableStateFlow<Bootstrap?>(null)
+    val tunnel = MutableStateFlow(Tunnel())
+    val access get() = tunnel.value.access
 
-    fun clear() {
-      access.value = null
-      pending.value = null
+    fun invalidate(observed: Tunnel, failed: Boolean = false): Boolean {
+      while (true) {
+        val current = tunnel.value
+        if (current.approval !== observed.approval) return false
+        if (tunnel.compareAndSet(current, Tunnel(failed = failed))) {
+          current.approval.cancel()
+          return true
+        }
+      }
     }
 
-    fun endpoint() = access.value?.credential?.origin?.let { Origin.parse(it) } ?: pending.value?.origin ?: link.origin
+    fun endpoint() = access?.credential?.origin?.let { Origin.parse(it) } ?: tunnel.value.pending?.origin ?: link.origin
   }
 
   val account: CloudAccount? get() = active.value?.relay?.account
@@ -129,14 +143,16 @@ class CloudAccountEngine(
 
   suspend fun discover(): List<CloudEnvironment> = session {
     discovery.withLock {
-      val links = relay.environments().associateBy { it.id }
       val previous = machines.value.orEmpty()
+      val links = relay.environments().associateBy { it.id }
       val next = links.mapValues { (id, link) ->
-        previous[id]?.takeIf { it.link == link } ?: Machine(link)
+        previous[id]?.takeIf { it.link.origin == link.origin && it.link.linkedAtMs == link.linkedAtMs } ?: Machine(link)
       }
-      for ((id, old) in previous) if (next[id] !== old) old.life.cancel()
-      machines.value = next
-      links.values.toList()
+      val installed = machines.updateAndGet { current ->
+        if (current == previous) next else next.filterKeys { it !in previous || current?.containsKey(it) == true }
+      }.orEmpty()
+      for ((id, old) in previous) if (installed[id] !== old) old.life.cancel()
+      installed.keys.map { links.getValue(it) }
     }
   }
 
@@ -144,7 +160,7 @@ class CloudAccountEngine(
     val current = checkNotNull(active.value)
     val machines = checkNotNull(current.machines.value) { "Discovery has not completed" }
     val links = machines.values.map { it.link.copy(origin = it.endpoint()) }
-    val failures = machines.filterValues { it.tunnelFailed.value }.keys
+    val failures = machines.filterValues { it.tunnel.value.failed }.keys
     return ConnectPlanner.reconcile(saved, current.relay.account, links, cellular, failures)
   }
 
@@ -154,14 +170,31 @@ class CloudAccountEngine(
 
   private suspend fun <T> machine(id: EnvironmentId, block: suspend Session.(Machine) -> T): T = session {
     val machine = checkNotNull(machines.value?.get(id)) { "Environment is no longer linked" }
-    machine.life.bound { block(machine) }
+    try {
+      machine.life.bound { block(machine) }
+    } finally {
+      if (machines.value?.get(id) !== machine) machine.life.cancel()
+    }
+  }
+
+  private fun Session.relayFailure(machine: Machine, observed: Tunnel, failure: CloudFailure): Boolean {
+    val missing = failure.reason == "environment_link_not_found"
+    val refused = missing || failure.status == 401 || failure.code == "auth_invalid" ||
+      (failure.status == 403 && failure.code == null && failure.reason == null)
+    if (!refused && !failure.endpointFailure) return false
+    if (machine.invalidate(observed, failed = !refused) && missing) {
+      val id = machine.link.id
+      machines.update { if (it?.get(id) === machine) it - id else it }
+    }
+    return refused
   }
 
   suspend fun status(id: EnvironmentId) = machine(id) { machine ->
+    val observed = machine.tunnel.value
     try {
       relay.status(id)
     } catch (failure: CloudFailure) {
-      if (failure.refused()) machine.dial.withLock { machine.clear() }
+      relayFailure(machine, observed, failure)
       throw failure
     }
   }
@@ -170,60 +203,64 @@ class CloudAccountEngine(
     val credential = access.credential
     val origin = credential.origin
     require(url.startsWith("$origin/") || url.startsWith("wss://" + origin.removePrefix("https://") + "/"))
-    check(machine.access.value === access && credential.expiresAtEpochMs > nowMs())
+    check(machine.access === access && credential.expiresAtEpochMs > nowMs())
     val proof = relay.proofs.sign(method, url, keys.digest(credential.accessToken))
-    check(machine.access.value === access)
+    check(machine.access === access)
     listOf("Authorization" to "DPoP ${credential.accessToken}", "DPoP" to proof)
   }
 
   fun isCurrent(access: CloudDial.Connected): Boolean =
-    active.value?.machines?.value?.get(access.credential.environmentId)?.access?.value === access
+    active.value?.machines?.value?.get(access.credential.environmentId)?.access === access
 
-  fun tunnelFailed(access: CloudDial.Connected) {
-    val machine = active.value?.machines?.value?.get(access.credential.environmentId) ?: return
-    if (machine.access.value === access) machine.tunnelFailed.value = true
-  }
+  fun tunnelFailed(access: CloudDial.Connected) = invalidate(access, failed = true)
 
-  suspend fun revoke(access: CloudDial.Connected) {
+  suspend fun revoke(access: CloudDial.Connected) = invalidate(access, failed = false)
+
+  private fun invalidate(access: CloudDial.Connected, failed: Boolean) {
     val machine = active.value?.machines?.value?.get(access.credential.environmentId) ?: return
-    machine.dial.withLock {
-      if (machine.access.compareAndSet(access, null)) machine.pending.value = null
-    }
+    val current = machine.tunnel.value
+    if (current.access === access) machine.invalidate(current, failed)
   }
 
   suspend fun connect(id: EnvironmentId, refresh: Boolean = false): CloudDial = machine(id) { machine ->
     machine.dial.withLock {
-      val prior = machine.access.value
+      val observed = machine.tunnel.value
+      val prior = observed.access
       if (!refresh && prior != null && prior.credential.expiresAtEpochMs > nowMs() + 5000) return@withLock prior
-      try {
-        val grant = machine.pending.value?.takeIf { it.expiresAtMs > nowMs() } ?: relay.connect(id)
-        redeem(machine, grant, null)
+      val grant = try {
+        observed.pending?.takeIf { it.expiresAtMs > nowMs() } ?: relay.connect(id)
       } catch (outage: RelayUnavailable) {
         if (prior == null || !prior.descriptor.capability("connectSessionRenewal") ||
           nowMs() - prior.approvedAtMs !in 0 until 23 * 3600_000L) throw outage
-        redeem(machine, null, prior)
+        null
       } catch (failure: CloudFailure) {
-        if (failure.refused()) {
-          machine.clear()
-          CloudDial.Revoked
-        } else throw failure
+        if (relayFailure(machine, observed, failure)) return@withLock CloudDial.Revoked
+        throw failure
       }
+      redeem(machine, observed, grant)
     }
   }
 
-  private suspend fun Session.redeem(machine: Machine, grant: Bootstrap?, renewal: CloudDial.Connected?): CloudDial {
+  private suspend fun Session.redeem(machine: Machine, observed: Tunnel, grant: Bootstrap?): CloudDial {
+    val renewal = if (grant == null) checkNotNull(observed.access) else null
     val origin = grant?.origin ?: checkNotNull(Origin.parse(checkNotNull(renewal).credential.origin))
     check(origin.scheme == "https")
     val id = machine.link.id
+    val attempt = if (observed.pending == null) observed else Tunnel(approval = observed.approval)
+    if (!machine.tunnel.compareAndSet(observed, attempt)) return CloudDial.Revoked
     try {
       val response = http.execute(HttpRequest("GET", "${origin.value}/.well-known/t3/environment"))
       val descriptor = EnvironmentDescriptor.decodeJson(response.checked().body)
-      check(descriptor.environmentId == id.value && descriptor.orchestrationProtocolVersion == ORCHESTRATION_PROTOCOL)
+      if (descriptor.environmentId != id.value || descriptor.orchestrationProtocolVersion != ORCHESTRATION_PROTOCOL) {
+        if (observed.access == null || observed.access.credential.origin == origin.value) machine.invalidate(attempt, failed = true)
+        throw HostMismatch()
+      }
       val capable = descriptor.capability("connectSessionRenewal")
       val extra = when {
         renewal != null -> {
-          check(capable)
-          form("account_token" to clerk.jwt(relay.account, template = false))
+          if (!capable) throw RelayUnavailable()
+          val token = attempt.approval.bound { clerk.jwt(relay.account, template = false) }
+          form("account_token" to token)
         }
         capable -> form("account_session" to relay.account.sessionId)
         else -> ""
@@ -231,33 +268,33 @@ class CloudAccountEngine(
       val subject = grant?.credential ?: checkNotNull(renewal).credential.accessToken
       val request = exchangeRequest(origin, subject, relay.proofs, pairing = grant != null)
       if (grant != null) check(grant.expiresAtMs > nowMs())
-      machine.pending.value = null
       val body = if (extra.isEmpty()) request.body else "${request.body}&$extra"
       val start = nowMs()
-      val result = http.execute(request.copy(body = body)).checked().credential(id, origin, alias, start)
+      val reply = attempt.approval.bound { http.execute(request.copy(body = body)) }
+      val result = reply.checked().credential(id, origin, alias, start)
       check(result.expiresAtEpochMs > start)
-      machine.tunnelFailed.value = false
-      return CloudDial.Connected(result, descriptor, renewal?.approvedAtMs ?: start).also { machine.access.value = it }
+      val connected = CloudDial.Connected(result, descriptor, renewal?.approvedAtMs ?: start)
+      val next = if (renewal == null) Tunnel(connected) else Tunnel(connected, approval = attempt.approval)
+      return if (machine.tunnel.compareAndSet(attempt, next)) connected else CloudDial.Revoked
     } catch (failure: CloudFailure) {
       if (failure.status == 403 && failure.code == "connect_approval_pending" && grant != null) {
-        machine.access.value = null
-        machine.pending.value = grant
+        if (!machine.tunnel.compareAndSet(attempt, Tunnel(pending = grant))) return CloudDial.Revoked
         return CloudDial.Pending(deviceCode(relay.thumbprint), grant.expiresAtMs)
       }
-      if (failure.status >= 500) machine.tunnelFailed.value = true
-      if (failure.status == 400 || failure.refused()) {
-        machine.clear()
+      if (failure.status >= 500) machine.invalidate(attempt, failed = true)
+      if (failure.status == 400 || failure.status == 401 || (failure.status == 403 && failure.code == null)) {
+        machine.invalidate(attempt)
         return CloudDial.Revoked
       }
       throw failure
     } catch (failure: TransportUnreachable) {
-      machine.tunnelFailed.value = true
+      machine.invalidate(attempt, failed = true)
       throw failure
     }
   }
 }
 
-private fun CloudFailure.refused() = status == 401 || status == 403 || reason == "environment_link_not_found"
+class HostMismatch : Exception("Connect host identity or protocol changed")
 
 private suspend fun <T> Job.bound(block: suspend () -> T): T = coroutineScope {
   val caller = coroutineContext.job

@@ -36,6 +36,10 @@ private const val ACCESS_TYPE = "urn:ietf:params:oauth:token-type:access_token"
 private const val SCOPES = "environment:connect environment:status"
 private const val JSON = "application/json"
 
+internal val CloudFailure.endpointFailure: Boolean
+  get() = status == 502 || status == 504 ||
+    (code == "environment_connect_not_authorized" && reason != "environment_link_not_found")
+
 internal fun ProofKeys.digest(value: String) = unpadded.encode(sha256(value.encodeToByteArray()))
 
 internal class RelayClient(
@@ -63,8 +67,11 @@ internal class RelayClient(
 
   suspend fun environments(): List<CloudEnvironment> = bearer("environments").list("environments") {
     val record = record()
-    CloudEnvironment(record.id(), record.label.required(), checkNotNull(record.origin), record.linkedAt.validTime())
-  }
+    val id = record.id()
+    val label = record.label.required()
+    val linkedAt = record.linkedAt.validTime()
+    if (record.manual) null else CloudEnvironment(id, label, checkNotNull(record.origin), linkedAt)
+  }.filterNotNull()
 
   suspend fun requests(): List<HostRequest> = bearer("client/host-requests").list("requests") { hostRequest() }
 
@@ -124,9 +131,8 @@ internal class RelayClient(
   } catch (_: TransportUnreachable) {
     throw RelayUnavailable()
   } catch (failure: CloudFailure) {
-    if (failure.status >= 500 && (failure.code == null || failure.code == "internal_error" || failure.code == "environment_link_unavailable")) {
-      throw RelayUnavailable()
-    }
+    val outage = failure.code == null || failure.code == "internal_error" || failure.code == "environment_link_unavailable"
+    if (failure.status >= 500 && !failure.endpointFailure && outage) throw RelayUnavailable()
     throw failure
   }
 
@@ -197,6 +203,7 @@ private class Record {
   var environmentId: String? = null
   var label: String? = null
   var origin: Origin? = null
+  var manual = false
   var linkedAt = 0L
   var checkedAt = 0L
   var status: String? = null
@@ -230,10 +237,17 @@ private fun JsonReader.record(): Record {
             else -> skipValue()
           }
         }
-        val origin = checkNotNull(routeAddress(http.required()))
-        check(provider == "cloudflare_tunnel" || provider == "t3_relay")
-        check(origin.scheme == "https" && origin.value == http && origin.webSocketBase == ws)
-        record.origin = origin
+        check(!record.manual && record.origin == null)
+        if (provider == "manual") {
+          http.required()
+          ws.required()
+          record.manual = true
+        } else {
+          val origin = checkNotNull(routeAddress(http.required()))
+          check(provider == "cloudflare_tunnel" || provider == "t3_relay")
+          check(origin.scheme == "https" && origin.value == http && origin.webSocketBase == ws)
+          record.origin = origin
+        }
       }
       else -> skipValue()
     }
