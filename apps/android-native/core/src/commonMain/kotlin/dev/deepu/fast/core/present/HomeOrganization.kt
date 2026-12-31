@@ -1,0 +1,190 @@
+package dev.deepu.fast.core.present
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.Timestamp
+
+private const val PREVIEW_SIZE = 6
+
+internal fun ThreadListRow.folderSendTimeMs(times: Map<ThreadRef, Long>): Long =
+  times[ref]?.takeIf { it > Timestamp.MALFORMED } ?: updatedAtEpochMs
+
+enum class HomeSection { NotConfirmed, Pinned, NeedsYou, Active, Working, Snoozed, Settled }
+
+sealed interface HomeBlock {
+  val key: String
+}
+
+data class ThreadBlock(val row: ThreadListRow) : HomeBlock {
+  override val key = "thread:${row.ref.environmentId.value.length}:${row.ref.environmentId.value}/${row.ref.threadId.value}"
+}
+
+data class ProjectFolderBlock(
+  val scope: LogicalProjectScope,
+  val rows: List<ThreadListRow>,
+  val hiddenCount: Int,
+  val hasHiddenActivity: Boolean,
+  val collapsed: Boolean,
+  val canShowLess: Boolean,
+) : HomeBlock {
+  override val key = "folder:${scope.key}"
+}
+
+data class HomeOptions(
+  val mode: ProjectGroupingMode = ProjectGroupingMode.Repository,
+  val disabledEnvironmentIds: Set<String> = emptySet(),
+  val environmentId: EnvironmentId? = null,
+  val selectedProjectKey: String? = null,
+  val toggledGroupKeys: Set<String> = emptySet(),
+  val foldersMode: Boolean = false,
+  val collapsedFolderKeys: Set<String> = emptySet(),
+  val showAllFolderKeys: Set<String> = emptySet(),
+  val selectedThread: ThreadRef? = null,
+  val folderSendTimes: Map<ThreadRef, Long> = emptyMap(),
+)
+
+class HomeOrganization(
+  private val list: ThreadListModel,
+  private val projects: List<ProjectCheckout>,
+  private val groups: Map<ThreadRef, NamedGroup> = emptyMap(),
+  private val options: HomeOptions = HomeOptions(),
+) {
+  val scopes: List<LogicalProjectScope>
+  val picker: List<LogicalProjectScope>
+  val selectedScope: LogicalProjectScope?
+  private val collapsedKeys: Map<String, List<String>>
+  private val showAllKeys: Map<String, List<String>>
+  private val index = ProjectIndex<LogicalProjectScope>()
+  private val sections: List<List<HomeBlock>>
+
+  init {
+    val catalog = ProjectCatalog(projects, options.mode)
+    scopes = catalog.scopes(list.rows, options.disabledEnvironmentIds, options.environmentId, options.folderSendTimes)
+    picker = buildList {
+      scopes.filterTo(this) { it.hasNonArchived && it.pinned }
+      scopes.filterTo(this) { it.hasNonArchived && !it.pinned }
+    }
+    val selectedKey = options.selectedProjectKey?.let(catalog::resolve)
+    selectedScope = picker.firstOrNull { it.key == selectedKey }
+    collapsedKeys = catalog.savedKeysByFolder(options.collapsedFolderKeys)
+    showAllKeys = catalog.savedKeysByFolder(options.showAllFolderKeys)
+    for (scope in scopes) for (ref in scope.members) index[ref] = scope
+    val named = NamedGroups(groups, options)
+    val buckets = List(HomeSection.entries.size) { ArrayList<ThreadListRow>() }
+    for (row in list.waiting) if (includes(row)) buckets[HomeSection.NeedsYou.ordinal].add(row)
+    for (row in list.rows) {
+      if (!includes(row)) continue
+      named.register(row)
+      if (row.attention is Attention.Waiting) continue
+      val section = when (row.section) {
+        ThreadListSection.Unsent -> HomeSection.NotConfirmed
+        ThreadListSection.Pinned -> HomeSection.Pinned
+        ThreadListSection.Active, ThreadListSection.Working -> named.destination(row)
+        ThreadListSection.Snoozed -> HomeSection.Snoozed
+        ThreadListSection.Settled -> HomeSection.Settled
+      }
+      buckets[section.ordinal].add(row)
+    }
+    sections = HomeSection.entries.map { section ->
+      val rows = buckets[section.ordinal]
+      when {
+        section == HomeSection.Active && options.foldersMode -> folders(rows)
+        section == HomeSection.NotConfirmed || section == HomeSection.NeedsYou || section == HomeSection.Working -> rows.map(::ThreadBlock)
+        else -> named.blocks(section, rows)
+      }
+    }
+  }
+
+  fun section(section: HomeSection): List<HomeBlock> = sections[section.ordinal]
+
+  fun toggleFolderCollapse(key: String): Set<String> =
+    collapsedKeys[key]?.let { options.collapsedFolderKeys - it } ?: (options.collapsedFolderKeys + key)
+
+  fun toggleFolderShowAll(key: String): Set<String> =
+    showAllKeys[key]?.let { options.showAllFolderKeys - it } ?: (options.showAllFolderKeys + key)
+
+  fun includes(row: ThreadListRow): Boolean {
+    val host = row.ref.environmentId
+    if (host.value in options.disabledEnvironmentIds || options.environmentId != null && options.environmentId != host) return false
+    return selectedScope == null || index[row] === selectedScope || row.section == ThreadListSection.Unsent && row.projectId.value.isEmpty()
+  }
+
+  fun next(
+    list: ThreadListModel = this.list,
+    projects: List<ProjectCheckout> = this.projects,
+    groups: Map<ThreadRef, NamedGroup> = this.groups,
+    options: HomeOptions = this.options,
+  ): HomeOrganization =
+    if (list === this.list && projects === this.projects && groups === this.groups && options == this.options) this
+    else HomeOrganization(list, projects, groups, options)
+
+  private fun folders(rows: List<ThreadListRow>): List<HomeBlock> {
+    val buckets = HashMap<String, MutableList<ThreadListRow>>()
+    val missing = ArrayList<ThreadBlock>()
+    for (row in rows) {
+      val scope = index[row]
+      if (scope == null) missing.add(ThreadBlock(row))
+      else buckets.getOrPut(scope.key) { ArrayList() }.add(row)
+    }
+    return buildList {
+      for (scope in picker + scopes.filterNot { it.hasNonArchived }) {
+        if (selectedScope != null && scope !== selectedScope) continue
+        val members = buckets[scope.key]
+        if (members == null && scope !== selectedScope && !(scope.pinned && scope.hasNonArchived)) continue
+        add(folder(scope, members ?: ArrayList()))
+      }
+      addAll(missing)
+    }
+  }
+
+  private fun sendTime(row: ThreadListRow) = row.folderSendTimeMs(options.folderSendTimes)
+
+  private fun compare(a: ThreadListRow, b: ThreadListRow, at: Long, bt: Long): Int {
+    if (at != bt) return bt.compareTo(at)
+    val id = a.ref.threadId.value.compareTo(b.ref.threadId.value)
+    return if (id != 0) id else a.ref.environmentId.value.compareTo(b.ref.environmentId.value)
+  }
+
+  private fun folder(scope: LogicalProjectScope, members: MutableList<ThreadListRow>): ProjectFolderBlock {
+    val collapsed = scope.key in collapsedKeys
+    val limit = if (collapsed) 0 else PREVIEW_SIZE
+    val showAll = !collapsed && scope.key in showAllKeys
+    val selected = options.selectedThread
+    if (!collapsed) {
+      if (showAll || members.size <= limit) members.sortWith { a, b -> compare(a, b, sendTime(a), sendTime(b)) }
+      else for (i in 0 until limit) {
+        var first = i
+        var firstTime = sendTime(members[first])
+        for (j in i + 1 until members.size) {
+          val time = sendTime(members[j])
+          if (compare(members[j], members[first], time, firstTime) < 0) {
+            first = j
+            firstTime = time
+          }
+        }
+        if (first != i) {
+          val row = members[first]
+          members[first] = members[i]
+          members[i] = row
+        }
+      }
+    }
+    var activity = false
+    var hidden = 0
+    var extra: ThreadListRow? = null
+    for (i in limit until members.size) {
+      val row = members[i]
+      if (row.ref == selected) extra = row
+      else {
+        hidden++
+        if (row.unread || row.attention != null || row.status != RowStatus.Idle && row.status != RowStatus.Connecting) activity = true
+      }
+    }
+    val shown = when {
+      showAll || hidden == 0 -> members
+      extra != null -> members.take(limit) + extra
+      else -> members.take(limit)
+    }
+    return ProjectFolderBlock(scope, shown, if (showAll) 0 else hidden, !showAll && activity, collapsed, showAll && hidden > 0)
+  }
+}
