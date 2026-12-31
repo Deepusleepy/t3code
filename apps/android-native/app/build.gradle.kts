@@ -225,83 +225,128 @@ object StartupProfileHygiene {
       "dev/deepu/fast/app/actions/ForceStop",
       "dev/deepu/fast/app/actions/SnoozeTimes",
       "dev/deepu/fast/app/newthread/NewThreadScreen",
-      "dev/deepu/fast/app/inbox/InboxScreen",
+      "dev/deepu/fast/app/inbox/InboxScreenKt\$",
       "dev/deepu/fast/app/PerfMarks",
       "dev/deepu/fast/app/data/AndroidKeyStore",
-      "dev/deepu/fast/app/data/AndroidKeystoreKeys",
-      "dev/deepu/fast/app/data/KeystoreSealer\$",
-      "dev/deepu/fast/app/data/SealedSecretVault\$",
-      "dev/deepu/fast/app/data/AndroidProofKeys\$",
+      "dev/deepu/fast/app/data/AndroidProofKeys\$load",
+      "dev/deepu/fast/app/data/AndroidProofKeys\$signingKey",
+      "dev/deepu/fast/app/data/AndroidProofKeys\$create",
+      "dev/deepu/fast/app/data/AndroidProofKeys\$delete",
+      "dev/deepu/fast/app/data/AndroidProofKeys\$clear",
+      "dev/deepu/fast/app/data/SealedSecretVault\$all",
+      "dev/deepu/fast/app/data/SealedSecretVault\$load",
+      "dev/deepu/fast/app/data/SealedSecretVault\$read",
+      "dev/deepu/fast/app/data/SealedSecretVault\$warm",
       "okhttp3/",
       "okio/",
       "dev/deepu/fast/core/net/OkHttpTransport",
       "dev/deepu/fast/core/net/NoDelaySocketFactory",
       "dev/deepu/fast/core/facts/",
       "dev/deepu/fast/core/lane/",
-      "dev/deepu/fast/core/wire/",
+      "dev/deepu/fast/core/wire/FrameKeys",
+      "dev/deepu/fast/core/wire/FrameSink",
+      "dev/deepu/fast/core/wire/FrameSlicer",
+      "dev/deepu/fast/core/wire/FrameTags",
+      "dev/deepu/fast/core/wire/FramesKt",
+      "dev/deepu/fast/core/wire/IsoTime",
+      "dev/deepu/fast/core/wire/JsonWriter",
+      "dev/deepu/fast/core/wire/KindKey",
+      "dev/deepu/fast/core/wire/ProjectKeys",
+      "dev/deepu/fast/core/wire/RecordReader",
+      "dev/deepu/fast/core/wire/ShellItemKeys",
+      "dev/deepu/fast/core/wire/ShellItemKinds",
+      "dev/deepu/fast/core/wire/ShellSnapshotKeys",
+      "dev/deepu/fast/core/wire/ShellStreamCodec",
+      "dev/deepu/fast/core/wire/ThreadStreamCodec",
+      "dev/deepu/fast/core/wire/StringPool",
       "dev/deepu/fast/core/evidence/",
+      "dev/deepu/fast/core/auth/BindingKeys",
       "dev/deepu/fast/core/auth/Credential",
-      "dev/deepu/fast/core/auth/JcaProof",
       "dev/deepu/fast/core/auth/Proofs",
       "dev/deepu/fast/core/auth/Pairing",
       "dev/deepu/fast/core/auth/EnvironmentHttp",
+      "dev/deepu/fast/core/auth/TokenBinding",
+      "dev/deepu/fast/core/auth/SessionAuthority\$Access",
+      "dev/deepu/fast/core/auth/SessionAuthority\$Identity",
       "dev/deepu/fast/core/auth/SessionAuthority\$SignedRoute",
+      "dev/deepu/fast/core/auth/SessionAuthority\$Verified",
+      "dev/deepu/fast/core/auth/SessionAuthority\$dialing",
+      "dev/deepu/fast/core/auth/SessionAuthority\$load",
       "dev/deepu/fast/core/auth/SessionAuthority\$renew",
       "dev/deepu/fast/core/auth/SessionAuthority\$token",
       "dev/deepu/fast/core/auth/SessionAuthority\$sign",
       "dev/deepu/fast/core/engine/WireSession",
       "dev/deepu/fast/core/engine/WireConnector",
-      "dev/deepu/fast/core/engine/Subscription",
-      "dev/deepu/fast/core/engine/StreamActor",
       "dev/deepu/fast/core/engine/DecodeLane",
       "dev/deepu/fast/core/engine/ConfigDigest",
-      "dev/deepu/fast/core/engine/CachedConfig",
-      "dev/deepu/fast/core/engine/RetryPace",
-      "dev/deepu/fast/core/engine/Changes",
-      "dev/deepu/fast/core/engine/Freshness",
       "dev/deepu/fast/core/engine/ServerInfo",
-      "dev/deepu/fast/core/files/",
+      "dev/deepu/fast/core/files/FileService",
+      "dev/deepu/fast/core/files/ClosedFiles",
       "dev/deepu/fast/core/newthread/",
       "dev/deepu/fast/core/picker/",
       "dev/deepu/fast/core/setup/",
-      "dev/deepu/fast/core/actions/",
+      "dev/deepu/fast/core/actions/Archived",
+      "dev/deepu/fast/core/actions/LiveArchived",
+      "dev/deepu/fast/core/actions/ClosedArchived",
+      "dev/deepu/fast/core/actions/KeptActions",
+      "dev/deepu/fast/core/actions/ThreadActions",
+      "dev/deepu/fast/core/actions/SeenBatch",
       "com/google/zxing/",
       "com/google/mlkit/",
       "androidx/camera/",
-      "androidx/profileinstaller/",
-      "androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat\$ComposeAccessibilityNodeProvider",
-      "androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat\$currentSemanticsNodes",
-      "androidx/core/view/accessibility/",
-      "androidx/compose/foundation/text/selection/",
       "androidx/compose/foundation/text/input/",
+    )
+
+  val excludedExactTypes =
+    listOf(
+      "dev/deepu/fast/core/auth/JcaProofKey",
     )
 
   private val rulePattern = Regex("^([HSP]*)L([^;]+);(?:->(.*))?$")
 
-  fun filter(lines: List<String>): List<String> {
-    val keptStartupClasses = HashSet<String>()
+  private fun isExcluded(type: String): Boolean =
+    excludedPrefixes.any(type::startsWith) ||
+      excludedExactTypes.any { exact -> type == exact || type.startsWith("$exact\$") }
+
+  data class Result(val kept: List<String>, val startupMethodCount: Int, val unrecognized: List<String>)
+
+  fun analyze(lines: List<String>): Result {
+    val startupMethodClasses = HashSet<String>()
+    val postOnlyMethodClasses = HashSet<String>()
+    val unrecognized = ArrayList<String>()
     val parsed =
       lines.mapNotNull { raw ->
         val line = raw.trim()
         if (line.isEmpty() || line.startsWith("#")) return@mapNotNull null
-        val match = rulePattern.matchEntire(line) ?: return@mapNotNull null
+        val match = rulePattern.matchEntire(line)
+        if (match == null) {
+          unrecognized.add(line)
+          return@mapNotNull null
+        }
         val flags = match.groupValues[1]
         val type = match.groupValues[2]
-        val hasMember = line.contains("->")
-        if (excludedPrefixes.any(type::startsWith)) return@mapNotNull null
-        if (hasMember && 'S' in flags) keptStartupClasses.add(type)
-        Triple(line, type, hasMember to ('S' in flags))
+        val hasMember = match.groups[3] != null
+        val isStartup = 'S' in flags
+        if (isExcluded(type)) return@mapNotNull null
+        if (hasMember) {
+          if (isStartup) startupMethodClasses.add(type) else postOnlyMethodClasses.add(type)
+        }
+        Triple(line, type, hasMember to isStartup)
       }
-    return parsed.mapNotNull { (line, type, meta) ->
-      val (hasMember, isStartup) = meta
-      if (!hasMember) {
-        if (type in keptStartupClasses) line else null
-      } else if (isStartup) {
-        line
-      } else {
-        null
+    var startupMethods = 0
+    val kept =
+      parsed.mapNotNull { (line, type, meta) ->
+        val (hasMember, isStartup) = meta
+        if (!hasMember) {
+          if (type in startupMethodClasses || type !in postOnlyMethodClasses) line else null
+        } else if (isStartup) {
+          startupMethods++
+          line
+        } else {
+          null
+        }
       }
-    }
+    return Result(kept, startupMethods, unrecognized)
   }
 }
 
@@ -320,9 +365,18 @@ val filterStartupProfile =
     val startupProfile = generatedStartupProfile.asFile
     mustRunAfter(renameBaselineProfileInternalsToRelease)
     doLast {
-      if (!startupProfile.isFile) return@doLast
-      val filtered = StartupProfileHygiene.filter(startupProfile.readLines())
-      startupProfile.writeText(filtered.joinToString("\n", postfix = "\n"))
+      if (!startupProfile.isFile) {
+        throw GradleException("Missing startup profile at ${startupProfile.path}.")
+      }
+      val result = StartupProfileHygiene.analyze(startupProfile.readLines())
+      if (result.unrecognized.isNotEmpty()) {
+        throw GradleException("Unrecognized startup-prof.txt rules:\n  ${result.unrecognized.take(10).joinToString("\n  ")}")
+      }
+      if (result.startupMethodCount == 0) {
+        throw GradleException("Refusing to write empty startup-prof.txt (0 startup method rules remained).")
+      }
+      val nextText = result.kept.joinToString("\n", postfix = "\n")
+      if (startupProfile.readText() != nextText) startupProfile.writeText(nextText)
     }
   }
 
@@ -330,20 +384,30 @@ val verifyReleaseStartupProfileHygiene =
   tasks.register("verifyReleaseStartupProfileHygiene") {
     val startupProfile = generatedStartupProfile.asFile
     val report = layout.buildDirectory.file("intermediates/startup_profile_hygiene/release.txt")
+    mustRunAfter(filterStartupProfile)
     inputs.file(generatedStartupProfile).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("excludedPrefixes", StartupProfileHygiene.excludedPrefixes)
+    inputs.property("excludedExactTypes", StartupProfileHygiene.excludedExactTypes)
     outputs.file(report)
     doLast {
       if (!startupProfile.isFile) {
         throw GradleException("Missing startup profile at ${startupProfile.path}.")
       }
       val current = startupProfile.readLines().map(String::trim).filter { it.isNotEmpty() && !it.startsWith("#") }
-      val expected = StartupProfileHygiene.filter(current)
-      val expectedSet = expected.toHashSet()
-      val disallowed = current.filterNot(expectedSet::contains)
+      val result = StartupProfileHygiene.analyze(current)
       val outFile = report.get().asFile
       outFile.parentFile.mkdirs()
-      outFile.writeText("checked=${current.size} disallowed=${disallowed.size}\n" + disallowed.joinToString("\n") + "\n")
+      if (result.unrecognized.isNotEmpty()) {
+        outFile.writeText("checked=${current.size} unrecognized=${result.unrecognized.size}\n" + result.unrecognized.joinToString("\n") + "\n")
+        throw GradleException("Unrecognized startup-prof.txt rules:\n  ${result.unrecognized.take(10).joinToString("\n  ")}")
+      }
+      if (result.startupMethodCount == 0) {
+        outFile.writeText("checked=${current.size} startupMethods=0\n")
+        throw GradleException("startup-prof.txt contains 0 active startup method rules.")
+      }
+      val expectedSet = result.kept.toHashSet()
+      val disallowed = current.filterNot(expectedSet::contains)
+      outFile.writeText("checked=${current.size} startupMethods=${result.startupMethodCount} disallowed=${disallowed.size}\n" + disallowed.joinToString("\n") + "\n")
       if (disallowed.isNotEmpty()) {
         val preview = disallowed.take(25).joinToString("\n  ")
         val suffix = if (disallowed.size > 25) "\n  ... +${disallowed.size - 25} more in ${outFile.path}" else ""
