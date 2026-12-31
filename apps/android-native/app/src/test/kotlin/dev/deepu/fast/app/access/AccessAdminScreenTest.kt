@@ -60,8 +60,9 @@ class AccessAdminScreenTest {
   private var shared = ""
   private var denied = false
   private var guest = 1
+  private var connectAllowed = true
   private val requests = mutableListOf<String>()
-  private val relay = ServerRegistration("account", desk, START, {
+  private val relay = ServerRegistration("account", desk, {
     requests += it.method
     CloudResponse(HttpResponse(200, """{"ok":true}"""))
   }) { "token" }
@@ -74,8 +75,12 @@ class AccessAdminScreenTest {
     override suspend fun call(method: String, payload: String): String {
       requests += payload
       return when (method) {
-        "guestShare.list" -> if (guest == 0) """{"shares":[]}""" else
-          """{"shares":[{"shareId":"g$guest","threadId":"conversation","title":"Release plan","guestName":"Sam","expiresAt":"$END"}]}"""
+        "server.getConfig" -> """{"settings":{"guestSharingEnabled":true},"managedPolicy":{"limits":{"connect":$connectAllowed}}}"""
+        "orchestration.getThreadProjection" -> {
+          val share = if (guest == 0) "null" else
+            """{"id":"g$guest","host":"desk.test","createdAt":"$START","expiresAt":"$END","guestName":"Sam","messages":[]}"""
+          """{"thread":{"id":"conversation","title":"Release plan","guestShare":$share}}"""
+        }
         "guestShare.create" -> {
           guest++
           """{"url":"https://desk.test/guest#test$guest","share":{"id":"g$guest","host":"desk.test","createdAt":"$START","expiresAt":"$END","guestName":null,"messages":[]}}"""
@@ -91,6 +96,7 @@ class AccessAdminScreenTest {
   private val host = AccessHost(desk, "Studio Mac", Origin("https", "desk.test", null), {
     it.body?.let(requests::add)
     when {
+      it.url.endsWith("/api/orchestration/shell?compactShell=1&compactIds=1") -> HttpResponse(200, """{"compactShell":true,"snapshotSequence":7,"threads":[{"id":"conversation","projectId":"p","title":"Release plan","createdAt":"$START","updatedAt":"$END"}]}""")
       it.method == "GET" -> HttpResponse(200, """{"authenticated":true,"scopes":$SCOPES,"permissions":${if (denied) "[]" else SCOPES}}""")
       it.url.endsWith("pairing-token") -> HttpResponse(200, """{"id":"new","credential":"EXAMPLE23456","expiresAt":"$END"}""")
       else -> HttpResponse(200, """{"revoked":true}""")
@@ -166,7 +172,7 @@ class AccessAdminScreenTest {
     tap("Stop sharing")
     tap("Confirm stop sharing")
     tap("Done")
-    assertTrue(requests.any { """"shareId":"g1"""" in it })
+    assertTrue(requests.any { "thread.guest-share.close" in it && "shareId" !in it })
     open("Deregister server")
     tap("Confirm deregister server")
     compose.onNodeWithText("Server deregistered.").assertIsDisplayed()
@@ -206,6 +212,16 @@ class AccessAdminScreenTest {
     assertEquals("""{"id":"new"}""", requests.last())
   }
 
+  @Test fun blockedConnectAllowsStoppingButNotCreatingOrReplacing() {
+    connectAllowed = false
+    show(standalone = true)
+    compose.onNodeWithText("Replace link").assertDoesNotExist()
+    tap("Stop sharing")
+    tap("Confirm stop sharing")
+    compose.onNodeWithText("Guest links require Labs and T3 Connect.").assertIsDisplayed()
+    compose.onNodeWithText("Create guest link").assertDoesNotExist()
+  }
+
   @Test fun createReplaceShareAndStopGuest() {
     guest = 0
     show(dark = true, standalone = true)
@@ -220,7 +236,7 @@ class AccessAdminScreenTest {
     tap("Stop sharing")
     tap("Confirm stop sharing")
     compose.onNodeWithText("Create guest link").assertIsDisplayed()
-    assertTrue(requests.any { """"shareId":"g2"""" in it })
+    assertTrue(requests.any { "thread.guest-share.close" in it && "shareId" !in it })
   }
 
   @Test @Config(qualifiers = "w320dp-h600dp-xhdpi")

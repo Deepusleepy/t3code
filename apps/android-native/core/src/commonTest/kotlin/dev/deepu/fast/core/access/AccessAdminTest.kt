@@ -43,22 +43,41 @@ class AccessAdminTest {
   private var session = ADMIN
   private var post: suspend (HttpRequest) -> HttpResponse = { HttpResponse(200, """{"revoked":true}""") }
   private var shareId = 0
+  private var expiresAt = TIME
+  private var config = """{"settings":{"guestSharingEnabled":true}}"""
+  private val share get() = if (shareId == 0) "null" else
+    """{"id":"s$shareId","host":"desk","guestName":null,"messages":[],"createdAt":"$TIME","expiresAt":"$expiresAt"}"""
   private var registration: ServerRegistration? = null
 
   private fun host(id: EnvironmentId) = AccessHost(id, id.value, Origin("https", id.value, null), HttpTransport {
     calls += it.url to it.body.orEmpty()
-    if (it.method == "GET") HttpResponse(200, session) else post(it)
+    when {
+      it.url.endsWith("/api/auth/session") -> HttpResponse(200, session)
+      it.url.endsWith("/api/orchestration/shell?compactShell=1&compactIds=1") -> {
+        assertEquals("GET", it.method)
+        assertTrue("x-t3-orchestration-protocol" to "2" in it.headers)
+        HttpResponse(200, """{"compactShell":true,"snapshotSequence":7,"threads":[{"id":"t","projectId":"p","title":"Title","createdAt":"$TIME"},{"id":"old","projectId":"p","title":"Old","createdAt":"2020-01-01T00:00:00Z"}]}""")
+      }
+      else -> post(it)
+    }
   }, object : AccessRpc {
     override fun events() = changes.onStart { emit(SNAPSHOT) }
     override suspend fun call(method: String, payload: String): String {
       calls += method to payload
       return when (method) {
-        "guestShare.list" -> """{"shares":[]}"""
+        "server.getConfig" -> config
+        "orchestration.getThreadProjection" -> {
+          assertEquals("""{"threadId":"t","fields":[]}""", payload)
+          """{"thread":{"id":"t","title":"Title","guestShare":$share}}"""
+        }
         "guestShare.create" -> {
           shareId++
-          """{"url":"https://desk/guest#token$shareId","share":{"id":"s$shareId","host":"desk","guestName":null,"messages":[],"createdAt":"$TIME","expiresAt":"$TIME"}}"""
+          """{"url":"https://desk/guest#token$shareId","share":$share}"""
         }
-        "orchestration.dispatchCommand" -> """{"sequence":7}"""
+        "orchestration.dispatchCommand" -> {
+          shareId = 0
+          """{"sequence":7}"""
+        }
         else -> error("Unexpected call")
       }
     }
@@ -92,8 +111,11 @@ class AccessAdminTest {
     assertTrue(snapshot.clients.single().permissions.isEmpty())
     val removed = AccessWire.event("""{"version":1,"revision":2,"type":"clientRemoved","payload":{"sessionId":"other"}}""", snapshot)
     assertTrue(removed.clients.isEmpty())
-    val shares = AccessWire.shares("""{"shares":[{"threadId":"t","shareId":"s","title":"Old","guestName":"A"}]}""")
-    assertNull(shares.single().expiresAt)
+    val nullable = SNAPSHOT.replace(""""lastConnectedAt":null,""", "").replace(""""id":"one"""", """"id":"one","connectDeviceRequest":null,"permissions":null""")
+    val decoded = AccessWire.event(nullable, null)
+    assertNull(decoded.clients.single().lastConnectedAt)
+    assertEquals(setOf(Permission.Read), decoded.links.single().permissions)
+    assertEquals(old, AccessWire.session(legacy.replace(""""auth":{}""", """"permissions":null,"auth":{"serverUpdateScope":null}""")))
   }
 
   @Test fun openingIsDemandGatedAndRevokesStayOnTheChosenMachine() = runTest {
@@ -102,7 +124,12 @@ class AccessAdminTest {
     store.open()
     store.open()
     runCurrent()
-    assertEquals(4, calls.size)
+    assertEquals(2, calls.count { it.first.endsWith("/session") })
+    store.refresh()
+    runCurrent()
+    store.exit()
+    runCurrent()
+    assertEquals(2, changes.subscriptionCount.value)
     store.revokeClient(desk, "other")
     store.revokeLink(desk, "one")
     runCurrent()
@@ -162,6 +189,27 @@ class AccessAdminTest {
     assertNull(store.state.value.getValue(desk).pairing)
   }
 
+  @Test fun unannouncedPairingSurvivesUnrelatedUpdatesAndFailedRevokeCanRetry() = runTest {
+    val store = store()
+    store.open()
+    runCurrent()
+    post = { HttpResponse(200, ISSUED) }
+    store.mint(desk, setOf(Permission.Read))
+    runCurrent()
+    changes.emit("""{"version":1,"revision":2,"type":"clientRemoved","payload":{"sessionId":"other"}}""")
+    runCurrent()
+    assertEquals("two", store.state.value.getValue(desk).pairing?.id)
+    post = { HttpResponse(200, """{"revoked":false}""") }
+    store.revokeLink(desk, "two")
+    runCurrent()
+    assertEquals("two", store.state.value.getValue(desk).pairing?.id)
+    post = { HttpResponse(200, """{"revoked":true}""") }
+    store.revokeLink(desk, "two")
+    runCurrent()
+    assertNull(store.state.value.getValue(desk).pairing)
+    assertEquals(2, calls.count { it.first.endsWith("/pairing-links/revoke") })
+  }
+
   @Test fun lateMutationRepliesNeverCrossAnExitOrRefresh() = runTest {
     val store = store()
     store.open()
@@ -200,7 +248,77 @@ class AccessAdminTest {
     assertEquals("one", machine.links.single().id)
   }
 
-  @Test fun guestReplacementRequiresTheSeenShareAndCloseCarriesItsId() = runTest {
+  @Test fun operatorCanStopWithoutAccessManagement() = runTest {
+    session = """{"authenticated":true,"permissions":["access:read","orchestration:read","orchestration:operate"]}"""
+    assertTrue(AccessWire.session(session).canStop)
+    shareId = 1
+    val store = store()
+    store.open()
+    runCurrent()
+    val current = assertNotNull(store.state.value.getValue(desk).shares).single()
+    store.stopGuest(desk, current)
+    runCurrent()
+    assertEquals(0, shareId)
+    store.revokeLink(desk, "one")
+    store.createGuest(desk, thread, "Title")
+    runCurrent()
+    assertTrue(calls.none { it.first == "guestShare.create" || it.first.endsWith("/revoke") })
+  }
+
+  @Test fun changedLinksRequireAnotherConfirmationBeforeCreateReplaceOrClose() = runTest {
+    val store = store()
+    store.open()
+    runCurrent()
+    shareId = 1
+    store.createGuest(desk, thread, "Title")
+    runCurrent()
+    val first = assertNotNull(store.state.value.getValue(desk).shares).single()
+    assertEquals("s1", first.shareId)
+    shareId = 2
+    store.createGuest(desk, thread, "Title", first.shareId)
+    runCurrent()
+    val second = store.state.value.getValue(desk).shares!!.single()
+    assertEquals("s2", second.shareId)
+    shareId = 3
+    store.stopGuest(desk, second)
+    runCurrent()
+    assertEquals("s3", store.state.value.getValue(desk).shares!!.single().shareId)
+    assertTrue(calls.none { it.first == "guestShare.create" || it.first == "orchestration.dispatchCommand" })
+    assertNotNull(store.state.value.getValue(desk).error)
+  }
+
+  @Test fun expiredLinksAreInactiveAndMissingOptionalShareFieldsAreSafe() = runTest {
+    val projection = """{"thread":{"id":"t","title":"Title","guestShare":{"id":"share","expiresAt":null}}}"""
+    val item = assertNotNull(AccessWire.share(projection, thread))
+    assertNull(item.expiresAt)
+    assertNull(item.guestName)
+    assertFails { AccessWire.share(projection, ThreadId("another")) }
+    shareId = 1
+    expiresAt = "2020-01-01T00:00:00Z"
+    val store = store()
+    store.open()
+    runCurrent()
+    assertTrue(assertNotNull(store.state.value.getValue(desk).shares).isEmpty())
+  }
+
+  @Test fun labsAndConnectMustStillAllowCreation() = runTest {
+    val store = store()
+    store.open()
+    runCurrent()
+    assertNotNull(store.state.value.getValue(desk).shares)
+    config = """{"settings":{"guestSharingEnabled":false}}"""
+    store.createGuest(desk, thread, "Title")
+    runCurrent()
+    assertNotNull(store.state.value.getValue(desk).error)
+    config = """{"settings":{"guestSharingEnabled":true},"managedPolicy":{"limits":{"connect":false}}}"""
+    store.refresh()
+    runCurrent()
+    store.createGuest(desk, thread, "Title")
+    runCurrent()
+    assertTrue(calls.none { it.first == "guestShare.create" })
+  }
+
+  @Test fun guestReplacementRequiresTheSeenShareAndCloseRefreshesTheProjection() = runTest {
     val store = store()
     store.open()
     runCurrent()
@@ -218,13 +336,13 @@ class AccessAdminTest {
     assertEquals(count, calls.size)
     store.stopGuest(desk, next.share)
     runCurrent()
-    assertEquals("orchestration.dispatchCommand" to """{"type":"thread.guest-share.close","commandId":"command","threadId":"t","shareId":"s2"}""", calls[calls.lastIndex - 1])
+    assertEquals("orchestration.dispatchCommand" to """{"type":"thread.guest-share.close","commandId":"command","threadId":"t"}""", calls[calls.lastIndex - 1])
     assertTrue(store.state.value.getValue(desk).shares!!.isEmpty())
     assertNull(store.state.value.getValue(desk).guest)
   }
 
-  @Test fun failedRevokeIsVisibleAndDeniedAccessFailsClosed() = runTest {
-    val store = store()
+  @Test fun failedRevokeIsVisibleAndDenialOnlyStopsTheAffectedHost() = runTest {
+    val store = store(listOf(desk, phone))
     store.open()
     runCurrent()
     post = { HttpResponse(200, """{"revoked":false}""") }
@@ -237,15 +355,18 @@ class AccessAdminTest {
     runCurrent()
     val refused = store.state.value.getValue(desk)
     assertNull(refused.grant)
+    assertEquals(1, changes.subscriptionCount.value)
     assertFalse(assertNotNull(refused.error).contains("sensitive"))
     assertTrue(refused.clients.isEmpty())
-    changes.emit(SNAPSHOT)
+    changes.emit("""{"version":1,"revision":2,"type":"pairingLinkRemoved","payload":{"id":"one"}}""")
     runCurrent()
     assertTrue(store.state.value.getValue(desk).clients.isEmpty())
+    assertTrue(store.state.value.getValue(phone).links.isEmpty())
+    assertNotNull(store.state.value.getValue(phone).grant)
   }
 
-  @Test fun deregistrationUsesTheAccountAndLinkTimestampSeenByTheUser() = runTest {
-    registration = ServerRegistration("account", desk, TIME, {
+  @Test fun deregistrationTargetsTheAccountAndEnvironment() = runTest {
+    registration = ServerRegistration("account", desk, {
       calls += it.method to it.url
       CloudResponse(HttpResponse(200, """{"ok":true}"""))
     }) { if (it == "account") "test" else null }
@@ -254,7 +375,7 @@ class AccessAdminTest {
     runCurrent()
     store.deregister(desk)
     runCurrent()
-    assertEquals("DELETE" to "https://relay.t3.codes/v1/client/environment-links/desk?linkedAt=2031-05-04T10%3A30%3A00.000Z", calls.last())
+    assertEquals("DELETE" to "https://relay.t3.codes/v1/client/environment-links/desk", calls.last())
     assertFalse(store.state.value.getValue(desk).registered)
   }
 }

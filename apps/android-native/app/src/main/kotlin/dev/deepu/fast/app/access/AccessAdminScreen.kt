@@ -61,12 +61,12 @@ fun AccessAdminScreen(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-      if (machines.isEmpty()) item("empty") { Note("Connect to a machine to inspect its access.") }
+      if (machines.isEmpty()) item("empty", contentType = "empty") { Note("Connect to a machine to inspect its access.") }
       machines.values.forEach { machine ->
         val id = machine.id
         val grant = machine.grant
         fun select(detail: Detail, target: String = "") { selection = Selection(id, detail, target) }
-        item("permissions:${id.value}") {
+        item("permissions:${id.value}", contentType = "permissions") {
           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Txt(machine.name, Fast.type.headlineBold, Fast.colors.foreground)
             machine.error?.let { Note(it, error = true) }
@@ -88,7 +88,7 @@ fun AccessAdminScreen(
           }
         }
         if (grant == null) return@forEach
-        if (grant.canInspect) item("clients:${id.value}") {
+        if (grant.canInspect) item("clients:${id.value}", contentType = "clients") {
           GroupedCard(header = "Paired clients") {
             if (machine.clients.isEmpty()) GroupedRow(if (machine.inspecting) "Checking clients…" else "No paired clients")
             machine.clients.forEachIndexed { index, client ->
@@ -108,7 +108,7 @@ fun AccessAdminScreen(
             }
           }
         }
-        if (grant.canInspect || grant.canManage) item("links:${id.value}") {
+        if (grant.canInspect || grant.canManage) item("links:${id.value}", contentType = "links") {
           GroupedCard(header = "Pending pairing links") {
             if (grant.canManage) GroupedRow(
               "Create pairing link", subtitle = "Single use",
@@ -128,7 +128,7 @@ fun AccessAdminScreen(
             }
           }
         }
-        if (Permission.Read in grant.effective) item("shares:${id.value}") {
+        if (Permission.Read in grant.effective) item("shares:${id.value}", contentType = "shares") {
           GroupedCard(header = "Shared conversations") {
             if (machine.shares.isNullOrEmpty()) GroupedRow(when {
               machine.shares != null -> "No shared conversations"
@@ -148,7 +148,7 @@ fun AccessAdminScreen(
             }
           }
         }
-        if (machine.registered && grant.canManage) item("account:${id.value}") {
+        if (machine.registered && grant.canManage) item("account:${id.value}", contentType = "account") {
           GroupedCard(header = "T3 Connect") {
             GroupedRow("Deregister server", onClick = { select(Detail.Registration) })
           }
@@ -168,8 +168,9 @@ fun AccessAdminScreen(
       Detail.Mint -> PairingSheet(machine, store, onCopy, onShare, dismiss)
       Detail.Guest -> {
         val share = machine.shares.orEmpty().find { it.threadId.value == target.id }
-        if (share == null) AccessSheet("Sharing changed", machine, dismiss) { Note("This link is no longer active.") }
-        else GuestShareSheet(store, machine, share.threadId, share.title, onCopy, onShare, dismiss)
+        if (share == null) AccessSheet("Guest access", machine, dismiss) {
+          if (machine.error == null) Note(if (machine.shares == null) "Checking guest access…" else "This link is no longer active.")
+        } else GuestShareSheet(store, machine, share.threadId, share.title, onCopy, onShare, dismiss)
       }
       else -> Details(machine, target, store, dismiss)
     }

@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -40,7 +41,11 @@ import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.delay
 
-internal fun date(epochMs: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMs))
+@Composable
+internal fun date(epochMs: Long): String {
+  val format = remember(LocalConfiguration.current) { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+  return remember(format, epochMs) { format.format(Date(epochMs)) }
+}
 
 @Composable
 private fun expired(epochMs: Long): Boolean {
@@ -55,7 +60,7 @@ private fun expired(epochMs: Long): Boolean {
 }
 
 @Composable
-internal fun expiry(epochMs: Long) = if (expired(epochMs)) "Expired ${date(epochMs)}" else "Expires ${date(epochMs)}"
+internal fun expiry(epochMs: Long, ended: Boolean = expired(epochMs)) = if (ended) "Expired ${date(epochMs)}" else "Expires ${date(epochMs)}"
 
 @Composable
 internal fun Note(text: String, error: Boolean = false) {
@@ -120,8 +125,9 @@ internal fun PairingSheet(
     if (grant?.canManage != true) {
       Note("This client can’t create pairing links.")
     } else if (secret != null) {
-      Note(expiry(secret.expiresAt))
-      if (!expired(secret.expiresAt)) {
+      val ended = expired(secret.expiresAt)
+      Note(expiry(secret.expiresAt, ended))
+      if (!ended && !machine.busy) {
         Txt(secret.code, Fast.type.bodyBold, Fast.colors.foreground)
         Note("Save this code now. It won’t be shown again.")
         Action("Copy code", ButtonTone.Primary) { onCopy(secret.code) }
@@ -184,9 +190,12 @@ fun GuestShareSheet(
   onDismiss: () -> Unit,
 ) {
   val machines by store.state.collectAsStateWithLifecycle()
-  DisposableEffect(store) {
-    store.open()
-    onDispose { store.exit() }
+  DisposableEffect(store, thread) {
+    store.open(thread)
+    onDispose {
+      store.dismiss(thread.environmentId)
+      store.exit()
+    }
   }
   val machine = machines[thread.environmentId]
   if (machine == null) {
@@ -221,24 +230,27 @@ internal fun GuestShareSheet(
       grant == null -> if (machine.error == null) Note("Checking permissions…")
       Permission.Read !in grant.effective -> Note("This client can’t read conversations.")
       machine.shares == null -> if (machine.error == null) Note("Checking guest access…")
-      share == null && grant.canShare -> {
+      share == null && !grant.canShare -> Note("This client can’t create guest links.")
+      share == null && machine.sharingEnabled == null -> if (machine.error == null) Note("Checking guest access…")
+      share == null && machine.sharingEnabled == false -> Note("Guest links require Labs and T3 Connect.")
+      share == null -> {
         Note("Guest links need T3 Connect and expire after 24 hours.")
         Action("Create guest link", ButtonTone.Primary, !machine.busy) { store.createGuest(machine.id, threadId, title) }
       }
-      share == null -> Note("This client can’t create guest links.")
       else -> {
         Note(share.guestName?.let { "Joined by $it" } ?: "Waiting for guest")
         val expiresAt = share.expiresAt
-        if (expiresAt != null) Note(expiry(expiresAt))
-        if (secret != null && share.guestName == null && expiresAt != null && !expired(expiresAt)) {
+        val ended = expiresAt != null && expired(expiresAt)
+        if (expiresAt != null) Note(expiry(expiresAt, ended))
+        if (secret != null && share.guestName == null && expiresAt != null && !ended) {
           Note("Copy or share now. This single-use URL won’t be shown again.")
           Action("Copy guest link", ButtonTone.Primary) { onCopy(secret.url) }
           Action("Share guest link") { onShare(secret.url) }
         }
-        if (grant.canShare) ConfirmAction("Replace link", "The previous link and guest session will stop working.", machine.busy) {
+        if (grant.canShare && machine.sharingEnabled == true) ConfirmAction("Replace link", "The current guest link and guest session will stop working.", machine.busy) {
           store.createGuest(machine.id, threadId, title, share.shareId)
         }
-        if (grant.canStop) ConfirmAction("Stop sharing", "The guest will lose access to this conversation.", machine.busy) {
+        if (grant.canStop) ConfirmAction("Stop sharing", "This ends the current guest link for this conversation.", machine.busy) {
           store.stopGuest(machine.id, share)
         } else Note("This client can’t stop sharing.")
       }

@@ -38,7 +38,7 @@ data class AccessGrant(
   val canManage get() = Permission.AccessWrite in effective
   val canInspect get() = Permission.AccessRead in effective
   val canShare get() = canManage && Permission.Read in effective
-  val canStop get() = canShare && Permission.Operate in effective
+  val canStop get() = Permission.Operate in effective
   val full get() = delegatable - Permission.RelayConfigure
   val readOnly get() = delegatable.intersect(setOf(Permission.Read, Permission.FilesRead, Permission.Diagnostics, Permission.TerminalRead))
 
@@ -128,13 +128,12 @@ class AccessHost(
 class ServerRegistration(
   val accountId: String,
   val environmentId: EnvironmentId,
-  val linkedAt: String,
   private val http: CloudHttp,
   private val accountToken: suspend (String) -> String?,
 ) {
   suspend fun deregister(): Boolean {
-    require(accountId.isNotBlank() && linkedAt.isNotBlank())
-    val url = "$RELAY_ORIGIN/v1/client/environment-links/${segment(environmentId.value)}?linkedAt=${segment(linkedAt)}"
+    require(accountId.isNotBlank() && environmentId.value.isNotBlank())
+    val url = "$RELAY_ORIGIN/v1/client/environment-links/${segment(environmentId.value)}"
     val token = requireNotNull(accountToken(accountId)).also { require(it.isNotBlank()) }
     val request = HttpRequest("DELETE", url, listOf("Authorization" to "Bearer $token"))
     return AccessWire.ok(http.execute(request).checked().body)
