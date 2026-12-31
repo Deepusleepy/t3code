@@ -522,10 +522,36 @@ class CloudAccountEngineTest {
     f.assertUnlinked(live, tunnel)
   }
 
-  private fun Fixture.assertUnlinked(live: CloudDial.Connected, tunnel: ConnectRoute) {
+  @Test fun repeatedPendingCannotHideAConfirmedUnlink() = retryDuringUnlink(approved = false)
+
+  @Test fun cachedGrantSuccessCannotHideAConfirmedUnlink() = retryDuringUnlink(approved = true)
+
+  private fun retryDuringUnlink(approved: Boolean) = runTest {
+    val f = Fixture()
+    f.discover()
+    val pending = error(403, """{"code":"connect_approval_pending"}""")
+    f.enqueue(ok(token), ok(grant), ok(descriptor), pending)
+    val first = assertIs<CloudDial.Pending>(f.engine.connect(mac))
+    val tunnel = f.engine.plan(emptyList()).routes.getValue(mac).single()
+    val resume = CompletableDeferred<Unit>()
+    f.intercept = { if (it.url.endsWith("/status")) resume.await() }
+    f.enqueue(ok(descriptor), if (approved) ok(access) else pending, error(403, missing))
+    val status = async(start = UNDISPATCHED) { assertFailsWith<CloudFailure> { f.engine.status(mac) } }
+    val retry = f.engine.connect(mac)
+    if (approved) assertIs<CloudDial.Connected>(retry) else assertEquals(first, retry)
+    assertEquals(1, f.calls.count { it.url.endsWith("/connect") })
+    resume.complete(Unit)
+    assertEquals("environment_link_not_found", status.await().reason)
+    f.assertUnlinked(retry, tunnel)
+  }
+
+  private suspend fun Fixture.assertUnlinked(live: CloudDial, tunnel: ConnectRoute) {
     val paired = tunnel.copy(source = Provenance.PairedOverConnect, credential = CredentialRef("paired"))
     val saved = listOf(lan, tunnel, paired, paired.copy(source = Provenance.Learned, credential = lan.credential))
-    assertFalse(engine.isCurrent(live))
+    if (live is CloudDial.Connected) {
+      assertFalse(engine.isCurrent(live))
+      assertFails { engine.headers(live, "GET", "https://mac.example/ws") }
+    }
     val plan = engine.plan(saved)
     assertEquals(listOf(lan), plan.routes.getValue(mac))
     assertEquals(setOf(CredentialRef("paired")), plan.deleteCredentials)

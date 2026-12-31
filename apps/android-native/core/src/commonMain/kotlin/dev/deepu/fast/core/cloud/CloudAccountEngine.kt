@@ -243,6 +243,7 @@ class CloudAccountEngine(
   }
 
   private suspend fun Session.redeem(machine: Machine, observed: Tunnel, grant: Bootstrap?): CloudDial {
+    val freshGrant = grant != null && grant !== observed.pending
     val renewal = if (grant == null) checkNotNull(observed.access) else null
     val origin = grant?.origin ?: checkNotNull(Origin.parse(checkNotNull(renewal).credential.origin))
     check(origin.scheme == "https")
@@ -275,11 +276,12 @@ class CloudAccountEngine(
       val result = reply.checked().credential(id, origin, alias, start)
       check(result.expiresAtEpochMs > start)
       val connected = CloudDial.Connected(result, descriptor, renewal?.approvedAtMs ?: start)
-      val next = if (renewal == null) Tunnel(connected) else Tunnel(connected, approval = attempt.approval, life = attempt.life)
+      val next = if (freshGrant) Tunnel(connected) else Tunnel(connected, approval = attempt.approval, life = attempt.life)
       return if (machine.tunnel.compareAndSet(attempt, next)) connected else CloudDial.Revoked
     } catch (failure: CloudFailure) {
       if (failure.status == 403 && failure.code == "connect_approval_pending" && grant != null) {
-        if (!machine.tunnel.compareAndSet(attempt, Tunnel(pending = grant))) return CloudDial.Revoked
+        val next = if (freshGrant) Tunnel(pending = grant) else observed
+        if (!machine.tunnel.compareAndSet(attempt, next)) return CloudDial.Revoked
         return CloudDial.Pending(deviceCode(relay.thumbprint), grant.expiresAtMs)
       }
       if (failure.status >= 500) machine.invalidate(attempt, failed = true)
