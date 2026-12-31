@@ -109,7 +109,7 @@ class ThreadIntegrationTest {
     back()
     rig.waitFor("Inbox")
     back()
-    rig.waitFor("Fast")
+    rig.waitFor("Chats")
   }
 
   @Test
@@ -196,7 +196,7 @@ class ThreadIntegrationTest {
     back()
     waitFor(hasTestTag(TEXT_BOX))
     back()
-    rig.waitFor("Fast")
+    rig.waitFor("Chats")
   }
 
   @Test

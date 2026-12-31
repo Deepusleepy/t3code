@@ -354,7 +354,7 @@ class InboxFlowTest {
     compose.onNodeWithText("Submit answers").performClick()
     app.waitFor { app.core.threads.value.badge == 0 && !app.shows("Waiting on you") }
     back()
-    app.waitFor("Fast")
+    app.waitFor("Chats")
     assertFalse(app.shows("Needs you"))
     assertNull(app.core.threads.value.rowOf(ref)?.attention)
     assertFalse(visited())

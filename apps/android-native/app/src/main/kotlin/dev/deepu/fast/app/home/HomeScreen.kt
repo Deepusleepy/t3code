@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -35,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -225,7 +225,6 @@ fun HomeScreen(
     if (inbox || search.open) emptyList() else homeItems(list, shelves.value, settledLimit.intValue, filtering)
   }
   val anyTicking = remember(items) { items.any { it.ticks() } }
-  val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
   val currentTab by rememberUpdatedState(onTab)
   val currentSettings by rememberUpdatedState(onSettings)
@@ -240,7 +239,7 @@ fun HomeScreen(
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
           if (search.open) SearchHeader(search, shown)
           else AppBar(
-            title = if (inbox) "Inbox" else "Fast",
+            title = if (inbox) "Inbox" else "Chats",
             subtitle = linkSubtitle(environments),
             subtitleAccent = false,
             onBack = null,
@@ -336,8 +335,6 @@ fun HomeScreen(
                         listOf(
                           NavTab("Chats", Glyphs.Message) { currentTab(RootTab.Chats) },
                           NavTab("Inbox", Glyphs.Inbox, list.badge) { currentTab(RootTab.Inbox) },
-                          NavTab("Pulls", Glyphs.PullRequest) { currentOpenUnsupported("Pull requests") },
-                          NavTab("Usage", Glyphs.Usage) { currentOpenUnsupported("Usage") },
                           NavTab("Settings", Glyphs.Settings) { currentSettings() },
                         )
                       },
@@ -453,7 +450,7 @@ private fun ComposeButton(onOpen: (full: Boolean) -> Unit) {
     onClick = { onOpen(false) },
     onLongClick = { onOpen(true) },
     longClickLabel = "Open the whole page",
-    modifier = Modifier.size(theme.size.navBar).background(colors.primary, CircleShape),
+    modifier = Modifier.size(theme.size.navBar).shadow(6.dp, RoundedCornerShape(16.dp)).background(colors.primary),
     label = "New thread",
   ) {
     Icon(Glyphs.Pencil, colors.primaryForeground, theme.size.icon)
