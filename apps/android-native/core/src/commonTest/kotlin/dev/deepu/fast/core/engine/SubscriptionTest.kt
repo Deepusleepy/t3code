@@ -746,10 +746,38 @@ class SubscriptionTest {
     assertEquals("restart", machine.basis()?.eventLogId)
     machine.attach(4, info)
     assertTrue(host.payloads.last().endsWith("log=restart"))
+    val requests = host.payloads.size
     machine.values(host.attempt, listOf(Value.Add(6, 9), Value.Marker()))
-    assertEquals(Sum(Seq(5), 99), machine.state)
+    assertEquals(Sum(Seq(6), 108), machine.state)
+    assertEquals("restart", machine.basis()?.eventLogId)
+    assertTrue(machine.isLive)
+    assertEquals(requests, host.payloads.size)
+  }
+
+  @Test
+  fun aSnapshotWithoutALogKeepsOnlyTheIdOfferedWithAResumeCursor() {
+    val machine = machine()
+    machine.attach(1, info)
+    machine.values(host.attempt, listOf(Value.Snapshot(5, 10), Value.Marker(log = "same")))
+    machine.takeChanges()
+    machine.attach(2, info)
+    assertTrue(host.payloads.last().startsWith("after=5 "))
+    machine.values(host.attempt, listOf(Value.Snapshot(8, 40), Value.Marker()))
+    assertEquals(Sum(Seq(8), 40), machine.state)
+    assertEquals("same", machine.basis()?.eventLogId)
+    assertFalse(machine.takeChanges().any(Changes.LogReplaced))
+    assertTrue(machine.isLive)
+
+    machine.attach(3, info)
+    machine.values(host.attempt, listOf(Value.Snapshot(8, 50), Value.Marker(log = "restored")))
+    assertEquals("restored", machine.basis()?.eventLogId)
+    assertTrue(machine.takeChanges().any(Changes.LogReplaced))
+
+    machine.rewindow()
     assertTrue(host.payloads.last().startsWith("after=-1 "))
-    assertFalse(machine.isLive)
+    machine.values(host.attempt, listOf(Value.Snapshot(2, 30), Value.Marker()))
+    assertNull(machine.basis()?.eventLogId)
+    assertTrue(machine.takeChanges().any(Changes.LogReplaced))
   }
 
   @Test

@@ -511,7 +511,7 @@ internal class Subscription<S : Any, V>(
         }
       ValueKind.Marker -> {
         val log = spec.eventLogId(value)
-        if (current.phase is Phase.Resuming && (eventLogId == null) != (log == null)) {
+        if (current.phase is Phase.Resuming && eventLogId == null && log != null) {
           askFresh(current, BaseMismatch.EventLog)
           return
         }
@@ -546,7 +546,7 @@ internal class Subscription<S : Any, V>(
     when (val reduced = spec.reduce(state, value)) {
       is Reduced.Applied -> {
         onApplied?.invoke(state, value)
-        val log = spec.eventLogId(value)
+        val log = spec.eventLogId(value) ?: eventLogId.takeIf { current.phase is Phase.Resuming }
         if (log != eventLogId && (state != null || durable.isKnown || eventLogId != null)) changes += Changes.LogReplaced
         state = reduced.state
         baseGen++
@@ -680,6 +680,7 @@ internal class Subscription<S : Any, V>(
 
   private fun adoptMarkerLog(current: Attempt<V>, log: String?) {
     if (current.faulted || log == null || log == eventLogId) return
+    if (current.phase === Phase.Replaced && eventLogId != null) changes += Changes.LogReplaced
     eventLogId = log
     baseGen++
     changes += Changes.Amended

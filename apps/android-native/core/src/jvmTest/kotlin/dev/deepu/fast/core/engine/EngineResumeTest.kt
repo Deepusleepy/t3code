@@ -6,10 +6,12 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.persist.CacheEvent
 import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.manifest
+import dev.deepu.fast.core.persist.paint
 import dev.deepu.fast.core.persist.shell
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.testing.Golden
@@ -32,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
@@ -734,6 +737,57 @@ class EngineResumeTest {
     assertEquals("Restored title", lease.view.value.live().meta.title)
     assertEquals("restored", rig.rowBasis()?.eventLogId)
     assertEquals("restored", rig.storage.cache.manifests(rig.owner)[T1]?.eventLogId)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aMatchingThreadMarkerOmitsTheLogAndAcceptsReplayWithoutAnotherRequest() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 40)
+    thread.answerSubscribe = { stream ->
+      stream.emit(lifecycle.snapshot, HostWire.threadSynchronized.replacing("eventLogId", value = "same"))
+      true
+    }
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    thread.answerSubscribe = null
+    thread.happened += lifecycle.event(41)
+    rig.restart()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null, 40), thread.asks)
+    assertEquals("same", thread.requests.last().string("eventLogId"))
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(Seq(41), lease.view.value.live().cursor)
+    assertEquals("same", rig.storage.cache.manifests(rig.owner)[T1]?.eventLogId)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aMatchingShellMarkerWithoutALogCommitsAReplayedDeletionForAClosedThread() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 40)
+    rig.shell.snapshot = rig.shell.snapshot.replacing("snapshot", "eventLogId", value = "same")
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    lease.release()
+    assertNotNull(rig.storage.cache.resumeBase(rig.owner, T1))
+    val deleted = Golden.values("shell/thread-removed").first().replacing("deleted", value = true).at(51)
+    rig.shell.snapshot = rig.shell.snapshot.replacing("snapshot", "threads", value = JsonArray(emptyList()))
+      .replacing("snapshot", "snapshotSequence", value = 51)
+    rig.shell.resume = { stream, _ -> stream.emit(deleted, rig.shell.marker()) }
+    rig.restart()
+    rig.pass(2_000)
+    assertNull(rig.storage.cache.manifest(rig.owner, T1))
+    assertNull(rig.storage.cache.paint(rig.owner, T1))
+    assertNull(rig.storage.cache.resumeBase(rig.owner, T1))
+    assertEquals(1, thread.asks.size)
+    assertEquals(listOf<Long?>(null, 40), rig.shell.asks)
+    assertEquals("same", rig.host.requests.last { it.tag == SubscribeWire.SHELL }.payload.string("eventLogId"))
+    assertEquals("same", rig.rowBasis()?.eventLogId)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
     rig.assertQuiet()
   }
 }
