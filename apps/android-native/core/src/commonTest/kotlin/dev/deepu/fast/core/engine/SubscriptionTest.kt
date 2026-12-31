@@ -742,10 +742,14 @@ class SubscriptionTest {
     assertEquals("restored", machine.basis()?.eventLogId)
     machine.attach(3, info)
     machine.values(host.attempt, listOf(Value.Marker(log = "restart")))
-    machine.attach(4, info)
-    assertTrue(host.payloads.last().endsWith("log=restart"))
     machine.values(host.attempt, listOf(Value.Marker()))
     assertEquals("restart", machine.basis()?.eventLogId)
+    machine.attach(4, info)
+    assertTrue(host.payloads.last().endsWith("log=restart"))
+    machine.values(host.attempt, listOf(Value.Add(6, 9), Value.Marker()))
+    assertEquals(Sum(Seq(5), 99), machine.state)
+    assertTrue(host.payloads.last().startsWith("after=-1 "))
+    assertFalse(machine.isLive)
   }
 
   @Test

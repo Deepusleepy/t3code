@@ -514,10 +514,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return LiveArchived(environment, host.label, port, threadActions.value, scope, platform.nowMs) { host.engine?.shell?.value?.state?.projects?.get(it.value)?.title }
   }
 
-  private fun actionHost(env: EnvironmentId): ActionHost? {
+  private fun actionHost(env: EnvironmentId, generation: Any?): ActionHost? {
     if (startups.value !is Startup.Ready) return null
     val host = hosts.value.byEnv[env] ?: return null
-    return ActionHost(host.port ?: return null, host.engine ?: return null) { facts.value[env]?.abilities?.forceStop == true }
+    return ActionHost(generation, host.port ?: return null, host.engine ?: return null) { facts.value[env]?.abilities?.forceStop == true }
   }
 
   override suspend fun pair(target: PairingTarget): PairResult {

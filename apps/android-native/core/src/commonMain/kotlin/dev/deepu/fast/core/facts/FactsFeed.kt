@@ -75,7 +75,9 @@ internal class FactsFeed(
     if (delta != null) {
       if (delta.type == "checkStampsUpdated") {
         val prior = shown ?: return null
-        return prior.copy(providerChecks = prior.providerChecks + delta.checks()).also { shown = it }
+        val checks = delta.checks()
+        if (checks.all { (provider, stamp) -> prior.providerChecks[provider] == stamp }) return null
+        return prior.copy(providerChecks = prior.providerChecks + checks).also { shown = it }
       }
       val updated = shownConfig?.let { runCatching { delta.apply(it) }.getOrNull() }
       if (updated == null) {

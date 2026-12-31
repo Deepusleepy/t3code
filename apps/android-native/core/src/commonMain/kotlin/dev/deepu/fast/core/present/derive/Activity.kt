@@ -138,7 +138,7 @@ internal class Activity(
     get() = cachedRowLabel ?: computeRowLabel().also { cachedRowLabel = it }
 
   private fun computeRowLabel(): FeedLabel {
-    if (item is TurnItem.Fork) return summary
+    if (item is TurnItem.Fork || item.header.awaitingApproval) return summary
     questionAnswer?.heading?.let { if (it.isNotEmpty()) return FeedLabel.Said(FeedLabels.compact(it)) }
     describedLabel?.let { return it }
     if (!command.isNullOrBlank()) return FeedLabel.Said(FeedLabels.compact(FeedLabels.commandDisplayText(command)))
@@ -193,6 +193,7 @@ internal class Activity(
   }
 
   fun liveSummary(presentTense: Boolean): FeedLabel {
+    if (item.header.awaitingApproval) return summary
     val status = liveStatus(presentTense)
     if (isReasoning) {
       val text = FeedLabels.compact(thoughtHead?.trim().orEmpty())
@@ -208,6 +209,7 @@ internal class Activity(
   }
 
   fun singleCallLabel(): FeedLabel {
+    if (item.header.awaitingApproval) return summary
     if (isReasoning) return FeedLabels.compact(thoughtHead.orEmpty()).let { if (it.isEmpty()) THOUGHT else FeedLabel.Said(it) }
     fileLabel?.let { return it }
     describedLabel?.let { return it }
@@ -268,7 +270,7 @@ internal object ActivityFactory {
     val header = item.header
     val toolLike = isToolLike(item)
     val prominent = isProminent(item) || (item is TurnItem.Error && header.status == ItemStatus.Failed)
-    val lifecycle = lifecycle(item)
+    val lifecycle = if (header.awaitingApproval) Lifecycle.Stopped else lifecycle(item)
     val command = (item as? TurnItem.CommandExecution)?.input
     val input = (item as? TurnItem.DynamicTool)?.let { ToolInput.read(it.input) }
     val dynamicClass = (item as? TurnItem.DynamicTool)?.let { classifyDynamic(it, input) }
@@ -278,8 +280,8 @@ internal object ActivityFactory {
         is TurnItem.DynamicTool -> if (dynamicClass == WorkAction.Read || dynamicClass == WorkAction.Edit) input?.paths.orEmpty() else emptyList()
         else -> emptyList()
       }
-    val displayFailure = displayFailure(item, lifecycle)
-    val baseStatus = baseStatus(item, toolLike)
+    val displayFailure = !header.awaitingApproval && displayFailure(item, lifecycle)
+    val baseStatus = if (header.awaitingApproval) ActivityStatus.Neutral else baseStatus(item, toolLike)
     val usageLimit = item is TurnItem.Error && item.failureClass == "usage_limit"
     val status = if (!usageLimit && displayFailure) ActivityStatus.Failure else baseStatus
     val questionAnswer =
@@ -423,6 +425,14 @@ internal object ActivityFactory {
       else -> {}
     }
     val title = item.header.title
+    if (item.header.awaitingApproval) {
+      val name = when (item) {
+        is TurnItem.CommandExecution -> item.description ?: item.input
+        is TurnItem.DynamicTool -> item.toolName
+        else -> files.firstOrNull()
+      }
+      return FeedLabel.StoppedBeforeApproval((name ?: title)?.let(FeedLabels::compact))
+    }
     if (item is TurnItem.Subagent) return title?.let { FeedLabel.Said(FeedLabels.formatSubagentTitle(it)) } ?: FeedLabel.Stock.Subagent
     if (title != null) return FeedLabel.Said(title.replaceFirstChar { it.uppercaseChar() })
     return when (item) {
@@ -524,7 +534,7 @@ private fun evidenceOf(item: TurnItem, source: ThreadId?): EvidenceRef? {
     is TurnItem.FileChange -> EvidenceRef(EvidenceKind.FileChange, at, fetches = true, running = running, source = source)
     is TurnItem.FileSearch -> EvidenceRef(EvidenceKind.FileSearch, at, fetches = true, running = running, source = source)
     is TurnItem.WebSearch -> EvidenceRef(EvidenceKind.WebSearch, at, fetches = true, running = running, source = source)
-    is TurnItem.DynamicTool -> EvidenceRef(EvidenceKind.Tool, at, fetches = true, running = running, local = item.input, source = source)
+    is TurnItem.DynamicTool -> EvidenceRef(EvidenceKind.Tool, at, fetches = !item.outputExpired, running = running, local = item.input, source = source, outputExpired = item.outputExpired)
     else -> null
   }
 }

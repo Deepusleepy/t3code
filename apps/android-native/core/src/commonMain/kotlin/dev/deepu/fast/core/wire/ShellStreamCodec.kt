@@ -295,7 +295,7 @@ class ShellStreamCodec {
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
-        ShellItemKeys.eventLogId if kind == ShellItemKinds.synchronized -> log = r.readString()
+        ShellItemKeys.eventLogId if kind == ShellItemKinds.synchronized -> log = r.readStringOrNull()
         ShellItemKeys.deleted if kind == ShellItemKinds.threadRemoved -> deleted = r.readBoolean()
         ShellItemKeys.sequence -> sequence = Seq(r.readCount())
         ShellItemKeys.throughSequence if kind == ShellItemKinds.synchronized -> if (!r.readNull()) through = Seq(r.readCount())
@@ -409,7 +409,7 @@ class ShellStreamCodec {
     while (true) {
       when (r.nextKey(ShellSnapshotKeys)) {
         JsonReader.END -> break
-        ShellSnapshotKeys.eventLogId -> log = r.readString()
+        ShellSnapshotKeys.eventLogId -> log = r.readStringOrNull()
         ShellSnapshotKeys.snapshotSequence -> sequence = Seq(r.readCount())
         ShellSnapshotKeys.projects -> {
           val out = RecordMap.Builder<Project>(8)

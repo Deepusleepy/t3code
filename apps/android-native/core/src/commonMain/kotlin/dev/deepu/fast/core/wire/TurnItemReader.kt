@@ -335,6 +335,7 @@ internal object SubagentFields : ItemFields("subagent") {
 }
 
 internal object DynamicToolFields : ItemFields("dynamic_tool") {
+  val emptyInput: RawJson? = RawJson("{}")
   val toolName = required("toolName")
   val input = defaulted("input")
   val outputExpired = key("outputExpired")
@@ -1064,7 +1065,7 @@ internal class TurnItemReader(private val records: RecordReader) {
   private fun dynamicTool(): TurnItem {
     val r = reader
     var toolName: String? = null
-    var input: RawJson? = RawJson("{}")
+    var input = DynamicToolFields.emptyInput
     var outputOmitted = false
     var outputExpired = false
     readVariant(DynamicToolFields) { key ->

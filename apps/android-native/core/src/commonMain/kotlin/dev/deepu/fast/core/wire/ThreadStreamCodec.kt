@@ -299,7 +299,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     while (true) {
       when (r.nextKey(ThreadItemKeys)) {
         JsonReader.END -> break
-        ThreadItemKeys.eventLogId -> log = r.readString()
+        ThreadItemKeys.eventLogId -> log = r.readStringOrNull()
         else -> r.skipValue()
       }
     }
@@ -321,7 +321,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     var ids: Array<String?>? = null
     r.prescan(ThreadItemKeys) { key ->
       when (key) {
-        ThreadItemKeys.eventLogId -> log = r.readString()
+        ThreadItemKeys.eventLogId -> log = r.readStringOrNull()
         ThreadItemKeys.snapshotSequence -> sequence = Seq(r.readCount())
         ThreadItemKeys.historyCursor -> historyCursor = r.readStringOrNull()
         ThreadItemKeys.hasMoreHistory -> hasMoreHistory = r.readBoolean()

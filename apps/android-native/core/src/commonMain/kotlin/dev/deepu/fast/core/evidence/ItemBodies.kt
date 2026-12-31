@@ -155,7 +155,7 @@ internal class ItemBodies(
 
   private inner class Opened(private val thread: ThreadId, private val item: ItemId, ref: EvidenceRef) : EvidenceHandle {
     @Volatile private var ref = ref
-    @Volatile private var host: ItemBody? = if (ref.running) null else cached(keyOf(thread, item, ref.revision))
+    @Volatile private var host: ItemBody? = if (ref.running || ref.outputExpired) null else cached(keyOf(thread, item, ref.revision))
     @Volatile private var input: BodySection? = null
     @Volatile private var streaming = false
 
@@ -185,6 +185,7 @@ internal class ItemBodies(
       if (prior == ref) return
       this.ref = ref
       written.value = ref.local
+      if (ref.outputExpired) show(EvidenceState.Ready)
       when {
         prior.running && !ref.running && streaming -> {
           settledAs = ref
@@ -212,7 +213,7 @@ internal class ItemBodies(
       finished = null
       settledAs = ref.takeUnless { it.running }
       streaming = false
-      val held = if (ref.running) null else cached(keyOf(thread, item, ref.revision))
+      val held = if (ref.running || ref.outputExpired) null else cached(keyOf(thread, item, ref.revision))
       if (held != null) {
         replaceWith(held)
         show(EvidenceState.Ready)
@@ -253,7 +254,7 @@ internal class ItemBodies(
     }
 
     private fun withNewestInput(): ItemBody? {
-      val host = host
+      val host = if (ref.outputExpired) null else host
       val input = input
       return when {
         input == null -> host

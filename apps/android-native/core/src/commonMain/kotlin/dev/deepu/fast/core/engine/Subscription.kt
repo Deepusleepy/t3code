@@ -283,7 +283,7 @@ internal class Subscription<S : Any, V>(
   }
 
   fun deleted() {
-    if (stop == null) clear(Stop.Deleted)
+    if (!isGone) clear(Stop.Deleted)
   }
 
   fun forbidden() {
@@ -511,7 +511,7 @@ internal class Subscription<S : Any, V>(
         }
       ValueKind.Marker -> {
         val log = spec.eventLogId(value)
-        if (current.phase is Phase.Resuming && eventLogId == null && log != null) {
+        if (current.phase is Phase.Resuming && (eventLogId == null) != (log == null)) {
           askFresh(current, BaseMismatch.EventLog)
           return
         }

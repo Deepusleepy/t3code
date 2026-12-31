@@ -64,7 +64,7 @@ private constructor(
   private val ackWindow: Int,
   private val configMemory: ConfigMemory?,
 ) : SessionPort, WireListener {
-  private class Stream(val id: String, val sink: StreamSink, @Volatile var heardAtMs: Long) {
+  private class Stream(val id: String, val sink: StreamSink, @Volatile var heardAtMs: Long, val immediateAck: Boolean = false) {
     val ackFrame = RpcFrames.ack(id)
     val received = AtomicInt(0)
     @Volatile var caughtUp = false
@@ -491,7 +491,7 @@ private constructor(
 
   override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
     takeOver(tag, payload, sink)?.let { return it }
-    val stream = Stream(nextId(), sink, nowMs())
+    val stream = Stream(nextId(), sink, nowMs(), immediateAck = tag == "terminal.attach" || tag == "terminal.observe")
     put(streams, stream.id, stream)
     val sent = !loss.isCompleted && socketRef?.send(RpcFrames.request(stream.id, tag, payload)) == true
     if (!sent && take(streams, stream.id) != null) sink.ended(StreamEnd.Lost)
@@ -499,7 +499,7 @@ private constructor(
   }
 
   private fun acknowledge(stream: Stream) {
-    if ((ackWindow == 1 || stream.received.incrementAndFetch() % ackWindow == 0) && !loss.isCompleted) socketRef?.send(stream.ackFrame)
+    if ((stream.immediateAck || ackWindow == 1 || stream.received.incrementAndFetch() % ackWindow == 0) && !loss.isCompleted) socketRef?.send(stream.ackFrame)
   }
 
   private inner class Handle(private val stream: Stream) : StreamHandle {

@@ -2,7 +2,12 @@ package dev.deepu.fast.core.evidence
 
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Detail
+import dev.deepu.fast.core.domain.ItemHeader
+import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.ServerInfo
 import dev.deepu.fast.core.engine.SessionLoss
@@ -17,6 +22,8 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.present.EvidenceKind
 import dev.deepu.fast.core.present.EvidenceRef
+import dev.deepu.fast.core.present.FeedLabel
+import dev.deepu.fast.core.present.derive.ActivityFactory
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter
 import kotlin.test.Test
@@ -406,6 +413,38 @@ class ItemBodiesTest {
     streaming.close()
     advanceUntilIdle()
     assertEquals(session.sinks.size, session.cancelled)
+  }
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  @Test
+  fun expiredToolOutputNeverFetchesAndAnUnapprovedCallIsNotAFailure() = runTest {
+    val header = ItemHeader(item, null, null, null, null, 1, ItemStatus.Failed, null, Timestamp.None, Timestamp(1_000), Timestamp.None, false, null, awaitingApproval = true)
+    val tool = TurnItem.DynamicTool(header, "lookup", RawJson("""{"name":"local"}"""), Detail.Full, outputExpired = true)
+    val activity = ActivityFactory.create("tool", item, tool)
+    val ref = activity.evidence!!
+    val bodies = bodies()
+    val handle = bodies.open(thread, item, ref)
+    advanceUntilIdle()
+    assertTrue(session.asked.isEmpty())
+    assertTrue(handle.text().orEmpty().contains("local"))
+    assertTrue(!activity.displayFailure)
+    assertTrue(activity.visible)
+    assertEquals(FeedLabel.StoppedBeforeApproval("lookup"), activity.rowLabel)
+    assertEquals(activity.rowLabel, activity.singleCallLabel())
+    handle.close()
+
+    session.reply = { reply("dynamic_tool", "completed", ONE, """"toolName":"lookup","output":"stale"""") }
+    val prior = bodies.open(thread, item, ref.copy(outputExpired = false, fetches = true))
+    advanceUntilIdle()
+    assertTrue(prior.text().orEmpty().contains("stale"))
+    prior.follow(ref)
+    assertTrue(prior.text().orEmpty().contains("local"))
+    prior.close()
+    val again = bodies.open(thread, item, ref)
+    advanceUntilIdle()
+    assertTrue(again.text().orEmpty().contains("local"))
+    assertEquals(1, session.asked.size)
+    again.close()
   }
 
   private companion object {

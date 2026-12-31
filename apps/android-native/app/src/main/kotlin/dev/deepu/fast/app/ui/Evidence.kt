@@ -164,6 +164,7 @@ internal object EvidenceWords {
 
   /** What the body alone does not say, or null. */
   fun status(ref: EvidenceRef, model: EvidenceModel): String? {
+    if (ref.outputExpired) return "Output expired."
     val noun = noun(ref.kind)
     val title = noun.replaceFirstChar(Char::uppercase)
     val answered = model.body?.sections?.any { it.kind != SectionKind.Input } == true || model.body?.viewedImage != null

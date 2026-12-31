@@ -16,6 +16,8 @@ internal class WriteBehind(
   private val settleLater: (mark: Long) -> Unit,
   private val wrote: (bytes: Long, failure: Exception?) -> Unit,
 ) {
+  @Volatile private var retiring = false
+  private var finalRevision = 0L
   private var mark = 0L
   private var unwritten = false
   private var encoding = false
@@ -56,6 +58,11 @@ internal class WriteBehind(
     write(alone = true)
   }
 
+  fun retire() {
+    retiring = true
+    finalRevision = parts.storage.cacheRevisions.next()
+  }
+
   fun flush() {
     if (unwritten) write(alone = true)
   }
@@ -84,9 +91,10 @@ internal class WriteBehind(
     val state = subscription.state ?: return
     if ((alone && encoding) || !subscription.isStorable || !state.cursor.isKnown) return
     val basis = subscription.basis() ?: return
+    val revision = if (alone || !retiring) parts.storage.cacheRevisions.next() else finalRevision
+    if (alone && retiring) return
     unwritten = false
     encoding = true
-    val revision = parts.storage.cacheRevisions.next()
     handoff = parts.decodeScope.launch {
       var bytes = 0L
       var failure: Exception? = null
