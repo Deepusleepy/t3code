@@ -205,6 +205,106 @@ androidComponents {
 val generatedBaselineProfile = layout.projectDirectory.file("src/main/generated/baselineProfiles/baseline-prof.txt")
 val generatedStartupProfile = layout.projectDirectory.file("src/main/generated/baselineProfiles/startup-prof.txt")
 
+object StartupProfileHygiene {
+  val excludedPrefixes =
+    listOf(
+      "dev/deepu/fast/app/changes/",
+      "dev/deepu/fast/app/details/",
+      "dev/deepu/fast/app/files/",
+      "dev/deepu/fast/app/picker/",
+      "dev/deepu/fast/app/settings/",
+      "dev/deepu/fast/app/thread/",
+      "dev/deepu/fast/app/unsupported/",
+      "dev/deepu/fast/app/pair/PairScreen",
+      "dev/deepu/fast/app/pair/QrCamera",
+      "dev/deepu/fast/app/pair/QrReader",
+      "dev/deepu/fast/app/pair/ScanPane",
+      "dev/deepu/fast/app/actions/ArchivedScreen",
+      "dev/deepu/fast/app/actions/RowMenu",
+      "dev/deepu/fast/app/actions/PickTime",
+      "dev/deepu/fast/app/actions/ForceStop",
+      "dev/deepu/fast/app/actions/SnoozeTimes",
+      "dev/deepu/fast/app/newthread/NewThreadScreen",
+      "dev/deepu/fast/app/inbox/InboxScreen",
+      "dev/deepu/fast/app/PerfMarks",
+      "dev/deepu/fast/app/data/AndroidKeyStore",
+      "dev/deepu/fast/app/data/AndroidKeystoreKeys",
+      "dev/deepu/fast/app/data/KeystoreSealer\$",
+      "dev/deepu/fast/app/data/SealedSecretVault\$",
+      "dev/deepu/fast/app/data/AndroidProofKeys\$",
+      "okhttp3/",
+      "okio/",
+      "dev/deepu/fast/core/net/OkHttpTransport",
+      "dev/deepu/fast/core/net/NoDelaySocketFactory",
+      "dev/deepu/fast/core/facts/",
+      "dev/deepu/fast/core/lane/",
+      "dev/deepu/fast/core/wire/",
+      "dev/deepu/fast/core/evidence/",
+      "dev/deepu/fast/core/auth/Credential",
+      "dev/deepu/fast/core/auth/JcaProof",
+      "dev/deepu/fast/core/auth/Proofs",
+      "dev/deepu/fast/core/auth/Pairing",
+      "dev/deepu/fast/core/auth/EnvironmentHttp",
+      "dev/deepu/fast/core/auth/SessionAuthority\$SignedRoute",
+      "dev/deepu/fast/core/auth/SessionAuthority\$renew",
+      "dev/deepu/fast/core/auth/SessionAuthority\$token",
+      "dev/deepu/fast/core/auth/SessionAuthority\$sign",
+      "dev/deepu/fast/core/engine/WireSession",
+      "dev/deepu/fast/core/engine/WireConnector",
+      "dev/deepu/fast/core/engine/Subscription",
+      "dev/deepu/fast/core/engine/StreamActor",
+      "dev/deepu/fast/core/engine/DecodeLane",
+      "dev/deepu/fast/core/engine/ConfigDigest",
+      "dev/deepu/fast/core/engine/CachedConfig",
+      "dev/deepu/fast/core/engine/RetryPace",
+      "dev/deepu/fast/core/engine/Changes",
+      "dev/deepu/fast/core/engine/Freshness",
+      "dev/deepu/fast/core/engine/ServerInfo",
+      "dev/deepu/fast/core/files/",
+      "dev/deepu/fast/core/newthread/",
+      "dev/deepu/fast/core/picker/",
+      "dev/deepu/fast/core/setup/",
+      "dev/deepu/fast/core/actions/",
+      "com/google/zxing/",
+      "com/google/mlkit/",
+      "androidx/camera/",
+      "androidx/profileinstaller/",
+      "androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat\$ComposeAccessibilityNodeProvider",
+      "androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat\$currentSemanticsNodes",
+      "androidx/core/view/accessibility/",
+      "androidx/compose/foundation/text/selection/",
+      "androidx/compose/foundation/text/input/",
+    )
+
+  private val rulePattern = Regex("^([HSP]*)L([^;]+);(?:->(.*))?$")
+
+  fun filter(lines: List<String>): List<String> {
+    val keptStartupClasses = HashSet<String>()
+    val parsed =
+      lines.mapNotNull { raw ->
+        val line = raw.trim()
+        if (line.isEmpty() || line.startsWith("#")) return@mapNotNull null
+        val match = rulePattern.matchEntire(line) ?: return@mapNotNull null
+        val flags = match.groupValues[1]
+        val type = match.groupValues[2]
+        val hasMember = line.contains("->")
+        if (excludedPrefixes.any(type::startsWith)) return@mapNotNull null
+        if (hasMember && 'S' in flags) keptStartupClasses.add(type)
+        Triple(line, type, hasMember to ('S' in flags))
+      }
+    return parsed.mapNotNull { (line, type, meta) ->
+      val (hasMember, isStartup) = meta
+      if (!hasMember) {
+        if (type in keptStartupClasses) line else null
+      } else if (isStartup) {
+        line
+      } else {
+        null
+      }
+    }
+  }
+}
+
 val renameBaselineProfileInternalsToRelease =
   tasks.register("renameBaselineProfileInternalsToRelease") {
     val profiles = listOf(generatedBaselineProfile.asFile, generatedStartupProfile.asFile)
@@ -215,8 +315,51 @@ val renameBaselineProfileInternalsToRelease =
     }
   }
 
+val filterStartupProfile =
+  tasks.register("filterStartupProfile") {
+    val startupProfile = generatedStartupProfile.asFile
+    mustRunAfter(renameBaselineProfileInternalsToRelease)
+    doLast {
+      if (!startupProfile.isFile) return@doLast
+      val filtered = StartupProfileHygiene.filter(startupProfile.readLines())
+      startupProfile.writeText(filtered.joinToString("\n", postfix = "\n"))
+    }
+  }
+
+val verifyReleaseStartupProfileHygiene =
+  tasks.register("verifyReleaseStartupProfileHygiene") {
+    val startupProfile = generatedStartupProfile.asFile
+    val report = layout.buildDirectory.file("intermediates/startup_profile_hygiene/release.txt")
+    inputs.file(generatedStartupProfile).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("excludedPrefixes", StartupProfileHygiene.excludedPrefixes)
+    outputs.file(report)
+    doLast {
+      if (!startupProfile.isFile) {
+        throw GradleException("Missing startup profile at ${startupProfile.path}.")
+      }
+      val current = startupProfile.readLines().map(String::trim).filter { it.isNotEmpty() && !it.startsWith("#") }
+      val expected = StartupProfileHygiene.filter(current)
+      val expectedSet = expected.toHashSet()
+      val disallowed = current.filterNot(expectedSet::contains)
+      val outFile = report.get().asFile
+      outFile.parentFile.mkdirs()
+      outFile.writeText("checked=${current.size} disallowed=${disallowed.size}\n" + disallowed.joinToString("\n") + "\n")
+      if (disallowed.isNotEmpty()) {
+        val preview = disallowed.take(25).joinToString("\n  ")
+        val suffix = if (disallowed.size > 25) "\n  ... +${disallowed.size - 25} more in ${outFile.path}" else ""
+        throw GradleException(
+          "${disallowed.size} startup-prof.txt rules belong in baseline-prof.txt, not startup-prof.txt. Run ./gradlew :app:filterStartupProfile:\n  $preview$suffix"
+        )
+      }
+    }
+  }
+
 tasks.matching { it.name == "generateBaselineProfile" }.configureEach {
-  finalizedBy(renameBaselineProfileInternalsToRelease)
+  finalizedBy(renameBaselineProfileInternalsToRelease, filterStartupProfile)
+}
+
+verifyReleaseBaselineProfile.configure {
+  dependsOn(verifyReleaseStartupProfileHygiene)
 }
 
 tasks.matching { it.name == "compileReleaseArtProfile" }.configureEach {
