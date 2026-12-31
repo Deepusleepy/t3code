@@ -61,6 +61,8 @@ internal sealed interface ThreadMessage {
 
   class Closed(val visit: Long) : ThreadMessage
 
+  data object Deleted : ThreadMessage
+
   data object Refused : ThreadMessage
 
   class PaintLoaded(val paint: Paint?) : ThreadMessage
@@ -364,6 +366,7 @@ internal class ThreadOwner(
         message.refusal?.let { refused(message.operation, ActionKind.Send, it) }
       }
       ThreadMessage.LinkMoved -> changed = true
+      ThreadMessage.Deleted -> subscription.deleted()
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> {
         showPaint(message.paint)
@@ -451,7 +454,7 @@ internal class ThreadOwner(
   }
 
   override fun turnEnded(changes: Changes, inPlace: Boolean) {
-    if (changes.any(Changes.Terminal)) {
+    if (changes.any(Changes.Terminal + Changes.LogReplaced)) {
       paint = null
       writes.dropped()
       parts.toEngine(EngineMessage.Write(CacheChange.ThreadDeleted(parts.owner, thread, parts.storage.cacheRevisions.next()), Seq.None))
@@ -638,7 +641,7 @@ internal class ThreadOwner(
         parts.toEngine(EngineMessage.Hurry(this))
       }
       is ThreadIntent.Retry -> retry(intent, state, freshness, reply)
-      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
+      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread, state)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
     }
   }
 
@@ -671,6 +674,10 @@ internal class ThreadOwner(
   private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, seen: OperationModel?, reply: CompletableDeferred<IntentResult>) {
     val key = ControlKey.of(command)
     val holder = controls.holder(key)
+    if (command is ControlCommand.SendQueued && command.restartForSkillAttemptId != null && (holder == null || seen?.canRestartSkill != true || seen.skill != command)) {
+      reply.complete(IntentResult.UnknownOperation)
+      return
+    }
     val same = holder is Holder.Known && holder.kind.command == command && holder.kind.shown == shown
     when (ControlFollowUp.tap(holder, seen, same)) {
       Tap.Issue -> issue(operation, key, command, shown, null, reply)
@@ -773,6 +780,9 @@ internal class ThreadOwner(
     val asked = fillCursor == cursor && fillGen == gen
     if (asked) fillCursor = null
     val state = subscription.state
+    if (asked && state != null && gen != subscription.baseGen && state.timeline.olderLoad == LoadState.Loading) {
+      fillEnded(subscription.baseGen, state, LoadState.Idle)
+    }
     if (!asked || state == null || gen != subscription.baseGen || state.timeline.olderCursor != cursor) {
       report(StreamFault.StaleFill(cursor))
       return null

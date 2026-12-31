@@ -645,4 +645,32 @@ class EngineDispatchSafetyTest {
     assertEquals(1, rig.messages().size)
     rig.assertQuiet()
   }
+
+  @Test
+  fun aRejectedSkillOffersConsentForTheObservedAttemptAndDispatchesOnlyAfterConfirmation() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    thread.happen(run("r1", "running", 71).replacing("event", "payload", "activeAttemptId", value = "a1"), queued("q", 72, false))
+    rig.commandScript = { request ->
+      if (request.payload.string("type") == "queued-message.promote-to-steer" && request.payload.string("restartForSkillAttemptId") == null)
+        Reply.Fail(CommandLedger.refusal(request).error.replacing("code", value = "skill_requires_new_turn"))
+      else null
+    }
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    val models = rig.models(lease)
+    rig.pass(1_000)
+    val send = ThreadIntent.SendQueued(RunId("q"), r1)
+    val id = assertIs<IntentResult.Issued>(lease.submit(send)).operation
+    rig.pass(1_000)
+    val prompt = models.last().operations.single { it.id == id }
+    assertTrue(prompt.canRestartSkill)
+    assertNull(prompt.skill?.restartForSkillAttemptId)
+    assertEquals(1, rig.dispatches().count { it.payload.string("type") == "queued-message.promote-to-steer" })
+    val consent = prompt.confirmSkillRestart()
+    assertIs<IntentResult.Issued>(lease.submit(send.copy(seen = consent, restartForSkillAttemptId = consent.skill?.restartForSkillAttemptId)))
+    rig.pass(1_000)
+    assertEquals(listOf(null, "a1"), rig.dispatches().filter { it.payload.string("type") == "queued-message.promote-to-steer" }.map { it.payload.string("restartForSkillAttemptId") })
+    rig.assertQuiet()
+  }
 }

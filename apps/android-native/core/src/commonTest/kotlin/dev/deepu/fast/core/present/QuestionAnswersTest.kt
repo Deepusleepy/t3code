@@ -47,4 +47,13 @@ class QuestionAnswersTest {
     val q = prompt(choices = emptyList(), initial = AnswerValue.Single("  keep  "))
     assertEquals(AnswerValue.Single("  keep  "), QuestionAnswers.resolve(q, QuestionDraft(custom = "  keep  ")))
   }
+
+  @Test
+  fun maxSelectionsAllowsDeselectingButRejectsExcessRestoredAnswers() {
+    val q = prompt(multiple = true).copy(maxSelections = 1)
+    val one = QuestionAnswers.toggle(q, null, "Small")
+    assertEquals(one, QuestionAnswers.toggle(q, one, "XL"))
+    assertNull(QuestionAnswers.resolve(q, QuestionDraft(listOf("Small", "XL"))))
+    assertTrue(QuestionAnswers.toggle(q, one, "Small").selected.isEmpty())
+  }
 }

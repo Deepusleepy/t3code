@@ -17,6 +17,7 @@ object QuestionAnswers {
     val resolved = resolveChoice(prompt, value) ?: return draft ?: QuestionDraft()
     if (!prompt.multiple) return QuestionDraft(selected = listOf(resolved), custom = "")
     val selected = selectedValues(prompt, draft?.selected)
+    if (resolved !in selected && selected.size >= (prompt.maxSelections ?: Int.MAX_VALUE)) return draft ?: QuestionDraft()
     return QuestionDraft(selected = if (resolved in selected) selected - resolved else selected + resolved, custom = "")
   }
 
@@ -39,6 +40,7 @@ object QuestionAnswers {
     if (prompt.requirement == Requirement.Optional && prompt.choices.isEmpty()) return AnswerValue.Single("")
     val selected = selectedValues(prompt, draft?.selected)
     if (prompt.multiple) {
+      if (selected.size > (prompt.maxSelections ?: Int.MAX_VALUE)) return null
       if (selected.isEmpty()) {
         if (selectionsRequired) return null
         return custom?.let(AnswerValue::Single) ?: if (required) null else AnswerValue.Multi(emptyList())

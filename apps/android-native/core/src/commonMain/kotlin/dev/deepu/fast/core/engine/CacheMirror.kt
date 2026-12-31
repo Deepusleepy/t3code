@@ -9,17 +9,21 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.ThreadManifest
 
-internal class CacheMirror(private val owner: Owner) {
-  private class Pending(val revision: Long, val seq: Seq)
+internal class ResumeCursor(val seq: Seq, val log: String?)
 
-  private val durable = HashMap<ThreadId, Seq>()
+internal class CacheMirror(private val owner: Owner) {
+  private class Pending(val revision: Long, val cursor: ResumeCursor)
+
+  private val durable = HashMap<ThreadId, ResumeCursor>()
   private val pending = HashMap<ThreadId, ArrayDeque<Pending>>()
   private var movedDuringRead: HashSet<ThreadId>? = null
 
   var isLoaded = false
     private set
 
-  fun durable(thread: ThreadId): Seq = durable[thread] ?: Seq.None
+  fun durable(thread: ThreadId): Seq = durable[thread]?.seq ?: Seq.None
+
+  fun cursor(thread: ThreadId): ResumeCursor = durable[thread] ?: EMPTY
 
   fun reading() {
     movedDuringRead = HashSet()
@@ -29,7 +33,7 @@ internal class CacheMirror(private val owner: Owner) {
     val newer = movedDuringRead ?: emptySet()
     movedDuringRead = null
     durable.keys.retainAll(newer)
-    for ((thread, manifest) in manifests) if (thread !in newer) manifest.seq?.let { durable[thread] = Seq(it) }
+    for ((thread, manifest) in manifests) if (thread !in newer) manifest.seq?.let { durable[thread] = ResumeCursor(Seq(it), manifest.eventLogId) }
     isLoaded = true
   }
 
@@ -37,7 +41,7 @@ internal class CacheMirror(private val owner: Owner) {
     val thread = thread(change.key) ?: return
     val waiting = pending.getOrPut(thread) { ArrayDeque() }
     if (waiting.size >= MAX_PENDING) waiting.removeFirst()
-    waiting.addLast(Pending(change.revision, seq))
+    waiting.addLast(Pending(change.revision, ResumeCursor(seq, (change as? CacheChange.ThreadBase)?.eventLogId)))
   }
 
   fun event(event: CacheEvent): List<ThreadId> {
@@ -48,7 +52,7 @@ internal class CacheMirror(private val owner: Owner) {
         val written = waiting.firstOrNull { it.revision == event.revision }
         waiting.removeAll { it.revision <= event.revision }
         if (waiting.isEmpty()) pending.remove(thread)
-        if (written != null) moved(thread, written.seq)
+        if (written != null) moved(thread, written.cursor)
       }
       is CacheEvent.Evicted -> thread(event.key)?.let(::forget)
       is CacheEvent.Unreadable -> thread(event.key)?.let(::forget)
@@ -66,16 +70,20 @@ internal class CacheMirror(private val owner: Owner) {
     return emptyList()
   }
 
-  fun forget(thread: ThreadId) = moved(thread, Seq.None)
+  fun forget(thread: ThreadId) {
+    pending.remove(thread)
+    moved(thread, EMPTY)
+  }
 
-  private fun moved(thread: ThreadId, seq: Seq) {
-    if (seq.isKnown) durable[thread] = seq else durable.remove(thread)
+  private fun moved(thread: ThreadId, cursor: ResumeCursor) {
+    if (cursor.seq.isKnown) durable[thread] = cursor else durable.remove(thread)
     movedDuringRead?.add(thread)
   }
 
   private fun thread(key: CacheKey): ThreadId? = if (key.owner == owner) (key.resource as? CacheResource.Thread)?.id else null
 
   private companion object {
+    val EMPTY = ResumeCursor(Seq.None, null)
     const val MAX_PENDING = 4
   }
 }

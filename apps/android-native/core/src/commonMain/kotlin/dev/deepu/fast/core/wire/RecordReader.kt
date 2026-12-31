@@ -9,6 +9,7 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadReference
 import dev.deepu.fast.core.domain.BackgroundKind
 import dev.deepu.fast.core.domain.Attachment
 import dev.deepu.fast.core.domain.Attempt
@@ -143,6 +144,8 @@ internal object ThreadKeys : KeyTable("thread") {
   val lastVisitedAt = key("lastVisitedAt")
   val deletedAt = time("deletedAt")
   val guestShare = key("guestShare")
+  val movedFrom = key("movedFrom")
+  val launchedFrom = key("launchedFrom")
 
   init {
     skip(
@@ -209,13 +212,14 @@ internal object RunKeys : KeyTable("run") {
   val startedAt = time("startedAt")
   val completedAt = time("completedAt")
   val queuePosition = key("queuePosition")
+  val activeAttemptId = defaulted("activeAttemptId")
   val queueHeld = key("queueHeld")
   val workspacePreparation = key("workspacePreparation")
   val modelSelection = required("modelSelection")
 
   init {
     skip(
-      "activeAttemptId", "checkpointId", "contextHandoffId", "delegatedCompletion", "delegatedTaskId", "explicitQueue",
+      "checkpointId", "contextHandoffId", "delegatedCompletion", "delegatedTaskId", "explicitQueue",
       "freshContext", "manualContinuationOfRunId", "output", "outputSchema", "providerThreadId",
       "restartCancelledBackgroundWork", "restartContinuationOfRunId", "rootNodeId", "sourcePlanRef",
       "steerWhenReadyRunId", "usageLimitContinuationOfRunId", "workStartedAt",
@@ -445,6 +449,27 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     return out ?: emptyList()
   }
 
+  private object ReferenceKeys : KeyTable("thread reference") {
+    val threadId = required("threadId")
+    val environmentId = key("environmentId")
+    val title = key("title")
+  }
+
+  fun reference(readId: () -> String? = ::idOrNull): ThreadReference? {
+    if (reader.readNull()) return null
+    var thread: String? = null
+    var environment: String? = null
+    var title: String? = null
+    reader.readMembers(ReferenceKeys) { key ->
+      when (key) {
+        ReferenceKeys.threadId -> thread = readId()
+        ReferenceKeys.environmentId -> environment = readId()
+        ReferenceKeys.title -> title = reader.readStringOrNull()
+      }
+    }
+    return ThreadReference(ThreadId(thread ?: missing("threadId")), environment?.let(::EnvironmentId), title)
+  }
+
   fun threadMeta(): ThreadMeta {
     val r = reader
     var id = ""
@@ -466,6 +491,8 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var lastVisitedAt = Timestamp.None
     var deletedAt = Timestamp.None
     var guestLinkUntil = Timestamp.None
+    var movedFrom: ThreadReference? = null
+    var launchedFrom: ThreadReference? = null
     r.readMembers(ThreadKeys) { key ->
       when (key) {
         ThreadKeys.id -> id = id()
@@ -486,11 +513,15 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         ThreadKeys.settledOverride -> settledOverride = WireTokens.settledOverride.readOrNull(r)
         ThreadKeys.lastVisitedAt -> lastVisitedAt = r.readTimestamp()
         ThreadKeys.deletedAt -> deletedAt = r.readTimestamp()
+        ThreadKeys.movedFrom -> movedFrom = reference()
+        ThreadKeys.launchedFrom -> launchedFrom = reference()
         ThreadKeys.guestShare -> guestLinkUntil = guestLinkUntil()
       }
     }
     return ThreadMeta(
       id = ThreadId(id),
+      movedFrom = movedFrom,
+      launchedFrom = launchedFrom,
       projectId = ProjectId(projectId),
       title = title,
       providerInstanceId = providerInstanceId,
@@ -586,8 +617,10 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var queueHeld = false
     var preparesWorktree = false
     var model: String? = null
+    var activeAttemptId: String? = null
     r.readMembers(RunKeys) { key ->
       when (key) {
+        RunKeys.activeAttemptId -> activeAttemptId = idOrNull()
         RunKeys.id -> id = id()
         RunKeys.ordinal -> ordinal = r.readCount()
         RunKeys.status -> status = WireTokens.runStatus.readFrom(r)
@@ -603,7 +636,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         RunKeys.modelSelection -> model = modelSelection()
       }
     }
-    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree, model)
+    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree, model, activeAttemptId)
   }
 
   fun attempt(): Attempt {

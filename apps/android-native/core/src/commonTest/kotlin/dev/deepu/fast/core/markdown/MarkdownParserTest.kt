@@ -149,4 +149,15 @@ class MarkdownParserTest {
   fun aHashWithTextAfterItStaysInTheParagraph() {
     assertEquals(listOf(MdParagraph(MdInline("Intro\n#tag", emptyList()))), MarkdownParser.parse("Intro\n#tag"))
   }
+
+  @Test
+  fun balancedLabelsAndUnmatchedBracketsLeaveRealLinksIntact() {
+    for (n in listOf(500, 2_000, 8_000)) {
+      val brackets = "[".repeat(n)
+      assertEquals(MdInline("[x] y " + brackets, listOf(InlineSpan(4, 5, InlineStyle.Link, "u"))), inline("[x] [y](u) " + brackets))
+      assertEquals(MdInline(brackets + "y", listOf(InlineSpan(n, n + 1, InlineStyle.Link, "u"))), inline(brackets + "[y](u)"))
+      val labels = "[x]".repeat(n / 3)
+      assertEquals(MdInline(labels, emptyList()), inline(labels))
+    }
+  }
 }

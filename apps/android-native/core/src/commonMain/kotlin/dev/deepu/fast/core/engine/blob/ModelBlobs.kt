@@ -34,7 +34,7 @@ import dev.deepu.fast.core.persist.BlobReader
  * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
  */
 object ModelBlobs {
-  const val FORMAT = 11
+  const val FORMAT = 12
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
@@ -93,6 +93,7 @@ object ModelBlobs {
         out.list(forms) { out.code(optIn, it) }
         out.int(value.schema)
         out.long(value.receivedAtMs)
+        out.opt(value.eventLogId)
         return out.finish()
       }
 
@@ -103,7 +104,7 @@ object ModelBlobs {
         val migration = input.optInt()
         var representation = OptInSet.None
         for (form in input.list { input.code(optIn) }) representation += form
-        return CacheBasis(owner, build, migration, representation, input.int(), input.long()).also { input.r.end() }
+        return CacheBasis(owner, build, migration, representation, input.int(), input.long(), input.opt()).also { input.r.end() }
       }
     }
 
@@ -204,6 +205,7 @@ internal object ShellBlob {
     out.time(thread.latestRunCompletedAt)
     out.bool(thread.latestRunCompletedAtKnown)
     out.bool(thread.latestRunQuiet)
+    ThreadBlob.reference(out, thread.movedFrom)
     out.time(thread.lastResultAt)
     out.int(if (thread.latestRunPermissionDenied == null) -1 else if (thread.latestRunPermissionDenied) 1 else 0)
     out.time(thread.activityRunStartedAt)
@@ -281,6 +283,7 @@ internal object ShellBlob {
       latestRunCompletedAt = input.time(),
       latestRunCompletedAtKnown = input.bool(),
       latestRunQuiet = input.bool(),
+      movedFrom = ThreadBlob.reference(input),
       lastResultAt = input.time(),
       latestRunPermissionDenied = input.int().let { if (it < 0) null else it == 1 },
       activityRunStartedAt = input.time(),

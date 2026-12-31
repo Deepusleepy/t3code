@@ -144,7 +144,7 @@ class KeyOrderTest {
   }
 
   private fun mismatch(sample: Sample, expected: Outcome, actual: Outcome): String? {
-    val marker = if (sample.stream == Stream.Thread) ThreadStreamValue.Synchronized else ShellStreamValue.Synchronized(Seq.None)
+    val marker = if (sample.stream == Stream.Thread) ThreadStreamValue.Synchronized() else ShellStreamValue.Synchronized(Seq.None)
     return when {
       expected is Outcome.Faulted -> if (actual == expected) null else "${sample.name}: expected a fault after ${expected.emitted}, got $actual"
       actual !is Outcome.Decoded -> "${sample.name}: expected $expected, got $actual"
@@ -196,7 +196,7 @@ class KeyOrderTest {
       is ThreadStreamValue.Event -> value.sequence.value
       is ThreadStreamValue.UnknownEvent -> value.sequence.value
       is ThreadStreamValue.TextDelta -> value.sequence.value
-      ThreadStreamValue.Synchronized -> null
+      is ThreadStreamValue.Synchronized -> null
     }
 
   private fun sequenceOf(value: ShellStreamValue): Long? =

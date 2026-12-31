@@ -12,7 +12,7 @@ sealed interface ExitResult {
 }
 
 sealed interface FailureCause {
-  data class Fail(val tag: String?, val causeTag: String?, val raw: String) : FailureCause
+  data class Fail(val tag: String?, val causeTag: String?, val raw: String, val code: String? = null) : FailureCause
 
   data class Die(val defect: String) : FailureCause
 
@@ -88,9 +88,11 @@ object RpcFrames {
     var tag: String? = null
     var causeTag: String? = null
     var causeName: String? = null
+    var code: String? = null
     if (r.isObject()) {
       r.readMembers(FailErrorKeys) { key ->
         when (key) {
+          FailErrorKeys.code -> code = r.stringOrSkipped()
           FailErrorKeys.tag -> tag = r.stringOrSkipped()
           FailErrorKeys.cause ->
             if (r.isObject()) {
@@ -101,7 +103,7 @@ object RpcFrames {
         }
       }
     }
-    return FailureCause.Fail(tag, causeTag ?: causeName, raw)
+    return FailureCause.Fail(tag, causeTag ?: causeName, raw, code)
   }
 
   fun request(id: String, tag: String, payloadJson: String): String =
@@ -143,6 +145,7 @@ private object CauseKeys : KeyTable("cause") {
 }
 
 private object FailErrorKeys : KeyTable("error") {
+  val code = key("code")
   val tag = key("_tag")
   val cause = key("cause")
 }

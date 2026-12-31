@@ -84,6 +84,8 @@ data class ServerInfo(val build: String, val migration: Int?, val threadMarker: 
 
   /** The host confirmed the facts held for [digest] instead of resending them. */
   internal var unchanged: Boolean = false
+  internal var delta: ConfigDelta? = null
+  internal var stamps: Map<String, ProviderCheckStamp>? = null
 }
 
 /**
@@ -97,6 +99,7 @@ data class CacheBasis(
   val representation: OptInSet,
   val schema: Int,
   val receivedAtMs: Long,
+  val eventLogId: String? = null,
 ) {
   /** Null when a state on this basis may take replay asked for with [requested]. Server identity is checked apart, once it is known; the host's log decides whether replay is still possible. */
   fun mismatch(owner: Owner, requested: OptInSet, schema: Int): BaseMismatch? =
@@ -120,5 +123,6 @@ enum class BaseMismatch {
   Schema,
   Representation,
   Sequence,
+  EventLog,
   ServerIdentity,
 }

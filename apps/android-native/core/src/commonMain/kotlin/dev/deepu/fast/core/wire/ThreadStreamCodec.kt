@@ -33,6 +33,7 @@ import dev.deepu.fast.core.domain.Visibility
 internal object ThreadItemKeys : KeyTable("thread stream value") {
   val kind = required("kind")
   val sequence = key("sequence")
+  val eventLogId = key("eventLogId")
   val snapshotSequence = key("snapshotSequence")
   val projection = key("projection")
   val historyCursor = key("historyCursor")
@@ -294,8 +295,15 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
   private fun synchronized(): ThreadStreamValue.Synchronized {
     val r = reader
     r.beginObject()
-    while (r.nextKey(ThreadItemKeys) != JsonReader.END) r.skipValue()
-    return ThreadStreamValue.Synchronized
+    var log: String? = null
+    while (true) {
+      when (r.nextKey(ThreadItemKeys)) {
+        JsonReader.END -> break
+        ThreadItemKeys.eventLogId -> log = r.readString()
+        else -> r.skipValue()
+      }
+    }
+    return ThreadStreamValue.Synchronized(log)
   }
 
   private fun envelope(ids: Array<String?>?, snapshotPool: StringPool? = null): Records =
@@ -307,11 +315,13 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     var historyCursor: String? = null
     var hasMoreHistory = false
     var watermark = ThreadState.NO_WATERMARK
+    var log: String? = null
     var gapCursor: String? = null
     var omitsLocalVisible = false
     var ids: Array<String?>? = null
     r.prescan(ThreadItemKeys) { key ->
       when (key) {
+        ThreadItemKeys.eventLogId -> log = r.readString()
         ThreadItemKeys.snapshotSequence -> sequence = Seq(r.readCount())
         ThreadItemKeys.historyCursor -> historyCursor = r.readStringOrNull()
         ThreadItemKeys.hasMoreHistory -> hasMoreHistory = r.readBoolean()
@@ -334,7 +344,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         else -> r.skipValue()
       }
     }
-    return ThreadStreamValue.Snapshot(state ?: throw WireFault("stream value without projection"), gapCursor)
+    return ThreadStreamValue.Snapshot(state ?: throw WireFault("stream value without projection"), gapCursor, log)
   }
 
   private class PendingRestore(val id: String, val read: ItemRead)

@@ -56,7 +56,7 @@ object InlineParser {
 
   private class Delim(val char: Char, val originalCount: Int, val canOpen: Boolean, val canClose: Boolean) : Node {
     var count = originalCount
-    var active = true
+    var previousOpener = -1
     var opened: ArrayList<StylePair>? = null
     var closed: ArrayList<StylePair>? = null
   }
@@ -220,27 +220,24 @@ object InlineParser {
       val n = nodes[i]
       if (n is Delim) delims.add(n)
     }
+    var lastOpener = -1
+    var firstPossibleOpener: IntArray? = null
     for (closerIndex in delims.indices) {
       val closer = delims[closerIndex]
-      if (!closer.canClose) continue
-      while (closer.active && closer.count > 0) {
-        var openerIndex = closerIndex - 1
-        var opener: Delim? = null
-        while (openerIndex >= 0) {
+      while (closer.canClose && closer.count > 0 && lastOpener >= 0) {
+        val lowerBound = firstPossibleOpener?.get(closerClass(closer)) ?: 0
+        var openerIndex = lastOpener
+        while (openerIndex >= lowerBound) {
           val candidate = delims[openerIndex]
-          if (
-            candidate.active &&
-              candidate.char == closer.char &&
-              candidate.canOpen &&
-              candidate.count > 0 &&
-              compatible(candidate, closer)
-          ) {
-            opener = candidate
-            break
-          }
-          openerIndex--
+          if (candidate.char == closer.char && compatible(candidate, closer)) break
+          openerIndex = candidate.previousOpener
         }
-        if (opener == null) break
+        if (openerIndex < lowerBound) {
+          val bounds = firstPossibleOpener ?: IntArray(14).also { firstPossibleOpener = it }
+          bounds[closerClass(closer)] = closerIndex
+          break
+        }
+        val opener = delims[openerIndex]
         val use =
           when {
             closer.char == '~' -> closer.count
@@ -258,10 +255,21 @@ object InlineParser {
         val pair = StylePair(style)
         (opener.opened ?: ArrayList<StylePair>(1).also { opener.opened = it }).add(pair)
         (closer.closed ?: ArrayList<StylePair>(1).also { closer.closed = it }).add(pair)
-        for (between in openerIndex + 1 until closerIndex) delims[between].active = false
+        lastOpener = if (opener.count == 0) opener.previousOpener else openerIndex
+      }
+      if (closer.canOpen && closer.count > 0) {
+        closer.previousOpener = lastOpener
+        lastOpener = closerIndex
       }
     }
   }
+
+  private fun closerClass(closer: Delim): Int =
+    when (closer.char) {
+      '*' -> (if (closer.canOpen) 3 else 0) + closer.originalCount % 3
+      '_' -> 6 + (if (closer.canOpen) 3 else 0) + closer.originalCount % 3
+      else -> 12 + (closer.count - 1)
+    }
 
   private fun compatible(opener: Delim, closer: Delim): Boolean {
     if (closer.char == '~') return opener.count == closer.count

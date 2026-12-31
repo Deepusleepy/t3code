@@ -87,7 +87,7 @@ object ThreadReducer {
           value.gapCursor != null -> ThreadReduction.Rejected(Rejection.UnsupportedForm(OptIn.HistoryGap))
           else -> ThreadReduction.Applied(value.state)
         }
-      ThreadStreamValue.Synchronized -> ThreadReduction.Unchanged
+      is ThreadStreamValue.Synchronized -> ThreadReduction.Unchanged
       is ThreadStreamValue.Event ->
         when {
           state == null -> ThreadReduction.Rejected(Rejection.NoBase)

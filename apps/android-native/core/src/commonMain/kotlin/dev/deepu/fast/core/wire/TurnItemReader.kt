@@ -5,6 +5,7 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadReference
 import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.FullAccessOverride
 import dev.deepu.fast.core.domain.GuestAuthor
@@ -150,6 +151,7 @@ internal object UserInputRequestFields : ItemFields("user_input_request") {
   val requestId = required("requestId")
   val questions = required("questions")
   val responseMode = key("responseMode")
+  val answeredBy = key("answeredBy")
   val questionAnswer = key("questionAnswer")
 }
 
@@ -169,6 +171,7 @@ internal object CommandExecutionFields : ItemFields("command_execution") {
   val input = required("input")
   val description = key("description")
   val exitCode = key("exitCode")
+  val savedOutputPath = key("savedOutputPath")
   val outputIndicatesFailure = key("outputIndicatesFailure")
   val outputOmitted = key("outputOmitted")
 
@@ -217,6 +220,7 @@ internal object CheckpointFields : ItemFields("checkpoint") {
 
 internal object RunInterruptRequestFields : ItemFields("run_interrupt_request") {
   val message = required("message")
+  val stoppedBy = key("stoppedBy")
   val unresponsiveAt = key("unresponsiveAt")
 }
 
@@ -332,7 +336,8 @@ internal object SubagentFields : ItemFields("subagent") {
 
 internal object DynamicToolFields : ItemFields("dynamic_tool") {
   val toolName = required("toolName")
-  val input = required("input")
+  val input = defaulted("input")
+  val outputExpired = key("outputExpired")
   val outputOmitted = key("outputOmitted")
 
   init {
@@ -386,6 +391,7 @@ internal object QuestionKeys : KeyTable("question") {
   val options = required("options")
   val multiSelect = key("multiSelect")
   val minSelections = key("minSelections")
+  val maxSelections = key("maxSelections")
   val required = key("required")
   val allowCustomAnswer = key("allowCustomAnswer")
   val initialAnswer = key("initialAnswer")
@@ -471,7 +477,7 @@ internal object ItemTokens {
   val stepStatus = Tokens(TodoStepStatus.Unknown, "pending" to TodoStepStatus.Pending, "running" to TodoStepStatus.Running, "completed" to TodoStepStatus.Completed)
   val asyncDelivery = Tokens(false, "async" to true).ignoring("file")
   val messageResponse = Tokens(false, "message" to true)
-  val declined = Tokens(false, "declined" to true)
+  val nonExecution = Tokens(0, "declined" to 1, "awaiting-approval" to 2)
   val fileAction = Tokens<FileAction?>(null, "create" to FileAction.Create, "edit" to FileAction.Edit).ignoring("delete", "move")
   val changeAction =
     Tokens<FileAction?>(
@@ -586,7 +592,7 @@ internal class TurnItemReader(private val records: RecordReader) {
     var startedAt = Timestamp.None
     var updatedAt = Timestamp.None
     var completedAt = Timestamp.None
-    var declined = false
+    var nonExecution: Int? = null
     var deferred: DeferredWork? = null
 
     fun read(key: Int) {
@@ -604,7 +610,7 @@ internal class TurnItemReader(private val records: RecordReader) {
         ItemFields.STARTED_AT -> startedAt = r.readTimestamp()
         ItemFields.UPDATED_AT -> updatedAt = r.readTimestamp()
         ItemFields.COMPLETED_AT -> completedAt = r.readTimestamp()
-        ItemFields.TOOL_NON_EXECUTION_KIND -> declined = ItemTokens.declined.readOrNull(r) == true
+        ItemFields.TOOL_NON_EXECUTION_KIND -> nonExecution = ItemTokens.nonExecution.readOrNull(r)
         ItemFields.DEFERRED_WORK -> deferred = deferredWork()
         ItemFields.THREAD_ID -> records.ownerOfLastRecord = records.id()
         else -> r.skipValue()
@@ -624,7 +630,8 @@ internal class TurnItemReader(private val records: RecordReader) {
         startedAt = startedAt,
         updatedAt = updatedAt,
         completedAt = completedAt,
-        declined = declined,
+        declined = nonExecution == 1,
+        awaitingApproval = nonExecution == 2,
         deferred = deferred,
       )
   }
@@ -790,15 +797,17 @@ internal class TurnItemReader(private val records: RecordReader) {
     var questions: List<Question> = emptyList()
     var messageResponseMode = false
     var answer: RawJson? = null
+    var answeredBy: ThreadReference? = null
     readVariant(UserInputRequestFields) { key ->
       when (key) {
         UserInputRequestFields.requestId -> requestId = records.id()
         UserInputRequestFields.questions -> questions = questions()
         UserInputRequestFields.responseMode -> messageResponseMode = ItemTokens.messageResponse.readOrNull(r) == true
+        UserInputRequestFields.answeredBy -> answeredBy = records.reference()
         UserInputRequestFields.questionAnswer -> answer = if (r.readNull()) null else objectRaw()
       }
     }
-    return TurnItem.UserInputRequest(header.build(), RuntimeRequestId(requestId), questions, messageResponseMode, answer)
+    return TurnItem.UserInputRequest(header.build(), RuntimeRequestId(requestId), questions, messageResponseMode, answer, answeredBy)
   }
 
   private fun fileChange(): TurnItem {
@@ -829,16 +838,22 @@ internal class TurnItemReader(private val records: RecordReader) {
     var exitCode: Int? = null
     var outputIndicatesFailure = false
     var outputOmitted = false
+    var savedOutputPath: String? = null
+    var preview = false
     readVariant(CommandExecutionFields) { key ->
       when (key) {
         CommandExecutionFields.input -> input = r.readString()
         CommandExecutionFields.description -> description = r.readStringOrNull()?.trim()?.ifEmpty { null }
+        CommandExecutionFields.savedOutputPath -> {
+          preview = true
+          savedOutputPath = r.readStringOrNull()
+        }
         CommandExecutionFields.exitCode -> exitCode = if (r.readNull()) null else r.readInt()
         CommandExecutionFields.outputIndicatesFailure -> outputIndicatesFailure = !r.readNull() && r.readBoolean()
         CommandExecutionFields.outputOmitted -> outputOmitted = !r.readNull() && r.readBoolean()
       }
     }
-    return TurnItem.CommandExecution(header.build(), input, description, exitCode, outputIndicatesFailure, clipped(outputOmitted))
+    return TurnItem.CommandExecution(header.build(), input, description, exitCode, outputIndicatesFailure, clipped(outputOmitted), savedOutputPath, preview)
   }
 
   private fun fileSearch(): TurnItem {
@@ -904,14 +919,16 @@ internal class TurnItemReader(private val records: RecordReader) {
 
   private fun interruptRequest(): TurnItem {
     var message = ""
+    var stoppedBy: ThreadReference? = null
     var unresponsiveAt = Timestamp.None
     readVariant(RunInterruptRequestFields) { key ->
       when (key) {
+        RunInterruptRequestFields.stoppedBy -> stoppedBy = records.reference()
         RunInterruptRequestFields.message -> message = reader.readString()
         RunInterruptRequestFields.unresponsiveAt -> unresponsiveAt = reader.readTimestamp()
       }
     }
-    return TurnItem.RunInterruptRequest(header.build(), message, unresponsiveAt)
+    return TurnItem.RunInterruptRequest(header.build(), message, unresponsiveAt, stoppedBy)
   }
 
   private fun systemNotice(): TurnItem {
@@ -1047,16 +1064,18 @@ internal class TurnItemReader(private val records: RecordReader) {
   private fun dynamicTool(): TurnItem {
     val r = reader
     var toolName: String? = null
-    var input: RawJson? = null
+    var input: RawJson? = RawJson("{}")
     var outputOmitted = false
+    var outputExpired = false
     readVariant(DynamicToolFields) { key ->
       when (key) {
         DynamicToolFields.toolName -> toolName = records.pooledOrNull()
         DynamicToolFields.input -> input = if (r.readNull()) null else RawJson(r.readRaw())
+        DynamicToolFields.outputExpired -> outputExpired = r.readBoolean()
         DynamicToolFields.outputOmitted -> outputOmitted = !r.readNull() && r.readBoolean()
       }
     }
-    return TurnItem.DynamicTool(header.build(), toolName, input, clipped(outputOmitted))
+    return TurnItem.DynamicTool(header.build(), toolName, input, clipped(outputOmitted && !outputExpired), outputExpired)
   }
 
   private fun objectRaw(): RawJson {
@@ -1116,6 +1135,7 @@ internal class TurnItemReader(private val records: RecordReader) {
       var options: List<QuestionOption> = emptyList()
       var multiSelect = false
       var minSelections = 0
+      var maxSelections: Int? = null
       var required: Boolean? = null
       var allowCustomAnswer = true
       var initialAnswer: String? = null
@@ -1126,13 +1146,14 @@ internal class TurnItemReader(private val records: RecordReader) {
           QuestionKeys.question -> question = r.readString()
           QuestionKeys.options -> options = questionOptions()
           QuestionKeys.multiSelect -> multiSelect = !r.readNull() && r.readBoolean()
+          QuestionKeys.maxSelections -> maxSelections = if (r.readNull()) null else r.readIndex()
           QuestionKeys.minSelections -> minSelections = if (r.readNull()) 0 else r.readIndex()
           QuestionKeys.required -> required = if (r.readNull()) null else r.readBoolean()
           QuestionKeys.allowCustomAnswer -> allowCustomAnswer = r.readNull() || r.readBoolean()
           QuestionKeys.initialAnswer -> initialAnswer = r.readStringOrNull()
         }
       }
-      out.add(Question(id, header, question, options, multiSelect, minSelections, required, allowCustomAnswer, initialAnswer))
+      out.add(Question(id, header, question, options, multiSelect, minSelections, required, allowCustomAnswer, initialAnswer, maxSelections))
     }
     return out
   }

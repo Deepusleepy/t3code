@@ -44,7 +44,13 @@ sealed interface ReceiptStatus {
   data object Failed : Progress
 
   /** The host proved it refused the command and committed nothing, which is the only thing that lets a retry send a new command. [reason] is the host's error tag. */
-  data class Rejected(val reason: String) : Progress
+  data class Rejected(val reason: String, val code: String? = null) : Progress {
+    internal fun stored(): String = if (code == null) reason else "$reason\n$code"
+
+    companion object {
+      internal fun read(stored: String) = Rejected(stored.substringBefore('\n'), stored.substringAfter('\n', "").ifEmpty { null })
+    }
+  }
 
   /**
    * Nothing of it landed and nothing will send it: by the time it could go, what the user acted on

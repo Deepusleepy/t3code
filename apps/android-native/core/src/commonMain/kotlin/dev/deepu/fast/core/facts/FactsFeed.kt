@@ -71,6 +71,20 @@ internal class FactsFeed(
   }
 
   private suspend fun take(info: ServerInfo, session: SessionPort, identity: SessionIdentity): HostFacts? {
+    val delta = info.delta
+    if (delta != null) {
+      if (delta.type == "checkStampsUpdated") {
+        val prior = shown ?: return null
+        return prior.copy(providerChecks = prior.providerChecks + delta.checks()).also { shown = it }
+      }
+      val updated = shownConfig?.let { runCatching { delta.apply(it) }.getOrNull() }
+      if (updated == null) {
+        forgetDigest()
+        return askedInFull(session)?.let { take(it, session, identity) }
+      }
+      if (updated == shownConfig) return null
+      info.config = Result.success(updated)
+    }
     if (info.unchanged) {
       val held = memory.held()?.takeIf { it.cache.digest == info.digest && it.cache.environmentId == environment.value && it.cache.reader == memory.appBuild }
       val config = held?.let { it.facts ?: storedConfig() }?.takeIf { it.environment.environmentId == environment }
@@ -78,14 +92,20 @@ internal class FactsFeed(
         forgetDigest()
         return askedInFull(session)?.let { take(it, session, identity) }
       }
-      return show(config, identity)
+      val next = show(config, identity) ?: shown ?: return null
+      val checks = info.stamps.orEmpty()
+      if (next.providerChecks == checks) return next
+      return next.copy(providerChecks = checks).also { shown = it }
     }
     val config = info.config?.getOrElse { onError(it); null }
     if (config == null) {
       forgetDigest()
       return (shownConfig ?: storedConfig())?.let { show(it, null) }
     }
-    val next = show(config, identity)
+    val checks = if (delta != null) shown?.providerChecks.orEmpty() else emptyMap()
+    val next = show(config, identity)?.let { facts ->
+      if (checks.isEmpty()) facts else facts.copy(providerChecks = checks.filterKeys { key -> config.providers.any { it.instanceId == key } }).also { shown = it }
+    }
     if (shownConfig != config) {
       forgetDigest()
       return next

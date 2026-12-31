@@ -275,7 +275,7 @@ private constructor(
       val first = admit(op)
       val goesNow = first == GateAnswer.Go
       val now = nowMs()
-      store.storeControl(grant, NewControl(op.id, op.thread, commandId, op.payload, shown?.let(ModelBlobs.shown::encode) ?: CommandWire.stopContext(command), now, firstAttemptAtMs = if (goesNow) now else null), holder?.id)
+      store.storeControl(grant, NewControl(op.id, op.thread, commandId, op.payload, shown?.let(ModelBlobs.shown::encode) ?: CommandWire.controlContext(command), now, firstAttemptAtMs = if (goesNow) now else null), holder?.id)
       if (holder != null) ops.remove(holder.id)
       ops[op.id] = op
       when (first) {
@@ -811,8 +811,8 @@ private constructor(
         if (op is Control) op.acceptedAt = outcome.sequence
       }
       is DispatchOutcome.Refused ->
-        recorded(op, ReceiptStatus.Rejected(outcome.reason)) {
-          store.markRejected(grant, id, outcome.reason)
+        recorded(op, ReceiptStatus.Rejected(outcome.reason, outcome.code)) {
+          store.markRejected(grant, id, ReceiptStatus.Rejected(outcome.reason, outcome.code).stored())
           if (op is Control) op.mayHaveLeft = false
         }
       is DispatchOutcome.Ambiguous -> recorded(op, ReceiptStatus.Failed) { store.markFailed(grant, id) }
@@ -864,7 +864,7 @@ private constructor(
   private fun restoreControl(row: StoredOperation): Control? {
     if (!row.isControl || row.unreadable != null) return null
     val command = CommandWire.readControl(row.payload, row.commandId, row.shown)?.takeIf { it.thread == row.thread } ?: return null
-    val shown = if (command is ControlCommand.Stop) null else row.shown?.let { blob -> runCatching { ModelBlobs.shown.decode(blob) }.getOrNull() }
+    val shown = if (command is ControlCommand.Stop || command is ControlCommand.SendQueued) null else row.shown?.let { blob -> runCatching { ModelBlobs.shown.decode(blob) }.getOrNull() }
     val mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0
     val phase =
       when (val status = row.status) {

@@ -7,6 +7,7 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadReference
 import dev.deepu.fast.core.domain.BackgroundKind
 import dev.deepu.fast.core.domain.BackgroundTask
 import dev.deepu.fast.core.domain.InteractionMode
@@ -46,6 +47,8 @@ internal object ShellItemKeys : KeyTable("shell value") {
   val threadId = key("threadId")
   val location = key("location")
   val patch = key("patch")
+  val eventLogId = key("eventLogId")
+  val deleted = key("deleted")
   val throughSequence = key("throughSequence")
 }
 
@@ -62,6 +65,7 @@ internal object ShellItemKinds : KeyTable() {
 }
 
 internal object ShellSnapshotKeys : KeyTable("shell snapshot") {
+  val eventLogId = key("eventLogId")
   val snapshotSequence = required("snapshotSequence")
   val projects = required("projects")
   val threads = required("threads")
@@ -110,6 +114,7 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val latestRunStartedAt = key("latestRunStartedAt")
   val latestRunCompletedAt = key("latestRunCompletedAt")
   val latestRunQuiet = key("latestRunQuiet")
+  val movedFrom = key("movedFrom")
   val lastResultAt = key("lastResultAt")
   val latestRunPermissionDenied = key("latestRunPermissionDenied")
   val activityRunStartedAt = key("activityRunStartedAt")
@@ -277,6 +282,8 @@ class ShellStreamCodec {
       }
     }
     var sequence = Seq.None
+    var log: String? = null
+    var deleted = false
     var through = Seq.None
     var location: ShellLocation? = null
     var threadId: ThreadId? = null
@@ -288,6 +295,8 @@ class ShellStreamCodec {
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
+        ShellItemKeys.eventLogId if kind == ShellItemKinds.synchronized -> log = r.readString()
+        ShellItemKeys.deleted if kind == ShellItemKinds.threadRemoved -> deleted = r.readBoolean()
         ShellItemKeys.sequence -> sequence = Seq(r.readCount())
         ShellItemKeys.throughSequence if kind == ShellItemKinds.synchronized -> if (!r.readNull()) through = Seq(r.readCount())
         ShellItemKeys.location if namesThread || kind == ShellItemKinds.threadUpdated -> location = locations.readFrom(r)
@@ -299,7 +308,7 @@ class ShellStreamCodec {
         else -> r.skipValue()
       }
     }
-    if (kind == ShellItemKinds.synchronized) return ShellStreamValue.Synchronized(through)
+    if (kind == ShellItemKinds.synchronized) return ShellStreamValue.Synchronized(through, log)
     if (kind == ShellItemKinds.snapshotRequired) return ShellStreamValue.SnapshotRequired
     if (!sequence.isKnown) records.missing("shell value sequence")
     return when (kind) {
@@ -311,7 +320,7 @@ class ShellStreamCodec {
         ShellStreamValue.ThreadPatched(sequence, location ?: records.missing("shell value location"), threadId ?: records.missing("shell value threadId"), patch)
       }
       ShellItemKinds.threadRemoved ->
-        ShellStreamValue.ThreadRemoved(sequence, location ?: records.missing("shell value location"), threadId ?: records.missing("shell value threadId"))
+        ShellStreamValue.ThreadRemoved(sequence, location ?: records.missing("shell value location"), threadId ?: records.missing("shell value threadId"), deleted)
       ShellItemKinds.projectUpdated -> ShellStreamValue.ProjectUpdated(sequence, project ?: records.missing("shell value project"))
       ShellItemKinds.projectRemoved -> ShellStreamValue.ProjectRemoved(sequence, projectId ?: records.missing("shell value projectId"))
       else -> ShellStreamValue.Cursor(sequence)
@@ -394,11 +403,13 @@ class ShellStreamCodec {
     var sequence = Seq.None
     var projects: RecordMap<Project>? = null
     var threads: RecordMap<ThreadSummary>? = null
+    var log: String? = null
     var olderSettled: OlderSettled? = null
     r.beginObject()
     while (true) {
       when (r.nextKey(ShellSnapshotKeys)) {
         JsonReader.END -> break
+        ShellSnapshotKeys.eventLogId -> log = r.readString()
         ShellSnapshotKeys.snapshotSequence -> sequence = Seq(r.readCount())
         ShellSnapshotKeys.projects -> {
           val out = RecordMap.Builder<Project>(8)
@@ -418,7 +429,7 @@ class ShellStreamCodec {
     }
     if (!sequence.isKnown) records.missing("shell snapshot sequence")
     if (!compact && (projects == null || threads == null)) records.missing("shell snapshot projects or threads")
-    return ShellStreamValue.Snapshot(sequence, projects ?: RecordMap.empty(), threads ?: RecordMap.empty(), olderSettled)
+    return ShellStreamValue.Snapshot(sequence, projects ?: RecordMap.empty(), threads ?: RecordMap.empty(), olderSettled, log)
   }
 
   private fun olderSettled(): OlderSettled? {
@@ -511,6 +522,7 @@ class ShellStreamCodec {
     var latestRunStartedAt: Timestamp = Timestamp.None
     var latestRunCompletedAt: Timestamp = Timestamp.None
     var latestRunQuiet: Boolean = false
+    var movedFrom: ThreadReference? = null
     var lastResultAt = Timestamp.None
     var latestRunPermissionDenied: Boolean? = null
     var activityRunStartedAt: Timestamp = Timestamp.None
@@ -566,6 +578,7 @@ class ShellStreamCodec {
       latestRunStartedAt = Timestamp.None
       latestRunCompletedAt = Timestamp.None
       latestRunQuiet = false
+      movedFrom = null
       lastResultAt = Timestamp.None
       latestRunPermissionDenied = null
       activityRunStartedAt = Timestamp.None
@@ -630,6 +643,7 @@ class ShellStreamCodec {
         latestRunCompletedAt = latestRunCompletedAt,
         latestRunCompletedAtKnown = has(ShellThreadKeys.latestRunCompletedAt) || compact,
         latestRunQuiet = latestRunQuiet,
+        movedFrom = movedFrom,
         lastResultAt = lastResultAt,
         latestRunPermissionDenied = latestRunPermissionDenied,
         activityRunStartedAt = activityRunStartedAt,
@@ -687,6 +701,7 @@ class ShellStreamCodec {
         latestRunRequestedAt = if (has(ShellThreadKeys.latestRunRequestedAt)) latestRunRequestedAt else base.latestRunRequestedAt,
         latestRunStartedAt = if (has(ShellThreadKeys.latestRunStartedAt)) latestRunStartedAt else base.latestRunStartedAt,
         latestRunCompletedAt = if (has(ShellThreadKeys.latestRunCompletedAt)) latestRunCompletedAt else base.latestRunCompletedAt,
+        movedFrom = if (has(ShellThreadKeys.movedFrom)) movedFrom else base.movedFrom,
         lastResultAt = if (has(ShellThreadKeys.lastResultAt)) lastResultAt else base.lastResultAt,
         latestRunPermissionDenied = if (has(ShellThreadKeys.latestRunPermissionDenied)) latestRunPermissionDenied else base.latestRunPermissionDenied,
         latestRunQuiet = if (has(ShellThreadKeys.latestRunQuiet)) latestRunQuiet else base.latestRunQuiet,
@@ -759,6 +774,7 @@ class ShellStreamCodec {
         ShellThreadKeys.latestRunRequestedAt -> row.latestRunRequestedAt = r.readTimestamp()
         ShellThreadKeys.latestRunStartedAt -> row.latestRunStartedAt = r.readTimestamp()
         ShellThreadKeys.latestRunCompletedAt -> row.latestRunCompletedAt = r.readTimestamp()
+        ShellThreadKeys.movedFrom -> row.movedFrom = records.reference(internedOrNull)
         ShellThreadKeys.lastResultAt -> row.lastResultAt = r.readTimestamp()
         ShellThreadKeys.latestRunPermissionDenied -> row.latestRunPermissionDenied = if (r.readNull()) null else r.readBoolean()
         ShellThreadKeys.latestRunQuiet -> row.latestRunQuiet = r.readBoolean()

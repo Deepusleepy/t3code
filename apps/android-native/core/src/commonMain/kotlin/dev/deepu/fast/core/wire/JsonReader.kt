@@ -46,7 +46,9 @@ abstract class KeyTable(private val label: String = "") {
   }
 
   /** A timestamp the contract requires. Timestamps are lenient: absent or malformed is a value. */
-  protected fun time(name: String): Int = key(name).also { lenient.add(name) }
+  protected fun time(name: String): Int = defaulted(name)
+
+  protected fun defaulted(name: String): Int = key(name).also { lenient.add(name) }
 
   protected fun skip(vararg skipped: String) {
     ignored.addAll(skipped)

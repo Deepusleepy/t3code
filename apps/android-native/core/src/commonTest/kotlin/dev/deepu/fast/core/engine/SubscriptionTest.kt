@@ -17,11 +17,11 @@ class SubscriptionTest {
   private data class Sum(val cursor: Seq, val total: Int, val gone: Boolean = false, val foreign: Boolean = false)
 
   private sealed interface Value {
-    data class Snapshot(val seq: Long, val total: Int, val valid: Boolean = true) : Value
+    data class Snapshot(val seq: Long, val total: Int, val valid: Boolean = true, val log: String? = null) : Value
 
     data class Add(val seq: Long, val amount: Int) : Value
 
-    data class Marker(val through: Long = -1) : Value
+    data class Marker(val through: Long = -1, val log: String? = null) : Value
 
     data class Bad(val form: OptIn? = null, val resync: Boolean = false) : Value
 
@@ -38,7 +38,9 @@ class SubscriptionTest {
     override val tag = "sum"
     override val schema = 1
 
-    override fun payload(after: Seq, optIns: OptInSet): String = "after=${after.value} forms=${optIns.bits}"
+    override fun payload(after: Seq, optIns: OptInSet, eventLogId: String?): String = "after=${after.value} forms=${optIns.bits}" + (eventLogId?.let { " log=$it" } ?: "")
+
+    override fun eventLogId(value: Value): String? = (value as? Value.Snapshot)?.log ?: (value as? Value.Marker)?.log
 
     override fun decoder(): ChunkDecoder<Value> = ChunkDecoder { _, _, _, _ -> }
 
@@ -726,5 +728,33 @@ class SubscriptionTest {
     assertEquals(1, host.cancelled.size)
     machine.attach(1, info)
     assertTrue(host.payloads.last().startsWith("after=5"))
+  }
+
+  @Test
+  fun aRestoreThatReusesTheCursorReplacesTheBaseAndAValidRestartAdvancesTheLog() {
+    val machine = machine()
+    machine.attach(1, info)
+    machine.values(host.attempt, listOf(Value.Snapshot(5, 10, log = "old"), Value.Marker()))
+    machine.attach(2, info)
+    assertTrue(host.payloads.last().endsWith("log=old"))
+    machine.values(host.attempt, listOf(Value.Snapshot(5, 99, log = "restored"), Value.Marker()))
+    assertEquals(Sum(Seq(5), 99), machine.state)
+    assertEquals("restored", machine.basis()?.eventLogId)
+    machine.attach(3, info)
+    machine.values(host.attempt, listOf(Value.Marker(log = "restart")))
+    machine.attach(4, info)
+    assertTrue(host.payloads.last().endsWith("log=restart"))
+    machine.values(host.attempt, listOf(Value.Marker()))
+    assertEquals("restart", machine.basis()?.eventLogId)
+  }
+
+  @Test
+  fun aLegacyResumeCannotBeConfirmedByALogAwareMarker() {
+    val machine = live()
+    machine.attach(2, info)
+    machine.values(host.attempt, listOf(Value.Add(6, 9), Value.Marker(log = "restored")))
+    assertEquals(Sum(Seq(5), 10), machine.state)
+    assertTrue(host.payloads.last().startsWith("after=-1 "))
+    assertFalse(machine.isLive)
   }
 }

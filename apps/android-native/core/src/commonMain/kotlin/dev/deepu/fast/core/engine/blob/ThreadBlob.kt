@@ -9,6 +9,7 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadReference
 import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.FullAccessOverride
 import dev.deepu.fast.core.domain.GuestAuthor
@@ -221,6 +222,8 @@ internal object ThreadBlob {
     out.time(meta.lastVisitedAt)
     out.time(meta.deletedAt)
     out.time(meta.guestLinkUntil)
+    reference(out, meta.movedFrom)
+    reference(out, meta.launchedFrom)
   }
 
   private fun meta(input: In): ThreadMeta =
@@ -246,7 +249,19 @@ internal object ThreadBlob {
       lastVisitedAt = input.time(),
       deletedAt = input.time(),
       guestLinkUntil = input.time(),
+      movedFrom = reference(input),
+      launchedFrom = reference(input),
     )
+
+  fun reference(out: Out, value: ThreadReference?) {
+    out.optId(value?.threadId?.value)
+    if (value == null) return
+    out.optId(value.environmentId?.value)
+    out.opt(value.title)
+  }
+
+  fun reference(input: In): ThreadReference? =
+    input.optId()?.let { ThreadReference(ThreadId(it), input.optId()?.let(::EnvironmentId), input.opt()) }
 
   fun lineage(out: Out, lineage: Lineage) {
     out.optId(lineage.parent?.value)
@@ -276,10 +291,11 @@ internal object ThreadBlob {
     out.bool(run.queueHeld)
     out.bool(run.preparesWorktree)
     out.optId(run.queuedModel)
+    out.optId(run.activeAttemptId)
   }
 
   private fun run(input: In): Run =
-    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time(), input.int(), input.bool(), input.bool(), input.optId())
+    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time(), input.int(), input.bool(), input.bool(), input.optId(), input.optId())
 
   private fun attachment(out: Out, attachment: Attachment) {
     out.str(attachment.id)
@@ -339,8 +355,9 @@ internal object ThreadBlob {
         approvalContext(out, card.pushHooks, card.fullAccessOverride)
       }
       is ShownCard.Input -> {
-        out.int(INPUT_CARD)
-        out.list(card.questions) { question(out, it) }
+        val bounded = card.questions.any { it.maxSelections != null }
+        out.int(if (bounded) BOUNDED_INPUT_CARD else INPUT_CARD)
+        out.list(card.questions) { question(out, it, bounded) }
         out.bool(card.messageResponseMode)
         out.opt(card.answer?.text)
       }
@@ -353,7 +370,7 @@ internal object ThreadBlob {
       when (val code = input.int()) {
         NO_CARD -> null
         APPROVAL_CARD -> ShownCard.Approval(input.code(StoredCodes.requestKind), input.opt(), input.opt(), input.opt(), approvalOptions(input), pushHooks(input), fullAccessOverride(input))
-        INPUT_CARD -> ShownCard.Input(input.list { question(input) }, input.bool(), input.opt()?.let(::RawJson))
+        INPUT_CARD, BOUNDED_INPUT_CARD -> ShownCard.Input(input.list { question(input, code == BOUNDED_INPUT_CARD) }, input.bool(), input.opt()?.let(::RawJson))
         else -> throw BlobFormatException("unknown card $code")
       }
     return RequestShown(request, card)
@@ -528,6 +545,7 @@ internal object ThreadBlob {
     out.time(header.updatedAt)
     out.time(header.completedAt)
     out.bool(header.declined)
+    out.bool(header.awaitingApproval)
     val deferred = header.deferred
     out.bool(deferred != null)
     if (deferred != null) {
@@ -552,6 +570,7 @@ internal object ThreadBlob {
       updatedAt = input.time(),
       completedAt = input.time(),
       declined = input.bool(),
+      awaitingApproval = input.bool(),
       deferred = if (input.bool()) DeferredWork(input.str(), input.int(), input.long(), input.bool(), LoadState.Idle) else null,
     )
 
@@ -618,6 +637,7 @@ internal object ThreadBlob {
         out.list(item.questions) { question(out, it) }
         out.bool(item.messageResponseMode)
         out.opt(item.answer?.text)
+        reference(out, item.answeredBy)
       }
       is TurnItem.FileChange -> {
         begin(out, FILE_CHANGE, item)
@@ -635,6 +655,8 @@ internal object ThreadBlob {
         out.opt(item.description)
         out.optInt(item.exitCode)
         out.bool(item.outputIndicatesFailure)
+        out.opt(item.savedOutputPath)
+        out.bool(item.preview)
         out.detail(item.detail)
       }
       is TurnItem.FileSearch -> {
@@ -666,6 +688,7 @@ internal object ThreadBlob {
         begin(out, RUN_INTERRUPT_REQUEST, item)
         out.str(item.message)
         out.time(item.unresponsiveAt)
+        reference(out, item.stoppedBy)
       }
       is TurnItem.RunInterruptResult -> {
         begin(out, RUN_INTERRUPT_RESULT, item)
@@ -734,6 +757,7 @@ internal object ThreadBlob {
         begin(out, DYNAMIC_TOOL, item)
         out.optId(item.toolName)
         out.opt(item.input?.text)
+        out.bool(item.outputExpired)
         out.detail(item.detail)
       }
       is TurnItem.Unknown -> {
@@ -799,9 +823,9 @@ internal object ThreadBlob {
       REASONING -> TurnItem.Reasoning(header, input.text(), input.bool(), input.detail())
       PROPOSED_PLAN -> TurnItem.ProposedPlan(header, input.id(), input.text(), input.bool())
       TODO_LIST -> TurnItem.TodoList(header, input.id(), input.list { TodoStep(input.str(), input.code(StoredCodes.todoStepStatus)) })
-      USER_INPUT_REQUEST -> TurnItem.UserInputRequest(header, RuntimeRequestId(input.id()), input.list { question(input) }, input.bool(), input.opt()?.let(::RawJson))
+      USER_INPUT_REQUEST -> TurnItem.UserInputRequest(header, RuntimeRequestId(input.id()), input.list { question(input) }, input.bool(), input.opt()?.let(::RawJson), reference(input))
       FILE_CHANGE -> TurnItem.FileChange(header, input.str(), input.optInt(), input.optInt(), input.list { input.str() }, if (input.bool()) input.code(StoredCodes.fileAction) else null, input.detail())
-      COMMAND_EXECUTION -> TurnItem.CommandExecution(header, input.str(), input.opt(), input.optInt(), input.bool(), input.detail())
+      COMMAND_EXECUTION -> TurnItem.CommandExecution(header, input.str(), input.opt(), input.optInt(), input.bool(), savedOutputPath = input.opt(), preview = input.bool(), detail = input.detail())
       FILE_SEARCH -> TurnItem.FileSearch(header, input.opt())
       WEB_SEARCH -> TurnItem.WebSearch(header, input.list { input.str() })
       APPROVAL_REQUEST ->
@@ -817,7 +841,7 @@ internal object ThreadBlob {
           fullAccessOverride(input),
         )
       CHECKPOINT -> TurnItem.Checkpoint(header, input.id(), files(input), totals(input), input.detail())
-      RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str(), input.time())
+      RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str(), input.time(), reference(input))
       RUN_INTERRUPT_RESULT -> TurnItem.RunInterruptResult(header, input.str())
       SYSTEM_NOTICE -> TurnItem.SystemNotice(header, input.str(), if (input.bool()) input.code(StoredCodes.noticeLevel) else null)
       ERROR -> TurnItem.Error(header, input.str(), input.str(), input.opt())
@@ -842,13 +866,13 @@ internal object ThreadBlob {
           input.opt(),
           input.detail(),
         )
-      DYNAMIC_TOOL -> TurnItem.DynamicTool(header, input.optId(), input.opt()?.let(::RawJson), input.detail())
+      DYNAMIC_TOOL -> TurnItem.DynamicTool(header, input.optId(), input.opt()?.let(::RawJson), outputExpired = input.bool(), detail = input.detail())
       UNKNOWN -> TurnItem.Unknown(header, input.id())
       else -> throw BlobFormatException("unknown item kind $kind")
     }
   }
 
-  private fun question(out: Out, question: Question) {
+  private fun question(out: Out, question: Question, bounded: Boolean = true) {
     out.str(question.id)
     out.opt(question.header)
     out.str(question.question)
@@ -864,9 +888,10 @@ internal object ThreadBlob {
     if (required != null) out.bool(required)
     out.bool(question.allowCustomAnswer)
     out.opt(question.initialAnswer)
+    if (bounded) out.optInt(question.maxSelections)
   }
 
-  private fun question(input: In): Question =
+  private fun question(input: In, bounded: Boolean = true): Question =
     Question(
       input.str(),
       input.opt(),
@@ -877,8 +902,10 @@ internal object ThreadBlob {
       if (input.bool()) input.bool() else null,
       input.bool(),
       input.opt(),
+      if (bounded) input.optInt() else null,
     )
 
+  private const val BOUNDED_INPUT_CARD = 3
   private const val NO_CARD = 0
   private const val APPROVAL_CARD = 1
   private const val INPUT_CARD = 2

@@ -224,7 +224,7 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
     countsStale = countsBehind(state)
     if (basis == null) return
     stored = StoredBase(basis, state)
-    if (basis.mismatch(parts.owner, parts.forms.requested(ShellSpec.stream), ShellSpec.schema) == null) subscription.durable(state.cursor)
+    if (basis.mismatch(parts.owner, parts.forms.requested(ShellSpec.stream), ShellSpec.schema) == null) subscription.durable(state.cursor, basis.eventLogId)
   }
 
   override fun received(values: List<ShellStreamValue>, chars: Int) {
@@ -260,7 +260,10 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
           noteDeparture(id, value.patch.archivedAtOr(previous))
         }
       }
-      is ShellStreamValue.ThreadRemoved -> noteDeparture(value.threadId.value, Timestamp.None.takeIf { before?.olderSettled != null })
+      is ShellStreamValue.ThreadRemoved -> {
+        noteDeparture(value.threadId.value, Timestamp.None.takeIf { before?.olderSettled != null })
+        if (value.deleted) parts.toEngine(EngineMessage.Deleted(value.threadId))
+      }
       else -> Unit
     }
   }
@@ -293,6 +296,11 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
   }
 
   override fun turnEnded(changes: Changes, inPlace: Boolean) {
+    if (changes.any(Changes.LogReplaced)) {
+      rowHasBasis = false
+      rowCursor = Seq.None
+      parts.toEngine(EngineMessage.Write(CacheChange.ShellGone(parts.owner, parts.storage.cacheRevisions.next()), Seq.None))
+    }
     if (changes.any(Changes.Cleared)) {
       pendingDepartures = null
       departed = emptyMap()

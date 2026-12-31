@@ -61,8 +61,9 @@ class ItemHeader private constructor(
     completedAt: Timestamp,
     declined: Boolean,
     deferred: DeferredWork?,
+    awaitingApproval: Boolean = false,
   ) : this(
-    flags = packFlags(status, declined, ordinal, startedAt, updatedAt, completedAt),
+    flags = packFlags(status, declined, ordinal, startedAt, updatedAt, completedAt) or (if (awaitingApproval) Int.MIN_VALUE else 0),
     startedAtMs = startedAt.epochMs,
     updatedDelta = TimeDelta.pack(startedAt, updatedAt),
     rawId = id.value,
@@ -126,6 +127,9 @@ class ItemHeader private constructor(
         else -> Timestamp(extras!!.completedAtMs)
       }
 
+  val awaitingApproval: Boolean
+    get() = flags < 0
+
   val declined: Boolean
     get() = (flags and DECLINED_BIT) != 0
 
@@ -146,7 +150,8 @@ class ItemHeader private constructor(
     completedAt: Timestamp = this.completedAt,
     declined: Boolean = this.declined,
     deferred: DeferredWork? = this.deferred,
-  ): ItemHeader = ItemHeader(id, runId, nodeId, providerTurnId, parentItemId, ordinal, status, title, startedAt, updatedAt, completedAt, declined, deferred)
+    awaitingApproval: Boolean = this.awaitingApproval,
+  ): ItemHeader = ItemHeader(id, runId, nodeId, providerTurnId, parentItemId, ordinal, status, title, startedAt, updatedAt, completedAt, declined, deferred, awaitingApproval)
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -158,7 +163,7 @@ class ItemHeader private constructor(
       startedAtMs == other.startedAtMs &&
       updatedAt == other.updatedAt &&
       completedAt == other.completedAt &&
-      declined == other.declined &&
+      declined == other.declined && awaitingApproval == other.awaitingApproval &&
       nodeId == other.nodeId &&
       providerTurnId == other.providerTurnId &&
       parentItemId == other.parentItemId &&
@@ -223,6 +228,7 @@ data class Question(
   val required: Boolean?,
   val allowCustomAnswer: Boolean,
   val initialAnswer: String?,
+  val maxSelections: Int? = null,
 )
 
 data class QuestionOption(val label: String, val description: String?, val value: String?)
@@ -544,6 +550,7 @@ sealed interface TurnItem {
     val questions: List<Question>,
     val messageResponseMode: Boolean,
     val answer: RawJson?,
+    val answeredBy: ThreadReference? = null,
   ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
@@ -568,6 +575,8 @@ sealed interface TurnItem {
     val exitCode: Int?,
     val outputIndicatesFailure: Boolean,
     val detail: Detail,
+    val savedOutputPath: String? = null,
+    val preview: Boolean = savedOutputPath != null,
   ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
@@ -605,7 +614,7 @@ sealed interface TurnItem {
   }
 
   /** [unresponsiveAt] is when the host gave up waiting for the provider to confirm the stop, or [Timestamp.None]. */
-  data class RunInterruptRequest(override val header: ItemHeader, val message: String, val unresponsiveAt: Timestamp = Timestamp.None) : TurnItem {
+  data class RunInterruptRequest(override val header: ItemHeader, val message: String, val unresponsiveAt: Timestamp = Timestamp.None, val stoppedBy: ThreadReference? = null) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
@@ -673,6 +682,7 @@ sealed interface TurnItem {
     val toolName: String?,
     val input: RawJson?,
     val detail: Detail,
+    val outputExpired: Boolean = false,
   ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }

@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.facts
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.engine.ProviderCheckStamp
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.domain.ModelOption
 import dev.deepu.fast.core.domain.ModelSelection
@@ -41,6 +42,7 @@ data class HostFacts(
   val confirmedSession: SessionIdentity? = null,
   val projectSettingsFolded: Boolean = false,
   val favorites: List<ModelFavorite>? = null,
+  val providerChecks: Map<String, ProviderCheckStamp> = emptyMap(),
 )
 
 /**

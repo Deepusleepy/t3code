@@ -90,7 +90,13 @@ sealed interface ControlCommand {
   /** Takes [run] out of the queue before it starts. */
   data class CancelQueued(override val thread: ThreadId, val run: RunId) : ControlCommand
 
-  data class SendQueued(override val thread: ThreadId, val run: RunId, val into: RunId?) : ControlCommand
+  data class SendQueued(
+    override val thread: ThreadId,
+    val run: RunId,
+    val into: RunId?,
+    val restartForSkillAttemptId: String? = null,
+    val observedAttemptId: String? = restartForSkillAttemptId,
+  ) : ControlCommand
 
   data class MoveQueued(override val thread: ThreadId, val run: RunId, val before: RunId?) : ControlCommand
 
@@ -266,6 +272,7 @@ object CommandWire {
           base("queued-message.promote-to-steer", commandId, command.thread) {
             appendMember("queuedRunId", command.run.value)
             appendMember("targetRunId", command.into.value)
+            command.restartForSkillAttemptId?.let { appendMember("restartForSkillAttemptId", it) }
           }
         }
       is ControlCommand.MoveQueued ->
@@ -287,8 +294,12 @@ object CommandWire {
   internal val SESSION_REDIRECT = Blob.adopt(byteArrayOf(2))
   private val BACKGROUND_STOP = Blob.adopt(byteArrayOf(1))
 
-  internal fun stopContext(command: ControlCommand): Blob? =
-    if (command is ControlCommand.Stop && command.leftBehind) BACKGROUND_STOP else null
+  internal fun controlContext(command: ControlCommand): Blob? =
+    when {
+      command is ControlCommand.Stop && command.leftBehind -> BACKGROUND_STOP
+      command is ControlCommand.SendQueued && command.observedAttemptId != null -> Blob.adopt(command.observedAttemptId.encodeToByteArray())
+      else -> null
+    }
 
   /** A stored control, or null unless [control] writes exactly [payload] for it. */
   internal fun readControl(payload: String, commandId: String, context: Blob? = null): ControlCommand? =
@@ -317,7 +328,7 @@ object CommandWire {
           "queue.resume" -> ControlCommand.ResumeQueue(thread)
           "queued-run.cancel" -> ControlCommand.CancelQueued(thread, run)
           "queued-run.start" -> ControlCommand.SendQueued(thread, run, null)
-          "queued-message.promote-to-steer" -> ControlCommand.SendQueued(thread, RunId(fields["queuedRunId"].orEmpty()), RunId(fields["targetRunId"].orEmpty()))
+          "queued-message.promote-to-steer" -> ControlCommand.SendQueued(thread, RunId(fields["queuedRunId"].orEmpty()), RunId(fields["targetRunId"].orEmpty()), fields["restartForSkillAttemptId"], fields["restartForSkillAttemptId"] ?: context?.shared()?.decodeToString())
           "queued-run.reorder" -> ControlCommand.MoveQueued(thread, run, fields["beforeRunId"]?.let(::RunId))
           "queued-run.edit" -> fields["text"]?.takeIf { it.isNotBlank() }?.let { ControlCommand.EditQueued(thread, run, it, attachments) }
           "runtime-request.respond" -> answers?.let { ControlCommand.Answer(thread, request, it) } ?: decision?.let { ControlCommand.Respond(thread, request, it, fields["feedback"]) }

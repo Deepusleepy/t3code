@@ -450,4 +450,55 @@ class ConfigDigestTest {
     screen.leave()
     rig.assertQuiet()
   }
+
+  @Test
+  fun liveSettingsAndProviderDeltasInOneLateChunkPreserveModelsAndRefreshChecks() = runTest {
+    val rig = CoreRig(this)
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
+      val first = rig.world.config()
+      rig.world.subscribeConfig(stream, first)
+      backgroundScope.launch {
+        delay(6_000)
+        val codex = (first["providers"] as JsonArray).first() as JsonObject
+        val delta = JsonObject(codex - "models" + ("displayName" to JsonPrimitive("Updated")))
+        stream.emit(
+          json("""{"version":1,"type":"providerStatusDeltas","payload":{"providers":[$delta]}}"""),
+          json("""{"version":1,"type":"settingsPatched","payload":{"set":{"projectSettingsFolded":true}}}"""),
+          json("""{"version":1,"type":"checkStampsUpdated","payload":{"providers":[{"instanceId":"codex","checkedAt":"now"}]}}"""),
+        )
+      }
+    }
+    rig.start()
+    rig.pair()
+    rig.pass(7_000)
+    val facts = assertNotNull(rig.core.facts.value[env])
+    assertTrue(facts.projectSettingsFolded)
+    assertEquals("Updated", facts.providers.single().label)
+    assertTrue(facts.providers.single().models.isNotEmpty())
+    assertEquals("now", facts.providerChecks["codex"]?.checkedAt)
+    assertEquals(1, rig.configRequests().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun unchangedFactsTakeFreshCheckStampsWithoutRewritingTheCatalog() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val before = assertNotNull(rig.core.facts.value[env])
+    fun writes() = rig.driver.stepped.count { "SET facts" in it.second || "SET config_cache" in it.second }
+    val count = writes()
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
+      stream.emit(json("""{"version":1,"type":"snapshotUnchanged","providerCheckStamps":[{"instanceId":"codex","checkedAt":"now"}]}"""))
+    }
+    rig.restart()
+    rig.pass()
+    assertNotNull(rig.lastOfferedDigest())
+    val after = assertNotNull(rig.core.facts.value[env])
+    assertEquals(before.providers, after.providers)
+    assertEquals("now", after.providerChecks["codex"]?.checkedAt)
+    assertEquals(count, writes())
+    rig.assertQuiet()
+  }
 }

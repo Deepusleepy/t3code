@@ -10,11 +10,14 @@ import dev.deepu.fast.core.net.RequestNotSent
 import dev.deepu.fast.core.net.RpcFailed
 import kotlinx.coroutines.Deferred
 
+const val SKILL_REQUIRES_NEW_TURN = "skill_requires_new_turn"
+const val BACKGROUND_WORK_RUNNING = "background_work_running"
+
 sealed interface DispatchOutcome {
   data class Accepted(val sequence: Seq = Seq.None) : DispatchOutcome
 
   /** The host proved it committed nothing, so the next attempt must be a new command. */
-  data class Refused(val reason: String) : DispatchOutcome
+  data class Refused(val reason: String, val code: String? = null) : DispatchOutcome
 
   /** The session had ended before the command left this device. Nothing reached the host. */
   data object NotSent : DispatchOutcome
@@ -169,12 +172,16 @@ internal inline fun dispatchOutcome(call: () -> Seq): DispatchOutcome =
   } catch (timeout: ReplyTimeout) {
     DispatchOutcome.NoReply
   } catch (failed: RpcFailed) {
-    if (isProvenRefusal(failed)) DispatchOutcome.Refused(refusalTag(failed)) else DispatchOutcome.Ambiguous(failed.message.orEmpty())
+    if (isProvenRefusal(failed)) DispatchOutcome.Refused(refusalTag(failed), dispatchCode(failed)) else DispatchOutcome.Ambiguous(failed.message.orEmpty())
   }
+
+private fun dispatchCode(failed: RpcFailed): String? =
+  (failed.failure.causes.singleOrNull() as? FailureCause.Fail)?.takeIf { it.tag == DISPATCH_FAILURE_TAG }?.code
 
 internal fun isProvenRefusal(failed: RpcFailed): Boolean {
   if (failed.failure.causes.any { it !is FailureCause.Fail }) return false
-  return refusalTag(failed) in REFUSAL_TAGS
+  val code = dispatchCode(failed)
+  return code == SKILL_REQUIRES_NEW_TURN || code == BACKGROUND_WORK_RUNNING || refusalTag(failed) in REFUSAL_TAGS
 }
 
 internal fun refusalTag(failed: RpcFailed): String {

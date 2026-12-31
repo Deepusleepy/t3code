@@ -26,7 +26,14 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
 
   override fun mayEndUnseen(state: ThreadState): Boolean = state.deps.subagents.any { it.status.isActive }
 
-  override fun payload(after: Seq, optIns: OptInSet): String = SubscribeWire.thread(thread, after, optIns)
+  override fun payload(after: Seq, optIns: OptInSet, eventLogId: String?): String = SubscribeWire.thread(thread, after, optIns, eventLogId)
+
+  override fun eventLogId(value: ThreadStreamValue): String? =
+    when (value) {
+      is ThreadStreamValue.Snapshot -> value.eventLogId
+      is ThreadStreamValue.Synchronized -> value.eventLogId
+      else -> null
+    }
 
   override fun decoder(): ChunkDecoder<ThreadStreamValue> {
     val codec = ThreadStreamCodec(thread)
@@ -36,7 +43,7 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
   override fun classify(value: ThreadStreamValue): ValueKind =
     when (value) {
       is ThreadStreamValue.Snapshot -> ValueKind.Replacement
-      ThreadStreamValue.Synchronized -> ValueKind.Marker
+      is ThreadStreamValue.Synchronized -> ValueKind.Marker
       else -> ValueKind.Delta
     }
 
@@ -71,7 +78,14 @@ internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
   override val tag = SubscribeWire.SHELL
   override val schema = ModelBlobs.FORMAT
 
-  override fun payload(after: Seq, optIns: OptInSet): String = SubscribeWire.shell(after, optIns)
+  override fun payload(after: Seq, optIns: OptInSet, eventLogId: String?): String = SubscribeWire.shell(after, optIns, eventLogId)
+
+  override fun eventLogId(value: ShellStreamValue): String? =
+    when (value) {
+      is ShellStreamValue.Snapshot -> value.eventLogId
+      is ShellStreamValue.Synchronized -> value.eventLogId
+      else -> null
+    }
 
   override fun decoder(): ChunkDecoder<ShellStreamValue> {
     val codec = ShellStreamCodec()

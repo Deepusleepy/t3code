@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.actions
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -284,7 +285,7 @@ internal interface ArchivedSink {
 
 /** Where actions under way are kept until they end, in the order they were made. Neither call waits; what they return says whether the write went through. All that is dropped together goes in one write. */
 internal interface ActionShelf {
-  fun keep(action: ActionState): Deferred<Boolean>
+  fun keep(action: ActionState, owner: Owner): Deferred<Boolean>
 
   fun drop(ids: List<ActionId>): Deferred<Boolean>
 }
@@ -306,6 +307,7 @@ internal class ThreadActions(
     class Ended(val phase: ActionPhase) : Result
   }
 
+  private val forgotten = MutableStateFlow<Map<EnvironmentId, Any>>(emptyMap())
   private val sinks = MutableStateFlow<List<ArchivedSink>>(emptyList())
   private val jobs = MutableStateFlow<Map<EnvironmentId, Job>>(emptyMap())
 
@@ -392,13 +394,14 @@ internal class ThreadActions(
   fun undo(id: ActionId): ActionId? {
     val done = book.value.done?.takeIf { it.id == id && it.canUndo } ?: return null
     val host = hostOf(done.ref.environmentId) ?: return null
+    val generation = forgotten.value[done.ref.environmentId]
     var called: ActionState? = null
     book.update { model ->
       called = model.of(id)?.takeIf { it.isUnderWay && !it.begun }
       (if (called == null) model else model.without(id)).copy(done = null)
     }
     called?.let {
-      callOff(it, done, host)
+      callOff(it, done, generation)
       return null
     }
     val after = done.after!!
@@ -413,15 +416,19 @@ internal class ThreadActions(
   }
 
   /** The row is back at once. When this device cannot write that down, the action would still go after a restart, so it stays under way and the Undo says that it failed. */
-  private fun callOff(state: ActionState, done: DoneAction, host: ActionHost) {
+  private fun callOff(state: ActionState, done: DoneAction, generation: Any?) {
     nudge(state.ref.environmentId)
     val dropped = shelf.drop(listOf(state.keptAs))
     scope.launch {
-      if (dropped.await() || hostOf(state.ref.environmentId) == null) return@launch
+      if (dropped.await()) return@launch
+      val host = hostOf(state.ref.environmentId) ?: return@launch
       val again = state.copy(id = ActionId(newId()))
       val failed =
         ActionState(ActionId(newId()), state.ref, ThreadCommand.Undo(state.command), state.title, ActionPhase.Failed(ActionFailure.NotSaved, null), state.commandId, Effects(null, null), undo = done.copy(id = again.id))
-      book.update { ActionsModel(it.actions + again + failed, it.pending + pendingOf(again, cursorOf(host)), it.done) }
+      book.update {
+        if (forgotten.value[state.ref.environmentId] !== generation) return@launch
+        ActionsModel(it.actions + again + failed, it.pending + pendingOf(again, cursorOf(host)), it.done)
+      }
       launchDelivery(again)
     }
   }
@@ -471,6 +478,7 @@ internal class ThreadActions(
   }
 
   fun forget(env: EnvironmentId) {
+    forgotten.update { it + (env to Any()) }
     stop(env)
     book.update { model -> ActionsModel(model.actions.filter { it.ref.environmentId != env }, model.pending.filter { it.env != env }, model.done?.takeIf { it.ref.environmentId != env }) }
   }
@@ -560,7 +568,7 @@ internal class ThreadActions(
   }
 
   private fun begin(action: ActionState, host: ActionHost, done: DoneAction?) {
-    val state = action.copy(kept = shelf.keep(action))
+    val state = action.copy(kept = shelf.keep(action, host.engine.owner))
     book.update { ActionsModel(it.actions + state, it.pending + pendingOf(state, cursorOf(host)), done) }
     if (Step.MarkUnread in state.work!!.steps) host.engine.leaveUnread(state.ref.threadId)
     nudge(state.ref.environmentId)

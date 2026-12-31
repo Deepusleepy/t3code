@@ -64,4 +64,14 @@ class SubscribeWireTest {
       SubscribeWire.historyPath(ThreadId("a/b c"), "x=1&y+é", OptInSet.None + OptIn.ThreadCompactIds + OptIn.DedupedBodies + OptIn.CompactItemBodies + OptIn.TextDeltas),
     )
   }
+
+  @Test
+  fun resumesCarryTheLogWithTheSequenceOnly() {
+    val log = "backup/a+b"
+    assertEquals(JsonPrimitive(log), parsed(SubscribeWire.thread(ThreadId("t1"), Seq(0), OptInSet.None, log))["eventLogId"])
+    assertEquals(JsonPrimitive(log), parsed(SubscribeWire.shell(Seq(5), OptInSet.None, log))["eventLogId"])
+    assertEquals("/api/orchestration/shell?resumeFrom=5&eventLogId=backup%2Fa%2Bb", SubscribeWire.shellPath(Seq(5), log))
+    assertEquals("{}", SubscribeWire.shell(Seq.None, OptInSet.None, log))
+    assertEquals("/api/orchestration/shell", SubscribeWire.shellPath(Seq.None, log))
+  }
 }

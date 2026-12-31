@@ -14,6 +14,7 @@ import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
 import dev.deepu.fast.core.runtime.Residents
+import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
@@ -681,5 +682,59 @@ class EngineStoreTest {
               ("visibleTurnItems" to visible)
           ))
     )
+  }
+
+  @Test
+  fun onlyAPositiveNewShellDeletionPurgesEvenAClosedThread() = runTest {
+    for (closed in listOf(false, true)) {
+      val rig = EngineRig(this)
+      rig.thread(lifecycle, through = 74)
+      rig.start()
+      val lease = rig.engine.lease(T1)
+      rig.pass(2_000)
+      if (closed) {
+        lease.release()
+        rig.pass(rig.bounds.retainedMs + 1_000)
+      }
+      val removal = Golden.values("shell/thread-removed").first()
+      val deleted = JsonObject(removal + ("deleted" to JsonPrimitive(true)))
+      rig.shell.happen(Golden.values("shell/thread-archived-move").first().at(51), removal.at(52), deleted.at(51))
+      rig.pass(1_000)
+      assertNotNull(rig.storage.cache.resumeBase(rig.owner, T1))
+      rig.shell.happen(deleted.at(53))
+      rig.pass(1_000)
+      assertNull(rig.storage.cache.manifest(rig.owner, T1))
+      assertNull(rig.storage.cache.paint(rig.owner, T1))
+      assertNull(rig.storage.cache.resumeBase(rig.owner, T1))
+      if (!closed) {
+        assertEquals(Freshness.Deleted, lease.view.value.freshness)
+        assertNull(lease.view.value.state)
+      }
+      rig.assertQuiet()
+    }
+  }
+
+  @Test
+  fun aWriteAlreadyEncodingForTheOldLogCannotReplaceTheRestoredSnapshot() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    thread.current = lifecycle.snapshot.replacing("eventLogId", value = "old")
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    thread.happen(lifecycle.event(75))
+    rig.pass(100)
+    rig.decode.holding = true
+    rig.pass(2_000)
+    thread.inject(lifecycle.snapshot.replacing("eventLogId", value = "restored"))
+    rig.pass(100)
+    assertEquals(40, lease.view.value.live().cursor.value)
+    assertNull(rig.storage.cache.resumeBase(rig.owner, T1))
+    rig.decode.release()
+    rig.pass(2_000)
+    val manifest = assertNotNull(rig.storage.cache.manifests(rig.owner)[T1])
+    assertEquals(40, manifest.seq)
+    assertEquals("restored", manifest.eventLogId)
+    rig.assertQuiet()
   }
 }

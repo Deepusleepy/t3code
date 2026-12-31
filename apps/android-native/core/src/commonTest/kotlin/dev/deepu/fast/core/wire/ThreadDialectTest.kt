@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.wire
 
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.domain.Detail
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.TurnItem
@@ -121,5 +122,49 @@ class ThreadDialectTest {
     val ref = state.timeline.refs().single { it.item.value == "i-synthetic" }
     assertEquals(Visibility.Synthetic, ref.visibility)
     assertEquals(state.messages["m2"]!!.text.toString(), assertIs<TurnItem.AssistantMessage>(state.item(ref)).text.toString())
+  }
+
+  @Test
+  fun omittedDynamicInputDefaultsOnlyWhenAbsentAcrossWindowsAndHistory() {
+    for (form in forms + "plain") {
+      val snapshot = Golden.wire("dialect/thread-$form")
+      val input = """"input":{"path":"App.kt"},"""
+      val omitted = snapshot.replace(input, "")
+      assertTrue(omitted != snapshot)
+      val item = assertIs<TurnItem.DynamicTool>(decodeSnapshot(omitted).items["i-dynamic_tool"])
+      assertEquals("{}", item.input?.text)
+      val explicit = snapshot.replace(input, "\"input\":null,")
+      assertNull(assertIs<TurnItem.DynamicTool>(decodeSnapshot(explicit).items["i-dynamic_tool"]).input)
+    }
+    val history = Golden.json("dialect/history-plain")
+    val rows = history["items"] as JsonArray
+    val command = rows.last() as JsonObject
+    val dynamic = command.replacing("item", "type", value = "dynamic_tool")
+      .replacing("item", "toolName", value = "read").replacing("item", "input", value = null)
+    val page = decodePage(history.replacing("items", value = JsonArray(rows.dropLast(1) + dynamic)).toString())
+    assertEquals("{}", assertIs<TurnItem.DynamicTool>(page.items["i-old-command"]).input?.text)
+  }
+
+  @Test
+  fun cachedToolsRetainExecutionStateLimitsAndWhichThreadActed() {
+    val source = Golden.wire("dialect/thread-plain")
+      .replace(""""thread":{""", """"thread":{"movedFrom":{"threadId":"source","environmentId":"elsewhere"},"launchedFrom":{"threadId":"launcher"},""")
+      .replace(""""type":"command_execution"""", """"savedOutputPath":"/log","type":"command_execution"""")
+      .replace(""""type":"dynamic_tool"""", """"outputExpired":true,"toolNonExecutionKind":"awaiting-approval","type":"dynamic_tool"""")
+      .replace(""""type":"user_input_request"""", """"answeredBy":{"threadId":"answer"},"type":"user_input_request"""")
+      .replace(""""type":"run_interrupt_request"""", """"stoppedBy":{"threadId":"stop"},"type":"run_interrupt_request"""")
+      .replace(""""id":"q2"""", """"id":"q2","maxSelections":1""")
+    val decoded = decodeSnapshot(source)
+    val state = ModelBlobs.thread.decode(ModelBlobs.thread.encode(decoded))
+    assertEquals(decoded, state)
+    assertEquals("source", state.meta.movedFrom?.threadId?.value)
+    assertEquals("launcher", state.meta.launchedFrom?.threadId?.value)
+    val tool = assertIs<TurnItem.DynamicTool>(state.items["i-dynamic_tool"])
+    assertTrue(tool.outputExpired && tool.header.awaitingApproval && !tool.header.declined)
+    assertEquals("/log", assertIs<TurnItem.CommandExecution>(state.items["i-command_execution"]).savedOutputPath)
+    val input = assertIs<TurnItem.UserInputRequest>(state.items["i-user_input_request"])
+    assertEquals("answer", input.answeredBy?.threadId?.value)
+    assertEquals(1, input.questions.single { it.id == "q2" }.maxSelections)
+    assertEquals("stop", assertIs<TurnItem.RunInterruptRequest>(state.items["i-run_interrupt_request"]).stoppedBy?.threadId?.value)
   }
 }

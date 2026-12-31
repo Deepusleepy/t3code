@@ -292,10 +292,9 @@ class StorageTest {
 
     val state = decodeSnapshot(Golden.json("trace/window").getValue("snapshot").toString())
     val list = (ShellReducer.reduce(null, shellValues("shell/snapshot").first()) as ShellReduction.Applied).state
-    val old = assertNotNull(storage.cache.resumeBase(host.owner, thread))
-    assertFailsWith<BlobFormatException> { ModelBlobs.thread.decode(old.resume) }
-    assertFailsWith<BlobFormatException> { ModelBlobs.thread.decode(assertNotNull(storage.cache.paint(host.owner, thread))) }
-    assertFailsWith<BlobFormatException> { ModelBlobs.shell.decode(assertNotNull(storage.cache.shell(host.owner)).state) }
+    assertNull(storage.cache.resumeBase(host.owner, thread))
+    assertNull(storage.cache.paint(host.owner, thread))
+    assertNull(storage.cache.shell(host.owner))
     val paint = Residency.paintTail(state)
     storage.cache.submit(CacheChange.ThreadBase(host.owner, thread, 1, ModelBlobs.basis.encode(CacheBasis(host.owner, "test", null, OptInSet.None, ModelBlobs.FORMAT, 0)), state.cursor.value, ModelBlobs.thread.encode(paint), ModelBlobs.thread.encode(state)))
     storage.cache.submit(CacheChange.Shell(host.owner, 2, null, ModelBlobs.shell.encode(list)))
