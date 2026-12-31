@@ -29,21 +29,37 @@ internal object SubscribeWire {
     "{\"omitKeybindings\":true,\"workspaceSnapshotsOnDemand\":true,\"providerCatalogsOnDemand\":true,\"providerCatalogDigests\":true,\"modelCapabilityProfiles\":true"
   private const val CONFIG_STREAM_BASE_END = "$CONFIG_STREAM_BASE}"
 
-  fun thread(thread: ThreadId, after: Seq, optIns: OptInSet): String =
+  fun thread(thread: ThreadId, after: Seq, optIns: OptInSet, eventLogId: String? = null): String =
     buildString(192) {
       append("{\"threadId\":")
       JsonWriter.quote(this, thread.value)
       if (after.isKnown) append(",\"afterSequence\":").append(after.value)
+      if (after.isKnown && eventLogId != null) logId(eventLogId)
       flags(OptInStream.Thread, optIns)
       append('}')
     }
 
-  fun shell(after: Seq, optIns: OptInSet): String =
+  fun shell(after: Seq, optIns: OptInSet, eventLogId: String? = null): String =
     buildString(128) {
       append('{')
       if (after.isKnown) append("\"afterSequence\":").append(after.value)
+      if (after.isKnown && eventLogId != null) logId(eventLogId)
       flags(OptInStream.Shell, optIns)
       append('}')
+    }
+
+  private fun StringBuilder.logId(id: String) {
+    append(",\"eventLogId\":")
+    JsonWriter.quote(this, id)
+  }
+
+  fun shellPath(after: Seq, eventLogId: String?): String =
+    buildString {
+      append("/api/orchestration/shell")
+      if (after.isKnown) {
+        append("?resumeFrom=").append(after.value)
+        if (eventLogId != null) append("&eventLogId=").append(encodeSegment(eventLogId))
+      }
     }
 
   fun historyPath(thread: ThreadId, cursor: String, optIns: OptInSet): String =

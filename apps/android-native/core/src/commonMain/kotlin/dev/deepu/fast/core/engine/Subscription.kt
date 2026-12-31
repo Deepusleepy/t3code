@@ -50,7 +50,9 @@ internal interface StreamSpec<S : Any, V> {
   /** Whether [state] shows work the host can finish without an event, so events alone may leave it wrong. */
   fun mayEndUnseen(state: S): Boolean = false
 
-  fun payload(after: Seq, optIns: OptInSet): String
+  fun payload(after: Seq, optIns: OptInSet, eventLogId: String?): String
+
+  fun eventLogId(value: V): String?
 
   fun decoder(): ChunkDecoder<V>
 
@@ -134,6 +136,7 @@ internal value class Changes(private val bits: Int) {
     val Marked = Changes(256)
 
     val Cleared = Changes(512)
+    val LogReplaced = Changes(1024)
   }
 }
 
@@ -161,6 +164,7 @@ internal class Subscription<S : Any, V>(
 
   private class Attempt<V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<V>, val cold: Boolean, val startedAtMs: Long) {
     lateinit var handle: StreamHandle
+    var nextLog: String? = null
     var marked = false
     var through = Seq.None
     var batches = 0
@@ -240,6 +244,7 @@ internal class Subscription<S : Any, V>(
   private var info: ServerInfo? = null
   private var wanted = false
   private var durable = Seq.None
+  private var eventLogId: String? = null
   private var restoredUnconfirmed = false
 
   /** The state came from storage or from before an update of the host, and only events were added since. */
@@ -257,7 +262,7 @@ internal class Subscription<S : Any, V>(
   fun basis(): CacheBasis? {
     val known = identity ?: return null
     if (state == null) return null
-    return CacheBasis(owner, known.build, known.migration, representation, spec.schema, receivedAtMs)
+    return CacheBasis(owner, known.build, known.migration, representation, spec.schema, receivedAtMs, eventLogId)
   }
 
   fun takeChanges(): Changes {
@@ -271,8 +276,14 @@ internal class Subscription<S : Any, V>(
     return moved
   }
 
-  fun durable(seq: Seq) {
-    if (state == null) durable = seq
+  fun durable(seq: Seq, log: String? = null) {
+    if (state != null || attempt != null) return
+    durable = seq
+    eventLogId = log
+  }
+
+  fun deleted() {
+    if (!isGone) clear(Stop.Deleted)
   }
 
   fun forbidden() {
@@ -305,7 +316,7 @@ internal class Subscription<S : Any, V>(
   fun nextPayload(): String? {
     if (stop != null) return null
     val requested = forms.requested(spec.stream)
-    return spec.payload(resumeFrom(state, requested, null), requested)
+    return spec.payload(resumeFrom(state, requested, null), requested, eventLogId)
   }
 
   fun values(attemptId: Long, values: List<V>) {
@@ -368,6 +379,7 @@ internal class Subscription<S : Any, V>(
         base == null -> failure ?: BaseMismatch.Absent
         !spec.owns(base.state) -> BaseMismatch.Resource
         spec.cursor(base.state) != current.after -> BaseMismatch.Sequence
+        base.basis.eventLogId != eventLogId -> BaseMismatch.EventLog
         else -> base.basis.mismatch(owner, current.requested, spec.schema) ?: info?.let { otherBuild(base.basis, it) }
       }
     if (mismatch != null || base == null) {
@@ -475,7 +487,7 @@ internal class Subscription<S : Any, V>(
     if (next.after.isKnown) next.phase = Phase.Resuming(isBaseHere = held != null)
     if (next.after.isKnown && held != null && known != null) carryOverTo(known)
     attempt = next
-    next.handle = host.subscribe(next.id, spec.payload(next.after, requested))
+    next.handle = host.subscribe(next.id, spec.payload(next.after, requested, eventLogId))
     if (attempt !== next) return
     host.armDeadline(next.id, limits.progressMs)
     if (held == null && next.after.isKnown) host.loadBase(next.id, baseGen, next.after)
@@ -498,6 +510,16 @@ internal class Subscription<S : Any, V>(
           Phase.AwaitingReplacement -> reject(current, Reduced.Rejected("an event arrived before the snapshot of a fresh stream", null, resync = false))
         }
       ValueKind.Marker -> {
+        val log = spec.eventLogId(value)
+        if (current.phase is Phase.Resuming && eventLogId == null && log != null) {
+          askFresh(current, BaseMismatch.EventLog)
+          return
+        }
+        if (current.phase === Phase.Live) {
+          adoptMarkerLog(current, log)
+          return
+        }
+        current.nextLog = log
         current.marked = true
         current.through = spec.through(value)
         tryComplete(current)
@@ -524,8 +546,11 @@ internal class Subscription<S : Any, V>(
     when (val reduced = spec.reduce(state, value)) {
       is Reduced.Applied -> {
         onApplied?.invoke(state, value)
+        val log = spec.eventLogId(value) ?: eventLogId.takeIf { current.phase is Phase.Resuming }
+        if (log != eventLogId && (state != null || durable.isKnown || eventLogId != null)) changes += Changes.LogReplaced
         state = reduced.state
         baseGen++
+        eventLogId = log
         representation = current.requested
         receivedAtMs = host.nowMs()
         restoredUnconfirmed = false
@@ -587,7 +612,9 @@ internal class Subscription<S : Any, V>(
     changes += Changes.Terminal
   }
 
-  private fun forbid() {
+  private fun forbid() = clear(Stop.Forbidden)
+
+  private fun clear(reason: Stop) {
     attempt?.handle?.cancel()
     attempt = null
     retryToken = NO_RETRY
@@ -598,8 +625,8 @@ internal class Subscription<S : Any, V>(
     identity = null
     durable = Seq.None
     baseGen++
-    stop = Stop.Forbidden
-    changes += Changes.Cleared
+    stop = reason
+    changes += if (reason == Stop.Deleted) Changes.Terminal else Changes.Cleared
   }
 
   /** The state held goes on with [known], which may have been updated since. */
@@ -640,6 +667,7 @@ internal class Subscription<S : Any, V>(
         }
       }
     }
+    adoptMarkerLog(current, current.nextLog)
     current.phase = Phase.Live
     current.handle.caughtUp()
     if (!current.faulted) whole = true
@@ -648,6 +676,14 @@ internal class Subscription<S : Any, V>(
     changes += Changes.Completed
     host.disarmDeadline()
     ledger.completed(host.elapsedMs())
+  }
+
+  private fun adoptMarkerLog(current: Attempt<V>, log: String?) {
+    if (current.faulted || log == null || log == eventLogId) return
+    if (current.phase === Phase.Replaced && eventLogId != null) changes += Changes.LogReplaced
+    eventLogId = log
+    baseGen++
+    changes += Changes.Amended
   }
 
   private fun isWholeWithoutMarker(current: Attempt<V>): Boolean {

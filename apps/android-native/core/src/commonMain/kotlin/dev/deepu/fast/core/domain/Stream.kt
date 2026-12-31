@@ -58,7 +58,7 @@ enum class DeltaTarget {
 
 sealed interface ThreadStreamValue {
   /** [gapCursor] is set only when the host cut a hole into the window, which needs the history-gap opt-in. */
-  data class Snapshot(val state: ThreadState, val gapCursor: String?) : ThreadStreamValue
+  data class Snapshot(val state: ThreadState, val gapCursor: String?, val eventLogId: String? = null) : ThreadStreamValue
 
   data class Event(val sequence: Seq, val event: ThreadEvent) : ThreadStreamValue
 
@@ -81,7 +81,7 @@ sealed interface ThreadStreamValue {
     val done: Boolean,
   ) : ThreadStreamValue
 
-  data object Synchronized : ThreadStreamValue
+  data class Synchronized(val eventLogId: String? = null) : ThreadStreamValue
 }
 
 /** One reply of older history. Records already held stay; a page never moves the live sequence. */
@@ -107,6 +107,7 @@ sealed interface ShellStreamValue {
     val projects: RecordMap<Project>,
     val threads: RecordMap<ThreadSummary>,
     val olderSettled: OlderSettled?,
+    val eventLogId: String? = null,
   ) : ShellStreamValue
 
   /** Repository identities resolved after the list was sent. It enriches held projects and changes nothing else. */
@@ -116,7 +117,7 @@ sealed interface ShellStreamValue {
 
   data class ThreadPatched(val sequence: Seq, val location: ShellLocation, val threadId: ThreadId, val patch: ThreadPatch) : ShellStreamValue
 
-  data class ThreadRemoved(val sequence: Seq, val location: ShellLocation, val threadId: ThreadId) : ShellStreamValue
+  data class ThreadRemoved(val sequence: Seq, val location: ShellLocation, val threadId: ThreadId, val deleted: Boolean = false) : ShellStreamValue
 
   data class ProjectUpdated(val sequence: Seq, val project: Project) : ShellStreamValue
 
@@ -124,7 +125,7 @@ sealed interface ShellStreamValue {
 
   data class Cursor(val sequence: Seq) : ShellStreamValue
 
-  data class Synchronized(val through: Seq) : ShellStreamValue
+  data class Synchronized(val through: Seq, val eventLogId: String? = null) : ShellStreamValue
 
   data object SnapshotRequired : ShellStreamValue
 }

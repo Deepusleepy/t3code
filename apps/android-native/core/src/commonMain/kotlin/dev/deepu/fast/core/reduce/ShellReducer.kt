@@ -20,7 +20,7 @@ sealed interface ShellReduction {
 /**
  * Pure reduction of the thread list, following the reference client (client-runtime shellReducer.ts).
  * The list holds active membership only: a removal, or a delta that places a thread anywhere but the
- * active list, drops the row and never says the thread is deleted.
+ * active list, drops the row. Only an applied removal with deleted=true authorizes cache deletion.
  */
 object ShellReducer {
   fun reduce(state: ShellState?, value: ShellStreamValue): ShellReduction =

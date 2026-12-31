@@ -50,6 +50,8 @@ import dev.deepu.fast.core.present.QuestionAnswers
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.QuestionDraft
 import dev.deepu.fast.core.present.QuestionPrompt
+import dev.deepu.fast.core.outbox.BACKGROUND_WORK_RUNNING
+import dev.deepu.fast.core.outbox.SKILL_REQUIRES_NEW_TURN
 import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.QueuedMessage
 import dev.deepu.fast.core.present.ThreadStatus
@@ -338,7 +340,13 @@ private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: 
     Txt(prompt.prompt, type.body, colors.foreground)
     if (prompt.multiple) {
       Txt(
-        if (prompt.minSelections > 1) "Select at least ${prompt.minSelections}" else "Select all that apply",
+        when {
+          prompt.maxSelections == prompt.minSelections -> "Select ${prompt.minSelections}"
+          prompt.maxSelections != null && prompt.minSelections > 0 -> "Select ${prompt.minSelections} to ${prompt.maxSelections}"
+          prompt.maxSelections != null -> "Select up to ${prompt.maxSelections}"
+          prompt.minSelections > 1 -> "Select at least ${prompt.minSelections}"
+          else -> "Select all that apply"
+        },
         type.label,
         colors.foregroundMuted,
       )
@@ -352,7 +360,7 @@ private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: 
           Modifier
             .fillMaxWidth()
             .heightIn(min = theme.size.optionMinHeight)
-            .tap(enabled) { onSelect(choice.value) }
+            .tap(enabled && (isSelected || !prompt.multiple || draft.selected.size < (prompt.maxSelections ?: Int.MAX_VALUE))) { onSelect(choice.value) }
             .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
@@ -382,8 +390,21 @@ fun WaitingCardView(card: WaitingCard, owner: String?, onRetry: (OperationModel)
 }
 
 @Composable
-fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) =
-  OutcomeLine("${Words.operation(operation)} · ${Words.phase(operation)}", 2, operation, { onRetry(operation) }, { onDiscard(operation) }, unlessDiscardable = null)
+fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
+  if (operation.rejectionCode == SKILL_REQUIRES_NEW_TURN) {
+    val theme = Fast.theme
+    Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+      Txt(if (operation.canRestartSkill) "This skill needs a new turn. Keep it queued or stop the current turn to run it now." else "This skill needs a new turn. It will stay queued.", theme.type.footnote, theme.colors.foreground)
+      Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+        if (operation.canDiscard) Txt("Keep queued", theme.type.labelMedium, theme.colors.foregroundMuted, Modifier.tap { onDiscard(operation) })
+        if (operation.canRestartSkill) Txt("Stop and run skill", theme.type.labelMedium, theme.colors.dangerForeground, Modifier.tap { onRetry(operation.confirmSkillRestart()) })
+      }
+    }
+    return
+  }
+  val text = if (operation.rejectionCode == BACKGROUND_WORK_RUNNING) "Background work is running. Wait for it to finish before retrying." else "${Words.operation(operation)} · ${Words.phase(operation)}"
+  OutcomeLine(text, 2, operation, { onRetry(operation) }, { onDiscard(operation) }, unlessDiscardable = null)
+}
 
 @Composable
 fun RecoveryLine(label: String, text: String, onDismiss: () -> Unit, onKeep: (() -> Unit)?) {

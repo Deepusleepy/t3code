@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.domain
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
@@ -40,7 +41,7 @@ class Run private constructor(
   val providerInstanceId: String,
   private val extras: Extras?,
 ) {
-  private class Extras(val ordinal: Long, val startedAtMs: Long, val completedAtMs: Long, val queuePosition: Int, val queueHeld: Boolean, val queuedModel: String?)
+  private class Extras(val ordinal: Long, val startedAtMs: Long, val completedAtMs: Long, val queuePosition: Int, val queueHeld: Boolean, val queuedModel: String?, val activeAttemptId: String?)
 
   constructor(
     id: RunId,
@@ -55,6 +56,7 @@ class Run private constructor(
     queueHeld: Boolean = false,
     preparesWorktree: Boolean = false,
     queuedModel: String? = null,
+    activeAttemptId: String? = null,
   ) : this(
     flags = packFlags(status, ordinal, requestedAt, startedAt, completedAt) or (if (preparesWorktree) PREPARES_WORKTREE else 0),
     requestedAtMs = requestedAt.epochMs,
@@ -69,10 +71,10 @@ class Run private constructor(
           TimeDelta.mode(requestedAt, startedAt) == TimeDelta.EXTRAS ||
           TimeDelta.mode(requestedAt, completedAt) == TimeDelta.EXTRAS ||
           queuePosition != 0 ||
-          queueHeld ||
+          queueHeld || activeAttemptId != null ||
           (queuedModel != null && status == RunStatus.Queued)
       ) {
-        Extras(ordinal, startedAt.epochMs, completedAt.epochMs, queuePosition, queueHeld, queuedModel.takeIf { status == RunStatus.Queued })
+        Extras(ordinal, startedAt.epochMs, completedAt.epochMs, queuePosition, queueHeld, queuedModel.takeIf { status == RunStatus.Queued }, activeAttemptId)
       } else {
         null
       },
@@ -110,6 +112,9 @@ class Run private constructor(
   val queueHeld: Boolean
     get() = status == RunStatus.Queued && extras?.queueHeld == true
 
+  val activeAttemptId: String?
+    get() = extras?.activeAttemptId
+
   val queuedModel: String?
     get() = extras?.queuedModel
 
@@ -133,7 +138,8 @@ class Run private constructor(
     queueHeld: Boolean = extras?.queueHeld == true,
     preparesWorktree: Boolean = this.preparesWorktree,
     queuedModel: String? = this.queuedModel,
-  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree, queuedModel)
+    activeAttemptId: String? = this.activeAttemptId,
+  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree, queuedModel, activeAttemptId)
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -148,7 +154,7 @@ class Run private constructor(
       completedAt == other.completedAt &&
       queuePosition == other.queuePosition &&
       preparesWorktree == other.preparesWorktree &&
-      queuedModel == other.queuedModel &&
+      queuedModel == other.queuedModel && activeAttemptId == other.activeAttemptId &&
       (extras?.queueHeld == true) == (other.extras?.queueHeld == true)
   }
 
@@ -502,6 +508,8 @@ enum class SettledOverride {
 }
 
 /** The thread record as detail streams carry it. */
+data class ThreadReference(val threadId: ThreadId, val environmentId: EnvironmentId?, val title: String?)
+
 data class ThreadMeta(
   val id: ThreadId,
   val projectId: ProjectId,
@@ -523,6 +531,8 @@ data class ThreadMeta(
   val deletedAt: Timestamp,
   /** When the link that lets a guest into this thread ends. */
   val guestLinkUntil: Timestamp = Timestamp.None,
+  val movedFrom: ThreadReference? = null,
+  val launchedFrom: ThreadReference? = null,
   val selectionInstanceId: String? = null,
   val options: List<ModelOption>? = null,
 )

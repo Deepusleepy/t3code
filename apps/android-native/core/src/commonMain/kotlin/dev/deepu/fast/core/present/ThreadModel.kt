@@ -216,7 +216,18 @@ data class OperationModel internal constructor(
   val decision: DecisionSummary?,
   internal val attempt: Long,
   internal val startsPaused: Set<RunId> = emptySet(),
-)
+  val rejectionCode: String? = null,
+  internal val skill: dev.deepu.fast.core.outbox.ControlCommand.SendQueued? = null,
+) {
+  val canRestartSkill: Boolean
+    get() = canRetry && skill?.observedAttemptId != null
+
+  fun confirmSkillRestart(): OperationModel {
+    val command = checkNotNull(skill)
+    check(canRestartSkill)
+    return copy(skill = command.copy(restartForSkillAttemptId = command.observedAttemptId))
+  }
+}
 
 /** Whether the host may hold what this operation sent. A word that says it did not arrive is said only when this is false. */
 val OperationModel.mayHaveLanded: Boolean
@@ -407,6 +418,7 @@ data class QuestionPrompt(
   val allowsCustom: Boolean,
   val initial: AnswerValue?,
   val choices: List<QuestionChoice>,
+  val maxSelections: Int? = null,
 )
 
 /** [value] is what an answer sends: the host's value, or the trimmed label when the choice has none. */

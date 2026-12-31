@@ -63,6 +63,8 @@ class WordsTest {
     val GOLDEN: List<Pair<FeedLabel, String>> =
       listOf(
         FeedLabel.Said("Check the layout.") to "Check the layout.",
+        FeedLabel.StoppedBeforeApproval("lookup") to "Stopped before approval · lookup",
+        FeedLabel.StoppedBeforeApproval(null) to "Stopped before approval",
         FeedLabel.Thought(live = true, count = 3) to "Thinking",
         FeedLabel.Thought(live = false, count = 1) to "Thought",
         FeedLabel.Thought(live = false, count = 4) to "Thought (×4)",

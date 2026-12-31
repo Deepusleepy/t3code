@@ -8,6 +8,7 @@ import dev.deepu.fast.core.domain.RequestStatus
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.outbox.AnswerValue
+import dev.deepu.fast.core.outbox.ShownCard
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.persist.DraftRemainder
@@ -55,7 +56,7 @@ sealed interface ThreadIntent {
   /** [run] is the queued run the user took out. [seen] is its cancel operation as the queue showed it. */
   data class CancelQueued(val run: RunId, val seen: OperationModel? = null) : ThreadIntent
 
-  data class SendQueued(val run: RunId, val into: RunId?, val seen: OperationModel? = null) : ThreadIntent
+  data class SendQueued(val run: RunId, val into: RunId?, val seen: OperationModel? = null, val restartForSkillAttemptId: String? = null) : ThreadIntent
 
   data class MoveQueued(val run: RunId, val before: RunId?, val seen: OperationModel? = null) : ThreadIntent
 
@@ -99,11 +100,11 @@ internal object ThreadIntents {
         }
       is ThreadIntent.Stop -> stop(intent.run, intent.leftBehind, state, freshness)
       is ThreadIntent.Respond -> decision(intent.request, intent.shown, state, freshness, grant, intent.decision)
-      is ThreadIntent.Answer -> decision(intent.request, intent.shown, state, freshness, grant)
+      is ThreadIntent.Answer -> decision(intent.request, intent.shown, state, freshness, grant, answers = intent.answers)
       is ThreadIntent.Dismiss -> decision(intent.request, intent.shown, state, freshness, grant)
       is ThreadIntent.ResumeQueue -> resume(state, freshness)
       is ThreadIntent.CancelQueued -> queued(intent.run, state, freshness)
-      is ThreadIntent.SendQueued -> sendQueued(intent.run, intent.into, state, freshness)
+      is ThreadIntent.SendQueued -> sendQueued(intent.run, intent.into, intent.restartForSkillAttemptId, state, freshness)
       is ThreadIntent.MoveQueued -> queued(intent.run, state, freshness) ?: intent.before?.let { queued(it, state, freshness) }
       is ThreadIntent.EditQueued -> queued(intent.run, state, freshness)
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
@@ -115,17 +116,17 @@ internal object ThreadIntents {
     return when (command) {
       is ControlCommand.Stop -> stop(command.run, command.leftBehind, state, freshness)
       is ControlCommand.Respond -> decision(command.request, shown, state, freshness, grant, command.decision)
-      is ControlCommand.Answer -> decision(command.request, shown, state, freshness, grant)
+      is ControlCommand.Answer -> decision(command.request, shown, state, freshness, grant, answers = command.answers)
       is ControlCommand.Dismiss -> decision(command.request, shown, state, freshness, grant)
       is ControlCommand.ResumeQueue -> resume(state, freshness)
       is ControlCommand.CancelQueued -> queued(command.run, state, freshness)
-      is ControlCommand.SendQueued -> sendQueued(command.run, command.into, state, freshness)
+      is ControlCommand.SendQueued -> sendQueued(command.run, command.into, command.observedAttemptId, state, freshness)
       is ControlCommand.MoveQueued -> queued(command.run, state, freshness) ?: command.before?.let { queued(it, state, freshness) }
       is ControlCommand.EditQueued -> queued(command.run, state, freshness)
     }
   }
 
-  fun command(intent: ThreadIntent, thread: ThreadId): ControlCommand? =
+  fun command(intent: ThreadIntent, thread: ThreadId, state: ThreadState? = null): ControlCommand? =
     when (intent) {
       is ThreadIntent.Stop -> ControlCommand.Stop(thread, intent.run, intent.leftBehind)
       is ThreadIntent.Respond -> ControlCommand.Respond(thread, intent.request, intent.decision, intent.feedback)
@@ -133,7 +134,7 @@ internal object ThreadIntents {
       is ThreadIntent.Dismiss -> ControlCommand.Dismiss(thread, intent.request)
       is ThreadIntent.ResumeQueue -> ControlCommand.ResumeQueue(thread)
       is ThreadIntent.CancelQueued -> ControlCommand.CancelQueued(thread, intent.run)
-      is ThreadIntent.SendQueued -> ControlCommand.SendQueued(thread, intent.run, intent.into)
+      is ThreadIntent.SendQueued -> ControlCommand.SendQueued(thread, intent.run, intent.into, intent.restartForSkillAttemptId, intent.restartForSkillAttemptId ?: intent.into?.let { state?.runs?.get(it.value)?.activeAttemptId })
       is ThreadIntent.MoveQueued -> ControlCommand.MoveQueued(thread, intent.run, intent.before)
       is ThreadIntent.EditQueued -> ControlCommand.EditQueued(thread, intent.run, intent.text, intent.attachments)
       is ThreadIntent.Send, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
@@ -216,16 +217,17 @@ internal object ThreadIntents {
     return if (state.runs[run.value]?.status == RunStatus.Queued) null else Refusal.NotQueued
   }
 
-  private fun sendQueued(run: RunId, into: RunId?, state: ThreadState?, freshness: Freshness): Refusal? {
+  private fun sendQueued(run: RunId, into: RunId?, attempt: String?, state: ThreadState?, freshness: Freshness): Refusal? {
     queued(run, state, freshness)?.let { return it }
     return when {
+      attempt != null && (into == null || state!!.runs[into.value]?.activeAttemptId != attempt) -> Refusal.RunEnded
       into != null -> if (state!!.runs[into.value]?.status?.isExecuting == true) null else Refusal.RunEnded
       state!!.runs.any { it.status.isExecuting } -> Refusal.AgentBusy
       else -> null
     }
   }
 
-  private fun decision(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness, grant: Grant, decision: ApprovalDecision? = null): Refusal? {
+  private fun decision(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness, grant: Grant, decision: ApprovalDecision? = null, answers: Map<String, AnswerValue>? = null): Refusal? {
     if (freshness != Freshness.Current || state == null) return Refusal.NotCurrent
     val record = RequestShown.find(state, request) ?: return Refusal.UnknownRequest
     val now = record.shown
@@ -234,6 +236,10 @@ internal object ThreadIntents {
       now != shown -> Refusal.RequestChanged
       now.card == null -> Refusal.PromptNotShown
       !RequestCards.answerable(record, grant) -> Refusal.NotAnswerable
+      answers != null && (now.card as? ShownCard.Input)?.questions?.any {
+        val selected = answers[it.id] as? AnswerValue.Multi
+        selected != null && selected.values.size > (it.maxSelections ?: Int.MAX_VALUE)
+      } == true -> Refusal.NotAnswerable
       decision != null && !RequestCards.offers(now, decision, grant) -> Refusal.NotAnswerable
       else -> null
     }

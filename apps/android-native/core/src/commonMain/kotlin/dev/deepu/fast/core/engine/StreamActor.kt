@@ -16,13 +16,13 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
     class Decoded<V>(val attempt: Long, val values: List<V>, val chars: Int) : Turn<V, Nothing>
 
-    class Attach(val session: SessionPort, val epoch: Long, val info: ServerInfo, val durable: Seq?) : Turn<Nothing, Nothing>
+    class Attach(val session: SessionPort, val epoch: Long, val info: ServerInfo, val durable: ResumeCursor?) : Turn<Nothing, Nothing>
 
     data object Detach : Turn<Nothing, Nothing>
 
     class SessionLost(val epoch: Long) : Turn<Nothing, Nothing>
 
-    class Ask(val ask: (StreamAsk) -> Unit, val durable: Seq?) : Turn<Nothing, Nothing>
+    class Ask(val ask: (StreamAsk) -> Unit, val durable: ResumeCursor?) : Turn<Nothing, Nothing>
 
     class Doubted(val epoch: Long, val isDoubted: Boolean) : Turn<Nothing, Nothing>
 
@@ -87,7 +87,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     job.cancel()
   }
 
-  fun attach(session: SessionPort, epoch: Long, info: ServerInfo, durable: Seq? = null) {
+  fun attach(session: SessionPort, epoch: Long, info: ServerInfo, durable: ResumeCursor? = null) {
     mailbox.deliverOffMain(Turn.Attach(session, epoch, info, durable))
   }
 
@@ -100,7 +100,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   }
 
   /** A socket opened whose host is not known yet. What this stream would ask it goes out now, and is taken over once it is attached. */
-  fun askAhead(ask: (StreamAsk) -> Unit, durable: Seq? = null) {
+  fun askAhead(ask: (StreamAsk) -> Unit, durable: ResumeCursor? = null) {
     mailbox.post(Turn.Ask(ask, durable))
   }
 
@@ -217,7 +217,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   }
 
   private fun askNow(turn: Turn.Ask) {
-    turn.durable?.let(subscription::durable)
+    turn.durable?.let { subscription.durable(it.seq, it.log) }
     subscription.nextPayload()?.let { turn.ask(StreamAsk(spec.tag, it)) }
   }
 
@@ -225,7 +225,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     if (turn.epoch != sessionEpoch) closeLane()
     session = turn.session
     sessionEpoch = turn.epoch
-    turn.durable?.let(subscription::durable)
+    turn.durable?.let { subscription.durable(it.seq, it.log) }
     onAttached()
     subscription.attach(turn.epoch, turn.info)
   }

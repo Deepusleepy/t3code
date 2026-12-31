@@ -860,7 +860,7 @@ private constructor(
       if (!mirror.isLoaded || !(goesFirst(entry) || isFirstServed())) return
       entry.attachedEpoch = epoch
       stale.asked(entry.owner.thread)
-      entry.owner.attach(session, epoch, info, mirror.durable(entry.owner.thread))
+      entry.owner.attach(session, epoch, info, mirror.cursor(entry.owner.thread))
     } else if (!wanted && entry.attachedEpoch != NO_EPOCH) {
       entry.attachedEpoch = NO_EPOCH
       entry.owner.detach()
@@ -948,6 +948,12 @@ private constructor(
             entry.owner.post(ThreadMessage.Family(family))
           }
         }
+      }
+      is EngineMessage.Deleted -> {
+        cancelPrefetch(message.thread)
+        mirror.forget(message.thread)
+        threads.load()?.get(message.thread)?.post(ThreadMessage.Deleted)
+        write(CacheChange.ThreadDeleted(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)
       }
       is EngineMessage.Forbidden -> {
         forbidden.store(forbidden.load() + message.thread)
@@ -1134,7 +1140,7 @@ private constructor(
 
   private fun askAhead(ask: (StreamAsk) -> Unit) {
     if (closing) return
-    if (mirror.isLoaded) for (entry in residents.values) if (goesFirst(entry) && isWanted(entry)) entry.owner.askAhead(ask, mirror.durable(entry.owner.thread))
+    if (mirror.isLoaded) for (entry in residents.values) if (goesFirst(entry) && isWanted(entry)) entry.owner.askAhead(ask, mirror.cursor(entry.owner.thread))
     if (inFront) shellOwner.askAhead(ask)
   }
 

@@ -1,0 +1,14 @@
+# Android protocol port ledger
+
+Compared with upstream `78c70108a1e4` on December 31, 2026. Paths in the first column start in `packages/client-runtime/src` or `packages/contracts/src`. Kotlin paths start in the common core package.
+
+| Upstream module                                                                                | Android counterpart                                                                                       | What to check on the next port                                                                     |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `orchestrationV2.ts`, `orchestrationV2ShellWire.ts`                                            | `wire/ShellStreamCodec.kt`, `wire/ThreadStreamCodec.kt`, `wire/RecordReader.kt`, `wire/TurnItemReader.kt` | Snapshot and marker fields, explicit deletion, field defaults, compact IDs and historical items    |
+| `state/environmentShells.ts`, `state/shellReducer.ts`, `state/shellSnapshotHttp.ts`            | `engine/ShellOwner.kt`, `reduce/ShellReducer.kt`, `engine/SubscribeWire.kt`                               | Resume parameters on both transports and the distinction between removal and deletion              |
+| `state/resumeThread.ts`, `state/threadStream.ts`, `state/environmentThreads.ts`                | `engine/Subscription.kt`, `engine/ThreadOwner.kt`, `engine/EnvironmentEngine.kt`                          | Replay against a restored host with reused sequence numbers, stale pages and closed threads        |
+| `platform/orchestrationCache.ts`, `platform/shellCacheEncoding.ts`                             | `engine/blob/ModelBlobs.kt`, `engine/blob/ThreadBlob.kt`, `persist/CacheStore.kt`                         | Keep the accepted log ID and cursor together. Rebuild disposable caches independently of user data |
+| `state/pendingUserInput.ts`, `orchestrationDispatch.ts`, `errors/orchestration.ts`             | `present/QuestionAnswers.kt`, `engine/ThreadIntents.kt`, `outbox/Command.kt`, `outbox/CommandPort.kt`     | Card limits on replay and restart consent bound to one attempt                                     |
+| `server.ts`, `settings.ts`, `state/serverConfigProjection.ts`, `platform/serverConfigReuse.ts` | `engine/WireSession.kt`, `engine/ConfigDelta.kt`, `facts/FactsFeed.kt`                                    | Digest reuse, check stamps, late provider and settings updates, stream refusal                     |
+
+For each update, diff these modules from the recorded revision and replay the changed shapes against both a cold cache and a resumed session. The native cache format is independent of the shared client cache version.

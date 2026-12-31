@@ -73,7 +73,7 @@ class ThreadReducerRulesTest {
   fun valuesThatNeedABaseAreRejectedBeforeTheFirstSnapshot() {
     assertEquals(Rejection.NoBase, rejection(null, event("events/A-run.created").toString()))
     assertEquals(Rejection.NoBase, rejection(null, Golden.values("detail/delta-variants").first().toString()))
-    assertEquals(ThreadReduction.Unchanged, ThreadReducer.reduce(null, ThreadStreamValue.Synchronized, T1))
+    assertEquals(ThreadReduction.Unchanged, ThreadReducer.reduce(null, ThreadStreamValue.Synchronized(), T1))
   }
 
   @Test

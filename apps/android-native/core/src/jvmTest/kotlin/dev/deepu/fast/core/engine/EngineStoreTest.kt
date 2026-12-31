@@ -3,6 +3,7 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.persist.CacheEvent
@@ -13,7 +14,9 @@ import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
+import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.Residents
+import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
@@ -681,5 +684,146 @@ class EngineStoreTest {
               ("visibleTurnItems" to visible)
           ))
     )
+  }
+
+  @Test
+  fun onlyAPositiveNewShellDeletionPurgesEvenAClosedThread() = runTest {
+    for (closed in listOf(false, true)) {
+      val rig = EngineRig(this)
+      rig.thread(lifecycle, through = 74)
+      rig.start()
+      val lease = rig.engine.lease(T1)
+      rig.pass(2_000)
+      if (closed) {
+        lease.release()
+        rig.pass(rig.bounds.retainedMs + 1_000)
+      }
+      val removal = Golden.values("shell/thread-removed").first()
+      val deleted = JsonObject(removal + ("deleted" to JsonPrimitive(true)))
+      rig.shell.happen(Golden.values("shell/thread-archived-move").first().at(51), removal.at(52), deleted.at(51))
+      rig.pass(1_000)
+      assertNotNull(rig.storage.cache.resumeBase(rig.owner, T1))
+      rig.shell.happen(deleted.at(53))
+      rig.pass(1_000)
+      assertNull(rig.storage.cache.manifest(rig.owner, T1))
+      assertNull(rig.storage.cache.paint(rig.owner, T1))
+      assertNull(rig.storage.cache.resumeBase(rig.owner, T1))
+      if (!closed) {
+        assertEquals(Freshness.Deleted, lease.view.value.freshness)
+        assertNull(lease.view.value.state)
+      }
+      rig.assertQuiet()
+    }
+  }
+
+  @Test
+  fun aWriteAlreadyEncodingForTheOldLogCannotReplaceTheRestoredSnapshot() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    thread.current = lifecycle.snapshot.replacing("eventLogId", value = "old")
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    thread.happen(lifecycle.event(75))
+    rig.pass(100)
+    rig.decode.holding = true
+    rig.pass(2_000)
+    thread.inject(lifecycle.snapshot.replacing("eventLogId", value = "restored"))
+    rig.pass(100)
+    assertEquals(40, lease.view.value.live().cursor.value)
+    assertNull(rig.storage.cache.resumeBase(rig.owner, T1))
+    rig.decode.release()
+    rig.pass(2_000)
+    val manifest = assertNotNull(rig.storage.cache.manifests(rig.owner)[T1])
+    assertEquals(40, manifest.seq)
+    assertEquals("restored", manifest.eventLogId)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun historyCannotCrossAReconnectBeforeTheRestoredLogIsConfirmed() = runTest {
+    for (inFlight in listOf(false, true)) {
+      val rig = EngineRig(this)
+      val thread = rig.thread(window, through = 90, shaped = true)
+      thread.current = window.snapshot.replacing("eventLogId", value = "old")
+      rig.pages = { HttpResponse(200, window.page("cursor-1")) }
+      rig.start()
+      val lease = rig.engine.lease(T1)
+      rig.pass(2_000)
+      val before = rows(lease.view.value)
+      val gate = CompletableDeferred<Unit>()
+      if (inFlight) {
+        rig.fills.gate = gate
+        lease.loadOlder()
+        rig.pass(100)
+        assertEquals(1, rig.fills.asked)
+      }
+      thread.answerSubscribe = { true }
+      rig.host.killAll()
+      rig.pass(1_000)
+      if (inFlight) gate.complete(Unit) else lease.loadOlder()
+      rig.pass(500)
+      assertEquals(if (inFlight) 1 else 0, rig.fills.asked)
+      assertEquals(before, rows(lease.view.value))
+      assertEquals(LoadState.Idle, lease.view.value.live().timeline.olderLoad)
+      thread.inject(window.snapshot.replacing("eventLogId", value = "restored"), HostWire.threadSynchronized)
+      rig.pass(1_000)
+      rig.fills.gate = null
+      lease.loadOlder()
+      rig.pass(1_000)
+      assertTrue(rows(lease.view.value).size > before.size)
+      rig.engine.close()
+    }
+  }
+
+  private fun EngineRig.deleteFromShell() {
+    shell.happen(JsonObject(Golden.values("shell/thread-removed").first() + ("deleted" to JsonPrimitive(true))).at(51))
+  }
+
+  @Test
+  fun aDirtyRetiringReaderCannotRewriteHistoryAfterAShellDeletion() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    thread.happen(lifecycle.event(75))
+    rig.pass(100)
+    rig.owners.holding = true
+    rig.deleteFromShell()
+    rig.pass(50)
+    lease.release()
+    rig.engine.trimMemory(MemoryPressure.Low)
+    rig.pass(50)
+    assertNull(rig.engine.threadView(T1))
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.owners.runNext()
+    rig.pass(200)
+    assertNull(rig.storage.cache.manifest(rig.owner, T1))
+    rig.owners.release()
+    rig.pass(2_000)
+    assertNull(rig.storage.cache.manifest(rig.owner, T1))
+    assertNull(rig.storage.cache.paint(rig.owner, T1))
+    assertNull(rig.storage.cache.resumeBase(rig.owner, T1))
+  }
+
+  @Test
+  fun aShellDeletionClearsTheLastPictureEvenIfDetailAlreadyGaveUp() = runTest {
+    val rig = EngineRig(this)
+    rig.limits = StreamLimits(maxFaults = 2)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    thread.refusal = json("""{"_tag":"ThreadUnavailable"}""")
+    thread.endStreams()
+    rig.pass(60_000)
+    assertIs<Freshness.Failed>(lease.view.value.freshness)
+    assertNotNull(lease.view.value.state)
+    rig.deleteFromShell()
+    rig.pass(1_000)
+    assertEquals(Freshness.Deleted, lease.view.value.freshness)
+    assertNull(lease.view.value.state)
+    assertNull(rig.storage.cache.paint(rig.owner, T1))
   }
 }

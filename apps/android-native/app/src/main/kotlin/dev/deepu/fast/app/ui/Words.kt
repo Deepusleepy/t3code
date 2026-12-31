@@ -43,6 +43,7 @@ object Words {
   fun say(label: FeedLabel): String =
     when (label) {
       is FeedLabel.Said -> label.text
+      is FeedLabel.StoppedBeforeApproval -> label.tool?.let { "Stopped before approval · $it" } ?: "Stopped before approval"
       is FeedLabel.Thought ->
         when {
           label.live -> "Thinking"

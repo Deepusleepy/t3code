@@ -240,4 +240,23 @@ class FakeHostTest {
     assertEquals(listOf<JsonElement>(compact), replayed)
     session.close()
   }
+
+  @Test
+  fun terminalStreamsAcknowledgeEachChunkEvenWithAWindowOfFour() = runTest {
+    val host = FakeHost(backgroundScope)
+    val session = WireSession.open(host, "ws://host/ws?ackWindow=4", emptyList(), backgroundScope, { testScheduler.currentTime }, ackWindow = 4)
+    for (tag in listOf("terminal.attach", "terminal.observe")) {
+      lateinit var open: HostStream
+      host.onStream(tag) { open = it }
+      val stream = session.stream(tag, JsonObject(emptyMap()))
+      testScheduler.advanceTimeBy(100)
+      repeat(3) {
+        open.emit(JsonPrimitive(it))
+        assertIs<Event.Values>(stream.next())
+        testScheduler.advanceTimeBy(100)
+        assertEquals(it + 1, open.acks)
+      }
+    }
+    session.close()
+  }
 }

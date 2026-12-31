@@ -238,7 +238,14 @@ internal class LiveHandle(
   }
 
   override fun retry(operation: OperationModel) {
-    if (engineLive && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation))
+    if (!engineLive || !operation.canRetry) return
+    val skill = operation.skill
+    if (skill != null) {
+      val attempt = skill.restartForSkillAttemptId ?: return
+      lease.submit(OperationId(newId()), ThreadIntent.SendQueued(skill.run, skill.into, operation, attempt))
+    } else {
+      lease.submit(operation.id, ThreadIntent.Retry(operation))
+    }
   }
 
   override fun discard(operation: OperationModel) {

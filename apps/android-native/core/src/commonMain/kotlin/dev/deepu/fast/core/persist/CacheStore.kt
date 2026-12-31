@@ -45,7 +45,7 @@ sealed interface CacheChange {
   val key: CacheKey
 
   /** A complete resume base: its cursor, basis and blobs commit together. [paint] is the part shown first, or null when it would be most of [resume], which is then shown whole. */
-  class ThreadBase(override val owner: Owner, val thread: ThreadId, override val revision: Long, val basis: Blob, val seq: Long, val paint: Blob?, val resume: Blob) : CacheChange {
+  class ThreadBase(override val owner: Owner, val thread: ThreadId, override val revision: Long, val basis: Blob, val seq: Long, val paint: Blob?, val resume: Blob, val eventLogId: String? = null) : CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
@@ -143,7 +143,7 @@ internal class StoredPaint(val state: Blob, val base: ResumeBase?)
 
 class StoredShell(val basis: Blob?, val state: Blob)
 
-class ThreadManifest(val seq: Long?, val bytes: Long, val lastOpenMs: Long?)
+class ThreadManifest(val seq: Long?, val bytes: Long, val lastOpenMs: Long?, val eventLogId: String? = null)
 
 /**
  * cache.db: disposable, rebuilt from the server whenever it is missing, stale or broken. One reader
@@ -167,16 +167,16 @@ private constructor(
   private val staleFlag: CacheStaleFlag,
 ) {
   companion object {
-    const val SCHEMA = 4
+    const val SCHEMA = 5
 
     internal const val MANIFESTS =
-      "SELECT thread, seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open FROM thread_meta WHERE env = ? AND gen = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
+      "SELECT thread, seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open, event_log_id FROM thread_meta WHERE env = ? AND gen = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
 
     private const val CACHED = "(paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
 
     private val create =
       listOf(
-        "CREATE TABLE thread_meta(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, last_open INTEGER, seq INTEGER, paint_bytes INTEGER, resume_bytes INTEGER, PRIMARY KEY(env, gen, thread), CHECK ((seq IS NULL) = (resume_bytes IS NULL))) WITHOUT ROWID",
+        "CREATE TABLE thread_meta(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, last_open INTEGER, seq INTEGER, event_log_id TEXT, paint_bytes INTEGER, resume_bytes INTEGER, PRIMARY KEY(env, gen, thread), CHECK ((seq IS NULL) = (resume_bytes IS NULL))) WITHOUT ROWID",
         "CREATE TABLE thread_paint(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, paint BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
         "CREATE TABLE thread_resume(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, basis BLOB NOT NULL, resume BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
         "CREATE TABLE shell_cache(env TEXT NOT NULL, gen INTEGER NOT NULL, bytes INTEGER NOT NULL, basis BLOB, state BLOB NOT NULL, PRIMARY KEY(env, gen))",
@@ -321,7 +321,7 @@ private constructor(
   suspend fun manifests(owner: Owner): Map<ThreadId, ThreadManifest> {
     val hidden = hidden.load()
     if (hidden.owner(owner)) return emptyMap()
-    val rows = read { query(MANIFESTS, owner.env.value, owner.gen) { ThreadId(it.getText(0)) to ThreadManifest(it.long(1), it.getLong(2), it.long(3)) } }
+    val rows = read { query(MANIFESTS, owner.env.value, owner.gen) { ThreadId(it.getText(0)) to ThreadManifest(it.long(1), it.getLong(2), it.long(3), it.text(4)) } }
     return rows.filterNot { hidden.key(CacheKey(owner, CacheResource.Thread(it.first))) }.toMap()
   }
 
@@ -584,8 +584,8 @@ private constructor(
         else exec(REPLACE_PAINT, env, gen, thread, change.paint)
         exec("INSERT INTO thread_resume(env, gen, thread, basis, resume) VALUES (?, ?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET basis = excluded.basis, resume = excluded.resume", env, gen, thread, change.basis, change.resume)
         exec(
-          "INSERT INTO thread_meta(env, gen, thread, seq, paint_bytes, resume_bytes) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET seq = excluded.seq, paint_bytes = excluded.paint_bytes, resume_bytes = excluded.resume_bytes",
-          env, gen, thread, change.seq, change.paint?.size, change.basis.size + change.resume.size,
+          "INSERT INTO thread_meta(env, gen, thread, seq, paint_bytes, resume_bytes, event_log_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET seq = excluded.seq, event_log_id = excluded.event_log_id, paint_bytes = excluded.paint_bytes, resume_bytes = excluded.resume_bytes",
+          env, gen, thread, change.seq, change.paint?.size, change.basis.size + change.resume.size, change.eventLogId,
         )
       }
       is CacheChange.ThreadUnresumable -> {
@@ -597,7 +597,7 @@ private constructor(
         }
         exec("DELETE FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
         exec(
-          "UPDATE thread_meta SET seq = NULL, paint_bytes = (SELECT length(paint) FROM thread_paint p WHERE p.env = thread_meta.env AND p.gen = thread_meta.gen AND p.thread = thread_meta.thread), resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?",
+          "UPDATE thread_meta SET seq = NULL, event_log_id = NULL, paint_bytes = (SELECT length(paint) FROM thread_paint p WHERE p.env = thread_meta.env AND p.gen = thread_meta.gen AND p.thread = thread_meta.thread), resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?",
           env, gen, thread,
         )
       }

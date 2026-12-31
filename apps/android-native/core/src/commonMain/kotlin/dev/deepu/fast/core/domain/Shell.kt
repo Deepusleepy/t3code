@@ -80,6 +80,7 @@ data class ThreadSummary(
   val lastVisitedAtKnown: Boolean = true,
   val lastResultAt: Timestamp = Timestamp.None,
   val latestRunPermissionDenied: Boolean? = null,
+  val movedFrom: ThreadReference? = null,
 ) {
   companion object {
     const val PREVIEW_LIMIT = 240

@@ -61,6 +61,8 @@ internal sealed interface ThreadMessage {
 
   class Closed(val visit: Long) : ThreadMessage
 
+  data object Deleted : ThreadMessage
+
   data object Refused : ThreadMessage
 
   class PaintLoaded(val paint: Paint?) : ThreadMessage
@@ -76,9 +78,9 @@ internal sealed interface ThreadMessage {
   /** The connection changed, which a thread that never had a stream shows as its own state. */
   data object LinkMoved : ThreadMessage
 
-  class FillLoaded(val gen: Long, val cursor: String, val page: HistoryPage, val chars: Int) : ThreadMessage
+  class FillLoaded(val ask: FillAsk, val page: HistoryPage, val chars: Int) : ThreadMessage
 
-  class FillFailed(val gen: Long, val cursor: String, val reason: String, val form: OptIn?) : ThreadMessage
+  class FillFailed(val ask: FillAsk, val reason: String, val form: OptIn?) : ThreadMessage
 
   class Settled(val mark: Long) : ThreadMessage
 
@@ -159,6 +161,8 @@ internal class Paint(val state: ThreadState, val base: StoredBase<ThreadState>?)
   }
 }
 
+internal class FillAsk(val gen: Long, val cursor: String, val session: SessionIdentity)
+
 internal class BaseAsk(val attempt: Long, val gen: Long, val seq: Seq)
 
 internal class PreparedPaint(
@@ -219,8 +223,7 @@ internal class ThreadOwner(
   private var baseAsked: BaseAsk? = null
   private var changed = false
   private var checkControls = false
-  private var fillCursor: String? = null
-  private var fillGen = 0L
+  private var fill: FillAsk? = null
   private var turnChars = 0L
   private var approxBytes = 0L
   private var reportedBytes = 0L
@@ -276,7 +279,10 @@ internal class ThreadOwner(
     while (true) {
       val held = VisitLeases(leases.load())
       if (held.open != 0) return false
-      if (leases.compareAndSet(held.bits, VisitLeases.RETIRED.bits)) return true
+      if (leases.compareAndSet(held.bits, VisitLeases.RETIRED.bits)) {
+        writes.retire()
+        return true
+      }
     }
   }
 
@@ -364,6 +370,7 @@ internal class ThreadOwner(
         message.refusal?.let { refused(message.operation, ActionKind.Send, it) }
       }
       ThreadMessage.LinkMoved -> changed = true
+      ThreadMessage.Deleted -> subscription.deleted()
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> {
         showPaint(message.paint)
@@ -451,7 +458,12 @@ internal class ThreadOwner(
   }
 
   override fun turnEnded(changes: Changes, inPlace: Boolean) {
-    if (changes.any(Changes.Terminal)) {
+    if (fill != null && fill?.session !== subscription.confirmedSession) {
+      fill = null
+      val state = subscription.state
+      if (state?.timeline?.olderLoad == LoadState.Loading) fillEnded(subscription.baseGen, state, LoadState.Idle)
+    }
+    if (changes.any(Changes.Terminal + Changes.LogReplaced)) {
       paint = null
       writes.dropped()
       parts.toEngine(EngineMessage.Write(CacheChange.ThreadDeleted(parts.owner, thread, parts.storage.cacheRevisions.next()), Seq.None))
@@ -638,7 +650,7 @@ internal class ThreadOwner(
         parts.toEngine(EngineMessage.Hurry(this))
       }
       is ThreadIntent.Retry -> retry(intent, state, freshness, reply)
-      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
+      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread, state)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
     }
   }
 
@@ -671,6 +683,10 @@ internal class ThreadOwner(
   private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, seen: OperationModel?, reply: CompletableDeferred<IntentResult>) {
     val key = ControlKey.of(command)
     val holder = controls.holder(key)
+    if (command is ControlCommand.SendQueued && command.restartForSkillAttemptId != null && (holder == null || seen?.canRestartSkill != true || seen.skill != command)) {
+      reply.complete(IntentResult.UnknownOperation)
+      return
+    }
     val same = holder is Holder.Known && holder.kind.command == command && holder.kind.shown == shown
     when (ControlFollowUp.tap(holder, seen, same)) {
       Tap.Issue -> issue(operation, key, command, shown, null, reply)
@@ -757,50 +773,51 @@ internal class ThreadOwner(
 
   private fun loadOlder(state: ThreadState?) {
     val cursor = state?.timeline?.olderCursor ?: return
+    val session = subscription.confirmedSession ?: return
     val gen = subscription.baseGen
-    if (fillCursor == cursor && fillGen == gen) return
+    if (fill?.let { it.session === session && it.gen == gen && it.cursor == cursor } == true) return
     if (!subscription.amend(gen, state.copy(timeline = state.timeline.copy(olderLoad = LoadState.Loading)), Changes.Marked)) return
-    fillCursor = cursor
-    fillGen = gen
+    val ask = FillAsk(gen, cursor, session)
+    fill = ask
     val forms = parts.forms.requested(OptInStream.Thread)
-    fetch({ failure -> ThreadMessage.FillFailed(gen, cursor, failure.message ?: "history fill failed", (failure as? WireFault)?.form) }) {
+    fetch({ failure -> ThreadMessage.FillFailed(ask, failure.message ?: "history fill failed", (failure as? WireFault)?.form) }) {
       val body = parts.fills.history(thread, cursor, forms)
-      ThreadMessage.FillLoaded(gen, cursor, ThreadStreamCodec(thread).decodeHistoryPage(body), body.length)
+      ThreadMessage.FillLoaded(ask, ThreadStreamCodec(thread).decodeHistoryPage(body), body.length)
     }
   }
 
-  private fun awaitedFill(gen: Long, cursor: String): ThreadState? {
-    val asked = fillCursor == cursor && fillGen == gen
-    if (asked) fillCursor = null
-    val state = subscription.state
-    if (!asked || state == null || gen != subscription.baseGen || state.timeline.olderCursor != cursor) {
-      report(StreamFault.StaleFill(cursor))
-      return null
+  private fun awaitedFill(ask: FillAsk): ThreadState? {
+    if (fill === ask) {
+      fill = null
+      val state = subscription.state
+      if (state != null && ask.session === subscription.confirmedSession && ask.gen == subscription.baseGen && state.timeline.olderCursor == ask.cursor) return state
+      if (state?.timeline?.olderLoad == LoadState.Loading) fillEnded(subscription.baseGen, state, LoadState.Idle)
     }
-    return state
+    report(StreamFault.StaleFill(ask.cursor))
+    return null
   }
 
   private fun fillLoaded(reply: ThreadMessage.FillLoaded) {
-    val state = awaitedFill(reply.gen, reply.cursor) ?: return
-    when (val merged = ThreadReducer.mergeHistory(state, reply.page, reply.cursor)) {
+    val state = awaitedFill(reply.ask) ?: return
+    when (val merged = ThreadReducer.mergeHistory(state, reply.page, reply.ask.cursor)) {
       is ThreadReduction.Applied -> {
-        val next = Residency.pinUnreplayable(merged.state, reply.page, reply.cursor)
-        if (subscription.amend(reply.gen, next, Changes.Amended)) measured(HeapCost.stateBytes(next))
+        val next = Residency.pinUnreplayable(merged.state, reply.page, reply.ask.cursor)
+        if (subscription.amend(reply.ask.gen, next, Changes.Amended)) measured(HeapCost.stateBytes(next))
       }
-      ThreadReduction.Unchanged -> fillEnded(reply.gen, state, LoadState.Idle)
+      ThreadReduction.Unchanged -> fillEnded(reply.ask.gen, state, LoadState.Idle)
       is ThreadReduction.Rejected -> {
         val reason = merged.reason
-        if (reason is Rejection.StaleFill) report(StreamFault.StaleFill(reply.cursor)) else report(StreamFault.Rejected(reason.toString(), reason.form))
-        fillEnded(reply.gen, state, LoadState.Failed(reason.toString()))
+        if (reason is Rejection.StaleFill) report(StreamFault.StaleFill(reply.ask.cursor)) else report(StreamFault.Rejected(reason.toString(), reason.form))
+        fillEnded(reply.ask.gen, state, LoadState.Failed(reason.toString()))
       }
     }
   }
 
   private fun fillFailed(reply: ThreadMessage.FillFailed) {
-    val state = awaitedFill(reply.gen, reply.cursor) ?: return
+    val state = awaitedFill(reply.ask) ?: return
     report(StreamFault.FillFailed(reply.reason))
     if (reply.form != null && parts.forms.fault(reply.form)) report(StreamFault.FormDisabled(reply.form))
-    fillEnded(reply.gen, state, LoadState.Failed(reply.reason))
+    fillEnded(reply.ask.gen, state, LoadState.Failed(reply.reason))
   }
 
   private fun fillEnded(gen: Long, state: ThreadState, load: LoadState) {

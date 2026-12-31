@@ -5,6 +5,10 @@ import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.RunStatus
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.AnswerValue
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.Departure
@@ -263,5 +267,43 @@ class ThreadIntentsTest {
     assertNull(ThreadIntents.command(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1), T1))
     assertEquals(shown, ThreadIntents.shown(ThreadIntent.Dismiss(rq1, shown)))
     assertNull(ThreadIntents.shown(ThreadIntent.Stop(r1)))
+  }
+
+  @Test
+  fun consentToRestartForASkillNeverMovesToAnotherAttemptOfTheSameRun() {
+    val state = through(70)
+    val active = state.runs[r1.value]!!.copy(status = RunStatus.Running, activeAttemptId = "attempt-a")
+    val queued = active.copy(id = RunId("waiting"), status = RunStatus.Queued, activeAttemptId = null)
+    val held = state.copy(runs = state.runs.put(r1.value, active).put(queued.id.value, queued))
+    val send = ThreadIntent.SendQueued(queued.id, r1)
+    val plain = ThreadIntents.command(send, T1, held) as ControlCommand.SendQueued
+    assertEquals("attempt-a", plain.observedAttemptId)
+    assertNull(plain.restartForSkillAttemptId)
+    val consent = send.copy(restartForSkillAttemptId = plain.observedAttemptId)
+    val confirmed = ThreadIntents.command(consent, T1, held) as ControlCommand.SendQueued
+    val payload = CommandWire.control(confirmed, "confirmed")
+    assertEquals(confirmed, CommandWire.readControl(payload, "confirmed"))
+    assertNull(refusal(confirmed, null, held, Freshness.Current))
+    val replaced = held.copy(runs = held.runs.put(r1.value, active.copy(activeAttemptId = "attempt-b")))
+    assertEquals(Refusal.RunEnded, refusal(consent, replaced, Freshness.Current))
+    assertEquals(Refusal.RunEnded, refusal(confirmed, null, replaced, Freshness.Current))
+  }
+
+  @Test
+  fun aSelectionLimitSurvivesTheShownCardAndGatesBothTapAndReplay() {
+    val state = TypedFeed.inline(
+      """
+      {"runs":[{"id":"r1","ordinal":1,"status":"waiting","startedAt":0}],
+       "items":[{"id":"i1","runId":"r1","type":"user_input_request","status":"waiting","requestId":"rq1",
+         "questions":[{"id":"q","header":"H","question":"Which?","options":[{"label":"A","description":null},{"label":"B","description":null}],"multiSelect":true,"maxSelections":1}]}],
+       "runtimeRequests":[{"id":"rq1","kind":"user_input","status":"pending","responseCapability":{"type":"live","providerSessionId":"ps1"},"createdAt":1}]}
+      """,
+    )
+    val shown = assertNotNull(RequestShown.of(state, rq1))
+    val restored = ModelBlobs.shown.decode(ModelBlobs.shown.encode(shown))
+    val tooMany = mapOf("q" to AnswerValue.Multi(listOf("A", "B")))
+    assertEquals(Refusal.NotAnswerable, refusal(ThreadIntent.Answer(rq1, shown, tooMany), state, Freshness.Current))
+    assertEquals(Refusal.NotAnswerable, refusal(ControlCommand.Answer(T1, rq1, tooMany), restored, state, Freshness.Current))
+    assertNull(refusal(ControlCommand.Answer(T1, rq1, mapOf("q" to AnswerValue.Multi(listOf("A")))), restored, state, Freshness.Current))
   }
 }

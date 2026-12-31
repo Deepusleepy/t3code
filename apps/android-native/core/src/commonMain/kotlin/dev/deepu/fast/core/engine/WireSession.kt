@@ -64,7 +64,7 @@ private constructor(
   private val ackWindow: Int,
   private val configMemory: ConfigMemory?,
 ) : SessionPort, WireListener {
-  private class Stream(val id: String, val sink: StreamSink, @Volatile var heardAtMs: Long) {
+  private class Stream(val id: String, val sink: StreamSink, @Volatile var heardAtMs: Long, val immediateAck: Boolean = false) {
     val ackFrame = RpcFrames.ack(id)
     val received = AtomicInt(0)
     @Volatile var caughtUp = false
@@ -89,8 +89,6 @@ private constructor(
   private var configWatch: Job? = null
 
   @Volatile private var refusedWith: Int? = null
-  @Volatile private var configStream: String? = null
-  @Volatile private var lateWindow: Job? = null
   @Volatile private var unclaimed: Job? = null
   private var parts: StringBuilder? = null
   private var arriving: Stream? = null
@@ -222,7 +220,7 @@ private constructor(
     internal fun readConfig(r: JsonReader): ServerInfo {
       r.peek()
       val start = r.pos
-      val config = runCatching { HostConfig.read(r) }
+      val config = runCatching { HostConfig.read(r.poolStrings()) }
       r.pos = start
       return readServerInfo(r).also { it.config = config }
     }
@@ -282,7 +280,6 @@ private constructor(
     val memory = configMemory
     val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId && it.cache.reader == memory.appBuild }
     val id = nextId()
-    configStream = id
     put(streams, id, Stream(id, ConfigSink(id, offered), nowMs()).also { it.caughtUp = true })
     val sent = !loss.isCompleted && socketRef?.send(RpcFrames.request(id, SubscribeWire.CONFIG_STREAM, SubscribeWire.config(offered?.cache?.digest))) == true
     if (!sent && take(streams, id) != null) failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
@@ -292,43 +289,39 @@ private constructor(
     private var first: ServerInfo? = null
 
     override fun chunk(text: String, start: Int, end: Int) {
-      val known = first
-      if (known == null) {
-        val info =
-          try {
-            readConfigEvent(text, start, end, offered) ?: run {
+      try {
+        val r = JsonReader(text, start, end)
+        r.beginArray()
+        while (r.nextElement()) {
+          val known = first
+          val info = readConfigEvent(r, text, offered, known)
+          if (known == null) {
+            if (info == null) {
               stopConfigStream(id)
               startLegacyConfig()
               return
             }
-          } catch (fault: RuntimeException) {
-            stopConfigStream(id)
-            failConfig(fault)
-            return
+            if (!settle(info)) {
+              stopConfigStream(id)
+              return
+            }
+            first = info
+          } else if (info != null && info.environmentId == known.environmentId) {
+            later.trySend(info)
           }
-        if (!settle(info)) {
-          stopConfigStream(id)
-          return
         }
-        first = info
-        lateWindow = scope.launch {
-          delay(LATE_DISCOVERY_MS)
-          stopConfigStream(id)
-        }
-      } else {
-        val update =
-          try {
-            readConfigEvent(text, start, end, null)
-          } catch (_: RuntimeException) {
-            null
-          }
-        if (update != null && !update.unchanged && update.environmentId == known.environmentId) later.trySend(update)
+        if (first == null) throw WireFault("empty server config chunk")
+      } catch (failure: RuntimeException) {
+        stopConfigStream(id)
+        if (first == null) failConfig(failure) else abandon()
+        return
       }
       streams.load()[id]?.let(::acknowledge)
     }
 
     override fun ended(end: StreamEnd) {
       if (first != null) {
+        if (end is StreamEnd.Refused && end.kind == RefusalKind.Forbidden) abandon()
         later.close()
         return
       }
@@ -450,17 +443,18 @@ private constructor(
   }
 
   /** The info one config event carries, or null for an event that carries none. */
-  private fun readConfigEvent(text: String, start: Int, end: Int, offered: HeldConfig?): ServerInfo? {
-    val r = JsonReader(text, start, end)
-    r.beginArray()
-    if (!r.nextElement()) throw WireFault("empty server config chunk")
+  private fun readConfigEvent(r: JsonReader, text: String, offered: HeldConfig?, known: ServerInfo?): ServerInfo? {
     if (!r.isObject()) throw WireFault("server config event is not an object")
     var type: String? = null
     var configStart = -1
     var configEnd = -1
+    var payload: String? = null
+    var stamps: String? = null
     r.readMembers(ConfigEventKeys) { key ->
       when (key) {
         ConfigEventKeys.type -> type = r.stringOrSkipped()
+        ConfigEventKeys.payload -> payload = r.readRaw()
+        ConfigEventKeys.stamps -> stamps = r.readRaw()
         ConfigEventKeys.config -> {
           r.peek()
           configStart = r.pos
@@ -472,22 +466,32 @@ private constructor(
     return when (type) {
       "snapshotUnchanged" -> {
         if (offered == null) return null
-        offered.cache.toUnchangedInfo(offered.facts)
+        offered.cache.toUnchangedInfo(offered.facts).also { it.stamps = stamps?.let(ConfigDelta::stamps) }
       }
       "snapshot", "compactSnapshot" -> {
         if (configStart < 0 || configEnd < configStart) throw WireFault("server config event missing config")
-        r.reset(text, configStart, configEnd)
+        val next = r.pos
+        r.pos = configStart
         readConfig(r).also { info ->
+          r.pos = next
           if (configMemory != null && info.config?.isSuccess == true) info.digest = ConfigDigest.ofConfigJson(text, configStart, configEnd, compact = type == "compactSnapshot")
         }
       }
-      else -> throw WireFault("unexpected server config event")
+      "providerStatuses", "providerStatusDeltas", "settingsUpdated", "settingsPatched", "discoveryUpdated", "checkStampsUpdated" -> {
+        if (known == null) return null
+        val delta = ConfigDelta(checkNotNull(type), payload ?: throw WireFault("missing config update"))
+        known.copy().also {
+          it.environmentId = known.environmentId
+          it.delta = delta
+        }
+      }
+      else -> null
     }
   }
 
   override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
     takeOver(tag, payload, sink)?.let { return it }
-    val stream = Stream(nextId(), sink, nowMs())
+    val stream = Stream(nextId(), sink, nowMs(), immediateAck = tag == "terminal.attach" || tag == "terminal.observe")
     put(streams, stream.id, stream)
     val sent = !loss.isCompleted && socketRef?.send(RpcFrames.request(stream.id, tag, payload)) == true
     if (!sent && take(streams, stream.id) != null) sink.ended(StreamEnd.Lost)
@@ -495,7 +499,7 @@ private constructor(
   }
 
   private fun acknowledge(stream: Stream) {
-    if ((ackWindow == 1 || stream.received.incrementAndFetch() % ackWindow == 0) && !loss.isCompleted) socketRef?.send(stream.ackFrame)
+    if ((stream.immediateAck || ackWindow == 1 || stream.received.incrementAndFetch() % ackWindow == 0) && !loss.isCompleted) socketRef?.send(stream.ackFrame)
   }
 
   private inner class Handle(private val stream: Stream) : StreamHandle {
@@ -686,7 +690,6 @@ private constructor(
     probe.exchange(null)?.complete(false)
     val lost = ConnectionLost(SessionEnd.Closed(TransportUnreachable(reason.reason), null))
     if (!config.isCompleted) config.completeExceptionally(lost)
-    lateWindow?.cancel()
     unclaimed?.cancel()
     ahead.store(emptyMap())
     later.close()
@@ -732,6 +735,8 @@ private object ServerCapKeys : KeyTable("capabilities") {
 private object ConfigEventKeys : KeyTable("serverConfigEvent") {
   val type = key("type")
   val config = key("config")
+  val payload = key("payload")
+  val stamps = key("providerCheckStamps")
 }
 
 private fun ExitResult.Failure.isUnknownMethod(): Boolean = causes.any { it is FailureCause.Die && UNKNOWN_REQUEST_TAG in it.defect }
@@ -739,8 +744,6 @@ private fun ExitResult.Failure.isUnknownMethod(): Boolean = causes.any { it is F
 // Effect's RpcServer dies with this defect for a method the host does not have.
 private const val UNKNOWN_REQUEST_TAG = "Unknown request tag"
 
-// Upstream caps late discovery at its 3 s Tailscale probe (DirectEndpoints.TAILSCALE_ENDPOINT_TIMEOUT).
-private const val LATE_DISCOVERY_MS = 4_000L
 
 private const val FORBIDDEN = "EnvironmentAuthorizationError"
 private const val PROJECTION = "OrchestrationV2GetThreadProjectionError"

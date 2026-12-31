@@ -7,6 +7,8 @@ package dev.deepu.fast.core.present
 sealed interface FeedLabel {
   data class Said(val text: String) : FeedLabel
 
+  data class StoppedBeforeApproval(val tool: String?) : FeedLabel
+
   /** Reasoning with no line to show: still thinking when [live], else [count] finished thoughts in one row. */
   data class Thought(val live: Boolean, val count: Int) : FeedLabel
 

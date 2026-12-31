@@ -190,6 +190,7 @@ internal class RequestCards(private val grant: Grant = Grant()) {
           },
         multiple = question.multiSelect,
         minSelections = question.minSelections,
+        maxSelections = question.maxSelections,
         allowsCustom = question.allowCustomAnswer,
         initial = question.initialAnswer?.let(AnswerValue::Single),
         choices = question.options.map { QuestionChoice(valueOf(it), it.label, it.description) },

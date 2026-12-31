@@ -197,7 +197,7 @@ class UserStoreTest {
     val owner = storage.pair("e1").owner
     val long = "é\u0000🙂".repeat(500_000)
     storage.user.saveFactsAndConfigCache(owner, long, long)
-    storage.user.keepThreadAction("a1", env, Blob.adopt(long.encodeToByteArray()))
+    storage.user.keepThreadAction("a1", owner, Blob.adopt(long.encodeToByteArray()))
     for (text in listOf("short", long)) {
       storage.user.saveLaunchDraft(StoredLaunchDraft(text.take(5), null, null, false, null, null, null, null, null, null, text, "t", "c", "m", text, needsHost = false, tried = false, thrown = false, touchedAtMs = 1))
     }
@@ -329,5 +329,21 @@ class UserStoreTest {
     storage.close()
     assertFails { storage.user.registrations() }
     assertFails { storage.user.registration(EnvironmentId("e1")) }
+  }
+
+  @Test
+  fun reopeningTheCurrentSchemaRestoresWalAfterAFileCopy() = runTest {
+    val temp = TempStorage()
+    val driver = BundledSQLiteDriver()
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    UserStore.open(driver, temp.paths.user, dispatcher).first.close()
+    withConnection(temp.paths.user) { it.execSQL("PRAGMA journal_mode=DELETE") }
+    UserStore.open(driver, temp.paths.user, dispatcher).first.close()
+    withConnection(temp.paths.user) { db ->
+      db.prepare("PRAGMA journal_mode").use {
+        assertTrue(it.step())
+        assertEquals("wal", it.getText(0))
+      }
+    }
   }
 }

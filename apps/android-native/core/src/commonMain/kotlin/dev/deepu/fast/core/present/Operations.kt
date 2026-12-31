@@ -17,7 +17,12 @@ internal object Operations {
     if (status == ReceiptStatus.Echoed) return null
     return when (val kind = receipt.kind) {
       is OperationKind.Message -> if (receipt.armed) model(receipt, ActionKind.Send, OperationPhase.Waiting, retry = false, discard = true) else message(receipt, status)
-      is OperationKind.Control -> control(receipt, kind, status, outcome)
+      is OperationKind.Control -> {
+        val model = control(receipt, kind, status, outcome)
+        val code = (status as? ReceiptStatus.Rejected)?.code ?: return model
+        val skill = if (code == dev.deepu.fast.core.outbox.SKILL_REQUIRES_NEW_TURN) kind.command as? ControlCommand.SendQueued else null
+        model.copy(rejectionCode = code, skill = skill?.copy(restartForSkillAttemptId = null))
+      }
       OperationKind.UnreadableControl -> model(receipt, ActionKind.Unreadable, OperationPhase.Held, retry = false, discard = true)
     }
   }

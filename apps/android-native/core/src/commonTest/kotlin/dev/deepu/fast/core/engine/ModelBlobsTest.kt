@@ -190,6 +190,7 @@ class ModelBlobsTest {
         latestRunCompletedAt = at(5),
         latestRunCompletedAtKnown = false,
         latestRunQuiet = true,
+        movedFrom = dev.deepu.fast.core.domain.ThreadReference(ThreadId("old"), EnvironmentId("peer"), null),
         lastResultAt = at(12),
         latestRunPermissionDenied = true,
         activityRunStartedAt = at(6),
@@ -235,7 +236,7 @@ class ModelBlobsTest {
       listOf(
         "ShellState" to 5,
         "Project" to 9,
-        "ThreadSummary" to 53,
+        "ThreadSummary" to 54,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },
@@ -263,7 +264,7 @@ class ModelBlobsTest {
   fun theBasisComesBackTheSameAndNamesEveryFormItWasAskedIn() {
     for (stream in OptInStream.entries) {
       val all = OptInSet.shipped(stream)
-      val basis = CacheBasis(Owner(EnvironmentId("e1"), 3), "0.9.0", 31, all, 4, 1_234_567)
+      val basis = CacheBasis(Owner(EnvironmentId("e1"), 3), "0.9.0", 31, all, 4, 1_234_567, "log-1")
       assertEquals(basis, ModelBlobs.basis.decode(ModelBlobs.basis.encode(basis)))
       val without = basis.copy(migration = null, representation = OptIn.entries.filter { it.stream == stream }.fold(all) { set, flag -> OptInSet(set.bits and flag.bit.inv()) })
       assertEquals(without, ModelBlobs.basis.decode(ModelBlobs.basis.encode(without)))

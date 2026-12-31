@@ -10,6 +10,7 @@ import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadListSection
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -241,5 +242,64 @@ class ThreadActionsTest {
     assertNull(rig.core.actions.value.of(id))
     assertNull(rig.row(ref))
     assertEquals(listOf("thread.delete"), rig.sent())
+  }
+
+  @Test
+  fun onlyForgettingTheHostDiscardsAnActionWaitingToBeSaved() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.registry.holding = true
+    assertNotNull(rig.core.perform(ref, ThreadCommand.Archive))
+    rig.registry.holding = false
+    assertEquals(ForgetResult.Forgotten, rig.core.forget(env))
+    rig.pair()
+    rig.pass(1_000)
+    rig.registry.release()
+    rig.settle()
+    rig.pass(1_000)
+    rig.restart()
+    rig.pass(1_000)
+    assertEquals(emptyList(), rig.sent())
+    assertTrue(rig.core.actions.value.actions.isEmpty())
+    assertNotNull(rig.row(ref))
+
+    rig.offline()
+    rig.registry.holding = true
+    assertNotNull(rig.core.perform(ref, ThreadCommand.Settle))
+    rig.registry.holding = false
+    rig.pair()
+    rig.registry.release()
+    rig.settle()
+    rig.restart()
+    rig.host.refuseUpgrades = null
+    rig.pass(5_000)
+    assertEquals(listOf("thread.settle"), rig.sent())
+    assertEquals(ThreadListSection.Settled, rig.section(ref))
+    assertTrue(rig.core.actions.value.actions.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun undoWaitingForDiskCannotRestoreAnOfflineSettleAfterResetAndPair() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.offline()
+    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Settle))
+    rig.settle()
+    assertEquals(ThreadListSection.Settled, rig.section(ref))
+    rig.registry.holding = true
+    rig.core.undo(id)
+    rig.registry.holding = false
+    rig.core.reset()
+    rig.pair()
+    rig.registry.release()
+    rig.settle()
+    rig.host.refuseUpgrades = null
+    rig.pass(5_000)
+    assertEquals(emptyList(), rig.sent())
+    assertTrue(rig.core.actions.value.actions.isEmpty())
+    assertNull(rig.core.actions.value.done)
+    assertEquals(ThreadListSection.Active, rig.section(ref))
+    rig.assertQuiet()
   }
 }

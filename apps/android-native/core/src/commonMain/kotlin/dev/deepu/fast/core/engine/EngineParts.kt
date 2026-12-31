@@ -126,6 +126,8 @@ internal sealed interface EngineMessage {
 
   class BaseUnusable(val thread: ThreadId) : EngineMessage
 
+  class Deleted(val thread: ThreadId) : EngineMessage
+
   class Forbidden(val thread: ThreadId) : EngineMessage
 
   class Hurry(val owner: ThreadOwner) : EngineMessage

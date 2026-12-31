@@ -76,7 +76,7 @@ class FutureVariantTest {
     assertEquals(case.upstream.mapNotNull { (it["sequence"] as? JsonPrimitive)?.longOrNull }, emitted.mapNotNull(::sequenceOf), "emitted sequences, fault ${fault?.message}")
     assertNull(fault, fault?.message)
     assertEquals(2, emitted.size)
-    assertEquals(ThreadStreamValue.Synchronized, emitted.last())
+    assertEquals(ThreadStreamValue.Synchronized(), emitted.last())
     val value = emitted.first()
     val next = window.reduced(value)
     assertEquals(Seq(91), next.cursor)

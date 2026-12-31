@@ -304,6 +304,7 @@ data class EvidenceRef(
   val running: Boolean,
   internal val local: RawJson? = null,
   internal val source: ThreadId? = null,
+  val outputExpired: Boolean = false,
 ) {
   val revision: String
     get() = if (running) LIVE else if (updatedAtMs < 0) SETTLED else isoInstant(updatedAtMs)

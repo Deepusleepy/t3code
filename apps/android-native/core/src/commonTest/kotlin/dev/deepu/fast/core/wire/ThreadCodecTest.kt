@@ -59,7 +59,7 @@ class ThreadCodecTest {
     assertEquals(bounded.cursor, bounded.detailsRevision)
     assertIs<ThreadStreamValue.Snapshot>(threadValues("detail/snapshot-full-empty").single())
     assertEquals(4, threadValues("detail/delta-variants").size)
-    assertEquals(ThreadStreamValue.Synchronized, threadValues("detail/delta-variants").last())
+    assertEquals(ThreadStreamValue.Synchronized(), threadValues("detail/delta-variants").last())
     val stream = Golden.json("detail/trace-stream").getValue("chunks") as JsonArray
     assertEquals(listOf(1, 3, 2, 2), stream.map { chunk -> ThreadStreamCodec(dev.deepu.fast.core.testing.T1).chunkValues(chunk.toString()).size })
     val escaped = threadValues("framing/chunk-escaped-text").map { assertIs<ThreadStreamValue.TextDelta>(it) }

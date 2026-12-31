@@ -140,7 +140,7 @@ class StreamFaultTest {
       val fresh = event("events/A-run.created").replacing("sequence", value = 92L).replacing("event", "payload", "id", value = "r92")
       val next = codec.chunkValues("""{"_tag":"Chunk","requestId":"20","values":[$fresh,$MARKER]}""")
       assertEquals(listOf(92L), next.filterIsInstance<ThreadStreamValue.Event>().map { it.sequence.value })
-      assertEquals(ThreadStreamValue.Synchronized, next.last())
+      assertEquals(ThreadStreamValue.Synchronized(), next.last())
       val after = next.fold(afterGood) { state, value -> state.reduced(value) }
       assertEquals(Seq(92), after.cursor)
       assertTrue(after.runs["r91"] != null && after.runs["r92"] != null)
@@ -164,7 +164,7 @@ class StreamFaultTest {
     val split = ThreadStreamCodec(T1)
     val first = split.chunkValues("""{"_tag":"Chunk","requestId":"20","values":[${values[1]}]}""")
     val second = split.chunkValues("""{"_tag":"Chunk","requestId":"20","values":[$MARKER]}""")
-    assertEquals(listOf(decodeThread(values[1].toString()), ThreadStreamValue.Synchronized), first + second)
+    assertEquals(listOf(decodeThread(values[1].toString()), ThreadStreamValue.Synchronized()), first + second)
   }
 
   @Test
