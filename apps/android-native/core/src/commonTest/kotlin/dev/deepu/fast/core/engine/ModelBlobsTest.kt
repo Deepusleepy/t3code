@@ -209,6 +209,7 @@ class ModelBlobsTest {
         backgroundTaskHolds = true,
         backgroundTaskNeedsUserAt = at(21),
         latestUserAuthoredMessageAt = at(23),
+        limitRecovery = """{"status":"waiting"}""",
         pullRequests = """[{"number":1}]""",
         itemCount = 41,
         createdAt = at(9),
@@ -241,7 +242,7 @@ class ModelBlobsTest {
       listOf(
         "ShellState" to 5,
         "Project" to 9,
-        "ThreadSummary" to 56,
+        "ThreadSummary" to 57,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },

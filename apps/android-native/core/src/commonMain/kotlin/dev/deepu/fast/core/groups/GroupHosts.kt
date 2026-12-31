@@ -19,7 +19,7 @@ fun interface GroupHosts {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 fun T3Core.groupAccess(): GroupHosts {
-  val registry = this as? Registry ?: return GroupHosts { GroupAccess.Offline }
+  val registry = runtime as? Registry ?: return GroupHosts { GroupAccess.Offline }
   val engines = registry.engines.associateBy { it.owner.env }
   return object : GroupHosts {
     override fun generations(target: GroupTarget) = registry.engines.associate { it.owner.env.value to it.owner.gen }

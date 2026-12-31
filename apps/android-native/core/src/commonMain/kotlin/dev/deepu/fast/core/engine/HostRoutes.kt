@@ -181,6 +181,15 @@ internal class HostRoutes(
     }
   }
 
+  fun activeHttp(session: SessionPort): Pair<Origin, dev.deepu.fast.core.net.HttpTransport>? {
+    val winner = held.load()?.takeIf { it.session === session } ?: return null
+    return winner.origin to dev.deepu.fast.core.net.HttpTransport { request ->
+      check(held.load() === winner && !session.ended.isCompleted)
+      require(request.url.startsWith(winner.origin.value + "/"))
+      winner.verified.execute(request).also { check(held.load() === winner && !session.ended.isCompleted) }
+    }
+  }
+
   suspend fun diff(request: PullRequestDiffRequest): String {
     val winner = checkNotNull(held.load())
     val response = winner.verified.execute(request.post(winner.origin).copy(maxResponseBytes = MAX_REPLY.toLong()))

@@ -72,6 +72,9 @@ internal class TabLayoutPrefs {
 internal fun rememberTabLayoutPrefs(): TabLayoutPrefs {
   val context = LocalContext.current.applicationContext
   val prefs = remember(context) { TabLayoutPrefs() }
-  LaunchedEffect(prefs) { prefs.load(context) }
+  LaunchedEffect(prefs) {
+    (context as? dev.deepu.fast.app.FastApp)?.firstFrame?.await()
+    prefs.load(context)
+  }
   return prefs
 }

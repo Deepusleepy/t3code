@@ -2,6 +2,9 @@ package dev.deepu.fast.core.engine.blob
 
 import dev.deepu.fast.core.domain.decodeOptions
 import dev.deepu.fast.core.domain.encodeOptions
+import dev.deepu.fast.core.sidechat.SecretField
+import dev.deepu.fast.core.sidechat.SecretRequest
+import dev.deepu.fast.core.sidechat.SecretStatus
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
@@ -107,6 +110,7 @@ internal object StoredCodes {
   val assistantPhase = codes(AssistantPhase.Commentary, AssistantPhase.PartialAnswer, AssistantPhase.FinalAnswer, AssistantPhase.Unknown)
   val noticeLevel = codes(NoticeLevel.Info, NoticeLevel.Warning, NoticeLevel.Error, NoticeLevel.Unknown)
   val backgroundKind = codes(BackgroundKind.Command, BackgroundKind.Monitor, BackgroundKind.Subagent, BackgroundKind.Task, BackgroundKind.PullRequestWatch)
+  val secretStatus = codes(SecretStatus.Pending, SecretStatus.Saved, SecretStatus.Declined, SecretStatus.Cancelled)
   val visibility = codes(Visibility.Local, Visibility.Inherited, Visibility.Synthetic, Visibility.Unknown)
 }
 
@@ -773,6 +777,25 @@ internal object ThreadBlob {
         begin(out, SECRET_REQUEST, item)
         out.str(item.label)
         out.str(item.reason)
+        out.bool(item.request != null)
+        item.request?.let { request ->
+          out.id(request.threadId.value)
+          out.code(StoredCodes.secretStatus, request.status)
+          out.code(StoredCodes.visibility, request.visibility)
+          out.bool(request.file)
+          out.opt(request.url)
+          out.opt(request.placeholder)
+          out.bool(request.fields != null)
+          request.fields?.let { fields ->
+            out.list(fields) {
+              out.str(it.name)
+              out.str(it.label)
+              out.opt(it.placeholder)
+              out.bool(it.secret)
+              out.bool(it.optional)
+            }
+          }
+        }
       }
       is TurnItem.LinkRequest -> {
         begin(out, LINK_REQUEST, item)
@@ -894,7 +917,16 @@ internal object ThreadBlob {
       HANDOFF -> TurnItem.Handoff(header, input.opt())
       FORK -> TurnItem.Fork(header, ThreadId(input.id()))
       THREAD_CREATED -> TurnItem.ThreadCreated(header, ThreadId(input.id()))
-      SECRET_REQUEST -> TurnItem.SecretRequest(header, input.str(), input.str())
+      SECRET_REQUEST -> {
+        val label = input.str()
+        val reason = input.str()
+        val request = if (!input.bool()) null else SecretRequest(
+          ThreadId(input.id()), header.id, label.trim(), reason, input.code(StoredCodes.secretStatus),
+          input.code(StoredCodes.visibility), input.bool(), input.opt(), input.opt(),
+          if (!input.bool()) null else input.list { SecretField(input.str(), input.str(), input.opt(), input.bool(), input.bool()) },
+        )
+        TurnItem.SecretRequest(header, label, reason, request)
+      }
       LINK_REQUEST -> TurnItem.LinkRequest(header, input.str())
       FEEDBACK_REQUEST -> TurnItem.FeedbackRequest(header, input.str())
       HANDOFF_REQUEST -> TurnItem.HandoffRequest(header, input.opt())

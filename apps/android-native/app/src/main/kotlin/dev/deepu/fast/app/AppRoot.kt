@@ -1,5 +1,10 @@
 package dev.deepu.fast.app
 
+import dev.deepu.fast.app.palette.*
+import dev.deepu.fast.app.palette.PaletteEntry.Command
+import dev.deepu.fast.app.nav.AdminPage
+import dev.deepu.fast.app.settings.AdminDestination
+import dev.deepu.fast.app.theme.ThemeMode
 import android.graphics.drawable.ColorDrawable
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -193,7 +198,7 @@ private fun RootContent(
   val initial = remember { launches.value }
   val startThread = remember { if (initial.pairingUrl == null) AwaitedThread.of(initial)?.destination(core.environments.value) else null }
   val initialHandled = remember {
-    if (startThread != null || (initial.pairingUrl == null && AwaitedThread.of(initial) == null)) initial.seq else NO_LAUNCH_HANDLED
+    if (startThread != null || (!initial.newChat && initial.pairingUrl == null && AwaitedThread.of(initial) == null)) initial.seq else NO_LAUNCH_HANDLED
   }
   var handled by rememberSaveable { mutableLongStateOf(initialHandled) }
   val stack =
@@ -308,7 +313,16 @@ private fun RootContent(
       if (request.seq <= handled) return@collect
       handled = request.seq
       val pairingUrl = request.pairingUrl
-      if (pairingUrl != null) {
+      if (request.newChat) {
+        awaited = null
+        pendingSend = null
+        val draft = UUID.randomUUID().toString()
+        if (core.environments.value.isNotEmpty()) write(draft, true)
+        else {
+          draftAfterPair = draft
+          if (stack.top !is Route.Pair) openPairing("")
+        }
+      } else if (pairingUrl != null) {
         val readable = pairings.offer(pairingUrl, Pairings.Source.Link)
         val top = stack.top
         if (top !is Route.Pair) stack.push { id -> Route.Pair(id, (top as? Route.HostNotPaired)?.thread) }
@@ -349,6 +363,27 @@ private fun RootContent(
       if (thread != null) openLink(thread, pendingAwaited.autoSend) else if (missing != null && (stack.top as? Route.HostNotPaired)?.thread != missing) stack.push { id -> Route.HostNotPaired(id, missing) }
     }
   }
+  val tabs = rememberTabLayoutPrefs()
+  var editingTabs by rememberSaveable { mutableStateOf(false) }
+  val dark = Fast.colors.isDark
+  fun showTab(tab: RootTab) {
+    while (stack.routes.size > 1) pop()
+    val home = stack.top as? Route.Home ?: return
+    stack.change(home.copy(tab = tab))
+  }
+  fun admin(page: AdminPage) = stack.push { Route.Admin(it, page) }
+  fun command(action: Command) {
+    when (action) {
+      Command.NewChat -> write(UUID.randomUUID().toString(), false)
+      Command.CustomizeTabs -> editingTabs = true
+      Command.Settings, Command.Appearance -> stack.push { Route.Settings(it, action == Command.Appearance) }
+      Command.Connect -> stack.push { Route.Connect(it) }
+      Command.ToggleTheme -> preferences?.appearance?.let { it.set(it.state.value.copy(mode = if (dark) ThemeMode.Light else ThemeMode.Dark)) }
+      Command.Chats, Command.Inbox, Command.Pulls, Command.Usage, Command.Issues, Command.Schedules -> showTab(RootTab.valueOf(action.name))
+      Command.Workflows, Command.Access, Command.Mcp, Command.Providers, Command.Projects, Command.SourceControl -> admin(AdminPage.valueOf(action.name))
+      Command.SwitchHost -> showTab(RootTab.Chats)
+    }
+  }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val currentHome = stack.top as? Route.Home
@@ -364,6 +399,7 @@ private fun RootContent(
   }
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
+    if (editingTabs) TabCustomizationSheet(true, tabs) { editingTabs = false }
     val writing = stack.top as? Route.NewThread
     val route = if (writing == null) stack.top else stack.routes.last { it !is Route.NewThread }
     var covered by remember(writing?.id) { mutableStateOf(writing?.full == true) }
@@ -385,6 +421,8 @@ private fun RootContent(
                 homeList,
                 onOpen = openThread,
                 tab = home.tab,
+                layout = tabs.layout,
+                onCommand = ::command,
                 selectedThread = stack.routes.lastOrNull { it is Route.Thread }?.within ?: home.selected,
                 onTab = { tab -> if (stack.top == home) stack.change(home.copy(tab = tab)) },
                 onSearchHit = { ref, anchor ->
@@ -424,6 +462,7 @@ private fun RootContent(
               onLeave = { leaveThread(route.ref) },
               onPush = stack::push,
               onOpenThread = openThread,
+              onSideChat = ::openLink,
             )
           is Route.Home, is Route.NewThread -> Unit
           is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
@@ -431,6 +470,7 @@ private fun RootContent(
           is Route.Archived -> ArchivedScreen(core, onBack = pop)
           is Route.Connect -> ConnectDestination(core, pop)
           is Route.Terminal -> TerminalDestination(core, route, pop)
+          is Route.Admin -> AdminDestination(core, route.page, pop)
           is Route.Settings ->
             SettingsScreen(
               core,
@@ -438,6 +478,11 @@ private fun RootContent(
               onOpenHost = { environment -> stack.push { id -> Route.Host(id, environment) } },
               onPair = { openPairing("") },
               appearancePrefs = preferences?.appearance,
+              initialAppearance = route.appearance,
+              onCustomize = { editingTabs = true },
+              onAdmin = ::admin,
+              onTab = ::showTab,
+              layout = tabs.layout,
               notificationPrefs = preferences?.notifications,
               loadingPreferences = preferences == null,
               onReset = reset,

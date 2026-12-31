@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.newthread
 
+import dev.deepu.fast.app.commands.Suggestions
+import dev.deepu.fast.core.commands.draftCommands
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -245,7 +247,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
-  NewThreadContent(model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) { choosing = true }
+  NewThreadContent(core, model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) { choosing = true }
   if (choosing && !requireChoice && host != null && !model.locked && !model.phase.holdsDraft) {
     val project = (model.project as? ProjectPick.Existing)?.id
     ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
@@ -295,6 +297,7 @@ private class Growth(full: Boolean) {
 
 @Composable
 private fun NewThreadContent(
+  core: T3Core,
   model: NewThreadModel,
   field: TextFieldState,
   handle: NewThreadHandle,
@@ -347,6 +350,14 @@ private fun NewThreadContent(
           modifier = Modifier.weight(1f).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.screen),
         )
       }
+      if (enabled) Suggestions(field, {
+        val root = model.projects.find { it.pick == model.project }?.path
+        val instance = model.model?.instanceId
+        val host = model.host
+        remember(core, root, instance, host, model.hosts) {
+          if (root != null && instance != null && host != null) core.draftCommands(host, root, instance) else null
+        }
+      }, onPicker)
       NewThreadComposer(model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard, enqueue)
     }
   }

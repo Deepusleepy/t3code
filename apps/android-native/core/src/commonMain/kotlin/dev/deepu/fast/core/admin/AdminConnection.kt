@@ -21,7 +21,7 @@ interface AdminConnection {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 fun T3Core.adminStore(scope: CoroutineScope): AdminStore {
-  val registry = this as Registry
+  val registry = runtime as Registry
   val hosts = environments.flatMapLatest { environments ->
     val engines = registry.engines.associateBy { it.owner.env }
     val sources = environments.mapNotNull { env ->

@@ -411,6 +411,8 @@ internal class LineageRead(private val parent: ThreadId?, private val root: Thre
 }
 
 internal class RecordReader(val reader: JsonReader, val pool: StringPool, private val ids: Array<String?>?) {
+  fun withReader(source: JsonReader) = RecordReader(source, pool, ids)
+
   var ownerOfLastRecord: String? = null
 
   fun missing(what: String): Nothing = throw WireFault("missing $what")

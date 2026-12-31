@@ -995,13 +995,19 @@ internal class TurnItemReader(private val records: RecordReader) {
   private fun secretRequest(): TurnItem {
     var label = ""
     var reason = ""
+    val start = reader.pos
     readVariant(SecretRequestFields) { key ->
       when (key) {
         SecretRequestFields.label -> label = reader.readString()
         SecretRequestFields.reason -> reason = reader.readString()
       }
     }
-    return TurnItem.SecretRequest(header.build(), label, reason)
+    val request = runCatching {
+      val source = JsonReader(reader.text.substring(start, reader.pos))
+      val compact = records.withReader(source)
+      dev.deepu.fast.core.sidechat.decodeSecretRequest(source, dev.deepu.fast.core.domain.Visibility.Local) { compact.id() }
+    }.getOrNull()
+    return TurnItem.SecretRequest(header.build(), label, reason, request)
   }
 
   private fun linkRequest(): TurnItem {

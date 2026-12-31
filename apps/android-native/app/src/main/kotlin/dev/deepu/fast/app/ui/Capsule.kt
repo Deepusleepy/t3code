@@ -148,7 +148,7 @@ fun StopNote(stop: StopControl?, forceStop: ForceStopOffer, modifier: Modifier =
 fun StopControl.failed(): Boolean = operation?.canRetry == true
 
 @Composable
-fun RunningSheet(stop: StopControl?, running: List<RunningWork>, threadOf: (RunningWork) -> ThreadRef?, warm: WarmHandles, onOpenThread: (ThreadRef) -> Unit, onStop: (StopControl) -> Unit, onClose: () -> Unit) {
+fun RunningSheet(stop: StopControl?, running: List<RunningWork>, threadOf: (RunningWork) -> ThreadRef?, warm: WarmHandles, onOpenThread: (ThreadRef) -> Unit, onStop: (StopControl) -> Unit, onClose: () -> Unit, stopAgent: (RunningWork) -> (() -> Unit)? = { null }) {
   val shown = worthSaying(running)
   Sheet(onClose) {
     val theme = Fast.theme
@@ -170,6 +170,7 @@ fun RunningSheet(stop: StopControl?, running: List<RunningWork>, threadOf: (Runn
           val since = work.startedAtEpochMs
           if (work.needsUser) Txt("Needs you", theme.type.footnoteMedium, colors.warningForeground, maxLines = 1)
           else if (since != null) Txt(Format.elapsed(since, LocalTicker.current.now.value), theme.type.labelTnum, colors.foregroundMuted, maxLines = 1)
+          if (work.kind == RunningKind.Subagent) stopAgent(work)?.let { FastButton("Stop agent", ButtonTone.Secondary, it) }
           if (thread != null) Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
         }
       }

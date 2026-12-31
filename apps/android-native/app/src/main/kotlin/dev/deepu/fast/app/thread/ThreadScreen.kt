@@ -1,5 +1,18 @@
 package dev.deepu.fast.app.thread
 
+import dev.deepu.fast.app.commands.Suggestions
+import dev.deepu.fast.core.commands.commandSource
+import dev.deepu.fast.app.sidechat.*
+import dev.deepu.fast.core.sidechat.conversation
+import dev.deepu.fast.app.speech.reader
+import dev.deepu.fast.app.speech.ReadAloudControl
+import dev.deepu.fast.app.groups.GroupDestination
+import dev.deepu.fast.app.handoff.HandoffSheet
+import dev.deepu.fast.app.settings.AccessDestination
+import dev.deepu.fast.app.git.GitSheet
+import dev.deepu.fast.core.git.git
+import dev.deepu.fast.app.nav.ThreadAnchor
+import java.util.UUID
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -159,6 +172,7 @@ fun ThreadScreen(
   onOpenThread: (ThreadRef) -> Unit,
   onPush: ((id: String) -> Route) -> Unit,
   onAnchorConsumed: () -> Unit = {},
+  onSideChat: (ThreadRef, String) -> Unit = { ref, question -> core.addToDraft(ref, question); onOpenThread(ref) },
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
@@ -182,8 +196,12 @@ fun ThreadScreen(
   var menu by remember(handle) { mutableStateOf<MenuStep?>(null) }
   var details by remember(handle) { mutableStateOf(false) }
   var showsRunning by remember(handle) { mutableStateOf(false) }
+  var tool by remember(handle) { mutableStateOf<ThreadTool?>(null) }
+  val scope = rememberCoroutineScope()
+  val live = remember(core, handle, model.confirmedSession) { model.confirmedSession?.let { core.conversation(route.ref, it) } }
+  val speaker = reader(core, route.ref)
   val actions =
-    remember(handle) {
+    remember(handle, speaker) {
       TranscriptActions(
         onToggle = expanded::toggle,
         onToggleFold = foldToggled::toggle,
@@ -197,6 +215,12 @@ fun ThreadScreen(
         evidence = handle::evidence,
         onRead = { reading = it },
         covered = { reading != null },
+        afterReply = { row ->
+          ReadAloudControl(row.messageId, row.text.toString(), speaker)
+        },
+        citations = { text ->
+          Citations(text) { citation -> onPush { Route.Thread(it, citation.thread, ThreadAnchor.Message(citation.messageId)) } }
+        },
       )
     }
   val theme = Fast.theme
@@ -214,7 +238,9 @@ fun ThreadScreen(
                 onBack = onBack,
                 onDetails = { details = true },
                 onActions = { menu = MenuStep.Choose },
+                onGit = { tool = ThreadTool.Git },
               )
+              if (live != null) ConversationBar(core, route.ref, model, live, tool, { tool = it }, onOpenThread, onSideChat)
               Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (model.rows.isEmpty()) ThreadEmpty(model.status, isLoaded = model.header.isLoaded, Modifier.align(Alignment.Center))
                 val visible = location?.frozen ?: model
@@ -236,6 +262,7 @@ fun ThreadScreen(
           BottomPanels(
             model.requests, model.status, model.operations, model.queue, model.composer, stop, model.running, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
             modelName = model.header.model,
+            onSide = { tool = ThreadTool.Side },
             onShowRunning = remember { { showsRunning = true } },
             attachments = attachments,
             family = model.header.family,
@@ -258,7 +285,36 @@ fun ThreadScreen(
             },
             onStop = { handle.act(ThreadAction.Stop(it)) },
             onClose = { showsRunning = false },
+            stopAgent = { work ->
+              val target = live?.stopTarget(work.key)
+              if (target == null) null else ({
+                scope.launch { if (!live.stop(target, UUID.randomUUID().toString())) android.widget.Toast.makeText(context, "Couldn’t confirm stop", android.widget.Toast.LENGTH_SHORT).show() }
+                Unit
+              })
+            },
           )
+        }
+        val dismiss = { tool = null }
+        when (tool) {
+          ThreadTool.Handoff -> HandoffSheet(core, route.ref, dismiss) { dismiss(); onOpenThread(it) }
+          ThreadTool.Group -> GroupDestination(core, route.ref, dismiss)
+          ThreadTool.Share -> AccessDestination(core, dismiss, route.ref, model.header.title)
+          ThreadTool.Git -> {
+            val store = remember(handle, model.confirmedSession, model.header.worktreePath) {
+              val tools = core.tools(route.ref.environmentId)
+              try {
+                tools.workspace(route.ref.threadId)?.let { core.git(it, model.header.worktreePath) }
+              } finally {
+                tools.close()
+              }
+            }
+            if (store != null) GitSheet(store, true, dismiss)
+            else LaunchedEffect(Unit) {
+              android.widget.Toast.makeText(context, "Workspace unavailable", android.widget.Toast.LENGTH_SHORT).show()
+              dismiss()
+            }
+          }
+          else -> Unit
         }
         if (details || menu != null) {
           ThreadTools(
@@ -280,6 +336,7 @@ fun ThreadScreen(
             },
             onTerminal = { workspace -> onPush { id -> Route.Terminal(id, workspace, model.header.worktreePath) } },
             onChanges = { workspace -> onPush { id -> Route.Changes(id, workspace) } },
+            onTool = { details = false; menu = null; tool = it },
             onMenu = { details = false; menu = it },
             onLeave = onLeave,
             onClose = { details = false; menu = null },
@@ -300,6 +357,7 @@ private fun ThreadTools(
   onFiles: () -> Unit,
   onTerminal: (Workspace) -> Unit,
   onChanges: (Workspace) -> Unit,
+  onTool: (ThreadTool) -> Unit,
   onMenu: (MenuStep) -> Unit,
   onLeave: () -> Unit,
   onClose: () -> Unit,
@@ -313,7 +371,13 @@ private fun ThreadTools(
     if (id != null && command.leavesTheThread && core.actions.value.of(id)?.phase !is ActionPhase.Failed) onLeave()
   }
   if (menu == null) {
-    ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose, onTerminal) { sheet ->
+    ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose, onTerminal,
+      onGroup = { onTool(ThreadTool.Group) },
+      onHandoff = { onTool(ThreadTool.Handoff) },
+      onShare = { onTool(ThreadTool.Share) },
+      onGit = { onTool(ThreadTool.Git) },
+      onFork = { onTool(ThreadTool.Fork) },
+    ) { sheet ->
       if (choices != null) {
         val gap = Arrangement.spacedBy(Fast.space.unit * 2)
         FlowRow(
@@ -341,6 +405,8 @@ private fun ThreadTools(
   RowMenu(
     header.title, header.title, choices, ::perform, onClose,
     first = menu,
+    onGroup = { onTool(ThreadTool.Group) },
+    onHandoff = { onTool(ThreadTool.Handoff) },
     changes = !inside,
     onFiles = { onClose(); onFiles() },
     changesAvailable = workspace != null,
@@ -406,7 +472,7 @@ private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modif
 }
 
 @Composable
-private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasContent: Boolean, onBack: () -> Unit, onDetails: () -> Unit, onActions: () -> Unit) {
+private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasContent: Boolean, onBack: () -> Unit, onDetails: () -> Unit, onActions: () -> Unit, onGit: () -> Unit) {
   val theme = Fast.theme
   val unit = theme.space.unit
   val statusLabel = statusWords(status, hasContent)
@@ -445,6 +511,7 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
         }
       }
     }
+    if (header.branch != null || header.worktreePath != null) IconButton(Glyphs.PullRequest, "Git branches", onGit)
     IconButton(Glyphs.Dots, "Thread actions", onActions)
   }
 }
@@ -485,6 +552,7 @@ private fun BottomPanels(
   transcript: TranscriptHandle,
   modelName: String?,
   onShowRunning: () -> Unit,
+  onSide: () -> Unit,
   attachments: Boolean,
   family: ThreadFamily,
   core: T3Core,
@@ -635,6 +703,19 @@ private fun BottomPanels(
     val scope = rememberCoroutineScope()
     var redirecting by remember(handle) { mutableStateOf(false) }
     val approval = card as? ApprovalCard
+    val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
+    if (family.takesMessages) Suggestions(field, {
+      val current by handle.model.collectAsState()
+      val header = current.header
+      remember(handle, current.confirmedSession, header) {
+        val tools = core.tools(handle.ref.environmentId)
+        try {
+          tools.workspace(handle.ref.threadId)?.let { core.commandSource(it, header.selection?.instanceId ?: header.providerInstanceId.orEmpty()) }
+        } finally {
+          tools.close()
+        }
+      }
+    }, { control.open = true }, onSide)
     Composer(
       text = field,
       claims = claims,
@@ -676,7 +757,7 @@ private fun BottomPanels(
         }
       },
       modelName = modelName,
-      liveModel = rememberLiveModelControl(core, handle, resolveUnlisted = true),
+      liveModel = control,
       images = images,
       onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
       onRemoveImage = handle::detach,

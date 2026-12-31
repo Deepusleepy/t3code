@@ -100,7 +100,10 @@ data class SecretRequest(
   }
 }
 
-fun decodeSecretRequest(json: String, visibility: Visibility): SecretRequest = with(JsonReader(json)) {
+fun decodeSecretRequest(json: String, visibility: Visibility): SecretRequest =
+  decodeSecretRequest(JsonReader(json), visibility) { readString().trim() }
+
+internal fun decodeSecretRequest(reader: JsonReader, visibility: Visibility, readId: JsonReader.() -> String): SecretRequest = with(reader) {
   var thread: String? = null
   var item: String? = null
   var label: String? = null
@@ -115,8 +118,8 @@ fun decodeSecretRequest(json: String, visibility: Visibility): SecretRequest = w
   while (true) {
     when (nextKeyString() ?: break) {
       "type" -> type = readString()
-      "threadId" -> thread = readString().trim()
-      "id" -> item = readString().trim()
+      "threadId" -> thread = readId()
+      "id" -> item = readId()
       "label" -> label = readString().trim()
       "reason" -> reason = readString()
       "url" -> url = readString()

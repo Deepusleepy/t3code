@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 /** The app's one entry into T3 Code: every paired host, their merged thread list, and a handle per open thread. */
 interface T3Core {
+  val runtime: T3Core get() = this
   val startup: StateFlow<Startup>
   val environments: StateFlow<List<EnvironmentModel>>
   val threads: StateFlow<ThreadListModel>

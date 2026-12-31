@@ -34,6 +34,7 @@ class LiveModelControl(val core: T3Core, val handle: ThreadHandle, val resolveUn
   @Composable
   internal fun activeStop() = stops.collectAsStateWithLifecycle(handle.model.value.activeStop()).value
 
+  internal var open by mutableStateOf(false)
   val switching = dev.deepu.fast.core.picker.switching(handle.ref)
   val blocked: Boolean get() = switchingNow(handle.ref)
 }
@@ -59,7 +60,6 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
     handle.model.value.let { Current(it.settings(), it.confirmedSession, it.header.worktreePath ?: it.header.projectRoot) }
   })
   val pick = current.settings.model
-  var open by remember(control) { mutableStateOf(false) }
   var learned by remember(control, current.session) { mutableStateOf<LearnedModel?>(null) }
   val provider = learned?.takeIf { it.instanceId == pick?.instanceId }
   val row = provider?.model?.takeIf { it.slug == pick?.model || pick?.model in it.aliases }
@@ -72,7 +72,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
     val wide = maxWidth >= 184.dp
     Row(verticalAlignment = Alignment.CenterVertically) {
       Pressable(
-        { open = true },
+        { control.open = true },
         Modifier.weight(1f).heightIn(min = theme.size.touch).clip(CircleShape),
         enabled = !blocked,
         label = if (blocked) PickerWords.WAITING else "${PickerWords.MODEL}, $label",
@@ -87,7 +87,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
         }
       }
       Pressable(
-        { open = true },
+        { control.open = true },
         Modifier.width(if (wide) 88.dp else theme.size.touch).heightIn(min = theme.size.touch).clip(CircleShape),
         enabled = !blocked, label = listOfNotNull(effort, access).joinToString(", "),
       ) {
@@ -98,7 +98,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
       }
     }
   }
-  if (open) {
+  if (control.open) {
     val shell = core.shell(ref.environmentId)
     val project = shell?.let { views ->
       val id by remember(views, ref) { views.map { it.state?.threads?.get(ref.threadId.value)?.projectId }.distinctUntilChanged() }
@@ -122,7 +122,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
     } else null
     val root = if (unlisted) fallback?.first?.root else current.root
     val policy = project ?: fallback?.second
-    ModelPicker(core, ref.environmentId, policy, root, current.settings, { open = false }, live = true, running = running, threadSession = current.session) { tools, base, target, catalog ->
+    ModelPicker(core, ref.environmentId, policy, root, current.settings, { control.open = false }, live = true, running = running, threadSession = current.session) { tools, base, target, catalog ->
       if (policy == null || tools.projectWorkspace(ref.threadId)?.second != policy) return@ModelPicker SwitchResult(SwitchIssue.Changed)
       val result = core.switchModel(tools, handle, root.orEmpty(), base, target)
       if (result.issue == null || result.modelApplied) {

@@ -1,11 +1,15 @@
 package dev.deepu.fast.core.runtime
 
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.domain.*
 import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.facts.ModelFavorite
+import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.sidechat.StopTarget
+import dev.deepu.fast.core.sidechat.conversation
 import kotlin.test.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
@@ -16,6 +20,24 @@ import kotlinx.serialization.json.JsonPrimitive
 
 class HostToolsTest {
   private fun <T> ToolResult<T>.value() = assertIs<ToolResult.Ok<T>>(this).value
+
+  @Test
+  fun rejectedAgentStopStillStopsItsOwnedChild() = runTest {
+    val rig = paired()
+    val parent = rig.ref(1)
+    val child = rig.ref(2).threadId
+    val handle = rig.core.thread(parent)
+    rig.pass()
+    val live = rig.core.conversation(parent, assertNotNull(handle.model.value.confirmedSession))
+    val ledger = CommandLedger(rig.host) { if (it.payload.string("type") == "subagent.stop") CommandLedger.refusal(it) else null }
+    assertFalse(live.stop(StopTarget.Agent(parent.threadId, "agent", RunId("run"), child), "stop"))
+    val stopped = assertNotNull(ledger.committed["stop"])
+    assertEquals("thread.stop", stopped.string("type"))
+    assertEquals(child.value, stopped.string("threadId"))
+    assertNull(stopped["runId"])
+    handle.close()
+    rig.assertQuiet()
+  }
 
   @Test
   fun configIsSharedOnlyInFlightAndSettingsAreVerified() = runTest {

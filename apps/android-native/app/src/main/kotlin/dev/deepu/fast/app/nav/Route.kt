@@ -13,7 +13,12 @@ sealed interface ThreadAnchor {
   data class Item(val id: ItemId) : ThreadAnchor
 }
 
-enum class RootTab(val key: String) { Chats("home"), Inbox("inbox"), Pulls("pulls"), Usage("usage") }
+enum class RootTab(val key: String) { Chats("home"), Inbox("inbox"), Pulls("pulls"), Usage("usage"), Issues("issues"), Schedules("schedules") }
+
+enum class AdminPage(val title: String) {
+  Workflows("Workflow runs"), Access("Access & Devices"), Mcp("MCP servers"), Providers("Providers"),
+  Projects("Projects"), SourceControl("Source control"),
+}
 
 sealed interface Route {
   val id: String
@@ -51,7 +56,9 @@ sealed interface Route {
 
   data class Connect(override val id: String) : Route
 
-  data class Settings(override val id: String) : Route
+  data class Settings(override val id: String, val appearance: Boolean = false) : Route
+
+  data class Admin(override val id: String, val page: AdminPage) : Route
 
   data class Host(override val id: String, val environment: EnvironmentId) : Route
 
@@ -81,7 +88,8 @@ sealed interface Route {
         is Unsupported -> listOf("unsupported", route.id, route.title)
         is HostNotPaired -> listOf("host-not-paired", route.id, route.thread.environmentId.value, route.thread.threadId.value)
         is Archived -> listOf("archived", route.id)
-        is Settings -> listOf("settings", route.id)
+        is Settings -> listOf(if (route.appearance) "appearance" else "settings", route.id)
+        is Admin -> listOf("admin", route.id, route.page.name)
         is Host -> listOf("host", route.id, route.environment.value)
         is Licenses -> listOf("licenses", route.id)
         is Changes -> listOf("changes", route.id) + fieldsOf(route.workspace) + when (val scope = route.scope) {
@@ -116,6 +124,8 @@ sealed interface Route {
         "host-not-paired" -> threadOf(given)?.let { HostNotPaired(id, it) }
         "archived" -> Archived(id)
         "settings" -> Settings(id)
+        "appearance" -> Settings(id, true)
+        "admin" -> AdminPage.entries.find { it.name == given.singleOrNull() }?.let { Admin(id, it) }
         "host" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it)) }
         "licenses" -> Licenses(id)
         "changes" -> {

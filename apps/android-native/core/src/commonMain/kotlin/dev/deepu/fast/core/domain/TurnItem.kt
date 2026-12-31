@@ -646,7 +646,7 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class SecretRequest(override val header: ItemHeader, val label: String, val reason: String) : TurnItem {
+  data class SecretRequest(override val header: ItemHeader, val label: String, val reason: String, val request: dev.deepu.fast.core.sidechat.SecretRequest? = null) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 

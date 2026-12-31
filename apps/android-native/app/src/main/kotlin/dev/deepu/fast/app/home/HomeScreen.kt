@@ -1,5 +1,15 @@
 package dev.deepu.fast.app.home
 
+import dev.deepu.fast.app.palette.*
+import dev.deepu.fast.app.palette.PaletteEntry.Command
+import dev.deepu.fast.app.issues.*
+import dev.deepu.fast.app.schedules.ScheduledTasksScreen
+import dev.deepu.fast.app.groups.*
+import dev.deepu.fast.app.handoff.HandoffSheet
+import dev.deepu.fast.core.groups.*
+import dev.deepu.fast.core.schedules.schedules
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,7 +83,6 @@ import dev.deepu.fast.app.ui.LocalDrivers
 import dev.deepu.fast.app.ui.LocalHostLabels
 import dev.deepu.fast.app.ui.LocalManyHosts
 import dev.deepu.fast.app.ui.MutableSetHolder
-import dev.deepu.fast.app.ui.NavTab
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.ReportScroll
@@ -105,7 +114,7 @@ private fun HomeItem.ticks(): Boolean =
 
 /** The thread list. While not [shown] it stays built and takes in nothing, and the frame that shows it again has everything that came meanwhile. */
 @Composable
-fun HomeScreen(
+internal fun HomeScreen(
   core: T3Core,
   shown: Boolean,
   warm: WarmHandles,
@@ -123,6 +132,8 @@ fun HomeScreen(
   onSettings: () -> Unit,
   folderSendTimes: Map<ThreadRef, Long>? = null,
   selectedThread: ThreadRef? = null,
+  layout: TabLayout = TabLayout.Default,
+  onCommand: (Command) -> Unit = {},
 ) {
   val theme = Fast.theme
   val shownThreads = remember(core) { ShownThreads(core.threads) }
@@ -188,7 +199,11 @@ fun HomeScreen(
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val settledExpanded = ThreadListSection.Settled.name in shelves.value
-  val secondary = tab == RootTab.Pulls || tab == RootTab.Usage
+  var palette by remember { mutableStateOf(false) }
+  var handoff by remember { mutableStateOf<ThreadRef?>(null) }
+  var grouping by remember { mutableStateOf<ThreadRef?>(null) }
+  var managing by remember { mutableStateOf<GroupTarget?>(null) }
+  val secondary = tab != RootTab.Chats && !inbox
   val showChats = shown && tab == RootTab.Chats && !search.open
   if (showChats || shown && inbox) ReportScroll(core, if (inbox) inboxList else listState)
   LaunchedEffect(core, settledExpanded, settledLimit.intValue, showChats) {
@@ -228,7 +243,8 @@ fun HomeScreen(
                 IconButton(Glyphs.Search, "Search chats", onClick = { search.open = true })
               }
               IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
-              IconButton(Glyphs.Settings, "Settings", onClick = onSettings)
+              IconButton(Glyphs.Terminal, "Command palette", onClick = { palette = true })
+              if (environments.isEmpty()) IconButton(Glyphs.Settings, "Settings", onClick = onSettings)
             }
             if (!inbox) ActiveFilters(search, enabled, home)
           }
@@ -236,8 +252,21 @@ fun HomeScreen(
             if (secondary) {
               if (shown) {
                 val content = Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = theme.size.navBar + theme.space.unit * 2)
-                if (tab == RootTab.Pulls) PullsTab(core, environments, content, openThread)
-                else UsageTab(core, environments, content)
+                when (tab) {
+                  RootTab.Pulls -> PullsTab(core, environments, content, openThread)
+                  RootTab.Usage -> UsageTab(core, environments, content)
+                  RootTab.Issues -> {
+                    val uri = LocalUriHandler.current
+                    IssuesScreen(rememberIssuesStore(core), environments, { _, pull ->
+                      if (pull.url.startsWith("https://")) runCatching { uri.openUri(pull.url) }
+                    }, openThread, content)
+                  }
+                  RootTab.Schedules -> Box(content) {
+                    val scope = rememberCoroutineScope()
+                    ScheduledTasksScreen(remember(core) { core.schedules(scope) })
+                  }
+                  else -> Unit
+                }
               }
             } else if (!inbox && (!prefs.loaded || search.projectKey != null && home.selectedScope == null && !catalog.ready)) {
               SteppedShimmer("Loading threads", Fast.type.bodyMedium, Modifier.align(Alignment.Center), active = shown)
@@ -281,8 +310,15 @@ fun HomeScreen(
                     is HomeItem.Divider -> DividerHeader(item.label)
                     is HomeItem.Folder -> FolderHeader(item.block) { prefs.collapsed(currentHome.toggleFolderCollapse(item.block.scope.key)) }
                     is HomeItem.Preview -> PreviewToggle(item.block) { prefs.expanded(currentHome.toggleFolderShowAll(item.block.scope.key)) }
-                    is HomeItem.Group -> ShelfHeader(item.block.name, item.block.members.size, !item.block.collapsed) {
-                      prefs.groups(options.toggledGroupKeys.toggleGroup(item.block.collapseKey))
+                    is HomeItem.Group -> Row(verticalAlignment = Alignment.CenterVertically) {
+                      Box(Modifier.weight(1f)) {
+                        ShelfHeader(item.block.name, item.block.members.size, !item.block.collapsed) {
+                          prefs.groups(options.toggledGroupKeys.toggleGroup(item.block.collapseKey))
+                        }
+                      }
+                      IconButton(Glyphs.Dots, "Manage group ${item.block.name}", {
+                        managing = groupTargets(core.groupMembers()).find { it.group.id == item.block.groupId }
+                      })
                     }
                     is HomeItem.Thread -> {
                       val row = item.row
@@ -325,18 +361,7 @@ fun HomeScreen(
               if (environments.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3), verticalAlignment = Alignment.CenterVertically) {
                   Box(Modifier.weight(1f)) {
-                    BottomNav(
-                      remember(list.badge) {
-                        listOf(
-                          NavTab("Chats", Glyphs.Message) { currentTab(RootTab.Chats) },
-                          NavTab("Inbox", Glyphs.Inbox, list.badge) { currentTab(RootTab.Inbox) },
-                          NavTab("Pulls", Glyphs.PullRequest) { currentTab(RootTab.Pulls) },
-                          NavTab("Usage", Glyphs.Usage) { currentTab(RootTab.Usage) },
-                        )
-                      },
-                      selected = tab.ordinal,
-                      shrink = shrink,
-                    )
+                    BottomNav(layout, tab, list.badge, shrink, currentTab, onSettings)
                   }
                   if (!prefs.loaded || enabled.isNotEmpty()) ComposeButton(onNewThread)
                 }
@@ -344,6 +369,22 @@ fun HomeScreen(
             }
           }
         }
+        if (shown && palette) {
+          val engine = remember(home, list, enabled) {
+            val labels = enabled.associate { it.id to it.label }
+            CommandPaletteEngine(home.picker, list.searchableRows.filter { it.ref.environmentId in labels }, labels)
+          }
+          CommandPaletteSheet(true, engine, { palette = false }, { command ->
+            onCommand(command)
+            if (command == Command.SwitchHost) search.filters = true
+          }, { project ->
+            search.projectKey = project.key
+            onTab(RootTab.Chats)
+          }, openThread)
+        }
+        handoff?.let { HandoffSheet(core, it, { handoff = null }, { ref -> handoff = null; openThread(ref) }) }
+        grouping?.let { GroupDestination(core, it) { grouping = null } }
+        managing?.let { ManageGroupSheet(it, remember(core) { core.groupAccess() }) { managing = null } }
         if (shown) Filters(search, enabled, home, prefs)
         val opened = menu
         val openedRow = opened?.let { list.rowOf(it.ref) }
@@ -359,6 +400,8 @@ fun HomeScreen(
             },
             onClose = { menu = null },
             first = opened.first,
+            onGroup = { menu = null; grouping = opened.ref },
+            onHandoff = { menu = null; handoff = opened.ref },
           )
         }
         if (BuildConfig.BENCH_BUILD) PerfMarksList(list)
