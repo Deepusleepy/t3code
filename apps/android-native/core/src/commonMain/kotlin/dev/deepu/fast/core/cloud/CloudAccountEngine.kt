@@ -60,7 +60,8 @@ class CloudAccountEngine(
     val access: CloudDial.Connected? = null,
     val pending: Bootstrap? = null,
     val failed: Boolean = false,
-    val approval: Job = Job(),
+    val approval: Any = Any(),
+    val life: Job = Job(),
   )
 
   private class Machine(val link: CloudEnvironment) {
@@ -73,8 +74,8 @@ class CloudAccountEngine(
       while (true) {
         val current = tunnel.value
         if (current.approval !== observed.approval) return false
-        if (tunnel.compareAndSet(current, Tunnel(failed = failed))) {
-          current.approval.cancel()
+        if (tunnel.compareAndSet(current, Tunnel(failed = failed, approval = current.approval))) {
+          current.life.cancel()
           return true
         }
       }
@@ -180,7 +181,7 @@ class CloudAccountEngine(
   private fun Session.relayFailure(machine: Machine, observed: Tunnel, failure: CloudFailure): Boolean {
     val missing = failure.reason == "environment_link_not_found"
     val refused = missing || failure.status == 401 || failure.code == "auth_invalid" ||
-      (failure.status == 403 && failure.code == null && failure.reason == null)
+      (failure.status == 403 && !failure.endpointFailure)
     if (!refused && !failure.endpointFailure) return false
     if (machine.invalidate(observed, failed = !refused) && missing) {
       val id = machine.link.id
@@ -246,7 +247,7 @@ class CloudAccountEngine(
     val origin = grant?.origin ?: checkNotNull(Origin.parse(checkNotNull(renewal).credential.origin))
     check(origin.scheme == "https")
     val id = machine.link.id
-    val attempt = if (observed.pending == null) observed else Tunnel(approval = observed.approval)
+    val attempt = if (observed.pending == null) observed else Tunnel(approval = observed.approval, life = observed.life)
     if (!machine.tunnel.compareAndSet(observed, attempt)) return CloudDial.Revoked
     try {
       val response = http.execute(HttpRequest("GET", "${origin.value}/.well-known/t3/environment"))
@@ -259,7 +260,7 @@ class CloudAccountEngine(
       val extra = when {
         renewal != null -> {
           if (!capable) throw RelayUnavailable()
-          val token = attempt.approval.bound { clerk.jwt(relay.account, template = false) }
+          val token = attempt.life.bound { clerk.jwt(relay.account, template = false) }
           form("account_token" to token)
         }
         capable -> form("account_session" to relay.account.sessionId)
@@ -270,11 +271,11 @@ class CloudAccountEngine(
       if (grant != null) check(grant.expiresAtMs > nowMs())
       val body = if (extra.isEmpty()) request.body else "${request.body}&$extra"
       val start = nowMs()
-      val reply = attempt.approval.bound { http.execute(request.copy(body = body)) }
+      val reply = attempt.life.bound { http.execute(request.copy(body = body)) }
       val result = reply.checked().credential(id, origin, alias, start)
       check(result.expiresAtEpochMs > start)
       val connected = CloudDial.Connected(result, descriptor, renewal?.approvedAtMs ?: start)
-      val next = if (renewal == null) Tunnel(connected) else Tunnel(connected, approval = attempt.approval)
+      val next = if (renewal == null) Tunnel(connected) else Tunnel(connected, approval = attempt.approval, life = attempt.life)
       return if (machine.tunnel.compareAndSet(attempt, next)) connected else CloudDial.Revoked
     } catch (failure: CloudFailure) {
       if (failure.status == 403 && failure.code == "connect_approval_pending" && grant != null) {

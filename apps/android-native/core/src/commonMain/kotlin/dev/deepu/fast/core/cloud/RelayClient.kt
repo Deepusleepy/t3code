@@ -38,7 +38,12 @@ private const val JSON = "application/json"
 
 internal val CloudFailure.endpointFailure: Boolean
   get() = status == 502 || status == 504 ||
-    (code == "environment_connect_not_authorized" && reason != "environment_link_not_found")
+    (code == "environment_connect_not_authorized" && when (reason) {
+      "endpoint_provider_not_managed", "managed_endpoint_allocation_not_found",
+      "managed_endpoint_base_domain_not_configured", "managed_endpoint_allocation_not_ready",
+      "managed_endpoint_hostname_invalid", "managed_endpoint_mismatch" -> true
+      else -> false
+    })
 
 internal fun ProofKeys.digest(value: String) = unpadded.encode(sha256(value.encodeToByteArray()))
 

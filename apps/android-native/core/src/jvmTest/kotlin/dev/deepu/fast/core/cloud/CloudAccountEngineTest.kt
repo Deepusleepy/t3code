@@ -449,7 +449,7 @@ class CloudAccountEngineTest {
         val f = Fixture()
         val old = f.connected()
         f.enqueue(reply, ok(wrong), ok(grant), ok(descriptor), ok(access))
-        assertFails { f.engine.connect(mac, refresh = true) }
+        assertFailsWith<HostMismatch> { f.engine.connect(mac, refresh = true) }
         assertFalse(f.engine.isCurrent(old))
         assertFails { f.engine.headers(old, "GET", "https://mac.example/ws") }
         assertIs<CloudDial.Connected>(f.engine.connect(mac))
@@ -498,8 +498,6 @@ class CloudAccountEngineTest {
     val f = Fixture()
     val live = f.connected()
     val tunnel = f.engine.plan(emptyList()).routes.getValue(mac).single()
-    val paired = tunnel.copy(source = Provenance.PairedOverConnect, credential = CredentialRef("paired"))
-    val saved = listOf(lan, tunnel, paired, paired.copy(source = Provenance.Learned, credential = lan.credential))
     val resume = CompletableDeferred<Unit>()
     f.intercept = { if (it.url.endsWith("/environments")) resume.await() }
     f.enqueue(error(403, missing), ok(list))
@@ -507,11 +505,31 @@ class CloudAccountEngineTest {
     assertEquals(CloudDial.Revoked, f.engine.connect(mac, refresh = true))
     resume.complete(Unit)
     assertTrue(older.await().isEmpty())
-    assertFalse(f.engine.isCurrent(live))
-    val plan = f.engine.plan(saved)
+    f.assertUnlinked(live, tunnel)
+  }
+
+  @Test fun tunnelFailureCannotHideAConfirmedUnlink() = runTest {
+    val f = Fixture()
+    val live = f.connected()
+    val tunnel = f.engine.plan(emptyList()).routes.getValue(mac).single()
+    val resume = CompletableDeferred<Unit>()
+    f.intercept = { if (it.url.endsWith("/status")) resume.await() }
+    f.enqueue(error(403, missing))
+    val status = async(start = UNDISPATCHED) { assertFailsWith<CloudFailure> { f.engine.status(mac) } }
+    f.engine.tunnelFailed(live)
+    resume.complete(Unit)
+    status.await()
+    f.assertUnlinked(live, tunnel)
+  }
+
+  private fun Fixture.assertUnlinked(live: CloudDial.Connected, tunnel: ConnectRoute) {
+    val paired = tunnel.copy(source = Provenance.PairedOverConnect, credential = CredentialRef("paired"))
+    val saved = listOf(lan, tunnel, paired, paired.copy(source = Provenance.Learned, credential = lan.credential))
+    assertFalse(engine.isCurrent(live))
+    val plan = engine.plan(saved)
     assertEquals(listOf(lan), plan.routes.getValue(mac))
     assertEquals(setOf(CredentialRef("paired")), plan.deleteCredentials)
-    assertEquals(setOf(mac), f.engine.plan(listOf(tunnel)).hidden)
+    assertEquals(setOf(mac), engine.plan(listOf(tunnel)).hidden)
   }
 
   @Test fun refusalWhileRenewingFencesMintSendAndPublication() = runTest {
@@ -535,6 +553,30 @@ class CloudAccountEngineTest {
       assertTrue(f.engine.plan(emptyList()).routes.isEmpty())
       if (index == 0) assertFalse(f.calls.any { "/tokens?" in it.url })
       if (index < 2) assertFalse(f.calls.any { "account_token" in it.params() })
+    }
+  }
+
+  @Test fun unknownStructuredForbiddenStopsRenewalWithoutUnlinking() = runTest {
+    for (body in listOf("""{"error":"forbidden"}""", """{"reason":"unknown"}""", missing.replace("environment_link_not_found", "unknown"))) {
+      val f = Fixture()
+      val old = f.connected()
+      val resume = CompletableDeferred<Unit>()
+      f.intercept = { if (it.url.endsWith("/environment")) resume.await() }
+      f.enqueue(error(503), error(403, body), ok(descriptor), ok(mint(jwt(""""sid":"sid""""))), ok(access))
+      val refresh = async(start = UNDISPATCHED) { f.engine.connect(mac, refresh = true) }
+      assertTrue(f.calls.last().url.endsWith("/environment"))
+      assertFailsWith<CloudFailure> { f.engine.status(mac) }
+      resume.complete(Unit)
+      refresh.join()
+      assertFalse(f.calls.any { "/tokens?" in it.url })
+      assertEquals(1, f.calls.count { it.url.endsWith("/oauth/token") })
+      assertFalse(f.engine.isCurrent(old))
+      assertFails { f.engine.headers(old, "GET", "https://mac.example/ws") }
+      assertTrue(mac in f.engine.plan(emptyList()).routes)
+      f.responses.clear()
+      f.enqueue(error(503))
+      assertFailsWith<RelayUnavailable> { f.engine.connect(mac) }
+      assertTrue(f.responses.isEmpty())
     }
   }
 
