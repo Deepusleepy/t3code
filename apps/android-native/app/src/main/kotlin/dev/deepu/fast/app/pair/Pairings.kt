@@ -195,7 +195,7 @@ internal fun String.pairingCopy() = when (this) {
 
 internal fun PairResult.Failed.forPhone(): PairResult.Failed {
   val detail = when (reason) {
-    PairFailure.ProtocolMismatch -> "Update your computer to T3 Code 0.1.16+ and create a new link in Settings → Sharing & access."
+    PairFailure.ProtocolMismatch -> if (message == "Update the host to support renewable sessions") "Update your computer to support renewable sessions." else "Update your computer to T3 Code 0.1.16+ and create a new link in Settings → Sharing & access."
     PairFailure.CodeRejected -> "This code was rejected. Create a new link on your computer and try again."
     PairFailure.AlreadySaved -> message
     else -> message.pairingCopy()

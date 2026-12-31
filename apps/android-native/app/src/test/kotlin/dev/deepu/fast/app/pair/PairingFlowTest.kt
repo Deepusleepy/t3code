@@ -300,6 +300,10 @@ class PairingFlowTest {
     assertEquals("Computers", "Hosts".pairingCopy())
   }
 
+  @Test fun preservesRenewableSessionGuidance() {
+    assertEquals("Update your computer to support renewable sessions.", PairResult.Failed(PairFailure.ProtocolMismatch, "Update the host to support renewable sessions").forPhone().message)
+  }
+
   @Test
   fun onlyProtocolMismatchesGetActionableUpgradeGuidance() {
     val malformed = PairResult.Failed(PairFailure.Unreachable, "Not a compatible host").forPhone()
