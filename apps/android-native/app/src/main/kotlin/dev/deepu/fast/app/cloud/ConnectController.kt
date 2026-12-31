@@ -1,0 +1,364 @@
+package dev.deepu.fast.app.cloud
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.cloud.Challenge
+import dev.deepu.fast.core.cloud.CloudAccount
+import dev.deepu.fast.core.cloud.CloudAccountEngine
+import dev.deepu.fast.core.cloud.CloudDial
+import dev.deepu.fast.core.cloud.CloudEnvironment
+import dev.deepu.fast.core.cloud.CloudFailure
+import dev.deepu.fast.core.cloud.ConnectPlan
+import dev.deepu.fast.core.cloud.ConnectPlanner
+import dev.deepu.fast.core.cloud.ConnectRoute
+import dev.deepu.fast.core.cloud.HostRequest
+import dev.deepu.fast.core.cloud.Provenance
+import dev.deepu.fast.core.cloud.SignIn
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+internal enum class Availability { Unknown, Online, Offline, Unavailable, Expired }
+
+@Immutable
+internal data class Machine(
+  val id: EnvironmentId,
+  val label: String,
+  val link: CloudEnvironment?,
+  val direct: Boolean,
+  val availability: Availability = Availability.Unknown,
+  val dial: CloudDial? = null,
+)
+
+@Immutable
+internal data class Login(
+  val email: String = "",
+  val choices: List<Factor> = emptyList(),
+  val factor: Factor? = null,
+  val deliveries: Int = 0,
+)
+
+@Stable
+internal class ConnectController(
+  private val scope: CoroutineScope,
+  private val engine: CloudAccountEngine,
+  private val display: ConnectDisplayHttp,
+  private val savedRoutes: () -> Collection<ConnectRoute>,
+  private val onApplyCleanupPlan: suspend (ConnectPlan) -> Unit,
+  private val onRouteConnected: suspend (CloudDial.Connected) -> Unit,
+  val nowMs: () -> Long = System::currentTimeMillis,
+) {
+  var restored by mutableStateOf(false)
+    private set
+  var signedInAs by mutableStateOf<String?>(null)
+    private set
+  var login by mutableStateOf<Login?>(null)
+    private set
+  var machines by mutableStateOf<List<Machine>?>(null)
+    private set
+  var requests by mutableStateOf<List<HostRequest>?>(null)
+    private set
+  private var message by mutableStateOf<String?>(null)
+  val error get() = if (limited) ConnectWords.rateLimit else message
+  private var working by mutableStateOf(false)
+  private var dismissing by mutableStateOf(false)
+  val busy get() = working || dismissing
+  var cleanupFailed by mutableStateOf(false)
+    private set
+  var signingOut by mutableStateOf(false)
+    private set
+  var limited by mutableStateOf(false)
+    private set
+  private var work: Job? = null
+  private var statuses = emptyMap<EnvironmentId, Job>()
+  private var limit: Job? = null
+
+  private fun run(block: suspend () -> Unit) {
+    if (busy || signingOut || limited || cleanupFailed) return
+    working = true
+    message = null
+    work = scope.launch {
+      try {
+        block()
+      } catch (failure: CancellationException) {
+        throw failure
+      } catch (failure: Exception) {
+        report(failure)
+      } finally {
+        working = false
+      }
+    }
+  }
+
+  private fun report(failure: Exception) {
+    if (failure is CloudFailure && failure.status == 429) {
+      limited = true
+      limit?.cancel()
+      limit = scope.launch {
+        delay((failure.retryAfter?.toLongOrNull() ?: 60L).coerceIn(1, 86400) * 1000)
+        limited = false
+      }
+    } else {
+      message = ConnectWords.failure(failure)
+    }
+  }
+
+  fun restore() {
+    if (restored) return
+    run {
+      val account = withContext(Dispatchers.IO) { engine.restore() }
+      if (account == null) {
+        val saved = savedRoutes()
+        if (saved.any { it.membership != null }) onApplyCleanupPlan(ConnectPlanner.signOut(saved))
+        restored = true
+      } else {
+        signedIn(account)
+      }
+    }
+  }
+
+  fun editEmail() {
+    if (busy || signingOut) return
+    login = Login()
+    message = null
+  }
+
+  fun dismissLogin() {
+    if (login == null) return
+    login = null
+    message = null
+    dismissing = true
+    val previous = work
+    previous?.cancel()
+    work = scope.launch {
+      try {
+        previous?.join()
+        working = false
+        val active = engine.account
+        if (active != null) {
+          signedIn(active)
+        } else {
+          withContext(Dispatchers.IO) { engine.signOut() }
+          display.clear()
+        }
+      } catch (failure: CancellationException) {
+        throw failure
+      } catch (failure: Exception) {
+        report(failure)
+      } finally {
+        dismissing = false
+      }
+    }
+  }
+
+  fun begin(email: String) = run {
+    val result = withContext(Dispatchers.IO) { engine.begin(email) }
+    advance(result, Login(email))
+  }
+
+  fun select(factor: Factor) {
+    val form = login ?: return
+    if (busy || factor !in form.choices) return
+    if (factor == Factor.Email) {
+      run { advance(withContext(Dispatchers.IO) { engine.prepareEmail() }, form, prepared = true) }
+    } else {
+      login = form.copy(factor = factor)
+      message = null
+    }
+  }
+
+  fun verify(value: String) {
+    val form = login ?: return
+    val factor = form.factor ?: return
+    run {
+      advance(withContext(Dispatchers.IO) { engine.verify(factor.strategy, value) }, form)
+    }
+  }
+
+  private suspend fun advance(result: SignIn, form: Login, prepared: Boolean = false) {
+    when (result) {
+      is CloudAccount -> signedIn(result, form.email.takeIf { form.factor != null })
+      is Challenge -> {
+        val choices = Factor.entries.filter { it.strategy in result.strategies }
+        val selected = if (prepared && Factor.Email in choices) Factor.Email else choices.firstOrNull { it != Factor.Email }
+        login = Login(form.email, choices, selected, if (prepared) form.deliveries + 1 else 0)
+        if (choices.isEmpty()) message = ConnectWords.unsupported
+      }
+    }
+  }
+
+  private suspend fun signedIn(account: CloudAccount, email: String? = null) {
+    login = null
+    signedInAs = display.email(account) ?: email ?: account.userId
+    restored = true
+    load()
+  }
+
+  fun refresh() = run { load() }
+
+  private suspend fun load() {
+    stopStatuses()
+    try {
+      val links = withContext(Dispatchers.IO) { engine.discover() }
+      val direct = savedRoutes().filter { it.source == Provenance.Direct }.mapTo(hashSetOf()) { it.id }
+      val previous = machines.orEmpty().associateBy { it.id }
+      val managed = links.mapTo(hashSetOf()) { it.id }
+      machines = buildList {
+        for (link in links) {
+          val old = previous[link.id]
+          val dial = old?.dial?.takeIf {
+            old.link?.linkedAtMs == link.linkedAtMs && old.link.origin == link.origin &&
+              it !is CloudDial.Revoked && (it !is CloudDial.Connected || engine.isCurrent(it))
+          }
+          add(Machine(link.id, link.label, link, link.id in direct, dial = dial).checkExpiry())
+        }
+        for ((id, label) in display.published) {
+          if (id !in managed) add(Machine(id, label, null, id in direct))
+        }
+      }
+      val slots = Semaphore(3)
+      statuses = links.associate { link ->
+        link.id to scope.launch { slots.withPermit { checkStatus(link.id) } }
+      }
+    } catch (failure: CancellationException) {
+      throw failure
+    } catch (failure: Exception) {
+      machines = machines?.map { it.checkExpiry() }
+      report(failure)
+    }
+    if (!limited) requests = withContext(Dispatchers.IO) { engine.requests() }.filter { it.status == "pending" }
+  }
+
+  private suspend fun stopStatuses() {
+    statuses.values.forEach { it.cancel() }
+    statuses.values.joinAll()
+    statuses = emptyMap()
+  }
+
+  private fun Machine.checkExpiry(): Machine =
+    if (dial is CloudDial.Connected && dial.credential.expiresAtEpochMs <= nowMs()) {
+      copy(availability = Availability.Expired, dial = null)
+    } else this
+
+  private suspend fun checkStatus(id: EnvironmentId) {
+    if (limited) return
+    try {
+      val status = withContext(Dispatchers.IO) { engine.status(id) }
+      update(id) { machine ->
+        when {
+          !status.online -> machine.copy(availability = Availability.Offline, dial = machine.dial as? CloudDial.Pending)
+          machine.availability == Availability.Expired -> machine
+          else -> machine.copy(availability = Availability.Online).checkExpiry()
+        }
+      }
+    } catch (failure: CancellationException) {
+      throw failure
+    } catch (failure: CloudFailure) {
+      when {
+        failure.status == 429 -> report(failure)
+        failure.endpointUnavailable -> unavailable(id)
+        failure.reason == "environment_link_not_found" || failure.code == "auth_invalid" ||
+          failure.status == 401 || failure.status == 403 -> update(id) { it.copy(dial = CloudDial.Revoked) }
+      }
+    } catch (_: Exception) {
+      return
+    }
+  }
+
+  private fun unavailable(id: EnvironmentId) {
+    update(id) { it.copy(availability = Availability.Unavailable, dial = null) }
+  }
+
+  private fun update(id: EnvironmentId, change: (Machine) -> Machine) {
+    machines = machines?.map { if (it.id == id) change(it) else it }
+  }
+
+  private fun machine(id: EnvironmentId) = machines?.firstOrNull { it.id == id && it.link != null }
+
+  fun connect(id: EnvironmentId) = run {
+    val current = machine(id) ?: return@run
+    val status = statuses[id]
+    if (current.dial is CloudDial.Pending) status?.join() else status?.cancelAndJoin()
+    val row = machine(id) ?: return@run
+    if (row.dial == CloudDial.Revoked || limited) return@run
+    val dial = try {
+      withContext(Dispatchers.IO) { engine.connect(id, refresh = row.availability == Availability.Offline) }
+    } catch (failure: CloudFailure) {
+      if (!failure.endpointUnavailable) throw failure
+      unavailable(id)
+      return@run
+    }
+    if (dial is CloudDial.Connected && engine.isCurrent(dial) && dial.credential.expiresAtEpochMs > nowMs()) {
+      onRouteConnected(dial)
+    }
+    if (dial is CloudDial.Connected && !engine.isCurrent(dial)) {
+      if (id !in engine.plan(emptyList()).routes) {
+        update(id) { it.copy(dial = CloudDial.Revoked) }
+      } else {
+        unavailable(id)
+        checkStatus(id)
+      }
+      return@run
+    }
+    update(id) { it.copy(availability = Availability.Online, dial = dial).checkExpiry() }
+  }
+
+  fun decide(request: HostRequest, approve: Boolean) = run {
+    if (requests?.contains(request) != true) return@run
+    withContext(Dispatchers.IO) { if (approve) engine.approve(request) else engine.reject(request) }
+    requests = requests?.minus(request)
+    if (approve) load()
+  }
+
+  fun signOut() {
+    if (signingOut) return
+    signingOut = true
+    scope.launch {
+      try {
+        work?.cancelAndJoin()
+        stopStatuses()
+        limit?.cancel()
+        limited = false
+        message = null
+        machines = null
+        requests = null
+        val saved = savedRoutes().toList()
+        val plan = withContext(Dispatchers.IO) { engine.signOut(saved) }
+        onApplyCleanupPlan(plan)
+        display.clear()
+        cleanupFailed = false
+        signedInAs = null
+        login = null
+        restored = true
+      } catch (failure: CancellationException) {
+        throw failure
+      } catch (failure: Exception) {
+        cleanupFailed = true
+        message = "Couldn’t finish signing out. Try signing out again."
+      } finally {
+        signingOut = false
+      }
+    }
+  }
+}
+
+private val CloudFailure.endpointUnavailable: Boolean
+  get() = status == 502 || status == 504 ||
+    (code == "environment_connect_not_authorized" && when (reason) {
+      "endpoint_provider_not_managed", "managed_endpoint_allocation_not_found",
+      "managed_endpoint_base_domain_not_configured", "managed_endpoint_allocation_not_ready",
+      "managed_endpoint_hostname_invalid", "managed_endpoint_mismatch" -> true
+      else -> false
+    })
