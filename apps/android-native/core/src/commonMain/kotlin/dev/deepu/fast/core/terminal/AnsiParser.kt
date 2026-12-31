@@ -4,6 +4,7 @@ class AnsiParser(val grid: TerminalGrid = TerminalGrid()) {
   private enum class Mode { Ground, Escape, Intermediate, Csi, StringControl, Osc }
 
   private var mode = Mode.Ground
+  private var skipping = false
   private var high = 0
   private var pending = 0
   private var utf8 = 0
@@ -17,10 +18,22 @@ class AnsiParser(val grid: TerminalGrid = TerminalGrid()) {
 
   fun reset() {
     grid.reset()
+    discardPartialInput()
+    bracketedPaste = false
+  }
+
+  internal fun clearHistory() {
+    discardPartialInput()
+    grid.move(0, 0)
+    grid.erase(2, display = true)
+    grid.erase(3, display = true)
+  }
+
+  private fun discardPartialInput() {
     mode = Mode.Ground
+    skipping = false
     high = 0
     pending = 0
-    bracketedPaste = false
   }
 
   internal fun skipContinuation(state: Int) {
@@ -32,7 +45,46 @@ class AnsiParser(val grid: TerminalGrid = TerminalGrid()) {
       6 -> Mode.Osc
       else -> Mode.Ground
     }
-    ignore = true
+    high = state ushr 3
+    skipping = mode != Mode.Escape && mode != Mode.Ground
+  }
+
+  private fun skipCode(code: Int) {
+    when {
+      code == 27 -> mode = Mode.Escape
+      code == 24 || code == 26 -> mode = Mode.Ground
+      mode == Mode.Osc -> if (code == 7) mode = Mode.Ground
+      code >= 128 -> skipContinuationBytes(code)
+      mode == Mode.Csi && code in 64..126 -> mode = Mode.Ground
+      mode == Mode.Intermediate && code in 48..126 -> mode = Mode.Ground
+      mode == Mode.Csi && code < 16 -> control(code)
+    }
+    skipping = mode != Mode.Escape && mode != Mode.Ground
+  }
+
+  private fun skipContinuationBytes(code: Int) {
+    var shift = if (code > 0xffff) 12 else if (code > 0x7ff) 6 else 0
+    while (shift >= 0) {
+      when (val byte = 0x80 or ((code ushr shift) and 63)) {
+        in 0xa0..0xbf -> Unit
+        0x9d -> {
+          mode = Mode.Osc
+          return
+        }
+        0x90, 0x98, 0x9e, 0x9f -> mode = Mode.StringControl
+        0x9b -> mode = Mode.Csi
+        else -> {
+          mode = Mode.Ground
+          if (byte == 0x84 || byte == 0x85) {
+            if (byte == 0x85) grid.move(0, grid.y)
+            grid.lineFeed()
+          }
+          repeat(shift / 6) { grid.print(0xfffd) }
+          return
+        }
+      }
+      shift -= 6
+    }
   }
 
   fun feed(text: String) {
@@ -44,9 +96,10 @@ class AnsiParser(val grid: TerminalGrid = TerminalGrid()) {
           accept(0x10000 + ((lead - 0xd800) shl 10) + char.code - 0xdc00)
           continue
         }
-        accept(0xfffd)
+        if (!skipping) accept(0xfffd)
       }
       when {
+        skipping && char.isLowSurrogate() -> continue
         char.isHighSurrogate() -> high = char.code
         char.isLowSurrogate() -> accept(0xfffd)
         else -> accept(char.code)
@@ -82,20 +135,25 @@ class AnsiParser(val grid: TerminalGrid = TerminalGrid()) {
     minimum = min
   }
 
+  private fun control(code: Int) {
+    when (code) {
+      8 -> grid.move(grid.x - 1, grid.y)
+      9 -> grid.move((grid.x / 8 + 1) * 8, grid.y)
+      10, 11, 12 -> grid.lineFeed()
+      13 -> grid.move(0, grid.y)
+    }
+  }
+
   private fun accept(code: Int) {
     when {
+      skipping -> skipCode(code)
       code == 27 -> mode = Mode.Escape
       code == 24 || code == 26 || code == 0x9c -> mode = Mode.Ground
       mode == Mode.Osc -> if (code == 7) mode = Mode.Ground
       mode == Mode.StringControl -> return
       code == 0x9b -> beginCsi()
       code == 0x9d -> mode = Mode.Osc
-      code < 32 -> when (code) {
-        8 -> grid.move(grid.x - 1, grid.y)
-        9 -> grid.move((grid.x / 8 + 1) * 8, grid.y)
-        10, 11, 12 -> grid.lineFeed()
-        13 -> grid.move(0, grid.y)
-      }
+      code < 32 -> control(code)
       code in 127..159 -> return
       mode == Mode.Ground -> grid.print(code)
       mode == Mode.Csi -> csi(code)

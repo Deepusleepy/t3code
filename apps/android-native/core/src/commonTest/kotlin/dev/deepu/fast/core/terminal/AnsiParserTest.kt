@@ -114,4 +114,72 @@ class AnsiParserTest {
     parser.feed("界\r\n${csi}2J")
     assertEquals("g", small[0].text())
   }
+
+  @Test
+  fun resizingAfterTheLastGlyphPreservesTheNextInsertionPoint() {
+    val parser = AnsiParser(TerminalGrid(4, 2))
+    parser.feed("ABCD")
+    parser.grid.resize(4, 3)
+    parser.feed("E")
+    assertEquals("ABCD", parser.grid.snapshot()[0].text())
+    assertEquals("E   ", parser.grid.snapshot()[1].text())
+    parser.feed("F界${csi}?1049h")
+    parser.grid.resize(6, 3)
+    parser.feed("${csi}?1049l!")
+    assertEquals("EF界! ", parser.grid.snapshot()[1].text())
+    parser.feed("Z")
+    parser.grid.resize(4, 3)
+    parser.feed("G")
+    assertEquals("EF界", parser.grid.snapshot()[1].text())
+    assertEquals("G   ", parser.grid.snapshot()[2].text())
+  }
+
+  @Test
+  fun narrowHistoryReadsDoNotClipTheRetainedLine() {
+    val parser = AnsiParser(TerminalGrid(4, 1))
+    parser.feed("ABCD\r\nEFGH\r\n")
+    parser.grid.resize(2, 1)
+    assertEquals("AB", parser.grid.snapshot(2)[0].text())
+    parser.grid.resize(4, 1)
+    assertEquals("ABCD", parser.grid.snapshot(2)[0].text())
+    assertEquals("EFGH", parser.grid.snapshot(1)[0].text())
+  }
+
+  @Test
+  fun blankRowsShareStorageAndErasureLeavesPublishedRowsAlone() {
+    val parser = AnsiParser(TerminalGrid(4, 3, 0))
+    val blank = parser.grid.snapshot()[0]
+    assertSame(blank, parser.grid.snapshot()[1])
+    parser.feed("a\u0301bc")
+    val before = parser.grid.snapshot()[0]
+    parser.feed("\rX")
+    assertEquals("", parser.grid.snapshot()[0].combining(0))
+    parser.feed("${csi}2K")
+    assertSame(blank, parser.grid.snapshot()[0])
+    parser.feed("Z")
+    val saved = parser.grid.snapshot()[0]
+    parser.feed("\n\n\n")
+    assertSame(blank, parser.grid.snapshot()[2])
+    assertEquals("a\u0301bc ", before.text())
+    assertEquals(" Z  ", saved.text())
+  }
+
+  @Test
+  fun omittedPrefixesRecognizeContinuationBytesAndNewEscapes() {
+    val parser = AnsiParser()
+    parser.skipContinuation(4)
+    parser.feed("\u0100READY")
+    parser.skipContinuation((0xd83d shl 3) or 4)
+    parser.feed("\ude00!")
+    parser.skipContinuation(3)
+    parser.feed("\r\n31mX")
+    parser.skipContinuation(6)
+    parser.feed("z".repeat(70000) + esc)
+    parser.feed("[32mY")
+    val screen = parser.grid.snapshot()
+    assertEquals("READY!", screen[0].text().trimEnd())
+    assertEquals("XY", screen[1].text().trimEnd())
+    assertEquals(TerminalStyle.DEFAULT, screen[1].foreground(0))
+    assertEquals(TerminalStyle.INDEXED + 2, screen[1].foreground(1))
+  }
 }

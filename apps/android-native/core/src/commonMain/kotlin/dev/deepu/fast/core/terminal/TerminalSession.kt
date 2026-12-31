@@ -32,12 +32,21 @@ import kotlinx.coroutines.withContext
 fun T3Core.terminals(environment: EnvironmentId): TerminalHost? =
   (this as? Registry)?.port(environment)?.sessions?.let { TerminalHost(it) }
 
-private class Chunk(val text: String, val start: Int, val end: Int)
+private class Chunk(val text: String, val start: Int, val end: Int) {
+  inline fun read(event: (JsonReader) -> Unit) {
+    val reader = JsonReader(text, start, end)
+    reader.beginArray()
+    while (reader.nextElement()) event(reader)
+    reader.expectEnd()
+  }
+}
+
+private class UnexpectedEnd : Exception("terminal stream ended unexpectedly")
 
 private suspend fun SessionPort.consume(
   tag: String,
   payload: String,
-  process: suspend (JsonReader) -> Boolean,
+  process: suspend (List<Chunk>) -> Boolean,
 ) {
   val chunks = Channel<Chunk>(WireSession.MAX_ACK_WINDOW * 2)
   val stream = subscribe(tag, payload, object : StreamSink {
@@ -46,20 +55,26 @@ private suspend fun SessionPort.consume(
     }
 
     override fun ended(end: StreamEnd) {
-      chunks.close(if (end is StreamEnd.Refused) WireFault(end.detail) else null)
+      chunks.close(when (end) {
+        is StreamEnd.Refused -> WireFault(end.detail)
+        StreamEnd.Completed -> UnexpectedEnd()
+        StreamEnd.Lost -> null
+      })
     }
   })
   try {
     var first = true
+    val batch = ArrayList<Chunk>()
     for (chunk in chunks) {
-      val reader = JsonReader(chunk.text, chunk.start, chunk.end)
-      val more = process(reader)
-      reader.expectEnd()
+      batch.add(chunk)
+      while (batch.size < WireSession.MAX_ACK_WINDOW) batch.add(chunks.tryReceive().getOrNull() ?: break)
+      val more = process(batch)
       if (first) {
         stream.caughtUp()
         first = false
       }
-      stream.ack()
+      repeat(batch.size) { stream.ack() }
+      batch.clear()
       if (!more) return
     }
   } finally {
@@ -75,9 +90,8 @@ class TerminalHost internal constructor(
   fun list(): Flow<TerminalList> = channelFlow {
     sessions.collectLatest { port ->
       var latest: TerminalList? = null
-      port?.consume("subscribeTerminalMetadata", "{}") { reader ->
-        reader.beginArray()
-        while (reader.nextElement()) latest = TerminalCodec.metadata(reader, latest)
+      port?.consume("subscribeTerminalMetadata", "{}") { batch ->
+        for (chunk in batch) chunk.read { latest = TerminalCodec.metadata(it, latest) }
         latest?.let { send(it) }
         true
       }
@@ -141,36 +155,61 @@ class TerminalSession internal constructor(
   private val job = scope.launch(dispatcher) {
     sessions.collectLatest { port ->
       if (port == null || summary?.status == TerminalStatus.Closed) return@collectLatest
-      try {
-        val payload = TerminalCodec.subscribe(key, launch?.copy(size = requestedSize), summary != null, generation, sequence)
-        val tag = if (readOnly) "terminal.observe" else "terminal.attach"
-        var ready = false
-        port.consume(tag, payload) { reader ->
-          drawing.withLock {
-            reader.beginArray()
-            while (reader.nextElement()) {
-              val event = TerminalCodec.event(reader, key)
-              if (event is TerminalEvent.Snapshot) ready = true
-              if (!ready && event != TerminalEvent.Closed) reader.fail("expected terminal snapshot")
-              apply(event)
-            }
-            val closed = summary?.status == TerminalStatus.Closed
-            val connected = ready && !closed
-            if (connected && !readOnly && target == null) target = Target(port, summary?.pid?.takeIf { conditional })
-            val screen = grid.snapshot(offset)
-            offset = screen.offset
-            frames.value = TerminalFrame(screen, summary, connected, parser.bracketedPaste, error)
-            !closed
+      var retried = false
+      while (true) {
+        try {
+          follow(port)
+          break
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          frames.update { it.copy(connected = false, error = failure.message) }
+          if (failure !is UnexpectedEnd || retried || port.ended.isCompleted || sessions.value !== port) break
+          retried = true
+        } finally {
+          target = null
+          frames.update { it.copy(connected = false) }
+        }
+      }
+    }
+  }
+
+  private suspend fun follow(port: SessionPort) {
+    val payload = TerminalCodec.subscribe(key, launch?.copy(size = requestedSize), summary != null, generation, sequence)
+    val tag = if (readOnly) "terminal.observe" else "terminal.attach"
+    val events = ArrayList<TerminalEvent>()
+    var ready = false
+    port.consume(tag, payload) { batch ->
+      var cursor = generation?.takeIf { sequence != null }
+      var closed = false
+      for (chunk in batch) chunk.read { reader ->
+        if (closed) reader.fail("event after terminal close")
+        val event = TerminalCodec.event(reader, key)
+        when (event) {
+          is TerminalEvent.Snapshot -> {
+            val replay = event.replay
+            if (replay.incremental && (cursor == null || cursor != replay.sessionGeneration)) reader.fail("unexpected terminal delta")
+            cursor = replay.sessionGeneration?.takeIf { replay.sequence != null }
+            ready = true
+          }
+          TerminalEvent.Closed -> closed = true
+          else -> {
+            if (!ready) reader.fail("expected terminal snapshot")
+            if (event is TerminalEvent.Cleared) cursor = null
           }
         }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        frames.update { it.copy(error = failure.message) }
-      } finally {
-        target = null
-        frames.update { it.copy(connected = false) }
+        events.add(event)
       }
+      drawing.withLock {
+        for (event in events) apply(event)
+        events.clear()
+        val connected = ready && !closed
+        val screen = grid.snapshot(offset)
+        offset = screen.offset
+        if (connected && !readOnly && target == null) target = Target(port, summary?.pid?.takeIf { conditional })
+        frames.value = TerminalFrame(screen, summary, connected, parser.bracketedPaste, error)
+      }
+      !closed
     }
   }
 
@@ -178,9 +217,7 @@ class TerminalSession internal constructor(
     when (event) {
       is TerminalEvent.Snapshot -> {
         val replay = event.replay
-        if (replay.incremental) {
-          if (generation == null || generation != replay.sessionGeneration || sequence == null) throw WireFault("unexpected terminal delta")
-        } else {
+        if (!replay.incremental) {
           parser.reset()
           offset = 0
         }
@@ -211,7 +248,7 @@ class TerminalSession internal constructor(
         }
       }
       is TerminalEvent.Cleared -> {
-        parser.reset()
+        parser.clearHistory()
         event.pending?.let(parser::feed)
         generation = null
         sequence = null
@@ -253,7 +290,20 @@ class TerminalSession internal constructor(
     job.isActive && target === bound && sessions.value === bound.port && !bound.port.ended.isCompleted
 
   private suspend fun Target.send(tag: String, payload: String) {
-    port.guardedCall(tag, payload, { Unit }) { valid(this) }
+    port.guardedCall(tag, payload, { Unit }) {
+      valid(this) && (tag != "terminal.write" || state.value.summary?.status == TerminalStatus.Running)
+    }
+  }
+
+  private suspend fun Target.abort(bracketed: Boolean) = withContext(NonCancellable) {
+    val data = if (bracketed) TerminalCodec.PASTE_END else ""
+    val payload = TerminalCodec.write(key, data, WritePhase.Abort, bracketed, expectedPid)
+    runCatching {
+      port.guardedCall("terminal.write", payload, { Unit }) {
+        sessions.value === port && !port.ended.isCompleted &&
+          (if (expectedPid == null) valid(this@abort) else state.value.summary?.pid == expectedPid)
+      }
+    }
   }
 
   suspend fun write(data: String) = input(data, paste = false)
@@ -263,8 +313,8 @@ class TerminalSession internal constructor(
   private suspend fun input(text: String, paste: Boolean) {
     if (text.isEmpty()) return
     val bound = current()
-    check(state.value.summary?.status == TerminalStatus.Running) { "terminal not running" }
     writing.withLock {
+      check(valid(bound) && state.value.summary?.status == TerminalStatus.Running) { "terminal not running" }
       val bracketed = paste && state.value.bracketedPaste
       val data = if (!paste) text else buildString {
         if (bracketed) append(TerminalCodec.PASTE_START)
@@ -293,10 +343,7 @@ class TerminalSession internal constructor(
         }
         split = false
       } finally {
-        if (split && valid(bound)) withContext(NonCancellable) {
-          val abort = if (bracketed) TerminalCodec.PASTE_END else ""
-          runCatching { bound.send("terminal.write", TerminalCodec.write(key, abort, WritePhase.Abort, bracketed, bound.expectedPid)) }
-        }
+        if (split) bound.abort(bracketed)
       }
     }
   }

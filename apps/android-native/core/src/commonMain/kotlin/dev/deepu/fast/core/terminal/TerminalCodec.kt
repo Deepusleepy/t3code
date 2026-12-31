@@ -160,6 +160,29 @@ internal object TerminalCodec {
 
   private fun size(cols: Int?, rows: Int?) = if (cols != null && rows != null) TerminalSize.clamped(cols, rows) else null
 
+  private object SnapshotKeys : KeyTable("terminal snapshot") {
+    val threadId = required("threadId")
+    val terminalId = required("terminalId")
+    val cwd = required("cwd")
+    val worktreePath = required("worktreePath")
+    val status = required("status")
+    val pid = required("pid")
+    val exitCode = required("exitCode")
+    val exitSignal = required("exitSignal")
+    val label = required("label")
+    val updatedAt = required("updatedAt")
+    val hasRunningSubprocess = key("hasRunningSubprocess")
+    val history = key("history")
+    val historySequenceState = key("historySequenceState")
+    val supportsConditionalWrites = key("supportsConditionalWrites")
+    val sessionGeneration = key("sessionGeneration")
+    val sequence = key("sequence")
+    val incremental = key("incremental")
+    val cols = key("cols")
+    val rows = key("rows")
+    val error = key("error")
+  }
+
   fun replay(r: JsonReader, metadata: Boolean = false): TerminalReplay {
     var thread: String? = null
     var id: String? = null
@@ -181,36 +204,36 @@ internal object TerminalCodec {
     var cols: Int? = null
     var rows: Int? = null
     var error: String? = null
-    r.beginObject()
-    while (true) {
-      when (r.nextKeyString() ?: break) {
-        "threadId" -> thread = r.readString()
-        "terminalId" -> id = r.readString()
-        "cwd" -> cwd = r.readString()
-        "worktreePath" -> path = r.readStringOrNull()
-        "status" -> status = when (r.readString()) {
+    r.readMembers(SnapshotKeys) { field ->
+      when (field) {
+        SnapshotKeys.threadId -> thread = r.readString()
+        SnapshotKeys.terminalId -> id = r.readString()
+        SnapshotKeys.cwd -> cwd = r.readString()
+        SnapshotKeys.worktreePath -> path = r.readStringOrNull()
+        SnapshotKeys.status -> status = when (r.readString()) {
           "starting" -> TerminalStatus.Starting
           "running" -> TerminalStatus.Running
           "exited" -> TerminalStatus.Exited
           "error" -> TerminalStatus.Error
           else -> r.fail("unknown terminal status")
         }
-        "pid" -> pid = r.nullableInt()
-        "exitCode" -> exit = r.nullableInt()
-        "exitSignal" -> signal = r.nullableInt()
-        "label" -> label = r.readString()
-        "updatedAt" -> updated = r.readString()
-        "hasRunningSubprocess" -> busy = r.readBoolean()
-        "history" -> history = r.readString()
-        "historySequenceState" -> state = r.readInt()
-        "supportsConditionalWrites" -> conditional = r.readBoolean()
-        "sessionGeneration" -> generation = r.readString()
-        "sequence" -> sequence = r.readCount()
-        "incremental" -> incremental = r.readBoolean()
-        "cols" -> cols = r.readInt()
-        "rows" -> rows = r.readInt()
-        "error" -> error = r.readString()
-        else -> r.skipValue()
+        SnapshotKeys.pid -> pid = r.nullableInt()?.also { if (it <= 0) r.fail("invalid terminal pid") }
+        SnapshotKeys.exitCode -> exit = r.nullableInt()
+        SnapshotKeys.exitSignal -> signal = r.nullableInt()
+        SnapshotKeys.label -> label = r.readString()
+        SnapshotKeys.updatedAt -> updated = r.readString()
+        SnapshotKeys.hasRunningSubprocess -> busy = r.readBoolean()
+        SnapshotKeys.history -> history = r.readString()
+        SnapshotKeys.historySequenceState -> state = r.readInt().also {
+          if ((it and 7) !in 1..6 || (it > 7 && (it ushr 3) !in 0xd800..0xdbff)) r.fail("invalid history state")
+        }
+        SnapshotKeys.supportsConditionalWrites -> conditional = r.readBoolean()
+        SnapshotKeys.sessionGeneration -> generation = r.readString()
+        SnapshotKeys.sequence -> sequence = r.readCount()
+        SnapshotKeys.incremental -> incremental = r.readBoolean()
+        SnapshotKeys.cols -> cols = r.readInt()
+        SnapshotKeys.rows -> rows = r.readInt()
+        SnapshotKeys.error -> error = r.readString()
       }
     }
     if (thread == null || id == null || cwd == null || status == null || label == null || updated == null ||

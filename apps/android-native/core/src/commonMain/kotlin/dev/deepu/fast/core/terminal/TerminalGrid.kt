@@ -67,23 +67,25 @@ class TerminalSnapshot internal constructor(
   operator fun get(row: Int) = lines[row]
 }
 
-private class Line(cols: Int, background: Int = TerminalStyle.DEFAULT) {
-  val cells = IntArray(cols * STRIDE)
+private class Line private constructor(val cells: IntArray) {
   var marks: MutableMap<Int, String>? = null
   private var view: TerminalRow? = null
 
-  init {
+  constructor(cols: Int, background: Int = TerminalStyle.DEFAULT) : this(IntArray(cols * STRIDE)) {
     clear(0, cols, background)
   }
 
   fun snapshot() = view ?: TerminalRow(cells, marks).also { view = it }
 
+  fun reusable(cols: Int) = view == null && cells.size == cols * STRIDE
+
   fun writable(cols: Int): Line {
-    if (view == null && cells.size == cols * STRIDE) return this
+    if (reusable(cols)) return this
+    if (cells.size == cols * STRIDE) return Line(cells.copyOf()).also { it.marks = marks?.toMutableMap() }
     val copy = Line(cols)
     val end = minOf(cells.size, copy.cells.size)
     cells.copyInto(copy.cells, endIndex = end)
-    copy.marks = marks?.filterKeys { it < cols }?.toMutableMap()
+    copy.marks = marks?.filterKeys { it < cols }?.takeIf { it.isNotEmpty() }?.toMutableMap()
     if (end < cells.size && cells[end] and CODE_MASK == 0) copy.clear(cols - 1, cols, TerminalStyle.DEFAULT)
     return copy
   }
@@ -92,7 +94,10 @@ private class Line(cols: Int, background: Int = TerminalStyle.DEFAULT) {
     val from = if (start > 0 && cells[start * STRIDE] and CODE_MASK == 0) start - 1 else start
     val to = if (end * STRIDE < cells.size && cells[end * STRIDE] and CODE_MASK == 0) end + 1 else end
     for (col in from until to) put(col, 32, TerminalStyle.DEFAULT, background)
-    marks?.keys?.removeAll { it in from until to }
+    marks?.let { suffixes ->
+      suffixes.keys.removeAll { it in from until to }
+      if (suffixes.isEmpty()) marks = null
+    }
   }
 
   fun put(col: Int, glyph: Int, fg: Int, bg: Int) {
@@ -106,7 +111,7 @@ private class Line(cols: Int, background: Int = TerminalStyle.DEFAULT) {
     val target = if (col > 0 && cells[col * STRIDE] and CODE_MASK == 0) col - 1 else col
     val suffixes = marks ?: mutableMapOf<Int, String>().also { marks = it }
     val current = suffixes[target].orEmpty()
-    if (current.length < 16) suffixes[target] = buildString { append(current); appendCode(code) }
+    if (current.length <= (if (code > 0xffff) 14 else 15)) suffixes[target] = buildString { append(current); appendCode(code) }
   }
 }
 
@@ -123,11 +128,26 @@ private class Screen(var size: TerminalSize, val limit: Int) {
 
   private fun index(row: Int) = (head + history + row) % lines.size
 
-  fun line(row: Int, write: Boolean = true): Line {
+  private var blank = Line(size.cols).snapshot()
+
+  fun snapshot(row: Int): TerminalRow {
+    val line = lines[index(row)] ?: return blank
+    return if (line.cells.size == size.cols * STRIDE) line.snapshot() else line.writable(size.cols).snapshot()
+  }
+
+  fun line(row: Int): Line {
     val index = index(row)
-    val old = lines[index]
-    if (!write && old != null && old.cells.size == size.cols * STRIDE) return old
-    return (old?.writable(size.cols) ?: Line(size.cols)).also { lines[index] = it }
+    return (lines[index]?.writable(size.cols) ?: Line(size.cols)).also { lines[index] = it }
+  }
+
+  fun erase(row: Int, start: Int = 0, end: Int = size.cols) {
+    val slot = index(row)
+    val old = lines[slot]
+    if (start == 0 && end == size.cols && old?.reusable(size.cols) != true) {
+      lines[slot] = if (bg == TerminalStyle.DEFAULT) null else Line(size.cols, bg)
+    } else {
+      line(row).clear(start, end, bg)
+    }
   }
 
   fun move(col: Int, row: Int) {
@@ -143,9 +163,7 @@ private class Screen(var size: TerminalSize, val limit: Int) {
       return
     }
     if (history < limit) history++ else head = (head + 1) % lines.size
-    val bottom = index(y)
-    if (lines[bottom] == null && bg == TerminalStyle.DEFAULT) return
-    line(y).clear(0, size.cols, bg)
+    erase(y)
   }
 
   fun dropHistory() {
@@ -166,8 +184,12 @@ private class Screen(var size: TerminalSize, val limit: Int) {
     lines = resized
     head = 0
     history = retained
+    if (size.cols != next.cols) blank = Line(next.cols).snapshot()
     size = next
-    move(x, y - shift)
+    y -= shift
+    if (wrap) x++
+    wrap = wrap && x >= next.cols
+    x = x.coerceAtMost(next.cols - 1)
   }
 }
 
@@ -193,7 +215,7 @@ class TerminalGrid(cols: Int = 80, rows: Int = 24, scrollback: Int = 2000) {
   fun snapshot(offset: Int = 0): TerminalSnapshot {
     val back = offset.coerceIn(0, screen.history)
     return TerminalSnapshot(size, x, y + back, cursorVisible && y + back < size.rows, alternate, screen.history, back,
-      Array(size.rows) { screen.line(it - back, write = false).snapshot() })
+      Array(size.rows) { screen.snapshot(it - back) })
   }
 
   fun resize(cols: Int, rows: Int) {
@@ -238,15 +260,15 @@ class TerminalGrid(cols: Int = 80, rows: Int = 24, scrollback: Int = 2000) {
   internal fun erase(mode: Int, display: Boolean) {
     when (mode) {
       0 -> {
-        screen.line(y).clear(x, size.cols, bg)
-        if (display) for (row in y + 1 until size.rows) screen.line(row).clear(0, size.cols, bg)
+        screen.erase(y, start = x)
+        if (display) for (row in y + 1 until size.rows) screen.erase(row)
       }
       1 -> {
-        screen.line(y).clear(0, x + 1, bg)
-        if (display) for (row in 0 until y) screen.line(row).clear(0, size.cols, bg)
+        screen.erase(y, end = x + 1)
+        if (display) for (row in 0 until y) screen.erase(row)
       }
-      2 -> if (display) for (row in 0 until size.rows) screen.line(row).clear(0, size.cols, bg)
-           else screen.line(y).clear(0, size.cols, bg)
+      2 -> if (display) for (row in 0 until size.rows) screen.erase(row)
+           else screen.erase(y)
       3 -> if (display) screen.dropHistory()
     }
     screen.wrap = false

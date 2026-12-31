@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -80,9 +81,9 @@ class TerminalSessionTest {
     val sessions = MutableStateFlow<SessionPort?>(null)
     val host = TerminalHost(sessions, StandardTestDispatcher(scope.testScheduler))
 
-    suspend fun connect(): Socket {
+    suspend fun connect(window: Int = 1): Socket {
       val socket = Socket()
-      sessions.value = WireSession.open(socket, "ws://host", emptyList(), scope.backgroundScope, { scope.testScheduler.currentTime })
+      sessions.value = WireSession.open(socket, "ws://host", emptyList(), scope.backgroundScope, { scope.testScheduler.currentTime }, ackWindow = window)
       scope.runCurrent()
       return socket
     }
@@ -280,5 +281,158 @@ class TerminalSessionTest {
     next.chunk("""{"type":"snapshot","terminals":[],"managerId":"two"}""")
     runCurrent()
     assertEquals(TerminalList(emptyList(), "two"), lists.last())
+  }
+
+  @Test
+  fun terminalCreditsArePerChunkEvenWithNegotiatedWindowFour() = runTest {
+    for (observe in listOf(false, true)) {
+      val f = Fixture(this)
+      val terminal = if (observe) f.host.observe(backgroundScope, key) else f.host.attach(backgroundScope, key)
+      val socket = f.connect(4)
+      val id = socket.requests.last().field("id")
+      socket.chunk(snapshot("x".repeat(70 * 1024), 0), output("\r\n", 1))
+      repeat(12) { index ->
+        runCurrent()
+        assertEquals(index + 1, socket.frames.count { it.field("_tag") == "Ack" && it.field("requestId") == id })
+        socket.chunk(output("y", index + 2L))
+      }
+      runCurrent()
+      assertEquals(13, socket.credits)
+      assertEquals("y".repeat(12), terminal.state.value.screen[23].text().trimEnd())
+      terminal.detach()
+    }
+    val f = Fixture(this)
+    backgroundScope.launch { f.host.list().collect {} }
+    val socket = f.connect(4)
+    repeat(4) {
+      socket.chunk("""{"type":"snapshot","terminals":[]}""")
+      runCurrent()
+      assertEquals((it + 1) / 4, socket.credits)
+    }
+  }
+
+  @Test
+  fun queuedChunksPublishOneFrameAndGrantEachCredit() = runTest {
+    val f = Fixture(this)
+    val terminal = f.host.attach(backgroundScope, key)
+    val socket = f.connect()
+    val updates = mutableListOf<TerminalFrame>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { terminal.state.toList(updates) }
+    socket.chunk(snapshot("a", 0))
+    socket.chunk(output("b", 1))
+    socket.chunk(output("c", 2))
+    runCurrent()
+    assertEquals(3, socket.credits)
+    assertEquals("abc", updates.filter { it.connected }.single().screen[0].text().trimEnd())
+  }
+
+  @Test
+  fun historyClearKeepsPasteProtectionAlternateScreenAndStyle() = runTest {
+    val f = Fixture(this)
+    val terminal = f.host.attach(backgroundScope, key)
+    val socket = f.connect()
+    socket.chunk(snapshot("main\u001b[?2004h\u001b[?1049h\u001b[?25l\u001b[31mold\u001b]", 0))
+    socket.chunk("""{"type":"cleared",$ids}""", output("A", 1))
+    runCurrent()
+    val paste = async { terminal.paste("one\ntwo") }
+    runCurrent()
+    assertEquals("\u001b[200~one\rtwo\u001b[201~", socket.payload.field("data"))
+    socket.reply()
+    paste.await()
+    val screen = terminal.state.value.screen
+    assertTrue(screen.alternate)
+    assertFalse(screen.cursorVisible)
+    assertEquals("A", screen[0].text().trimEnd())
+    assertEquals(TerminalStyle.INDEXED + 1, screen[0].foreground(0))
+    socket.chunk(output("\u001b[?1049l!", 2))
+    runCurrent()
+    assertEquals("main!", terminal.state.value.screen[0].text().trimEnd())
+  }
+
+  @Test
+  fun failedChunkDoesNotCommitOutputOrCloseTheNextAttachment() = runTest {
+    val f = Fixture(this)
+    val terminal = f.host.attach(backgroundScope, key)
+    val socket = f.connect()
+    socket.chunk(snapshot("ok", 1))
+    runCurrent()
+    socket.chunk(output("bad", 2), """{"type":"closed",$ids}""", """{"type":"output",$ids}""")
+    runCurrent()
+    assertEquals(1, socket.credits)
+    assertTrue(terminal.state.value.error != null)
+    terminal.scrollTo(0)
+    assertEquals("ok", terminal.state.value.screen[0].text().trimEnd())
+    val next = f.connect()
+    assertEquals("1", next.payload.field("afterSequence"))
+    next.chunk(snapshot("missing", 2).replace("\"pid\":42,", ""))
+    runCurrent()
+    assertEquals(0, next.credits)
+    assertFalse(terminal.state.value.connected)
+  }
+
+  @Test
+  fun unexpectedStreamCompletionRetriesOnceOnTheSameSocket() = runTest {
+    val f = Fixture(this)
+    val terminal = f.host.observe(backgroundScope, key)
+    val socket = f.connect()
+    socket.chunk(snapshot("hi", 1))
+    socket.reply()
+    runCurrent()
+    assertFalse(terminal.state.value.connected)
+    assertTrue(terminal.state.value.error != null)
+    assertEquals("1", socket.payload.field("afterSequence"))
+    socket.chunk(snapshot("!", 2, extra = ""","incremental":true"""))
+    runCurrent()
+    assertEquals("hi!", terminal.state.value.screen[0].text().trimEnd())
+    assertTrue(terminal.state.value.connected)
+    socket.reply()
+    runCurrent()
+    assertEquals(2, socket.requests.count { it.field("tag") == "terminal.observe" })
+    assertFalse(terminal.state.value.connected)
+  }
+
+  @Test
+  fun detachOrResyncAbortsSplitInputOnlyOnTheOriginalProcess() = runTest {
+    for (change in listOf("detach", "resync", "restart")) {
+      val f = Fixture(this)
+      val terminal = f.host.attach(backgroundScope, key)
+      val socket = f.connect()
+      socket.chunk(snapshot("", 1))
+      runCurrent()
+      val split = async { runCatching { terminal.write("x".repeat(70000)) } }
+      runCurrent()
+      if (change == "detach") terminal.detach()
+      else socket.chunk(snapshot("", 2).replace("\"pid\":42", if (change == "resync") "\"pid\":42" else "\"pid\":43"))
+      runCurrent()
+      socket.reply()
+      runCurrent()
+      if (change != "restart") {
+        assertEquals("abort", socket.payload.field("plainWrite"))
+        assertEquals("42", socket.payload.field("expectedPid"))
+        socket.reply()
+      } else assertEquals(1, socket.requests.count { it.field("tag") == "terminal.write" })
+      assertTrue(split.await().isFailure)
+    }
+  }
+
+  @Test
+  fun queuedInputCannotReachAStoppedTerminal() = runTest {
+    for (event in listOf("""{"type":"exited",$ids,"exitCode":0,"exitSignal":null}""", """{"type":"error",$ids,"message":"stopped"}""")) {
+      val f = Fixture(this)
+      val terminal = f.host.attach(backgroundScope, key)
+      val socket = f.connect()
+      socket.chunk(snapshot("", 1))
+      runCurrent()
+      val first = async { terminal.write("a") }
+      val queued = async { runCatching { terminal.write("b") } }
+      runCurrent()
+      socket.chunk(event)
+      runCurrent()
+      socket.reply()
+      first.await()
+      runCurrent()
+      assertEquals(1, socket.requests.count { it.field("tag") == "terminal.write" })
+      assertTrue(queued.await().isFailure)
+    }
   }
 }
