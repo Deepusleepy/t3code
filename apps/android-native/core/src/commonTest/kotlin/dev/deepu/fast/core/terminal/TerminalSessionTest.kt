@@ -371,6 +371,18 @@ class TerminalSessionTest {
   }
 
   @Test
+  fun negativeHistoryStateRejectsTheSnapshotBeforeCredit() = runTest {
+    val f = Fixture(this)
+    val terminal = f.host.attach(backgroundScope, key)
+    val socket = f.connect()
+    socket.chunk(snapshot("bad", 1, extra = ""","historySequenceState":-4"""))
+    runCurrent()
+    assertEquals(0, socket.credits)
+    assertFalse(terminal.state.value.connected)
+    assertTrue(terminal.state.value.error != null)
+  }
+
+  @Test
   fun unexpectedStreamCompletionRetriesOnceOnTheSameSocket() = runTest {
     val f = Fixture(this)
     val terminal = f.host.observe(backgroundScope, key)

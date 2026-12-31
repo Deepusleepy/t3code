@@ -224,7 +224,7 @@ internal object TerminalCodec {
         SnapshotKeys.updatedAt -> updated = r.readString()
         SnapshotKeys.hasRunningSubprocess -> busy = r.readBoolean()
         SnapshotKeys.history -> history = r.readString()
-        SnapshotKeys.historySequenceState -> state = r.readInt().also {
+        SnapshotKeys.historySequenceState -> state = r.readIndex().also {
           if ((it and 7) !in 1..6 || (it > 7 && (it ushr 3) !in 0xd800..0xdbff)) r.fail("invalid history state")
         }
         SnapshotKeys.supportsConditionalWrites -> conditional = r.readBoolean()

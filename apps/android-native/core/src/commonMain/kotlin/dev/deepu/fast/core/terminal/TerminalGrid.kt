@@ -187,9 +187,9 @@ private class Screen(var size: TerminalSize, val limit: Int) {
     if (size.cols != next.cols) blank = Line(next.cols).snapshot()
     size = next
     y -= shift
-    if (wrap) x++
-    wrap = wrap && x >= next.cols
-    x = x.coerceAtMost(next.cols - 1)
+    val insertion = if (wrap) x + 1 else x
+    wrap = insertion == next.cols || (wrap && insertion > next.cols)
+    x = insertion.coerceAtMost(next.cols - 1)
   }
 }
 

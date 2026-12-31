@@ -135,6 +135,30 @@ class AnsiParserTest {
   }
 
   @Test
+  fun widthRoundTripKeepsTheLastGlyph() {
+    val parser = AnsiParser(TerminalGrid(4, 2))
+    parser.feed("ABCD")
+    parser.grid.resize(6, 2)
+    parser.grid.resize(4, 2)
+    parser.feed("E")
+    val screen = parser.grid.snapshot()
+    assertEquals("ABCD", screen[0].text())
+    assertEquals("E   ", screen[1].text())
+  }
+
+  @Test
+  fun widthRoundTripKeepsTheWideGlyphOnTheSavedPrimary() {
+    val parser = AnsiParser(TerminalGrid(4, 2))
+    parser.feed("AB界${csi}?1049h")
+    parser.grid.resize(6, 2)
+    parser.grid.resize(4, 2)
+    parser.feed("${csi}?1049lE")
+    val screen = parser.grid.snapshot()
+    assertEquals("AB界", screen[0].text())
+    assertEquals("E   ", screen[1].text())
+  }
+
+  @Test
   fun narrowHistoryReadsDoNotClipTheRetainedLine() {
     val parser = AnsiParser(TerminalGrid(4, 1))
     parser.feed("ABCD\r\nEFGH\r\n")
