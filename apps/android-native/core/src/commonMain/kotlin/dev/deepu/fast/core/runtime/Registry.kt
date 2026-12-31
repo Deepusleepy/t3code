@@ -78,6 +78,9 @@ import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.pulls.LivePulls
+import dev.deepu.fast.core.pulls.PullRequestDiffTransport
+import dev.deepu.fast.core.pulls.PullRequestsStore
 import dev.deepu.fast.core.setup.SetupProgress
 import dev.deepu.fast.core.setup.worktreeSetup
 import kotlin.concurrent.Volatile
@@ -902,6 +905,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       platform.onError(failure)
       null
     }
+
+  override fun pullRequests(scope: CoroutineScope, diff: PullRequestDiffTransport?) =
+    PullRequestsStore(scope, LivePulls(this), diff, platform.dispatchers.engine.decode)
 
   private companion object {
     fun model(host: Host, link: LinkState?): EnvironmentModel {

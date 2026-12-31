@@ -1,0 +1,332 @@
+package dev.deepu.fast.core.pulls
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.Rpc
+import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.Registry
+import dev.deepu.fast.core.wire.JsonWriter
+import dev.deepu.fast.core.wire.WireFault
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+
+enum class PullRequestProblem { Offline, Denied, Unsupported, Malformed, Failed }
+enum class PullRequestSection { Detail, Activity, Threads, Files, Checks }
+
+data class PullRequestView(
+  val ref: PullRequestRef,
+  val detail: PullRequestDetail? = null,
+  val activity: PullRequestActivity? = null,
+  val threads: List<LinkedThread> = emptyList(),
+  val diff: PullRequestDiff? = null,
+  val loading: Set<PullRequestSection> = emptySet(),
+  val problems: Map<PullRequestSection, PullRequestProblem> = emptyMap(),
+) {
+  val linkedThreads get() = PullRequestAggregator.linkedThreads(threads)
+}
+
+data class PullRequestsState(
+  val sources: List<PullRequestSource> = emptyList(),
+  val loading: Set<EnvironmentId> = emptySet(),
+  val problems: Map<EnvironmentId, PullRequestProblem> = emptyMap(),
+  val selected: PullRequestView? = null,
+) {
+  fun rows(filter: PullRequestFilter = PullRequestFilter(), links: List<ThreadPullRequestLink> = emptyList()) =
+    PullRequestAggregator.rows(sources, filter, links)
+}
+
+internal data class PullsHost(val owner: Owner, val online: Boolean)
+
+internal interface PullsClient {
+  val hosts: Flow<List<PullsHost>>
+  fun current(owner: Owner): Boolean
+  fun projects(owner: Owner): Map<ProjectId, String>
+  suspend fun request(owner: Owner, tag: String, payload: String): String
+}
+
+private class ReadFailure(val problem: PullRequestProblem) : Exception()
+
+internal class LivePulls(private val registry: Registry) : PullsClient {
+  private fun engine(owner: Owner) = registry.engines.firstOrNull { it.owner == owner && it.grantLease.isCurrent }
+
+  override val hosts = registry.environments.map { environments ->
+    val engines = registry.engines.associateBy { it.owner.env }
+    environments.mapNotNull { env ->
+      val engine = engines[env.id] ?: return@mapNotNull null
+      if (env.link == LinkStatus.NeedsPairing || !engine.grantLease.isCurrent || !engine.permissions.allows("orchestration:read")) null
+      else PullsHost(engine.owner, env.link == LinkStatus.Online)
+    }
+  }.distinctUntilChanged()
+
+  override fun current(owner: Owner) = engine(owner)?.permissions?.allows("orchestration:read") == true
+
+  override fun projects(owner: Owner): Map<ProjectId, String> = buildMap {
+    engine(owner)?.shell?.value?.state?.projects?.forEach { project ->
+      val identity = project.repositoryIdentity
+      if (identity != null && !project.archivedAt.isPresent) {
+        try {
+          decodePulls(identity.text) {
+            fields { if (it == "canonicalKey") readStringOrNull()?.let { key -> put(project.id, key) } else skipValue() }
+          }
+        } catch (_: WireFault) {
+          remove(project.id)
+        }
+      }
+    }
+  }
+
+  override suspend fun request(owner: Owner, tag: String, payload: String): String {
+    val port = registry.port(owner.env) ?: throw ReadFailure(PullRequestProblem.Offline)
+    val session = port.sessions.filterNotNull().first { !it.ended.isCompleted }
+    val rpc = Rpc<String, String>(tag, { json, out -> out.append(json) }) { reader ->
+      if (reader.limit - reader.pos > MAX_REPLY) reader.fail("pull request response too large")
+      reader.readRaw()
+    }
+    fun valid() = current(owner) && port.sessions.value === session && !session.ended.isCompleted
+    return when (val result = port.callOn(session, rpc, payload, ::valid)) {
+      is Outcome.Ok -> if (valid()) result.value else throw ReadFailure(PullRequestProblem.Offline)
+      Outcome.NotPermitted -> throw ReadFailure(if (valid()) PullRequestProblem.Denied else PullRequestProblem.Offline)
+      Outcome.Offline, Outcome.Unconfirmed -> throw ReadFailure(PullRequestProblem.Offline)
+      is Outcome.Unreadable -> throw ReadFailure(PullRequestProblem.Malformed)
+      is Outcome.Refused -> throw ReadFailure(if (result.tag == "Unsupported") PullRequestProblem.Unsupported else PullRequestProblem.Failed)
+    }
+  }
+}
+
+private fun Exception.problem() = when (this) {
+  is CancellationException -> throw this
+  is ReadFailure -> problem
+  is WireFault -> PullRequestProblem.Malformed
+  else -> PullRequestProblem.Failed
+}
+
+/** Call from the UI scope. Exit keeps list pages for offline use. Close releases the store. */
+class PullRequestsStore internal constructor(
+  private val scope: CoroutineScope,
+  private val client: PullsClient,
+  private val diff: PullRequestDiffTransport?,
+  private val decode: CoroutineDispatcher,
+) {
+  private val model = MutableStateFlow(PullRequestsState())
+  val state = model.asStateFlow()
+  private var hosts = emptyMap<EnvironmentId, PullsHost>()
+  private val lists = mutableMapOf<EnvironmentId, Job>()
+  private val sections = mutableMapOf<PullRequestSection, Job>()
+  private var opened = false
+  private var closed = false
+  private val observer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+    client.hosts.collect { next ->
+      val previous = hosts
+      hosts = next.associateBy { it.owner.env }
+      for ((env, host) in previous) {
+        val now = hosts[env]
+        if (now?.owner != host.owner) purge(env)
+        else if (host.online && !now.online) {
+          cancel(env)
+          source(env) { it.copy(online = false, stale = true) }
+        }
+      }
+      for ((env, host) in hosts) {
+        if (host.online && previous[env]?.online != true) source(env) { it.copy(online = true) }
+        if (opened && host.online && previous[env] != host && state.value.sources.none { it.environment == env }) load(host)
+      }
+    }
+  }
+
+  fun open() {
+    if (opened || closed) return
+    opened = true
+    for (host in hosts.values) if (host.online) load(host)
+  }
+
+  fun refresh() {
+    if (!opened) return
+    for (host in hosts.values) if (host.online) load(host, refresh = true)
+  }
+
+  fun more(environment: EnvironmentId) {
+    val host = hosts[environment] ?: return
+    if (!opened || !host.online || environment in state.value.loading) return
+    val source = state.value.sources.find { it.environment == environment } ?: return
+    if (!source.stale && source.page.hasMore) load(host, previous = source.page)
+  }
+
+  fun exit() {
+    opened = false
+    lists.values.forEach { it.cancel() }
+    lists.clear()
+    dismiss()
+    model.value = state.value.copy(loading = emptySet())
+  }
+
+  fun close() {
+    closed = true
+    observer.cancel()
+    exit()
+    hosts = emptyMap()
+    model.value = PullRequestsState()
+  }
+
+  private fun source(env: EnvironmentId, update: (PullRequestSource) -> PullRequestSource) {
+    model.value = state.value.copy(sources = state.value.sources.map { if (it.environment == env) update(it) else it })
+  }
+
+  private fun cancel(env: EnvironmentId) {
+    lists.remove(env)?.cancel()
+    if (state.value.selected?.ref?.environment == env) dismiss()
+    model.value = state.value.copy(loading = state.value.loading - env)
+  }
+
+  private fun purge(env: EnvironmentId) {
+    cancel(env)
+    model.value = state.value.copy(sources = state.value.sources.filterNot { it.environment == env }, problems = state.value.problems - env)
+  }
+
+  private fun accessLost(owner: Owner, problem: PullRequestProblem): Boolean {
+    val current = client.current(owner)
+    if (current && problem != PullRequestProblem.Denied) return false
+    purge(owner.env)
+    if (current) model.value = state.value.copy(problems = state.value.problems + (owner.env to problem))
+    return true
+  }
+
+  private fun load(host: PullsHost, refresh: Boolean = false, previous: PullRequestList? = null) {
+    val env = host.owner.env
+    lists.remove(env)?.cancel()
+    model.value = state.value.copy(loading = state.value.loading + env, problems = state.value.problems - env)
+    lists[env] = scope.launch {
+      try {
+        val fresh = withContext(decode) {
+          if (refresh) {
+            try {
+              client.request(host.owner, "pullRequests.invalidate", "{}")
+            } catch (failure: ReadFailure) {
+              if (failure.problem != PullRequestProblem.Unsupported) throw failure
+            }
+          }
+          val limit = when {
+            previous == null || previous.nextCursors.isNotEmpty() -> PAGE_SIZE
+            else -> minOf(MAX_ROWS, previous.limit + PAGE_SIZE)
+          }
+          val cursors = previous?.takeIf { it.nextCursors.isNotEmpty() }?.let { ",\"cursors\":" + JsonWriter.encodeStringMap(it.nextCursors) }.orEmpty()
+          val payload = "{\"state\":\"all\",\"limit\":$limit$cursors}"
+          val result = client.request(host.owner, "pullRequests.list", payload)
+          PullRequestSource(env, PullRequestCodec.list(env, result).copy(limit = limit), true, client.projects(host.owner))
+        }
+        ensureActive()
+        if (!client.current(host.owner)) return@launch purge(env)
+        val selected = state.value.selected?.ref
+        if (selected?.environment == env && fresh.page.errors.any { it.projectId == selected.projectId && !it.mayRetain }) dismiss()
+        val old = state.value.sources.find { it.environment == env }
+        val page = when {
+          previous != null -> previous.append(fresh.page)
+          old != null && fresh.page.errors.isNotEmpty() -> fresh.page.retainFailed(old.page)
+          else -> fresh.page
+        }
+        val others = state.value.sources.filterNot { it.environment == env }
+        model.value = state.value.copy(sources = (others + fresh.copy(page = page)).sortedBy { it.environment.value })
+      } catch (failure: Exception) {
+        val problem = failure.problem()
+        ensureActive()
+        if (accessLost(host.owner, problem)) return@launch
+        source(env) { it.copy(stale = true) }
+        model.value = state.value.copy(problems = state.value.problems + (env to problem))
+      } finally {
+        if (isActive) model.value = state.value.copy(loading = state.value.loading - env)
+      }
+    }
+  }
+
+  fun dismiss() {
+    sections.values.forEach { it.cancel() }
+    sections.clear()
+    model.value = state.value.copy(selected = null)
+  }
+
+  fun select(ref: PullRequestRef) {
+    if (!opened) return
+    dismiss()
+    model.value = state.value.copy(selected = PullRequestView(ref))
+    read(PullRequestSection.Detail, { owner -> PullRequestCodec.detail(ref, client.request(owner, "pullRequests.detail", ref.payload())) }) { copy(detail = it) }
+    read(PullRequestSection.Activity, { owner -> PullRequestCodec.activity(client.request(owner, "pullRequests.activity", ref.payload())) }) { copy(activity = it) }
+    read(PullRequestSection.Threads, { owner -> PullRequestCodec.linkedThreads(ref.environment, client.request(owner, "pullRequests.linkedThreads", ref.payload())) }) { copy(threads = it) }
+  }
+
+  fun refreshChecks() {
+    val ref = state.value.selected?.ref ?: return
+    if (state.value.selected?.detail == null) return
+    read(PullRequestSection.Checks, { owner -> PullRequestCodec.checks(client.request(owner, "pullRequests.checks", ref.payload())) }) { checks ->
+      if (checks == null) this else copy(detail = detail?.withChecks(checks))
+    }
+  }
+
+  fun files(cursor: String? = null, path: String? = null) {
+    val ref = state.value.selected?.ref ?: return
+    read(PullRequestSection.Files, {
+      val transport = diff ?: throw ReadFailure(PullRequestProblem.Unsupported)
+      PullRequestCodec.diff(transport.fetch(PullRequestDiffRequest(ref, cursor, path)))
+    }) { page ->
+      val readable = page.withheldFilesReadable || ((cursor != null || path != null) && diff?.withheldFilesReadable == true)
+      copy(diff = page.copy(withheldFilesReadable = readable))
+    }
+  }
+
+  private fun <T> read(section: PullRequestSection, fetch: suspend (Owner) -> T, apply: PullRequestView.(T) -> PullRequestView) {
+    val selected = state.value.selected ?: return
+    val host = hosts[selected.ref.environment]
+    if (host?.online != true) {
+      model.value = state.value.copy(selected = selected.copy(problems = selected.problems + (section to PullRequestProblem.Offline)))
+      return
+    }
+    sections.remove(section)?.cancel()
+    model.value = state.value.copy(selected = selected.copy(loading = selected.loading + section, problems = selected.problems - section))
+    sections[section] = scope.launch {
+      try {
+        val answer = withContext(decode) { fetch(host.owner) }
+        ensureActive()
+        if (!client.current(host.owner)) return@launch purge(host.owner.env)
+        model.value = state.value.copy(selected = state.value.selected?.apply(answer))
+      } catch (failure: Exception) {
+        val problem = failure.problem()
+        ensureActive()
+        if (accessLost(host.owner, problem)) return@launch
+        val current = state.value.selected ?: return@launch
+        model.value = state.value.copy(selected = current.copy(problems = current.problems + (section to problem)))
+      } finally {
+        if (isActive) {
+          val current = state.value.selected
+          model.value = state.value.copy(selected = current?.copy(loading = current.loading - section))
+        }
+      }
+    }
+  }
+}
+
+private fun PullRequestList.retainFailed(old: PullRequestList): PullRequestList {
+  val failed = errors.filter { it.mayRetain }.mapTo(mutableSetOf()) { it.projectId }
+  val held = old.entries.filter { it.ref.projectId in failed }.map {
+    if (it.viewer != null) it else it.copy(viewer = old.viewers[it.key.host])
+  }
+  val combined = (entries + held).newestEntries()
+  return copy(entries = combined.take(MAX_ROWS), truncated = truncated || combined.size > MAX_ROWS)
+}
+
+private fun PullRequestList.append(page: PullRequestList): PullRequestList {
+  val denied = page.errors.filterNot { it.mayRetain }.mapTo(mutableSetOf()) { it.projectId }
+  val combined = (page.entries + entries.filterNot { it.ref.projectId in denied }).newestEntries()
+  val answered = page.entries.mapTo(mutableSetOf()) { it.ref.projectId }
+  if (!page.truncated && page.nextCursors.isEmpty() && page.errors.isEmpty()) answered += cursorErrors
+  val remaining = if (nextCursors.isEmpty()) emptyList() else errors.filterNot { it.projectId in answered }
+  val retry = page.truncated && page.errors.isNotEmpty()
+  return page.copy(
+    entries = combined.take(MAX_ROWS),
+    viewers = viewers + page.viewers,
+    providers = (page.providers + providers).distinctBy { it.host.lowercase() },
+    errors = (page.errors + remaining).distinctBy { it.projectId },
+    cursorErrors = if (nextCursors.isEmpty()) emptySet() else (cursorErrors - answered) + page.errors.map { it.projectId },
+    nextCursors = if (!retry && page.nextCursors == nextCursors) emptyMap() else page.nextCursors,
+    truncated = page.truncated || combined.size > MAX_ROWS,
+  )
+}
