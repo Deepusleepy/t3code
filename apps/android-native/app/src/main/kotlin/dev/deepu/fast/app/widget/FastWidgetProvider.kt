@@ -7,6 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 
 class FastWidgetProvider : AppWidgetProvider() {
+  override fun onDisabled(context: Context) {
+    WidgetSnapshotStore.stopObserving(context)
+  }
+
   override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
     val pending = goAsync()
     Dispatchers.IO.asExecutor().execute {

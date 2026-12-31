@@ -6,11 +6,11 @@ import android.content.Context
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.RowStatus
+import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
+import dev.deepu.fast.core.runtime.Startup
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -18,18 +18,45 @@ internal object WidgetSnapshotStore {
   private const val MAX_ID = 256
   private const val MAX_TITLE = 96
   private const val MAX_JSON = 12_288
-  private val sensitive = Regex("""(?i)://|bearer\s|password|secret|token|api[_ -]?key|\bsk-|gh[pousr]_|github_pat_|[a-z0-9_+/=-]{32}""")
+  private val sensitive by lazy { Regex("""(?i)://|bearer\s|password|secret|token|api[_ -]?key|\bsk-|gh[pousr]_|github_pat_|[a-z0-9_+/=-]{32}""") }
 
-  fun observeAfterFirstFrame(app: FastApp, io: CoroutineScope) = app.core.threads.onEach { list ->
-    val summary = snapshot(
-      list.badge,
-      list.waiting,
-      list.section(ThreadListSection.Working),
-      list.section(ThreadListSection.Pinned),
-      list.section(ThreadListSection.Active),
-    )
-    publish(app, summary)
-  }.launchIn(io)
+  private fun AppWidgetManager.ids(context: Context) =
+    getAppWidgetIds(ComponentName(context, FastWidgetProvider::class.java))
+
+  @Synchronized
+  fun observeIfPinned(app: FastApp) {
+    app.observeWidgets(AppWidgetManager.getInstance(app).ids(app).isNotEmpty())
+  }
+
+  @Synchronized
+  fun stopObserving(context: Context) {
+    (context.applicationContext as? FastApp)?.observeWidgets(false)
+  }
+
+  suspend fun observe(app: FastApp) {
+    app.core.startup.first { it is Startup.Ready }
+    app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
+  }
+
+  @Synchronized
+  internal fun publishIfPinned(context: Context, build: () -> JSONObject) {
+    val manager = AppWidgetManager.getInstance(context)
+    val ids = manager.ids(context)
+    if (ids.isEmpty()) {
+      stopObserving(context)
+      return
+    }
+    val summary = build()
+    if (publish(context, summary)) manager.updateAppWidget(ids, WidgetRenderer.render(context, summary))
+  }
+
+  private fun snapshot(list: ThreadListModel) = snapshot(
+    list.badge,
+    list.waiting,
+    list.section(ThreadListSection.Working),
+    list.section(ThreadListSection.Pinned),
+    list.section(ThreadListSection.Active),
+  )
 
   internal fun snapshot(
     badge: Int,
@@ -71,15 +98,12 @@ internal object WidgetSnapshotStore {
 
   private fun preferences(context: Context) = context.getSharedPreferences("fast_widget", Context.MODE_PRIVATE)
 
-  @Synchronized
-  internal fun publish(context: Context, snapshot: JSONObject) {
+  internal fun publish(context: Context, snapshot: JSONObject): Boolean {
     val prefs = preferences(context)
     val json = snapshot.toString()
-    if (prefs.all["snapshot"] == json) return
+    if (prefs.all["snapshot"] == json) return false
     prefs.edit().putString("snapshot", json).apply()
-    val manager = AppWidgetManager.getInstance(context)
-    val ids = manager.getAppWidgetIds(ComponentName(context, FastWidgetProvider::class.java))
-    if (ids.isNotEmpty()) manager.updateAppWidget(ids, WidgetRenderer.render(context, snapshot))
+    return true
   }
 
   internal fun read(context: Context): JSONObject = runCatching {
@@ -105,6 +129,13 @@ internal object WidgetSnapshotStore {
 
   @Synchronized
   fun refresh(context: Context, manager: AppWidgetManager, ids: IntArray) {
-    manager.updateAppWidget(ids, WidgetRenderer.render(context, read(context)))
+    val installed = manager.ids(context)
+    val app = context.applicationContext as? FastApp
+    app?.observeWidgets(installed.isNotEmpty())
+    if (installed.isEmpty() || ids.isEmpty()) return
+    val summary = if (app != null && app.core.startup.value is Startup.Ready) {
+      snapshot(app.core.threads.value).also { publish(context, it) }
+    } else read(context)
+    manager.updateAppWidget(installed, WidgetRenderer.render(context, summary))
   }
 }

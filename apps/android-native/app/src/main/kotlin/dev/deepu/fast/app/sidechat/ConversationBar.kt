@@ -5,27 +5,60 @@ import android.widget.Toast
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.deepu.fast.core.domain.LineageKind
-import dev.deepu.fast.core.present.ThreadHeader
-import dev.deepu.fast.core.present.ThreadWorkspace
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.*
+import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.domain.RecordMap
+import dev.deepu.fast.core.domain.ThreadSummary
+import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ChildKind
+import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.sidechat.*
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal enum class ThreadTool { Group, Handoff, Share, Git, Fork, Side, Secret }
+
+private fun ThreadSummary.isSideChatOf(parent: ThreadId) =
+  lineage.kind == LineageKind.SideChat && lineage.parent == parent
+
+internal fun Flow<RecordMap<ThreadSummary>?>.conversationState(parent: ThreadRef, ref: ThreadRef) =
+  distinctUntilChanged { before, next ->
+    if (before == null || next == null) return@distinctUntilChanged before === next
+    if (before[ref.threadId.value]?.limitRecovery != next[ref.threadId.value]?.limitRecovery) return@distinctUntilChanged false
+    var changed = false
+    val incremental = next.forEachPutSince(before) { id ->
+      if (before[id]?.isSideChatOf(parent.threadId) == true || next[id]?.isSideChatOf(parent.threadId) == true) changed = true
+    }
+    incremental && !changed
+  }.map { rows ->
+    var conversation = Conversation(parent, open = ref.threadId.takeIf { parent != ref })
+    rows?.forEach {
+      if (it.isSideChatOf(parent.threadId)) conversation = conversation.update(ref.environmentId, it)
+    }
+    conversation to rows?.get(ref.threadId.value)?.limitRecovery
+  }.distinctUntilChanged().map { (conversation, raw) ->
+    val limit = raw?.let {
+      runCatching {
+        val json = JSONObject(it)
+        RateLimit(ref.threadId, RunId(json.getString("runId")), json.getString("resetAt"), json.optBoolean("autoResume"))
+      }.getOrNull()
+    }
+    conversation to limit
+  }.flowOn(Dispatchers.Default)
 
 @Composable
 internal fun ConversationBar(
@@ -39,23 +72,35 @@ internal fun ConversationBar(
   open: (ThreadRef) -> Unit,
   start: (ThreadRef, String) -> Unit,
 ) {
+  ConversationBarContent(
+    core, ref, model.header.family.parent?.takeIf { it.kind == ChildKind.SideChat }?.ref ?: ref,
+    model.header.title, model.pendingSecret, live, onSide, tool, choose, open, start,
+  )
+}
+
+@Composable
+private fun ConversationBarContent(
+  core: T3Core,
+  ref: ThreadRef,
+  parent: ThreadRef,
+  title: String,
+  secret: SecretRequest?,
+  live: LiveConversation?,
+  onSide: (() -> Unit)?,
+  tool: ThreadTool?,
+  choose: (ThreadTool?) -> Unit,
+  open: (ThreadRef) -> Unit,
+  start: (ThreadRef, String) -> Unit,
+) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val parent = model.header.family.parent?.takeIf { it.kind == ChildKind.SideChat }?.ref ?: ref
   val shell = core.shell(ref.environmentId)
-  val projection = remember(shell, parent, ref) {
-    shell?.map { view ->
-      val rows = view.state?.threads
-      var conversation = Conversation(parent, open = ref.threadId.takeIf { parent != ref })
-      rows?.forEach {
-        if (it.lineage.kind == LineageKind.SideChat && it.lineage.parent == parent.threadId) {
-          conversation = conversation.update(ref.environmentId, it)
-        }
-      }
-      conversation to rows?.get(ref.threadId.value)?.limitRecovery
-    }?.distinctUntilChanged()
-  }?.collectAsStateWithLifecycle(null)?.value
-  val conversation = projection?.first ?: Conversation(parent)
+  val projection = key(shell, parent, ref) {
+    remember {
+      shell?.map { it.state?.threads }?.conversationState(parent, ref)
+    }?.collectAsStateWithLifecycle(null)?.value
+  }
+  val conversation = projection?.first ?: remember(parent, ref) { Conversation(parent, open = ref.threadId.takeIf { parent != ref }) }
   fun failed() = Toast.makeText(context, "Couldn’t confirm the change", Toast.LENGTH_SHORT).show()
   if (onSide != null || conversation.open != null || conversation.chats.isNotEmpty()) {
     SideChatsRow(conversation, onSide, { id ->
@@ -64,11 +109,10 @@ internal fun ConversationBar(
     })
   }
   if (tool == ThreadTool.Side || tool == ThreadTool.Fork) {
-    ForkSheet(ref, model.header.title, tool == ThreadTool.Side, live != null && (tool != ThreadTool.Side || onSide != null),
+    ForkSheet(ref, title, tool == ThreadTool.Side, live != null && (tool != ThreadTool.Side || onSide != null),
       { choose(null) }, { request -> live?.send(request.command()) == true }, open, start)
   }
   if (live == null) return
-  val secret = model.pendingSecret
   if (secret != null) {
     FastButton(secret.label, ButtonTone.Secondary, { choose(ThreadTool.Secret) })
     if (tool == ThreadTool.Secret) {
@@ -82,13 +126,7 @@ internal fun ConversationBar(
       SecretRequestSheet(ref.environmentId, secret, transport) { choose(null) }
     }
   }
-  val raw = projection?.second
-  val limit = remember(raw, ref) {
-    raw?.let { runCatching {
-      val json = JSONObject(it)
-      RateLimit(ref.threadId, RunId(json.getString("runId")), json.getString("resetAt"), json.optBoolean("autoResume"))
-    }.getOrNull() }
-  }
+  val limit = projection?.second
   if (limit != null) {
     val now by produceState(System.currentTimeMillis(), limit) {
       delay((limit.resetMs - System.currentTimeMillis()).coerceAtLeast(0))

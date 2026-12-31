@@ -32,24 +32,21 @@ import kotlinx.coroutines.withContext
  * [memoryBytes], so scrolling back over a message shows its images on the first frame. Full-size images are decoded only for
  * the viewer and never kept.
  */
-class Pictures(
+class Pictures internal constructor(
   private val core: T3Core,
-  private val prep: ImagePrep?,
   private val context: Context,
-  memoryBytes: Int,
-  private val decoding: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(2),
+  private val firstFrame: Deferred<Unit>?,
+  createPrep: () -> ImagePrep?,
+  dispatcher: CoroutineDispatcher? = null,
+  memoryBytes: () -> Int,
 ) {
-  private val telling = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-
-  private val memory =
-    object : LruCache<String, ImageBitmap>(memoryBytes) {
-      override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().allocationByteCount
-    }
-
-  @Volatile private var evictions = 0
+  private val prep = lazy(createPrep)
+  private val decoding by lazy { dispatcher ?: Dispatchers.IO.limitedParallelism(2) }
+  private val telling by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+  private val cache: Lazy<LruCache<String, ImageBitmap>>
 
   init {
-    telling.launch {
+    cache = lazyCache(memoryBytes) {
       var shown = emptySet<EnvironmentId>()
       core.environments.map { list -> list.mapTo(HashSet()) { it.id } }.distinctUntilChanged().collect { live ->
         if (live.isEmpty()) trim() else (shown - live).forEach { gone -> dropHost(gone) }
@@ -58,10 +55,32 @@ class Pictures(
     }
   }
 
-  fun cached(key: String): ImageBitmap? = memory.get(key)
+  constructor(
+    core: T3Core,
+    prep: ImagePrep?,
+    context: Context,
+    memoryBytes: Int,
+    decoding: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(2),
+  ) : this(core, context, null, { prep }, decoding, { memoryBytes })
+
+  private fun lazyCache(memoryBytes: () -> Int, observe: suspend CoroutineScope.() -> Unit) = lazy {
+    memory(memoryBytes()).also { telling.launch(block = observe) }
+  }
+
+  private fun memory(bytes: Int) = object : LruCache<String, ImageBitmap>(bytes) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().allocationByteCount
+  }
+
+  private val memory by cache
+  internal val initialized get() = prep.isInitialized() || cache.isInitialized()
+
+  @Volatile private var evictions = 0
+
+  fun cached(key: String): ImageBitmap? = if (cache.isInitialized()) memory.get(key) else null
 
   /** [path] decoded to at most [edge] pixels on its long side and kept as [key]. Null when it cannot be read. */
   suspend fun thumb(key: String, path: String, edge: Int): ImageBitmap? {
+    firstFrame?.await()
     memory.get(key)?.let { return it }
     val seen = evictions
     val decoded = decode(path, edge) ?: return null
@@ -74,9 +93,15 @@ class Pictures(
   }
 
   /** [path] decoded for a full screen, not kept. */
-  suspend fun full(path: String, edge: Int): ImageBitmap? = decode(path, edge)
+  suspend fun full(path: String, edge: Int): ImageBitmap? {
+    firstFrame?.await()
+    return decode(path, edge)
+  }
 
-  suspend fun file(environment: EnvironmentId, ref: ImageRef): ImageFile? = core.imageFile(environment, ref)
+  suspend fun file(environment: EnvironmentId, ref: ImageRef): ImageFile? {
+    firstFrame?.await()
+    return core.imageFile(environment, ref)
+  }
 
   /** The file [file] gave for [ref] could not be decoded, so the next ask fetches it again. */
   suspend fun unreadable(environment: EnvironmentId, ref: ImageRef) = core.imageUnreadable(environment, ref)
@@ -89,7 +114,8 @@ class Pictures(
   fun sources(uris: List<Uri>): List<ImageSource> =
     uris.map { uri ->
       ImageSource {
-        when (val result = prep?.prepare(uri)) {
+        firstFrame?.await()
+        when (val result = prep.value?.prepare(uri)) {
           is ImagePrep.Result.Ready -> result.image
           ImagePrep.Result.NoSpace -> throw IOException("no space left for an image")
           ImagePrep.Result.Unusable, null -> null
@@ -99,7 +125,10 @@ class Pictures(
 
   /** Tells the user what did not make it, once [intake] is done. */
   fun report(intake: Deferred<Intake>) {
-    telling.launch { tell(intake.await()) }
+    telling.launch {
+      firstFrame?.await()
+      tell(intake.await())
+    }
   }
 
   fun tell(intake: Intake) {
@@ -108,7 +137,7 @@ class Pictures(
 
   fun trim() {
     evictions++
-    memory.evictAll()
+    if (cache.isInitialized()) memory.evictAll()
   }
 
   private fun dropHost(environment: EnvironmentId) {

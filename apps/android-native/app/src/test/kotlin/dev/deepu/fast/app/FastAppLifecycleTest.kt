@@ -1,19 +1,36 @@
 package dev.deepu.fast.app
 
+import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
 import android.util.TypedValue
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
+import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.images.rememberImagePicker
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.NetworkEvent
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -27,6 +44,7 @@ import org.robolectric.Shadows
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -37,6 +55,79 @@ class FastAppLifecycleTest {
 
   @After
   fun unregister() = app.unregisterActivityLifecycleCallbacks(activities)
+
+  @Test
+  @Config(application = FastApp::class)
+  fun launchAndTextSharesNeverInitializePictures() {
+    val fast = app as FastApp
+    val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Shared")
+    val screen = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+    try {
+      assertEquals(false, fast.firstFrame.isCompleted)
+      assertEquals("Shared", fast.shares.unstored.single().text)
+      assertEquals(false, fast.picturesInitialized)
+      fast.firstFrame.complete(Unit)
+      Shadows.shadowOf(Looper.getMainLooper()).idle()
+      assertEquals(false, fast.picturesInitialized)
+    } finally {
+      screen.pause().stop().destroy()
+      Shadows.shadowOf(Looper.getMainLooper()).idleFor(ShadowChoreographer.getFrameDelay())
+    }
+  }
+
+  @Test
+  @Config(application = FastApp::class)
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun restoredPickerDeliversBeforeDrawButOnlyPreparesTheImageAfterDraw() {
+    val fast = app as FastApp
+    val file = File(app.cacheDir, "picked.png")
+    file.outputStream().use { createBitmap(12, 8).compress(Bitmap.CompressFormat.PNG, 100, it) }
+    val main = Shadows.shadowOf(Looper.getMainLooper())
+    val delivered = mutableListOf<ImageSource>()
+    lateinit var pick: () -> Unit
+    fun ComponentActivity.showPicker() {
+      setContent {
+        fast.ProvidePictures {
+          val pictures = LocalPictures.current
+          pick = checkNotNull(rememberImagePicker(1) { uris ->
+            pictures?.take(uris) {
+              delivered.addAll(it)
+              CompletableDeferred(Intake.CLEARED)
+            }
+          })
+        }
+      }
+      main.idleFor(ShadowChoreographer.getFrameDelay())
+    }
+    val original = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    original.get().showPicker()
+    pick()
+    val request = Shadows.shadowOf(original.get()).nextStartedActivityForResult
+    val saved = Bundle()
+    original.pause().saveInstanceState(saved).stop().destroy()
+    val restored = Robolectric.buildActivity(ComponentActivity::class.java).setup(saved)
+    try {
+      val result = Intent().setData(Uri.fromFile(file))
+      check(restored.get().activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, result))
+      restored.get().showPicker()
+      assertEquals(false, fast.firstFrame.isCompleted)
+      assertNull(fast.pictures.cached("empty"))
+      assertEquals(false, fast.picturesInitialized)
+      val source = delivered.single()
+      runBlocking {
+        val prepared = async(start = CoroutineStart.UNDISPATCHED) { source.prepare() }
+        assertEquals(false, prepared.isCompleted)
+        assertEquals(false, fast.picturesInitialized)
+        fast.firstFrame.complete(Unit)
+        val image = checkNotNull(withTimeout(5_000) { prepared.await() })
+        assertEquals(12 to 8, image.width to image.height)
+        assertEquals(true, fast.picturesInitialized)
+      }
+    } finally {
+      restored.pause().stop().destroy()
+      main.idleFor(ShadowChoreographer.getFrameDelay())
+    }
+  }
 
   @Test
   fun aRotationOrASecondActivityDoesNotPutTheCoreBehind() {
@@ -64,12 +155,15 @@ class FastAppLifecycleTest {
   fun aSwitchToDarkModeKeepsTheScreenAndRedrawsItsBarsAndBackground() {
     RuntimeEnvironment.setQualifiers("notnight")
     val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
+    val main = Shadows.shadowOf(Looper.getMainLooper())
+    main.idleFor(ShadowChoreographer.getFrameDelay())
     fun lightIcons() = screen.get().window.let { WindowCompat.getInsetsController(it, it.decorView).isAppearanceLightStatusBars }
     assertEquals(true, lightIcons())
     val before = screen.get()
+    assertEquals(before.getColor(R.color.window_background), (before.window.decorView.background as ColorDrawable).color)
     val dark = Configuration(screen.get().resources.configuration).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
     screen.configurationChange(dark)
-    Shadows.shadowOf(Looper.getMainLooper()).idleFor(ShadowChoreographer.getFrameDelay())
+    main.idleFor(ShadowChoreographer.getFrameDelay())
     assertSame("the screen is not built again", before, screen.get())
     assertEquals("dark bars need light icons", false, lightIcons())
     val isLight = TypedValue().also { before.theme.resolveAttribute(android.R.attr.isLightTheme, it, true) }.data != 0
