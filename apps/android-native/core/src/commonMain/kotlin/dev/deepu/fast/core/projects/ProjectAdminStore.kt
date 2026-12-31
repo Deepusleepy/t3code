@@ -2,6 +2,8 @@ package dev.deepu.fast.core.projects
 
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.admin.elements
+import dev.deepu.fast.core.wire.JsonWriter.quote
 import dev.deepu.fast.core.present.*
 import kotlin.random.Random
 import kotlinx.coroutines.*
@@ -18,6 +20,8 @@ data class AdminHost(
   val integrations: List<ForgeIntegration> = emptyList(),
   val prompt: DevicePrompt? = null,
   val busy: Boolean = false,
+  val cloning: ProjectId? = null,
+  val notice: String? = null,
   val error: String? = null,
 ) {
   fun defaultsFor(project: ProjectId?) = project?.let { overrides[it] } ?: defaults
@@ -199,6 +203,75 @@ class ProjectAdminStore(
       val json = call(owner, "server.discoverSourceControl")
       val forges = withContext(decode) { fields.forges(json) }
       update(owner) { it.copy(integrations = forges) }
+    }
+  }
+
+  suspend fun browse(owner: Owner, path: String): FolderListing {
+    fun canBrowse() = host(owner)?.machine?.let { it.online && it.filesRead } == true
+    if (!canBrowse()) throw AdminFailure("Folder access required")
+    val partial = path.trim().ifEmpty { "~/" }
+    require(validHostPath(partial))
+    val raw = call(owner, "filesystem.browse", mapOf("partialPath" to quote(partial)).json())
+    val listing = withContext(decode) {
+      val fields = raw.fields()
+      FolderListing(fields.required("parentPath"), fields.rows("entries").map {
+        HostFolder(it.required("name"), it.required("fullPath"))
+      })
+    }
+    if (!canBrowse()) throw AdminFailure("Connection changed")
+    return listing
+  }
+
+  fun add(owner: Owner, input: AddProject, onAdded: (ProjectRef) -> Unit = {}) = run(owner) { machine ->
+    input.problem(machine)?.let { throw AdminFailure(it) }
+    val id = projectId()
+    val (method, payload) = input.request(id)
+    val response = call(owner, method, payload)
+    val fields = response.fields()
+    val project = when (input) {
+      is AddProject.Folder -> readCheckout(response, owner.env, machine.scratch).also { require(it.ref.projectId == id) }
+      else -> {
+        val root = fields.required(if (input is AddProject.Clone) "cwd" else "workspaceRoot")
+        val title = if (input is AddProject.New) input.name.trim() else folderName(root)
+        readCheckout(mapOf("id" to quote(fields.required("projectId")), "title" to quote(title), "workspaceRoot" to quote(root)).json(),
+          owner.env, machine.scratch)
+      }
+    }
+    if (project.isScratch) throw AdminFailure("Choose a folder outside the scratch workspace")
+    val notice = when {
+      input is AddProject.Clone -> "Cloning ${project.title}…"
+      fields.text("commitError") != null -> "Project created, but the first commit failed."
+      else -> null
+    }
+    update(owner) { host ->
+      host.copy(
+        projects = host.projects.filterNot { it.ref == project.ref } + project,
+        cloning = project.ref.projectId.takeIf { input is AddProject.Clone },
+        notice = notice,
+      )
+    }
+    onAdded(project.ref)
+    if (input is AddProject.Clone) followClone(owner, project)
+  }
+
+  private fun followClone(owner: Owner, project: ProjectCheckout) {
+    val lifetime = visit ?: return
+    scope.launch(lifetime) {
+      val phase = client.clones(owner).map { snapshot ->
+        snapshot.elements().firstNotNullOfOrNull { raw ->
+          val fields = raw.fields()
+          if (fields.text("projectId") == project.ref.projectId.value) fields.text("phase") else null
+        }
+      }.flowOn(decode).catch { emit(null) }.firstOrNull { it != "running" }
+      update(owner) { host ->
+        if (host.cloning != project.ref.projectId) return@update host
+        host.copy(cloning = null, notice = when (phase) {
+          "done" -> null
+          "failed" -> "Clone failed. Check the URL and host credentials, then clone again."
+          "cancelled" -> "Clone cancelled."
+          else -> "Clone started. Check its status on the computer."
+        })
+      }
     }
   }
 

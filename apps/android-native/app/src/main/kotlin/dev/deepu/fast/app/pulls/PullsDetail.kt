@@ -19,8 +19,6 @@ import dev.deepu.fast.core.pulls.PullRequestSection.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class Tab { Overview, Discussion, Files }
-
 @Composable
 internal fun PullsDetail(
   store: PullRequestsStore,
@@ -31,10 +29,11 @@ internal fun PullsDetail(
 ) {
   val ref = view.ref
   val detail = view.detail
-  var tab by remember { mutableStateOf(Tab.Overview) }
+  val writeError = view.writeError
+  val tab = view.tab
   val overview = rememberLazyListState()
   val discussion = rememberLazyListState()
-  var replies by remember { mutableStateOf(Replies()) }
+  var replies by remember(view.sent) { mutableStateOf(Replies()) }
   val linked = remember(view.threads) { view.linkedThreads }
   val titles = remember(view.threads) { view.threads.associate { it.ref to it.title } }
   val files = remember(detail?.entry?.ref) { FilePages() }
@@ -42,18 +41,22 @@ internal fun PullsDetail(
   AppBar("${ref.key.repository} #${ref.key.number}", host, store::dismiss) {
     IconButton(Glyphs.Refresh, "Refresh pull request", {
       replies = Replies()
-      store.select(ref)
-    })
+      store.refreshDetail()
+    }, enabled = !view.writing)
   }
   PillRow {
-    Tab.entries.forEach { option -> Pill(option.name, tab == option) { tab = option } }
+    PullTab.entries.forEach { option -> Pill(option.name, tab == option) { store.tab(option) } }
   }
+  if (view.draft != null) ReviewComposer(store, view)
+  else if (writeError != null) Banner(writeError.writeMessage())
+  else if (view.writing) SteppedShimmer("Saving…", Fast.type.footnote)
   when (tab) {
-    Tab.Overview -> LazyColumn(
+    PullTab.Overview -> LazyColumn(
       state = overview, contentPadding = PaddingValues(Fast.space.gutter),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       section(view, Detail, "Overview")
+      reviewActions(store, view)
       if (detail != null) {
         val entry = detail.entry
         item("overview") {
@@ -111,8 +114,8 @@ internal fun PullsDetail(
         }
       }
     }
-    Tab.Discussion -> key(replies) { Discussion(view, discussion, replies, comments) }
-    Tab.Files -> PullFiles(store, view, files)
+    PullTab.Discussion -> key(replies) { Discussion(store, view, discussion, replies, comments) }
+    PullTab.Files -> PullFiles(store, view, files)
   }
 }
 

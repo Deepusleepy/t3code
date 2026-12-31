@@ -12,11 +12,19 @@ import dev.deepu.fast.core.wire.WireFault
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-enum class PullRequestProblem { Offline, Denied, Unsupported, Malformed, Failed }
+enum class PullRequestProblem { Offline, Denied, Unsupported, Malformed, Failed, Unconfirmed }
+enum class PullTab { Overview, Discussion, Files }
 enum class PullRequestSection { Detail, Activity, Threads, Files, Checks }
 
 data class PullRequestView(
   val ref: PullRequestRef,
+  val tab: PullTab = PullTab.Overview,
+  val canWrite: Boolean = false,
+  val writing: Boolean = false,
+  val draft: PullWrite? = null,
+  val body: String = "",
+  val writeError: PullRequestProblem? = null,
+  val sent: Int = 0,
   val detail: PullRequestDetail? = null,
   val activity: PullRequestActivity? = null,
   val threads: List<LinkedThread> = emptyList(),
@@ -24,6 +32,12 @@ data class PullRequestView(
   val loading: Set<PullRequestSection> = emptySet(),
   val problems: Map<PullRequestSection, PullRequestProblem> = emptyMap(),
 ) {
+  val access: ReviewAccess get() {
+    if (!canWrite || PullRequestSection.Detail in loading || PullRequestSection.Detail in problems) return ReviewAccess()
+    val access = detail?.access ?: return ReviewAccess()
+    return if (PullRequestSection.Activity in loading || PullRequestSection.Activity in problems)
+      access.copy(reply = false, resolve = false) else access
+  }
   val linkedThreads get() = PullRequestAggregator.linkedThreads(threads)
 }
 
@@ -32,12 +46,13 @@ data class PullRequestsState(
   val loading: Set<EnvironmentId> = emptySet(),
   val problems: Map<EnvironmentId, PullRequestProblem> = emptyMap(),
   val selected: PullRequestView? = null,
+  val search: PullSearch = PullSearch(),
 ) {
   fun rows(filter: PullRequestFilter = PullRequestFilter(), links: List<ThreadPullRequestLink> = emptyList()) =
     PullRequestAggregator.rows(sources, filter, links)
 }
 
-internal data class PullsHost(val owner: Owner, val online: Boolean)
+internal data class PullsHost(val owner: Owner, val online: Boolean, val canWrite: Boolean = false)
 
 internal interface PullsClient {
   val hosts: Flow<List<PullsHost>>
@@ -46,7 +61,9 @@ internal interface PullsClient {
   suspend fun request(owner: Owner, tag: String, payload: String): String
 }
 
-private class ReadFailure(val problem: PullRequestProblem) : Exception()
+private val writeMethods = setOf("pullRequests.comment", "pullRequests.replyToThread", "pullRequests.submitReview", "pullRequests.setThreadResolution")
+
+private class PullFailure(val problem: PullRequestProblem) : Exception()
 
 internal class LivePulls(private val registry: Registry) : PullsClient {
   private fun engine(owner: Owner) = registry.engines.firstOrNull { it.owner == owner && it.grantLease.isCurrent }
@@ -56,7 +73,7 @@ internal class LivePulls(private val registry: Registry) : PullsClient {
     environments.mapNotNull { env ->
       val engine = engines[env.id] ?: return@mapNotNull null
       if (env.link == LinkStatus.NeedsPairing || !engine.grantLease.isCurrent || !engine.permissions.allows("orchestration:read")) null
-      else PullsHost(engine.owner, env.link == LinkStatus.Online)
+      else PullsHost(engine.owner, env.link == LinkStatus.Online, engine.permissions.allows("source-control:write"))
     }
   }.distinctUntilChanged()
 
@@ -78,26 +95,31 @@ internal class LivePulls(private val registry: Registry) : PullsClient {
   }
 
   override suspend fun request(owner: Owner, tag: String, payload: String): String {
-    val port = registry.port(owner.env) ?: throw ReadFailure(PullRequestProblem.Offline)
-    val session = port.sessions.filterNotNull().first { !it.ended.isCompleted }
+    val port = registry.port(owner.env) ?: throw PullFailure(PullRequestProblem.Offline)
+    val write = tag in writeMethods
+    val session = if (write) port.sessions.value ?: throw PullFailure(PullRequestProblem.Offline)
+      else port.sessions.filterNotNull().first { !it.ended.isCompleted }
+    val context = currentCoroutineContext()
     val rpc = Rpc<String, String>(tag, { json, out -> out.append(json) }) { reader ->
       if (reader.limit - reader.pos > MAX_REPLY) reader.fail("pull request response too large")
       reader.readRaw()
     }
-    fun valid() = current(owner) && port.sessions.value === session && !session.ended.isCompleted
+    fun valid() = context.isActive && current(owner) && port.sessions.value === session && !session.ended.isCompleted &&
+      (!write || engine(owner)?.permissions?.allows("source-control:write") == true)
     return when (val result = port.callOn(session, rpc, payload, ::valid)) {
-      is Outcome.Ok -> if (valid()) result.value else throw ReadFailure(PullRequestProblem.Offline)
-      Outcome.NotPermitted -> throw ReadFailure(if (valid()) PullRequestProblem.Denied else PullRequestProblem.Offline)
-      Outcome.Offline, Outcome.Unconfirmed -> throw ReadFailure(PullRequestProblem.Offline)
-      is Outcome.Unreadable -> throw ReadFailure(PullRequestProblem.Malformed)
-      is Outcome.Refused -> throw ReadFailure(if (result.tag == "Unsupported") PullRequestProblem.Unsupported else PullRequestProblem.Failed)
+      is Outcome.Ok -> if (valid()) result.value else throw PullFailure(PullRequestProblem.Offline)
+      Outcome.NotPermitted -> throw PullFailure(if (valid()) PullRequestProblem.Denied else PullRequestProblem.Offline)
+      Outcome.Offline -> throw PullFailure(PullRequestProblem.Offline)
+      Outcome.Unconfirmed -> throw PullFailure(if (write) PullRequestProblem.Unconfirmed else PullRequestProblem.Offline)
+      is Outcome.Unreadable -> throw PullFailure(PullRequestProblem.Malformed)
+      is Outcome.Refused -> throw PullFailure(if (result.tag == "Unsupported") PullRequestProblem.Unsupported else PullRequestProblem.Failed)
     }
   }
 }
 
 private fun Exception.problem() = when (this) {
   is CancellationException -> throw this
-  is ReadFailure -> problem
+  is PullFailure -> problem
   is WireFault -> PullRequestProblem.Malformed
   else -> PullRequestProblem.Failed
 }
@@ -114,6 +136,7 @@ class PullRequestsStore internal constructor(
   private var hosts = emptyMap<EnvironmentId, PullsHost>()
   private val lists = mutableMapOf<EnvironmentId, Job>()
   private val sections = mutableMapOf<PullRequestSection, Job>()
+  private var writing: Job? = null
   private var opened = false
   private var closed = false
   private val observer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -124,13 +147,30 @@ class PullRequestsStore internal constructor(
         val now = hosts[env]
         if (now?.owner != host.owner) purge(env)
         else if (host.online && !now.online) {
-          cancel(env)
+          cancelList(env)
+          val view = state.value.selected
+          if (view?.ref?.environment == env) {
+            stopReads()
+            writing?.cancel()
+            model.value = state.value.copy(selected = view.copy(
+              canWrite = false, writing = false, loading = emptySet(),
+              problems = view.problems + (PullRequestSection.Detail to PullRequestProblem.Offline),
+              writeError = if (view.writing) PullRequestProblem.Unconfirmed else view.writeError,
+            ))
+          }
           source(env) { it.copy(online = false, stale = true) }
         }
       }
       for ((env, host) in hosts) {
         if (host.online && previous[env]?.online != true) source(env) { it.copy(online = true) }
-        if (opened && host.online && previous[env] != host && state.value.sources.none { it.environment == env }) load(host)
+        val selected = state.value.selected?.takeIf { it.ref.environment == env }
+        if (selected != null && host.online && selected.canWrite != host.canWrite) {
+          model.value = state.value.copy(selected = selected.copy(canWrite = host.canWrite))
+        }
+        if (opened && host.online && (previous[env]?.online != true || previous[env]?.owner != host.owner)) {
+          load(host)
+          if (selected != null) loadDetail(selected.ref)
+        }
       }
     }
   }
@@ -139,6 +179,23 @@ class PullRequestsStore internal constructor(
     if (opened || closed) return
     opened = true
     for (host in hosts.values) if (host.online) load(host)
+    state.value.selected?.takeUnless { it.writing }?.let { loadDetail(it.ref) }
+  }
+
+  fun search(next: PullSearch) {
+    if (!opened || next.filters.label.length > 200) return
+    val current = state.value.search.filters
+    val reload = current != next.filters && current.parameters() != next.filters.parameters()
+    model.value = state.value.copy(search = next)
+    if (reload) {
+      model.value = state.value.copy(sources = emptyList(), problems = emptyMap())
+      for (host in hosts.values) if (host.online) load(host)
+    }
+  }
+
+  fun tab(tab: PullTab) {
+    val view = state.value.selected ?: return
+    model.value = state.value.copy(selected = view.copy(tab = tab))
   }
 
   fun refresh() {
@@ -157,13 +214,15 @@ class PullRequestsStore internal constructor(
     opened = false
     lists.values.forEach { it.cancel() }
     lists.clear()
-    dismiss()
-    model.value = state.value.copy(loading = emptySet())
+    stopReads()
+    val view = state.value.selected
+    model.value = state.value.copy(loading = emptySet(), selected = view?.copy(loading = emptySet(), diff = null))
   }
 
   fun close() {
     closed = true
     observer.cancel()
+    dismiss()
     exit()
     hosts = emptyMap()
     model.value = PullRequestsState()
@@ -173,14 +232,14 @@ class PullRequestsStore internal constructor(
     model.value = state.value.copy(sources = state.value.sources.map { if (it.environment == env) update(it) else it })
   }
 
-  private fun cancel(env: EnvironmentId) {
+  private fun cancelList(env: EnvironmentId) {
     lists.remove(env)?.cancel()
-    if (state.value.selected?.ref?.environment == env) dismiss()
     model.value = state.value.copy(loading = state.value.loading - env)
   }
 
   private fun purge(env: EnvironmentId) {
-    cancel(env)
+    cancelList(env)
+    if (state.value.selected?.ref?.environment == env) dismiss()
     model.value = state.value.copy(sources = state.value.sources.filterNot { it.environment == env }, problems = state.value.problems - env)
   }
 
@@ -195,6 +254,7 @@ class PullRequestsStore internal constructor(
   private fun load(host: PullsHost, refresh: Boolean = false, previous: PullRequestList? = null) {
     val env = host.owner.env
     lists.remove(env)?.cancel()
+    val filters = state.value.search.filters.parameters()
     model.value = state.value.copy(loading = state.value.loading + env, problems = state.value.problems - env)
     lists[env] = scope.launch {
       try {
@@ -202,7 +262,7 @@ class PullRequestsStore internal constructor(
           if (refresh) {
             try {
               client.request(host.owner, "pullRequests.invalidate", "{}")
-            } catch (failure: ReadFailure) {
+            } catch (failure: PullFailure) {
               if (failure.problem != PullRequestProblem.Unsupported) throw failure
             }
           }
@@ -211,7 +271,7 @@ class PullRequestsStore internal constructor(
             else -> minOf(MAX_ROWS, previous.limit + PAGE_SIZE)
           }
           val cursors = previous?.takeIf { it.nextCursors.isNotEmpty() }?.let { ",\"cursors\":" + JsonWriter.encodeStringMap(it.nextCursors) }.orEmpty()
-          val payload = "{\"state\":\"all\",\"limit\":$limit$cursors}"
+          val payload = "{\"state\":\"all\",\"limit\":$limit$filters$cursors}"
           val result = client.request(host.owner, "pullRequests.list", payload)
           PullRequestSource(env, PullRequestCodec.list(env, result).copy(limit = limit), true, client.projects(host.owner))
         }
@@ -239,19 +299,78 @@ class PullRequestsStore internal constructor(
     }
   }
 
-  fun dismiss() {
+  private fun stopReads() {
     sections.values.forEach { it.cancel() }
     sections.clear()
+  }
+
+  fun dismiss() {
+    stopReads()
+    writing?.cancel()
+    writing = null
     model.value = state.value.copy(selected = null)
   }
 
   fun select(ref: PullRequestRef) {
     if (!opened) return
     dismiss()
-    model.value = state.value.copy(selected = PullRequestView(ref))
+    model.value = state.value.copy(selected = PullRequestView(ref, canWrite = hosts[ref.environment]?.canWrite == true))
+    loadDetail(ref)
+  }
+
+  private fun loadDetail(ref: PullRequestRef) {
     read(PullRequestSection.Detail, { owner -> PullRequestCodec.detail(ref, client.request(owner, "pullRequests.detail", ref.payload())) }) { copy(detail = it) }
     read(PullRequestSection.Activity, { owner -> PullRequestCodec.activity(client.request(owner, "pullRequests.activity", ref.payload())) }) { copy(activity = it) }
     read(PullRequestSection.Threads, { owner -> PullRequestCodec.linkedThreads(ref.environment, client.request(owner, "pullRequests.linkedThreads", ref.payload())) }) { copy(threads = it) }
+  }
+
+  fun refreshDetail() {
+    val view = state.value.selected ?: return
+    if (opened && !view.writing) {
+      model.value = state.value.copy(selected = view.copy(writeError = null))
+      loadDetail(view.ref)
+    }
+  }
+
+  fun compose(action: PullWrite?) {
+    val view = state.value.selected ?: return
+    if (view.writing || action != null && !action.allowed(view)) return
+    val body = if (view.draft is PullWrite.Review && action is PullWrite.Review) view.body else ""
+    model.value = state.value.copy(selected = view.copy(draft = action, body = body, writeError = null))
+  }
+
+  fun edit(body: String) {
+    val view = state.value.selected ?: return
+    if (!view.writing && view.draft != null && body.length <= 65536) {
+      model.value = state.value.copy(selected = view.copy(body = body, writeError = null))
+    }
+  }
+
+  fun write(ref: PullRequestRef, action: PullWrite, body: String = "") {
+    val view = state.value.selected ?: return
+    val host = hosts[ref.environment] ?: return
+    if (!opened || view.ref != ref || view.writing || !host.online || !host.canWrite || !client.current(host.owner)) return
+    if (!action.validBody(body) || !action.allowed(view)) return
+    model.value = state.value.copy(selected = view.copy(writing = true, writeError = null))
+    writing = scope.launch {
+      try {
+        withContext(decode) { client.request(host.owner, action.method, action.payload(ref, body)) }
+        ensureActive()
+        if (!client.current(host.owner)) return@launch purge(ref.environment)
+        val current = state.value.selected ?: return@launch
+        model.value = state.value.copy(selected = current.copy(writing = false, draft = null, body = "", sent = current.sent + 1))
+        if (opened) {
+          loadDetail(ref)
+          load(host)
+        }
+      } catch (failure: Exception) {
+        val problem = failure.problem()
+        ensureActive()
+        if (!client.current(host.owner)) return@launch purge(ref.environment)
+        val current = state.value.selected ?: return@launch
+        model.value = state.value.copy(selected = current.copy(writing = false, writeError = problem))
+      }
+    }
   }
 
   fun refreshChecks() {
@@ -281,7 +400,7 @@ class PullRequestsStore internal constructor(
   fun files(cursor: String? = null, path: String? = null) {
     val ref = state.value.selected?.ref ?: return
     read(PullRequestSection.Files, {
-      val transport = diff ?: throw ReadFailure(PullRequestProblem.Unsupported)
+      val transport = diff ?: throw PullFailure(PullRequestProblem.Unsupported)
       PullRequestCodec.diff(transport.fetch(PullRequestDiffRequest(ref, cursor, path)))
     }) { page ->
       val readable = page.withheldFilesReadable || ((cursor != null || path != null) && diff?.withheldFilesReadable == true)

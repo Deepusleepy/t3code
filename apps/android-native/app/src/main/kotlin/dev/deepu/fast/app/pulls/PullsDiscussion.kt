@@ -45,7 +45,7 @@ internal class Replies {
 }
 
 @Composable
-internal fun Discussion(view: PullRequestView, list: LazyListState, replies: Replies, transport: ThreadComments?) {
+internal fun Discussion(store: PullRequestsStore, view: PullRequestView, list: LazyListState, replies: Replies, transport: ThreadComments?) {
   val scope = rememberCoroutineScope()
   val activity = view.activity
   val threads = remember(activity) { activity?.let { it.overviewThreads + it.reviewThreads }.orEmpty() }
@@ -62,6 +62,7 @@ internal fun Discussion(view: PullRequestView, list: LazyListState, replies: Rep
     state = list, contentPadding = PaddingValues(Fast.space.gutter),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    reviewActions(store, view)
     section(view, PullRequestSection.Activity, "Discussion")
     if (activity == null) return@LazyColumn
     val incomplete = activity.commentsTruncated || activity.commentCount > activity.comments.size
@@ -78,6 +79,16 @@ internal fun Discussion(view: PullRequestView, list: LazyListState, replies: Rep
       val page = pages[thread.id] ?: CommentPage(thread.comments, thread.nextCommentsCursor)
       item("thread:${thread.id}") { Heading(thread.heading()) }
       items(page.comments, key = { "reply:${thread.id}:${it.id}" }) { Comment(it) }
+      if (view.access.reply || view.access.resolve && thread.canResolve) item("actions:${thread.id}") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          if (view.access.reply) FastButton("Reply", ButtonTone.Secondary,
+            { store.compose(PullWrite.Reply(thread.id)) }, Modifier.weight(1f), !view.writing)
+          if (view.access.resolve && thread.canResolve) {
+            FastButton(if (thread.isResolved) "Reopen" else "Resolve", ButtonTone.Secondary,
+              { store.write(view.ref, PullWrite.Resolution(thread.id, !thread.isResolved)) }, Modifier.weight(1f), !view.writing)
+          }
+        }
+      }
       if (page.nextCursor != null && transport != null) {
         item("more:${thread.id}") {
           if (replies.failed[thread.id] == true) Banner("Couldn’t load replies. Try again.")

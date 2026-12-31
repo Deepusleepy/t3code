@@ -125,6 +125,7 @@ data class PullRequestDetail(
   val unresolvedThreadsBlockMerge: Boolean?,
   val reviewers: List<PullRequestActor>,
   val supportsDiff: Boolean,
+  val access: ReviewAccess = ReviewAccess(),
 ) {
   internal fun withChecks(update: PullRequestChecks): PullRequestDetail {
     val previous = checks.observedAt
@@ -160,6 +161,7 @@ data class PullRequestReviewThread(
   val comments: List<PullRequestComment>,
   val commentCount: Int,
   val nextCommentsCursor: String?,
+  val canResolve: Boolean = true,
 )
 
 data class PullRequestActivity(

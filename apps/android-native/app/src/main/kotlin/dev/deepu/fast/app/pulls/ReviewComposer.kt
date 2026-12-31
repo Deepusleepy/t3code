@@ -1,0 +1,83 @@
+package dev.deepu.fast.app.pulls
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.projects.SheetButton
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.core.pulls.*
+
+internal fun LazyListScope.reviewActions(store: PullRequestsStore, view: PullRequestView) {
+  val access = view.access
+  if (!access.comment && access.verdicts.isEmpty()) return
+  item("compose") {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (access.comment) FastButton("Add comment", ButtonTone.Secondary, { store.compose(PullWrite.Comment) },
+        Modifier.weight(1f), !view.writing)
+      val verdict = access.verdicts.firstOrNull()
+      if (verdict != null) FastButton("Review", ButtonTone.Secondary, {
+        store.compose(PullWrite.Review(verdict, view.detail?.headSha))
+      }, Modifier.weight(1f), !view.writing)
+    }
+  }
+}
+
+internal fun PullRequestProblem.writeMessage() = if (this == PullRequestProblem.Failed)
+  "Couldn’t save. Check your access and try again." else words()
+
+private val Verdict.label get() = if (this == Verdict.RequestChanges) "Request changes" else name
+
+@Composable
+internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView) {
+  val draft = view.draft ?: return
+  val title = when (draft) {
+    PullWrite.Comment -> "Post comment"
+    is PullWrite.Reply -> "Post reply"
+    is PullWrite.Review -> "Submit review"
+    is PullWrite.Resolution -> return
+  }
+  val close = { store.compose(null) }
+  FastSheet(true, close) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Txt("${view.ref.key.repository} #${view.ref.key.number}", Fast.type.titleBold, Fast.colors.foreground)
+      if (draft is PullWrite.Reply) {
+        val thread = view.activity?.let { (it.reviewThreads + it.overviewThreads).find { row -> row.id == draft.thread } }
+        if (thread != null) Heading(thread.heading())
+      }
+      if (draft is PullWrite.Review) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          view.access.verdicts.forEach { verdict ->
+            Pill(verdict.label, draft.verdict == verdict) {
+              store.compose(PullWrite.Review(verdict, view.detail?.headSha))
+            }
+          }
+        }
+      }
+      val optional = draft is PullWrite.Review && draft.verdict == Verdict.Approve
+      Txt(if (optional) "Message (optional)" else "Message", Fast.type.footnoteMedium, Fast.colors.foreground)
+      BasicTextField(
+        view.body, store::edit, Modifier.fillMaxWidth().border(1.dp, Fast.colors.iconMuted, Fast.radius.buttonShape)
+          .padding(12.dp).semantics { contentDescription = "Message" },
+        enabled = !view.writing, minLines = 3, maxLines = 7,
+        textStyle = Fast.type.body.copy(color = Fast.colors.foreground), cursorBrush = SolidColor(Fast.colors.primaryText),
+      )
+      val allowed = draft.allowed(view)
+      if (!allowed && view.loading.isEmpty()) Banner("This review has changed. Check the latest details before posting.")
+      view.writeError?.let { Banner(it.writeMessage()) }
+      SheetButton(if (view.writing) "Sending…" else title, { store.write(view.ref, draft, view.body) },
+        enabled = allowed && !view.writing && draft.validBody(view.body))
+      SheetButton("Cancel", close, ButtonTone.Secondary, !view.writing)
+    }
+  }
+}
