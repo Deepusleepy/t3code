@@ -11,8 +11,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.produceState
 import androidx.core.os.BundleCompat
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.newthread.Share
@@ -89,6 +89,11 @@ private fun imagesOf(intent: Intent): List<Uri> {
   return uris.orEmpty().filterNotNull()
 }
 
+@Composable
+internal fun FastApp.ProvidePictures(content: @Composable () -> Unit) {
+  CompositionLocalProvider(LocalPictures provides pictures, content = content)
+}
+
 class MainActivity : ComponentActivity() {
   private val launches = MutableStateFlow(LaunchRequest(0))
   private lateinit var shareWindow: ShareWindow
@@ -106,11 +111,7 @@ class MainActivity : ComponentActivity() {
       BundleCompat.getParcelableArrayList(savedInstanceState, STATE_SHARES, Bundle::class.java)?.forEach { Share.from(it)?.let(app.shares::offer) }
     }
     setContent {
-      val drawn = produceState(app.firstFrame.isCompleted, app) {
-        app.firstFrame.await()
-        value = true
-      }
-      CompositionLocalProvider(LocalPictures providesComputed { if (drawn.value) app.pictures else null }) {
+      app.ProvidePictures {
         FastAppRoot(
           app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow,
           systemDark = isSystemInDarkTheme(),

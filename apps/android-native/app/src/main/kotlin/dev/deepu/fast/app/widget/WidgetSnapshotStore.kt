@@ -23,18 +23,24 @@ internal object WidgetSnapshotStore {
   private fun AppWidgetManager.ids(context: Context) =
     getAppWidgetIds(ComponentName(context, FastWidgetProvider::class.java))
 
-  fun isPinned(context: Context) = AppWidgetManager.getInstance(context).ids(context).isNotEmpty()
+  @Synchronized
+  fun observeIfPinned(app: FastApp) {
+    app.observeWidgets(AppWidgetManager.getInstance(app).ids(app).isNotEmpty())
+  }
 
   suspend fun observe(app: FastApp) {
     app.core.startup.first { it is Startup.Ready }
-    app.core.threads.collect { list -> publishIfPinned(app) { snapshot(list) } }
+    app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
   }
 
   @Synchronized
   internal fun publishIfPinned(context: Context, build: () -> JSONObject) {
     val manager = AppWidgetManager.getInstance(context)
     val ids = manager.ids(context)
-    if (ids.isEmpty()) return
+    if (ids.isEmpty()) {
+      (context.applicationContext as? FastApp)?.observeWidgets(false)
+      return
+    }
     val summary = build()
     if (publish(context, summary)) manager.updateAppWidget(ids, WidgetRenderer.render(context, summary))
   }
@@ -118,12 +124,13 @@ internal object WidgetSnapshotStore {
 
   @Synchronized
   fun refresh(context: Context, manager: AppWidgetManager, ids: IntArray) {
-    if (ids.isEmpty() || manager.ids(context).isEmpty()) return
+    val installed = manager.ids(context)
     val app = context.applicationContext as? FastApp
-    app?.observeWidgets()
+    app?.observeWidgets(installed.isNotEmpty())
+    if (installed.isEmpty() || ids.isEmpty()) return
     val summary = if (app != null && app.core.startup.value is Startup.Ready) {
       snapshot(app.core.threads.value).also { publish(context, it) }
     } else read(context)
-    manager.updateAppWidget(ids, WidgetRenderer.render(context, summary))
+    manager.updateAppWidget(installed, WidgetRenderer.render(context, summary))
   }
 }

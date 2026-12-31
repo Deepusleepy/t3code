@@ -20,13 +20,26 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.corePlatform
+import dev.deepu.fast.app.coreScope
+import dev.deepu.fast.app.fakeSocketThread
+import dev.deepu.fast.app.pairNow
+import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.*
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.Visibility
+import dev.deepu.fast.core.fakehost.FakeHost
+import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.wire.ShellStreamCodec
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -61,6 +74,60 @@ class ConversationToolsTest {
   private val citation = reply.cite(0, reply.text.length)
   private val request = SecretRequest(parent.threadId, ItemId("item"), "Access token",
     "Read the build logs for this project.", SecretStatus.Pending, Visibility.Local)
+
+  @Test fun streamingRevisionsSkipTheBarUntilItsInputsChange() {
+    val scope = coreScope()
+    val socket = fakeSocketThread()
+    try {
+      val tokens = Channel<Unit>(Channel.UNLIMITED)
+      val host = FakeHost(socket)
+      val world = FakeWorld(host, socket, pace = { tokens.receive() })
+      val core = T3Core(corePlatform(compose.activity.filesDir, InMemoryVault(), host, host, scope, { "test" }))
+      core.startInFront()
+      core.pairNow(world)
+      val ref = ThreadRef(EnvironmentId(world.environment), ThreadId("thread-3"))
+      val handle = core.thread(ref)
+      fun awaitModel(ready: (ThreadModel) -> Boolean) = runBlocking { withTimeout(15_000) { handle.model.first(ready) } }
+      val initial = awaitModel { it.status == ThreadStatus.Current }
+      assertNotNull(handle.send("Test streaming", initial.composer))
+      fun length(model: ThreadModel) = model.rows.filterIsInstance<AssistantMessageRow>().lastOrNull { it.streaming }?.text?.length ?: 0
+      fun nextToken(): ThreadModel {
+        val before = length(handle.model.value)
+        tokens.trySend(Unit)
+        return awaitModel { length(it) > before }.also(handle::presented)
+      }
+      var shellReads = 0
+      val observed = object : T3Core by core {
+        override fun shell(environment: EnvironmentId): Nothing? {
+          shellReads++
+          return null
+        }
+      }
+      var model by mutableStateOf(nextToken())
+      var tool by mutableStateOf<ThreadTool?>(null)
+      var displayed = 0L
+      compose.setContent {
+        val current = model
+        SideEffect { displayed = current.revision }
+        ConversationBar(observed, ref, current, null, null, tool, {}, {}, { _, _ -> })
+      }
+      compose.waitForIdle()
+      assertEquals(1, shellReads)
+      repeat(3) {
+        model = nextToken()
+        compose.waitForIdle()
+        assertEquals(model.revision, displayed)
+        assertEquals(1, shellReads)
+      }
+      compose.runOnIdle { tool = ThreadTool.Git }
+      compose.waitForIdle()
+      assertEquals(2, shellReads)
+      handle.close()
+    } finally {
+      scope.cancel()
+      socket.cancel()
+    }
+  }
 
   @Test fun onlySideChatsAndTheOpenThreadsRecoveryChangeTheBar() = runBlocking {
     val initial = ShellStreamCodec().decodeArchived(

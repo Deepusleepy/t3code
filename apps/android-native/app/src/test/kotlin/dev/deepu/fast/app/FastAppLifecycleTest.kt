@@ -1,28 +1,34 @@
 package dev.deepu.fast.app
 
+import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
 import android.util.TypedValue
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
-import dev.deepu.fast.app.prefs.AsyncPrefsStore
+import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.images.rememberImagePicker
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.NetworkEvent
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -38,6 +44,7 @@ import org.robolectric.Shadows
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -51,7 +58,7 @@ class FastAppLifecycleTest {
 
   @Test
   @Config(application = FastApp::class)
-  fun launchAndIncomingSharesLeavePictureSetupUntilAfterDraw() {
+  fun launchAndTextSharesNeverInitializePictures() {
     val fast = app as FastApp
     val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Shared")
     val screen = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
@@ -61,7 +68,7 @@ class FastAppLifecycleTest {
       assertEquals(false, fast.picturesInitialized)
       fast.firstFrame.complete(Unit)
       Shadows.shadowOf(Looper.getMainLooper()).idle()
-      assertEquals(true, fast.picturesInitialized)
+      assertEquals(false, fast.picturesInitialized)
     } finally {
       screen.pause().stop().destroy()
       Shadows.shadowOf(Looper.getMainLooper()).idleFor(ShadowChoreographer.getFrameDelay())
@@ -69,42 +76,56 @@ class FastAppLifecycleTest {
   }
 
   @Test
-  fun preferencesWaitForDrawAndSerializeEditsAfterMalformedInput() = runBlocking {
-    val main = Looper.getMainLooper().thread
-    val frame = CompletableDeferred<Unit>()
-    val job = Job()
-    val prefs = app.getSharedPreferences("async", Context.MODE_PRIVATE)
-    prefs.edit().putString("count", "damaged").commit()
-    val calls = mutableListOf<String>()
-    fun record(action: String) {
-      check(frame.isCompleted && Thread.currentThread() !== main)
-      calls.add(action)
-    }
-    val context = object : ContextWrapper(app) {
-      override fun getApplicationContext() = this
-      override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
-        record("open")
-        return super.getSharedPreferences(name, mode)
+  @Config(application = FastApp::class)
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun restoredPickerDeliversBeforeDrawButOnlyPreparesTheImageAfterDraw() {
+    val fast = app as FastApp
+    val file = File(app.cacheDir, "picked.png")
+    file.outputStream().use { createBitmap(12, 8).compress(Bitmap.CompressFormat.PNG, 100, it) }
+    val main = Shadows.shadowOf(Looper.getMainLooper())
+    val delivered = mutableListOf<ImageSource>()
+    lateinit var pick: () -> Unit
+    fun ComponentActivity.showPicker() {
+      setContent {
+        fast.ProvidePictures {
+          val pictures = LocalPictures.current
+          pick = checkNotNull(rememberImagePicker(1) { uris ->
+            pictures?.take(uris) {
+              delivered.addAll(it)
+              CompletableDeferred(Intake.CLEARED)
+            }
+          })
+        }
       }
+      main.idleFor(ShadowChoreographer.getFrameDelay())
     }
+    val original = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    original.get().showPicker()
+    pick()
+    val request = Shadows.shadowOf(original.get()).nextStartedActivityForResult
+    val saved = Bundle()
+    original.pause().saveInstanceState(saved).stop().destroy()
+    val restored = Robolectric.buildActivity(ComponentActivity::class.java).setup(saved)
     try {
-      val store = AsyncPrefsStore(context, CoroutineScope(job), frame, "async", 0, {
-        record("read")
-        it["count"] as Int
-      }) { count ->
-        record("write $count")
-        putInt("count", count)
+      val result = Intent().setData(Uri.fromFile(file))
+      check(restored.get().activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, result))
+      restored.get().showPicker()
+      assertEquals(false, fast.firstFrame.isCompleted)
+      assertNull(fast.pictures.cached("empty"))
+      assertEquals(false, fast.picturesInitialized)
+      val source = delivered.single()
+      runBlocking {
+        val prepared = async(start = CoroutineStart.UNDISPATCHED) { source.prepare() }
+        assertEquals(false, prepared.isCompleted)
+        assertEquals(false, fast.picturesInitialized)
+        fast.firstFrame.complete(Unit)
+        val image = checkNotNull(withTimeout(5_000) { prepared.await() })
+        assertEquals(12 to 8, image.width to image.height)
+        assertEquals(true, fast.picturesInitialized)
       }
-      store.update { it + 1 }
-      store.update { it + 2 }
-      assertEquals(0, store.state.value)
-      assertEquals(emptyList<String>(), calls)
-      frame.complete(Unit)
-      withTimeout(5_000) { store.state.first { it == 3 } }
-      assertEquals(listOf("open", "read", "write 1", "write 3"), calls)
-      assertEquals(3, prefs.getInt("count", -1))
     } finally {
-      job.cancelAndJoin()
+      restored.pause().stop().destroy()
+      main.idleFor(ShadowChoreographer.getFrameDelay())
     }
   }
 

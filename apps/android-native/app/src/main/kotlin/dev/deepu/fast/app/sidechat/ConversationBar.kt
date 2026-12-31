@@ -72,9 +72,28 @@ internal fun ConversationBar(
   open: (ThreadRef) -> Unit,
   start: (ThreadRef, String) -> Unit,
 ) {
+  ConversationBarContent(
+    core, ref, model.header.family.parent?.takeIf { it.kind == ChildKind.SideChat }?.ref ?: ref,
+    model.header.title, model.pendingSecret, live, onSide, tool, choose, open, start,
+  )
+}
+
+@Composable
+private fun ConversationBarContent(
+  core: T3Core,
+  ref: ThreadRef,
+  parent: ThreadRef,
+  title: String,
+  secret: SecretRequest?,
+  live: LiveConversation?,
+  onSide: (() -> Unit)?,
+  tool: ThreadTool?,
+  choose: (ThreadTool?) -> Unit,
+  open: (ThreadRef) -> Unit,
+  start: (ThreadRef, String) -> Unit,
+) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val parent = model.header.family.parent?.takeIf { it.kind == ChildKind.SideChat }?.ref ?: ref
   val shell = core.shell(ref.environmentId)
   val projection = key(shell, parent, ref) {
     remember {
@@ -90,11 +109,10 @@ internal fun ConversationBar(
     })
   }
   if (tool == ThreadTool.Side || tool == ThreadTool.Fork) {
-    ForkSheet(ref, model.header.title, tool == ThreadTool.Side, live != null && (tool != ThreadTool.Side || onSide != null),
+    ForkSheet(ref, title, tool == ThreadTool.Side, live != null && (tool != ThreadTool.Side || onSide != null),
       { choose(null) }, { request -> live?.send(request.command()) == true }, open, start)
   }
   if (live == null) return
-  val secret = model.pendingSecret
   if (secret != null) {
     FastButton(secret.label, ButtonTone.Secondary, { choose(ThreadTool.Secret) })
     if (tool == ThreadTool.Secret) {

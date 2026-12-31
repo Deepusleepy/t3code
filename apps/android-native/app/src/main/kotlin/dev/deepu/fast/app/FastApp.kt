@@ -21,6 +21,7 @@ import java.util.concurrent.Executor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -66,18 +67,27 @@ class FastApp : Application() {
     Shares(core, ::pictures, CoroutineScope(SupervisorJob() + afterFrame.asCoroutineDispatcher()))
   }
 
-  private val widgetObserver = lazy { io.launch { WidgetSnapshotStore.observe(this@FastApp) } }
+  internal var widgetObserver: Job? = null
+    private set
 
-  internal fun observeWidgets() = widgetObserver.value
+  internal fun observeWidgets(pinned: Boolean) {
+    if (!pinned) {
+      widgetObserver?.cancel()
+      widgetObserver = null
+    } else if (widgetObserver?.isActive != true) {
+      widgetObserver = io.launch { WidgetSnapshotStore.observe(this@FastApp) }
+    }
+  }
 
   @Volatile private var network: NetworkMonitor? = null
 
-  private val picturesMade = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-    val memoryClass = getSystemService(ActivityManager::class.java)?.memoryClass ?: DEFAULT_MEMORY_CLASS_MB
-    Pictures(core, ImagePrep(contentResolver, imageDir(this)), this, (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES))
+  val pictures by lazy {
+    Pictures(core, this, firstFrame, { ImagePrep(contentResolver, imageDir(this)) }) {
+      val memoryClass = getSystemService(ActivityManager::class.java)?.memoryClass ?: DEFAULT_MEMORY_CLASS_MB
+      (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES)
+    }
   }
-  val pictures: Pictures by picturesMade
-  internal val picturesInitialized get() = picturesMade.isInitialized()
+  internal val picturesInitialized get() = pictures.initialized
 
   override fun onCreate() {
     super.onCreate()
@@ -92,7 +102,7 @@ class FastApp : Application() {
       val prefs = AppPreferences(applicationContext)
       preferences.value = prefs
       firstFrame.await()
-      if (WidgetSnapshotStore.isPinned(this@FastApp)) observeWidgets()
+      WidgetSnapshotStore.observeIfPinned(this@FastApp)
       AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.notifications.mode)
     }
     if (BuildConfig.DEFAULT_CLIENT == "real") {

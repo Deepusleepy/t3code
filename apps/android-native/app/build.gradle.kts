@@ -134,10 +134,8 @@ val verifyReleaseApkSize =
     onlyIf("The limit is for shipping builds") { !bench }
   }
 
-verifyReleaseStartDex.configure { dependsOn(verifyReleaseApkSize) }
-
 tasks.matching { it.name == "assembleRelease" }.configureEach {
-  dependsOn(verifyReleaseHasNoPerfMarks, verifyReleaseStartDex)
+  dependsOn(verifyReleaseHasNoPerfMarks, verifyReleaseStartDex, verifyReleaseApkSize)
 }
 
 fun VerifyBaselineProfileTask.profileSources() =
@@ -176,7 +174,12 @@ androidComponents {
     verifyReleaseApkSize.configure {
       inputs.dir(releaseApks)
       doLast {
-        val size = releaseApks.get().asFile.walk().single { it.extension == "apk" }.length()
+        val directory = releaseApks.get().asFile
+        val apks = directory.walk().filter { it.isFile && it.extension == "apk" }.toList()
+        if (apks.size != 1) {
+          throw GradleException("Expected one release APK in $directory, found ${apks.size}: ${apks.joinToString { it.name }}")
+        }
+        val size = apks.single().length()
         val limit = 6_800_000L
         logger.lifecycle("Release APK: $size bytes")
         if (size > limit) throw GradleException("The release APK is $size bytes, over the limit of $limit.")
