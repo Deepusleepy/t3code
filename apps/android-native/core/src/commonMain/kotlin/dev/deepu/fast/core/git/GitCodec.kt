@@ -45,7 +45,7 @@ internal object GitCodec {
     append('}')
   }
 
-  fun stacked(workspace: Workspace, id: String, action: String, branch: String, message: String?) = buildString {
+  fun stacked(workspace: Workspace, id: String, action: String, branch: String, message: String?, paths: Set<String>? = null) = buildString {
     append("""{"actionId":""")
     quote(this, id)
     append(""","cwd":""")
@@ -56,6 +56,15 @@ internal object GitCodec {
     quote(this, branch)
     append(""","threadId":""")
     quote(this, workspace.thread.value)
+    if (paths != null) {
+      require(paths.isNotEmpty())
+      append(""","filePaths":[""")
+      paths.forEachIndexed { index, path ->
+        if (index > 0) append(',')
+        quote(this, path)
+      }
+      append(']')
+    }
     if (message != null) {
       append(""","commitMessage":""")
       quote(this, message.trim())
@@ -66,6 +75,7 @@ internal object GitCodec {
   private object Status : KeyTable("VcsStatus") {
     val repo = required("isRepo")
     val ref = required("refName")
+    val protected = key("isProtectedRef")
     val default = required("isDefaultRef")
     val upstream = required("hasUpstream")
     val ahead = required("aheadCount")
@@ -78,6 +88,7 @@ internal object GitCodec {
     var repo = false
     var branch: String? = null
     var default = false
+    var protected = false
     var upstream = false
     var ahead = 0
     var behind = 0
@@ -87,10 +98,12 @@ internal object GitCodec {
     var staged: Int? = null
     var omitted = false
     var files = 0
+    val paths = linkedSetOf<String>()
     r.readMembers(Status) {
       when (it) {
         Status.repo -> repo = r.readBoolean()
         Status.ref -> branch = r.readStringOrNull()
+        Status.protected -> protected = r.readBoolean()
         Status.default -> default = r.readBoolean()
         Status.upstream -> upstream = r.readBoolean()
         Status.ahead -> ahead = r.readIndex()
@@ -105,7 +118,13 @@ internal object GitCodec {
             "files" -> {
               r.beginArray()
               while (r.nextElement()) {
-                r.skipValue()
+                r.fields { field ->
+                  if (field == "path") {
+                    val path = r.readString()
+                    if (path.isNotBlank() && !path.startsWith('/') && '\u0000' !in path &&
+                      path.split('/').none { it == ".." || it == "." || it.isEmpty() }) paths.add(path)
+                  } else r.skipValue()
+                }
                 files++
               }
             }
@@ -115,7 +134,8 @@ internal object GitCodec {
       }
     }
     val count = changed ?: files.takeUnless { omitted || dirty && files == 0 }
-    return GitStatus(repo, branch, default, upstream, ahead, behind, dirty, count, staged, root)
+    return GitStatus(repo, branch, default, upstream, ahead, behind, dirty, count, staged, root,
+      if (!omitted && count == paths.size && files == count) paths.toList() else emptyList(), protected)
   }
 
   fun branches(r: JsonReader): GitPage {

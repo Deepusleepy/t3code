@@ -53,13 +53,19 @@ internal fun GitContent(
   var message by rememberSaveable { mutableStateOf("") }
   var creating by rememberSaveable { mutableStateOf(false) }
   var name by rememberSaveable { mutableStateOf("") }
-  var pending by remember(branch) { mutableStateOf<GitAction?>(null) }
+  var excluded by remember(branch, status?.root) { mutableStateOf(emptySet<String>()) }
+  val files = status?.files.orEmpty()
+  val paths = remember(files, excluded) { if (files.isEmpty()) null else files.toSet() - excluded }
+  var pending by remember(status) { mutableStateOf<GitAction?>(null) }
   val ready = state.ready && pending == null
   val switch = ready && state.canSwitch
-  val canCommit = ready && branch != null && status.dirty && validCommitMessage(message)
+  val canCommit = ready && branch != null && status.dirty && status.accepts(paths) && validCommitMessage(message)
   LaunchedEffect(state.result) {
     when (state.result?.operation) {
-      GitOperation.Commit, GitOperation.CommitPush -> message = ""
+      GitOperation.Commit, GitOperation.CommitPush -> {
+        message = ""
+        excluded = emptySet()
+      }
       GitOperation.Create -> {
         creating = false
         name = ""
@@ -67,8 +73,8 @@ internal fun GitContent(
       else -> Unit
     }
   }
-  fun push(action: GitAction) {
-    if (status?.isDefault == true) pending = action else submit(action, branch)
+  fun confirm(action: GitAction) {
+    if (status?.guarded == true || action is GitAction.Commit && action.message == null) pending = action else submit(action, branch)
   }
   Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(horizontal = 16.dp).semantics { paneTitle = GitWords.title }) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -83,10 +89,23 @@ internal fun GitContent(
     Column {
       val action = pending
       if (action != null && branch != null) {
-        Txt(GitWords.confirm(branch), Fast.type.bodyMedium, colors.foreground, Modifier.announce())
+        val commit = action as? GitAction.Commit
+        val pushing = action == GitAction.Push || commit?.push == true
+        val destination = when {
+          status.isProtected -> "the protected branch $branch"
+          status.isDefault -> "the default branch $branch"
+          else -> branch
+        }
+        val verb = when {
+          commit == null -> "Push"
+          commit.message == null -> "Generate a message and commit"
+          pushing -> "Commit and push"
+          else -> "Commit"
+        }
+        Txt("$verb to $destination?", Fast.type.bodyMedium, colors.foreground, Modifier.announce())
         Row {
           Action(GitWords.cancel, true, Modifier.weight(1f)) { pending = null }
-          Action(GitWords.confirm, state.ready, Modifier.weight(1f)) {
+          Action(if (pushing) GitWords.confirm else "Confirm commit", state.ready, Modifier.weight(1f)) {
             pending = null
             submit(action, branch)
           }
@@ -123,7 +142,27 @@ internal fun GitContent(
             GroupedDivider()
             Row {
               Action(GitWords.pull, ready && branch != null && status.hasUpstream, Modifier.weight(1f)) { submit(GitAction.Pull, branch) }
-              Action(GitWords.push, ready && branch != null, Modifier.weight(1f)) { push(GitAction.Push) }
+              Action(GitWords.push, ready && branch != null, Modifier.weight(1f)) { confirm(GitAction.Push) }
+            }
+          }
+        }
+      }
+      if (state.canWrite && status.dirty && branch != null && paths != null) {
+        item("selection") {
+          Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt("${paths.size} of ${files.size} for commit", Fast.type.footnoteMedium, colors.foreground, Modifier.weight(1f))
+            Action(if (paths.isEmpty()) "Select all" else "Clear all", ready) {
+              excluded = if (paths.isEmpty()) emptySet() else files.toSet()
+            }
+          }
+        }
+        items(files, key = { "file:$it" }, contentType = { "file" }) { path ->
+          val included = path in paths
+          Pressable({ excluded = if (included) excluded + path else excluded - path },
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { selected = included }, enabled = ready) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+              Txt(path, Fast.type.footnote, colors.foreground, Modifier.weight(1f))
+              if (included) Icon(Glyphs.CheckCircle, colors.primaryText, 20.dp)
             }
           }
         }
@@ -132,12 +171,17 @@ internal fun GitContent(
         GroupedCard(Modifier.padding(top = 16.dp), header = GitWords.quickCommit) {
           Field(GitWords.message, message, ready, multiline = true) { message = it }
           val invalid = message.isNotBlank() && !validCommitMessage(message)
-          Txt(if (invalid) GitWords.invalidMessage else GitWords.commitScope, Fast.type.footnote,
+          Txt(if (invalid) GitWords.invalidMessage else if (paths == null) GitWords.commitScope else "Stages only selected files when you commit.", Fast.type.footnote,
             if (invalid) colors.dangerForeground else colors.foregroundMuted, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).announce())
+          if (message.isBlank()) {
+            Action("Generate message & commit…", ready && status.accepts(paths), Modifier.fillMaxWidth()) {
+              confirm(GitAction.Commit(null, paths = paths))
+            }
+          }
           GroupedDivider()
           Row {
-            Action(GitWords.commit, canCommit, Modifier.weight(1f)) { submit(GitAction.Commit(message), branch) }
-            Action(GitWords.commitPush, canCommit, Modifier.weight(1f)) { push(GitAction.Commit(message, push = true)) }
+            Action(GitWords.commit, canCommit, Modifier.weight(1f)) { confirm(GitAction.Commit(message, paths = paths)) }
+            Action(GitWords.commitPush, canCommit, Modifier.weight(1f)) { confirm(GitAction.Commit(message, push = true, paths = paths)) }
           }
         }
       }

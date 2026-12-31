@@ -53,6 +53,7 @@ class ScheduleScreensTest {
   private val active = """{"runId":"active","workflow":"Tests","title":"Check the build","status":"running","updatedAt":"2027-01-03"}"""
   private val question = """{"runId":"run","name":"release","askedAt":"today","request":{"title":"Ready to publish?","choices":["Approve","Hold"]}}"""
   private var task = """{"id":"task","title":"Morning review","prompt":"Summarize open pull requests.","enabled":true,"schedule":{"type":"fixed_time","timeOfDay":"09:00","weekdays":[1,2,3,4,5]},"projectId":"project","threadId":null,"workspaceStrategy":{"type":"worktree","baseRef":"main"},"modelSelection":{"instanceId":"codex","model":"Astra"},"runtimeMode":"auto","interactionMode":"default","updatedAt":"2027-01-01","lastRunStatus":"never","nextRunAt":"2027-01-04T09:00:00Z"}"""
+  private var confirmRun = true
   private val lines = MutableStateFlow(listOf("Inspecting changes"))
   private val source = object : ScheduleSource {
     override val hosts = MutableStateFlow(listOf(laptop, desktop))
@@ -83,7 +84,10 @@ class ScheduleScreensTest {
           })
         }.toString()
         "scheduledTasks.setEnabled" -> """{"task":${task.replace("true", data.getValue("enabled").toString())}}"""
-        "scheduledTasks.runNow" -> """{"task":$task}"""
+        "scheduledTasks.runNow" -> {
+          check(confirmRun) { "No confirmation. Refresh before retrying." }
+          """{"task":$task}"""
+        }
         else -> "null"
       }
     }
@@ -112,8 +116,14 @@ class ScheduleScreensTest {
       val store = remember { WorkflowRunsStore(scope, source, Dispatchers.Main.immediate) }
       FastThemeProvider(dark.value) { WorkflowRunsScreen(store) }
     }
-    compose.onNodeWithText("Needs Input").assertIsSelected()
+    compose.onNodeWithText("Needs you").assertIsSelected()
     compose.onNodeWithText("Check the build").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Filter workflows").performClick()
+    compose.onNodeWithText("All kinds · 2").assertIsDisplayed()
+    compose.onNodeWithText("Paused · 1").performClick()
+    compose.onNodeWithText("Review release notes").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Filter workflows").performClick()
+    click("Reset filters")
     click("Running")
     compose.onNodeWithText("Check the build").assertIsDisplayed()
     compose.onNodeWithText("Sort new issues").assertDoesNotExist()
@@ -122,6 +132,8 @@ class ScheduleScreensTest {
     dark.value = true
     capture("workflows-dark")
     click("Review release notes")
+    compose.onNodeWithText("1 agent · 1 active").assertIsDisplayed()
+    compose.onNodeWithText("Agents").assertDoesNotExist()
     click("View transcript")
     compose.onNodeWithText("Inspecting changes").assertIsDisplayed()
     lines.value = listOf("Done reading")
@@ -176,6 +188,41 @@ class ScheduleScreensTest {
     field("Title", "Renamed")
     compose.onNodeWithText("Save changes").performScrollTo().performClick()
     compose.onNodeWithText("Renamed").assertIsDisplayed()
+  }
+
+  @Test fun runNowRequiresReconciliationAfterAnUnconfirmedRequest() {
+    source.hosts.value = listOf(laptop)
+    confirmRun = false
+    showTasks()
+    click("Run now")
+    click("Run now")
+    compose.onNodeWithText("Check the previous run").assertIsDisplayed()
+    click("Close")
+    click("Run now")
+    click("I’ve checked the run")
+    compose.runOnIdle {
+      assertEquals(1, calls.size)
+      confirmRun = true
+    }
+    click("Run now")
+    compose.runOnIdle { assertEquals(2, calls.count { it.first == "scheduledTasks.runNow" }) }
+  }
+
+  @Test fun workflowCountsLatestStepPerAgentAndKeepsOneLiveBetweenPhases() {
+    val workflow = WorkflowRun("run", "Release", "Publish", "running", null, "today", null, false, null, null, null)
+    val first = WorkflowStep("Review", "agent", "running", 1, null, null, ThreadId("first"), null)
+    val second = first.copy(thread = ThreadId("second"))
+    val detail = RunDetail(workflow, listOf(first, second, first.copy(kind = "command")), null, emptyList())
+    assertEquals(AgentCounts(2, 2), detail.agentCounts())
+    val followUp = detail.copy(steps = detail.steps + first.copy(status = "completed"))
+    assertEquals(AgentCounts(1, 2), followUp.agentCounts())
+    val waiting = followUp.copy(steps = followUp.steps + second.copy(status = "completed"))
+    assertEquals(AgentCounts(1, 2), waiting.agentCounts())
+    assertEquals(AgentCounts(0, 2), waiting.copy(run = workflow.copy(status = "completed")).agentCounts())
+    for (marker in listOf("+", "-", "*", "1)", "12.", "> +")) {
+      assertEquals("Ship it", workflowSummary("\n  $marker Ship it\nNext item"))
+    }
+    assertEquals("C++ support", workflowSummary("C++ support"))
   }
 
   @Test fun webhookHasNoManualRunAction() {

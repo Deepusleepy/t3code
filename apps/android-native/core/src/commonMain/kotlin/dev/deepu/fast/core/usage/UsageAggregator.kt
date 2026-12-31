@@ -15,12 +15,30 @@ fun QuotaWindow.resetCountdown(nowMs: Long): String? {
   }
 }
 
+enum class Pace { Under, On, Ahead }
+
+fun QuotaWindow.evenRemaining(nowMs: Long): Double? {
+  val minutes = windowDurationMins?.takeIf { it > 0 } ?: return null
+  if (!resetsAt.isPresent || resetsAt.epochMs <= nowMs) return null
+  return ((resetsAt.epochMs - nowMs) / (minutes * 600.0)).takeIf { it <= 100 }
+}
+
+fun QuotaWindow.pace(nowMs: Long): Pace? {
+  val delta = remainingPercent - (evenRemaining(nowMs) ?: return null)
+  return when {
+    delta > 3 -> Pace.Under
+    delta < -3 -> Pace.Ahead
+    else -> Pace.On
+  }
+}
+
 object UsageAggregator {
   fun aggregate(hosts: Collection<HostUsage>, range: UsageRange? = null): AggregatedUsage {
     val ordered = hosts.sortedBy { it.environment.value }
     val summaries = ordered.mapNotNull { it.snapshot?.summary }.sortedByDescending { it.readAt }
     val selected = range ?: summaries.firstOrNull()?.range
     val providers = mutableMapOf<String, UsageTotals>()
+    val days = mutableMapOf<String, UsageTotals>()
     val models = mutableMapOf<UsageModel, UsageTotals>()
     var total = UsageTotals()
     var sessions = 0L
@@ -30,6 +48,7 @@ object UsageAggregator {
       fun include(bucket: UsageBucket) {
         val model = bucket.model
         total += bucket.totals
+        days[bucket.day] = (days[bucket.day] ?: UsageTotals()) + bucket.totals
         models[model] = (models[model] ?: UsageTotals()) + bucket.totals
         providers[model.provider] = (providers[model.provider] ?: UsageTotals()) + bucket.totals
       }
@@ -47,7 +66,7 @@ object UsageAggregator {
       }
       sessions += distinct
     }
-    return AggregatedUsage(ordered, accounts(ordered), selected, total, providers, models, sessions)
+    return AggregatedUsage(ordered, accounts(ordered), selected, total, providers, models, sessions, days)
   }
 }
 
@@ -94,12 +113,16 @@ private fun accounts(hosts: List<HostUsage>): List<AccountUsage> {
     )
     val winner = ranked.first().account
     val limits = winner.limits
+    val credit = ranked.firstOrNull { it.account.limits.resetCredits != null }
     val sorted = limits.copy(
       windows = limits.windows.sortedWith(windowOrder),
-      resetCredits = ranked.firstNotNullOfOrNull { it.account.limits.resetCredits },
+      resetCredits = credit?.account?.limits?.resetCredits,
     )
     val account = winner.copy(limits = sorted, plan = ranked.firstNotNullOfOrNull { it.account.plan })
-    AccountUsage(account, group.mapTo(linkedSetOf()) { it.host.environment })
+    val source = credit?.takeIf {
+      it.host.status == UsageStatus.Online && !it.host.refreshing && !it.account.fromReport && !it.account.limits.restricted
+    }?.let { CreditSource(it.host.environment, it.account) }
+    AccountUsage(account, group.mapTo(linkedSetOf()) { it.host.environment }, source)
   }.sortedWith(
     compareByDescending<AccountUsage> { it.account.limits.zeroSpendCap || it.account.limits.windows.firstOrNull()?.blocked == true }
       .thenByDescending { it.account.limits.windows.firstOrNull()?.usedPercent }

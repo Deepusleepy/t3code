@@ -113,4 +113,45 @@ class UsageAggregatorTest {
     assertEquals(8.0, result.totals.costUsd)
     assertEquals(2L, result.distinctSessions)
   }
+
+  @Test fun paceUsesRemainingTimeAndThreePointToleranceOnlyForKnownWindows() {
+    val now = 1_800_000_000_000L
+    val half = window.copy(resetsAt = Timestamp(now + 150 * 60_000), windowDurationMins = 300)
+    assertEquals(50.0, half.evenRemaining(now))
+    assertEquals(Pace.Ahead, half.pace(now))
+    assertEquals(Pace.On, half.copy(usedPercent = 47.0).pace(now))
+    assertEquals(Pace.Under, half.copy(usedPercent = 46.9).pace(now))
+    assertNull(half.pace(half.resetsAt.epochMs))
+    assertNull(half.copy(windowDurationMins = 0).pace(now))
+    assertNull(window.pace(now))
+  }
+
+  @Test fun perModelAndChartTotalsShareDeduplicationAndCachedSavings() {
+    val aggregate = UsageAggregator.aggregate(listOf(host(mac, usage = summary), host(msi, usage = summary)))
+    val total = aggregate.byModel.getValue(model)
+    assertEquals(total, aggregate.byDay.getValue(range.sinceDay))
+    assertEquals(15L, total.tokens.inputTokens)
+    assertEquals(3L, total.tokens.outputTokens)
+    assertEquals(5L, total.tokens.cachedInputTokens)
+    assertEquals(0.2, total.cacheSavingsUsd)
+  }
+
+  @Test fun creditsStayBoundToReportingHostAccountAndSelectedOption() {
+    val credits = ResetCredits(1, Timestamp.None, "weekly", emptyList())
+    val hub = account.copy(id = "shared", sourceId = "pool", limits = limits.copy(resetCredits = credits))
+    val row = UsageAggregator.aggregate(listOf(host(mac, account), host(msi, hub))).accounts.single()
+    assertEquals(CreditSource(msi, hub), row.creditSource)
+    assertEquals("""{"sourceId":"pool","accountId":"shared","creditId":"weekly"}""", UsageAction.Redeem(hub, "weekly").payload())
+    assertFailsWith<IllegalArgumentException> { UsageAction.Redeem(hub, null).payload() }
+    val direct = account.copy(limits = limits.copy(resetCredits = credits.copy(nextCreditId = null)))
+    assertEquals("""{"instanceId":"default"}""", UsageAction.Redeem(direct, null).payload())
+    assertFailsWith<IllegalArgumentException> { UsageAction.Redeem(direct.copy(fromReport = true), null).payload() }
+  }
+
+  @Test fun accessAnswerPreservesExistingProviderSettingsAndRefusesChangedDriver() {
+    val config = """{"settings":{"providerInstances":{"main":{"driver":"codex","enabled":false,"config":{"path":"x"}}}}}"""
+    val access = UsageAction.Access("main", "codex", true)
+    assertContains(access.payload(config), """"enabled":false,"config":{"path":"x"},"usageAccess":"allowed"""")
+    assertFailsWith<IllegalArgumentException> { access.copy(driver = "other").payload(config) }
+  }
 }

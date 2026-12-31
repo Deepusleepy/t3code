@@ -285,4 +285,32 @@ class GitStoreTest {
     assertContains(host.socket.last("vcs.listRefs"), """"refresh":true""")
     assertFalse("query" in host.socket.last("vcs.listRefs"))
   }
+
+  @Test fun selectedFilesUseLiteralPathsAndOmitMessageForHostGeneration() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    assertEquals(listOf("a", "b"), host.store.state.value.status?.files)
+    host.submit(GitAction.Commit(null, paths = setOf("b")))
+    val frame = host.socket.last("git.runStackedAction")
+    assertContains(frame, """"filePaths":["b"]""")
+    assertContains(frame, """"expectedBranch":"topic"""")
+    assertFalse("commitMessage" in frame)
+  }
+
+  @Test fun emptyOrStaleSelectionAndNewProtectionNeverFallBackToCommittingEverything() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    for (paths in listOf(emptySet(), setOf("../outside"), setOf("gone"))) {
+      host.store.submit(GitAction.Commit("fix", paths = paths), "topic")
+    }
+    assertEquals(1, host.socket.calls("vcs.refreshStatus").size)
+    host.submit(GitAction.Commit("fix", paths = setOf("a")), latest = status.replace("\"a\"", "\"c\""))
+    assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    host.submit(GitAction.Push, latest = status.replace("\"isRepo\":true", "\"isRepo\":true,\"isProtectedRef\":true"))
+    assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
+  }
 }

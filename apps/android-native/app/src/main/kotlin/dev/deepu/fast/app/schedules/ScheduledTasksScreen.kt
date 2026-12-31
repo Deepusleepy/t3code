@@ -18,6 +18,8 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.domain.ModelSelection
 import dev.deepu.fast.core.schedules.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -61,6 +63,24 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
   val pages by store.state.collectAsState()
   var editor by remember(store) { mutableStateOf<Editor?>(null) }
   var deleting by remember(store) { mutableStateOf<Editor?>(null) }
+  val scope = rememberCoroutineScope()
+  val uncertain = remember(store) { mutableStateMapOf<Pair<Owner, String>, ScheduledTask>() }
+  var checking by remember(store) { mutableStateOf<Pair<Owner, String>?>(null) }
+  fun run(owner: Owner, task: ScheduledTask) {
+    val key = owner to task.id
+    if (key in uncertain) {
+      checking = key
+      store.refresh()
+      return
+    }
+    store.runNow(owner, task.id)
+    scope.launch {
+      val result = store.state.first { it[owner]?.busy != true }[owner]
+      if (result == null || !result.host.online || result.actionError?.startsWith("No confirmation") == true) {
+        uncertain[key] = task
+      }
+    }
+  }
   val rows = remember(pages) {
     pages.values.flatMap { page -> page.data?.tasks.orEmpty().map { TaskRow(page, it) } }
       .sortedWith(compareByDescending<TaskRow> { it.task.draft.enabled }.thenBy { it.task.nextRunAt ?: "~" })
@@ -109,11 +129,32 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
           GroupedDivider()
           Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
             if (draft.schedule != Schedule.Webhook) {
-              Action("Run now", Modifier.weight(1f), active && task.lastStatus != "running") { store.runNow(host.owner, task.id) }
+              Action("Run now", Modifier.weight(1f), active && task.lastStatus != "running") { run(host.owner, task) }
             }
             Action("Edit", Modifier.weight(1f), page.writable && draft.schedule != Schedule.Webhook) { editor = Editor(host.owner, task) }
             Action("Delete", Modifier.weight(1f), page.writable, danger = true) { deleting = Editor(host.owner, task) }
           }
+        }
+      }
+    }
+  }
+  checking?.let { key ->
+    val prior = uncertain[key] ?: return@let
+    val page = pages[key.first]
+    val current = page?.data?.tasks?.find { it.id == prior.id }
+    FormSheet("Check the previous run", { checking = null }) {
+      Txt("The host didn’t confirm “${prior.draft.title}”. Check its history before retrying to avoid starting it twice.",
+        Fast.type.body, Fast.colors.foreground)
+      when {
+        page == null || !page.host.online -> Warning("Reconnect to check this task.")
+        page.loading -> SteppedShimmer("Checking task…", Fast.type.footnote)
+        page.problem != null -> Warning(page.problem)
+        else -> {
+          Txt(current?.let { "Latest status · ${it.lastStatus}" } ?: "Task no longer listed", Fast.type.footnoteMedium, Fast.colors.foreground)
+          FastButton("I’ve checked the run", ButtonTone.Secondary, {
+            uncertain.remove(key)
+            checking = null
+          }, Modifier.fillMaxWidth())
         }
       }
     }

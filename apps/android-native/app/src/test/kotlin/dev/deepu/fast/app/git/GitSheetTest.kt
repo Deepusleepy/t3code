@@ -105,4 +105,27 @@ class GitSheetTest {
       }
     }
   }
+
+  @Test fun protectedBranchRequiresConfirmationForManualAndGeneratedSelections() {
+    val protected = status.copy(branch = "stable", isDefault = false, isProtected = true, changedFiles = 2, files = listOf("a", "b"))
+    val actions = mutableListOf<GitAction>()
+    compose.setContent {
+      FastThemeProvider { GitContent(ready.copy(status = protected), {}, {}, {}, { action, _ -> actions.add(action) }, {}) }
+    }
+    compose.onNodeWithText("Clear all").performClick()
+    compose.onNodeWithText("Generate message & commit…").assertIsNotEnabled()
+    compose.onNodeWithText("b").performClick().assertIsSelected()
+    compose.onNodeWithText("Generate message & commit…").performClick()
+    compose.onNodeWithText("Generate a message and commit to the protected branch stable?").assertIsDisplayed()
+    assertTrue(actions.isEmpty())
+    compose.onNodeWithText("Confirm commit").performClick()
+    assertEquals(GitAction.Commit(null, paths = setOf("b")), actions.single())
+    compose.onNodeWithContentDescription("Commit message").performTextInput("fix")
+    compose.onNodeWithText("Commit").performScrollTo().performClick()
+    compose.onNodeWithText("Commit to the protected branch stable?").assertIsDisplayed()
+    compose.onNodeWithText("Cancel").performClick()
+    compose.onNodeWithText("Push").performScrollTo().performClick()
+    compose.onNodeWithText("Confirm push").performClick()
+    assertEquals(listOf(GitAction.Commit(null, paths = setOf("b")), GitAction.Push), actions)
+  }
 }

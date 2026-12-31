@@ -173,7 +173,8 @@ class GitStore internal constructor(
       expectedBranch != status.branch -> BRANCH_CHANGED
       action is GitAction.Create && !validBranchName(action.name) -> "Enter a valid branch name."
       action is GitAction.Checkout && (action.branch.current || action.branch !in before.branches || action.branch.worktree != null) -> "Branch is unavailable."
-      action is GitAction.Commit && !validCommitMessage(action.message) -> "Enter a commit message of up to 10,000 characters."
+      action is GitAction.Commit && action.message != null && !validCommitMessage(action.message) -> "Enter a commit message of up to 10,000 characters."
+      action is GitAction.Commit && !status.accepts(action.paths) -> "Review the selected files before committing."
       action is GitAction.Commit && !status.dirty -> "No changes to commit."
       action is GitAction.Checkout || action is GitAction.Create -> if (!before.canSwitch) "Branch changes are not permitted." else null
       expectedBranch == null -> "Switch to a branch first."
@@ -198,6 +199,10 @@ class GitStore internal constructor(
       try {
         val latest = connection.status()
         if (!latest.isRepo || checkout(latest) != key || latest.branch != expectedBranch) error(BRANCH_CHANGED)
+        if ((action is GitAction.Commit || action == GitAction.Push) && latest.guarded && !status.guarded) error(BRANCH_CHANGED)
+        if (action is GitAction.Commit && (!latest.dirty || !latest.accepts(action.paths))) {
+          error("Changes were updated. Review the files before committing.")
+        }
         dispatched = true
         val result = connection.run(action, expectedBranch)
         unconfirmed.update { it - key }
@@ -260,13 +265,13 @@ class GitStore internal constructor(
         GitAction.Pull -> GitResult(op, call("vcs.pull", GitCodec.cwd(workspace.root), WRITE, GitCodec::pulled))
         GitAction.Push -> stacked("push", op, requireNotNull(branch))
         GitAction.CreatePr -> stacked("create_pr", op, requireNotNull(branch))
-        is GitAction.Commit -> stacked(if (action.push) "commit_push" else "commit", op, requireNotNull(branch), action.message)
+        is GitAction.Commit -> stacked(if (action.push) "commit_push" else "commit", op, requireNotNull(branch), action.message, action.paths)
       }
     }
 
-    suspend fun stacked(action: String, op: GitOperation, branch: String, message: String? = null): GitResult {
+    suspend fun stacked(action: String, op: GitOperation, branch: String, message: String? = null, paths: Set<String>? = null): GitResult {
       val id = newId()
-      val payload = GitCodec.stacked(workspace, id, action, branch, message)
+      val payload = GitCodec.stacked(workspace, id, action, branch, message, paths)
       val chunks = Channel<JsonReader>(WireSession.MAX_ACK_WINDOW * 2)
       if (!valid(WRITE)) throw DispatchDenied()
       val stream = session.subscribe("git.runStackedAction", payload, object : StreamSink {

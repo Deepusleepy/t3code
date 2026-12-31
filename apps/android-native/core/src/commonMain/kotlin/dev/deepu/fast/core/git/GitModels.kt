@@ -11,7 +11,12 @@ data class GitStatus(
   val changedFiles: Int?,
   val stagedFiles: Int?,
   val root: String?,
-)
+  val files: List<String> = emptyList(),
+  val isProtected: Boolean = false,
+) {
+  val guarded get() = isDefault || isProtected
+  fun accepts(paths: Set<String>?) = paths == null || paths.isNotEmpty() && files.containsAll(paths)
+}
 
 data class GitBranch(val name: String, val remote: Boolean, val current: Boolean, val worktree: String?)
 
@@ -30,7 +35,7 @@ sealed interface GitAction {
     override val operation = GitOperation.Create
   }
 
-  data class Commit(val message: String, val push: Boolean = false) : GitAction {
+  data class Commit(val message: String?, val push: Boolean = false, val paths: Set<String>? = null) : GitAction {
     override val operation = if (push) GitOperation.CommitPush else GitOperation.Commit
   }
 
