@@ -5,6 +5,10 @@ import dev.deepu.fast.core.commands.Kind
 import dev.deepu.fast.core.commands.Suggestion
 
 internal object CommandWords {
+  fun results(count: Int) = if (count == 1) "1 suggestion" else "$count suggestions"
+
+  fun select(item: Suggestion) = "Select ${item.title}"
+
   fun badge(kind: Kind) = when (kind) {
     Kind.Command -> "Command"
     Kind.Skill -> "Skill"

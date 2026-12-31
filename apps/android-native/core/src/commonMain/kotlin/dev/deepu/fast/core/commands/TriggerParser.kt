@@ -4,7 +4,11 @@ object TriggerParser {
   inline fun <T> parse(text: CharSequence, cursor: Int, match: (start: Int, end: Int) -> T): T? {
     if (cursor <= 0 || cursor > text.length) return null
     var start = cursor
-    while (start > 0 && !text[start - 1].isWhitespace()) start--
+    while (start > 0) {
+      val previous = text[start - 1]
+      if (previous.isWhitespace() || (scriptPunctuation(previous) && (start == cursor || text[start] in "/@$"))) break
+      start--
+    }
     if (start == cursor) return null
     val marker = text[start]
     if (marker != '/' && marker != '@' && marker != '$') return null
@@ -12,6 +16,7 @@ object TriggerParser {
     var end = start + 1
     while (end < text.length && !text[end].isWhitespace()) {
       val ch = text[end]
+      if (scriptPunctuation(ch) && (marker != '@' || end >= cursor)) break
       if (ch == '`' || (ch == '@' && marker != '@') || ch == ',' || ch == ';' || ch == ')' || ch == '!' || ch == '?') break
       if (marker == '/' && (ch == '/' || ch == '\\')) return null
       if (marker == '/' && ch == '.' && (end + 1 == text.length || text[end + 1].isWhitespace())) break
@@ -21,6 +26,13 @@ object TriggerParser {
     }
     if (cursor > end || inCode(text, start)) return null
     return match(start, end)
+  }
+
+  @PublishedApi
+  internal fun scriptPunctuation(ch: Char): Boolean = when (ch) {
+    '،', '؛', '؟', '۔' -> true
+    in '\u3000'..'\u303f', in '\uff00'..'\uffef' -> ch.category.code[0] in "PS"
+    else -> false
   }
 
   @PublishedApi
@@ -59,7 +71,9 @@ object TriggerParser {
 data class Trigger(val marker: Char, val query: String, val start: Int, val end: Int, val promptStart: Boolean) {
   companion object {
     fun at(text: CharSequence, cursor: Int): Trigger? = TriggerParser.parse(text, cursor) { start, end ->
-      Trigger(text[start], text.substring(start + 1, cursor), start, end, (0 until start).all { text[it].isWhitespace() })
+      var first = 0
+      while (first < start && text[first].isWhitespace()) first++
+      Trigger(text[start], text.substring(start + 1, cursor), start, end, first == start)
     }
   }
 
@@ -78,8 +92,9 @@ data class Trigger(val marker: Char, val query: String, val start: Int, val end:
       if (insertion.isNotEmpty() && end == text.length) append(' ')
       append(text, end, text.length)
     }
-    val space = insertion.isNotEmpty() && (end == text.length || text[end] == ' ')
-    return ComposerEdit(next, start + insertion.length + if (space) 1 else 0, item.action)
+    val advance = insertion.isNotEmpty() && (end == text.length || text[end].isWhitespace() ||
+      item.kind == Kind.Command || item.kind == Kind.Skill)
+    return ComposerEdit(next, start + insertion.length + if (advance) 1 else 0, item.action)
   }
 }
 

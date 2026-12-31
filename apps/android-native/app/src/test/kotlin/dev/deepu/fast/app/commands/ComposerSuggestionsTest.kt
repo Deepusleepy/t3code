@@ -26,12 +26,43 @@ import org.robolectric.annotation.Config
 class ComposerSuggestionsTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+  @Test fun catalogLoadsOnDemandAndOnlyRetriesFailedReads() {
+    val text = TextFieldState()
+    var reads = 0
+    val source = object : CommandSource {
+      override fun current() = true
+      override suspend fun catalog(): CommandCatalog? {
+        reads++
+        return if (reads == 1) null else CommandCatalog.Empty
+      }
+      override suspend fun entries(query: String) = emptyList<Suggestion>()
+    }
+    compose.setContent {
+      FastThemeProvider(dark = false) {
+        ComposerSuggestions(text, source, setOf(BuiltIn.Model)) {}
+      }
+    }
+    compose.runOnIdle { assertEquals(0, reads) }
+    repeat(3) {
+      compose.runOnIdle {
+        text.edit {
+          append("/")
+          selection = TextRange(1)
+        }
+      }
+      compose.onNodeWithText("/model").assertIsDisplayed()
+      compose.runOnIdle { text.edit { replace(0, length, "") } }
+      compose.onNodeWithText("/model").assertDoesNotExist()
+    }
+    compose.runOnIdle { assertEquals(2, reads) }
+  }
+
   @Test fun pickingAFileEditsOnlyTheActiveWordAndDismissesTheTray() {
     val text = TextFieldState("Read @src now", TextRange(9))
     val source = object : CommandSource {
       override fun current() = true
       override suspend fun catalog() = CommandCatalog.Empty
-      override suspend fun entries(query: String) = listOf(Suggestion(Kind.File, "src/Main.kt", "src"))
+      override suspend fun entries(query: String) = listOf(Suggestion(Kind.File, "src/$query.kt", "src"))
     }
     compose.setContent {
       FastThemeProvider(dark = true) {
@@ -43,6 +74,15 @@ class ComposerSuggestionsTest {
         }
       }
     }
+    compose.mainClock.advanceTimeBy(240)
+    compose.onNodeWithText("src.kt").assertIsDisplayed()
+    compose.runOnIdle {
+      text.edit {
+        replace(6, 9, "Main")
+        selection = TextRange(10)
+      }
+    }
+    compose.onNodeWithText("src.kt").assertIsDisplayed()
     compose.mainClock.advanceTimeBy(240)
     compose.onNodeWithText("Main.kt").assertIsDisplayed().performClick()
     compose.onNodeWithText("Main.kt").assertDoesNotExist()

@@ -26,7 +26,11 @@ private object Fields : KeyTable() {
   val entries = key("entries")
 }
 
-internal fun entriesRpc(query: String) = Rpc(PlainRpcs.searchEntries.tag, SearchEntriesQuery::write) { reader ->
+internal fun entriesRpc(query: String) = searchRpc(query.replace('\\', '/').removePrefix("./"))
+
+private fun searchRpc(query: String) = Rpc<String, List<Suggestion>>(PlainRpcs.searchEntries.tag, { root, out ->
+  SearchEntriesQuery(root, query, LIMIT.toLong()).write(out)
+}) { reader ->
   val ranked = Matches()
   reader.readMembers(Fields) { key ->
     if (key != Fields.entries) reader.skipValue()
@@ -52,7 +56,7 @@ internal fun catalogRpc(instance: String, root: String) = Rpc<Unit, CommandCatal
   JsonWriter.quote(out, instance)
   out.append(",\"cwd\":")
   JsonWriter.quote(out, root)
-  out.append(",\"workspaceSnapshotsOnDemand\":true,\"usageLimitsCommand\":true}")
+  out.append('}')
 }) { reader ->
   var catalog = CommandCatalog.Empty
   reader.readMembers(Fields) { key ->

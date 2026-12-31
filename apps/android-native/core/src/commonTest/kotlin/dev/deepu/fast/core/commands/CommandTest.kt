@@ -3,6 +3,7 @@ package dev.deepu.fast.core.commands
 import dev.deepu.fast.core.wire.JsonReader
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -13,6 +14,42 @@ import kotlinx.coroutines.test.runTest
 
 class CommandTest {
   private fun trigger(text: String, cursor: Int = text.length) = requireNotNull(Trigger.at(text, cursor))
+
+  @Test fun scriptPunctuationSeparatesMentionsWithoutLosingText() {
+    val text = "@src，@other"
+    val edit = trigger(text, 4).select(text, Suggestion(Kind.File, "src/Main.kt"))
+    assertEquals("[Main.kt](src/Main.kt)，@other", edit.text)
+    assertEquals("other", trigger(text).query)
+    assertEquals("review", trigger("请用，\$review").query)
+    assertEquals("src", trigger("请看，@src").query)
+    assertEquals("src", trigger("انظر،@src").query)
+    assertEquals("docs/说明，草稿", trigger("@docs/说明，草稿").query)
+  }
+
+  @Test fun completingBeforeASeparatorClosesSuggestions() {
+    for (separator in listOf('\n', '\t', ',', '，')) {
+      val text = "\$rev${separator}next"
+      val edit = trigger(text, 4).select(text, Suggestion(Kind.Skill, "review"))
+      assertEquals("\$review${separator}next", edit.text)
+      assertNull(Trigger.at(edit.text, edit.cursor), edit.text)
+    }
+  }
+
+  @Test fun refreshIncludesMachineCatalogForProvidersWithoutWorkspaceDiscovery() {
+    val rpc = catalogRpc("acp", "here")
+    assertFalse("\"workspaceSnapshotsOnDemand\":true" in rpc.encode(Unit))
+    val reply = """{"providers":[{"instanceId":"acp","driver":"acpRegistry","slashCommands":[{"name":"init"}],
+      "skills":[{"name":"review","enabled":true}],"workspaceSnapshots":[]}]}"""
+    val catalog = rpc.read(JsonReader(reply))
+    assertEquals(listOf("/init", "review"), catalog.match(trigger("/"), emptySet()).map { it.title })
+  }
+
+  @Test fun relativeAndWindowsQueriesKeepNormalizedFileResults() {
+    val reply = """{"entries":[{"kind":"file","path":"src/Main.kt"}]}"""
+    for (query in listOf("./src", ".\\src\\Ma", "src\\Ma")) {
+      assertEquals(listOf("src/Main.kt"), entriesRpc(query).read(JsonReader(reply)).map { it.name }, query)
+    }
+  }
 
   @Test fun onlyActiveTokensOutsideCode() {
     for (text in listOf("a@b.co", "https://example.org/@foo", "//server", "/src/main", "`look @file", "```kt\n/cmd", "  ~~~\n@file", "\$20", "@file:17")) {
