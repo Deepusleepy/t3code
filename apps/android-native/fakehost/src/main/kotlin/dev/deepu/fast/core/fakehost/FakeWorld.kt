@@ -839,12 +839,13 @@ class FakeWorld(
 
   fun command(threadId: String, input: String, over: Boolean = false) = liveItem(threadId, "command_execution", input, over, mapOf("input" to str(input)))
 
-  fun subagent(threadId: String, title: String, child: String, over: Boolean = false) =
+  fun subagent(threadId: String, title: String, child: String, over: Boolean = false, nativeId: String? = null) =
     liveItem(
       threadId, "subagent", title, over,
       mapOf(
         "title" to str(title), "subagentId" to str("sub-$child"), "origin" to str("app_owned"), "driver" to str("codex"), "providerInstanceId" to str("codex"),
         "childThreadId" to str(child), "prompt" to str(title), "result" to JsonNull,
+        "nativeItemRef" to (nativeId?.let { obj("driver" to str("codex"), "nativeId" to str(it), "strength" to str("strong")) } ?: JsonNull),
       ),
     )
 

@@ -9,6 +9,7 @@ import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -52,6 +53,8 @@ import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.speech.Availability
 import dev.deepu.fast.core.speech.DictationInput
 import dev.deepu.fast.core.speech.MicrophoneDenied
+import dev.deepu.fast.core.speech.Playback
+import dev.deepu.fast.core.speech.ReadAloudController
 import dev.deepu.fast.core.speech.Speaker
 import dev.deepu.fast.core.speech.SpeechService
 import dev.deepu.fast.core.speech.SpeechSettings
@@ -93,6 +96,7 @@ import org.robolectric.shadows.ShadowAudioRecord
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowMediaPlayer
 import org.robolectric.shadows.ShadowSpeechRecognizer
+import org.robolectric.shadows.ShadowTextToSpeech
 import org.robolectric.shadows.util.DataSource
 
 @RunWith(RobolectricTestRunner::class)
@@ -135,6 +139,55 @@ class SpeechUiTest {
   }
 
   @Config(shadows = [SpeedTrackingPlayer::class])
+  @Test fun reconnectKeepsLocalPlaybackAndUsesTheNewHostForTheNextRead() {
+    val requests = mutableListOf<String>()
+    fun session(name: String) = service {
+      requests += name
+      HttpResponse(200, """{"token":"audio"}""")
+    }
+    var connected by mutableStateOf<SpeechService?>(session("old"))
+    lateinit var reader: ReadAloudController
+    ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(120_000, 0) }
+    compose.setContent {
+      val current = connected
+      reader = rememberReader(thread.value, home) { current }
+    }
+    val original = reader
+    fun read(id: String) = compose.runOnIdle { reader.toggle(MessageId(id), id) }
+    read("first")
+    compose.runOnIdle {
+      assertEquals(Playback.Playing, reader.state.value.playback)
+      reader.stop()
+      connected = null
+    }
+    read("offline")
+    compose.waitUntil(5_000) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
+    val tts = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
+    compose.runOnIdle {
+      tts.simulateSynthesizeToFileResult(TextToSpeech.SUCCESS)
+      tts.onInitListener.onInit(TextToSpeech.SUCCESS)
+    }
+    compose.waitUntil(5_000) {
+      shadowOf(Looper.getMainLooper()).idle()
+      reader.state.value.playback != Playback.Loading
+    }
+    assertEquals(Playback.Playing, reader.state.value.playback)
+    compose.runOnIdle { connected = session("new") }
+    compose.runOnIdle {
+      assertTrue(reader === original)
+      assertEquals(Playback.Playing, reader.state.value.forMessage(MessageId("offline")))
+      assertEquals("offline", tts.lastSynthesizeToFileText)
+      assertFalse(tts.isShutdown)
+    }
+    read("next")
+    compose.runOnIdle {
+      assertEquals(listOf("old", "new"), requests)
+      assertEquals(Playback.Playing, reader.state.value.forMessage(MessageId("next")))
+      reader.stop()
+    }
+  }
+
+  @Config(shadows = [SpeedTrackingPlayer::class])
   @Test fun playerAppliesSpeedWhenProviderDoesNot() = runBlocking {
     val service = service {
       val catalog = """{"defaultModel":"model","speedAppliedByProvider":false,"models":[]}"""
@@ -145,7 +198,7 @@ class SpeechUiTest {
     lateinit var media: SpeedTrackingPlayer
     ShadowMediaPlayer.setCreateListener { _, shadow -> media = shadow as SpeedTrackingPlayer }
     for (provider in listOf(SynthesisProvider.openrouter, SynthesisProvider.elevenlabs)) {
-      val player = AndroidSpeaker(service, Voice(provider, speed = 1.25))
+      val player = AndroidSpeaker(compose.activity, Voice(provider, speed = 1.25)) { service }
       val playing = launch { player.play("Hello") { player.stop() } }
       playing.join()
       assertTrue(playing.isCancelled)
@@ -162,7 +215,7 @@ class SpeechUiTest {
       if (it.url.endsWith("/stream")) currentCoroutineContext().cancel()
       HttpResponse(200, """{"token":"audio"}""")
     }
-    val player = AndroidSpeaker(service, Voice(SynthesisProvider.xai))
+    val player = AndroidSpeaker(compose.activity, Voice(SynthesisProvider.xai)) { service }
     launch { player.play("Hello") { error("Cancelled") } }.join()
     assertEquals(listOf("https://home/api/voice/synthesis/xai/stream"), requests.map { it.url })
   }

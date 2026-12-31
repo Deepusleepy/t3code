@@ -11,6 +11,7 @@ import dev.deepu.fast.core.speech.ResolvedVoice
 import dev.deepu.fast.core.speech.Speaker
 import dev.deepu.fast.core.speech.SpeechService
 import dev.deepu.fast.core.speech.SpeechWire
+import dev.deepu.fast.core.speech.SynthesisProvider
 import dev.deepu.fast.core.speech.Voice
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
@@ -24,15 +25,13 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal class AndroidSpeaker private constructor(
-  private val local: Context?,
-  private val remote: SpeechService?,
-  private val voice: Voice?,
+internal class AndroidSpeaker(
+  context: Context,
+  private val voice: Voice = Voice(SynthesisProvider.local),
+  private val service: () -> SpeechService?,
 ) : Speaker {
-  constructor(context: Context) : this(context.applicationContext, null, null)
-  constructor(service: SpeechService, voice: Voice) : this(null, service, voice)
-
-  override val chunkLimit get() = if (local == null) SpeechWire.maxText else TextToSpeech.getMaxSpeechInputLength()
+  private val context = context.applicationContext
+  override val chunkLimit get() = if (service() == null) TextToSpeech.getMaxSpeechInputLength() else SpeechWire.maxText
   private var playback: Job? = null
   private var resolved: ResolvedVoice? = null
   private var player: MediaPlayer? = null
@@ -40,8 +39,9 @@ internal class AndroidSpeaker private constructor(
 
   override suspend fun play(text: String, started: () -> Unit) = coroutineScope {
     playback = coroutineContext.job
+    val remote = if (engine == null) service() else null
     if (remote != null) {
-      val selected = resolved ?: remote.resolve(checkNotNull(voice)).also {
+      val selected = resolved ?: remote.resolve(voice).also {
         ensureActive()
         resolved = it
       }
@@ -49,7 +49,7 @@ internal class AndroidSpeaker private constructor(
       ensureActive()
       playSource(selected.playbackRate, started) { setDataSource(url) }
     } else {
-      val context = checkNotNull(local)
+      check(resolved == null)
       var file: File? = null
       try {
         withContext(Dispatchers.IO) { file = File.createTempFile("speech-", ".wav", context.cacheDir) }

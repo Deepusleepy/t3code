@@ -146,6 +146,26 @@ class AppRootLaunchTest {
   @Test
   @Config(qualifiers = "w360dp-h800dp")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun settingsOpensTabEditorAndWidgetLaunchDismissesItWithoutReopeningOnBack() {
+    val launches = showPairedShell()
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    compose.onNode(hasContentDescription("Settings")).performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Customize tabs"))
+    compose.onNode(hasText("Customize tabs")).performClick()
+    val editor = hasContentDescription("Close tab editor")
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Show Inbox in tab bar")).fetchSemanticsNodes().isNotEmpty() }
+    compose.onNode(editor).assertExists()
+    launches.value = LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse(WidgetRenderer.NEW_TASK)), 2)
+    compose.waitUntil(WAIT_MS) { shows("New thread") }
+    compose.onNode(editor).assertDoesNotExist()
+    back()
+    compose.onNode(hasText("Settings")).assertExists()
+    compose.onNode(editor).assertDoesNotExist()
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun paletteCanReplaceInboxWithIssuesInTheTabBar() {
     showPairedShell()
     compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }

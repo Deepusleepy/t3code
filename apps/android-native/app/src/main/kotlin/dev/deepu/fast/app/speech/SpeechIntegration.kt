@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.access.speechService
@@ -73,11 +74,17 @@ internal fun Dictation(core: T3Core, ref: ThreadRef, field: TextFieldState) {
 
 @Composable
 internal fun reader(core: T3Core, ref: ThreadRef, session: SessionIdentity?): ReadAloudController {
-  val context = LocalContext.current
   val settings = speechPrefs()?.state?.collectAsState()?.value
   val host = settings?.takeIf { it.enabled && it.hostId == ref.environmentId }?.hostId
-  val speaker = remember(host, session, context, core) {
-    host?.takeIf { session != null }?.let(core::speechService)?.let { AndroidSpeaker(it, Voice(SynthesisProvider.local)) } ?: AndroidSpeaker(context)
+  return rememberReader(ref, host) { if (session != null) core.speechService(it) else null }
+}
+
+@Composable
+internal fun rememberReader(ref: ThreadRef, host: EnvironmentId?, service: (EnvironmentId) -> SpeechService?): ReadAloudController {
+  val context = LocalContext.current
+  val latest by rememberUpdatedState(service)
+  val speaker = remember(host, context) {
+    AndroidSpeaker(context) { host?.let(latest) }
   }
   return rememberReadAloudController(ref, speaker)
 }

@@ -15,7 +15,8 @@ class LiveConversationTest {
     val id = ref.threadId.value
     val screen = rig.screen(ref)
     rig.world.work(id)
-    rig.world.subagent(id, "Review", "thread-9")
+    val nativeId = "native-review"
+    rig.world.subagent(id, "Review", "thread-9", nativeId = nativeId)
     rig.pass()
     val item = screen.model.running.single().key
     val run = assertNotNull(screen.model.stop).run
@@ -30,6 +31,9 @@ class LiveConversationTest {
     val expected = StopTarget.Agent(ref.threadId, "sub-thread-9", run, ThreadId("thread-9"))
     assertEquals(expected, live.stopTarget(work))
     rig.world.background(id, "subagent", child = "thread-9", taskId = "sub-thread-9")
+    rig.pass()
+    assertEquals(expected, live.stopTarget(screen.model.running.single()))
+    rig.world.background(id, "subagent", child = "thread-9", taskId = nativeId)
     rig.pass()
     assertEquals(expected, live.stopTarget(screen.model.running.single()))
     rig.assertQuiet()

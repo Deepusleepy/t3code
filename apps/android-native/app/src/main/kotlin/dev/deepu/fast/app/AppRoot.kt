@@ -364,7 +364,7 @@ private fun RootContent(
     }
   }
   val tabs = rememberTabLayoutPrefs()
-  var editingTabs by rememberSaveable(stack.top is Route.Home) { mutableStateOf(false) }
+  var editingTabs by rememberSaveable(stack.top.id) { mutableStateOf(false) }
   val dark = Fast.colors.isDark
   fun showTab(tab: RootTab) {
     while (stack.routes.size > 1) pop()
@@ -399,7 +399,7 @@ private fun RootContent(
   }
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
-    if (currentHome != null && editingTabs) TabCustomizationSheet(true, tabs) { editingTabs = false }
+    if (editingTabs) TabCustomizationSheet(true, tabs) { editingTabs = false }
     val writing = stack.top as? Route.NewThread
     val route = if (writing == null) stack.top else stack.routes.last { it !is Route.NewThread }
     var covered by remember(writing?.id) { mutableStateOf(writing?.full == true) }
