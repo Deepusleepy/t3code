@@ -22,12 +22,16 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import dev.deepu.fast.app.BuildConfig
+import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.LazyTransport
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.ui.AppBar
@@ -41,7 +45,33 @@ import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.cloud.CloudDial
 import dev.deepu.fast.core.cloud.HostRequest
+import dev.deepu.fast.core.cloud.OkHttpCloudTransport
+import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+
+internal fun connectController(core: T3Core, scope: CoroutineScope, transport: LazyTransport): ConnectController {
+  val http by lazy { OkHttpCloudTransport(transport.okHttp) }
+  val display = ConnectDisplayHttp { request -> http.execute(request) }
+  val engine = core.cloudAccount(display, BuildConfig.VERSION_NAME)
+  return ConnectController(
+    scope, engine, display,
+    savedRoutes = core::connectRoutes,
+    onApplyCleanupPlan = core::applyConnectPlan,
+    onRouteConnected = { core.attachConnect(engine, it) },
+    reconcile = { core.applyConnectPlan(engine.plan(core.connectRoutes())) },
+  )
+}
+
+@Composable
+internal fun ConnectDestination(core: T3Core, pop: () -> Unit) {
+  val app = LocalContext.current.applicationContext as? FastApp
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  val controller = androidx.compose.runtime.remember(core) {
+    if (app != null && app.core === core) app.connect else connectController(core, scope, LazyTransport())
+  }
+  ConnectScreen(controller, pop)
+}
 
 @Composable
 internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {

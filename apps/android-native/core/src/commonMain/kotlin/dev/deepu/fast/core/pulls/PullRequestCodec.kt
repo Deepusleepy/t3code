@@ -481,6 +481,19 @@ object PullRequestCodec {
     threads ?: fail("missing threads")
   }
 
+  internal fun replies(text: String) = decodePulls(text) {
+    var comments: List<PullRequestComment>? = null
+    var next: String? = null
+    fields {
+      when (it) {
+        "comments" -> comments = items(MAX_ROWS) { comment(true) }
+        "nextCursor" -> next = optionalId()
+        else -> skipValue()
+      }
+    }
+    (comments ?: fail("missing comments")) to next
+  }
+
   fun threadLinks(thread: ThreadRef, text: String) = decodePulls(text) {
     items(512) {
       var host: String? = null

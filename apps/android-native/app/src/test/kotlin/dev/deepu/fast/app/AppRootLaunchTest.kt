@@ -1,8 +1,13 @@
 package dev.deepu.fast.app
 
+import android.Manifest
+import android.app.NotificationManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -10,7 +15,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.newthread.Shares
+import dev.deepu.fast.app.notify.AttentionNotifier
+import dev.deepu.fast.app.notify.NotificationMode
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
@@ -18,6 +27,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.fakehost.HostStream
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.string
@@ -31,6 +41,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -41,7 +52,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -57,6 +70,115 @@ class AppRootLaunchTest {
   fun close() {
     scope.cancel()
     socketThread.cancel()
+  }
+
+  private fun back() {
+    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    compose.waitForIdle()
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  fun secondaryReadsWaitForTheirTabAndConnectOpensFromBothEntryPoints() {
+    val core = readyCore()
+    core.pairNow(world)
+    val pairings = Pairings(core, scope)
+    val launches = MutableStateFlow(LaunchRequest(1))
+    compose.setContent { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), launches) }
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    for (tab in listOf("Chats", "Inbox", "Pulls", "Usage")) {
+      compose.onNode(hasContentDescription(tab)).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+    }
+    val summary = "server.getUsageSummary"
+    val pulls = "pullRequests.list"
+    assertTrue(host.requests.none { it.tag in setOf(summary, pulls, "server.getConfig", "terminal.attach", "subscribeTerminalMetadata") })
+    compose.onNode(hasContentDescription("Usage")).performClick()
+    compose.waitForIdle()
+    compose.waitUntil(WAIT_MS) { host.requestsFor("server.getConfig").isNotEmpty() }
+    compose.waitUntil(WAIT_MS) { host.requestsFor(summary).isNotEmpty() }
+    assertEquals("day", host.requestsFor(summary).single().payload.string("resolution"))
+    assertTrue(host.requestsFor(pulls).isEmpty())
+    compose.onNode(hasContentDescription("Pulls")).performClick()
+    compose.waitUntil(WAIT_MS) { host.requestsFor(pulls).isNotEmpty() }
+    back()
+    compose.onNode(hasContentDescription("Settings")).performClick()
+    compose.onNode(hasText("T3 Connect")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Sign in") }
+    back()
+    compose.onNode(hasText("Pair a host")).performClick()
+    compose.onNode(hasText("Sign in with T3 Connect")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Sign in") }
+    back()
+    back()
+    back()
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    assertEquals(1, host.requestsFor(pulls).size)
+    assertEquals(1, host.requestsFor(summary).size)
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun visibleThreadSuppressesItsAlertAndTerminalDetachesOnBack() {
+    val streams = java.util.concurrent.ConcurrentLinkedQueue<HostStream>()
+    host.onStream("subscribeTerminalMetadata") {}
+    host.onStream("terminal.attach") { streams.add(it) }
+    world.scopes += " terminal:read terminal:operate"
+    val core = readyCore()
+    core.pairNow(world)
+    val observed = AndroidCore(core, LazyTransport())
+    val ref = ThreadRef(EnvironmentId(FakeWorld.ENVIRONMENT), ThreadId("thread-2"))
+    val active = MutableStateFlow<ThreadRef?>(null)
+    val launches = MutableStateFlow(LaunchRequest(1, thread = ref))
+    val pairings = Pairings(observed, scope)
+    compose.setContent { FastAppRoot(observed, pairings, noShares(observed), mutableIntStateOf(0), launches, activeThread = active) }
+    compose.waitUntil(WAIT_MS) { active.value == ref && shows("Fix scroll jump") }
+    val app = compose.activity.application
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    val manager = checkNotNull(app.getSystemService(NotificationManager::class.java))
+    val alerts = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+      AttentionNotifier(app).observe(core, active, MutableStateFlow(NotificationMode.NeedsAttentionOnly))
+    }
+    world.askOne(ref.threadId.value, "here", "This thread?")
+    world.askOne("thread-3", "away", "Another thread?")
+    compose.waitUntil(WAIT_MS) { manager.activeNotifications.isNotEmpty() }
+    assertEquals(1, manager.activeNotifications.size)
+    assertTrue(manager.activeNotifications.single().tag.orEmpty().contains("thread-3"))
+    alerts.cancel()
+    compose.onNode(hasContentDescription("Open thread details for Fix scroll jump")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Open Terminal") }
+    compose.onNode(hasText("Open Terminal")).performClick()
+    compose.waitForIdle()
+    assertEquals(null, active.value)
+    compose.waitUntil(WAIT_MS) { streams.isNotEmpty() }
+    back()
+    compose.waitUntil(WAIT_MS) { active.value == ref }
+    compose.waitUntil(WAIT_MS) { streams.none { it.open } }
+    assertTrue(host.requestsFor("terminal.close").isEmpty())
+    back()
+    compose.waitUntil(WAIT_MS) { active.value == null && shows("Chats") }
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h420dp")
+  fun homeScrollDefersWritesAndReturnsToIdle() {
+    val core = readyCore()
+    core.pairNow(world)
+    val scrolling = mutableListOf<Boolean>()
+    val observed = object : T3Core by core {
+      override fun setScrollActive(active: Boolean) {
+        scrolling.add(active)
+        core.setScrollActive(active)
+      }
+    }
+    val pairings = Pairings(observed, scope)
+    val launches = MutableStateFlow(LaunchRequest(1))
+    compose.setContent { FastAppRoot(observed, pairings, noShares(observed), mutableIntStateOf(0), launches) }
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().isNotEmpty() }
+    compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+    compose.waitForIdle()
+    assertTrue(scrolling.contains(true))
+    assertEquals(false, scrolling.last())
   }
 
   @Test
@@ -108,7 +230,7 @@ class AppRootLaunchTest {
       }
     val pairings = Pairings(observed, scope)
     compose.setContent { FastThemeProvider { FastAppRoot(observed, pairings, noShares(observed), mutableIntStateOf(0), launches) } }
-    compose.waitForIdle()
+    compose.waitUntil(WAIT_MS) { shows(title) }
     compose.mainClock.autoAdvance = false
 
     compose.onNode(hasText(title)).performTouchInput {

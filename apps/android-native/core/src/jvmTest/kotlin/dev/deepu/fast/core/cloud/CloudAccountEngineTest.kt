@@ -6,11 +6,14 @@ import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.auth.unpadded
+import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.MemoryVault
+import dev.deepu.fast.core.runtime.CoreRig
+import dev.deepu.fast.core.runtime.LinkStatus
 import java.io.IOException
 import java.io.InputStream
 import java.math.BigInteger
@@ -106,6 +109,15 @@ private class Fixture : CloudHttp {
     engine.discover()
   }
 
+  suspend fun approved(id: EnvironmentId): CloudDial.Connected {
+    fun host(value: String) = ok(value.replace("\"mac\"", "\"${id.value}\""))
+    vault.write(nativeRef, "stored")
+    enqueue(ok(restored, "device"), ok(mint()), host(list), ok(token), host(grant), host(descriptor), ok(access.replace("chat:read", "orchestration:read")))
+    engine.restore()
+    engine.discover()
+    return assertIs<CloudDial.Connected>(engine.connect(id))
+  }
+
   suspend fun connected(): CloudDial.Connected {
     discover()
     enqueue(ok(token), ok(grant), ok(descriptor), ok(access))
@@ -138,6 +150,62 @@ private fun HttpRequest.verifyProof(expectedHash: String? = null): String {
 }
 
 class CloudAccountEngineTest {
+  @Test fun registrySharesTheDirectOwnerAndCleansUpOnlyConnectOnSignOut() = runTest {
+    val rig = CoreRig(this)
+    val core = rig.start()
+    val id = rig.pair()
+    rig.pass()
+    val shell = core.shell(id)
+    val fixture = Fixture()
+    core.attachConnect(fixture.engine, fixture.approved(id))
+    assertEquals(1, core.environments.value.size)
+    assertEquals(setOf(Provenance.Direct, Provenance.ManagedTunnel), core.connectRoutes().map { it.source }.toSet())
+    assertTrue(shell === core.shell(id))
+    core.applyConnectPlan(ConnectPlanner.signOut(core.connectRoutes()))
+    assertEquals(Provenance.Direct, core.connectRoutes().single().source)
+    assertTrue(shell === core.shell(id))
+    assertEquals(LinkStatus.Online, core.environments.value.single().link)
+    rig.restart()
+    rig.pass()
+    assertEquals(LinkStatus.Online, rig.core.environments.value.single().link)
+    rig.assertQuiet()
+  }
+
+  @Test fun cloudOnlyRegistrationIsRemovedWithoutAStoredBearerOrAStartupDial() = runTest {
+    val rig = CoreRig(this)
+    val core = rig.start()
+    val fixture = Fixture()
+    val id = EnvironmentId(FakeWorld.ENVIRONMENT)
+    val dial = fixture.approved(id)
+    core.attachConnect(fixture.engine, dial)
+    rig.pass()
+    assertEquals(id, core.environments.value.single().id)
+    assertEquals(LinkStatus.Online, core.environments.value.single().link)
+    val connection = rig.host.connections.single()
+    assertTrue(connection.url.startsWith("wss://mac.example/"))
+    assertTrue(connection.headers.contains("Authorization" to "DPoP access"))
+    val ref = rig.ref(1)
+    val screen = rig.screen(ref)
+    rig.pass()
+    screen.type("unfinished")
+    screen.leave()
+    rig.pass()
+    core.applyConnectPlan(ConnectPlanner.signOut(core.connectRoutes()))
+    assertTrue(core.environments.value.isEmpty())
+    rig.restart()
+    rig.pass()
+    assertTrue(rig.core.environments.value.isEmpty())
+    assertEquals(1, rig.host.connections.size)
+    assertEquals(null, rig.stored(ref).first)
+    rig.core.attachConnect(fixture.engine, dial)
+    rig.pass()
+    val resumed = rig.screen(ref)
+    rig.pass()
+    assertEquals("unfinished", resumed.field)
+    resumed.leave()
+    rig.assertQuiet()
+  }
+
   @Test fun nativeEmailToApprovedHostOverRealHttp() = runBlocking {
     val f = Fixture()
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

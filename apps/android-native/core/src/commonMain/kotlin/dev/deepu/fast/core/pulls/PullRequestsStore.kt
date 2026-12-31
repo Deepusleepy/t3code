@@ -262,6 +262,22 @@ class PullRequestsStore internal constructor(
     }
   }
 
+  suspend fun comments(ref: PullRequestRef, thread: String, cursor: String): Pair<List<PullRequestComment>, String?> {
+    val owner = checkNotNull(hosts[ref.environment]).owner
+    check(opened && state.value.selected?.ref == ref)
+    val result = withContext(decode) {
+      val payload = buildString {
+        append(ref.payload(cursor).dropLast(1))
+        append(",\"threadId\":")
+        JsonWriter.quote(this, thread)
+        append('}')
+      }
+      PullRequestCodec.replies(client.request(owner, "pullRequests.threadComments", payload))
+    }
+    check(opened && client.current(owner) && state.value.selected?.ref == ref)
+    return result
+  }
+
   fun files(cursor: String? = null, path: String? = null) {
     val ref = state.value.selected?.ref ?: return
     read(PullRequestSection.Files, {

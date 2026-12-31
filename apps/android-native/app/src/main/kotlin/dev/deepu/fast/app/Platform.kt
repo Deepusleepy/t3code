@@ -93,7 +93,7 @@ fun installedBuild(app: Application): () -> String = { app.packageManager.getPac
 fun imageDir(app: Application): File = File(app.noBackupFilesDir, "images")
 
 fun realCore(app: Application): T3Core {
-  val transport = LazyTransport()
+  val transport = (app as? FastApp)?.transport ?: LazyTransport()
   val databases = app.getDatabasePath("user.db").parentFile ?: app.filesDir
   val core =
     T3Core(
@@ -109,15 +109,17 @@ fun realCore(app: Application): T3Core {
         screenOn = { app.getSystemService(PowerManager::class.java)?.isInteractive == true },
       )
     )
-  return object : T3Core by core {
-    override fun trimMemory(pressure: MemoryPressure) {
-      core.trimMemory(pressure)
-      if (pressure == MemoryPressure.Low) transport.evictIdleConnections()
-    }
+  return AndroidCore(core, transport)
+}
+
+internal class AndroidCore(private val core: T3Core, private val transport: LazyTransport) : T3Core by core {
+  override fun trimMemory(pressure: MemoryPressure) {
+    core.trimMemory(pressure)
+    if (pressure == MemoryPressure.Low) transport.evictIdleConnections()
   }
 }
 
-private class LazyTransport : HttpTransport, WireSocketFactory {
+internal class LazyTransport : HttpTransport, WireSocketFactory {
   private val client = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { OkHttpTransport.noDelay() }
   private val delegate by client
 

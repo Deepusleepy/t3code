@@ -11,12 +11,16 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
   var routes by mutableStateOf(initial)
     private set
 
+  var popping by mutableStateOf(false)
+    private set
+
   val top: Route
     get() = routes.last()
 
   fun newId(): String = (nextId++).toString()
 
   fun push(make: (id: String) -> Route) {
+    popping = false
     routes = routes + make(newId())
   }
 
@@ -26,6 +30,7 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
   }
 
   fun replaceAll(make: (id: String) -> Route): List<String> {
+    popping = false
     val dropped = routes.map(Route::id)
     routes = listOf(make(newId()))
     return dropped
@@ -37,6 +42,7 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
 
   fun pop(): Boolean {
     if (routes.size <= 1) return false
+    popping = true
     routes = routes.dropLast(1)
     return true
   }
@@ -49,7 +55,7 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
           val nextId = saved.firstOrNull() as? Long
           val routes = saved.drop(1).map { route -> (route as? List<*>)?.filterIsInstance<String>()?.let(Route::decode) }
           val orphan = routes.withIndex().any { (index, route) ->
-            route is Route.Changes && (routes.getOrNull(index - 1) as? Route.Thread)?.ref != route.within
+            (route is Route.Changes || route is Route.Terminal) && (routes.getOrNull(index - 1) as? Route.Thread)?.ref != route.within
           }
           if (nextId == null || routes.isEmpty() || null in routes || orphan) null else BackStack(routes.filterNotNull(), nextId)
         },

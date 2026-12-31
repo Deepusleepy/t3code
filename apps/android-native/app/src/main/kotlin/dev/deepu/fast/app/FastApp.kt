@@ -3,19 +3,38 @@ package dev.deepu.fast.app
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.Context
+import dev.deepu.fast.app.cloud.connectController
 import dev.deepu.fast.app.images.ImagePrep
 import dev.deepu.fast.app.images.Pictures
 import dev.deepu.fast.app.newthread.Shares
+import dev.deepu.fast.app.notify.AttentionNotifier
+import dev.deepu.fast.app.notify.NotificationPrefs
 import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.settings.AppearancePrefs
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
+internal class AppPreferences(context: Context) {
+  val appearance = AppearancePrefs(context)
+  val notifications = NotificationPrefs(context)
+}
+
 class FastApp : Application() {
+  private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + reportFailure)
+  internal val preferences = MutableStateFlow<AppPreferences?>(null)
+  internal val activeThread = MutableStateFlow<ThreadRef?>(null)
+  internal val transport by lazy { LazyTransport() }
+  internal val connect by lazy {
+    connectController(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + reportFailure), transport)
+  }
   internal val firstFrame = CompletableDeferred<Unit>()
   lateinit var core: T3Core
     private set
@@ -46,8 +65,14 @@ class FastApp : Application() {
       core.lifecycle(event)
     }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
+    io.launch {
+      val prefs = AppPreferences(applicationContext)
+      preferences.value = prefs
+      firstFrame.await()
+      AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.notifications.mode)
+    }
     if (BuildConfig.DEFAULT_CLIENT == "real") {
-      CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+      io.launch {
         network =
           NetworkMonitor.install(
             this@FastApp,

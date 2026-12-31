@@ -21,6 +21,8 @@ import okhttp3.Response
 import okio.BufferedSink
 
 class OkHttpCloudTransport(base: OkHttpClient = OkHttpClient()) : CloudHttp {
+  constructor(transport: dev.deepu.fast.core.net.OkHttpTransport) : this(transport.client)
+
   private val client = base.newBuilder()
     .cookieJar(CookieJar.NO_COOKIES)
     .authenticator(Authenticator.NONE)

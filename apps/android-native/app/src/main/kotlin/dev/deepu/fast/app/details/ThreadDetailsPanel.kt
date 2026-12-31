@@ -34,6 +34,7 @@ internal fun ThreadDetailsPanel(
   onOpenFiles: () -> Unit,
   onOpenChanges: (Workspace) -> Unit,
   onDismiss: () -> Unit,
+  onTerminal: ((Workspace) -> Unit)? = null,
   quickActions: @Composable (ThreadSheetState) -> Unit = {},
 ) {
   val theme = Fast.theme
@@ -77,6 +78,14 @@ internal fun ThreadDetailsPanel(
               }
             }
           }, Modifier.weight(1f), enabled = workspace != null)
+        }
+        if (workspace != null && onTerminal != null && (tools.canOperateTerminal || tools.canReadTerminal)) {
+          FastButton("Open Terminal", ButtonTone.Secondary, {
+            if (tools.workspace(ref.threadId) == workspace) sheet.finish {
+              onDismiss()
+              onTerminal(workspace)
+            }
+          }, Modifier.fillMaxWidth())
         }
         if (workspace == null) Detail("Workspace unavailable")
         val instance = header.selection?.instanceId ?: header.providerInstanceId

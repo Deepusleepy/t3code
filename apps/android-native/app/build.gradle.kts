@@ -208,6 +208,14 @@ val generatedStartupProfile = layout.projectDirectory.file("src/main/generated/b
 object StartupProfileHygiene {
   val excludedPrefixes =
     listOf(
+      "dev/deepu/fast/app/usage/",
+      "dev/deepu/fast/app/pulls/",
+      "dev/deepu/fast/app/cloud/",
+      "dev/deepu/fast/app/terminal/",
+      "dev/deepu/fast/core/usage/",
+      "dev/deepu/fast/core/pulls/",
+      "dev/deepu/fast/core/cloud/",
+      "dev/deepu/fast/core/terminal/",
       "dev/deepu/fast/app/changes/",
       "dev/deepu/fast/app/details/",
       "dev/deepu/fast/app/files/",

@@ -2,7 +2,6 @@ package dev.deepu.fast.core.runtime
 
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
@@ -17,9 +16,15 @@ import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.auth.ProofKeys
+import dev.deepu.fast.core.cloud.CloudAccountEngine
+import dev.deepu.fast.core.cloud.CloudDial
+import dev.deepu.fast.core.cloud.CloudHttp
+import dev.deepu.fast.core.cloud.ConnectPlan
+import dev.deepu.fast.core.cloud.ConnectRoute
 import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
+import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.files.Workspace
@@ -42,6 +47,7 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.pulls.PullRequestDiffTransport
 import dev.deepu.fast.core.pulls.PullRequestsStore
 import dev.deepu.fast.core.setup.SetupProgress
+import dev.deepu.fast.core.terminal.TerminalHost
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -60,6 +66,13 @@ interface T3Core {
   fun shell(environment: EnvironmentId): StateFlow<ShellView>?
 
   fun tools(environment: EnvironmentId): HostTools
+
+  fun cloudAccount(http: CloudHttp, appVersion: String): CloudAccountEngine
+  fun connectRoutes(): List<ConnectRoute>
+  suspend fun attachConnect(account: CloudAccountEngine, access: CloudDial.Connected)
+  suspend fun applyConnectPlan(plan: ConnectPlan)
+
+  fun terminals(environment: EnvironmentId): TerminalHost?
 
   fun pullRequests(scope: CoroutineScope, diff: PullRequestDiffTransport? = null): PullRequestsStore
 

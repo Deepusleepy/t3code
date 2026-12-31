@@ -16,6 +16,10 @@ import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.*
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntime
+import dev.deepu.fast.core.usage.UsageCodec
+import dev.deepu.fast.core.usage.UsageRange
+import dev.deepu.fast.core.usage.UsageSnapshot
+import dev.deepu.fast.core.usage.UsageSummary
 import dev.deepu.fast.core.wire.*
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.*
@@ -182,8 +186,11 @@ class HostTools internal constructor(
     }
   }
 
-  private inline fun <A, B> Outcome<A>.result(map: (A) -> B): ToolResult<B> = when (this) {
-    is Outcome.Ok -> ToolResult.Ok(map(value), checkNotNull(identity))
+  private inline fun <A, B> Outcome<A>.result(map: (A) -> B): ToolResult<B> =
+    resolve { ToolResult.Ok(map(it), checkNotNull(identity)) }
+
+  private inline fun <A, B> Outcome<A>.resolve(map: (A) -> ToolResult<B>): ToolResult<B> = when (this) {
+    is Outcome.Ok -> map(value)
     is Outcome.Refused -> if (tag == "Unsupported") ToolResult.Unsupported else ToolResult.Refused(tag, message)
     Outcome.NotPermitted -> ToolResult.Denied
     Outcome.Offline -> ToolResult.Disconnected
@@ -205,6 +212,28 @@ class HostTools internal constructor(
   private fun <P> Rpc<P, *>.raw(): Rpc<P, String> = Rpc(tag, write) { reader ->
     if (reader.limit - reader.pos > 8_388_608) reader.fail("tool reply too large")
     reader.readRaw()
+  }
+
+  val canOperateTerminal get() = valid() && host?.engine?.permissions?.allows("terminal:operate") == true
+  val canReadTerminal get() = valid() && host?.engine?.permissions?.allows("terminal:read") == true
+
+  suspend fun usage(range: UsageRange, previous: UsageSummary?): ToolResult<UsageSnapshot> = bound(READ) { lane, live, allowed ->
+    val config = lane.callOn(live, PlainRpcs.getConfig.raw(), Unit, allowed)
+    config.resolve { raw ->
+      val accounts = UsageCodec.accounts(raw)
+      val prior = previous?.takeIf { it.range == range && !it.filtered }
+      val payload = buildMap {
+        put("sinceDay", range.sinceDay)
+        put("untilDay", range.untilDay)
+        put("timeZone", range.timeZone)
+        put("resolution", "day")
+        prior?.revision?.let { put("ifRevision", it) }
+      }
+      val rpc = Rpc<String, String>("server.getUsageSummary", { json, out -> out.append(json) }, JsonReader::readRaw)
+      val reply = lane.callOn(live, rpc.raw(), JsonWriter.encodeStringMap(payload), allowed)
+      if (reply is Outcome.Refused && reply.tag == "Unsupported") ToolResult.Ok(UsageSnapshot(accounts), checkNotNull(identity))
+      else reply.result { UsageSnapshot(accounts, UsageCodec.summary(it, prior)) }
+    }
   }
 
   suspend fun config(): ToolResult<DemandConfig> = bound(READ) { lane, live, allowed ->

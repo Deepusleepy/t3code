@@ -82,9 +82,13 @@ internal class SessionAuthority(
     return remember(credential, Proofs(key, platform.nowMs, platform.newId))
   }
 
-  sealed interface Verified : HttpTransport {
+  interface Verified : HttpTransport {
     val unauthorized: Deferred<SessionModel.SignedOut>
     suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort
+  }
+
+  fun useTunnel(scopes: List<String>?) {
+    grant.learn(scopes ?: current?.credential?.scopes.orEmpty())
   }
 
   fun grantRefused(): Nothing = signedOut(SignOutReason.Refused)
@@ -231,14 +235,9 @@ internal class SessionAuthority(
             confirmIdentity()
           }
         }
-        val endpoint = target.value + "/api/auth/websocket-ticket"
-        val rpc = execute(HttpRequest("POST", "$endpoint/rpc"))
-        val response = if (rpc.code == 404) execute(HttpRequest("POST", endpoint)) else rpc
-        if (response.code == 403) refused(response.refusal())
-        if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
-        val ticket = response.field("ticket")?.takeIf { it.isNotBlank() } ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
-        val proof = access().proofs.sign("GET", url, hash(ticket))
-        val ticketUrl = url + "&wsTicket=" + PairingLinks.formEncode(ticket) + "&dpop=" + proof
+        val ticketUrl = ticketUrl(target, url, { refused(it.refusal()) }) { ticket ->
+          access().proofs.sign("GET", url, hash(ticket))
+        }
         checkRoute()
         return proving(open(ticketUrl, emptyList())).also {
           ticketRoutes.update { if (target in it) it else it + target }
@@ -251,6 +250,21 @@ internal class SessionAuthority(
       }
     }
   }
+}
+
+internal suspend fun HttpTransport.ticketUrl(
+  target: Origin,
+  url: String,
+  denied: suspend (HttpResponse) -> Nothing,
+  sign: suspend (String) -> String,
+): String {
+  val endpoint = target.value + "/api/auth/websocket-ticket"
+  val rpc = execute(HttpRequest("POST", "$endpoint/rpc"))
+  val response = if (rpc.code == 404) execute(HttpRequest("POST", endpoint)) else rpc
+  if (response.code == 403) denied(response)
+  if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
+  val ticket = response.field("ticket")?.takeIf { it.isNotBlank() } ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+  return url + "&wsTicket=" + PairingLinks.formEncode(ticket) + "&dpop=" + sign(ticket)
 }
 
 private fun HttpResponse.refusal() = when (field("credentialFailureReason")) {

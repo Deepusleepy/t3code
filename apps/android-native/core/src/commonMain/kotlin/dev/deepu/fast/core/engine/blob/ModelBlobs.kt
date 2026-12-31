@@ -1,8 +1,5 @@
 package dev.deepu.fast.core.engine.blob
 
-import dev.deepu.fast.core.domain.ModelSelection
-import dev.deepu.fast.core.domain.decodeOptions
-import dev.deepu.fast.core.domain.encodeOptions
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
@@ -11,6 +8,7 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.BackgroundTask
 import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.domain.ModelSelection
 import dev.deepu.fast.core.domain.OlderSettled
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.PendingRequest
@@ -22,11 +20,13 @@ import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadGroup
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadSummary
+import dev.deepu.fast.core.domain.decodeOptions
+import dev.deepu.fast.core.domain.encodeOptions
 import dev.deepu.fast.core.engine.CacheBasis
 import dev.deepu.fast.core.engine.OptInSet
+import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobCodec
-import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.BlobReader
 
 /**
@@ -34,7 +34,7 @@ import dev.deepu.fast.core.persist.BlobReader
  * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
  */
 object ModelBlobs {
-  const val FORMAT = 12
+  const val FORMAT = 13
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
@@ -217,6 +217,9 @@ internal object ShellBlob {
     out.int(thread.pendingGuestMessageCount)
     out.opt(thread.preview)
     out.time(thread.latestUserMessageAt)
+    out.bool(thread.latestUserAuthoredMessageAt != null)
+    thread.latestUserAuthoredMessageAt?.let(out::time)
+    out.opt(thread.pullRequests)
     out.list(thread.backgroundTasks) { task ->
       out.str(task.id)
       out.code(StoredCodes.backgroundKind, task.kind)
@@ -287,6 +290,8 @@ internal object ShellBlob {
       pendingGuestMessageCount = input.int(),
       preview = input.opt(),
       latestUserMessageAt = input.time(),
+      latestUserAuthoredMessageAt = if (input.bool()) input.time() else null,
+      pullRequests = input.opt(),
       backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool(), input.time()) },
       backgroundTaskNeedsUser = input.bool(),
       backgroundTaskNeedsUserAt = input.time(),

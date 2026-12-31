@@ -114,7 +114,12 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
             if (request.opensSession) reached(sent.url)
             val result =
               try {
-                response.use { HttpResponse(it.code, it.body?.string().orEmpty()) }
+                response.use {
+                  val limit = request.maxResponseBytes
+                  val source = it.body?.source()
+                  if (limit != null && source != null && source.request(limit + 1)) throw IOException("response too large")
+                  HttpResponse(it.code, it.body?.string().orEmpty())
+                }
               } catch (e: IOException) {
                 continuation.resumeWithException(TransportUnreachable(e.message ?: "response body failed", e))
                 return

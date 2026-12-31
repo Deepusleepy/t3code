@@ -64,12 +64,13 @@ class SettingsFlowTest {
 
   @Test
   @Config(qualifiers = "night")
-  fun statusIconsFollowAppearanceThroughBackAndRestoreOnHome() {
+  fun bothSystemBarsFollowAppearanceAcrossSettingsHomeAndUsage() {
     app.pair()
     val controller = checkNotNull(compose.activity.window.insetsController)
     val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
     fun assertLightStatusBar(expected: Boolean) = compose.runOnIdle {
       assertEquals(expected, controller.systemBarsAppearance and light != 0)
+      assertEquals(expected, controller.systemBarsAppearance and WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS != 0)
     }
     controller.setSystemBarsAppearance(0, light)
     app.show(dark = true)
@@ -86,7 +87,10 @@ class SettingsFlowTest {
     assertLightStatusBar(true)
     compose.onNode(hasContentDescription("Back")).performClick()
     compose.onNode(hasContentDescription("Settings")).assertExists()
-    assertLightStatusBar(false)
+    assertLightStatusBar(true)
+    compose.onNode(hasContentDescription("Usage")).performClick()
+    app.waitFor("Usage")
+    assertLightStatusBar(true)
   }
 
   @Test

@@ -1,12 +1,9 @@
 package dev.deepu.fast.core.terminal
 
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.StreamEnd
 import dev.deepu.fast.core.engine.StreamSink
 import dev.deepu.fast.core.engine.WireSession
-import dev.deepu.fast.core.runtime.Registry
-import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.Volatile
@@ -28,9 +25,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-
-fun T3Core.terminals(environment: EnvironmentId): TerminalHost? =
-  (this as? Registry)?.port(environment)?.sessions?.let { TerminalHost(it) }
 
 private class Chunk(val text: String, val start: Int, val end: Int) {
   inline fun read(event: (JsonReader) -> Unit) {

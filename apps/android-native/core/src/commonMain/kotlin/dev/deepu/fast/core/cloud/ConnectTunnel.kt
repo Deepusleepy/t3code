@@ -1,0 +1,66 @@
+package dev.deepu.fast.core.cloud
+
+import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.auth.ticketUrl
+import dev.deepu.fast.core.engine.ConnectFailure
+import dev.deepu.fast.core.engine.ConnectFailureKind
+import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.runtime.SessionModel
+import kotlinx.coroutines.CompletableDeferred
+
+internal class ConnectTunnel(
+  val route: ConnectRoute,
+  private val account: CloudAccountEngine,
+  private val transport: HttpTransport,
+) {
+  private suspend fun approved(current: () -> Boolean): CloudDial.Connected {
+    check(current())
+    val access = account.connect(route.id) as? CloudDial.Connected ?: error("Connect approval required")
+    check(current() && account.isCurrent(access) && route.origin.value == access.credential.origin)
+    return access
+  }
+
+  suspend fun authority(current: () -> Boolean) = Authority(approved(current), current)
+
+  inner class Authority(private val access: CloudDial.Connected, private val current: () -> Boolean) : SessionAuthority.Verified {
+    override val unauthorized = CompletableDeferred<SessionModel.SignedOut>()
+    val scopes get() = access.credential.scopes
+
+    private suspend fun headers(method: String, url: String): List<Pair<String, String>> {
+      check(current())
+      return account.headers(access, method, url).also { check(current()) }
+    }
+
+    override suspend fun execute(request: HttpRequest): HttpResponse {
+      val active = approved(current)
+      check(active.credential.scopes == scopes)
+      val signed = account.headers(active, request.method, request.url)
+      check(current())
+      return transport.execute(request.copy(headers = request.headers + signed)).also {
+        check(current() && account.isCurrent(active))
+        if (it.code == 401) account.revoke(active)
+      }
+    }
+
+    override suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort =
+      try {
+        try {
+          open(url, headers("GET", url))
+        } catch (failure: ConnectFailure) {
+          if (failure.kind != ConnectFailureKind.Unauthorized) throw failure
+          val target = ticketUrl(route.origin, url, { throw failure }) { ticket ->
+            account.proof(access, "GET", url, ticket)
+          }
+          check(current() && account.isCurrent(access))
+          open(target, emptyList())
+        }
+      } catch (failure: ConnectFailure) {
+        if (failure.kind == ConnectFailureKind.Unauthorized) account.revoke(access)
+        else account.tunnelFailed(access)
+        throw failure
+      }
+  }
+}

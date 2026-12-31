@@ -2,13 +2,13 @@ package dev.deepu.fast.core.wire
 
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.OptIn
-import dev.deepu.fast.core.domain.decodeOptions
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.decodeOptions
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.replacing
 import dev.deepu.fast.core.testing.shellValues
@@ -92,6 +92,22 @@ class ShellDialectTest {
     assertEquals(ShellStreamValue.SnapshotRequired, shellValues("shell/snapshot-required").single())
     assertEquals(2, shellValues("shell/empty-baseline").size)
     assertEquals(3, assertIs<ShellStreamValue.Snapshot>(shellValues("shell/two-projects-same-titles").first()).threads.size)
+  }
+
+  @Test
+  fun humanSendIsIndependentOfUserRoleAndPreservesMissingAndExplicitNull() {
+    val base = assertIs<ShellStreamValue.Snapshot>(decode("dialect/shell-all")).threads["t3"]!!
+    fun patch(fields: String) = assertIs<ShellStreamValue.ThreadPatched>(
+      ShellStreamCodec().decode("""{"kind":"thread.patched","location":"active","threadId":"t3","sequence":51,"patch":{$fields}}""")
+    ).patch
+    val row = base.copy(latestUserAuthoredMessageAt = null)
+    assertNull(patch(""""latestUserMessageAt":null""").applyTo(row).latestUserAuthoredMessageAt)
+    val sent = patch(""""latestUserAuthoredMessageAt":"2026-12-15T00:00:00.000Z","pullRequests":[{"number":1}]""").applyTo(row)
+    assertTrue(sent.latestUserAuthoredMessageAt!!.isPresent)
+    assertEquals("""[{"number":1}]""", sent.pullRequests)
+    assertEquals(sent.latestUserAuthoredMessageAt, patch(""""title":"Another title"""").applyTo(sent).latestUserAuthoredMessageAt)
+    assertEquals(Timestamp.None, patch(""""latestUserAuthoredMessageAt":null""").applyTo(sent).latestUserAuthoredMessageAt)
+    assertEquals(Timestamp.MALFORMED, patch(""""latestUserAuthoredMessageAt":"bad"""").applyTo(sent).latestUserAuthoredMessageAt?.epochMs)
   }
 
   @Test

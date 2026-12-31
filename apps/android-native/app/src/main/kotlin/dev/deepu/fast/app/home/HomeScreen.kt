@@ -52,16 +52,13 @@ import dev.deepu.fast.app.PerfMarksList
 import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.RowMenu
 import dev.deepu.fast.app.actions.leadLabel
-import dev.deepu.fast.app.nav.WarmHandles
-import dev.deepu.fast.app.nav.RootTab
-import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.app.inbox.InboxScreen
 import dev.deepu.fast.app.inbox.rememberInboxBatch
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.nav.ThreadAnchor
+import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.pulls.PullsTab
 import dev.deepu.fast.app.search.*
-import dev.deepu.fast.core.present.HomeSection
-import dev.deepu.fast.core.present.toggleGroup
-import dev.deepu.fast.app.ui.LocalDrivers
-import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -72,26 +69,32 @@ import dev.deepu.fast.app.ui.DividerHeader
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
+import dev.deepu.fast.app.ui.LocalDrivers
 import dev.deepu.fast.app.ui.LocalHostLabels
 import dev.deepu.fast.app.ui.LocalManyHosts
 import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.NavTab
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.ProvideTicker
+import dev.deepu.fast.app.ui.ReportScroll
 import dev.deepu.fast.app.ui.ShelfHeader
 import dev.deepu.fast.app.ui.ShowMoreFooter
+import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.ThreadCardRow
 import dev.deepu.fast.app.ui.ThreadSlimRow
 import dev.deepu.fast.app.ui.displayTitle
 import dev.deepu.fast.app.ui.rememberBarShrink
 import dev.deepu.fast.app.ui.stringSetSaver
+import dev.deepu.fast.app.usage.UsageTab
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.present.HomeSection
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
+import dev.deepu.fast.core.present.toggleGroup
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
@@ -118,7 +121,7 @@ fun HomeScreen(
   onTryShareAgain: (() -> Unit)?,
   onNewThread: (full: Boolean) -> Unit,
   onSettings: () -> Unit,
-  folderSendTimes: Map<ThreadRef, Long> = emptyMap(),
+  folderSendTimes: Map<ThreadRef, Long>? = null,
   selectedThread: ThreadRef? = null,
 ) {
   val theme = Fast.theme
@@ -142,12 +145,13 @@ fun HomeScreen(
   val computer = search.computer?.takeIf { id -> enabled.any { it.id == id } }
   val hosts = remember(enabled, computer) { enabled.filter { computer == null || it.id == computer } }
   val catalog = rememberCatalog(core, environments, hosts, shown)
-  val selection = remember(options, computer, search.projectKey, selectedThread, folderSendTimes) {
+  val sendTimes = folderSendTimes ?: catalog.folderSendTimes
+  val selection = remember(options, computer, search.projectKey, selectedThread, sendTimes) {
     options.copy(
       environmentId = computer,
       selectedProjectKey = search.projectKey,
       selectedThread = selectedThread,
-      folderSendTimes = folderSendTimes,
+      folderSendTimes = sendTimes,
     )
   }
   val home = shownThreads.organize(catalog, selection)
@@ -184,7 +188,9 @@ fun HomeScreen(
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val settledExpanded = ThreadListSection.Settled.name in shelves.value
-  val showChats = shown && !inbox && !search.open
+  val secondary = tab == RootTab.Pulls || tab == RootTab.Usage
+  val showChats = shown && tab == RootTab.Chats && !search.open
+  if (showChats || shown && inbox) ReportScroll(core, if (inbox) inboxList else listState)
   LaunchedEffect(core, settledExpanded, settledLimit.intValue, showChats) {
     core.settledDemand(if (showChats && settledExpanded) settledLimit.intValue else 0)
   }
@@ -194,7 +200,6 @@ fun HomeScreen(
   val anyTicking = remember(items) { items.any { it.ticks() } }
   val currentOpen by rememberUpdatedState(onOpen)
   val currentTab by rememberUpdatedState(onTab)
-  val currentSettings by rememberUpdatedState(onSettings)
   val hostLabels = remember(environments) {
     if (environments.none { it.label != it.hostLabel }) emptyMap() else environments.associate { it.id to it.label }
   }
@@ -204,28 +209,37 @@ fun HomeScreen(
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-          if (search.open) SearchHeader(search, shown)
-          else AppBar(
-            title = if (inbox) "Inbox" else "Chats",
-            subtitle = linkSubtitle(if (inbox) environments else enabled),
-            subtitleAccent = false,
-            onBack = null,
-          ) {
-            if (inbox && (batch.sending || list.attention.size > list.waiting.size)) {
-              FastButton(if (batch.sending) "Marking seen…" else "Mark all seen", ButtonTone.Secondary, {
-                batch.markSeen(core, list)
-              }, enabled = !batch.sending)
+          if (!secondary) {
+            if (search.open) SearchHeader(search, shown)
+            else AppBar(
+              title = if (inbox) "Inbox" else "Chats",
+              subtitle = linkSubtitle(if (inbox) environments else enabled),
+              subtitleAccent = false,
+              onBack = null,
+            ) {
+              if (inbox && (batch.sending || list.attention.size > list.waiting.size)) {
+                FastButton(if (batch.sending) "Marking seen…" else "Mark all seen", ButtonTone.Secondary, {
+                  batch.markSeen(core, list)
+                }, enabled = !batch.sending)
+              }
+              if (!inbox && environments.isNotEmpty()) {
+                IconButton(Glyphs.Archive, "Archived threads", onClick = onOpenArchived)
+                FilterButton(search)
+                IconButton(Glyphs.Search, "Search chats", onClick = { search.open = true })
+              }
+              IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
+              IconButton(Glyphs.Settings, "Settings", onClick = onSettings)
             }
-            if (!inbox && environments.isNotEmpty()) {
-              IconButton(Glyphs.Archive, "Archived threads", onClick = onOpenArchived)
-              FilterButton(search)
-              IconButton(Glyphs.Search, "Search chats", onClick = { search.open = true })
-            }
-            IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
+            if (!inbox) ActiveFilters(search, enabled, home)
           }
-          if (!inbox) ActiveFilters(search, enabled, home)
           Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (!inbox && (!prefs.loaded || search.projectKey != null && home.selectedScope == null && !catalog.ready)) {
+            if (secondary) {
+              if (shown) {
+                val content = Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = theme.size.navBar + theme.space.unit * 2)
+                if (tab == RootTab.Pulls) PullsTab(core, environments, content, openThread)
+                else UsageTab(core, environments, content)
+              }
+            } else if (!inbox && (!prefs.loaded || search.projectKey != null && home.selectedScope == null && !catalog.ready)) {
               SteppedShimmer("Loading threads", Fast.type.bodyMedium, Modifier.align(Alignment.Center), active = shown)
             } else if (inbox) {
               if (shown) InboxScreen(core, list, environments, inboxList, batch, shrink, overBar, openThread) { onTab(RootTab.Chats) }
@@ -316,10 +330,11 @@ fun HomeScreen(
                         listOf(
                           NavTab("Chats", Glyphs.Message) { currentTab(RootTab.Chats) },
                           NavTab("Inbox", Glyphs.Inbox, list.badge) { currentTab(RootTab.Inbox) },
-                          NavTab("Settings", Glyphs.Settings) { currentSettings() },
+                          NavTab("Pulls", Glyphs.PullRequest) { currentTab(RootTab.Pulls) },
+                          NavTab("Usage", Glyphs.Usage) { currentTab(RootTab.Usage) },
                         )
                       },
-                      selected = if (inbox) 1 else 0,
+                      selected = tab.ordinal,
                       shrink = shrink,
                     )
                   }

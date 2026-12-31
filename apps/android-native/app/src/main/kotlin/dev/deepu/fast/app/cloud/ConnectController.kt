@@ -59,6 +59,7 @@ internal class ConnectController(
   private val onApplyCleanupPlan: suspend (ConnectPlan) -> Unit,
   private val onRouteConnected: suspend (CloudDial.Connected) -> Unit,
   val nowMs: () -> Long = System::currentTimeMillis,
+  private val reconcile: suspend () -> Unit = {},
 ) {
   var restored by mutableStateOf(false)
     private set
@@ -212,6 +213,7 @@ internal class ConnectController(
     stopStatuses()
     try {
       val links = withContext(Dispatchers.IO) { engine.discover() }
+      reconcile()
       val direct = savedRoutes().filter { it.source == Provenance.Direct }.mapTo(hashSetOf()) { it.id }
       val previous = machines.orEmpty().associateBy { it.id }
       val managed = links.mapTo(hashSetOf()) { it.id }
@@ -269,7 +271,11 @@ internal class ConnectController(
       when {
         failure.status == 429 -> report(failure)
         failure.endpointUnavailable -> unavailable(id)
-        failure.reason == "environment_link_not_found" || failure.code == "auth_invalid" ||
+        failure.reason == "environment_link_not_found" -> {
+          reconcile()
+          update(id) { it.copy(dial = CloudDial.Revoked) }
+        }
+        failure.code == "auth_invalid" ||
           failure.status == 401 || failure.status == 403 -> update(id) { it.copy(dial = CloudDial.Revoked) }
       }
     } catch (_: Exception) {
@@ -300,6 +306,7 @@ internal class ConnectController(
       unavailable(id)
       return@run
     }
+    if (dial is CloudDial.Revoked) reconcile()
     if (dial is CloudDial.Connected && engine.isCurrent(dial) && dial.credential.expiresAtEpochMs > nowMs()) {
       onRouteConnected(dial)
     }
@@ -335,8 +342,11 @@ internal class ConnectController(
         machines = null
         requests = null
         val saved = savedRoutes().toList()
-        val plan = withContext(Dispatchers.IO) { engine.signOut(saved) }
-        onApplyCleanupPlan(plan)
+        try {
+          onApplyCleanupPlan(ConnectPlanner.signOut(saved))
+        } finally {
+          withContext(Dispatchers.IO) { engine.signOut(saved) }
+        }
         display.clear()
         cleanupFailed = false
         signedInAs = null

@@ -200,14 +200,19 @@ class CloudAccountEngine(
     }
   }
 
-  suspend fun headers(access: CloudDial.Connected, method: String, url: String) = machine(access.credential.environmentId) { machine ->
+  suspend fun headers(access: CloudDial.Connected, method: String, url: String) = listOf(
+    "Authorization" to "DPoP ${access.credential.accessToken}",
+    "DPoP" to proof(access, method, url, access.credential.accessToken),
+  )
+
+  internal suspend fun proof(access: CloudDial.Connected, method: String, url: String, token: String) = machine(access.credential.environmentId) { machine ->
     val credential = access.credential
     val origin = credential.origin
     require(url.startsWith("$origin/") || url.startsWith("wss://" + origin.removePrefix("https://") + "/"))
     check(machine.access === access && credential.expiresAtEpochMs > nowMs())
-    val proof = relay.proofs.sign(method, url, keys.digest(credential.accessToken))
+    val proof = relay.proofs.sign(method, url, keys.digest(token))
     check(machine.access === access)
-    listOf("Authorization" to "DPoP ${credential.accessToken}", "DPoP" to proof)
+    proof
   }
 
   fun isCurrent(access: CloudDial.Connected): Boolean =

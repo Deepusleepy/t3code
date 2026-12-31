@@ -16,12 +16,13 @@ fun ScreenTransition(
   screenKey: Any,
   popping: Boolean,
   modifier: Modifier = Modifier,
+  animate: Boolean = true,
   content: @Composable () -> Unit,
 ) {
   val layoutDirection = LocalLayoutDirection.current
-  val progress = remember(screenKey) { Animatable(0f) }
-  LaunchedEffect(progress) { progress.animateTo(1f, tween(200)) }
-  Box(modifier.graphicsLayer {
+  val progress = remember(screenKey) { if (animate) Animatable(0f) else null }
+  if (progress != null) LaunchedEffect(progress) { progress.animateTo(1f, tween(200)) }
+  Box(if (progress == null) modifier else modifier.graphicsLayer {
     val remaining = 1f - progress.value
     val direction = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
     translationX = direction * size.width * remaining * if (popping) -0.08f else 0.18f

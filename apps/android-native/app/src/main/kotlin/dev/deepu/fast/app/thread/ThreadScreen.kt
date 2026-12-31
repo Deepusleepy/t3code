@@ -56,12 +56,11 @@ import dev.deepu.fast.app.actions.ActionBar
 import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.RowMenu
+import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.actions.leadLabel
 import dev.deepu.fast.app.details.ThreadDetailsPanel
 import dev.deepu.fast.app.details.forDisplay
 import dev.deepu.fast.app.details.visibleTools
-import dev.deepu.fast.app.picker.rememberLiveModelControl
-import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.files.LocalFileLinks
 import dev.deepu.fast.app.files.rememberThreadFiles
 import dev.deepu.fast.app.images.LocalImageHost
@@ -69,19 +68,18 @@ import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.picker.rememberLiveModelControl
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.SteppedShimmer
-import dev.deepu.fast.app.ui.appBarTop
-import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.ApprovalCardView
 import dev.deepu.fast.app.ui.AskingChildren
 import dev.deepu.fast.app.ui.AuthorLine
+import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ChildAnswerLine
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
+import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.MutableSetHolder
@@ -89,31 +87,31 @@ import dev.deepu.fast.app.ui.OperationLine
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
-import dev.deepu.fast.app.ui.RecoveryLine
 import dev.deepu.fast.app.ui.QueueActions
 import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.QueuedRewrite
+import dev.deepu.fast.app.ui.RecoveryLine
 import dev.deepu.fast.app.ui.RunCapsule
 import dev.deepu.fast.app.ui.RunningSheet
+import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.StopNote
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WaitingCardView
 import dev.deepu.fast.app.ui.Words
+import dev.deepu.fast.app.ui.appBarTop
 import dev.deepu.fast.app.ui.countComposition
 import dev.deepu.fast.app.ui.opensThread
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ThreadCommand
-import dev.deepu.fast.core.files.Workspace
-import dev.deepu.fast.core.present.ThreadModel
-import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.domain.QueuedEdit
+import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.outbox.AnswerValue
+import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
@@ -132,7 +130,9 @@ import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadFamily
 import dev.deepu.fast.core.present.ThreadHeader
+import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.present.WaitingCard
 import dev.deepu.fast.core.present.mayHaveLanded
 import dev.deepu.fast.core.present.shown
@@ -140,11 +140,11 @@ import dev.deepu.fast.core.runtime.ChildRequests
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 @Composable
 fun ThreadScreen(
@@ -220,7 +220,7 @@ fun ThreadScreen(
                 val visible = location?.frozen ?: model
                 Transcript(
                   visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
-                  isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
+                  core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
                 )
                 if (location == null) ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
                 else LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(theme.space.gutter), onAnchorConsumed)
@@ -278,6 +278,7 @@ fun ThreadScreen(
                 else files.browse()
               }
             },
+            onTerminal = { workspace -> onPush { id -> Route.Terminal(id, workspace, model.header.worktreePath) } },
             onChanges = { workspace -> onPush { id -> Route.Changes(id, workspace) } },
             onMenu = { details = false; menu = it },
             onLeave = onLeave,
@@ -297,6 +298,7 @@ private fun ThreadTools(
   model: ThreadModel,
   menu: MenuStep?,
   onFiles: () -> Unit,
+  onTerminal: (Workspace) -> Unit,
   onChanges: (Workspace) -> Unit,
   onMenu: (MenuStep) -> Unit,
   onLeave: () -> Unit,
@@ -311,7 +313,7 @@ private fun ThreadTools(
     if (id != null && command.leavesTheThread && core.actions.value.of(id)?.phase !is ActionPhase.Failed) onLeave()
   }
   if (menu == null) {
-    ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose) { sheet ->
+    ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose, onTerminal) { sheet ->
       if (choices != null) {
         val gap = Arrangement.spacedBy(Fast.space.unit * 2)
         FlowRow(

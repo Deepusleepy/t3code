@@ -1,26 +1,27 @@
 package dev.deepu.fast.app.home
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.newthread.checkout
 import dev.deepu.fast.core.present.HomeOptions
 import dev.deepu.fast.core.present.HomeOrganization
 import dev.deepu.fast.core.present.NamedGroup
 import dev.deepu.fast.core.present.ProjectCheckout
-import dev.deepu.fast.core.present.namedGroup
-import dev.deepu.fast.core.runtime.EnvironmentModel
-import dev.deepu.fast.core.runtime.T3Core
-import dev.deepu.fast.core.runtime.LinkStatus
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
+import dev.deepu.fast.core.present.namedGroup
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
 
 /** A row that keeps the list still. */
@@ -84,6 +85,7 @@ internal data class HomeCatalog(
   val groups: Map<ThreadRef, NamedGroup>,
   val drivers: Map<EnvironmentId, Map<String, String>>,
   val ready: Boolean = true,
+  val folderSendTimes: Map<ThreadRef, Long> = emptyMap(),
 )
 
 internal fun ShellState.checkouts(host: EnvironmentId, scratchRoot: String?) = buildList {
@@ -95,6 +97,7 @@ internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, visibl
   val facts = core.facts.valueWhile(shown)
   val checkouts = ArrayList<List<ProjectCheckout>>(hosts.size)
   val memberships = ArrayList<Map<ThreadRef, NamedGroup>>(hosts.size)
+  val sends = ArrayList<Map<ThreadRef, Long>>(hosts.size)
   var ready = true
   for (host in hosts) {
     key(host.id) {
@@ -103,13 +106,20 @@ internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, visibl
       val shell = state ?: ShellState.Empty
       val root = facts[host.id]?.scratchRoot
       val projects = remember(shell.projects, root) { shell.checkouts(host.id, root) }
-      val groups = remember(shell.threads) {
-        buildMap {
+      val (groups, times) = remember(shell.threads) {
+        val times = mutableMapOf<ThreadRef, Long>()
+        val groups = buildMap {
           shell.threads.forEach { summary ->
+            val at = summary.latestUserAuthoredMessageAt
+            if (at != null && at.epochMs != Timestamp.MALFORMED) {
+              times[ThreadRef(host.id, summary.id)] = at.orElse(summary.createdAt).epochMs
+            }
             summary.group?.namedGroup()?.let { put(ThreadRef(host.id, summary.id), it) }
           }
         }
+        groups to times
       }
+      sends.add(times)
       checkouts.add(projects)
       memberships.add(groups)
     }
@@ -117,5 +127,6 @@ internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, visibl
   val drivers = remember(facts) { facts.mapValues { (_, host) -> host.providers.associate { it.instanceId to it.driver } } }
   val projects = remember(checkouts) { checkouts.flatten() }
   val groups = remember(memberships) { buildMap { memberships.forEach { putAll(it) } } }
-  return remember(projects, groups, drivers, ready) { HomeCatalog(projects, groups, drivers, ready) }
+  val times = remember(sends) { sends.singleOrNull() ?: buildMap { sends.forEach { putAll(it) } } }
+  return remember(projects, groups, drivers, ready, times) { HomeCatalog(projects, groups, drivers, ready, times) }
 }
