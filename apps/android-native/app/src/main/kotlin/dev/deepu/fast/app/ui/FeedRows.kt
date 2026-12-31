@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.images.MessageImages
@@ -77,12 +78,19 @@ private const val COLLAPSED_USER_LINES = 8
 private const val MAX_USER_MARKDOWN_CHARS = 8_192
 private const val MAX_USER_MARKDOWN_LINES = 128
 private const val MAX_USER_MARKDOWN_DEPTH = 8
+private const val MAX_USER_LINK_DEPTH = 16
 private const val MAX_USER_TABLE_PIPES = 16
 private const val MAX_USER_TABLE_CELLS = 512
-private val userBlockMarker = Regex("""[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)]|\[[ xX]\])(?= |$))""")
+private val userBlockMarker = Regex(""">|(?:[-+*]|[0-9]{1,9}[.)]|\[[ xX]\])(?= |$)""")
 
 private fun String.canRenderUserMarkdown(): Boolean {
   if (length > MAX_USER_MARKDOWN_CHARS) return false
+  var linkDepth = 0
+  val mayHaveLiteralBrackets = '\\' in this || '`' in this
+  for (char in this) {
+    if (char == '[' && ++linkDepth > MAX_USER_LINK_DEPTH) return false
+    if (char == ']' && !mayHaveLiteralBrackets && linkDepth > 0) linkDepth--
+  }
   var columns = 1
   for ((index, line) in lineSequence().withIndex()) {
     if (index >= MAX_USER_MARKDOWN_LINES) return false
@@ -92,6 +100,7 @@ private fun String.canRenderUserMarkdown(): Boolean {
     var start = 0
     var depth = 0
     while (start < line.length) {
+      while (start < line.length && line[start].isWhitespace()) start++
       val marker = userBlockMarker.matchAt(line, start) ?: break
       start = marker.range.last + 1
       if (++depth > MAX_USER_MARKDOWN_DEPTH || start > 2 * MAX_USER_MARKDOWN_DEPTH) return false
@@ -136,7 +145,10 @@ fun UserBubble(
       ) {
         if (row.text.isNotBlank()) {
           if (collapsible && !expanded) {
-            val preview = remember(row.text, theme.assistantMd) { InlineParser.parse(row.text.take(COLLAPSIBLE_USER_CHARS)).toAnnotated(theme.assistantMd) }
+            val preview = remember(row.text, theme.assistantMd) {
+              val text = row.text.take(COLLAPSIBLE_USER_CHARS)
+              if (text.canRenderUserMarkdown()) InlineParser.parse(text).toAnnotated(theme.assistantMd) else AnnotatedString(text)
+            }
             BasicText(preview, style = type.body, color = { colors.userBubbleForeground }, maxLines = COLLAPSED_USER_LINES, overflow = TextOverflow.Ellipsis)
           } else {
             val blocks = remember(row.text) { row.text.takeIf { it.canRenderUserMarkdown() }?.let(MarkdownParser::parse) }

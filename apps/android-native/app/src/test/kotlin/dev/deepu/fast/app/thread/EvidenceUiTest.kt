@@ -157,6 +157,8 @@ class EvidenceUiTest {
     val fence = "```kt\nval answer = 42\n```\n"
     val padding = "context ".repeat(100)
     val wide = "|" + " cell |".repeat(80) + "\n|" + " --- |".repeat(80) + "\n| value |"
+    val continuation = "- item\n\u00a0" + ">".repeat(32) + padding
+    val links = "[".repeat(32) + "x" + "](x)".repeat(32) + padding
     var text by mutableStateOf(fence + padding)
     var expanded by mutableStateOf(false)
     val actions = TranscriptActions({ expanded = !expanded }, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
@@ -170,8 +172,9 @@ class EvidenceUiTest {
     compose.onNode(hasContentDescription("Copy code")).assertExists()
     compose.onNode(hasText("Show less")).performClick()
     val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
-    for (source in listOf(fence + "x".repeat(100_000), "> ".repeat(32) + padding, "- ".repeat(32) + padding, wide)) {
+    for (source in listOf(fence + "x".repeat(100_000), "> ".repeat(32) + padding, "- ".repeat(32) + padding, wide, links, continuation)) {
       text = source
+      if (source == links || source == continuation) compose.onNode(hasText(source.take(700))).assertExists()
       compose.onNode(hasText("Show full message")).performClick()
       assertTrue("Missing plain source for ${source.take(20)}", shows(source))
       compose.onNode(hasContentDescription("Copy message")).performClick()
