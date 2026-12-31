@@ -7,11 +7,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -19,6 +17,10 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
@@ -30,9 +32,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import dev.deepu.fast.app.theme.Fast
@@ -43,16 +44,25 @@ import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.DividerHeader
 import dev.deepu.fast.app.ui.Dot
 import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.FastPress
+import dev.deepu.fast.app.ui.GroupedDivider
+import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.app.ui.tap
 
 @Composable
-fun SettingsPage(title: String, subtitle: String?, onBack: () -> Unit, content: LazyListScope.() -> Unit) {
+fun SettingsPage(
+  title: String,
+  subtitle: String?,
+  onBack: () -> Unit,
+  state: LazyListState = rememberLazyListState(),
+  content: LazyListScope.() -> Unit,
+) {
   val theme = Fast.theme
   Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
     AppBar(title = title, subtitle = subtitle, onBack = onBack)
     LazyColumn(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+      state = state,
       contentPadding = PaddingValues(bottom = theme.space.gutter * 2),
       content = content,
     )
@@ -72,23 +82,24 @@ fun Block(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
 }
 
 @Composable
-fun SettingRow(title: String, detail: String?, onClick: (() -> Unit)?, leading: (@Composable () -> Unit)? = null, detailColor: Color = Fast.colors.foregroundMuted) {
-  val theme = Fast.theme
-  Row(
-    Modifier
-      .fillMaxWidth()
-      .heightIn(min = theme.size.touch)
-      .then(if (onClick != null) Modifier.tap(onClick = onClick) else Modifier)
-      .padding(horizontal = theme.space.gutter, vertical = theme.space.unit * 2.5f),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
-  ) {
-    if (leading != null) leading()
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.space.unit)) {
-      Txt(title, theme.type.bodyMedium, theme.colors.foreground, maxLines = 1)
-      if (detail != null) Txt(detail, theme.type.footnote, detailColor, maxLines = 3)
+internal fun <T> ChoiceRows(
+  choices: List<T>,
+  selected: T,
+  label: (T) -> String,
+  leading: (@Composable (T) -> Unit)? = null,
+  onSelect: (T) -> Unit,
+) {
+  Column(Modifier.selectableGroup()) {
+    choices.forEachIndexed { index, choice ->
+      if (index > 0) GroupedDivider()
+      val checked = choice == selected
+      GroupedRow(
+        label(choice),
+        modifier = Modifier.selectable(checked, interactionSource = null, indication = FastPress, role = Role.RadioButton) { onSelect(choice) },
+        leading = if (leading == null) null else { { leading(choice) } },
+        trailing = { if (checked) Icon(Glyphs.Check, Fast.colors.primaryText, Fast.size.icon) },
+      )
     }
-    if (onClick != null) Icon(Glyphs.ChevronRight, theme.colors.iconMuted, theme.size.iconSmall)
   }
 }
 

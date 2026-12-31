@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.theme
 
+import android.R.color
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
@@ -36,13 +37,39 @@ class PaletteTest {
           checkContrast(dockedBarBg, dockedIndicator, 1.2f)
           checkContrast(dockedSelected, dockedIndicator, 4.5f)
           checkContrast(dockedUnselected, dockedBarBg, 4.5f)
+          checkContrast(foreground, groupedCard, 4.5f)
           checkContrast(foregroundMuted, groupedCard, 4.5f)
           checkContrast(primaryText, card, 4.5f)
+          checkContrast(primaryText, screen, 4.5f)
+          checkContrast(primaryText, groupedCard, 4.5f)
+          checkContrast(primaryForeground, primary, 4.5f)
           assertEquals(0f, scrim.luminance())
           assertTrue(scrim.alpha in 0.2f..0.5f)
         }
       }
     }
+  }
+
+  @Test
+  fun materialYouRejectsTextThatOnlyHasEnoughContrastOnTheScreen() {
+    val black = 0xFF000000.toInt()
+    val white = 0xFFFFFFFF.toInt()
+    val light = LightTheme.colors.materialYou { id ->
+      when (id) {
+        color.system_neutral1_10, color.system_accent1_0 -> white
+        color.system_neutral1_900 -> 0xFF737373.toInt()
+        else -> black
+      }
+    }
+    val dark = DarkTheme.colors.materialYou { id ->
+      when (id) {
+        color.system_neutral1_900, color.system_accent1_800 -> black
+        color.system_neutral1_50 -> 0xFF777777.toInt()
+        else -> white
+      }
+    }
+    assertSame(LightTheme.colors, light)
+    assertSame(DarkTheme.colors, dark)
   }
 
   @Test

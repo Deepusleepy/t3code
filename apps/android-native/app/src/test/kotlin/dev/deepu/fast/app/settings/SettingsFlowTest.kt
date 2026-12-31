@@ -1,6 +1,21 @@
 package dev.deepu.fast.app.settings
 
+import android.Manifest
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.os.Looper
+import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -9,18 +24,30 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.notify.NotificationMode
+import dev.deepu.fast.app.notify.NotificationPrefs
+import dev.deepu.fast.app.theme.FontChoice
+import dev.deepu.fast.app.theme.ThemeMode
+import dev.deepu.fast.app.theme.ThemePalette
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.runtime.ForgetResult
 import dev.deepu.fast.core.runtime.T3Core
-import kotlinx.coroutines.flow.first
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -29,6 +56,171 @@ class SettingsFlowTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
   @get:Rule val app = AppRig(compose)
+
+  private fun row(text: String): SemanticsNodeInteraction {
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(text))
+    return compose.onNode(hasText(text))
+  }
+
+  @Test
+  @Config(qualifiers = "night")
+  fun statusIconsFollowAppearanceThroughBackAndRestoreOnHome() {
+    app.pair()
+    val controller = checkNotNull(compose.activity.window.insetsController)
+    val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+    fun assertLightStatusBar(expected: Boolean) = compose.runOnIdle {
+      assertEquals(expected, controller.systemBarsAppearance and light != 0)
+    }
+    controller.setSystemBarsAppearance(0, light)
+    app.show(dark = true)
+    compose.onNode(hasContentDescription("Settings")).performClick()
+    app.waitFor("System")
+    row("Appearance").performClick()
+    row("Light").performClick()
+    assertLightStatusBar(true)
+    row("Dark").performClick()
+    assertLightStatusBar(false)
+    row("Light").performClick()
+    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    row("Appearance").assertTextContains("Light")
+    assertLightStatusBar(true)
+    compose.onNode(hasContentDescription("Back")).performClick()
+    compose.onNode(hasContentDescription("Settings")).assertExists()
+    assertLightStatusBar(false)
+  }
+
+  @Test
+  @Config(qualifiers = "w400dp-h1000dp")
+  fun coldSettingsOpenKeepsCompositionFreeAndEditsOnlyLoadedPreferences() {
+    app.pair()
+    AppearancePrefs(compose.activity).set(AppearanceState(mode = ThemeMode.Dark))
+    NotificationPrefs(compose.activity).setMode(NotificationMode.All)
+    val reads = ConcurrentLinkedQueue<String>()
+    val release = CountDownLatch(1)
+    val context = object : ContextWrapper(compose.activity) {
+      override fun getApplicationContext() = this
+      override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+        val store = super.getSharedPreferences(name, mode)
+        if (name != "appearance" && name != "notifications") return store
+        return object : SharedPreferences by store {
+          override fun getAll(): Map<String, *> {
+            check(!Looper.getMainLooper().isCurrentThread) { "Read $name on the UI thread" }
+            reads.add(name)
+            release.await()
+            return store.all
+          }
+        }
+      }
+    }
+    try {
+      compose.setContent {
+        CompositionLocalProvider(LocalContext provides context) {
+          SettingsScreen(app.core, {}, {}, {}, {})
+        }
+      }
+      compose.onNode(hasText("Settings")).assertIsDisplayed()
+      compose.onNode(hasText("Appearance")).assertHasNoClickAction()
+      compose.onNode(hasText("All")).assertDoesNotExist()
+    } finally {
+      release.countDown()
+    }
+    app.waitFor { app.shows("Dark") && app.shows("All") }
+    row("Appearance").assertTextContains("Dark").performClick()
+    row("Light").performClick().assertIsSelected()
+    compose.onNode(hasContentDescription("Back")).performClick()
+    row("All").assertIsSelected()
+    row("Off").performClick().assertIsSelected()
+    assertEquals(ThemeMode.Light, AppearancePrefs(compose.activity).state.value.mode)
+    assertEquals(NotificationMode.Off, NotificationPrefs(compose.activity).mode.value)
+    assertEquals(listOf("appearance", "notifications"), reads.sorted())
+  }
+
+  @Test
+  @Config(qualifiers = "w320dp-h640dp")
+  fun appearanceUpdatesThePreviewAndBackReturnsToSettingsWithTheSavedChoices() {
+    app.pair()
+    app.show()
+    compose.onNode(hasContentDescription("Settings")).performClick()
+    app.waitFor("System")
+    compose.onNode(hasText("Hosts")).assertExists()
+    row("Appearance").assertHeightIsAtLeast(48.dp).performClick()
+    compose.onNode(hasText("System")).assertIsSelected()
+    row("Dark").performClick().assertIsSelected()
+    row("Material You").assertExists()
+    row("Violet").performClick().assertIsSelected()
+    row("System Sans").performClick().assertIsSelected()
+    row("Large").performClick().assertIsSelected()
+    val preview = compose.onNode(hasText("Ready for review")).assertIsDisplayed().fetchSemanticsNode()
+    val layouts = mutableListOf<TextLayoutResult>()
+    preview.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+    val style = layouts.single().layoutInput.style
+    assertEquals(FontFamily.SansSerif, style.fontFamily)
+    assertEquals(18.sp, style.fontSize)
+    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    row("Appearance").assertTextContains("Dark").performClick()
+    row("Violet").assertIsSelected()
+    compose.onNode(hasContentDescription("Back")).performClick()
+    row("Open source licenses").performClick()
+    app.waitFor("T3 Code")
+    assertEquals(
+      AppearanceState(ThemeMode.Dark, ThemePalette.Iris, FontChoice.System, TextSize.Large),
+      AppearancePrefs(compose.activity).state.value,
+    )
+  }
+
+  @Test
+  fun notificationChoicesPersistIndependentlyOfPermissionAndRefreshAfterGrant() {
+    app.pair()
+    val prefs = NotificationPrefs(compose.activity)
+    var requests = 0
+    compose.setContent {
+      SettingsScreen(app.core, {}, {}, {}, {}, onRequestNotificationPermission = { requests++ }, notificationPrefs = prefs)
+    }
+    row("Off").assertIsSelected()
+    compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
+    row("Needs attention only").assertHeightIsAtLeast(48.dp).performClick().assertIsSelected()
+    assertEquals(NotificationMode.NeedsAttentionOnly, prefs.mode.value)
+    assertEquals(0, requests)
+    row("Allow notifications").performClick()
+    assertEquals(1, requests)
+    compose.onNode(hasText("Notifications are blocked", substring = true)).assertExists()
+    row("All").performClick().assertIsSelected()
+    assertEquals(NotificationMode.All, NotificationPrefs(compose.activity).mode.value)
+    compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+    shadowOf(compose.activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    row("Android permission granted").assertExists()
+    compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
+    row("Off").performClick().assertIsSelected()
+    assertEquals(NotificationMode.Off, NotificationPrefs(compose.activity).mode.value)
+  }
+
+  @Test
+  @Config(sdk = [30], qualifiers = "w400dp-h1000dp")
+  fun androidElevenDoesNotOfferDynamicColorsOrRuntimeNotificationPermission() {
+    app.pair()
+    compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}, onRequestNotificationPermission = { error("unexpected prompt") }) }
+    app.waitFor { app.shows("System") && app.shows("All") }
+    row("All").performClick()
+    compose.onNode(hasText("Allow notifications")).assertDoesNotExist()
+    row("Appearance").performClick()
+    row("Ocean Blue").assertExists()
+    compose.onNode(hasText("Material You")).assertDoesNotExist()
+  }
+
+  @Test
+  fun invalidAppearanceFieldsFallBackIndividually() {
+    val context = compose.activity
+    val prefs = AppearancePrefs(context)
+    assertEquals(AppearanceState(), prefs.state.value)
+    val custom = AppearanceState(ThemeMode.Light, ThemePalette.Grove, FontChoice.System, TextSize.Compact)
+    prefs.set(custom)
+    assertEquals(custom, prefs.state.value)
+    assertEquals(custom, AppearancePrefs(context).state.value)
+    context.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
+      .putInt("mode", 2).putString("palette", "removed").putBoolean("size", true).apply()
+    assertEquals(AppearanceState(font = FontChoice.System), AppearancePrefs(context).state.value)
+  }
 
   @Test
   fun aNicknameSavedInSettingsNamesTheHostOnItsThreadRowsToo() {
