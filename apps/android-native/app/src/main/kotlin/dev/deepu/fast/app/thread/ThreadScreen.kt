@@ -58,6 +58,7 @@ import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.RowMenu
 import dev.deepu.fast.app.actions.leadLabel
 import dev.deepu.fast.app.details.ThreadDetailsPanel
+import dev.deepu.fast.app.details.forDisplay
 import dev.deepu.fast.app.details.visibleTools
 import dev.deepu.fast.app.picker.rememberLiveModelControl
 import dev.deepu.fast.app.actions.forceStopOffer
@@ -209,7 +210,7 @@ fun ThreadScreen(
           Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
               ThreadHeaderBar(
-                model.header, statusWords(model.status, hasContent = model.rows.isNotEmpty()),
+                model.header, model.status, hasContent = model.rows.isNotEmpty(),
                 onBack = onBack,
                 onDetails = { details = true },
                 onActions = { menu = MenuStep.Choose },
@@ -310,7 +311,7 @@ private fun ThreadTools(
     if (id != null && command.leavesTheThread && core.actions.value.of(id)?.phase !is ActionPhase.Failed) onLeave()
   }
   if (menu == null) {
-    ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose) {
+    ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose) { sheet ->
       if (choices != null) {
         val gap = Arrangement.spacedBy(Fast.space.unit * 2)
         FlowRow(
@@ -319,13 +320,13 @@ private fun ThreadTools(
           verticalArrangement = gap,
         ) {
           if (choices.snooze) {
-            FastButton("Snooze…", ButtonTone.Secondary, { onMenu(MenuStep.Snooze) }, enabled = choices.snoozeBlock == null)
+            FastButton("Snooze…", ButtonTone.Secondary, { sheet.finish { onMenu(MenuStep.Snooze) } }, enabled = choices.snoozeBlock == null)
           }
           val confirm = choices.leadStakes.isNotEmpty()
           FastButton(leadLabel(choices.lead) + if (confirm) "…" else "", ButtonTone.Secondary, {
-            if (confirm) onMenu(MenuStep.ConfirmLead) else perform(choices.lead)
+            sheet.finish { if (confirm) onMenu(MenuStep.ConfirmLead) else perform(choices.lead) }
           }, enabled = choices.leadBlock == null)
-          FastButton(if (choices.pin == ThreadCommand.Pin) "Pin" else "Unpin", ButtonTone.Secondary, { perform(choices.pin) })
+          FastButton(if (choices.pin == ThreadCommand.Pin) "Pin" else "Unpin", ButtonTone.Secondary, { sheet.finish { perform(choices.pin) } })
         }
       }
     }
@@ -342,10 +343,8 @@ private fun ThreadTools(
     onFiles = { onClose(); onFiles() },
     changesAvailable = workspace != null,
     onChanges = {
-      if (workspace != null && tools.workspace(ref.threadId) == workspace) {
-        onClose()
-        onChanges(workspace)
-      }
+      onClose()
+      if (workspace != null && tools.workspace(ref.threadId) == workspace) onChanges(workspace)
     },
   )
 }
@@ -405,14 +404,15 @@ private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modif
 }
 
 @Composable
-private fun ThreadHeaderBar(header: ThreadHeader, status: String?, onBack: () -> Unit, onDetails: () -> Unit, onActions: () -> Unit) {
+private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasContent: Boolean, onBack: () -> Unit, onDetails: () -> Unit, onActions: () -> Unit) {
   val theme = Fast.theme
   val unit = theme.space.unit
-  val subtitle = remember(header, status) {
-    status ?: when {
-      header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header, null)
+  val statusLabel = statusWords(status, hasContent)
+  val subtitle = remember(header, statusLabel) {
+    statusLabel ?: when {
+      header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header.forDisplay(), null)
       header.family.parent != null -> header.family.parent?.let(Words::parentOf)
-      else -> listOfNotNull(header.project, header.branch).joinToString(" · ")
+      else -> listOfNotNull(header.project, header.forDisplay().branch).joinToString(" · ")
     }
   }
   Row(
@@ -434,7 +434,12 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: String?, onBack: () ->
           Icon(Glyphs.ChevronDown, theme.colors.icon, theme.size.iconSmall)
         }
         if (!subtitle.isNullOrBlank()) {
-          Txt(subtitle, theme.type.label, if (status == null) theme.colors.foregroundMuted else theme.colors.primaryText, maxLines = 1)
+          val color = when {
+            statusLabel == null || status == ThreadStatus.Offline || status == ThreadStatus.Paused -> theme.colors.foregroundMuted
+            status in CATCHING_UP -> theme.colors.primaryText
+            else -> theme.colors.dangerForeground
+          }
+          Txt(subtitle, theme.type.label, color, maxLines = 1)
         }
       }
     }

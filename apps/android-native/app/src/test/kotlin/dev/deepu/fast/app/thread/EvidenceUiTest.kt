@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
@@ -29,8 +31,11 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import java.lang.ref.WeakReference
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.CutBlock
 import dev.deepu.fast.app.ui.Evidence
+import dev.deepu.fast.app.ui.MarkdownPiece
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.domain.RawJson
@@ -51,6 +56,7 @@ import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.OlderHistory
+import dev.deepu.fast.core.present.ReplyPieces
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
@@ -147,6 +153,68 @@ class EvidenceUiTest {
   }
 
   @Test
+  fun expandedPromptsKeepUnsafeMarkdownPlainAndCopyAllOfTheSource() {
+    val fence = "```kt\nval answer = 42\n```\n"
+    val padding = "context ".repeat(100)
+    val wide = "|" + " cell |".repeat(80) + "\n|" + " --- |".repeat(80) + "\n| value |"
+    var text by mutableStateOf(fence + padding)
+    var expanded by mutableStateOf(false)
+    val actions = TranscriptActions({ expanded = !expanded }, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
+    compose.setContent {
+      FastThemeProvider {
+        val row = UserMessageRow("u", null, MessageId("u"), text, emptyList(), 0, Delivery.Sent)
+        Transcript(listOf(row), OlderHistory.None, if (expanded) setOf("u") else emptySet(), actions, rememberTranscriptHandle(), Modifier)
+      }
+    }
+    compose.onNode(hasText("Show full message")).performClick()
+    compose.onNode(hasContentDescription("Copy code")).assertExists()
+    compose.onNode(hasText("Show less")).performClick()
+    val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+    for (source in listOf(fence + "x".repeat(100_000), "> ".repeat(32) + padding, "- ".repeat(32) + padding, wide)) {
+      text = source
+      compose.onNode(hasText("Show full message")).performClick()
+      assertTrue("Missing plain source for ${source.take(20)}", shows(source))
+      compose.onNode(hasContentDescription("Copy message")).performClick()
+      assertEquals(source, clipboard.primaryClip!!.getItemAt(0).text.toString())
+      compose.onNode(hasText("Show less")).performClick()
+      compose.onNode(hasText("Show full message")).assertExists()
+    }
+  }
+
+  @Test
+  fun aQuotedTableKeepsItsLastRowWhileTheNextQuoteMarkerStreamsIn() {
+    val prefix = "Context ".repeat(70) + "\n\n> | Name | Time |\n> | --- | --- |\n> | First | 1 |\n"
+    fun reply(tail: String, streaming: Boolean = true): AssistantMessageRow {
+      val text = TextChunks.of(prefix).append(tail)
+      return AssistantMessageRow("a", null, MessageId("a"), text, MarkdownParser.parse(text.toString()), streaming)
+    }
+    var row by mutableStateOf(reply(""))
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
+    compose.setContent { FastThemeProvider { Transcript(listOf(row), OlderHistory.None, emptySet(), actions, rememberTranscriptHandle(), Modifier) } }
+    for (tail in listOf("", ">", "> ", "> | Second | 2")) {
+      row = reply(tail)
+      compose.onNode(hasText("First")).assertExists()
+      compose.onNode(hasText("Second")).assertDoesNotExist()
+    }
+    row = reply("> | Second | 2", streaming = false)
+    compose.onNode(hasText("Second")).assertExists()
+  }
+
+  @Test
+  fun aSplitTableAlsoWaitsForCompletionBeforeShowingItsLastRow() {
+    val text = "| Name | Time |\n| --- | --- |\n" + "| row | ${"x".repeat(80)} |\n".repeat(13) + "| Partial | 2"
+    val blocks = MarkdownParser.parse(text)
+    val last = ReplyPieces.of(TextChunks.of(text), blocks)!!.last()
+    val cut = CutBlock()
+    var streaming by mutableStateOf(true)
+    compose.setContent { FastThemeProvider { MarkdownPiece(blocks, last, Fast.theme.assistantMd, { cut }, unfinishedLine = streaming) } }
+    compose.onNode(hasText("row")).assertExists()
+    compose.onNode(hasText("Partial")).assertDoesNotExist()
+    streaming = false
+    compose.onNode(hasText("Partial")).assertExists()
+  }
+
+  @Test
   fun aStreamingTableRevealsEachRowAtNewlineOrCompletion() {
     val header = "Results\n\n| Name | Time |\n| --- | --- |\n| First | 1 ms |\n"
     fun reply(tail: String, streaming: Boolean = true): AssistantMessageRow {
@@ -170,17 +238,25 @@ class EvidenceUiTest {
 
   @Test
   fun copyingCodeConfirmsBrieflyAndLeavesTheFenceOutOfTheClipboard() {
-    val text = "```kt\nval answer = 42\n```"
+    val text = "```kt\nval answer = 42\n```\n".repeat(2)
     val row = UserMessageRow("u", null, MessageId("u"), text, emptyList(), 0, Delivery.Sent)
     val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
     compose.setContent { FastThemeProvider { Transcript(listOf(row), OlderHistory.None, emptySet(), actions, rememberTranscriptHandle(), Modifier) } }
-    compose.onNode(hasText("Kotlin")).assertExists()
-    compose.onNode(hasContentDescription("Copy code")).performClick()
-    compose.onNode(hasText("Copied") and hasContentDescription("Copied")).assertExists()
-    val clip = compose.activity.getSystemService(ClipboardManager::class.java).primaryClip!!
-    assertEquals("val answer = 42", clip.getItemAt(0).text.toString().trimEnd())
-    compose.mainClock.advanceTimeBy(2_100)
+    compose.onAllNodes(hasText("Kotlin")).assertCountEquals(2)
+    compose.onAllNodes(hasContentDescription("Copy code"))[0].performClick()
     compose.onNode(hasContentDescription("Copy code")).assertExists()
+    compose.onNode(hasText("Copied") and hasContentDescription("Copied")).assertExists()
+    val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+    assertEquals("val answer = 42", clipboard.primaryClip!!.getItemAt(0).text.toString().trimEnd())
+    compose.mainClock.advanceTimeBy(1_500)
+    clipboard.clearPrimaryClip()
+    compose.onNode(hasContentDescription("Copied")).performSemanticsAction(SemanticsActions.OnClick)
+    compose.waitForIdle()
+    assertEquals("val answer = 42", clipboard.primaryClip!!.getItemAt(0).text.toString().trimEnd())
+    compose.mainClock.advanceTimeBy(1_000)
+    compose.onNode(hasContentDescription("Copied")).assertExists()
+    compose.mainClock.advanceTimeBy(1_100)
+    compose.onAllNodes(hasContentDescription("Copy code")).assertCountEquals(2)
     compose.onNode(hasText("Copied")).assertDoesNotExist()
   }
 

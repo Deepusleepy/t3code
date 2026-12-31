@@ -5,6 +5,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import dev.deepu.fast.app.actions.ThreadSheet
+import dev.deepu.fast.app.actions.ThreadSheetState
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.ProviderMark
@@ -14,6 +15,7 @@ import dev.deepu.fast.core.details.forModel
 import dev.deepu.fast.core.details.runningStep
 import dev.deepu.fast.core.domain.*
 import dev.deepu.fast.core.files.Workspace
+import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.runtime.HostTools
@@ -21,15 +23,18 @@ import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
+internal fun ThreadHeader.forDisplay(): ThreadHeader =
+  if (branch == "HEAD" || (branch == null && worktreePath != null)) copy(branch = "Detached HEAD") else this
+
 @Composable
-fun ThreadDetailsPanel(
+internal fun ThreadDetailsPanel(
   core: T3Core,
   ref: ThreadRef,
   model: ThreadModel,
   onOpenFiles: () -> Unit,
   onOpenChanges: (Workspace) -> Unit,
   onDismiss: () -> Unit,
-  quickActions: @Composable () -> Unit = {},
+  quickActions: @Composable (ThreadSheetState) -> Unit = {},
 ) {
   val theme = Fast.theme
   val header = model.header
@@ -37,7 +42,7 @@ fun ThreadDetailsPanel(
   val tools = visible.tools?.takeIf { it.identity === model.confirmedSession }
   val workspace = tools?.workspace(ref.threadId)?.takeUnless { header.workspace == ThreadWorkspace.WorktreeMissing || header.workspace == ThreadWorkspace.WorktreeComing }
   var refresh by remember { mutableIntStateOf(0) }
-  ThreadSheet(onDismiss) { dismiss ->
+  ThreadSheet(onDismiss) { sheet ->
     GroupedCard {
       Column(
         Modifier.fillMaxWidth().padding(theme.space.cardPad),
@@ -45,28 +50,31 @@ fun ThreadDetailsPanel(
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Txt(DetailsWords.status(model, visible.row), theme.type.headlineBold, theme.colors.foreground, Modifier.weight(1f), maxLines = 3)
-          if (tools != null) IconButton(Glyphs.Refresh, "Refresh details", { refresh++ })
-          IconButton(Glyphs.Close, "Close details", dismiss)
+          if (tools != null) IconButton(Glyphs.Refresh, "Refresh details", { if (sheet.open) refresh++ })
+          IconButton(Glyphs.Close, "Close details", sheet::dismiss)
         }
         val active = visible.row?.activeRunId ?: model.stop?.takeUnless { it.leftBehind }?.run
         val details = key(tools, active, header.activeProviderThreadId) {
           projection(tools, ref, header.activeProviderThreadId, refresh)
         }
         details?.runningStep(active)?.let { Txt(it, theme.type.body, theme.colors.foreground) }
-        val place = Words.placeInFull(header, visible.host.ifBlank { null })
+        val place = Words.placeInFull(header.forDisplay(), visible.host.ifBlank { null })
         if (place.isNotBlank()) Detail(place)
-        if (header.branch == "HEAD" || (header.branch == null && header.worktreePath != null)) Detail("Detached HEAD")
         Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
           FastButton("Files", ButtonTone.Secondary, {
             if (workspace != null && tools.workspace(ref.threadId) == workspace) {
-              onDismiss()
-              onOpenFiles()
+              sheet.finish {
+                onDismiss()
+                onOpenFiles()
+              }
             }
           }, Modifier.weight(1f), enabled = workspace != null)
           FastButton("Changes", ButtonTone.Secondary, {
             if (workspace != null && tools.workspace(ref.threadId) == workspace) {
-              onDismiss()
-              onOpenChanges(workspace)
+              sheet.finish {
+                onDismiss()
+                onOpenChanges(workspace)
+              }
             }
           }, Modifier.weight(1f), enabled = workspace != null)
         }
@@ -103,7 +111,7 @@ fun ThreadDetailsPanel(
         }
       }
     }
-    quickActions()
+    quickActions(sheet)
   }
 }
 

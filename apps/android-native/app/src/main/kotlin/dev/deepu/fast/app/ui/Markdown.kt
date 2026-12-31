@@ -20,7 +20,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -126,11 +125,7 @@ fun MarkdownBlock(block: MdBlock, palette: MdPalette, cut: CutBlock? = null, unf
     is MdCode -> CodeBlock(block, palette, sideways = cut?.sideways ?: rememberScrollState())
     is MdList -> MdListView(block, palette, unfinishedLine)
     is MdQuote -> Quote(block, palette, unfinishedLine)
-    is MdTable -> {
-      val rows = if (unfinishedLine && block.rows.isNotEmpty()) block.rows.subList(0, block.rows.lastIndex) else block.rows
-      val table = remember(block.header, rows) { block.copy(rows = rows) }
-      Table(table, palette, sideways = cut?.sideways ?: rememberScrollState())
-    }
+    is MdTable -> Table(block.completedRows(unfinishedLine), palette, sideways = cut?.sideways ?: rememberScrollState())
     is MdRule -> Box(Modifier.fillMaxWidth().height(Fast.size.hairline).background(palette.rule))
     is MdImage -> ImagePlaceholder(block, palette)
   }
@@ -240,17 +235,19 @@ private fun CodeHeader(block: MdCode, palette: MdPalette) {
 internal fun CopyButton(text: String, label: String, sensitive: Boolean = false) {
   val theme = Fast.theme
   val context = LocalContext.current
-  var copied by remember(text) { mutableStateOf(false) }
+  var copies by remember(text) { mutableIntStateOf(0) }
+  val latestCopy = copies
+  val copied = latestCopy > 0
   if (copied) {
-    LaunchedEffect(text) {
+    LaunchedEffect(text, latestCopy) {
       delay(2_000)
-      copied = false
+      if (copies == latestCopy) copies = 0
     }
   }
   Pressable(
     onClick = {
       copyToClipboard(context, text, sensitive)
-      copied = true
+      copies++
     },
     modifier = Modifier.heightIn(min = theme.size.touch).widthIn(min = theme.size.touch).clip(theme.radius.fieldShape),
     label = if (copied) "Copied" else label,
@@ -317,7 +314,7 @@ fun MarkdownPiece(blocks: List<MdBlock>, piece: ReplyPiece, palette: MdPalette, 
   val part = remember(blocks, piece) { piece.slice(blocks) }
   val cut = if (part is MdCode || part is MdTable) cutOf(piece.block) else null
   if (cut != null && piece.kind == PieceKind.Code) CodePiece(blocks[piece.block] as MdCode, part as MdCode, piece, palette, cut)
-  else if (cut != null && piece.kind == PieceKind.Table) TablePiece(blocks[piece.block] as MdTable, part as MdTable, piece, palette, cut)
+  else if (cut != null && piece.kind == PieceKind.Table) TablePiece(blocks[piece.block] as MdTable, part as MdTable, piece, palette, cut, unfinishedLine)
   else MarkdownBlock(part, palette, cut, unfinishedLine)
 }
 
@@ -408,7 +405,7 @@ private fun Quote(block: MdQuote, palette: MdPalette, unfinishedLine: Boolean) {
 }
 
 @Composable
-private fun TablePiece(whole: MdTable, part: MdTable, piece: ReplyPiece, palette: MdPalette, cut: CutBlock) {
+private fun TablePiece(whole: MdTable, part: MdTable, piece: ReplyPiece, palette: MdPalette, cut: CutBlock, unfinishedLine: Boolean) {
   val theme = Fast.theme
   val type = theme.type
   val density = LocalDensity.current
@@ -424,11 +421,18 @@ private fun TablePiece(whole: MdTable, part: MdTable, piece: ReplyPiece, palette
         maxOf(named, longest.maxOfOrNull { widthOf(it, palette, type.footnote) } ?: 0) + with(density) { theme.space.tableCellPadH.roundToPx() } * 2
       }
   }
-  Table(part, palette, piece, cut.columnWidths, cut.sideways)
+  Table(part.completedRows(unfinishedLine && piece.ends), palette, piece, cut.columnWidths, cut.sideways)
 }
 
 /** Measuring this many of a column's longest cells finds its exact width in any table of up to so many rows. */
 private const val CELLS_MEASURED = 32
+
+@Composable
+private fun MdTable.completedRows(unfinishedLine: Boolean): MdTable {
+  if (!unfinishedLine || rows.isEmpty()) return this
+  val complete = rows.subList(0, rows.lastIndex)
+  return remember(header, complete) { copy(rows = complete) }
+}
 
 @Composable
 private fun Table(block: MdTable, palette: MdPalette, piece: ReplyPiece? = null, fixed: IntArray? = null, sideways: ScrollState = rememberScrollState()) {
@@ -452,7 +456,7 @@ private fun Table(block: MdTable, palette: MdPalette, piece: ReplyPiece? = null,
           .cutAway(above, below)
           .clip(shape)
           .drawBehind { if (header) drawRect(palette.codeBg, Offset.Zero, Size(size.width, headerHeight[0].toFloat())) }
-          .border(theme.size.hairline, palette.rule, shape)
+          .border(theme.size.hairline, palette.codeHeaderRule, shape)
           .padding(top = above, bottom = below),
       content = {
         if (header) {

@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,54 +68,63 @@ fun RowMenu(
   val colors = theme.colors
   var step by rememberSaveable(first) { mutableStateOf(first) }
   val context = LocalContext.current
-  ThreadSheet(onClose) { dismiss ->
+  ThreadSheet(onClose) { sheet ->
+    fun pick(command: ThreadCommand) = sheet.finish { onPick(command) }
+    fun moveTo(next: MenuStep) {
+      if (sheet.open) step = next
+    }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Txt(if (step == MenuStep.Snooze) "Snooze “$title”" else title, theme.type.bodyMedium, colors.foreground, Modifier.weight(1f), maxLines = 2)
         if (step == MenuStep.Choose) {
           IconButton(Glyphs.Copy, "Copy title", {
-            copyToClipboard(context, title)
-            dismiss()
+            if (sheet.open) {
+              sheet.dismiss()
+              copyToClipboard(context, title)
+            }
           }, tint = colors.iconMuted, iconSize = theme.size.iconSmall)
         }
       }
       when (step) {
         MenuStep.Choose ->
           Column {
-            if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = onFiles)
-            if (onChanges != null) MenuButton(Glyphs.Changes, "Changes", enabled = changesAvailable, onClick = onChanges)
+            if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = { sheet.finish(onFiles) })
+            if (onChanges != null) MenuButton(Glyphs.Changes, "Changes", enabled = changesAvailable, onClick = { sheet.finish(onChanges) })
             if (choices != null) {
-              if (choices.pin == ThreadCommand.Pin) MenuButton(Glyphs.Pin, "Pin") { onPick(ThreadCommand.Pin) } else MenuButton(Glyphs.Pin, "Unpin") { onPick(ThreadCommand.Unpin) }
-              if (choices.snooze) MenuButton(Glyphs.Clock, "Snooze…", ActionWords.block(choices.snoozeBlock), enabled = choices.snoozeBlock == null) { step = MenuStep.Snooze }
+              if (choices.pin == ThreadCommand.Pin) MenuButton(Glyphs.Pin, "Pin") { pick(ThreadCommand.Pin) } else MenuButton(Glyphs.Pin, "Unpin") { pick(ThreadCommand.Unpin) }
+              if (choices.snooze) MenuButton(Glyphs.Clock, "Snooze…", ActionWords.block(choices.snoozeBlock), enabled = choices.snoozeBlock == null) { moveTo(MenuStep.Snooze) }
               val leadAsks = choices.leadBlock == null && choices.leadStakes.isNotEmpty()
               MenuButton(leadGlyph(choices.lead), leadLabel(choices.lead) + if (leadAsks) "…" else "", ActionWords.block(choices.leadBlock), enabled = choices.leadBlock == null) {
-                if (leadAsks) step = MenuStep.ConfirmLead else onPick(choices.lead)
+                if (leadAsks) moveTo(MenuStep.ConfirmLead) else pick(choices.lead)
               }
-              choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { onPick(command) } }
-              if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { onPick(ThreadCommand.MarkUnread) }
+              choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { pick(command) } }
+              if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { pick(ThreadCommand.MarkUnread) }
             }
-            if (archived) MenuButton(Glyphs.ArrowBackUp, "Restore to the list") { onPick(ThreadCommand.Unarchive) }
+            if (archived) MenuButton(Glyphs.ArrowBackUp, "Restore to the list") { pick(ThreadCommand.Unarchive) }
             if (choices != null) {
               val asks = choices.archiveBlock == null && choices.archiveStakes.isNotEmpty()
               MenuButton(Glyphs.Archive, if (asks) "Archive…" else "Archive", ActionWords.block(choices.archiveBlock), enabled = choices.archiveBlock == null) {
-                if (asks) step = MenuStep.ConfirmArchive else onPick(ThreadCommand.Archive)
+                if (asks) moveTo(MenuStep.ConfirmArchive) else pick(ThreadCommand.Archive)
               }
             }
-            if (changes) MenuButton(Glyphs.Pencil, "Rename") { step = MenuStep.Rename }
-            if (changes) MenuButton(Glyphs.Trash, "Delete…", danger = true) { step = MenuStep.ConfirmDelete }
+            if (changes) MenuButton(Glyphs.Pencil, "Rename") { moveTo(MenuStep.Rename) }
+            if (changes) MenuButton(Glyphs.Trash, "Delete…", danger = true) { moveTo(MenuStep.ConfirmDelete) }
           }
         MenuStep.Snooze -> {
           if (choices?.snoozeHides == true) Txt("What it asks of you stays out of sight until then.", theme.type.footnote, colors.foregroundMuted)
           val times = remember { SnoozeTimes(System.currentTimeMillis(), DateFormat.is24HourFormat(context)) }
           Column {
-            for (time in times.choices) MenuButton(Glyphs.Clock, time.label, time.wakes) { onPick(ThreadCommand.Snooze(time.untilEpochMs)) }
-            MenuButton(Glyphs.Pencil, "Pick a time…") { pickTime(context, System.currentTimeMillis()) { onPick(ThreadCommand.Snooze(it)) } }
+            for (time in times.choices) MenuButton(Glyphs.Clock, time.label, time.wakes) { pick(ThreadCommand.Snooze(time.untilEpochMs)) }
+            MenuButton(Glyphs.Pencil, "Pick a time…") {
+              if (sheet.open) pickTime(context, System.currentTimeMillis()) { pick(ThreadCommand.Snooze(it)) }
+            }
           }
         }
         MenuStep.Rename -> {
           val field = rememberTextFieldState(name.orEmpty())
           BasicTextField(
             state = field,
+            enabled = sheet.open,
             modifier =
               Modifier
                 .fillMaxWidth()
@@ -126,16 +136,16 @@ fun RowMenu(
             cursorBrush = theme.cursorBrush,
             lineLimits = TextFieldLineLimits.SingleLine,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
-            onKeyboardAction = { onPick(ThreadCommand.Rename(field.text.toString())) },
+            onKeyboardAction = { pick(ThreadCommand.Rename(field.text.toString())) },
           )
           Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-            FastButton("Save", ButtonTone.Primary, onClick = { onPick(ThreadCommand.Rename(field.text.toString())) })
-            FastButton("Cancel", ButtonTone.Secondary, onClick = dismiss)
+            FastButton("Save", ButtonTone.Primary, onClick = { pick(ThreadCommand.Rename(field.text.toString())) })
+            FastButton("Cancel", ButtonTone.Secondary, onClick = sheet::dismiss)
           }
         }
-        MenuStep.ConfirmLead -> if (choices != null) Confirm(ActionWords.settling(choices.leadStakes), leadLabel(choices.lead), ButtonTone.Primary, dismiss) { onPick(choices.lead) }
-        MenuStep.ConfirmArchive -> if (choices != null) Confirm(ActionWords.archiving(choices.archiveStakes), "Archive", ButtonTone.Primary, dismiss) { onPick(ThreadCommand.Archive) }
-        MenuStep.ConfirmDelete -> Confirm(ActionWords.deleting(choices?.deleteStakes.orEmpty()), "Delete", ButtonTone.Danger, dismiss) { onPick(ThreadCommand.Delete) }
+        MenuStep.ConfirmLead -> if (choices != null) Confirm(ActionWords.settling(choices.leadStakes), leadLabel(choices.lead), ButtonTone.Primary, sheet::dismiss) { pick(choices.lead) }
+        MenuStep.ConfirmArchive -> if (choices != null) Confirm(ActionWords.archiving(choices.archiveStakes), "Archive", ButtonTone.Primary, sheet::dismiss) { pick(ThreadCommand.Archive) }
+        MenuStep.ConfirmDelete -> Confirm(ActionWords.deleting(choices?.deleteStakes.orEmpty()), "Delete", ButtonTone.Danger, sheet::dismiss) { pick(ThreadCommand.Delete) }
       }
     }
   }
@@ -186,21 +196,43 @@ private fun MenuButton(glyph: Glyph, label: String, detail: String? = null, dang
   }
 }
 
+internal class ThreadSheetState {
+  private enum class Phase { Open, Dismissing, Finished }
+
+  private var phase by mutableStateOf(Phase.Open)
+  val open get() = phase == Phase.Open
+
+  fun dismiss() {
+    if (open) phase = Phase.Dismissing
+  }
+
+  fun finish(action: () -> Unit) {
+    if (!open) return
+    phase = Phase.Finished
+    action()
+  }
+
+  fun disposed(close: () -> Unit) {
+    val dismissed = phase == Phase.Dismissing
+    phase = Phase.Finished
+    if (dismissed) close()
+  }
+}
+
 @Composable
-internal fun ThreadSheet(onClose: () -> Unit, content: @Composable (dismiss: () -> Unit) -> Unit) {
-  var visible by remember { mutableStateOf(true) }
+internal fun ThreadSheet(onClose: () -> Unit, content: @Composable (ThreadSheetState) -> Unit) {
+  val sheet = remember { ThreadSheetState() }
   val close by rememberUpdatedState(onClose)
-  val dismiss = { visible = false }
-  BackHandler { if (visible) onClose() }
-  FastSheet(visible, dismiss) {
-    DisposableEffect(Unit) {
-      onDispose { if (!visible) close() }
+  BackHandler { Snapshot.withMutableSnapshot { sheet.dismiss() } }
+  FastSheet(sheet.open, sheet::dismiss) {
+    DisposableEffect(sheet) {
+      onDispose { sheet.disposed(close) }
     }
     Column(
       Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter).padding(bottom = Fast.space.gutter),
       verticalArrangement = Arrangement.spacedBy(Fast.space.cardGap),
     ) {
-      content(dismiss)
+      content(sheet)
     }
   }
 }

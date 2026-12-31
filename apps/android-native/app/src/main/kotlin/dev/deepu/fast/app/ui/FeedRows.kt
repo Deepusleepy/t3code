@@ -37,6 +37,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.theme.assistantMarkdown
 import dev.deepu.fast.app.thread.Reading
 import dev.deepu.fast.app.thread.TranscriptActions
 import dev.deepu.fast.core.ThreadRef
@@ -73,6 +74,31 @@ val LocalIs24Hour = compositionLocalOf { false }
 
 private const val COLLAPSIBLE_USER_CHARS = 700
 private const val COLLAPSED_USER_LINES = 8
+private const val MAX_USER_MARKDOWN_CHARS = 8_192
+private const val MAX_USER_MARKDOWN_LINES = 128
+private const val MAX_USER_MARKDOWN_DEPTH = 8
+private const val MAX_USER_TABLE_PIPES = 16
+private const val MAX_USER_TABLE_CELLS = 512
+private val userBlockMarker = Regex("""[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)]|\[[ xX]\])(?= |$))""")
+
+private fun String.canRenderUserMarkdown(): Boolean {
+  if (length > MAX_USER_MARKDOWN_CHARS) return false
+  var columns = 1
+  for ((index, line) in lineSequence().withIndex()) {
+    if (index >= MAX_USER_MARKDOWN_LINES) return false
+    val pipes = line.count { it == '|' }
+    columns = maxOf(columns, pipes + 1)
+    if (pipes > MAX_USER_TABLE_PIPES || columns * (index + 1) > MAX_USER_TABLE_CELLS) return false
+    var start = 0
+    var depth = 0
+    while (start < line.length) {
+      val marker = userBlockMarker.matchAt(line, start) ?: break
+      start = marker.range.last + 1
+      if (++depth > MAX_USER_MARKDOWN_DEPTH || start > 2 * MAX_USER_MARKDOWN_DEPTH) return false
+    }
+  }
+  return true
+}
 
 @Composable
 fun UserBubble(
@@ -110,10 +136,16 @@ fun UserBubble(
       ) {
         if (row.text.isNotBlank()) {
           if (collapsible && !expanded) {
-            val preview = remember(row.text, theme) { InlineParser.parse(row.text.take(COLLAPSIBLE_USER_CHARS)).toAnnotated(theme.assistantMd) }
+            val preview = remember(row.text, theme.assistantMd) { InlineParser.parse(row.text.take(COLLAPSIBLE_USER_CHARS)).toAnnotated(theme.assistantMd) }
             BasicText(preview, style = type.body, color = { colors.userBubbleForeground }, maxLines = COLLAPSED_USER_LINES, overflow = TextOverflow.Ellipsis)
           } else {
-            MarkdownBlocks(remember(row.text) { MarkdownParser.parse(row.text) }, theme.assistantMd)
+            val blocks = remember(row.text) { row.text.takeIf { it.canRenderUserMarkdown() }?.let(MarkdownParser::parse) }
+            if (blocks == null) {
+              BasicText(row.text, style = type.body, color = { colors.userBubbleForeground })
+            } else {
+              val palette = remember(colors, type) { colors.copy(mdCodeBg = colors.mdUserFenceBg).assistantMarkdown(type) }
+              MarkdownBlocks(blocks, palette)
+            }
           }
         }
         val files = row.attachments.filterNot { it.isImage }
@@ -181,12 +213,12 @@ private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetr
   if (operation.canDiscard) Txt(Words.forget(operation), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
 }
 
-private fun TextChunks.hasUnfinishedLine(): Boolean {
+private fun TextChunks.hasUnfinishedTableRow(): Boolean {
   for (part in chunks.size downTo 0) {
     val text = if (part == chunks.size) tail else chunks[part]
     for (index in text.indices.reversed()) {
       if (text[index] == '\n') return false
-      if (!text[index].isWhitespace()) return true
+      if (text[index] != '>' && !text[index].isWhitespace()) return true
     }
   }
   return false
@@ -203,7 +235,7 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
       .padding(bottom = if (finished) theme.space.assistantGapFinal else theme.space.assistantGap)
   ) {
     val blocks = row.blocks
-    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedLine())
+    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedTableRow())
     else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground)
     if (finished) ReplyActions(row, actions)
   }
@@ -226,7 +258,7 @@ fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, 
     if (blocks == null || piece.kind == PieceKind.Text) {
       Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body, theme.colors.foreground)
     } else {
-      MarkdownPiece(blocks, piece, theme.assistantMd, cutOf, unfinishedLine = last && row.streaming && row.text.hasUnfinishedLine())
+      MarkdownPiece(blocks, piece, theme.assistantMd, cutOf, unfinishedLine = last && row.streaming && row.text.hasUnfinishedTableRow())
     }
     if (finished) ReplyActions(row, actions)
   }
@@ -488,7 +520,7 @@ fun PlanCard(row: PlanRow, actions: TranscriptActions) {
       }
     }
     val blocks = row.blocks
-    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedLine())
+    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedTableRow())
     else Txt(remember(row) { row.text.toString() }, theme.type.body, colors.foreground)
   }
 }
