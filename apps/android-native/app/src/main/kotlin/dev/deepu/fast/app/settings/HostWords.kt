@@ -15,6 +15,10 @@ enum class HostTone { Good, Busy, Warn, Bad }
 class HostStatus(val text: String, val tone: HostTone)
 
 object HostWords {
+  fun visibility(enabled: Boolean) = if (enabled) "Enabled" else "Hidden on Home"
+  const val HOME = "Show on Home"
+  const val HIDDEN = "Hides chats, search results and new task choices on this phone. The computer stays paired."
+
   fun status(environment: EnvironmentModel, host: HostModel?): HostStatus {
     val session = environment.session
     if (session is SessionModel.SignedOut) return HostStatus("Signed out", HostTone.Bad)

@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import dev.deepu.fast.app.PerfMarks
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
@@ -33,6 +34,7 @@ import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
@@ -42,6 +44,14 @@ import dev.deepu.fast.core.present.ThreadListSection
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class StatusLook(val glyph: Glyph, val label: String, val color: Color, val timed: Boolean)
+
+internal val LocalDrivers = staticCompositionLocalOf<Map<EnvironmentId, Map<String, String>>> { emptyMap() }
+
+@Composable
+private fun Provider(row: ThreadListRow) {
+  val instance = row.providerInstanceId ?: return
+  ProviderMark(LocalDrivers.current[row.ref.environmentId]?.get(instance) ?: instance.substringBefore(':'), size = Fast.size.iconTiny)
+}
 
 val LocalHostLabels = staticCompositionLocalOf<Map<EnvironmentId, String>> { emptyMap() }
 
@@ -179,12 +189,7 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
   ) {
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(space.iconTextGap)) {
       Box {
-        ProjectBadge(
-          row.projectTitle,
-          Modifier.padding(top = space.unit / 2),
-          bg = if (busy) colors.busyProjectBg else colors.groupedCard,
-          fg = if (busy) colors.busyForegroundMuted else colors.foregroundMuted,
-        )
+        ProjectChip(row.projectTitle, Modifier.padding(top = space.unit / 2), theme.size.projectIcon)
         if (row.unread) Dot(colors.primaryText, space.unit * 1.5f, Modifier.align(Alignment.BottomCenter).offset(y = space.unit * 3))
       }
       Txt(
@@ -225,6 +230,7 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
         val env = if (labels.isEmpty()) row.environmentLabel else labels[row.ref.environmentId] ?: row.environmentLabel
         if (env != null) Txt(env, type.label, tertiaryColor, Modifier.weight(1f), maxLines = 1)
         else Spacer(Modifier.weight(1f))
+        Provider(row)
         val provider = row.providerLabel
         if (provider != null) {
           Txt(provider, type.label, tertiaryColor, Modifier.widthIn(max = theme.size.providerLabelMax), maxLines = 1)
@@ -252,9 +258,10 @@ fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(space.unit * 2),
   ) {
-    ProjectBadge(row.projectTitle, bg = colors.slimProjectBg, fg = colors.slimProjectFg)
+    ProjectChip(row.projectTitle, size = theme.size.projectIcon)
     Txt(row.displayTitle(), type.body, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
     if (row.pinned) Icon(Glyphs.Pin, colors.iconMuted, theme.size.iconTiny)
+    Provider(row)
     if (LocalManyHosts.current) {
       val labels = LocalHostLabels.current
       val env = labels[row.ref.environmentId] ?: row.environmentLabel
@@ -283,6 +290,7 @@ fun ShelfHeader(label: String, count: Int, expanded: Boolean, onToggle: () -> Un
       .fillMaxWidth()
       .padding(top = theme.space.unit * 2)
       .heightIn(min = theme.size.touch)
+      .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
       .tap(onClick = onToggle)
       .padding(horizontal = theme.space.unit * 5),
     verticalAlignment = Alignment.CenterVertically,

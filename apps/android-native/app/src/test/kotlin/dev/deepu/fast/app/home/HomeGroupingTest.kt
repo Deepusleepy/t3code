@@ -1,0 +1,236 @@
+package dev.deepu.fast.app.home
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import dev.deepu.fast.app.*
+import dev.deepu.fast.app.ui.CompositionCounts
+import dev.deepu.fast.core.fakehost.FakeHost
+import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.WireListener
+import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.present.HomeOptions
+import dev.deepu.fast.core.runtime.T3Core
+import java.io.File
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+internal class PairedProjects {
+  private val scope = coreScope()
+  private val socket = fakeSocketThread()
+  val local = FakeHost(socket)
+  val remote = FakeHost(socket)
+  val desk = FakeWorld(local, socket, longRows = 8).apply { label = "Desk" }
+  val away = FakeWorld(remote, socket, environment = "away", origin = "http://away.t3.local", longRows = 8).apply { label = "Away" }
+
+  fun close() {
+    scope.cancel()
+    socket.cancel()
+  }
+
+  fun start(dir: File, groups: Boolean = false): T3Core {
+    fun host(url: String) = if ("away.t3.local" in url) remote else local
+    val sockets = WireSocketFactory { url, headers, listener ->
+      val host = host(url)
+      host.open(url, headers, object : WireListener by listener {
+        override fun onMessage(text: String) {
+          var frame = text
+          for (project in listOf("app", "site")) {
+            if (host == local && project == "site") continue
+            val folder = if (host == local || project == "site") "ui" else "api"
+            frame = frame.replace(
+              """"workspaceRoot":"/work/project-$project"""",
+              """"workspaceRoot":"/repo/$folder","repositoryIdentity":{"rootPath":"/repo","origin":{"canonicalKey":"example/repo","name":"Shared"}}""",
+            )
+          }
+          if (groups) {
+            for ((id, name) in mapOf(1 to "In progress", 2 to "Release", 3 to "Release", 4 to "Past work", 5 to "Later")) {
+              frame = frame.replace(""""id":"thread-$id","projectId"""", """"id":"thread-$id","group":{"id":"group-$name","name":"$name"},"projectId"""")
+            }
+          }
+          listener.onMessage(frame)
+        }
+      })
+    }
+    val http = HttpTransport { host(it.url).execute(it) }
+    val core = T3Core(corePlatform(File(dir, "paired"), InMemoryVault(), sockets, http, scope, { "test" }))
+    core.startInFront()
+    core.pairNow(desk)
+    if (!groups) core.pairNow(away)
+    return core
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w393dp-h1320dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class HomeGroupingTest {
+  @get:Rule(order = 0) val compose = createAndroidComposeRule<ComponentActivity>()
+  @get:Rule(order = 1) val app = AppRig(compose)
+  private val hosts = PairedProjects()
+
+  @After fun close() = hosts.close()
+
+  @Test
+  fun aProjectHidesUnscopedDraftsAndSwitchingToAnUnrelatedComputerClearsIt() {
+    val core = hosts.start(compose.activity.filesDir)
+    app.waitForCore { core.threads.value.rows.size == 12 }
+    for (host in core.environments.value) {
+      core.newThread().apply {
+        pickHost(host.id)
+        edit("Draft on ${host.label}")
+        leave()
+      }
+    }
+    app.waitForCore { core.unsent.value.size == 2 }
+    app.show(core = core)
+    app.waitFor("Draft on Desk")
+    fun selectProject() {
+      compose.onNodeWithContentDescription("Filter chats").performClick()
+      compose.onNodeWithText("Marketing site · Desk").performClick()
+    }
+    selectProject()
+    compose.onNodeWithText("Not started").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Remove Marketing site filter").performClick()
+    app.waitFor("Draft on Desk")
+    app.waitFor("Draft on Away")
+    selectProject()
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNode(hasText("Away") and hasAnyAncestor(isDialog())).performClick()
+    compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
+    app.waitFor("Draft on Away")
+    compose.onNodeWithContentDescription("Remove Unavailable project filter").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Remove Away filter").performClick()
+    app.waitFor("Draft on Desk")
+    compose.onNodeWithContentDescription("Remove Marketing site filter").assertDoesNotExist()
+    selectProject()
+    val desk = core.environments.value.single { it.label == "Desk" }.id
+    val store = compose.activity.getSharedPreferences("home", 0)
+    compose.runOnUiThread { store.edit().putString("hidden", """["${desk.value}"]""").apply() }
+    app.waitFor("Draft on Away")
+    compose.onNodeWithText("Draft on Desk").assertDoesNotExist()
+    compose.runOnUiThread { store.edit().remove("hidden").apply() }
+    app.waitFor("Draft on Desk")
+    compose.onNodeWithContentDescription("Remove Marketing site filter").assertDoesNotExist()
+  }
+
+  @Test
+  fun corruptFolderSettingsDoNotExposeAHiddenComputer() {
+    val host = app.pair().environmentId
+    compose.activity.getSharedPreferences("home", 0).edit()
+      .putString("hidden", """["${host.value}"]""").putString("collapsed", "[")
+      .putInt("groups", 1).putString("folders", "invalid").apply()
+    app.show()
+    app.waitFor("All computers are hidden")
+    compose.onNodeWithContentDescription("New thread").assertDoesNotExist()
+    compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
+  }
+
+  @Test
+  fun switchingDirectlyBetweenComputersKeepsTheSharedRepositoryAndScopesSearch() {
+    val core = hosts.start(compose.activity.filesDir)
+    app.waitForCore { core.threads.value.rows.size == 12 }
+    app.show(core = core)
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNodeWithText("Shared · 2 computers").performClick()
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    for ((computer, project) in listOf("Away" to "Shared", "Desk" to "Android app")) {
+      compose.onNode(hasText(computer) and hasAnyAncestor(isDialog())).performClick()
+      compose.onNode(hasText(project) and hasAnyAncestor(isDialog())).assertIsSelected()
+    }
+    compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
+    compose.onNodeWithContentDescription("Remove Desk filter").assertExists()
+    compose.onNodeWithContentDescription("Remove Android app filter").assertExists()
+    compose.onNodeWithText("Approval card layout").assertExists()
+    compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Search chats").performClick()
+    compose.onNode(hasSetTextAction()).performTextInput("approval")
+    val rpc = "orchestration.searchThreads"
+    app.waitFor { hosts.local.requestsFor(rpc).isNotEmpty() }
+    assertEquals("""["project-app"]""", hosts.local.requestsFor(rpc).single().payload["projectIds"].toString())
+    assertTrue(hosts.remote.requestsFor(rpc).isEmpty())
+  }
+
+  @Test
+  fun repositoryFiltersAcrossComputersAndThePreviewSurvivesCollapse() {
+    val core = hosts.start(compose.activity.filesDir)
+    app.waitForCore { core.threads.value.rows.size == 12 }
+    app.show(core = core, dark = true)
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNodeWithText("Folders").performClick()
+    compose.onNodeWithText("Folders").assertIsSelected()
+    compose.onNodeWithText("Shared · 2 computers").performClick()
+    app.waitFor("Show more")
+    compose.onNodeWithText("9").assertExists()
+    compose.onNodeWithText("Show more").performClick()
+    compose.onAllNodesWithText("Approval card layout").assertCountEquals(2)
+    compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
+    compose.onNode(hasText("Shared") and hasText("9")).performClick()
+    compose.onNodeWithText("Show less").assertDoesNotExist()
+    compose.onNodeWithText("Approval card layout").assertDoesNotExist()
+    compose.onNode(hasText("Shared") and hasText("9")).performClick()
+    compose.onNodeWithText("Show less").performClick()
+    app.waitFor("Show more")
+    compose.onNodeWithContentDescription("Search chats").performClick()
+    compose.onNode(hasSetTextAction()).performTextInput("scroll fix")
+    app.waitFor("Fix scroll jump")
+    compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
+    val rpc = "orchestration.searchThreads"
+    app.waitFor { hosts.local.requestsFor(rpc).isNotEmpty() && hosts.remote.requestsFor(rpc).isNotEmpty() }
+    assertEquals("""["project-app"]""", hosts.local.requestsFor(rpc).single().payload["projectIds"].toString())
+    val ids = hosts.remote.requestsFor(rpc).single().payload["projectIds"].toString()
+    assertTrue(ids, "project-app" in ids && "project-site" in ids)
+  }
+
+  @Test
+  fun waitingPinStaysVisibleAndParkedGroupsExpandIndependently() {
+    hosts.desk.elsewhere("thread-2", "thread.pin", "orderKey" to "n")
+    hosts.desk.ask("thread-2", listOf("ask" to "Proceed?"))
+    hosts.desk.elsewhere("thread-4", "thread.settle")
+    hosts.desk.elsewhere("thread-5", "thread.snooze", "snoozedUntil" to "2099-01-01T00:00:00.000Z")
+    val core = hosts.start(compose.activity.filesDir, groups = true)
+    app.show(core = core)
+    app.waitFor("Release")
+    for (title in listOf("Needs you", "Pinned", "Active", "In progress")) compose.onNodeWithText(title).assertExists()
+    compose.onNodeWithText("Release").performClick()
+    compose.onNodeWithText("Retry failed sends").assertDoesNotExist()
+    compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
+    compose.onNodeWithText("Release").performClick()
+    compose.onNodeWithText("Retry failed sends").assertExists()
+    for ((shelf, group, title) in listOf(Triple("Snoozed", "Later", "Approval card layout"), Triple("Settled", "Past work", "Keep drafts"))) {
+      compose.onNodeWithText(shelf).performClick()
+      compose.onNodeWithText(title).assertDoesNotExist()
+      compose.onNodeWithText(group).performClick()
+      compose.onNodeWithText(title).assertExists()
+    }
+  }
+
+  @Test
+  fun openingThePickerKeepsStableRowsAndLayout() {
+    app.pair()
+    val shown = ShownThreads(app.core.threads)
+    val catalog = HomeCatalog(emptyList(), emptyMap(), emptyMap())
+    val options = HomeOptions(folderSendTimes = shown.model.rows.associate { it.ref to it.updatedAtEpochMs })
+    val layout = shown.organize(catalog, options)
+    assertSame(layout, shown.organize(catalog, options.copy()))
+    val counts = CompositionCounts()
+    app.show(counts)
+    app.waitFor("Fix scroll jump")
+    compose.waitForIdle()
+    val rows = counts["ThreadRow"]
+    assertTrue(rows > 0)
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
+    compose.waitForIdle()
+    assertEquals(rows, counts["ThreadRow"])
+  }
+}

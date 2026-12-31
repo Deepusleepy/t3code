@@ -1,6 +1,21 @@
 package dev.deepu.fast.app.home
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Stable
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.newthread.checkout
+import dev.deepu.fast.core.present.HomeOptions
+import dev.deepu.fast.core.present.HomeOrganization
+import dev.deepu.fast.core.present.NamedGroup
+import dev.deepu.fast.core.present.ProjectCheckout
+import dev.deepu.fast.core.present.namedGroup
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.LinkStatus
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +34,16 @@ fun interface RowHolder {
 class ShownThreads(private val live: StateFlow<ThreadListModel>) {
   var model by mutableStateOf(live.value)
     private set
+
+  private var layout: HomeOrganization? = null
+  private var holding by mutableStateOf(false)
+
+  internal fun organize(catalog: HomeCatalog, options: HomeOptions): HomeOrganization {
+    val previous = layout
+    if (holding && previous != null) return previous
+    return (previous?.next(model, catalog.projects, catalog.groups, options)
+      ?: HomeOrganization(model, catalog.projects, catalog.groups, options)).also { layout = it }
+  }
 
   private val holders = HashSet<RowHolder>()
   private val whenFree = ArrayList<() -> Unit>()
@@ -39,6 +64,7 @@ class ShownThreads(private val live: StateFlow<ThreadListModel>) {
 
   fun hold(holder: RowHolder) {
     holders += holder
+    holding = true
   }
 
   /** [reset] runs together with the new list, so a closed row never opens again in the old one. */
@@ -46,8 +72,50 @@ class ShownThreads(private val live: StateFlow<ThreadListModel>) {
     if (!holders.remove(holder)) return reset()
     whenFree += reset
     if (holders.isNotEmpty()) return
+    holding = false
     model = live.value
     whenFree.forEach { it() }
     whenFree.clear()
   }
+}
+
+internal data class HomeCatalog(
+  val projects: List<ProjectCheckout>,
+  val groups: Map<ThreadRef, NamedGroup>,
+  val drivers: Map<EnvironmentId, Map<String, String>>,
+  val ready: Boolean = true,
+)
+
+internal fun ShellState.checkouts(host: EnvironmentId, scratchRoot: String?) = buildList {
+  projects.forEach { add(it.checkout(host, scratchRoot)) }
+}
+
+@Composable
+internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, visible: List<EnvironmentModel>, shown: Boolean): HomeCatalog {
+  val facts = core.facts.valueWhile(shown)
+  val checkouts = ArrayList<List<ProjectCheckout>>(hosts.size)
+  val memberships = ArrayList<Map<ThreadRef, NamedGroup>>(hosts.size)
+  var ready = true
+  for (host in hosts) {
+    key(host.id) {
+      val state = core.shell(host.id)?.valueWhile(shown)?.state
+      if (state == null && host in visible && (host.link == LinkStatus.Connecting || host.link == LinkStatus.Online)) ready = false
+      val shell = state ?: ShellState.Empty
+      val root = facts[host.id]?.scratchRoot
+      val projects = remember(shell.projects, root) { shell.checkouts(host.id, root) }
+      val groups = remember(shell.threads) {
+        buildMap {
+          shell.threads.forEach { summary ->
+            summary.group?.namedGroup()?.let { put(ThreadRef(host.id, summary.id), it) }
+          }
+        }
+      }
+      checkouts.add(projects)
+      memberships.add(groups)
+    }
+  }
+  val drivers = remember(facts) { facts.mapValues { (_, host) -> host.providers.associate { it.instanceId to it.driver } } }
+  val projects = remember(checkouts) { checkouts.flatten() }
+  val groups = remember(memberships) { buildMap { memberships.forEach { putAll(it) } } }
+  return remember(projects, groups, drivers, ready) { HomeCatalog(projects, groups, drivers, ready) }
 }
