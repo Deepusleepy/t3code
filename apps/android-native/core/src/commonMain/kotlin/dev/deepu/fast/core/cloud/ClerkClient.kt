@@ -1,0 +1,233 @@
+package dev.deepu.fast.core.cloud
+
+import dev.deepu.fast.core.auth.unpadded
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.persist.CredentialRef
+import dev.deepu.fast.core.persist.SecretVault
+import dev.deepu.fast.core.wire.JsonReader
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+sealed interface SignIn
+data class CloudAccount(val userId: String, val sessionId: String) : SignIn
+data class Challenge(val status: String, val strategies: Set<String>) : SignIn
+
+internal class ClerkClient(
+  private val http: CloudHttp,
+  private val vault: SecretVault,
+  private val nowMs: () -> Long,
+  private val appVersion: String,
+) {
+  private val lock = Mutex()
+  private val ref = CredentialRef("connect.clerk")
+  private var clientId: String? = null
+  private var attempt: ClerkReply? = null
+  private var cached: String? = null
+  private var expires = 0L
+  private var hydrated = false
+  var account: CloudAccount? = null
+    private set
+
+  suspend fun restore() = lock.withLock {
+    if (!hydrated) hydrate()
+    account
+  }
+
+  private suspend fun hydrate() {
+    val client = call("")
+    check(client.hasSessions) { "Missing Clerk session list" }
+    val restored = client.active()
+    check(restored == null || vault.read(ref) != null) { "Missing native Clerk authorization" }
+    account = restored
+    hydrated = true
+  }
+
+  suspend fun begin(email: String) = lock.withLock {
+    if (!hydrated) hydrate()
+    account ?: run {
+      attempt = null
+      advance(call("/sign_ins", form("identifier" to email.trim())))
+    }
+  }
+
+  suspend fun prepareEmail() = lock.withLock {
+    val current = checkNotNull(attempt)
+    val id = current.factors()["email_code"].required()
+    advance(call(current.path("prepare"), form("strategy" to "email_code", "email_address_id" to id)))
+  }
+
+  suspend fun verify(strategy: String, input: String) = lock.withLock {
+    val current = checkNotNull(attempt)
+    require(strategy in current.factors() && strategy in setOf("email_code", "password", "totp", "backup_code"))
+    val field = if (strategy == "password") "password" else "code"
+    advance(call(current.path("attempt"), form("strategy" to strategy, field to input)))
+  }
+
+  private suspend fun advance(reply: ClerkReply): SignIn {
+    attempt = reply
+    if (reply.status != "complete") return Challenge(reply.status.required(), reply.factors().keys.toSet())
+    val sid = reply.sessionId.required()
+    val active = (reply.client?.active(sid) ?: call("").active(sid))
+    check(active != null && vault.read(ref) != null) { "Missing active Clerk session" }
+    account = active
+    attempt = null
+    return active
+  }
+
+  suspend fun jwt(expected: CloudAccount, template: Boolean = true): String = lock.withLock {
+    check(account == expected)
+    if (template && expires > nowMs() + 5000) cached?.let { return it }
+    val suffix = if (template) "/$RELAY_TEMPLATE" else ""
+    val jwt = call("/sessions/${segment(expected.sessionId)}/tokens$suffix", "").jwt.required()
+    val expiry = validateClaims(jwt, expected, template)
+    check(expiry > nowMs())
+    if (template) {
+      cached = jwt
+      expires = expiry
+    }
+    jwt
+  }
+
+  suspend fun detach(): HttpRequest? = lock.withLock {
+    val session = account
+    val token = vault.read(ref)
+    val remove = if (session != null && token != null) request("/sessions/${segment(session.sessionId)}/remove", "", token) else null
+    account = null
+    cached = null
+    attempt = null
+    clientId = null
+    hydrated = false
+    vault.delete(ref)
+    remove
+  }
+
+  private fun request(path: String, body: String?, token: String?) = HttpRequest(
+    if (body == null) "GET" else "POST", "$CLERK_ORIGIN/v1/client$path?_is_native=1",
+    buildList {
+      add("Clerk-API-Version" to "2026-11-18")
+      add("X-Mobile" to "1")
+      add("X-Package-Name" to "dev.deepu.fast")
+      add("X-App-Version" to appVersion)
+      token?.let { add("Authorization" to it) }
+      clientId?.let { add("X-Clerk-Client-Id" to it) }
+    }, body, FORM,
+  )
+
+  private suspend fun call(path: String, body: String? = null): ClerkReply {
+    val token = vault.read(ref)
+    val response = http.execute(request(path, body, token))
+    response.authorization?.takeIf { it.isNotBlank() && it != token }?.let {
+      withContext(NonCancellable) { vault.write(ref, it) }
+    }
+    val reader = JsonReader(response.checked().body)
+    val reply = ClerkReply()
+    reader.fields {
+      when (it) {
+        "response" -> reply.read(this)
+        "client" -> if (!readNull()) reply.client = ClerkReply().also { it.read(this) }
+        else -> skipValue()
+      }
+    }
+    reader.expectEnd()
+    if (path.isEmpty()) clientId = reply.id else reply.client?.id?.let { clientId = it }
+    return reply
+  }
+}
+
+private class ClerkReply {
+  var id: String? = null
+  var client: ClerkReply? = null
+  var status: String? = null
+  var sessionId: String? = null
+  var jwt: String? = null
+  private var last: String? = null
+  var hasSessions = false
+    private set
+  private val sessions = mutableListOf<CloudAccount>()
+  private val first = mutableMapOf<String, String?>()
+  private val second = mutableMapOf<String, String?>()
+
+  fun active(sid: String? = last) = sessions.singleOrNull { sid == null || sid == it.sessionId }
+
+  fun factors() = when (status) {
+    "needs_first_factor" -> first
+    "needs_second_factor", "needs_client_trust" -> second
+    else -> emptyMap()
+  }
+
+  fun path(action: String): String {
+    val phase = if (status == "needs_first_factor") "first" else "second"
+    return "/sign_ins/${segment(id.required())}/${action}_${phase}_factor"
+  }
+
+  fun read(r: JsonReader) = r.fields {
+    when (it) {
+      "id" -> id = readStringOrNull()
+      "jwt" -> jwt = readString()
+      "status" -> status = readString()
+      "created_session_id" -> sessionId = readStringOrNull()
+      "last_active_session_id" -> last = readStringOrNull()
+      "supported_first_factors", "supported_second_factors" -> {
+        val target = if (it == "supported_first_factors") first else second
+        if (!readNull()) elements {
+          var strategy: String? = null
+          var emailId: String? = null
+          fields { key ->
+            when (key) {
+              "strategy" -> strategy = readString()
+              "email_address_id" -> emailId = readStringOrNull()
+              else -> skipValue()
+            }
+          }
+          target[strategy.required()] = emailId
+        }
+      }
+      "sessions" -> {
+        hasSessions = true
+        elements {
+          var sid: String? = null
+          var user: String? = null
+          var active = false
+          fields { key ->
+            when (key) {
+              "id" -> sid = readString()
+              "status" -> active = readString() == "active"
+              "user" -> if (!readNull()) fields { if (it == "id") user = readString() else skipValue() }
+              else -> skipValue()
+            }
+          }
+          if (active) sessions.add(CloudAccount(user.required(), sid.required()))
+        }
+      }
+      else -> skipValue()
+    }
+  }
+}
+
+private fun validateClaims(jwt: String, account: CloudAccount, template: Boolean): Long {
+  val parts = jwt.split('.')
+  require(parts.size == 3 && parts.none { it.isBlank() })
+  val reader = JsonReader(unpadded.decode(parts[1]).decodeToString())
+  var issuer: String? = null
+  var subject: String? = null
+  var audience = false
+  var session: String? = null
+  var expires = 0L
+  reader.fields {
+    when (it) {
+      "iss" -> issuer = readString()
+      "sub" -> subject = readString()
+      "sid" -> session = readString()
+      "aud" -> if (isArray()) elements { if (readString() == "t3-code-relay") audience = true }
+        else audience = readStringOrNull() == "t3-code-relay"
+      "exp" -> expires = readLong()
+      else -> skipValue()
+    }
+  }
+  reader.expectEnd()
+  require(issuer == CLERK_ORIGIN && subject == account.userId && expires in 1..Long.MAX_VALUE / 1000)
+  require(if (template) audience else session == account.sessionId)
+  return expires * 1000
+}
