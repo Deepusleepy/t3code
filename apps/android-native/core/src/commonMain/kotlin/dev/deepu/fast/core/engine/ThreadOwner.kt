@@ -88,6 +88,8 @@ internal sealed interface ThreadMessage {
 
   data object Flush : ThreadMessage
 
+  data object ScrollIdle : ThreadMessage
+
   data object WriteLost : ThreadMessage
 
   class AskAgain(val listed: Seq) : ThreadMessage
@@ -228,7 +230,6 @@ internal class ThreadOwner(
   private var approxBytes = 0L
   private var reportedBytes = 0L
   private var awaitingEcho: List<String> = emptyList()
-  private var flushAsked = false
   private var creditRefill: Job? = null
 
   init {
@@ -246,6 +247,9 @@ internal class ThreadOwner(
 
   val isViewed: Boolean
     get() = viewed.load()
+
+  val hasDeferredWrite: Boolean
+    get() = writes.isDeferredForScroll
 
   val markdownBytes: Long
     get() = presenter?.window?.bytes ?: 0L
@@ -392,7 +396,8 @@ internal class ThreadOwner(
       is ThreadMessage.FillFailed -> fillFailed(message)
       is ThreadMessage.Settled -> writes.settled(message.mark)
       is ThreadMessage.Encoded -> encoded(message)
-      ThreadMessage.Flush -> flushAsked = true
+      ThreadMessage.Flush -> writes.requestFlush()
+      ThreadMessage.ScrollIdle -> writes.scrollIdle()
       ThreadMessage.WriteLost -> writes.lost()
       is ThreadMessage.AskAgain -> askAgain(message.listed, subscription.state)
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)
@@ -465,7 +470,7 @@ internal class ThreadOwner(
     }
     if (changes.any(Changes.Terminal + Changes.LogReplaced)) {
       paint = null
-      writes.dropped()
+      writes.dropped(keepFlush = !changes.any(Changes.Terminal))
       parts.toEngine(EngineMessage.Write(CacheChange.ThreadDeleted(parts.owner, thread, parts.storage.cacheRevisions.next()), Seq.None))
     }
     if (changes.any(Changes.Cleared)) {
@@ -510,10 +515,7 @@ internal class ThreadOwner(
     }
     if (changes.any(Changes.Completed + Changes.Freshness) && freshness != Freshness.Syncing) parts.toEngine(EngineMessage.Answered(this))
     present(presentChanges, inPlace)
-    if (flushAsked) {
-      flushAsked = false
-      writes.flush()
-    }
+    writes.flush()
   }
 
   private fun present(changes: Changes, inPlace: Boolean) {

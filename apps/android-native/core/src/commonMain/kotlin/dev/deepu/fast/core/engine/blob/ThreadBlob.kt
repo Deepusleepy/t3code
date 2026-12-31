@@ -67,7 +67,9 @@ import dev.deepu.fast.core.domain.TodoStep
 import dev.deepu.fast.core.domain.TodoStepStatus
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.domain.Visibility
+import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobFormatException
+import dev.deepu.fast.core.persist.BlobReader
 
 internal object StoredCodes {
   val fileAction = codes(FileAction.Create, FileAction.Edit)
@@ -109,6 +111,49 @@ internal object StoredCodes {
 }
 
 internal object ThreadBlob {
+  internal const val COMPRESSED_MAGIC = 0xB8
+  internal const val COMPRESS_MIN_BYTES = 1_024
+  private const val COMPRESSED_HEADER_BYTES = 6
+  private const val MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024
+  private const val THREAD_BYTES_PER_ITEM = 112
+
+  fun encode(state: ThreadState, format: Int = ModelBlobs.FORMAT): Blob {
+    val raw = encodeRaw(state, format)
+    val bytes = raw.shared()
+    if (bytes.size !in COMPRESS_MIN_BYTES..MAX_DECOMPRESSED_BYTES) return raw
+    val compressed = deflateBlobWithHeader(bytes, COMPRESSED_MAGIC, format) ?: return raw
+    return Blob.adopt(compressed)
+  }
+
+  internal fun encodeRaw(state: ThreadState, format: Int = ModelBlobs.FORMAT): Blob {
+    val out = Out(THREAD_BYTES_PER_ITEM * (state.items.size + 1), format)
+    write(out, state)
+    return out.finish()
+  }
+
+  fun decode(blob: Blob, format: Int = ModelBlobs.FORMAT): ThreadState {
+    val unpacked = unpack(blob, format)
+    val input = In(BlobReader(unpacked, format))
+    return read(input).also { input.r.end() }
+  }
+
+  private fun unpack(blob: Blob, format: Int): Blob {
+    val bytes = blob.shared()
+    if (bytes.isEmpty() || (bytes[0].toInt() and 0xFF) != COMPRESSED_MAGIC) return blob
+    if (bytes.size < COMPRESSED_HEADER_BYTES) throw BlobFormatException("truncated compressed blob header")
+    val foundFormat = bytes[1].toInt() and 0xFF
+    if (foundFormat != format) throw BlobFormatException("compressed blob format $foundFormat, expected $format")
+    val expectedSize =
+      ((bytes[2].toInt() and 0xFF) shl 24) or
+        ((bytes[3].toInt() and 0xFF) shl 16) or
+        ((bytes[4].toInt() and 0xFF) shl 8) or
+        (bytes[5].toInt() and 0xFF)
+    if (expectedSize <= 0 || expectedSize > MAX_DECOMPRESSED_BYTES) throw BlobFormatException("invalid decompressed size $expectedSize")
+    val bodyLength = bytes.size - COMPRESSED_HEADER_BYTES
+    if (bodyLength <= 0) throw BlobFormatException("empty compressed blob")
+    return Blob.adopt(inflateBlob(bytes, COMPRESSED_HEADER_BYTES, bodyLength, expectedSize))
+  }
+
   fun write(out: Out, state: ThreadState) {
     val own = state.meta.id.value
     meta(out, state.meta)

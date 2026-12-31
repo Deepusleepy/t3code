@@ -3,6 +3,7 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.long
@@ -21,6 +22,7 @@ import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
 import dev.deepu.fast.core.testing.decodePage
+import dev.deepu.fast.core.testing.decodeSnapshot
 import dev.deepu.fast.core.testing.replacing
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -741,6 +743,39 @@ class EngineStoreTest {
   }
 
   @Test
+  fun aRestoredSnapshotKeepsTheBackgroundFlushInTheSameTurn() = checkRestoredLogFlush(scrolling = false)
+
+  @Test
+  fun aRestoredSnapshotKeepsTheBackgroundFlushWhileScrolling() = checkRestoredLogFlush(scrolling = true)
+
+  private fun checkRestoredLogFlush(scrolling: Boolean) = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    thread.current = lifecycle.snapshot.replacing("eventLogId", value = "old")
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals("old", rig.storage.cache.manifest(rig.owner, T1)?.eventLogId)
+
+    rig.host.latencyMs = 0
+    rig.engine.setScrollActive(scrolling)
+    rig.owners.holding = true
+    thread.inject(lifecycle.snapshot.replacing("eventLogId", value = "restored"))
+    rig.testRunCurrent()
+    rig.background()
+    rig.testRunCurrent()
+    assertEquals(74, lease.view.value.live().cursor.value)
+    rig.owners.release()
+    rig.testRunCurrent()
+
+    assertEquals(40, lease.view.value.live().cursor.value)
+    val manifest = assertNotNull(rig.storage.cache.manifest(rig.owner, T1))
+    assertEquals(40, manifest.seq)
+    assertEquals("restored", manifest.eventLogId)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun historyCannotCrossAReconnectBeforeTheRestoredLogIsConfirmed() = runTest {
     for (inFlight in listOf(false, true)) {
       val rig = EngineRig(this)
@@ -825,5 +860,147 @@ class EngineStoreTest {
     assertEquals(Freshness.Deleted, lease.view.value.freshness)
     assertNull(lease.view.value.state)
     assertNull(rig.storage.cache.paint(rig.owner, T1))
+  }
+
+  @Test
+  fun aHeavyThreadUsesTheCompressedBlobFormatOnJvm() {
+    val heavy = decodeSnapshot(HeavyThread.plain().toString())
+    assertEquals(0xB8, ModelBlobs.thread.encode(heavy).toByteArray().first().toInt() and 0xFF)
+  }
+
+  @Test
+  fun scrollEndingDuringTheOwnersActiveReadDoesNotLoseTheOnlyIdleSignal() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+
+    var active = true
+    rig.scrollActive = {
+      val sampled = active
+      if (sampled) {
+        active = false
+        rig.turns.holding = true
+        rig.engine.scrollIdle()
+        rig.turns.runNext()
+        rig.turns.release()
+      }
+      sampled
+    }
+    thread.happen(lifecycle.event(75))
+    rig.pass(2_000)
+    rig.assertQuiet()
+    assertFalse(active)
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+  }
+
+  @Test
+  fun queuedScrollIdleWaitsForTheNextIdleWhenScrollingRestarts() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    rig.engine.setScrollActive(true)
+    thread.happen(lifecycle.event(75))
+    rig.pass(2_000)
+    assertTrue(rig.engine.owners.single().hasDeferredWrite)
+
+    rig.owners.holding = true
+    rig.engine.setScrollActive(false)
+    rig.testRunCurrent()
+    rig.engine.setScrollActive(true)
+    rig.owners.release()
+    rig.testRunCurrent()
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.engine.setScrollActive(false)
+    rig.testRunCurrent()
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun backgroundFlushDuringAnEncodeSavesTheNewerSequenceWithoutScrollIdle() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    thread.happen(lifecycle.event(75))
+    rig.pass(100)
+    rig.decode.holding = true
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+
+    rig.engine.setScrollActive(true)
+    thread.happen(lifecycle.event(76))
+    rig.pass(100)
+    assertEquals(76, lease.view.value.live().cursor.value)
+    rig.background()
+    rig.testRunCurrent()
+    rig.decode.release()
+    rig.testRunCurrent()
+    assertEquals(76, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun activeScrollDefersWriteBehindUntilScrollIdleWithoutDelayingDeleteEvictionOrBackgroundFlush() = runTest {
+    val rig = EngineRig(this)
+    rig.bounds = EngineBounds(retainedMs = 60_000)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+
+    rig.engine.setScrollActive(true)
+    thread.happen(lifecycle.event(75))
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq, "write-behind must defer while scroll is active")
+    rig.engine.setScrollActive(false)
+    rig.testRunCurrent()
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, "deferred write-behind must flush immediately on scroll idle")
+
+    rig.engine.setScrollActive(true)
+    thread.happen(lifecycle.event(76))
+    rig.pass(2_000)
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.background()
+    rig.testRunCurrent()
+    assertEquals(76, rig.storage.cache.manifest(rig.owner, T1)?.seq, "leftFront flush must not wait for scroll idle")
+    rig.foreground()
+    rig.pass(500)
+
+    lease.presented(lease.model.value)
+    rig.pass(100)
+    lease.release()
+    rig.pass(200)
+    rig.engine.setScrollActive(true)
+    thread.happen(lifecycle.event(77))
+    rig.pass(2_000)
+    assertEquals(76, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.engine.trimMemory(MemoryPressure.Low)
+    rig.pass(200)
+    assertNull(rig.engine.threadView(T1))
+    assertEquals(77, rig.storage.cache.manifest(rig.owner, T1)?.seq, "eviction final save must not wait for scroll idle")
+
+    val reopened = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(lifecycle.event(78))
+    rig.pass(2_000)
+    assertEquals(77, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    thread.happen(lifecycle.event(123))
+    rig.pass(200)
+    assertEquals(Freshness.Deleted, reopened.view.value.freshness)
+    assertNull(rig.storage.cache.manifest(rig.owner, T1), "deletion must not wait for scroll idle")
+    rig.engine.setScrollActive(false)
+    rig.pass(2_000)
+    assertNull(rig.storage.cache.manifest(rig.owner, T1))
+    assertNull(rig.storage.cache.paint(rig.owner, T1))
+    assertNull(rig.storage.cache.resumeBase(rig.owner, T1))
+    rig.assertQuiet()
   }
 }

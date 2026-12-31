@@ -162,6 +162,7 @@ internal class EngineParts(
   val fills: FillPort,
   val grant: Grant,
   val threadsChanged: () -> Unit,
+  val scrollActive: () -> Boolean = { false },
   val toEngine: (EngineMessage) -> Unit,
 ) {
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)

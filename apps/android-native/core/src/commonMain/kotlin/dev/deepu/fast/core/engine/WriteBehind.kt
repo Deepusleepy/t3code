@@ -4,6 +4,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.persist.CacheChange
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -17,12 +18,17 @@ internal class WriteBehind(
   private val wrote: (bytes: Long, failure: Exception?) -> Unit,
 ) {
   @Volatile private var retiring = false
+  @Volatile private var deferredForScroll = false
   private var finalRevision = 0L
   private var mark = 0L
   private var unwritten = false
+  private var flushAsked = false
   private var encoding = false
   private var settling = false
   private var handoff: Job? = null
+
+  val isDeferredForScroll: Boolean
+    get() = deferredForScroll
 
   /** What is held changed in a way the cache should learn. */
   fun moved() {
@@ -42,8 +48,10 @@ internal class WriteBehind(
   }
 
   /** Nothing held is worth a write any more, as after a deletion. */
-  fun dropped() {
+  fun dropped(keepFlush: Boolean = false) {
     unwritten = false
+    if (!keepFlush) flushAsked = false
+    deferredForScroll = false
   }
 
   fun settled(at: Long) {
@@ -55,6 +63,20 @@ internal class WriteBehind(
     }
     val state = subscription.state ?: return
     if (state.runs.any { it.status.isExecuting }) return
+    if (parts.scrollActive()) {
+      deferredForScroll = true
+      if (parts.scrollActive()) return
+    }
+    deferredForScroll = false
+    write(alone = true)
+  }
+
+  fun scrollIdle() {
+    if (!deferredForScroll || parts.scrollActive()) return
+    deferredForScroll = false
+    if (!unwritten) return
+    val state = subscription.state ?: return
+    if (state.runs.any { it.status.isExecuting }) return
     write(alone = true)
   }
 
@@ -63,8 +85,13 @@ internal class WriteBehind(
     finalRevision = parts.storage.cacheRevisions.next()
   }
 
+  fun requestFlush() {
+    flushAsked = true
+  }
+
   fun flush() {
-    if (unwritten) write(alone = true)
+    if (!flushAsked) return
+    if (unwritten) write(alone = true) else flushAsked = false
   }
 
   /** The last write of an owner that is leaving. [stored] completes once it and any write before it are on their way to the cache, or at once when there is nothing to write. */
@@ -94,6 +121,8 @@ internal class WriteBehind(
     val revision = if (alone || !retiring) parts.storage.cacheRevisions.next() else finalRevision
     if (alone && retiring) return
     unwritten = false
+    flushAsked = false
+    deferredForScroll = false
     encoding = true
     handoff = parts.decodeScope.launch {
       var bytes = 0L

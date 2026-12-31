@@ -39,16 +39,9 @@ object ModelBlobs {
 
   val thread: BlobCodec<ThreadState> =
     object : BlobCodec<ThreadState> {
-      override fun encode(value: ThreadState): Blob {
-        val out = Out(THREAD_BYTES_PER_ITEM * (value.items.size + 1))
-        ThreadBlob.write(out, value)
-        return out.finish()
-      }
+      override fun encode(value: ThreadState): Blob = ThreadBlob.encode(value, FORMAT)
 
-      override fun decode(blob: Blob): ThreadState {
-        val input = In(BlobReader(blob, FORMAT))
-        return ThreadBlob.read(input).also { input.r.end() }
-      }
+      override fun decode(blob: Blob): ThreadState = ThreadBlob.decode(blob, FORMAT)
     }
 
   /** A request as the user saw it when deciding, stored with the decision. */
@@ -115,7 +108,6 @@ object ModelBlobs {
       OptIn.ShellDeltas, OptIn.CompactShell, OptIn.ShellCompactIds, OptIn.OmitOlderSettled, OptIn.OmitIdleSubagents,
     )
 
-  private const val THREAD_BYTES_PER_ITEM = 112
   private const val SHELL_BYTES_PER_THREAD = 352
   private const val SHOWN_BYTES = 512
 }

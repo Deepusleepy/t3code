@@ -42,8 +42,10 @@ import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.present.derive.TypedFeed
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.engine.blob.ThreadBlob
 import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobFormatException
+import dev.deepu.fast.core.persist.BlobWriter
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.reduce.ThreadReducer
@@ -59,6 +61,7 @@ import dev.deepu.fast.core.testing.shellValues
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -282,5 +285,35 @@ class ModelBlobsTest {
     val shellBlob = ModelBlobs.shell.encode((ShellReducer.reduce(null, shellValues("shell/snapshot").first()) as ShellReduction.Applied).state).toByteArray()
     shellBlob[1] = 3
     assertFailsWith<BlobFormatException> { ModelBlobs.shell.decode(Blob.adopt(shellBlob)) }
+  }
+
+  @Test
+  fun largeThreadBlobsCompressWithoutBreakingUncompressedBlobsOrCorruptionChecks() {
+    val tiny = TypedFeed.inline("""{"runs": [], "items": []}""")
+    val tinyRaw = ThreadBlob.encodeRaw(tiny)
+    val tinyEncoded = ModelBlobs.thread.encode(tiny)
+    assertTrue(tinyRaw.size < ThreadBlob.COMPRESS_MIN_BYTES)
+    assertEquals(BlobWriter.MAGIC, tinyEncoded.toByteArray()[0].toInt() and 0xFF)
+    assertEquals(tinyRaw.size, tinyEncoded.size)
+
+    val heavy = decodeSnapshot(HeavyThread.plain().toString())
+    val heavyRaw = ThreadBlob.encodeRaw(heavy)
+    val heavyEncoded = ModelBlobs.thread.encode(heavy)
+    assertSameThread(heavy, ModelBlobs.thread.decode(heavyRaw), "uncompressed legacy blob must still decode")
+    assertSameThread(heavy, ModelBlobs.thread.decode(heavyEncoded), "compressed blob must round-trip")
+    val encodedBytes = heavyEncoded.toByteArray()
+    if ((encodedBytes[0].toInt() and 0xFF) == ThreadBlob.COMPRESSED_MAGIC) {
+      assertTrue(heavyEncoded.size * 3 < heavyRaw.size, "expected >=3x compression on heavy thread: raw=${heavyRaw.size} compressed=${heavyEncoded.size}")
+      for (cut in listOf(0, 1, 5, 6, encodedBytes.size / 2, encodedBytes.size - 1)) {
+        assertFailsWith<BlobFormatException>("cut at $cut") { ModelBlobs.thread.decode(Blob.adopt(encodedBytes.copyOf(cut))) }
+      }
+      assertFailsWith<BlobFormatException>("trailing byte") { ModelBlobs.thread.decode(Blob.adopt(encodedBytes + byteArrayOf(0))) }
+      val wrongFormat = encodedBytes.copyOf().also { it[1] = (ModelBlobs.FORMAT + 1).toByte() }
+      assertFailsWith<BlobFormatException>("wrong format") { ModelBlobs.thread.decode(Blob.adopt(wrongFormat)) }
+      val wrongSize = encodedBytes.copyOf().also { it[5] = (it[5].toInt() xor 1).toByte() }
+      assertFailsWith<BlobFormatException>("wrong expected size") { ModelBlobs.thread.decode(Blob.adopt(wrongSize)) }
+      val hugeSize = byteArrayOf(ThreadBlob.COMPRESSED_MAGIC.toByte(), ModelBlobs.FORMAT.toByte(), 0x7F, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03)
+      assertFailsWith<BlobFormatException>("huge size") { ModelBlobs.thread.decode(Blob.adopt(hugeSize)) }
+    }
   }
 }

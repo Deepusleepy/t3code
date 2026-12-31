@@ -370,6 +370,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   private var networkAvailable = true
   var metered = false
   var screenOn = false
+  var scrollActive: () -> Boolean = { false }
   lateinit var storage: Storage
   lateinit var owner: Owner
   lateinit var engine: EnvironmentEngine
@@ -473,6 +474,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           network = { networkAvailable },
           metered = { metered },
           screenOn = { screenOn },
+          scrollActive = { scrollActive() },
           ahead = ahead,
           residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
