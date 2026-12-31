@@ -38,7 +38,7 @@ private fun FastColors.accented(accent: Color, onAccent: Color) = copy(
   primaryText = accent,
   primaryForeground = onAccent,
   mdLink = accent,
-  selection = accent.copy(alpha = 0.32f),
+  focus = accent,
   userBubble = accent.copy(alpha = 0.12f).compositeOver(screen),
 )
 
@@ -61,6 +61,7 @@ internal fun FastColors.materialYou(getColor: (Int) -> Int): FastColors {
     val border = outline.copy(alpha = 0.46f).compositeOver(surface)
     copy(
       screen = surface, headerForeground = text, card = panel, groupedCard = group, cardAlt = layer(0.13f),
+      groupedBackground = surface, surfaceTertiary = layer(0.18f), control = group, glassMuted = layer(0.77f),
       foreground = text, foregroundMuted = muted, foregroundTertiary = muted, icon = text, iconMuted = muted,
       border = border, borderSubtle = layer(0.11f), separator = layer(0.09f), subtle = panel,
       composerPanel = surface, composerSurface = group, composerBorder = border, placeholder = muted,
