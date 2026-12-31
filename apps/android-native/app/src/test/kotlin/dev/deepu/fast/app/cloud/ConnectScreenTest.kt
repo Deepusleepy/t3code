@@ -3,6 +3,7 @@ package dev.deepu.fast.app.cloud
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,19 +19,28 @@ import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.cloud.CloudAccountEngine
 import dev.deepu.fast.core.cloud.CloudDial
+import dev.deepu.fast.core.cloud.CloudFailure
+import dev.deepu.fast.core.cloud.CloudResponse
 import dev.deepu.fast.core.cloud.ConnectPlan
 import dev.deepu.fast.core.cloud.ConnectRoute
 import dev.deepu.fast.core.cloud.Membership
 import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.persist.CredentialRef
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Rule
@@ -49,12 +59,33 @@ class ConnectScreenTest {
   private val http = FakeCloudTransport()
   private val vault = InMemoryVault()
   private val display = ConnectDisplayHttp(http)
-  private val engine = CloudAccountEngine(display, vault, SealedProofKeys(vault), System::currentTimeMillis, { UUID.randomUUID().toString() }, "test")
+  private fun newEngine() = CloudAccountEngine(display, vault, SealedProofKeys(vault), { http.now }, { UUID.randomUUID().toString() }, "test")
+  private val engine = newEngine()
   private val direct = ConnectRoute(EnvironmentId("desk"), Origin("http", "10.0.0.1", 3000), Provenance.Direct, credential = CredentialRef("lan"))
   private val saved = mutableListOf(direct)
   private var cleanup: ConnectPlan? = null
   private val connected = mutableListOf<CloudDial.Connected>()
-  private val controller = ConnectController(scope, engine, display, { saved }, { cleanup = it }, { connected.add(it) })
+  private var routeCallback: suspend (CloudDial.Connected) -> Unit = { connected.add(it) }
+  private val controller = ConnectController(scope, engine, display, { saved }, { cleanup = it }, { routeCallback(it) }, { http.now })
+  private val unlinked = refused("environment_link_not_found")
+  private val provisioning = refused("managed_endpoint_allocation_not_ready")
+
+  private fun refused(reason: String) = CloudResponse(HttpResponse(403,
+    """{"code":"environment_connect_not_authorized","reason":"$reason"}"""))
+
+  private fun awaitMain(condition: () -> Boolean) {
+    compose.waitUntil(15000) { compose.runOnIdle(condition) }
+  }
+
+  private fun settle() {
+    awaitMain { scope.coroutineContext.job.children.none() }
+    compose.waitForIdle()
+  }
+
+  private fun refresh() {
+    compose.onNodeWithContentDescription("Refresh").performClick()
+    settle()
+  }
 
   @After fun close() = scope.cancel()
 
@@ -164,7 +195,7 @@ class ConnectScreenTest {
     http.discoveryFails = true
     compose.onNodeWithContentDescription("Refresh").performClick()
     await("T3 Connect couldn’t complete the request. Try again.")
-    tap("Connect")
+    tap("Reconnect")
     await("Revoked")
     assertTrue(connected.isEmpty())
     compose.onNodeWithText("Also paired directly").assertIsDisplayed()
@@ -174,7 +205,9 @@ class ConnectScreenTest {
     http.hostRequest = true
     show(signedIn = true, dark = true)
     await("EPYM-174E")
-    compose.onNodeWithText("Linux").assertIsDisplayed()
+    compose.onNodeWithText("Reported host name: Linux").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Approve Linux · EPYM-174E").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Reject Linux · EPYM-174E").assertIsDisplayed()
     tap("Approve")
     await("Desktop")
     assertEquals("""{"hostKeyThumbprint":"$fingerprint"}""", http.calls.single { it.url.endsWith("/approve") }.body)
@@ -202,5 +235,223 @@ class ConnectScreenTest {
     tap("Connect")
     await("Connected")
     assertTrue(engine.isCurrent(connected.single()))
+  }
+
+  @Test fun cancellingChallengeLeavesNextLaunchLocal() {
+    show()
+    tap("Sign in")
+    submit("Email address", "alex@example.org")
+    await("Send email code")
+    tap("Cancel")
+    settle()
+    val before = http.calls.size
+    assertEquals(null, runBlocking(Dispatchers.IO) { newEngine().restore() })
+    assertEquals(before, http.calls.size)
+    assertEquals(null, cleanup)
+  }
+
+  @Test fun oldStatusCannotReplaceFreshPendingCode() {
+    val started = CompletableDeferred<Unit>()
+    val resume = CompletableDeferred<Unit>()
+    http.intercept = { url ->
+      if (url.endsWith("/status")) {
+        started.complete(Unit)
+        resume.await()
+        unlinked
+      } else null
+    }
+    http.pending = true
+    show(signedIn = true)
+    awaitMain { started.isCompleted }
+    tap("Connect")
+    await("Pending device approval")
+    val code = assertIs<CloudDial.Pending>(controller.machines!!.first().dial).verificationCode
+    resume.complete(Unit)
+    settle()
+    compose.onNodeWithText(code).assertIsDisplayed()
+    compose.onNodeWithText("Check approval").assertIsDisplayed()
+    compose.onNodeWithText("Revoked").assertDoesNotExist()
+  }
+
+  @Test fun checkingApprovalHonorsAnUnlinkFromTheSameGrant() {
+    http.pending = true
+    show(signedIn = true)
+    tap("Connect")
+    await("Check approval")
+    val started = CompletableDeferred<Unit>()
+    val resume = CompletableDeferred<Unit>()
+    http.intercept = { url ->
+      if (url.endsWith("/status")) {
+        started.complete(Unit)
+        resume.await()
+        unlinked
+      } else null
+    }
+    http.pending = false
+    compose.onNodeWithContentDescription("Refresh").performClick()
+    awaitMain { started.isCompleted && !controller.busy }
+    tap("Check approval")
+    compose.waitForIdle()
+    resume.complete(Unit)
+    settle()
+    compose.onNodeWithText("Revoked").assertIsDisplayed()
+    assertEquals(1, http.calls.count { it.url.endsWith("/oauth/token") })
+    assertTrue(connected.isEmpty())
+  }
+
+  @Test fun unlinkDuringRoutePublicationInvalidatesReusedGrant() {
+    http.pending = true
+    show(signedIn = true)
+    await("Online")
+    tap("Connect")
+    await("Pending device approval")
+    val started = CompletableDeferred<Unit>()
+    val resumeStatus = CompletableDeferred<Unit>()
+    val resumeCallback = CompletableDeferred<Unit>()
+    http.intercept = { url ->
+      if (url.endsWith("/status")) {
+        started.complete(Unit)
+        resumeStatus.await()
+        unlinked
+      } else null
+    }
+    val status = scope.async(Dispatchers.IO) {
+      assertFailsWith<CloudFailure> { engine.status(direct.id) }
+    }
+    awaitMain { started.isCompleted }
+    routeCallback = {
+      connected.add(it)
+      resumeCallback.await()
+    }
+    http.pending = false
+    tap("Check approval")
+    awaitMain { connected.isNotEmpty() }
+    resumeStatus.complete(Unit)
+    runBlocking { status.await() }
+    assertTrue(!engine.isCurrent(connected.single()))
+    resumeCallback.complete(Unit)
+    settle()
+    compose.onNodeWithText("Revoked").assertIsDisplayed()
+    compose.onNodeWithText("Connected").assertDoesNotExist()
+    compose.onNodeWithText("Check approval").assertDoesNotExist()
+  }
+
+  @Test fun offlineRefreshAllowsFreshDialInsteadOfReusingCachedAccess() {
+    show(signedIn = true)
+    await("Online")
+    tap("Connect")
+    await("Connected")
+    http.online = false
+    refresh()
+    compose.onNodeWithText("Offline").assertIsDisplayed()
+    http.online = true
+    tap("Reconnect")
+    await("Connected")
+    assertEquals(2, http.calls.count { it.url.endsWith("/connect") })
+  }
+
+  @Test fun provisioningFailureIsRetryableWhileUnlinkIsRevoked() {
+    http.intercept = { if (it.endsWith("/status") || it.endsWith("/connect")) provisioning else null }
+    show(signedIn = true)
+    settle()
+    compose.onNodeWithText("Unavailable").assertIsDisplayed()
+    compose.onNodeWithText("Also paired directly").assertIsDisplayed()
+    tap("Connect")
+    settle()
+    compose.onNodeWithText("Unavailable").assertIsDisplayed()
+    compose.onNodeWithText("Access denied", substring = true).assertDoesNotExist()
+    http.intercept = { if (it.endsWith("/status")) unlinked else null }
+    refresh()
+    compose.onNodeWithText("Revoked").assertIsDisplayed()
+    compose.onNodeWithText("Also paired directly").assertIsDisplayed()
+    compose.onNodeWithText("Connect").assertDoesNotExist()
+  }
+
+  @Test fun deniedPendingExchangeRemovesVerificationCode() {
+    http.pending = true
+    show(signedIn = true)
+    tap("Connect")
+    await("Pending device approval")
+    val code = assertIs<CloudDial.Pending>(controller.machines!!.first().dial).verificationCode
+    http.intercept = { if (it.endsWith("/oauth/token")) CloudResponse(HttpResponse(401, "{}")) else null }
+    tap("Check approval")
+    settle()
+    compose.onNodeWithText("Revoked").assertIsDisplayed()
+    compose.onNodeWithText(code).assertDoesNotExist()
+    assertTrue(connected.isEmpty())
+  }
+
+  @Test fun expiredAccessCanReconnectAfterRefresh() {
+    show(signedIn = true)
+    tap("Connect")
+    await("Connected")
+    http.now = connected.single().credential.expiresAtEpochMs
+    refresh()
+    compose.onNodeWithText("Session expired").assertIsDisplayed()
+    compose.onNodeWithText("Connected").assertDoesNotExist()
+    tap("Reconnect")
+    await("Connected")
+    assertEquals(2, connected.size)
+  }
+
+  @Test fun expiredCodeRequiresANewGrant() {
+    http.pending = true
+    show(signedIn = true)
+    tap("Connect")
+    await("Pending device approval")
+    val pending = assertIs<CloudDial.Pending>(controller.machines!!.first().dial)
+    http.now = pending.expiresAtMs
+    compose.mainClock.advanceTimeBy(1100)
+    compose.onNodeWithText("Code expired").assertIsDisplayed()
+    compose.onNodeWithText(pending.verificationCode).assertDoesNotExist()
+    http.pending = false
+    tap("Reconnect")
+    await("Connected")
+    assertEquals(2, http.calls.count { it.url.endsWith("/connect") })
+  }
+
+  @Test fun cancelInterruptsCodeDeliveryBeforeNextSignIn() {
+    val started = CompletableDeferred<Unit>()
+    val cancelled = CompletableDeferred<Unit>()
+    http.intercept = {
+      if (it.endsWith("/prepare_first_factor")) {
+        started.complete(Unit)
+        try {
+          awaitCancellation()
+        } finally {
+          cancelled.complete(Unit)
+        }
+      }
+      null
+    }
+    show()
+    tap("Sign in")
+    submit("Email address", "alex@example.org")
+    await("Send email code")
+    tap("Send email code")
+    awaitMain { started.isCompleted }
+    tap("Cancel")
+    settle()
+    assertTrue(cancelled.isCompleted)
+    tap("Sign in")
+    submit("Email address", "alex@example.org")
+    await("Send email code")
+    assertEquals(2, http.calls.count { it.url.substringBefore('?').endsWith("/client") })
+  }
+
+  @Test fun rateLimitExplanationSurvivesChangingEmailAndDismissing() {
+    http.intercept = { if (it.endsWith("/prepare_first_factor")) CloudResponse(HttpResponse(429, "{}"), retryAfter = "60") else null }
+    show()
+    tap("Sign in")
+    submit("Email address", "alex@example.org")
+    await("Send email code")
+    tap("Send email code")
+    val warning = "Too many attempts. Wait before trying again."
+    await(warning)
+    tap("Change email")
+    compose.onNodeWithText(warning).assertIsDisplayed()
+    tap("Cancel")
+    await(warning)
+    compose.onNodeWithText("Sign in").assertIsNotEnabled()
   }
 }

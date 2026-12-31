@@ -14,11 +14,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -91,7 +92,7 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
               if (machines.isEmpty()) GroupedRow("No linked computers", subtitle = "Link a computer to this account, then refresh.")
               machines.forEachIndexed { index, machine ->
                 if (index != 0) GroupedDivider()
-                key(machine.id) { MachineRow(machine, enabled) { controller.connect(machine.id) } }
+                key(machine.id) { MachineRow(machine, enabled, controller.nowMs) { controller.connect(machine.id) } }
               }
             }
           }
@@ -103,16 +104,20 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
 }
 
 @Composable
-private fun MachineRow(machine: Machine, enabled: Boolean, connect: () -> Unit) {
+private fun MachineRow(machine: Machine, enabled: Boolean, nowMs: () -> Long, connect: () -> Unit) {
   val dial = machine.dial
   val status = when {
     machine.link == null -> "Publish-only"
     dial is CloudDial.Revoked -> "Revoked"
     dial is CloudDial.Pending -> "Pending device approval"
     dial is CloudDial.Connected -> "Connected"
-    machine.online == false -> "Offline"
-    machine.online == true -> "Online"
-    else -> "Status unknown"
+    else -> when (machine.availability) {
+      Availability.Unknown -> "Status unknown"
+      Availability.Online -> "Online"
+      Availability.Offline -> "Offline"
+      Availability.Unavailable -> "Unavailable"
+      Availability.Expired -> "Session expired"
+    }
   }
   Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Txt(machine.label, Fast.type.bodyMedium, Fast.colors.foreground)
@@ -123,11 +128,12 @@ private fun MachineRow(machine: Machine, enabled: Boolean, connect: () -> Unit) 
     })
     if (machine.direct) Txt("Also paired directly", Fast.type.label, Fast.colors.foregroundMuted)
     if (dial is CloudDial.Pending) {
-      Verification(dial.verificationCode, dial.expiresAtMs, "Compare this code on the computer, then approve this device.") { valid ->
+      Verification(dial.verificationCode, dial.expiresAtMs, nowMs, "Compare this code on the computer, then approve this device.") { valid ->
         ConnectButton(if (valid) "Check approval" else "Reconnect", machine.label, enabled, connect)
       }
     } else if (machine.link != null && dial !is CloudDial.Connected && dial !is CloudDial.Revoked) {
-      ConnectButton("Connect", machine.label, enabled, connect)
+      val reconnect = machine.availability == Availability.Offline || machine.availability == Availability.Expired
+      ConnectButton(if (reconnect) "Reconnect" else "Connect", machine.label, enabled, connect)
     }
   }
 }
@@ -140,34 +146,52 @@ private fun ConnectButton(action: String, label: String, enabled: Boolean, conne
 @Composable
 private fun RequestRow(request: HostRequest, enabled: Boolean, controller: ConnectController) {
   Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Txt(request.hostName, Fast.type.bodyMedium, Fast.colors.foreground)
+    Txt("Reported host name: ${request.hostName}", Fast.type.bodyMedium, Fast.colors.foreground)
     Txt(request.environmentId.value, Fast.type.label, Fast.colors.foregroundMuted)
-    Verification(request.verificationCode, request.expiresAtMs, "Approve only if the code matches the one on this computer.") { valid ->
+    Verification(request.verificationCode, request.expiresAtMs, controller.nowMs, "Approve only if the code matches the one on this computer.") { valid ->
       if (valid) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FastButton("Approve", ButtonTone.Primary, { controller.decide(request, true) }, Modifier.weight(1f), enabled)
-        FastButton("Reject", ButtonTone.Danger, { controller.decide(request, false) }, Modifier.weight(1f), enabled)
+        val identity = "${request.hostName} · ${request.verificationCode}"
+        FastButton("Approve", ButtonTone.Primary, { controller.decide(request, true) },
+          Modifier.weight(1f).semantics { contentDescription = "Approve $identity" }, enabled)
+        FastButton("Reject", ButtonTone.Danger, { controller.decide(request, false) },
+          Modifier.weight(1f).semantics { contentDescription = "Reject $identity" }, enabled)
       }
     }
   }
 }
 
 @Composable
-private fun Verification(code: String, expires: Long, detail: String, actions: @Composable (Boolean) -> Unit) {
+private fun Verification(
+  code: String,
+  expires: Long,
+  nowMs: () -> Long,
+  detail: String,
+  actions: @Composable (Boolean) -> Unit,
+) {
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  var remaining by remember(expires) { mutableLongStateOf(expires - System.currentTimeMillis()) }
-  LaunchedEffect(lifecycle, expires) {
+  val remaining = remember(expires) { mutableLongStateOf(expires - nowMs()) }
+  val valid by remember(remaining) { derivedStateOf { remaining.longValue > 0 } }
+  LaunchedEffect(lifecycle, expires, nowMs) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
       while (true) {
-        remaining = expires - System.currentTimeMillis()
-        if (remaining <= 0) break
-        delay(minOf(remaining, 1000L))
+        val left = expires - nowMs()
+        remaining.longValue = left
+        if (left <= 0) break
+        delay(minOf(left, 1000L))
       }
     }
   }
-  if (remaining > 0) {
-    Txt(detail, Fast.type.footnote, Fast.colors.foregroundMuted)
-    Txt(code, Fast.type.titleBold.copy(fontFamily = Fast.type.mono), Fast.colors.foreground)
+  if (valid) {
+    val type = Fast.type
+    val style = remember(type) { type.titleBold.copy(fontFamily = type.mono) }
+    Txt(detail, type.footnote, Fast.colors.foregroundMuted)
+    Txt(code, style, Fast.colors.foreground)
   }
-  Txt(ConnectWords.remaining((remaining + 999) / 1000), Fast.type.label, Fast.colors.foregroundMuted)
-  actions(remaining > 0)
+  Countdown(remaining)
+  actions(valid)
+}
+
+@Composable
+private fun Countdown(remaining: LongState) {
+  Txt(ConnectWords.remaining((remaining.longValue + 999) / 1000), Fast.type.label, Fast.colors.foregroundMuted)
 }

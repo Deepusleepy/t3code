@@ -33,7 +33,9 @@ internal class FakeCloudTransport : CloudHttp {
   var hostRequest = false
   var discoveryFails = false
   var restoreFails = false
-  val expires = Instant.now().plusSeconds(300).toString()
+  var intercept: suspend (String) -> CloudResponse? = { null }
+  var now = System.currentTimeMillis()
+  private val expires get() = Instant.ofEpochMilli(now + 300_000).toString()
 
   private fun request(status: String) =
     """{"requestId":"hr_aaaaaaaaaaaaaaaa","environmentId":"linux","status":"$status","environmentPublicKey":"dGVzdA==","hostKeyThumbprint":"$fingerprint","reported":{"hostName":"Linux"},"expiresAt":"$expires"}"""
@@ -45,6 +47,7 @@ internal class FakeCloudTransport : CloudHttp {
     check(Looper.myLooper() != Looper.getMainLooper())
     calls.add(request)
     val url = request.url.substringBefore('?')
+    intercept(url)?.let { return it }
     val factors = if (password) """{"strategy":"password"},$email""" else email
     val challenge = """{"response":{"id":"attempt","status":"needs_first_factor","supported_first_factors":[$factors]}}"""
     return when {
@@ -64,7 +67,7 @@ internal class FakeCloudTransport : CloudHttp {
         else -> fail(422, "form_code_incorrect")
       }
       url.endsWith("/tokens/t3-relay") -> {
-        val claims = """{"iss":"$CLERK_ORIGIN","sub":"user","exp":${Instant.now().epochSecond + 3600},"aud":"t3-code-relay"}"""
+        val claims = """{"iss":"$CLERK_ORIGIN","sub":"user","exp":${now / 1000 + 3600},"aud":"t3-code-relay"}"""
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(claims.toByteArray())
         ok("""{"response":{"jwt":"h.$payload.s"}}""")
       }

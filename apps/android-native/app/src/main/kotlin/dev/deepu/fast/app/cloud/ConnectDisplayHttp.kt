@@ -11,8 +11,8 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal class ConnectDisplayHttp(private val transport: CloudHttp) : CloudHttp {
-  private var emails = emptyMap<CloudAccount, String>()
-  var published = emptyMap<EnvironmentId, String>()
+  @Volatile private var emails = emptyMap<CloudAccount, String>()
+  @Volatile var published = emptyMap<EnvironmentId, String>()
     private set
 
   fun email(account: CloudAccount) = emails[account]

@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -43,11 +44,13 @@ import dev.deepu.fast.app.ui.Txt
 
 @Composable
 internal fun ConnectSignInSheet(controller: ConnectController) {
-  val form = controller.login
-  FastSheet(form != null, controller::dismissLogin) {
-    if (form == null) return@FastSheet
+  val active = controller.login
+  FastSheet(active != null, controller::dismissLogin) {
+    var lastForm by remember { mutableStateOf(active) }
+    if (active != null) SideEffect { lastForm = active }
+    val form = active ?: lastForm ?: return@FastSheet
     val factor = form.factor
-    val enabled = !controller.busy && !controller.limited
+    val enabled = controller.login != null && !controller.busy && !controller.limited
     Column(
       Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -65,7 +68,7 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
       if (form.email.isEmpty() || factor != null) {
         key(form) { LoginField(factor, controller) }
       } else {
-        controller.error?.let { InlineError(it) }
+        if (active != null) controller.error?.let { InlineError(it) }
       }
       for (choice in form.choices) {
         if (choice != factor || choice == Factor.Email) {
@@ -78,9 +81,9 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
         }
       }
       if (form.email.isNotEmpty()) {
-        FastButton("Change email", ButtonTone.Secondary, controller::editEmail, Modifier.fillMaxWidth(), !controller.busy)
+        FastButton("Change email", ButtonTone.Secondary, controller::editEmail, Modifier.fillMaxWidth(), active != null && !controller.busy)
       }
-      FastButton("Cancel", ButtonTone.Secondary, controller::dismissLogin, Modifier.fillMaxWidth(), !controller.busy)
+      FastButton("Cancel", ButtonTone.Secondary, controller::dismissLogin, Modifier.fillMaxWidth(), active != null)
     }
   }
 }
@@ -91,7 +94,7 @@ private fun LoginField(factor: Factor?, controller: ConnectController) {
   val focus = remember { FocusRequester() }
   var value by remember { mutableStateOf("") }
   var validation by remember { mutableStateOf<String?>(null) }
-  val enabled = !controller.busy && !controller.limited
+  val enabled = controller.login != null && !controller.busy && !controller.limited
   val keyboard = when (factor) {
     null -> KeyboardType.Email
     Factor.Password -> KeyboardType.Password
@@ -128,7 +131,7 @@ private fun LoginField(factor: Factor?, controller: ConnectController) {
     decorationBox = { field -> Box(Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) { field() } },
   )
   LaunchedEffect(focus) { focus.requestFocus() }
-  (validation ?: controller.error)?.let { InlineError(it) }
+  if (controller.login != null) (validation ?: controller.error)?.let { InlineError(it) }
   FastButton(if (factor == null) "Continue" else "Verify", ButtonTone.Primary, ::submit, Modifier.fillMaxWidth(), enabled)
 }
 

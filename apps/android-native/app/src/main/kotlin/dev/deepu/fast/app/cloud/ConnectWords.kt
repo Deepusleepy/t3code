@@ -16,6 +16,7 @@ internal object ConnectWords {
   const val title = "T3 Connect"
   const val unsupported = "This account requires a sign-in method that isn’t available here."
   const val expired = "Code expired"
+  const val rateLimit = "Too many attempts. Wait before trying again."
   const val retry = "Try again"
 
   fun remaining(seconds: Long) = if (seconds <= 0) expired
@@ -26,7 +27,6 @@ internal object ConnectWords {
     is RelayUnavailable -> "T3 Connect is temporarily unavailable. Try again later."
     is HostMismatch -> "This host’s identity or protocol changed. Check the host before reconnecting."
     is CloudFailure -> when {
-      error.status == 429 -> "Too many attempts. Wait before trying again."
       error.code == "form_password_incorrect" -> "Incorrect password. Try again."
       error.code == "form_identifier_not_found" -> "No account found for this email."
       error.code == "verification_expired" -> "This code expired. Request a new one."
