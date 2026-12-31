@@ -6,6 +6,8 @@ import dev.deepu.fast.core.present.*
 import kotlin.random.Random
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 data class AdminHost(
   val machine: AdminMachine,
@@ -22,7 +24,18 @@ data class AdminHost(
   val editable get() = machine.settingsWrite && machine.online && !busy && defaults != null
 }
 
-data class CheckoutFailure(val owner: Owner, val path: String, val reason: String)
+class CheckoutFailure internal constructor(internal val edit: Edit, val reason: String) {
+  val owner get() = edit.owner
+  val path get() = edit.project.workspacePath.orEmpty()
+  val canRetry get() = edit.change != ProjectChange.Remove
+}
+
+private fun List<ProjectCheckout>.withoutScratch(scratch: String?): List<ProjectCheckout> {
+  val root = scratch?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+  val unix = root.trimEnd('/').ifEmpty { "/" }
+  val windows = root.replace('\\', '/').trimEnd('/')
+  return filterNot { it.workspacePath.equals(if (it.windows) windows else unix, ignoreCase = it.windows) }
+}
 
 data class ProjectAdminState(
   val hosts: List<AdminHost> = emptyList(),
@@ -36,11 +49,10 @@ data class ProjectAdminState(
 
 enum class AdminPage { Projects, SourceControl }
 
-private data class Edit(
+internal data class Edit(
   val owner: Owner,
   val project: ProjectCheckout,
   val change: ProjectChange,
-  val sequence: Long?,
   val command: String = Random.nextBytes(16).toHexString(),
 )
 
@@ -60,48 +72,62 @@ class ProjectAdminStore(
   private var visit: Job? = null
   private var page = AdminPage.Projects
   private val work = mutableMapOf<Owner, Job>()
-  private var failed = emptyList<Edit>()
+  private val pendingRefresh = mutableSetOf<Owner>()
 
-  fun open(page: AdminPage) {
-    exit()
+  fun open(page: AdminPage): Job {
+    visit?.let(::exit)
     this.page = page
     val lifetime = SupervisorJob(scope.coroutineContext[Job])
     visit = lifetime
     scope.launch(lifetime) {
       client.machines.collect { machines ->
-        val old = state.value.hosts.associateBy { it.machine.owner }
-        val owners = machines.map { it.owner }.toSet()
-        for (owner in old.keys - owners) work.remove(owner)?.cancel()
-        failed = failed.filter { it.owner in owners }
-        val hosts = machines.map { machine ->
-          val previous = old[machine.owner]
-          if (!machine.online) work.remove(machine.owner)?.cancel()
-          when {
-            previous == null -> AdminHost(machine, if (page == AdminPage.Projects) client.cached(machine) else emptyList())
-            !machine.online -> previous.copy(machine = machine, busy = false, prompt = null)
-            else -> previous.copy(machine = machine)
+        val online = machines.filter { it.online }.mapTo(mutableSetOf()) { it.owner }
+        val connected = online.filter { host(it)?.machine?.online != true }
+        pendingRefresh.retainAll(online)
+        for (owner in work.keys - online) work.remove(owner)?.cancel()
+        model.update { current ->
+          val previous = current.hosts.associateBy { it.machine.owner }
+          val hosts = machines.map { machine ->
+            val host = previous[machine.owner]
+            if (host == null) {
+              val cached = if (page == AdminPage.Projects) client.cached(machine) else emptyList()
+              AdminHost(machine, cached.withoutScratch(machine.scratch))
+            } else {
+              val scratch = machine.scratch ?: host.machine.scratch
+              host.copy(
+                machine = machine.copy(scratch = scratch),
+                projects = if (scratch == host.machine.scratch) host.projects else host.projects.withoutScratch(scratch),
+                busy = machine.online && host.busy,
+                prompt = host.prompt?.takeIf { machine.online },
+              )
+            }
           }
+          current.copy(hosts = hosts, failures = current.failures.filter { it.edit.existsOn(hosts) })
         }
-        model.value = state.value.copy(hosts = hosts, failures = state.value.failures.filter { it.owner in owners })
-        hosts.filter { it.machine.online && old[it.machine.owner]?.machine?.online != true }.forEach {
-          refresh(it.machine.owner)
-        }
+        connected.forEach(::refresh)
       }
     }
+    return lifetime
   }
 
-  fun exit() {
-    visit?.cancel()
+  fun exit(token: Job) {
+    if (visit !== token) return
     visit = null
+    token.cancel()
     work.clear()
-    failed = emptyList()
-    model.value = ProjectAdminState()
+    pendingRefresh.clear()
+    model.update { ProjectAdminState() }
   }
+
+  private fun Edit.existsOn(hosts: List<AdminHost>) =
+    hosts.any { it.machine.owner == owner && it.projects.any { row -> row.ref == project.ref } }
 
   private fun host(owner: Owner) = state.value.hosts.find { it.machine.owner == owner }
 
   private fun update(owner: Owner, edit: (AdminHost) -> AdminHost) {
-    model.value = state.value.copy(hosts = state.value.hosts.map { if (it.machine.owner == owner) edit(it) else it })
+    model.update { current ->
+      current.copy(hosts = current.hosts.map { if (it.machine.owner == owner) edit(it) else it })
+    }
   }
 
   private fun run(owner: Owner, action: suspend (AdminMachine) -> Unit) {
@@ -133,13 +159,23 @@ class ProjectAdminStore(
     return response
   }
 
-  fun refresh(owner: Owner) = run(owner) { machine ->
-    if (page == AdminPage.Projects) {
-      val json = call(owner, "orchestration.getArchivedShellSnapshot")
-      val snapshot = withContext(decode) { readProjects(json, owner.env, machine.scratch) }
-      update(owner) { it.copy(projects = snapshot.projects, sequence = snapshot.sequence) }
+  fun refresh(owner: Owner) {
+    if (state.value.changing) {
+      pendingRefresh.add(owner)
+      return
     }
-    loadSettings(owner)
+    run(owner) { machine ->
+      if (page == AdminPage.Projects) {
+        val json = call(owner, "orchestration.getArchivedShellSnapshot")
+        val snapshot = withContext(decode) { readProjects(json, owner.env, machine.scratch) }
+        update(owner) {
+          val projects = if (machine.scratch == it.machine.scratch) snapshot.projects
+            else snapshot.projects.withoutScratch(it.machine.scratch)
+          it.copy(projects = projects, sequence = snapshot.sequence)
+        }
+      }
+      loadSettings(owner)
+    }
   }
 
   private suspend fun settings(owner: Owner): Fields {
@@ -151,8 +187,10 @@ class ProjectAdminStore(
     val fields = updated ?: settings(owner)
     val defaults = withContext(decode) {
       val overrides = if (page == AdminPage.SourceControl) emptyMap() else fields.child("projectSettingsOverrides")
-      fields.defaults() to overrides.entries.associate { (id, entry) ->
-        ProjectId(id) to fields.defaults(entry.fields())
+      fields.defaults() to buildMap {
+        for ((id, entry) in overrides) {
+          if (entry != "null") put(ProjectId(id), fields.defaults(entry.fields()))
+        }
       }
     }
     update(owner) { it.copy(defaults = defaults.first, overrides = defaults.second) }
@@ -168,50 +206,68 @@ class ProjectAdminStore(
     val current = state.value
     val edits = current.projects.filter { it.ref in members }.map {
       val host = current.host(it.ref)
-      Edit(host.machine.owner, it, change, host.sequence)
+      if (change == ProjectChange.Remove && host.sequence == null) return
+      Edit(host.machine.owner, it, change)
     }
     if (edits.size == members.size) applyEdits(edits)
   }
 
-  fun retryFailed() = applyEdits(failed)
+  fun retryFailed() = applyEdits(state.value.failures.filter { it.canRetry }.map { it.edit })
 
   private fun applyEdits(edits: List<Edit>) {
     val lifetime = visit ?: return
     if (edits.isEmpty() || state.value.changing || edits.any { host(it.owner)?.busy == true }) return
-    model.value = state.value.copy(failures = emptyList(), changing = true)
-    scope.launch(lifetime) {
-      val errors = edits.groupBy { it.owner }.map { (owner, batch) ->
-        async {
-          batch.mapNotNull { edit ->
-            try {
-              val host = host(owner) ?: return@mapNotNull null
-              if (!host.machine.online) throw AdminFailure("Offline")
-              if (!host.machine.operate) throw AdminFailure("Permission required")
-              val project = edit.project
-              if (host.projects.none { it.ref == project.ref }) throw AdminFailure("Checkout changed")
-              val payload = edit.change.payload(project.ref.projectId, edit.command, edit.sequence)
-              val response = call(owner, "projects.mutate", payload)
-              val result = readCheckout(response, owner.env, host.machine.scratch)
-              require(result.ref == project.ref)
-              update(owner) { current ->
-                current.copy(projects = current.projects.mapNotNull {
-                  when {
-                    it.ref != project.ref -> it
-                    edit.change == ProjectChange.Remove -> null
-                    else -> result.copy(canonicalKey = result.canonicalKey ?: project.canonicalKey)
-                  }
-                })
-              }
-              null
-            } catch (e: Exception) {
-              edit to CheckoutFailure(owner, edit.project.workspacePath.orEmpty(), e.description())
-            }
-          }
+    scope.launch(lifetime, start = CoroutineStart.UNDISPATCHED) {
+      try {
+        model.update { it.copy(changing = true) }
+        val limit = Semaphore(4)
+        val errors = coroutineScope {
+          edits.groupBy { it.owner }.values.map { batch ->
+            async { limit.withPermit { batch.mapNotNull { applyEdit(it) } } }
+          }.awaitAll().flatten()
         }
-      }.awaitAll().flatten().filter { host(it.first.owner) != null }
-      ensureActive()
-      failed = errors.map { it.first }
-      model.value = state.value.copy(changing = false, failures = errors.map { it.second })
+        ensureActive()
+        model.update { current ->
+          val remaining = current.failures.filterNot { failure ->
+            edits.any { it.project.ref == failure.edit.project.ref && it.change::class == failure.edit.change::class }
+          }
+          current.copy(failures = (remaining + errors).filter { it.edit.existsOn(current.hosts) })
+        }
+      } finally {
+        if (visit === lifetime) {
+          model.update { it.copy(changing = false) }
+          val pending = pendingRefresh.toList()
+          pendingRefresh.clear()
+          pending.forEach(::refresh)
+        }
+      }
+    }
+  }
+
+  private suspend fun applyEdit(edit: Edit): CheckoutFailure? {
+    val (owner, project, change, command) = edit
+    val host = host(owner) ?: return null
+    return try {
+      if (!host.machine.online) throw AdminFailure("Offline")
+      if (!host.machine.operate) throw AdminFailure("Permission required")
+      if (host.projects.none { it.ref == project.ref }) throw AdminFailure("Checkout changed")
+      val payload = change.payload(project.ref.projectId, command)
+      val response = call(owner, "projects.mutate", payload)
+      val scratch = host(owner)?.machine?.scratch
+      val result = withContext(decode) { readCheckout(response, owner.env, scratch) }
+      require(result.ref == project.ref)
+      update(owner) { current ->
+        current.copy(projects = current.projects.mapNotNull {
+          when {
+            it.ref != project.ref -> it
+            change == ProjectChange.Remove || result.isScratch -> null
+            else -> result.copy(canonicalKey = result.canonicalKey ?: it.canonicalKey)
+          }
+        })
+      }
+      null
+    } catch (e: Exception) {
+      CheckoutFailure(edit, e.description())
     }
   }
 

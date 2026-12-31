@@ -24,7 +24,7 @@ fun SourceControlScreen(store: ProjectAdminStore, onBack: () -> Unit) {
   var defaults by remember(store) { mutableStateOf<Owner?>(null) }
   var disconnect by remember(store) { mutableStateOf<Disconnect?>(null) }
   AdminList("Source control", state, store, onBack) {
-    items(state.hosts, key = { it.machine.owner.env.value }) { host ->
+    items(state.hosts, key = { it.machine.owner.env.value }, contentType = { "machine" }) { host ->
       val owner = host.machine.owner
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Txt(host.machine.label, Fast.type.headlineBold, Fast.colors.foreground)
@@ -96,7 +96,10 @@ private fun DeviceSignIn(prompt: DevicePrompt, cancel: () -> Unit) {
         copyToClipboard(context, prompt.code, sensitive = true)
         failed = runCatching { browser.openUri(prompt.verificationUri) }.isFailure
       })
-      if (failed) Txt("Open the address above in a browser.", Fast.type.footnote, Fast.colors.foreground)
+      if (failed) {
+        Txt("Open the address above in a browser.", Fast.type.footnote, Fast.colors.foreground)
+        SheetButton("Copy sign-in link", { copyToClipboard(context, prompt.verificationUri) }, ButtonTone.Secondary)
+      }
       SheetButton("Cancel sign-in", cancel, ButtonTone.Secondary)
     }
   }

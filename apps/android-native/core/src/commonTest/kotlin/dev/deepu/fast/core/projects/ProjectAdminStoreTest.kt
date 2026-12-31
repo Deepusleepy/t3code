@@ -18,6 +18,7 @@ class ProjectAdminStoreTest {
   private val hosts = listOf(laptop, desktop).map { AdminMachine(it, it.env.value, true, true, true) }
   private val calls = mutableListOf<Triple<Owner, String, String>>()
   private var failed: Owner? = null
+  private var mutation: CompletableDeferred<Unit>? = null
   private var signIn = CompletableDeferred<Unit>()
   private val machineList = MutableStateFlow(hosts)
   private val project = """{"id":"garden","workspaceRoot":"/garden","title":"Garden","repositoryIdentity":{"canonicalKey":"garden/repo"}}"""
@@ -36,6 +37,7 @@ class ProjectAdminStoreTest {
       return when (method) {
         "orchestration.getArchivedShellSnapshot" -> """{"projects":[$project],"snapshotSequence":89,"threads":[]}"""
         "projects.mutate" -> {
+          mutation?.await()
           if (owner == failed) throw AdminFailure("Declined")
           val row = project.fields().toMutableMap()
           fields["title"]?.let { row["title"] = it.toString() }
@@ -90,7 +92,7 @@ class ProjectAdminStoreTest {
     assertTrue(calls.none { it.second == "server.discoverSourceControl" })
   }
 
-  @Test fun archivePreservesHistoryAndRemovalIsBoundToConfirmedSnapshot() = runTest {
+  @Test fun archivePreservesHistoryAndRemovalUsesOnlyDeleteContractFields() = runTest {
     val store = store()
     fun change(change: ProjectChange) {
       store.change(store.state.value.groups.single().members, change)
@@ -108,10 +110,99 @@ class ProjectAdminStoreTest {
     assertEquals(1, store.state.value.projects.size)
     val deletion = calls.last().third.fields()
     assertEquals("project.delete", deletion.text("type"))
-    assertEquals("89", deletion["snapshotSequence"])
-    assertEquals("[]", deletion["expectedThreadIds"])
+    assertEquals(setOf("commandId", "projectId", "type", "force"), deletion.keys)
+    assertEquals("true", deletion["force"])
     change(ProjectChange.Remove)
     assertTrue(store.state.value.groups.isEmpty())
+  }
+
+  @Test fun failedRemovalRequiresANewConfirmation() = runTest {
+    val store = store()
+    val checkout = setOf(store.state.value.projects.first().ref)
+    failed = laptop
+    store.change(checkout, ProjectChange.Remove)
+    runCurrent()
+    assertEquals(laptop, store.state.value.failures.single().owner)
+    failed = null
+    store.retryFailed()
+    runCurrent()
+    assertEquals(1, calls.count { it.second == "projects.mutate" })
+    store.change(checkout, ProjectChange.Remove)
+    runCurrent()
+    assertTrue(store.state.value.failures.isEmpty())
+    assertNotEquals(calls.filter { it.second == "projects.mutate" }.first().third, calls.last().third)
+  }
+
+  @Test fun lateScratchRootRevokesAnAlreadyVisibleCheckout() = runTest {
+    val store = store()
+    val ref = store.state.value.projects.first().ref
+    machineList.value = listOf(hosts.first().copy(scratch = "/garden/"), hosts.last())
+    runCurrent()
+    store.change(setOf(ref), ProjectChange.Remove)
+    runCurrent()
+    assertTrue(calls.none { it.second == "projects.mutate" })
+    assertEquals(desktop.env, store.state.value.projects.single().ref.environmentId)
+  }
+
+  @Test fun pinningDoesNotDiscardAFailedRename() = runTest {
+    val store = store()
+    val members = store.state.value.groups.single().members
+    failed = desktop
+    store.change(members, ProjectChange.Rename("Bloom"))
+    runCurrent()
+    val rename = calls.last()
+    failed = null
+    store.change(members, ProjectChange.Pin(true))
+    runCurrent()
+    assertEquals(desktop, store.state.value.failures.single().owner)
+    store.retryFailed()
+    runCurrent()
+    assertEquals(rename, calls.last())
+    assertTrue(store.state.value.failures.isEmpty())
+  }
+
+  @Test fun reconnectRefreshesAfterAnInFlightMutation() = runTest {
+    val store = store()
+    mutation = CompletableDeferred()
+    store.change(setOf(store.state.value.projects.first().ref), ProjectChange.Pin(true))
+    runCurrent()
+    machineList.value = listOf(hosts.first(), hosts.last().copy(online = false))
+    runCurrent()
+    machineList.value = hosts
+    runCurrent()
+    fun reads() = calls.filter { it.first == desktop }.map { it.second }
+    val refresh = listOf("orchestration.getArchivedShellSnapshot", "server.getSettings")
+    assertEquals(refresh, reads())
+    mutation!!.complete(Unit)
+    runCurrent()
+    assertEquals(refresh + refresh, reads())
+    assertFalse(store.state.value.changing)
+  }
+
+  @Test fun atMostFourMachinesMutateAtOnce() = runTest {
+    machineList.value = List(7) { hosts.first().copy(owner = Owner(EnvironmentId("host$it"), 1)) }
+    val store = store()
+    mutation = CompletableDeferred()
+    store.change(store.state.value.groups.single().members, ProjectChange.Pin(true))
+    runCurrent()
+    assertEquals(4, calls.count { it.second == "projects.mutate" })
+    mutation!!.complete(Unit)
+    runCurrent()
+    assertEquals(7, calls.count { it.second == "projects.mutate" })
+    assertTrue(store.state.value.projects.all { it.pinned })
+  }
+
+  @Test fun removedOverridesCanBeReadAndRecreated() = runTest {
+    settings = """{"projectSettingsOverrides":{"garden":null,"other":{"defaultRuntimeMode":"auto"}}}"""
+    val store = store()
+    fun host() = store.state.value.hosts.first()
+    assertEquals(setOf(ProjectId("other")), host().overrides.keys)
+    val before = assertNotNull(host().defaultsFor(id))
+    val after = before.copy(permission = PermissionMode.Ask)
+    store.save(laptop, id, before, after)
+    runCurrent()
+    assertEquals(after, host().defaultsFor(id))
+    assertTrue("""{"sourceControlHosts":null}""".fields().child("sourceControlHosts").isEmpty())
   }
 
   @Test fun replacingTheGrantInvalidatesFailedWork() = runTest {
@@ -149,10 +240,14 @@ class ProjectAdminStoreTest {
   }
 
   @Test fun leavingCancelsSignInAndStopsDemand() = runTest {
-    val store = store(AdminPage.SourceControl)
+    val store = ProjectAdminStore(backgroundScope, client, StandardTestDispatcher(testScheduler))
+    val previous = store.open(AdminPage.Projects)
+    val token = store.open(AdminPage.SourceControl)
+    store.exit(previous)
+    runCurrent()
     store.signIn(laptop, github)
     runCurrent()
-    store.exit()
+    store.exit(token)
     runCurrent()
     assertEquals("sourceControl.signInCancel", calls.last().second)
     val count = calls.size

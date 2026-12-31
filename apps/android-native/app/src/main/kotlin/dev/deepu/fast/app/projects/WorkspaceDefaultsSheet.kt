@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.projects
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -29,6 +30,7 @@ fun WorkspaceDefaultsSheet(
   host: AdminHost,
   project: ProjectId?,
   onDismiss: () -> Unit,
+  onBack: () -> Unit = onDismiss,
   onSave: (WorkspaceDefaults, WorkspaceDefaults?) -> Unit,
 ) {
   val initial = remember(host.machine.owner, project) { host.defaultsFor(project) } ?: return
@@ -65,6 +67,7 @@ fun WorkspaceDefaultsSheet(
   }
 
   ActionSheet("Workspace defaults", onDismiss) {
+    BackHandler(onBack = onBack)
     Txt(label, Fast.type.footnote, Fast.colors.foregroundMuted)
     GroupedCard {
       GroupedRow("Default model", subtitle = draft.model.description(), onClick = { choice = Choice.Model })
@@ -119,7 +122,7 @@ private fun ModelChoices(models: List<ModelSelection>, current: ModelSelection?,
   TextEntry("Provider instance", provider) { provider = it }
   TextEntry("Model ID", name) { name = it }
   SheetButton("Use model", { select(ModelSelection(provider.trim(), name.trim())) },
-    enabled = provider.trim().matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")) && name.isNotBlank())
+    enabled = validModel(provider.trim(), name))
   GroupedCard {
     GroupedRow("None", onClick = { select(null) })
     models.asSequence().filter {

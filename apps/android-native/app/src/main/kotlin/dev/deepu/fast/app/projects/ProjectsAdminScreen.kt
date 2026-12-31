@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.projects
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -26,8 +27,8 @@ import dev.deepu.fast.core.projects.*
 @Composable
 internal fun ProjectAdminStore.visit(page: AdminPage): ProjectAdminState {
   DisposableEffect(this, page) {
-    open(page)
-    onDispose { exit() }
+    val token = open(page)
+    onDispose { exit(token) }
   }
   return state.collectAsState().value
 }
@@ -50,7 +51,7 @@ internal fun AdminList(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      if (state.hosts.isEmpty()) item("empty") { EmptyState("No machines", "Pair a machine to manage it here.") }
+      if (state.hosts.isEmpty()) item("empty", contentType = "empty") { EmptyState("No machines", "Pair a machine to manage it here.") }
       content()
     }
   }
@@ -93,40 +94,47 @@ internal fun TextEntry(label: String, value: String, change: (String) -> Unit) {
 @Composable
 fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
   val state = store.visit(AdminPage.Projects)
-  var selected by remember(store) { mutableStateOf<LogicalProjectScope?>(null) }
+  var selected by remember(store) { mutableStateOf<String?>(null) }
   var checkout by remember(store) { mutableStateOf<ProjectRef?>(null) }
   val rows = remember(state.projects) { state.projects.associateBy { it.ref } }
   AdminList("Projects", state, store, onBack) {
-    items(state.hosts.filter { it.error != null || !it.machine.online }, key = { "issue:" + it.machine.owner.env.value }) {
+    items(
+      state.hosts.filter { it.error != null || !it.machine.online },
+      key = { "issue:" + it.machine.owner.env.value },
+      contentType = { "issue" },
+    ) {
       GroupedCard { GroupedRow(it.machine.label, subtitle = if (it.machine.online) it.error else "Offline") }
     }
-    if (state.failures.isNotEmpty()) item("retry") {
+    if (state.failures.isNotEmpty()) item("retry", contentType = "retry") {
       GroupedCard {
         for (failure in state.failures) {
           val label = state.hosts.find { it.machine.owner == failure.owner }?.machine?.label ?: continue
-          GroupedRow(label, subtitle = failure.path + " · " + failure.reason)
+          val hint = if (failure.canRetry) "" else " · Open the project to confirm removal again."
+          GroupedRow(label, subtitle = failure.path + " · " + failure.reason + hint)
         }
-        GroupedDivider()
-        GroupedRow("Retry failed", onClick = store::retryFailed)
+        if (state.failures.any { it.canRetry }) {
+          GroupedDivider()
+          GroupedRow("Retry failed edits", onClick = store::retryFailed)
+        }
       }
     }
-    if (state.hosts.isNotEmpty() && state.groups.isEmpty()) item("none") {
+    if (state.hosts.isNotEmpty() && state.groups.isEmpty()) item("none", contentType = "none") {
       if (state.hosts.any { it.busy }) Txt("Loading projects…", Fast.type.body, Fast.colors.foreground)
       else EmptyState("No projects", "Projects on your paired machines appear here.")
     }
     for (archived in listOf(false, true)) {
       val groups = state.groups.filter { it.hasNonArchived != archived }
       if (groups.isEmpty()) continue
-      item("heading:$archived") {
+      item("heading:$archived", contentType = "heading") {
         Txt(if (archived) "Archived projects" else "Active projects", Fast.type.headlineBold, Fast.colors.foreground)
       }
-      items(groups, key = { "project:" + it.key }) { group ->
+      items(groups, key = { "project:" + it.key }, contentType = { "project" }) { group ->
         GroupedCard {
           GroupedRow(
             group.title,
             leading = { Icon(when { archived -> Glyphs.Archive; group.pinned -> Glyphs.Pin; else -> Glyphs.Folder }, Fast.colors.primaryText, 21.dp) },
             value = if (group.pinned) "Pinned" else null,
-            onClick = { selected = group; checkout = null },
+            onClick = { selected = group.key; checkout = null },
           )
           group.members.forEach { ref ->
             val member = rows.getValue(ref)
@@ -138,18 +146,22 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
               else -> ""
             }
             GroupedRow(machine.label + status, subtitle = member.workspacePath,
-              onClick = { selected = group; checkout = ref })
+              onClick = { selected = group.key; checkout = ref })
           }
         }
       }
     }
   }
-  val group = selected ?: return
-  if (!rows.keys.containsAll(group.members)) return
-  val single = checkout?.let { rows[it] }
-  val targets = single?.let { setOf(it.ref) } ?: group.members
-  key(group, single?.ref, targets.map { state.host(it).machine.owner to state.host(it).sequence }) {
-    ProjectSheet(group, single, targets, state, store) { selected = null }
+  val groupKey = selected ?: return
+  val group = state.groups.find { it.key == groupKey }
+  val ref = checkout
+  if (group == null || ref != null && ref !in group.members) {
+    SideEffect { selected = null }
+    return
+  }
+  val targets = if (ref == null) group.members else setOf(ref)
+  key(groupKey, ref) {
+    ProjectSheet(group, ref?.let(rows::getValue), targets, state, store) { selected = null }
   }
 }
 
@@ -165,6 +177,16 @@ private fun ProjectSheet(
   close: () -> Unit,
 ) {
   var panel by remember { mutableStateOf(Panel.Actions) }
+  if (panel == Panel.Remove) {
+    val checkouts = targets.associateWith { ref ->
+      val host = state.host(ref)
+      host.machine.owner to host.sequence
+    }
+    if (remember { checkouts } != checkouts) {
+      SideEffect { panel = Panel.Actions }
+      return
+    }
+  }
   val host = single?.let { state.host(it.ref) }
   val removable = targets.all { ref ->
     val target = state.host(ref)
@@ -179,7 +201,7 @@ private fun ProjectSheet(
     close()
   }
   if (panel == Panel.Defaults && host != null) {
-    WorkspaceDefaultsSheet(host, single.ref.projectId, close) { before, after ->
+    WorkspaceDefaultsSheet(host, single.ref.projectId, close, onBack = { panel = Panel.Actions }) { before, after ->
       store.save(host.machine.owner, single.ref.projectId, before, after)
       close()
     }
@@ -190,6 +212,7 @@ private fun ProjectSheet(
     Panel.Rename -> "Rename project"
     else -> title
   }, close) {
+    BackHandler(enabled = panel != Panel.Actions) { panel = Panel.Actions }
     val summary = if (single == null) targets.joinToString(" · ") { state.host(it).machine.label }
       else host?.machine?.label + " · " + single.workspacePath
     Txt(summary, Fast.type.footnote, Fast.colors.foregroundMuted)

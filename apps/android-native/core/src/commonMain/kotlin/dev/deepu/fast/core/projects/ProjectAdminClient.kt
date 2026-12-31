@@ -7,6 +7,7 @@ import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.newthread.checkout
 import dev.deepu.fast.core.net.ReplyTimeout
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import dev.deepu.fast.core.present.ProjectCheckout
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -75,14 +76,17 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
     fun valid() = engine(owner)?.permissions?.allows(scope) == true && port.sessions.value === session && !session.ended.isCompleted
     if (method == "sourceControl.signInWait") {
       val context = currentCoroutineContext()
-      while (context.isActive && valid()) {
+      while (valid()) {
+        context.ensureActive()
         try {
           val result = session.guardedCall(method, payload, JsonReader::readRaw) { context.isActive && valid() }
+          context.ensureActive()
           if (valid()) return result
         } catch (_: ReplyTimeout) {
           continue
         }
       }
+      context.ensureActive()
       throw AdminFailure("Connection changed")
     }
     val rpc = Rpc<String, String>(method, { input, out -> out.append(input) }, JsonReader::readRaw)

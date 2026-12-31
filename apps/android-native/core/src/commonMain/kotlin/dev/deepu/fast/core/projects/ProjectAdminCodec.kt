@@ -23,7 +23,7 @@ internal fun String.fields(): Fields {
 }
 
 internal fun Fields.json() = entries.joinToString(",", "{", "}") { (k, v) -> quote(k) + ":" + v }
-internal fun Fields.child(key: String) = get(key)?.fields().orEmpty()
+internal fun Fields.child(key: String) = get(key)?.takeUnless { it == "null" }?.fields().orEmpty()
 internal fun Fields.text(key: String) = get(key)?.let { JsonReader(it).readStringOrNull() }
 internal fun Fields.required(key: String) = text(key)?.takeIf { it.isNotBlank() } ?: throw WireFault("Missing $key")
 internal fun Fields.rows(key: String): List<Fields> = buildList {
@@ -73,7 +73,7 @@ sealed interface ProjectChange {
   data object Remove : ProjectChange
 }
 
-internal fun ProjectChange.payload(id: ProjectId, command: String, sequence: Long?): String = buildMap {
+internal fun ProjectChange.payload(id: ProjectId, command: String): String = buildMap {
   put("commandId", quote(command))
   put("projectId", quote(id.value))
   put("type", quote(if (this@payload == ProjectChange.Remove) "project.delete" else "project.update"))
@@ -81,11 +81,7 @@ internal fun ProjectChange.payload(id: ProjectId, command: String, sequence: Lon
     is ProjectChange.Rename -> put("title", quote(change.title.trim().also { require(it.isNotEmpty()) }))
     is ProjectChange.Pin -> put("pinned", change.pinned.toString())
     is ProjectChange.Archive -> put("archived", change.archived.toString())
-    ProjectChange.Remove -> {
-      put("force", "true")
-      put("expectedThreadIds", "[]")
-      put("snapshotSequence", requireNotNull(sequence).also { require(it >= 0) }.toString())
-    }
+    ProjectChange.Remove -> put("force", "true")
   }
 }.json()
 
@@ -106,10 +102,14 @@ data class WorkspaceDefaults(
   init { require(inactiveDays == null || inactiveDays in 1..90) }
 }
 
+private val instancePattern = Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")
+
+fun validModel(instance: String, model: String) = instance.matches(instancePattern) && model.isNotBlank()
+
 private fun ModelSelection?.encoded(): String {
   if (this == null) return "null"
   val instance = requireNotNull(instanceId)
-  require(instance.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")) && model.isNotBlank())
+  require(validModel(instance, model))
   return buildMap {
     put("instanceId", quote(instance))
     put("model", quote(model.trim()))

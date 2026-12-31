@@ -1,9 +1,13 @@
 package dev.deepu.fast.app.projects
 
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -16,7 +20,7 @@ import dev.deepu.fast.core.projects.*
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -38,6 +42,7 @@ class ProjectsAdminScreenTest {
   private var dark by mutableStateOf(false)
   private val stamp = "\"2026-12-01T08:22:00.000Z\""
   private var patch = ""
+  private val writes = mutableListOf<Owner>()
 
   private fun snapshot(machine: String): String {
     val archived = if (machine == "Laptop") """,{"id":"old","title":"Orchard","workspaceRoot":"/work/orchard","archivedAt":$stamp}""" else ""
@@ -46,7 +51,7 @@ class ProjectsAdminScreenTest {
   }
 
   private val client = object : ProjectAdminClient {
-    override val machines = flowOf(listOf("Laptop", "Studio").map {
+    override val machines = MutableStateFlow(listOf("Laptop", "Studio").map {
       AdminMachine(Owner(EnvironmentId(it), 1), it, true, true, true)
     })
     override suspend fun request(owner: Owner, method: String, payload: String): String {
@@ -72,6 +77,7 @@ class ProjectsAdminScreenTest {
           JsonObject(settings + changed).toString()
         }
         "projects.mutate" -> {
+          writes.add(owner)
           val input = Json.parseToJsonElement(payload).jsonObject
           val row = Json.parseToJsonElement(snapshot(owner.env.value)).jsonObject.getValue("projects").jsonArray
             .first { it.jsonObject["id"] == input["projectId"] }.jsonObject.toMutableMap()
@@ -89,7 +95,11 @@ class ProjectsAdminScreenTest {
       val scope = rememberCoroutineScope()
       val store = remember { ProjectAdminStore(scope, client, Dispatchers.Main.immediate) }
       FastThemeProvider(dark) {
-        if (source) SourceControlScreen(store) {} else ProjectsAdminScreen(store) {}
+        if (source) {
+          CompositionLocalProvider(LocalUriHandler provides object : UriHandler {
+            override fun openUri(uri: String) = error("No browser")
+          }) { SourceControlScreen(store) {} }
+        } else ProjectsAdminScreen(store) {}
       }
     }
   }
@@ -150,6 +160,49 @@ class ProjectsAdminScreenTest {
     compose.onNodeWithText("Bloom").assertExists()
   }
 
+  @Test fun renameIncludesMachinesDiscoveredWhileEditing() {
+    val machines = client.machines.value
+    client.machines.value = machines.take(1)
+    show()
+    click("Garden")
+    click("Rename")
+    compose.onNode(hasSetTextAction()).performTextReplacement("Bloom")
+    compose.runOnIdle { client.machines.value = machines }
+    click("Save name")
+    compose.runOnIdle { assertEquals(machines.map { it.owner }, writes) }
+    compose.onNodeWithText("Bloom").assertExists()
+  }
+
+  @Test fun vanishedGroupDoesNotReopenWhenItReturns() {
+    val machines = client.machines.value
+    show()
+    click("Garden")
+    click("Remove project")
+    compose.runOnIdle { client.machines.value = emptyList() }
+    compose.onNodeWithText("No machines").assertExists()
+    compose.runOnIdle { client.machines.value = machines }
+    compose.onNodeWithText("Garden").assertExists()
+    compose.onNode(isDialog()).assertDoesNotExist()
+  }
+
+  @Test fun nestedPanelsReturnToActions() {
+    fun back() = compose.runOnIdle {
+      (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+    }
+    show()
+    click("Studio")
+    click("Workspace defaults")
+    back()
+    click("Remove checkout")
+    back()
+    sheet("Remove checkout").assertExists()
+    back()
+    click("Garden")
+    click("Rename")
+    back()
+    sheet("Rename").assertExists()
+  }
+
   @Test fun projectDefaultsUseTheMachineFallbackAndSaveAnOverride() {
     show()
     click("Studio")
@@ -186,6 +239,10 @@ class ProjectsAdminScreenTest {
     compose.onNodeWithText("Sign in").assertHeightIsAtLeast(48.dp).performClick()
     compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("ABC-123"))
     compose.onNodeWithText("ABC-123").assertExists()
+    compose.onNodeWithText("Copy code and open browser").performScrollTo().performClick()
+    compose.onNodeWithText("Copy sign-in link").performScrollTo().performClick()
+    val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)!!
+    assertEquals("https://github.com/login/device", clipboard.primaryClip!!.getItemAt(0).text)
     compose.onNodeWithText("Cancel sign-in").performScrollTo().performClick()
     compose.onNodeWithText("ABC-123").assertDoesNotExist()
   }

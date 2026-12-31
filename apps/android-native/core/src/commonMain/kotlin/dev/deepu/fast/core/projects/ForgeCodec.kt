@@ -3,9 +3,11 @@ package dev.deepu.fast.core.projects
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter
 
+private val providerPattern = Regex("[a-z][a-z0-9-]{0,63}")
+
 data class ForgeKey(val provider: String, val host: String) {
   internal fun payload(): String {
-    require(provider.matches(Regex("[a-z][a-z0-9-]{0,63}")) && host.isNotBlank())
+    require(provider.matches(providerPattern) && host.isNotBlank())
     return JsonWriter.encodeStringMap(mapOf("provider" to provider, "host" to host))
   }
 }
