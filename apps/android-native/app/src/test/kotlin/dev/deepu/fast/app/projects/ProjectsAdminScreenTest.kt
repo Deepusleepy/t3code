@@ -1,0 +1,192 @@
+package dev.deepu.fast.app.projects
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.*
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.projects.*
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ProjectsAdminScreenTest {
+  private val compose = createAndroidComposeRule<ComponentActivity>()
+  private val rig = AppRig(compose)
+  @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
+  private var dark by mutableStateOf(false)
+  private val stamp = "\"2026-12-01T08:22:00.000Z\""
+  private var patch = ""
+
+  private fun snapshot(machine: String): String {
+    val archived = if (machine == "Laptop") """,{"id":"old","title":"Orchard","workspaceRoot":"/work/orchard","archivedAt":$stamp}""" else ""
+    return """{"snapshotSequence":91,"projects":[{"id":"garden","title":"Garden","workspaceRoot":"/work/garden",
+      "repositoryIdentity":{"canonicalKey":"team/garden"},"pinnedAt":$stamp}$archived],"threads":[]}"""
+  }
+
+  private val client = object : ProjectAdminClient {
+    override val machines = flowOf(listOf("Laptop", "Studio").map {
+      AdminMachine(Owner(EnvironmentId(it), 1), it, true, true, true)
+    })
+    override suspend fun request(owner: Owner, method: String, payload: String): String {
+      val laptop = owner.env.value == "Laptop"
+      val saved = if (laptop) "saved" else ""
+      val status = if (laptop) "authenticated" else "unauthenticated"
+      return when (method) {
+        "orchestration.getArchivedShellSnapshot" -> snapshot(owner.env.value)
+        "server.getSettings" -> """{"defaultModelSelection":{"instanceId":"codex","model":"small"},
+          "defaultRuntimeMode":"approval-required","defaultThreadEnvMode":"worktree",
+          "sourceControlHosts":{"github":{"signIns":{"github.com":"$saved"}}}}"""
+        "server.discoverSourceControl" -> """{"sourceControlProviders":[{"label":"GitHub","kind":"github",
+          "status":"available","appSignIn":true,"auth":{"status":"$status",
+          "account":{"_tag":"Some","value":"garden-team"}}},{"label":"GitLab","kind":"gitlab","status":"available",
+          "auth":{"status":"authenticated","accounts":[{"host":"gitlab.com","account":"team","authenticated":true}]}}]}"""
+        "sourceControl.signInStart" -> """{"userCode":"ABC-123","verificationUri":"https://github.com/login/device","expiresAt":1900000000000}"""
+        "sourceControl.signInWait" -> awaitCancellation()
+        "sourceControl.signInCancel" -> "null"
+        "server.updateSettings" -> {
+          patch = payload
+          val settings = Json.parseToJsonElement(request(owner, "server.getSettings", "{}")).jsonObject
+          val changed = Json.parseToJsonElement(payload).jsonObject.getValue("patch").jsonObject
+          JsonObject(settings + changed).toString()
+        }
+        "projects.mutate" -> {
+          val input = Json.parseToJsonElement(payload).jsonObject
+          val row = Json.parseToJsonElement(snapshot(owner.env.value)).jsonObject.getValue("projects").jsonArray
+            .first { it.jsonObject["id"] == input["projectId"] }.jsonObject.toMutableMap()
+          input["title"]?.let { row["title"] = it }
+          input["archived"]?.let { row["archivedAt"] = if (it.jsonPrimitive.boolean) Json.parseToJsonElement(stamp) else JsonNull }
+          JsonObject(row).toString()
+        }
+        else -> error(method)
+      }
+    }
+  }
+
+  private fun show(source: Boolean = false) {
+    compose.setContent {
+      val scope = rememberCoroutineScope()
+      val store = remember { ProjectAdminStore(scope, client, Dispatchers.Main.immediate) }
+      FastThemeProvider(dark) {
+        if (source) SourceControlScreen(store) {} else ProjectsAdminScreen(store) {}
+      }
+    }
+  }
+
+  private fun click(text: String) = compose.onNodeWithText(text).performClick()
+  private fun sheet(text: String) = compose.onNode(hasText(text) and hasAnyAncestor(isDialog()))
+  private fun capture(name: String, dialog: Boolean = false) {
+    val folder = System.getenv("PROJECT_SHOTS") ?: return
+    for (night in listOf(false, true)) {
+      compose.runOnIdle { dark = night }
+      compose.mainClock.advanceTimeBy(320)
+      compose.runOnIdle {
+        val view = compose.activity.window.decorView
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        view.draw(canvas)
+        if (dialog) ShadowDialog.getLatestDialog().window!!.decorView.draw(canvas)
+        val suffix = if (night) "dark" else "light"
+        File(folder, "$name-$suffix.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+      }
+    }
+  }
+
+  @Test fun readsPinnedAndArchivedProjectsThroughThePairedRegistry() {
+    rig.host.onCall("orchestration.getArchivedShellSnapshot") { Reply.Success(Json.parseToJsonElement(snapshot("Laptop"))) }
+    rig.host.onCall("server.getSettings") { Reply.Success(Json.parseToJsonElement("{}")) }
+    rig.pair()
+    compose.setContent {
+      val scope = rememberCoroutineScope()
+      val store = remember { rig.core.projectAdmin(scope) }
+      FastThemeProvider { ProjectsAdminScreen(store) {} }
+    }
+    rig.waitFor("Orchard")
+    compose.onNodeWithText("Pinned").assertExists()
+  }
+
+  @Test fun renameAcrossMachinesAndRestoreArchive() {
+    show()
+    compose.onNodeWithText("Garden").assertHeightIsAtLeast(48.dp)
+    capture("projects")
+    click("Garden")
+    sheet("Unpin").assertExists()
+    capture("actions", true)
+    click("Rename")
+    compose.onNode(hasSetTextAction()).performTextReplacement("Bloom")
+    click("Save name")
+    compose.onNodeWithText("Bloom").assertExists()
+    click("Orchard")
+    click("Unarchive")
+    compose.onNodeWithText("Archived projects").assertDoesNotExist()
+    click("Studio")
+    click("Remove checkout")
+    sheet("Delete conversations and remove").assertHeightIsAtLeast(48.dp).performClick()
+    compose.onNodeWithText("Studio").assertDoesNotExist()
+    click("Bloom")
+    click("Remove project")
+    click("Cancel")
+    compose.onNodeWithText("Bloom").assertExists()
+  }
+
+  @Test fun projectDefaultsUseTheMachineFallbackAndSaveAnOverride() {
+    show()
+    click("Studio")
+    click("Workspace defaults")
+    sheet("From machine · None").assertExists()
+    click("Permissions")
+    click("Auto-accept edits")
+    sheet("Save defaults").performScrollTo().performClick()
+    assertTrue(patch.contains("projectSettingsOverrides"))
+    assertTrue(patch.contains("auto-accept-edits"))
+    assertFalse(patch.contains("fallbackModelSelection"))
+  }
+
+  @Test fun hostDefaultsAndForgeActionsAreScopedToTheSelectedMachine() {
+    show(true)
+    capture("source")
+    compose.onAllNodesWithText("Workspace defaults")[0].performClick()
+    capture("defaults", true)
+    click("Fallback model")
+    compose.onNodeWithContentDescription("Provider instance").performTextReplacement("codex")
+    compose.onNodeWithContentDescription("Model ID").performTextReplacement("other")
+    click("Use model")
+    compose.onNodeWithContentDescription("After a merge").performScrollTo().performClick()
+    sheet("Save defaults").performScrollTo().performClick()
+    assertTrue(patch.contains("fallbackModelSelection"))
+    assertTrue(patch.contains("sidebarAutoSettleOnMerge"))
+    click("Disconnect")
+    click("Confirm disconnect")
+    assertTrue(patch.contains("\"github.com\":\"\""))
+  }
+
+  @Test fun devicePromptCanBeCancelled() {
+    show(true)
+    compose.onNodeWithText("Sign in").assertHeightIsAtLeast(48.dp).performClick()
+    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("ABC-123"))
+    compose.onNodeWithText("ABC-123").assertExists()
+    compose.onNodeWithText("Cancel sign-in").performScrollTo().performClick()
+    compose.onNodeWithText("ABC-123").assertDoesNotExist()
+  }
+}
