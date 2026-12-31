@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.ui
 
+import android.animation.ValueAnimator
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -9,7 +10,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -43,14 +47,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.dismiss
@@ -58,6 +66,7 @@ import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -66,6 +75,8 @@ import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.theme.Fast
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 private class SheetHost(val view: View) {
@@ -123,6 +134,47 @@ private fun SheetWindow(visible: Boolean, dismiss: () -> Unit, content: @Composa
   }
 }
 
+private class SheetMotion(
+  private val scope: CoroutineScope,
+  private val fling: Float,
+  private val dismiss: () -> Unit,
+) : NestedScrollConnection {
+  val offset = Animatable(1f)
+  var drag by mutableFloatStateOf(0f)
+  var completedDrags by mutableIntStateOf(0)
+  var height = 0
+
+  fun move(delta: Float): Float {
+    if (height == 0) return 0f
+    val previous = drag
+    val position = offset.value
+    drag = (previous + delta / height).coerceIn(-position, 1f - position)
+    if (previous == 0f && drag != 0f && offset.isRunning) scope.launch { offset.stop() }
+    return (drag - previous) * height
+  }
+
+  fun release(velocity: Float) {
+    completedDrags++
+    if (velocity > fling || (velocity > -fling && offset.value + drag > 0.35f)) dismiss()
+  }
+
+  override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+    if (source == NestedScrollSource.UserInput && available.y < 0f && drag != 0f) {
+      Offset(0f, move(available.y))
+    } else Offset.Zero
+
+  override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+    if (source == NestedScrollSource.UserInput && available.y > 0f) {
+      Offset(0f, move(available.y))
+    } else Offset.Zero
+
+  override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+    if (drag == 0f) return Velocity.Zero
+    release(available.y)
+    return Velocity(0f, available.y)
+  }
+}
+
 @Composable
 fun FastSheet(
   visible: Boolean,
@@ -132,16 +184,22 @@ fun FastSheet(
 ) {
   var mounted by remember { mutableStateOf(false) }
   if (!visible && !mounted) return
-  val offset = remember { Animatable(1f) }
-  var drag by remember { mutableFloatStateOf(0f) }
   val dismissSheet by rememberUpdatedState(onDismissRequest)
   val scope = rememberCoroutineScope()
-  var completedDrags by remember { mutableIntStateOf(0) }
-  LaunchedEffect(visible, completedDrags) {
+  val fling = with(LocalDensity.current) { 900.dp.toPx() }
+  val motion = remember(scope, fling) { SheetMotion(scope, fling) { dismissSheet() } }
+  val offset = motion.offset
+  LaunchedEffect(visible, motion, motion.completedDrags) {
     mounted = true
-    offset.snapTo((offset.value + drag).coerceIn(0f, 1f))
-    drag = 0f
-    offset.animateTo(if (visible) 0f else 1f, tween(if (visible) 220 else 160))
+    val target = if (visible) 0f else 1f
+    if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f || !ValueAnimator.areAnimatorsEnabled()) {
+      motion.drag = 0f
+      offset.snapTo(target)
+    } else {
+      offset.snapTo((offset.value + motion.drag).coerceIn(0f, 1f))
+      motion.drag = 0f
+      offset.animateTo(target, tween(if (visible) 220 else 160))
+    }
     if (!visible) mounted = false
   }
   SheetWindow(visible, onDismissRequest) { active ->
@@ -155,13 +213,19 @@ fun FastSheet(
       contentAlignment = Alignment.BottomCenter,
     ) {
       Spacer(
-        Modifier.fillMaxSize().graphicsLayer { alpha = 1f - offset.value - drag }
+        Modifier.fillMaxSize().graphicsLayer { alpha = 1f - offset.value - motion.drag }
           .background(colors.scrim).clearAndSetSemantics {}
           .clickable(interactionSource = null, indication = null, enabled = visible, onClick = onDismissRequest),
       )
       Column(
         modifier.statusBarsPadding().widthIn(max = 640.dp).fillMaxWidth()
-          .graphicsLayer { translationY = (offset.value + drag) * size.height }
+          .layout { measurable, constraints ->
+            val p = measurable.measure(constraints)
+            motion.height = p.height
+            layout(p.width, p.height) {
+              p.place(0, ((offset.value + motion.drag) * p.height).roundToInt())
+            }
+          }
           .clip(shape).glassSurface(GlassStyle.Panel, 28.dp, colors.sheet, sheet = true)
           .focusRequester(focus).focusable(active)
           .semantics {
@@ -171,32 +235,21 @@ fun FastSheet(
               true
             }
           }
-          .pointerInput(visible) {
-            if (!visible) return@pointerInput
-            val tracker = VelocityTracker()
-            val fling = 900.dp.toPx()
-            detectDragGestures(
-              orientationLock = Orientation.Vertical,
-              onDragStart = { down, _, _ ->
-                scope.launch { offset.stop() }
-                tracker.resetTracking()
-                tracker.addPointerInputChange(down)
-              },
-              onDragCancel = { completedDrags++ },
-              onDragEnd = { up ->
-                tracker.addPointerInputChange(up)
-                val velocity = tracker.calculateVelocity().y
-                completedDrags++
-                if (velocity > fling || (velocity > -fling && drag > 0.35f)) dismissSheet()
-              },
-            ) { change, delta ->
-              tracker.addPointerInputChange(change)
-              drag = (drag + delta.y / size.height).coerceIn(-offset.value, 1f - offset.value)
-            }
-          }
+          .then(if (visible) Modifier.nestedScroll(motion) else Modifier)
+          .scrollable(rememberScrollableState { 0f }, Orientation.Vertical, enabled = visible)
           .imePadding().navigationBarsPadding(),
       ) {
-        Spacer(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 12.dp).size(36.dp, 4.dp).background(colors.iconMuted, CircleShape))
+        Box(
+          Modifier.fillMaxWidth().draggable(
+            state = rememberDraggableState { motion.move(it) },
+            orientation = Orientation.Vertical,
+            enabled = visible,
+            onDragStopped = { motion.release(it) },
+          ).padding(vertical = 12.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Spacer(Modifier.size(36.dp, 4.dp).background(colors.iconMuted, CircleShape))
+        }
         content()
       }
     }

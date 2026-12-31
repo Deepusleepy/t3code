@@ -4,10 +4,10 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
-import android.graphics.Shader
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 
 enum class GlassStyle(
   internal val blurDp: Float,
@@ -40,7 +40,12 @@ enum class GlassStyle(
     else -> 0.96f
   }
 
-  internal fun tint(dark: Boolean) = when {
+  internal fun frost(dark: Boolean): Color {
+    val base = if (dark) Color.Black else Color.White
+    return tint(dark).compositeOver(base.copy(alpha = if (panel) 0.71f else 0.85f))
+  }
+
+  private fun tint(dark: Boolean) = when {
     panel && dark -> Color(0xFF232429).copy(alpha = 0.64f)
     panel -> Color(0xFFFCFDFF).copy(alpha = 0.67f)
     dark -> Color(0xFF45424B).copy(alpha = 0.38f)
@@ -48,25 +53,25 @@ enum class GlassStyle(
   }
 }
 
-@RequiresApi(31)
-internal fun frostedEffect(blur: RenderEffect, style: GlassStyle, dark: Boolean): RenderEffect {
-  val tint = style.tint(dark)
-  val amount = if (style.panel) 0.22f else 0.32f
-  val matrix = ColorMatrix().apply {
-    setSaturation(style.saturation(dark))
+internal const val DarkGlassLimit = 0.215f
+internal const val LightGlassLimit = 0.11f
+
+internal fun GlassStyle.frostedMatrix(dark: Boolean): ColorMatrix {
+  val saturation = saturation(dark)
+  val amount = (if (dark) DarkGlassLimit else LightGlassLimit) / saturation
+  return ColorMatrix().apply {
+    setSaturation(saturation)
     for (row in 0..2) {
       val start = row * 5
       for (i in start..start + 2) array[i] *= amount
-      val channel = when (row) {
-        0 -> tint.red
-        1 -> tint.green
-        else -> tint.blue
-      }
-      array[start + 4] = 255f * if (dark) channel * 0.24f else channel * (1f - amount)
+      array[start + 4] = if (dark) 0f else 255f * (1f - amount)
     }
   }
-  return RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix), blur)
 }
+
+@RequiresApi(31)
+internal fun frostedEffect(blur: RenderEffect, style: GlassStyle, dark: Boolean): RenderEffect =
+  RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(style.frostedMatrix(dark)), blur)
 
 @RequiresApi(33)
 internal object GlassLens {
@@ -139,7 +144,7 @@ half4 main(float2 fragCoord) {
     float band = panel > 0.5 ? min(cornerRadius, 20.0 * dp)
                              : min(resolution.y * 0.32, cornerRadius * 0.82);
     float3 rgb;
-    float edge = 0.2;
+    float edge = 0.0;
     float shadow = 0.0;
     if (depth < band && (sheet < 0.5 || p.y <= 0.0 || q.x > q.y)) {
         float diag = clamp(0.5 * (q.x - q.y) + 0.5, 0.0, 1.0);
@@ -165,7 +170,7 @@ half4 main(float2 fragCoord) {
         }
 
         float fresnel = square(1.0 - nz);
-        float d = depth * 2.0 / dp;
+        float d = depth * 2.0 / max(dp, 0.0001);
         if (panel > 0.5) {
             float light = 0.07 + 0.93 * square(square(dot(grad, float2(0.16, 0.987))));
             float specular = exp(-square((d - 0.72) / 1.08));
@@ -179,7 +184,9 @@ half4 main(float2 fragCoord) {
             edge += 0.8 * (glint + grazing) * min(1.0, d + 0.5);
         }
         edge += 0.12 * fresnel;
-        shadow = (1.0 - dark) * 0.14 * (1.0 - abs(grad.y)) * exp(-d);
+        float rim = 1.0 - smoothstep(2.0, 4.0, d);
+        edge *= rim;
+        shadow = rim * (1.0 - dark) * 0.14 * (1.0 - abs(grad.y)) * exp(-d);
     } else {
         rgb = sampleRgb(fragCoord);
     }
@@ -189,24 +196,16 @@ half4 main(float2 fragCoord) {
     rgb = clamp(float3(luma) + (rgb - luma) * saturation, 0.0, 1.0);
     rgb = mix(1.0 - (1.0 - rgb) * brightness, rgb * brightness, dark);
     rgb = (rgb - 0.5) * contrast + 0.5;
-    luma = dot(rgb, weights);
-    float overKnee = max(luma - 0.16, 0.0);
-    float compressed = min(luma, 0.16) + 0.18 * overKnee / (overKnee + 0.36);
-    float target = mix(0.56 + 0.44 * luma, compressed, dark);
-    float headroom = min(1.0, 2.0 * min(target, 1.0 - target) + 0.35);
-    rgb = clamp(float3(target) + (rgb - luma) * headroom, 0.0, 1.0);
-    rgb = (0.61 * edge + 0.55) * rgb + (0.478 * edge + 0.016);
-    rgb *= mix(1.32, 1.0, dark);
-    rgb = mix(rgb, mix(float3(1.0), float3(0.145, 0.145, 0.153), dark), 0.15);
+    float3 pigment = mix(1.0 - rgb, rgb, dark);
+    float peak = max(max(pigment.r, pigment.g), pigment.b);
+    float limit = mix($LightGlassLimit, $DarkGlassLimit, dark);
+    float knee = 0.5 * limit;
+    float excess = max(peak - knee, 0.0);
+    float compressed = min(peak, knee) + knee * excess / (excess + knee);
+    pigment *= compressed / max(peak, 0.0001);
+    rgb = mix(1.0 - pigment, pigment, dark);
+    rgb += edge * (0.61 * rgb + 0.478);
     rgb = mix(rgb, float3(0.38, 0.44, 0.54), shadow);
-    float maxChannel = max(max(rgb.r, rgb.g), rgb.b);
-    float minChannel = min(min(rgb.r, rgb.g), rgb.b);
-    float rim = smoothstep(0.21, 0.48, edge);
-    if (dark > 0.5) {
-        rgb *= min(1.0, mix(0.39, 1.0, rim) / max(maxChannel, 0.0001));
-    } else {
-        rgb += max(0.68 - minChannel, 0.0);
-    }
     return half4(half3(clamp(rgb, 0.0, 1.0)), 1.0);
 }
 """

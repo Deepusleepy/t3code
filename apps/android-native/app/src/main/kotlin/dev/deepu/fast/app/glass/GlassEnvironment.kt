@@ -10,15 +10,14 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
-import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import java.util.function.Consumer
 import kotlinx.coroutines.Dispatchers
@@ -47,12 +46,14 @@ fun resolveGlassTier(
 }
 
 @Stable
-class GlassEnvironment internal constructor(state: State<GlassTier>) {
-  val tier by state
+class GlassEnvironment internal constructor(tier: GlassTier, opaque: Boolean = false) {
+  var tier by mutableStateOf(tier)
+    internal set
+  internal var opaque by mutableStateOf(opaque)
 
   companion object {
-    val Default = GlassEnvironment(mutableStateOf(GlassTier.Off))
-    internal val Frosted = GlassEnvironment(mutableStateOf(GlassTier.Tier1Frosted))
+    val Default = GlassEnvironment(GlassTier.Off)
+    internal val Frosted = GlassEnvironment(GlassTier.Tier1Frosted)
   }
 }
 
@@ -61,16 +62,20 @@ val LocalGlass = compositionLocalOf { GlassEnvironment.Default }
 @Composable
 fun rememberGlassEnvironment(enabled: Boolean): GlassEnvironment {
   if (!enabled) return GlassEnvironment.Default
-  if (Build.VERSION.SDK_INT < 31) return GlassEnvironment.Frosted
   val context = LocalContext.current
-  val tier = produceState(GlassTier.Tier1Frosted, context) {
-    withContext(Dispatchers.IO) { context.observeGlassTier { value = it } }
+  val environment = remember(context) { GlassEnvironment(GlassTier.Tier1Frosted, opaque = true) }
+  LaunchedEffect(environment) {
+    withContext(Dispatchers.IO) {
+      context.observeGlassTier { tier, opaque ->
+        environment.opaque = opaque
+        environment.tier = tier
+      }
+    }
   }
-  return remember(tier) { GlassEnvironment(tier) }
+  return environment
 }
 
-@RequiresApi(31)
-private suspend fun Context.observeGlassTier(update: (GlassTier) -> Unit) {
+private suspend fun Context.observeGlassTier(update: (GlassTier, Boolean) -> Unit) {
   val power = getSystemService(PowerManager::class.java) ?: return
   val windows = getSystemService(WindowManager::class.java) ?: return
   val mode = getSystemService(UiModeManager::class.java) ?: return
@@ -81,7 +86,6 @@ private suspend fun Context.observeGlassTier(update: (GlassTier) -> Unit) {
     }
   }
   val thermal = PowerManager.OnThermalStatusChangedListener { changes.trySend(Unit) }
-  val blur = Consumer<Boolean> { changes.trySend(Unit) }
   val text = object : ContentObserver(null) {
     override fun onChange(selfChange: Boolean) {
       changes.trySend(Unit)
@@ -91,13 +95,16 @@ private suspend fun Context.observeGlassTier(update: (GlassTier) -> Unit) {
   val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
   val cleanup = mutableListOf<() -> Unit>()
   try {
-    if (Build.VERSION.SDK_INT >= 33) registerReceiver(saver, filter, Context.RECEIVER_NOT_EXPORTED)
-    else registerReceiver(saver, filter)
-    cleanup.add { unregisterReceiver(saver) }
-    power.addThermalStatusListener(mainExecutor, thermal)
-    cleanup.add { power.removeThermalStatusListener(thermal) }
-    windows.addCrossWindowBlurEnabledListener(mainExecutor, blur)
-    cleanup.add { windows.removeCrossWindowBlurEnabledListener(blur) }
+    if (Build.VERSION.SDK_INT >= 31) {
+      val blur = Consumer<Boolean> { changes.trySend(Unit) }
+      if (Build.VERSION.SDK_INT >= 33) registerReceiver(saver, filter, Context.RECEIVER_NOT_EXPORTED)
+      else registerReceiver(saver, filter)
+      cleanup.add { unregisterReceiver(saver) }
+      power.addThermalStatusListener(mainExecutor, thermal)
+      cleanup.add { power.removeThermalStatusListener(thermal) }
+      windows.addCrossWindowBlurEnabledListener(mainExecutor, blur)
+      cleanup.add { windows.removeCrossWindowBlurEnabledListener(blur) }
+    }
     contentResolver.registerContentObserver(Settings.Secure.getUriFor(key), false, text)
     cleanup.add { contentResolver.unregisterContentObserver(text) }
     if (Build.VERSION.SDK_INT >= 34) {
@@ -109,20 +116,22 @@ private suspend fun Context.observeGlassTier(update: (GlassTier) -> Unit) {
     for (change in changes) {
       val highContrast = (Build.VERSION.SDK_INT >= 34 && mode.contrast >= 0.5f) ||
         Settings.Secure.getInt(contentResolver, key, 0) == 1
+      val blurEnabled = Build.VERSION.SDK_INT < 31 || windows.isCrossWindowBlurEnabled
       val tier = resolveGlassTier(
         true, Build.VERSION.SDK_INT, power.isPowerSaveMode, power.currentThermalStatus,
-        windows.isCrossWindowBlurEnabled, highContrast,
+        blurEnabled, highContrast,
       )
       update(
         if (tier == GlassTier.Tier3Refractive && Build.VERSION.SDK_INT >= 33 && !GlassLens.available) {
           GlassTier.Tier2Blurred
         } else tier,
+        highContrast || !blurEnabled,
       )
     }
   } catch (_: SecurityException) {
-    update(GlassTier.Tier1Frosted)
+    update(GlassTier.Tier1Frosted, true)
   } finally {
-    cleanup.forEach { it() }
+    cleanup.forEach { runCatching { it() } }
     changes.close()
   }
 }

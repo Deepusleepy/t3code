@@ -34,6 +34,7 @@ import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.TraversableNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
@@ -57,7 +58,7 @@ fun Modifier.glassSurface(
   return this then GlassSurfaceElement(style, radius, solid, sheet, shape)
 }
 
-private data class GlassSurfaceElement(
+internal data class GlassSurfaceElement(
   val style: GlassStyle,
   val radius: Dp,
   val solid: Color,
@@ -68,9 +69,11 @@ private data class GlassSurfaceElement(
   override fun update(node: GlassSurfaceNode) = node.update(this)
 }
 
-private class GlassSurfaceNode(private var params: GlassSurfaceElement) :
-  DelegatingNode(), CompositionLocalConsumerModifierNode, GlobalPositionAwareModifierNode {
-  private var origin by mutableStateOf(Offset.Zero)
+internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
+  DelegatingNode(), CompositionLocalConsumerModifierNode, GlobalPositionAwareModifierNode, TraversableNode {
+  override val traverseKey get() = GlassSurfaceNode::class
+  var origin by mutableStateOf(Offset.Zero)
+    private set
   private val cache = delegate(CacheDrawModifierNode { buildSurface() })
 
   fun update(element: GlassSurfaceElement) {
@@ -83,7 +86,8 @@ private class GlassSurfaceNode(private var params: GlassSurfaceElement) :
   }
 
   private fun CacheDrawScope.buildSurface(): DrawResult {
-    val tier = currentValueOf(LocalGlass).tier
+    val environment = currentValueOf(LocalGlass)
+    val tier = environment.tier
     val colors = currentValueOf(LocalFastTheme).colors
     val dark = colors.isDark
     val path = Path().apply { addOutline(params.shape.createOutline(size, layoutDirection, this@buildSurface)) }
@@ -99,22 +103,21 @@ private class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     val source = currentValueOf(LocalGlassBackdrop)?.takeIf { it.view === currentValueOf(LocalView) }
     val layer = source?.layer
     val style = params.style
-    if (Build.VERSION.SDK_INT >= 31 && tier.capturesBackdrop && source != null &&
-      layer != null && !layer.isReleased && size.minDimension >= 2f && style != GlassStyle.QuietFrost
+    val opaque = environment.opaque || tier == GlassTier.Off || source == null
+    val needsCapture = tier.capturesBackdrop && style != GlassStyle.QuietFrost
+    if (!opaque && needsCapture && Build.VERSION.SDK_INT >= 31 &&
+      layer != null && !layer.isReleased && size.minDimension >= 2f
     ) {
       return capture(source, layer, tier, path, dark, rim, stroke)
     }
-    val tint = style.tint(dark)
-    val base = if (dark) Color.Black else Color.White
-    val guard = base.copy(alpha = if (style.panel) 0.2f else 0.55f)
+    val frost = style.frost(dark)
     return onDrawBehind {
       clipPath(path) {
-        if (tier == GlassTier.Off || source == null || tier.capturesBackdrop && style != GlassStyle.QuietFrost) {
-          drawRect(params.solid)
+        if (opaque || needsCapture) {
+          drawRect(params.solid.copy(alpha = 1f))
           drawPath(path, colors.border, style = stroke)
         } else {
-          drawRect(guard)
-          drawRect(tint)
+          drawRect(frost)
           if (style != GlassStyle.QuietFrost) drawPath(path, rim, style = stroke)
         }
       }
@@ -138,24 +141,28 @@ private class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     val padding = ceil(blurPx * 2f)
     val extent = size * scale
     val crop = IntSize(ceil(extent.width + 2 * padding).toInt(), ceil(extent.height + 2 * padding).toInt())
-    val blur = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
-    val lens = if (tier == GlassTier.Tier3Refractive && Build.VERSION.SDK_INT >= 33) {
-      val radius = params.radius.toPx().coerceIn(0f, size.minDimension / 2f)
-      GlassLens.effect(blur, extent, radius * scale, padding, dp, style, dark, params.sheet)
-    } else null
-    val sample = obtainGraphicsLayer().apply {
-      clip = true
-      renderEffect = (lens ?: frostedEffect(blur, style, dark)).asComposeRenderEffect()
+    val capture by lazy(LazyThreadSafetyMode.NONE) {
+      val blur = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+      val lens = if (tier == GlassTier.Tier3Refractive && Build.VERSION.SDK_INT >= 33) {
+        val radius = params.radius.toPx().coerceIn(0f, size.minDimension / 2f)
+        GlassLens.effect(blur, extent, radius * scale, padding, dp, style, dark, params.sheet)
+      } else null
+      val sample = obtainGraphicsLayer().apply {
+        clip = true
+        renderEffect = (lens ?: frostedEffect(blur, style, dark)).asComposeRenderEffect()
+      }
+      sample to (lens != null)
     }
     val background = currentValueOf(LocalFastTheme).colors.screen
     return onDrawBehind {
       clipPath(path) {
-        if (layer.isReleased || sample.isReleased || layer.size == IntSize.Zero ||
-          !drawContext.canvas.nativeCanvas.isHardwareAccelerated
+        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || source.recording ||
+          layer.isReleased || layer.size == IntSize.Zero || capture.first.isReleased
         ) {
-          drawRect(params.solid)
+          drawRect(params.solid.copy(alpha = 1f))
           drawPath(path, rim, style = stroke)
         } else {
+          val (sample, refractive) = capture
           val delta = source.origin - origin
           sample.record(crop) {
             drawRect(background)
@@ -166,7 +173,7 @@ private class GlassSurfaceNode(private var params: GlassSurfaceElement) :
           scale(1f / scale, 1f / scale, Offset.Zero) {
             translate(-padding, -padding) { drawLayer(sample) }
           }
-          if (lens == null) drawPath(path, rim, style = stroke)
+          if (!refractive) drawPath(path, rim, style = stroke)
         }
       }
     }

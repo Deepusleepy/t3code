@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -25,7 +27,9 @@ import androidx.compose.ui.platform.LocalView
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.FastSheetHost
 
+@Stable
 class GlassBackdrop internal constructor(internal val view: View) {
+  internal var recording = false
   internal var layer by mutableStateOf<GraphicsLayer?>(null)
   internal var origin by mutableStateOf(Offset.Zero)
 }
@@ -70,12 +74,17 @@ private fun Backdrop(source: GlassBackdrop, background: Color, content: @Composa
     if (layer == null) modifier else modifier
       .onGloballyPositioned { source.origin = it.positionInRoot() }
       .drawWithContent {
-        if (layer.isReleased || size.minDimension < 2f) {
+        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || layer.isReleased || size.minDimension < 2f) {
           drawContent()
         } else {
-          layer.record {
-            drawRect(background)
-            this@drawWithContent.drawContent()
+          source.recording = true
+          try {
+            layer.record {
+              drawRect(background)
+              this@drawWithContent.drawContent()
+            }
+          } finally {
+            source.recording = false
           }
           drawLayer(layer)
         }
