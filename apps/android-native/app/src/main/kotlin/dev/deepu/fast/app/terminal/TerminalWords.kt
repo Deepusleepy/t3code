@@ -19,6 +19,7 @@ internal object TerminalWords {
   const val Failed = "Terminal request failed"
   const val ListFailed = "Couldn’t load terminals"
   const val ReadOnly = "Read only"
+  const val Starting = "Starting"
   const val Connected = "Connected"
   const val Reconnecting = "Reconnecting"
   const val Exited = "Exited"
@@ -27,6 +28,7 @@ internal object TerminalWords {
   fun status(status: TerminalStatus?, connected: Boolean, error: String?) = when {
     error != null || status == TerminalStatus.Error -> Error
     status == TerminalStatus.Exited || status == TerminalStatus.Closed -> Exited
+    connected && status == TerminalStatus.Starting -> Starting
     connected && status == TerminalStatus.Running -> Connected
     else -> Reconnecting
   }

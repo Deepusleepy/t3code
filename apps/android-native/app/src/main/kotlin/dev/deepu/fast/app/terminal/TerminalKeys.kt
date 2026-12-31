@@ -30,6 +30,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -83,7 +84,7 @@ internal fun TerminalKeys(
 
   BasicTextField(
     state = rememberTextFieldState(" "),
-    modifier = Modifier.size(1.dp).alpha(0f).focusRequester(focus).testTag("terminal-input")
+    modifier = Modifier.size(1.dp).alpha(0f).focusRequester(focus).testTag("terminal-input").semantics { hideFromAccessibility() }
       .onPreviewKeyEvent {
         val event = it.nativeKeyEvent
         if (event.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
@@ -140,7 +141,7 @@ internal fun TerminalKeys(
             else -> send(key.sequence)
           }
         },
-        modifier = Modifier.widthIn(min = 42.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+        modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
           .then(if (active) Modifier.background(colors.primary) else Modifier)
           .then(if (key == Accessory.Control) Modifier.semantics { selected = active } else Modifier),
       ) {

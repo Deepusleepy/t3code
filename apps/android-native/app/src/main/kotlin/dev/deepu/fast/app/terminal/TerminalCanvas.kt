@@ -13,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -48,8 +49,8 @@ import dev.deepu.fast.core.terminal.TerminalRow
 import dev.deepu.fast.core.terminal.TerminalSize
 import dev.deepu.fast.core.terminal.TerminalSnapshot
 import dev.deepu.fast.core.terminal.TerminalStyle
+import dev.deepu.fast.core.terminal.TerminalStatus
 import kotlin.math.ceil
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 
 enum class TerminalCursor { Block, Bar, Underline }
@@ -75,7 +76,9 @@ internal class TerminalPainter(fontSize: Float, colors: FastColors) {
       0x686870, 0xd02538, 0x078342, 0x996400, 0x2661db, 0xa435ba, 0x00798a, 0xfafafa)
   }
 
-  fun viewport(size: IntSize) = TerminalSize.clamped((size.width / cellWidth).toInt(), (size.height / cellHeight).toInt())
+  fun viewport(size: IntSize) = if (size.width > 0 && size.height > 0) {
+    TerminalSize.clamped((size.width / cellWidth).toInt(), (size.height / cellHeight).toInt())
+  } else null
 
   private fun level(index: Int) = if (index == 0) 0 else 55 + index * 40
 
@@ -161,12 +164,28 @@ internal class TerminalPainter(fontSize: Float, colors: FastColors) {
   }
 }
 
+private fun TerminalFrame.liveTop(extra: Int): Int {
+  if (extra == 0) return screen.scrollback
+  val last = screen.size.rows - 1
+  if (screen.cursorVisible && summary?.status == TerminalStatus.Running) {
+    return screen.scrollback + (screen.cursorRow - screen.offset - last + extra).coerceIn(0, extra)
+  }
+  for (y in last downTo last - extra + 1) {
+    val row = screen[y]
+    for (x in 0 until row.cols) {
+      if (row.codePoint(x) != 32 || row.background(x) != TerminalStyle.DEFAULT) {
+        return screen.scrollback + y - last + extra
+      }
+    }
+  }
+  return screen.scrollback
+}
+
 @Composable
 internal fun TerminalCanvas(
-  frame: State<TerminalFrame>,
+  frame: State<TerminalFrame>?,
   cursor: TerminalCursor,
-  writable: Boolean,
-  resize: suspend (TerminalSize) -> Unit,
+  onViewport: (TerminalSize?) -> Unit,
   scrollTo: suspend (Int) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -176,11 +195,12 @@ internal fun TerminalCanvas(
   val painter = remember(fontSize, colors) { TerminalPainter(fontSize, colors) }
   var pixels by remember { mutableStateOf(IntSize.Zero) }
   val viewport = remember(pixels, painter) { painter.viewport(pixels) }
-  LaunchedEffect(viewport, writable) {
-    if (writable && pixels != IntSize.Zero) {
-      delay(100)
-      resize(viewport)
-    }
+  LaunchedEffect(viewport) { onViewport(viewport) }
+  val bounds = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)
+    .onSizeChanged { pixels = it }.testTag("terminal-viewport").clipToBounds()
+  if (frame == null || viewport == null) {
+    Box(modifier.then(bounds))
+    return
   }
 
   val grid by remember { derivedStateOf { frame.value.screen.size } }
@@ -188,16 +208,24 @@ internal fun TerminalCanvas(
   var anchor by remember { mutableFloatStateOf(Float.NaN) }
   val scroll = rememberScrollableState { delta ->
     val bottom = (frame.value.screen.scrollback + extra).toFloat()
-    val old = if (anchor.isNaN()) bottom else minOf(anchor, bottom)
+    val live = frame.value.liveTop(extra).toFloat()
+    val old = if (anchor.isNaN()) live else minOf(anchor, bottom)
     val next = (old - delta / painter.cellHeight).coerceIn(0f, bottom)
-    anchor = if (next >= bottom) Float.NaN else next
+    anchor = if (next == live) Float.NaN else next
     (old - next) * painter.cellHeight
+  }
+  LaunchedEffect(frame) {
+    var inHistory = false
+    snapshotFlow { frame.value.screen.offset > 0 }.collect { back ->
+      if (inHistory && !back && anchor < frame.value.screen.scrollback) anchor = Float.NaN
+      inHistory = back
+    }
   }
   LaunchedEffect(extra) {
     snapshotFlow {
       if (anchor.isNaN()) 0 else {
         val history = frame.value.screen.scrollback
-        if (anchor >= history + extra) -1 else (history - anchor.toInt()).coerceAtLeast(0)
+        if (anchor > history + extra || history + extra == 0) -1 else (history - anchor.toInt()).coerceAtLeast(0)
       }
     }.conflate().collect { lines ->
       if (lines < 0) anchor = Float.NaN
@@ -206,20 +234,21 @@ internal fun TerminalCanvas(
   }
   val browsing by remember { derivedStateOf { !anchor.isNaN() } }
   Box(modifier.clipToBounds().scrollable(scroll, Orientation.Vertical)) {
-    Box(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)
-      .onSizeChanged { pixels = it }.testTag("terminal-viewport").clipToBounds().horizontalScroll(rememberScrollState())) {
+    Box(bounds.horizontalScroll(rememberScrollState())) {
       val width = with(density) { (grid.cols * painter.cellWidth).toDp() }
       Canvas(Modifier.fillMaxHeight().width(width)) {
         val screen = frame.value.screen
-        val line = if (anchor.isNaN()) (screen.scrollback + extra).toFloat() else anchor
+        val line = if (anchor.isNaN()) frame.value.liveTop(extra).toFloat() else anchor
         val first = (line.toInt() - screen.scrollback).coerceIn(0, extra)
-        painter.draw(drawContext.canvas.nativeCanvas, screen, cursor, first, -(line - line.toInt()) * painter.cellHeight)
+        val topLine = screen.scrollback - screen.offset + first
+        val shift = if (anchor.isNaN()) 0f else (topLine - line) * painter.cellHeight
+        painter.draw(drawContext.canvas.nativeCanvas, screen, cursor, first, shift)
       }
     }
     if (browsing) {
       Pressable(
         { anchor = Float.NaN },
-        Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).clip(CircleShape).background(colors.primary),
+        Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).heightIn(min = 48.dp).clip(CircleShape).background(colors.primary),
       ) {
         Txt(TerminalWords.Jump, Fast.type.captionMedium, colors.primaryForeground, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
       }
