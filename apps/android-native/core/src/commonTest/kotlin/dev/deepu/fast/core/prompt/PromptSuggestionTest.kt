@@ -12,6 +12,7 @@ import kotlin.test.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
@@ -104,10 +105,14 @@ class PromptSuggestionTest {
   }
 
   @Test
-  fun dismissAndSendSurviveReplaysAndRollbackOnlyInTheirComposer() = runTest {
+  fun dismissAndSendSurviveReplaysAndRollbackOnlyInTheirThread() = runTest {
     val offers = MutableStateFlow<PromptSuggestion?>(offer)
-    val store = PromptSuggestionStore(backgroundScope, offers)
-    val other = PromptSuggestionStore(backgroundScope, offers)
+    val exclusions = PromptSuggestionExclusions()
+    fun composer(thread: String) = PromptSuggestionStore(
+      backgroundScope, offers.map { value -> value?.let { PromptOffer(it) { true } } }, ThreadId(thread), exclusions,
+    )
+    val store = composer("one")
+    val other = composer("two")
     val observer = store.suggestion.launchIn(backgroundScope)
     other.suggestion.launchIn(backgroundScope)
     runCurrent()
@@ -131,11 +136,16 @@ class PromptSuggestionTest {
 
   @Test
   fun failedSubmissionCanRetryButStaleOrDoubleTapsCannotSend() = runTest {
-    val store = PromptSuggestionStore(backgroundScope, MutableStateFlow(offer))
+    val store = PromptSuggestionStore(
+      backgroundScope, MutableStateFlow(PromptOffer(offer) { true }), ThreadId("t"), PromptSuggestionExclusions(),
+    )
     store.suggestion.launchIn(backgroundScope)
     runCurrent()
     assertFalse(store.send(offer.copy(text = "stale")) { fail() })
-    assertFalse(store.send(offer) { false })
+    assertFalse(store.send(offer) {
+      assertFalse(store.send(offer) { fail("sent twice") })
+      false
+    })
     runCurrent()
     assertEquals(offer, store.suggestion.value)
     assertTrue(store.send(offer) { it == offer.text })

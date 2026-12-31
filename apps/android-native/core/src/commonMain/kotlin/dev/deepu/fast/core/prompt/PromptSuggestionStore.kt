@@ -1,12 +1,14 @@
 package dev.deepu.fast.core.prompt
 
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.Run
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.Timestamp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 
 data class PromptRun(
   val id: RunId,
@@ -39,31 +41,64 @@ private val Run.end get() = if (completedAt.isPresent) completedAt.epochMs else 
 
 internal val whileObserved = SharingStarted.WhileSubscribed(replayExpirationMillis = 0)
 
-class PromptSuggestionStore internal constructor(scope: CoroutineScope, offers: Flow<PromptSuggestion?>) {
-  private val hidden = MutableStateFlow(emptySet<RunId>())
+internal class PromptSuggestionExclusions {
+  private val maxThreads = 128
+  private val maxRuns = 32
+  private val hidden = MutableStateFlow(emptyMap<ThreadId, List<RunId>>())
+  private val sending = MutableStateFlow(emptySet<Pair<ThreadId, RunId>>())
 
-  val suggestion = combine(offers, hidden) { offer, excluded ->
-    offer?.takeUnless { it.runId in excluded }
+  fun runs(thread: ThreadId) = hidden.map { it[thread].orEmpty() }.distinctUntilChanged()
+
+  fun exclude(thread: ThreadId, run: RunId) {
+    hidden.update { all ->
+      val runs = all[thread].orEmpty()
+      if (run in runs) return@update all
+      val others = all - thread
+      val retained = if (others.size >= maxThreads) others - others.keys.first() else others
+      retained + (thread to (runs + run).takeLast(maxRuns))
+    }
+  }
+
+  fun send(thread: ThreadId, run: RunId, submit: () -> Boolean): Boolean {
+    val key = thread to run
+    if (key in sending.getAndUpdate { it + key }) return false
+    try {
+      if (run in hidden.value[thread].orEmpty() || !submit()) return false
+      exclude(thread, run)
+      return true
+    } finally {
+      sending.update { it - key }
+    }
+  }
+}
+
+internal class PromptOffer(val suggestion: PromptSuggestion, val current: () -> Boolean)
+
+class PromptSuggestionStore internal constructor(
+  private val scope: CoroutineScope,
+  offers: Flow<PromptOffer?>,
+  private val thread: ThreadId,
+  private val exclusions: PromptSuggestionExclusions,
+) {
+  private val active = offers.stateIn(scope, whileObserved, null)
+
+  val suggestion = combine(active, exclusions.runs(thread)) { offer, excluded ->
+    offer?.suggestion?.takeUnless { it.runId in excluded }
   }.stateIn(scope, whileObserved, null)
 
   fun dismiss(runId: RunId) {
-    hidden.update { it + runId }
+    exclusions.exclude(thread, runId)
   }
 
   fun sentOverSuggestion(runId: RunId) {
-    hidden.update { it + runId }
+    exclusions.exclude(thread, runId)
   }
 
   fun send(offer: PromptSuggestion, submit: (String) -> Boolean): Boolean {
-    if (suggestion.value != offer) return false
-    val previous = hidden.value
-    if (offer.runId in previous || !hidden.compareAndSet(previous, previous + offer.runId)) return false
-    var accepted = false
-    try {
-      accepted = submit(offer.text)
-      return accepted
-    } finally {
-      if (!accepted) hidden.update { it - offer.runId }
+    val shown = active.value ?: return false
+    if (shown.suggestion != offer || suggestion.value != offer) return false
+    return exclusions.send(thread, offer.runId) {
+      scope.isActive && active.value === shown && shown.current() && submit(offer.text)
     }
   }
 }

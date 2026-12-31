@@ -8,25 +8,30 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.deepu.fast.app.ui.FastPress
 import dev.deepu.fast.app.ui.FastSwitch
 import dev.deepu.fast.app.ui.GroupedRow
-import dev.deepu.fast.core.prompt.PromptSuggestionsSetting
+import dev.deepu.fast.core.prompt.PromptSuggestionsState
 
 @Composable
 fun PromptSuggestionsSettingRow(
-  setting: PromptSuggestionsSetting,
-  canWrite: Boolean,
+  setting: PromptSuggestionsState,
   onChange: (Boolean) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val enabled = canWrite && setting.supported
+  val enabled = setting is PromptSuggestionsState.Ready && !setting.saving
   val toggle: (Boolean) -> Unit = { if (enabled) onChange(it) }
   GroupedRow(
     "Suggest next prompt",
     modifier.toggleable(setting.enabled, interactionSource = null, indication = FastPress,
       enabled = enabled, role = Role.Switch, onValueChange = toggle),
-    subtitle = when {
-      !setting.supported -> "Unavailable on this host"
-      !canWrite -> "Only people with settings access can change this"
-      else -> "After each turn"
+    subtitle = when (setting) {
+      PromptSuggestionsState.Loading -> "Loading…"
+      PromptSuggestionsState.Offline -> "Host disconnected"
+      PromptSuggestionsState.Unsupported -> "Unavailable on this host"
+      is PromptSuggestionsState.ReadOnly -> "Only people with settings access can change this"
+      is PromptSuggestionsState.Ready -> when {
+        setting.saving -> "Saving…"
+        setting.failed -> "Couldn’t save. Tap to retry."
+        else -> "After each turn"
+      }
     },
     trailing = { FastSwitch(setting.enabled, toggle, Modifier.clearAndSetSemantics {}, enabled) },
   )

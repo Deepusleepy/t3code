@@ -31,47 +31,100 @@ internal class PromptSession(
   fun live() = current() && !port.ended.isCompleted
 }
 
-private data class HostSetting(val session: PromptSession, val setting: PromptSuggestionsSetting)
+sealed interface PromptSuggestionsState {
+  val enabled: Boolean get() = false
+
+  data object Loading : PromptSuggestionsState
+  data object Offline : PromptSuggestionsState
+  data object Unsupported : PromptSuggestionsState
+  data class ReadOnly(override val enabled: Boolean) : PromptSuggestionsState
+  data class Ready(
+    override val enabled: Boolean,
+    val saving: Boolean = false,
+    val failed: Boolean = false,
+  ) : PromptSuggestionsState
+}
+
+private class HostSetting(val session: PromptSession?) {
+  val state = MutableStateFlow<PromptSuggestionsState>(
+    if (session == null) PromptSuggestionsState.Offline else PromptSuggestionsState.Loading,
+  )
+
+  fun receive(setting: PromptSuggestionsSetting) {
+    if (session == null) return
+    state.update { previous ->
+      when {
+        !setting.supported -> PromptSuggestionsState.Unsupported
+        !session.canWrite() -> PromptSuggestionsState.ReadOnly(setting.enabled)
+        previous is PromptSuggestionsState.Ready && previous.enabled == setting.enabled -> previous
+        else -> PromptSuggestionsState.Ready(setting.enabled)
+      }
+    }
+  }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PromptSuggestionSource internal constructor(
-  scope: CoroutineScope,
+  private val scope: CoroutineScope,
   sessions: Flow<PromptSession?>,
   private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-  private val host = sessions.flatMapLatest { session ->
-    if (session == null || !session.live()) return@flatMapLatest flowOf(null)
+  private val exclusions = PromptSuggestionExclusions()
+  private val offline = HostSetting(null)
+  private val host = sessions.transformLatest { session ->
+    if (session == null || !session.live()) return@transformLatest emit(offline)
+    val shown = HostSetting(session)
+    emit(shown)
     session.stream("subscribeServerConfig", configRequest) { configEvent() }
-      .filterNotNull().map<_, HostSetting?> { HostSetting(session, it) }
-      .onStart { emit(null) }.onCompletion { if (it == null) emit(null) }.catch { emit(null) }
+      .catch { emit(null) }.collect { it?.let(shown::receive) }
+    emit(offline)
   }.flowOn(dispatcher).stateIn(scope, whileObserved, null)
 
-  val setting = host.map { it?.setting ?: PromptSuggestionsSetting.Unsupported }.distinctUntilChanged()
-
-  val canWrite: Boolean get() = host.value?.let { it.setting.supported && it.session.live() && it.session.canWrite() } == true
+  val setting = host.flatMapLatest { it?.state ?: flowOf(PromptSuggestionsState.Loading) }
+    .distinctUntilChanged()
 
   suspend fun update(enabled: Boolean): Boolean {
     val shown = host.value ?: return false
-    fun allowed() = host.value === shown && canWrite
-    if (!allowed()) return false
-    return try {
-      val reply = shown.session.port.guardedCall("server.updateSettings", PromptSuggestionCodec.settingsPatch(enabled),
+    val session = shown.session ?: return false
+    val ready = shown.state.value as? PromptSuggestionsState.Ready ?: return false
+    val context = currentCoroutineContext()
+    fun allowed() = scope.isActive && context.isActive && host.value === shown &&
+      session.live() && session.canWrite()
+    if (ready.saving || !allowed()) return false
+    val saving = ready.copy(saving = true, failed = false)
+    if (!shown.state.compareAndSet(ready, saving)) return false
+    var saved = false
+    try {
+      val reply = session.port.guardedCall("server.updateSettings", PromptSuggestionCodec.settingsPatch(enabled),
         { it.readSettings() }, ::allowed)
-      reply.supported && reply.enabled == enabled && shown.session.live()
+      saved = reply.supported && reply.enabled == enabled && session.live()
+      return saved
     } catch (failure: CancellationException) {
       throw failure
     } catch (_: Exception) {
-      false
+      return false
+    } finally {
+      val result = when {
+        saved -> PromptSuggestionsState.Ready(enabled)
+        !context.isActive -> ready
+        else -> ready.copy(failed = true)
+      }
+      shown.state.compareAndSet(saving, result)
     }
   }
 
   fun composer(scope: CoroutineScope, thread: ThreadId): PromptSuggestionStore {
-    val offers = host.flatMapLatest { state ->
-      val session = state?.session
-      if (session == null || !state.setting.enabled || !session.live()) return@flatMapLatest flowOf(null)
-      session.offers(thread).onStart { emit(null) }.catch { emit(null) }
+    val offers = host.flatMapLatest { shown ->
+      val session = shown?.session ?: return@flatMapLatest flowOf(null)
+      fun current() = this@PromptSuggestionSource.scope.isActive && host.value === shown &&
+        shown.state.value.enabled && session.live()
+      shown.state.map { it.enabled }.distinctUntilChanged().flatMapLatest enabled@{
+        if (!current()) return@enabled flowOf(null)
+        session.offers(thread).map { suggestion -> suggestion?.let { PromptOffer(it, ::current) } }
+          .onStart { emit(null) }.catch { emit(null) }
+      }
     }
-    return PromptSuggestionStore(scope, offers.flowOn(dispatcher))
+    return PromptSuggestionStore(scope, offers.flowOn(dispatcher), thread, exclusions)
   }
 }
 

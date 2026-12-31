@@ -10,6 +10,9 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -18,7 +21,7 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.GroupedCard
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.prompt.PromptSuggestion
-import dev.deepu.fast.core.prompt.PromptSuggestionsSetting
+import dev.deepu.fast.core.prompt.PromptSuggestionsState
 import java.io.File
 import kotlin.test.assertEquals
 import org.junit.Rule
@@ -36,6 +39,8 @@ class PromptSuggestionUiTest {
   private val offer = PromptSuggestion(RunId("r"), "Run the tests and fix any failures")
   private var current by mutableStateOf<PromptSuggestion?>(offer)
   private val draft = TextFieldState()
+  private var attached by mutableStateOf(false)
+  private var compositions = 0
   private val sent = mutableListOf<String>()
   private val send get() = compose.onNodeWithContentDescription("Send suggested prompt")
   private val dismiss get() = compose.onNodeWithContentDescription("Dismiss suggestion")
@@ -45,8 +50,14 @@ class PromptSuggestionUiTest {
     compose.setContent {
       FastThemeProvider {
         Column {
-          PromptSuggestionStrip(current, draft.text, draft::setTextAndPlaceCursorAtEnd, { sent.add(it) }, { current = null })
-          BasicTextField(draft, inputTransformation = promptSuggestionInput(current))
+          val focus = remember { FocusRequester() }
+          val empty by remember { derivedStateOf { draft.text.isEmpty() } }
+          SideEffect { compositions++ }
+          PromptSuggestionStrip(
+            current, empty, { draft.text.isEmpty() && !attached }, draft::setTextAndPlaceCursorAtEnd,
+            { sent.add(it) }, { current = null }, onFocusComposer = { focus.requestFocus() }, hasAttachments = attached,
+          )
+          BasicTextField(draft, Modifier.focusRequester(focus), inputTransformation = promptSuggestionInput(current, attached))
         }
       }
     }
@@ -56,8 +67,11 @@ class PromptSuggestionUiTest {
     show()
     edit.assertIsDisplayed()
     val field = compose.onNode(hasSetTextAction())
-    field.performTextInput("my draft")
+    field.performTextInput("my")
     send.assertDoesNotExist()
+    val before = compose.runOnIdle { compositions }
+    field.performTextInput(" draft")
+    compose.runOnIdle { assertEquals(before, compositions) }
     field.performTextClearance()
     edit.assertIsDisplayed()
     compose.runOnIdle { draft.setTextAndPlaceCursorAtEnd(" ") }
@@ -67,15 +81,42 @@ class PromptSuggestionUiTest {
     send.assertDoesNotExist()
   }
 
-  @Test fun tappingTheTextFillsAnEditableDraftWithoutSending() {
+  @Test fun tappingTheTextFillsAndFocusesTheComposerWithoutSending() {
     show()
     edit.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
     send.assertDoesNotExist()
-    compose.onNode(hasSetTextAction()).performTextInput(" now")
+    compose.onNode(hasSetTextAction()).assertIsFocused().performTextInput(" now")
     compose.runOnIdle {
       assertEquals(offer.text + " now", draft.text.toString())
       assertEquals(emptyList(), sent)
     }
+  }
+
+  @Test fun lateTapsCannotReplaceOrSendOverNewTextOrAttachments() {
+    show()
+    val fill = edit.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+    val submit = send.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+    compose.runOnIdle {
+      draft.setTextAndPlaceCursorAtEnd("mine")
+      fill()
+      submit()
+      assertEquals("mine", draft.text.toString())
+      draft.setTextAndPlaceCursorAtEnd("")
+      attached = true
+      fill()
+      submit()
+      assertEquals("", draft.text.toString())
+      assertEquals(emptyList(), sent)
+    }
+    compose.onNode(hasSetTextAction()).assertIsNotFocused()
+    edit.assertDoesNotExist()
+    send.assertDoesNotExist()
+    val field = compose.onNode(hasSetTextAction())
+    field.performTextInput(" ")
+    field.assertTextEquals(" ")
+    field.performTextClearance()
+    compose.runOnIdle { attached = false }
+    edit.assertIsDisplayed()
   }
 
   @Test fun leadingSpaceAcceptsTheOfferAndOrdinarySpacesStayTyped() {
@@ -112,30 +153,49 @@ class PromptSuggestionUiTest {
     }
   }
 
-  @Test fun unsupportedAndReadOnlyHostsCannotToggleButWritableHostsCanReverseIt() {
-    var setting by mutableStateOf(PromptSuggestionsSetting.Unsupported)
-    var allowed by mutableStateOf(true)
+  @Test fun loadingOfflineUnsupportedAndReadOnlyExplainWhyTheToggleIsDisabled() {
+    var setting by mutableStateOf<PromptSuggestionsState>(PromptSuggestionsState.Loading)
+    compose.setContent {
+      FastThemeProvider {
+        PromptSuggestionsSettingRow(setting, { error("disabled toggle") })
+      }
+    }
+    val row = compose.onNodeWithText("Suggest next prompt")
+    for ((state, label) in listOf(
+      PromptSuggestionsState.Loading to "Loading…",
+      PromptSuggestionsState.Offline to "Host disconnected",
+      PromptSuggestionsState.Unsupported to "Unavailable on this host",
+      PromptSuggestionsState.ReadOnly(true) to "Only people with settings access can change this",
+    )) {
+      compose.runOnIdle { setting = state }
+      compose.onNodeWithText(label).assertIsDisplayed()
+      row.assertIsNotEnabled().performTouchInput { click() }
+      if (state.enabled) row.assertIsOn() else row.assertIsOff()
+    }
+  }
+
+  @Test fun savingDisablesTheSwitchAndFailedWritesCanBeRetriedAndReversed() {
+    var setting by mutableStateOf(PromptSuggestionsState.Ready(false))
     val changes = mutableListOf<Boolean>()
     compose.setContent {
       FastThemeProvider {
-        PromptSuggestionsSettingRow(setting, allowed, {
+        PromptSuggestionsSettingRow(setting, {
           changes.add(it)
-          setting = if (it) PromptSuggestionsSetting.On else PromptSuggestionsSetting.Off
+          setting = setting.copy(saving = true, failed = false)
         })
       }
     }
     val row = compose.onNodeWithText("Suggest next prompt")
-    row.assertIsNotEnabled().assertIsOff().performTouchInput { click() }
-    compose.runOnIdle {
-      allowed = false
-      setting = PromptSuggestionsSetting.On
-    }
-    row.assertIsNotEnabled().assertIsOn().performTouchInput { click() }
-    compose.runOnIdle { allowed = true }
     row.assertIsEnabled().assertHeightIsAtLeast(48.dp).performClick()
-    row.assertIsOff().performClick()
-    row.assertIsOn()
-    compose.runOnIdle { assertEquals(listOf(false, true), changes) }
+    compose.onNodeWithText("Saving…").assertIsDisplayed()
+    row.assertIsNotEnabled().assertIsOff().performTouchInput { click() }
+    compose.runOnIdle { setting = PromptSuggestionsState.Ready(false, failed = true) }
+    compose.onNodeWithText("Couldn’t save. Tap to retry.").assertIsDisplayed()
+    row.assertIsEnabled().assertIsOff().performClick()
+    compose.onNodeWithText("Saving…").assertIsDisplayed()
+    compose.runOnIdle { setting = PromptSuggestionsState.Ready(true) }
+    row.assertIsOn().performClick()
+    compose.runOnIdle { assertEquals(listOf(true, true, false), changes) }
   }
 
   @Test fun narrowLayoutKeepsAllActionsVisibleInBothThemes() {
@@ -143,8 +203,8 @@ class PromptSuggestionUiTest {
     compose.setContent {
       FastThemeProvider(dark = dark) {
         Column(Modifier.background(Fast.colors.screen).padding(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-          PromptSuggestionStrip(offer, "", {}, {}, {})
-          GroupedCard { PromptSuggestionsSettingRow(PromptSuggestionsSetting.On, true, {}) }
+          PromptSuggestionStrip(offer, true, { true }, {}, {}, {})
+          GroupedCard { PromptSuggestionsSettingRow(PromptSuggestionsState.Ready(true), {}) }
         }
       }
     }

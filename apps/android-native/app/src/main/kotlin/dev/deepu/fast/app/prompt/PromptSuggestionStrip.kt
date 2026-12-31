@@ -1,9 +1,11 @@
 package dev.deepu.fast.app.prompt
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,7 +26,8 @@ import kotlin.math.abs
 @Composable
 fun PromptSuggestionInline(
   store: PromptSuggestionStore,
-  draft: CharSequence,
+  draftEmpty: Boolean,
+  isDraftEmpty: () -> Boolean,
   onFill: (String) -> Unit,
   onSend: (String) -> Boolean,
   modifier: Modifier = Modifier,
@@ -32,34 +35,49 @@ fun PromptSuggestionInline(
   busy: Boolean = false,
   queuedEdit: Boolean = false,
   freshSession: Boolean = false,
+  hasAttachments: Boolean = false,
+  onFocusComposer: () -> Unit = {},
 ) {
-  if (!editable || busy || queuedEdit || freshSession) return
+  if (!editable || busy || queuedEdit || freshSession || hasAttachments) return
   val suggestion by store.suggestion.collectAsStateWithLifecycle()
   val offer = suggestion ?: return
   PromptSuggestionStrip(
-    offer, draft, onFill, { store.send(offer, onSend) }, { store.dismiss(offer.runId) }, modifier,
+    offer, draftEmpty, { isDraftEmpty() && store.suggestion.value == offer }, onFill, { store.send(offer, onSend) },
+    { store.dismiss(offer.runId) }, modifier, onFocusComposer,
   )
 }
 
-fun promptSuggestionInput(offer: PromptSuggestion?) = InputTransformation {
-  if (offer != null && originalText.isEmpty() && length == 1 && (asCharSequence()[0] == ' ' || asCharSequence()[0] == '　')) {
-    replace(0, length, offer.text)
+@Composable
+fun promptSuggestionInput(offer: PromptSuggestion?, hasAttachments: Boolean = false): InputTransformation {
+  val available = offer.takeUnless { hasAttachments }
+  return remember(available) { PromptSuggestionInput(available) }
+}
+
+private data class PromptSuggestionInput(val offer: PromptSuggestion?) : InputTransformation {
+  override fun TextFieldBuffer.transformInput() {
+    if (offer == null || originalText.isNotEmpty() || length != 1) return
+    val first = asCharSequence()[0]
+    if (first == ' ' || first == '　') replace(0, length, offer.text)
   }
 }
 
 @Composable
 fun PromptSuggestionStrip(
   suggestion: PromptSuggestion?,
-  draft: CharSequence,
+  draftEmpty: Boolean,
+  isDraftEmpty: () -> Boolean,
   onFill: (String) -> Unit,
   onSend: (String) -> Unit,
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
+  onFocusComposer: () -> Unit = {},
+  hasAttachments: Boolean = false,
 ) {
-  if (draft.isNotEmpty() || suggestion == null || suggestion.text.isBlank()) return
+  if (!draftEmpty || hasAttachments || suggestion == null || suggestion.text.isBlank()) return
   val dismiss by rememberUpdatedState(onDismiss)
   Row(
     modifier.fillMaxWidth().clip(Fast.radius.fieldShape).background(Fast.colors.secondary)
+      .border(1.dp, Fast.colors.border, Fast.radius.fieldShape)
       .pointerInput(suggestion.runId) {
         var distance = 0f
         detectHorizontalDragGestures(
@@ -71,7 +89,12 @@ fun PromptSuggestionStrip(
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Pressable(
-      onClick = { onFill(suggestion.text) },
+      onClick = {
+        if (isDraftEmpty()) {
+          onFill(suggestion.text)
+          onFocusComposer()
+        }
+      },
       modifier = Modifier.weight(1f).heightIn(min = 48.dp),
       label = "Edit suggested prompt: ${suggestion.text}",
     ) {
@@ -85,6 +108,8 @@ fun PromptSuggestionStrip(
       }
     }
     IconButton(Glyphs.Close, "Dismiss suggestion", onDismiss, tint = Fast.colors.foregroundMuted)
-    IconButton(Glyphs.ArrowUp, "Send suggested prompt", { onSend(suggestion.text) }, tint = Fast.colors.primaryText)
+    IconButton(Glyphs.ArrowUp, "Send suggested prompt", {
+      if (isDraftEmpty()) onSend(suggestion.text)
+    }, tint = Fast.colors.primaryText)
   }
 }
