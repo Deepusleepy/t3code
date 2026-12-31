@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -106,6 +107,45 @@ class GitSheetTest {
     }
   }
 
+  @Test fun allFilesUseImplicitStagingForGeneratedAndManualCommits() {
+    val tree = status.copy(files = listOf("a", "b"), changedFiles = 2)
+    val actions = mutableListOf<GitAction>()
+    compose.setContent {
+      FastThemeProvider { GitContent(ready.copy(status = tree), {}, {}, {}, { action, _ -> actions.add(action) }, {}) }
+    }
+    compose.onNodeWithText("Generate message & commit…").performClick()
+    compose.onNodeWithText("Generate a message and commit 2 files to the default branch main?").assertIsDisplayed()
+    compose.onNodeWithText("Confirm commit").performClick()
+    compose.onNodeWithText("a").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+      .performClick().assertIsOff()
+    compose.onNodeWithText("Clear all").assertIsDisplayed()
+    compose.onNodeWithText("Select all").performClick()
+    compose.onNodeWithText("a").assertIsOn()
+    compose.onNodeWithContentDescription("Commit message").performTextInput("Resolve merge")
+    compose.onNodeWithText("Commit & Push").performScrollTo().performClick()
+    compose.onNodeWithText("Confirm push").performClick()
+    assertEquals(listOf<GitAction>(GitAction.Commit(null), GitAction.Commit("Resolve merge", push = true)), actions)
+  }
+
+  @Test fun reconnectPreservesExclusionsWithTheDraftAndBlocksAnIncompleteFileList() {
+    val tree = status.copy(files = listOf("a", "b"), changedFiles = 2, isDefault = false)
+    var state by mutableStateOf(ready.copy(status = tree))
+    var sent: GitAction? = null
+    compose.setContent {
+      FastThemeProvider { GitContent(state, {}, {}, {}, { action, _ -> sent = action }, {}) }
+    }
+    compose.onNodeWithText("a").performClick()
+    compose.onNodeWithContentDescription("Commit message").performTextInput("Only b")
+    compose.runOnIdle { state = GitState(statusError = "Host offline") }
+    compose.onNodeWithText("Commit").assertDoesNotExist()
+    compose.runOnIdle { state = ready.copy(status = tree.copy(files = emptyList())) }
+    compose.onNodeWithText("Commit").assertIsNotEnabled()
+    compose.runOnIdle { state = ready.copy(status = tree) }
+    compose.onNodeWithText("a").assertIsOff()
+    compose.onNodeWithText("Commit").performScrollTo().performClick()
+    assertEquals(GitAction.Commit("Only b", paths = setOf("b")), sent)
+  }
+
   @Test fun protectedBranchRequiresConfirmationForManualAndGeneratedSelections() {
     val protected = status.copy(branch = "stable", isDefault = false, isProtected = true, changedFiles = 2, files = listOf("a", "b"))
     val actions = mutableListOf<GitAction>()
@@ -114,15 +154,15 @@ class GitSheetTest {
     }
     compose.onNodeWithText("Clear all").performClick()
     compose.onNodeWithText("Generate message & commit…").assertIsNotEnabled()
-    compose.onNodeWithText("b").performClick().assertIsSelected()
+    compose.onNodeWithText("b").performClick().assertIsOn()
     compose.onNodeWithText("Generate message & commit…").performClick()
-    compose.onNodeWithText("Generate a message and commit to the protected branch stable?").assertIsDisplayed()
+    compose.onNodeWithText("Generate a message and commit 1 file to the protected branch stable?").assertIsDisplayed()
     assertTrue(actions.isEmpty())
     compose.onNodeWithText("Confirm commit").performClick()
     assertEquals(GitAction.Commit(null, paths = setOf("b")), actions.single())
     compose.onNodeWithContentDescription("Commit message").performTextInput("fix")
     compose.onNodeWithText("Commit").performScrollTo().performClick()
-    compose.onNodeWithText("Commit to the protected branch stable?").assertIsDisplayed()
+    compose.onNodeWithText("Commit 1 file to the protected branch stable?").assertIsDisplayed()
     compose.onNodeWithText("Cancel").performClick()
     compose.onNodeWithText("Push").performScrollTo().performClick()
     compose.onNodeWithText("Confirm push").performClick()

@@ -200,8 +200,11 @@ class GitStore internal constructor(
         val latest = connection.status()
         if (!latest.isRepo || checkout(latest) != key || latest.branch != expectedBranch) error(BRANCH_CHANGED)
         if ((action is GitAction.Commit || action == GitAction.Push) && latest.guarded && !status.guarded) error(BRANCH_CHANGED)
-        if (action is GitAction.Commit && (!latest.dirty || !latest.accepts(action.paths))) {
-          error("Changes were updated. Review the files before committing.")
+        if (action is GitAction.Commit) {
+          val filesChanged = action.paths == null && status.files.isNotEmpty() && latest.files.toSet() != status.files.toSet()
+          if (filesChanged || !latest.dirty || !latest.accepts(action.paths)) {
+            error("Changes were updated. Review the files before committing.")
+          }
         }
         dispatched = true
         val result = connection.run(action, expectedBranch)

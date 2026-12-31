@@ -310,6 +310,10 @@ class GitStoreTest {
     assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
     host.socket.answer("vcs.refreshStatus", status)
     runCurrent()
+    host.submit(GitAction.Commit("fix"), latest = status.replace("\"a\"", "\"c\""))
+    assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
     host.submit(GitAction.Push, latest = status.replace("\"isRepo\":true", "\"isRepo\":true,\"isProtectedRef\":true"))
     assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
   }

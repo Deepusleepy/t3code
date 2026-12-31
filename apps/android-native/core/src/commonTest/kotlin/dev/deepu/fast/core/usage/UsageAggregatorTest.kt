@@ -2,6 +2,7 @@ package dev.deepu.fast.core.usage
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.lane.Outcome
 import kotlin.test.*
 
 class UsageAggregatorTest {
@@ -114,13 +115,15 @@ class UsageAggregatorTest {
     assertEquals(2L, result.distinctSessions)
   }
 
-  @Test fun paceUsesRemainingTimeAndThreePointToleranceOnlyForKnownWindows() {
+  @Test fun paceUsesRemainingTimeAndFivePointToleranceOnlyForKnownWindows() {
     val now = 1_800_000_000_000L
     val half = window.copy(resetsAt = Timestamp(now + 150 * 60_000), windowDurationMins = 300)
     assertEquals(50.0, half.evenRemaining(now))
     assertEquals(Pace.Ahead, half.pace(now))
-    assertEquals(Pace.On, half.copy(usedPercent = 47.0).pace(now))
-    assertEquals(Pace.Under, half.copy(usedPercent = 46.9).pace(now))
+    assertEquals(Pace.On, half.copy(usedPercent = 45.0).pace(now))
+    assertEquals(Pace.On, half.copy(usedPercent = 55.0).pace(now))
+    assertEquals(Pace.Ahead, half.copy(usedPercent = 55.1).pace(now))
+    assertEquals(Pace.Under, half.copy(usedPercent = 44.9).pace(now))
     assertNull(half.pace(half.resetsAt.epochMs))
     assertNull(half.copy(windowDurationMins = 0).pace(now))
     assertNull(window.pace(now))
@@ -148,10 +151,25 @@ class UsageAggregatorTest {
     assertFailsWith<IllegalArgumentException> { UsageAction.Redeem(direct.copy(fromReport = true), null).payload() }
   }
 
-  @Test fun accessAnswerPreservesExistingProviderSettingsAndRefusesChangedDriver() {
-    val config = """{"settings":{"providerInstances":{"main":{"driver":"codex","enabled":false,"config":{"path":"x"}}}}}"""
+  @Test fun creditRefusalIsDistinctFromMissingOrMalformedConfirmation() {
+    assertContains(creditMessage(Outcome.Refused("Denied", null)), "refused")
+    assertContains(creditMessage(Outcome.Unconfirmed), "before retrying")
+    assertEquals(creditMessage(Outcome.Unconfirmed), creditMessage(Outcome.Unreadable("invalid")))
+  }
+
+  @Test fun staleAccessPromptsCannotReplaceAnotherDevicesDecision() {
     val access = UsageAction.Access("main", "codex", true)
-    assertContains(access.payload(config), """"enabled":false,"config":{"path":"x"},"usageAccess":"allowed"""")
+    for (answer in listOf("allowed", "denied")) {
+      val config = """{"settings":{"providerInstances":{"main":{"driver":"codex","usageAccess":"$answer"}}}}"""
+      assertNull(access.copy(allow = answer == "denied").payload(config))
+    }
+    assertNull(access.payload("""{"settings":{"providerInstances":{"main":{"enabled":false}}}}"""))
+  }
+
+  @Test fun accessAnswerPreservesExistingProviderSettingsAndRefusesChangedDriver() {
+    val config = """{"settings":{"providerInstances":{"main":{"driver":"codex","enabled":true,"config":{"path":"x"}}}}}"""
+    val access = UsageAction.Access("main", "codex", true)
+    assertContains(assertNotNull(access.payload(config)), """"enabled":true,"config":{"path":"x"},"usageAccess":"allowed"""")
     assertFailsWith<IllegalArgumentException> { access.copy(driver = "other").payload(config) }
   }
 }

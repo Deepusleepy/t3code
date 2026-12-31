@@ -34,7 +34,7 @@ internal fun PullList(
   val repository = hub.repository
   val filter = hub.pullFilter
   val search = control.query
-  val observed = remember(state.sources) { mutableStateMapOf<PullRequestKey, PullRequestDetail>() }
+  var observed by remember(state.sources) { mutableStateOf(emptyMap<PullRequestKey, PullRequestDetail>()) }
   val view = state.selected
   if (view != null) {
     val comments = remember(store) {
@@ -43,12 +43,14 @@ internal fun PullList(
         CommentPage(page, next)
       }
     }
-    view.detail?.let { detail -> SideEffect { observed[detail.entry.key] = detail } }
+    view.detail?.let { detail ->
+      if (observed[detail.entry.key] != detail) SideEffect { observed = observed + (detail.entry.key to detail) }
+    }
     key(view.ref) { PullsDetail(store, view, labels[view.ref.environment], comments) { env, id -> open(ThreadRef(env, id)) } }
     return
   }
   ReviewHeader(hub, store::refresh)
-  val sources = remember(state.sources, scope, observed.toMap()) {
+  val sources = remember(state.sources, scope, observed) {
     state.sources.filter { scope == null || it.environment == scope }.map { source ->
       if (observed.isEmpty()) source else source.copy(page = source.page.copy(entries = source.page.entries.map { entry ->
         val updated = observed[entry.key]?.entry
@@ -128,23 +130,26 @@ internal fun PullList(
         source?.stale == true -> "Refresh to load the latest changes"
         else -> null
       }
-      if (issue != null) item { Banner("${host.label} · $issue") }
+      if (issue != null) item("host:${host.id.value}", "notice") { Banner("${host.label} · $issue") }
       source?.page?.providers?.forEach { provider ->
-        if (!provider.configured) item { Banner("${host.label} · ${provider.host} unavailable") }
+        if (!provider.configured) item("provider:${host.id.value}:${provider.host}", "notice") {
+          Banner("${host.label} · ${provider.host} unavailable")
+        }
       }
       source?.page?.errors?.let { errors ->
-        items(errors) { error ->
+        itemsIndexed(errors, key = { index, error -> "error:${host.id.value}:${error.projectId.value}:$index" },
+          contentType = { _, _ -> "notice" }) { _, error ->
           Banner("${host.label} · ${source.projects[error.projectId] ?: error.projectId.value} · ${error.message}")
         }
       }
     }
-    if (loading) item { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
+    if (loading) item("loading", "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
     val complete = sources.isNotEmpty() && sources.all { source ->
       source.online && !source.stale && source.page.errors.isEmpty() && source.page.providers.all { it.configured } &&
         !source.page.truncated && !source.page.hasMore
     }
     if (matches.isEmpty() && !loading && (hosts.isEmpty() || complete)) {
-      item {
+      item("empty", "empty") {
         when {
           hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see pull requests.", Modifier.fillMaxWidth())
           repository != null || search.isNotBlank() || sources.any { it.page.entries.isNotEmpty() } ->
@@ -153,7 +158,7 @@ internal fun PullList(
         }
       }
     }
-    items(matches, key = { "${it.entry.key.repositoryKey}#${it.entry.key.number}" }) { row ->
+    items(matches, key = { "pull:${it.entry.key.repositoryKey}#${it.entry.key.number}" }, contentType = { "pull" }) { row ->
       val host = row.sources.map { it.environment }.distinct().joinToString(" · ") { labels[it] ?: it.value }
       GroupedCard {
         PullHeader(row.entry, host, observed[row.entry.key]?.checks?.summary, row.stale, Modifier.tap(row.online) { store.select(row.entry.ref) })
@@ -165,10 +170,10 @@ internal fun PullList(
       }
     }
     sources.forEach { source ->
-      if (source.page.hasMore && source.online && !source.stale) item {
+      if (source.page.hasMore && source.online && !source.stale) item("more:${source.environment.value}", "more") {
         val label = if (sources.size == 1) "Load more" else "Load more · ${labels[source.environment] ?: source.environment.value}"
         FastButton(label, ButtonTone.Secondary, { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)
-      } else if (source.page.truncated && !source.page.hasMore) item {
+      } else if (source.page.truncated && !source.page.hasMore) item("limit:${source.environment.value}", "notice") {
         Banner("${labels[source.environment] ?: source.environment.value} · Some pull requests aren’t shown.")
       }
     }
@@ -199,6 +204,7 @@ internal fun IssueList(
   val hosts = computers.filter { active.computer == null || it.id == active.computer }
   val rows = remember(state.sources, active) { state.rows(active) }
   val loading = state.loading.any { active.computer == null || it == active.computer }
+  val scroll = if (rows.isEmpty() && (!state.hostsLoaded || loading)) rememberLazyListState() else list
   PillRow {
     ReviewMenu(if (state.involvement == Involvement.All) "Views" else state.involvement.name) { close ->
       Involvement.entries.forEach { value ->
@@ -235,7 +241,7 @@ internal fun IssueList(
     }
   }
   LazyColumn(
-    Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(Fast.space.gutter),
+    Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(Fast.space.gutter),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     hosts.forEach { host ->

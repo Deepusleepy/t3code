@@ -2,7 +2,8 @@ package dev.deepu.fast.app.usage
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
@@ -14,7 +15,10 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.ToolResult
+import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.usage.*
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
@@ -125,7 +129,7 @@ class UsageScreenTest {
     show {
       val reset = Timestamp(System.currentTimeMillis() + 90_000)
       val limits = account.limits.copy(
-        windows = listOf(quota.copy(resetsAt = reset, overageAllowed = true), QuotaWindow("s", "session", "Session", 105.0)),
+        windows = listOf(quota.copy(resetsAt = reset, windowDurationMins = 300, overageAllowed = true), QuotaWindow("s", "session", "Session", 105.0)),
         resetCredits = ResetCredits(2, Timestamp.None, null, emptyList()),
         zeroSpendCap = true,
       )
@@ -133,6 +137,11 @@ class UsageScreenTest {
     }
     compose.onNodeWithText("Codex · Pro").assertIsDisplayed()
     compose.onNodeWithText("Weekly").assertIsDisplayed()
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+      .assert(SemanticsMatcher("Announces even pace") {
+        it.config[SemanticsProperties.StateDescription].startsWith("Collapsed. Even pace")
+      }).performClick().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+      .performClick()
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
     compose.onNode(hasContentDescription("Weekly") and hasProgressBarRangeInfo(ProgressBarRangeInfo(0.1875f, 0f..1f))).assertIsDisplayed()
     compose.onNode(hasContentDescription("Session") and hasProgressBarRangeInfo(ProgressBarRangeInfo(0f, 0f..1f))).assertIsDisplayed()
@@ -170,6 +179,7 @@ class UsageScreenTest {
     compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("Laptop · Usage may be out of date · Last updated", substring = true).assertIsDisplayed()
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
     compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
@@ -255,6 +265,20 @@ class UsageScreenTest {
     compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
+  }
+
+  @Test fun liveProviderDecisionPreventsAStalePermissionWrite() {
+    rig.world.scopes += " providers:manage"
+    val env = rig.pair().environmentId
+    val session = checkNotNull(rig.core.shell(env)?.value?.confirmedSession)
+    val send = checkNotNull(rig.core.usageActions(env, session))
+    rig.host.onCall("server.getConfig") {
+      Reply.Success(Json.parseToJsonElement("""{"providers":[{"instanceId":"main","driver":"codex","enabled":true}],
+        "settings":{"providerInstances":{"main":{"driver":"codex","usageAccess":"denied"}}}}"""))
+    }
+    val message = runBlocking { send(UsageAction.Access("main", "codex", true)) }
+    assertEquals("Usage access has already been answered or the provider is unavailable.", message)
+    assertEquals(0, rig.host.requestsFor("server.updateSettings").size)
   }
 
   @Test
@@ -387,7 +411,8 @@ class UsageScreenTest {
     val cost = bounds()
     compose.onNodeWithText("Tokens").performClick()
     compose.onNodeWithText("225 tokens").assertIsDisplayed()
-    compose.onNodeWithText("7d").assertIsSelected()
+    compose.onNodeWithText("7d").assertIsSelected().assertHeightIsAtLeast(48.dp)
+    compose.onNodeWithText("Tokens").assertHeightIsAtLeast(48.dp)
     assertEquals(cost, bounds())
     compose.onNodeWithText("Cost").performClick()
     assertEquals(cost, bounds())
@@ -395,6 +420,10 @@ class UsageScreenTest {
     for (label in listOf("Model A", "Input", "200", "Cached input", "50", "Output", "25", "Cache savings", "$0.35")) {
       compose.onNodeWithText(label).assertIsDisplayed()
     }
+    compose.onNodeWithText("Tokens").performClick()
+    compose.onNodeWithText("Cached input").assertIsDisplayed()
+    compose.onNodeWithText("Cache savings").assertDoesNotExist()
+    compose.onNodeWithText("$0.35").assertDoesNotExist()
   }
 
   @Test

@@ -13,8 +13,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -77,17 +76,15 @@ fun ReviewHub(
   val pulls = rememberPullsStore(core)
   val issues = rememberIssuesStore(core)
   val workflows = remember(core) { core.workflowRuns(scope) }
-  val visited = remember(state) { mutableStateListOf(initial) }
-  if (state.peer !in visited) SideEffect { visited.add(state.peer) }
-  if (ReviewPeer.Pulls in visited) LifecycleStartEffect(pulls) {
+  if (state.peer == ReviewPeer.Pulls) LifecycleStartEffect(pulls) {
     pulls.open()
     onStopOrDispose { pulls.exit() }
   }
-  if (ReviewPeer.Issues in visited) LifecycleStartEffect(issues) {
+  if (state.peer == ReviewPeer.Issues) LifecycleStartEffect(issues) {
     issues.open()
     onStopOrDispose { issues.exit() }
   }
-  if (ReviewPeer.Workflows in visited) LifecycleStartEffect(workflows) {
+  if (state.peer == ReviewPeer.Workflows) LifecycleStartEffect(workflows) {
     workflows.open()
     onStopOrDispose { workflows.exit() }
   }
@@ -127,7 +124,10 @@ internal fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boole
     } else {
       if (back != null) IconButton(Glyphs.ArrowLeft, "Back", back)
       Box(Modifier.weight(1f)) {
-        Row(if (switch) Modifier.heightIn(min = 48.dp).tap { choosing = true } else Modifier,
+        Row(if (switch) Modifier.heightIn(min = 48.dp).semantics {
+          role = Role.Button
+          stateDescription = if (choosing) "Expanded" else "Collapsed"
+        }.tap { choosing = true } else Modifier,
           verticalAlignment = Alignment.CenterVertically) {
           Txt(peer.title, Fast.type.titleBold.copy(fontSize = 24.sp, lineHeight = 27.sp), Fast.colors.foreground,
             Modifier.weight(1f, fill = false), maxLines = 1)

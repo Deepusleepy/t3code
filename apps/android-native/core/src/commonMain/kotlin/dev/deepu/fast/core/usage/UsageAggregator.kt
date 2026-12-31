@@ -26,8 +26,8 @@ fun QuotaWindow.evenRemaining(nowMs: Long): Double? {
 fun QuotaWindow.pace(nowMs: Long): Pace? {
   val delta = remainingPercent - (evenRemaining(nowMs) ?: return null)
   return when {
-    delta > 3 -> Pace.Under
-    delta < -3 -> Pace.Ahead
+    delta > 5 -> Pace.Under
+    delta < -5 -> Pace.Ahead
     else -> Pace.On
   }
 }

@@ -7,7 +7,10 @@ import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.pulls.Filter
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.fakehost.HostStream
 import dev.deepu.fast.core.issues.IssueCategory
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.serialization.json.Json
 import dev.deepu.fast.core.schedules.RunFilter
 import org.junit.Assert.*
 import org.junit.Rule
@@ -52,6 +55,30 @@ class ReviewHubTest {
     assertEquals(IssueCategory.Closed, state.issues.category)
     assertEquals("Review", state.kind)
     assertEquals(RunFilter.NeedsInput, state.status)
+  }
+
+  @Test fun switchingPeersClosesTheWorkflowStreamAndReentryOpensJustOne() {
+    val streams = CopyOnWriteArrayList<HostStream>()
+    rig.host.onStream("workflows.subscribe") { stream ->
+      streams.add(stream)
+      stream.emit(Json.parseToJsonElement("""{"runs":[{"runId":"test","workflow":"Build","title":"Review build",
+        "status":"running","updatedAt":"2027-01-01"}],"questions":[]}"""))
+    }
+    rig.pair()
+    compose.setContent {
+      FastThemeProvider { ReviewHub(rig.core, rig.core.environments.value, initial = ReviewPeer.Workflows) {} }
+    }
+    rig.waitFor("Review build")
+    assertTrue(streams.single().open)
+    compose.onNodeWithText("Workflows").performClick()
+    compose.onNodeWithText("Issues").performClick()
+    compose.onNodeWithContentDescription("Refresh issues").assertIsDisplayed()
+    rig.waitFor { !streams.first().open }
+    compose.onNodeWithText("Issues").performClick()
+    compose.onNodeWithText("Workflows").performClick()
+    rig.waitFor("Review build")
+    assertEquals(2, streams.size)
+    assertEquals(1, streams.count { it.open })
   }
 
   @Test fun titleMenuAndSearchRoundTripThroughAllThreeRoots() {

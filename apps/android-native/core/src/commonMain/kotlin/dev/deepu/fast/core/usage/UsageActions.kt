@@ -2,6 +2,8 @@ package dev.deepu.fast.core.usage
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.engine.SessionIdentity
+import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.wire.JsonReader
@@ -37,10 +39,11 @@ private fun String.fields(): Map<String, String> {
   }
 }
 
-internal fun UsageAction.Access.payload(config: String): String {
+internal fun UsageAction.Access.payload(config: String): String? {
   val settings = config.fields().getValue("settings").fields()
   val instances = settings.getValue("providerInstances").fields()
   val instance = instances[instanceId]?.fields().orEmpty().toMutableMap()
+  if ("usageAccess" in instance || instance["enabled"] == "false") return null
   require(instance["driver"] == null || JsonReader(instance.getValue("driver")).readString() == driver)
   instance["driver"] = quote(driver)
   instance["usageAccess"] = quote(if (allow) "allowed" else "denied")
@@ -69,6 +72,16 @@ internal fun creditResult(reader: JsonReader): String {
   return listOfNotNull(message, warning).joinToString(" ")
 }
 
+private val redeemCredit = Rpc<String, String>("provider.consumeResetCredit", { payload, out -> out.append(payload) }, ::creditResult)
+
+internal fun creditMessage(result: Outcome<String>) = when (result) {
+  is Outcome.Ok -> result.value
+  is Outcome.Refused -> "The host refused the reset credit request."
+  Outcome.NotPermitted -> "You don’t have permission to use this credit."
+  Outcome.Offline -> "The host is offline. No credit request was sent."
+  Outcome.Unconfirmed, is Outcome.Unreadable -> "The host didn’t confirm the reset. Check usage before retrying."
+}
+
 fun T3Core.usageActions(env: EnvironmentId, identity: SessionIdentity): (suspend (UsageAction) -> String)? {
   val registry = runtime as? Registry ?: return null
   val engine = registry.engines.firstOrNull { it.owner.env == env } ?: return null
@@ -93,12 +106,16 @@ fun T3Core.usageActions(env: EnvironmentId, identity: SessionIdentity): (suspend
               it.limits.credentialFingerprint == original.limits.credentialFingerprint &&
               it.limits.resetCredits == original.limits.resetCredits && !it.limits.restricted
           })
-          session.guardedCall("provider.consumeResetCredit", action.payload(), ::creditResult, ::allowed)
+          creditMessage(port.callOn(session, redeemCredit, action.payload(), ::allowed))
         }
         is UsageAction.Access -> {
-          require(current.any { it.isNative && it.id == action.instanceId && it.driver == action.driver })
-          session.guardedCall("server.updateSettings", action.payload(config), { it.skipValue() }, ::allowed)
-          "Usage access updated."
+          val active = current.any { it.isNative && it.id == action.instanceId && it.driver == action.driver }
+          val payload = if (active) action.payload(config) else null
+          if (payload == null) "Usage access has already been answered or the provider is unavailable."
+          else {
+            session.guardedCall("server.updateSettings", payload, { it.skipValue() }, ::allowed)
+            "Usage access updated."
+          }
         }
       }
     } catch (cancelled: CancellationException) {

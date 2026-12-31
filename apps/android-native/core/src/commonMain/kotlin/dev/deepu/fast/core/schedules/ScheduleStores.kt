@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.schedules
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.wire.JsonWriter.quote
@@ -95,11 +96,16 @@ private class HostFeed<T>(
     }
   }
 
-  fun refresh() {
-    for (page in pages.value.values) if (page.host.online && !page.busy) listen(page.host)
+  fun refresh(owner: Owner? = null) {
+    for (page in pages.value.values) {
+      if ((owner == null || page.host.owner == owner) && page.host.online && !page.busy) listen(page.host)
+    }
   }
 
-  fun mutate(owner: Owner, tag: String, payload: String, apply: (T, String) -> T, done: () -> Unit) {
+  fun mutate(
+    owner: Owner, tag: String, payload: String, apply: (T, String) -> T,
+    refused: () -> Unit = {}, done: () -> Unit,
+  ) {
     val page = pages.value[owner] ?: return
     if (!page.writable || page.data == null) return
     patch(owner) { it.copy(busy = true, actionError = null) }
@@ -113,6 +119,7 @@ private class HostFeed<T>(
         }
       } catch (failure: Exception) {
         ensureActive()
+        if (failure is RequestRefused) refused()
         val message = failure.description()
         patch(owner) { it.copy(busy = false, actionError = message) }
         return@launch
@@ -132,6 +139,10 @@ private class HostFeed<T>(
   }
 }
 
+class RunCheck internal constructor(val count: Long?, val lastRunAt: String?, val status: String)
+
+private val pendingRuns = MutableStateFlow(emptyMap<Pair<EnvironmentId, String>, RunCheck>())
+
 class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, private val worker: CoroutineDispatcher = Dispatchers.Default) {
   private val feed = HostFeed<TaskList>(scope, source, worker, "scheduledTasks.subscribe", "{}") { _, text -> taskList(text) }
   val state = feed.state
@@ -144,17 +155,20 @@ class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, 
     return withContext(worker) { source.branches(host, project) }
   }
 
-  private fun change(owner: Owner, method: String, input: String, id: String?, done: () -> Unit) {
+  private fun change(
+    owner: Owner, method: String, input: String, id: String?, refused: () -> Unit = {}, done: () -> Unit,
+  ) {
     feed.mutate(owner, "scheduledTasks.$method", input, { list, text ->
       val task = taskReply(text)
       require(id == null || task.id == id)
       val existing = list.tasks.firstOrNull { it.id == task.id }
+      if (method == "runNow" && existing?.runCount != null && task.runCount == null) throw WireFault("Missing run history")
       when {
         existing == null && id == null -> list.copy(tasks = listOf(task) + list.tasks)
         existing == null || existing.updatedAt > task.updatedAt -> list
         else -> list.copy(tasks = list.tasks.map { if (it.id == task.id) task else it })
       }
-    }, done)
+    }, refused, done)
   }
 
   fun save(owner: Owner, draft: TaskDraft, original: ScheduledTask? = null, done: () -> Unit = {}) {
@@ -168,19 +182,46 @@ class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, 
       if (permissions.modes.none { it.taskWire == mode }) return
       draft.copy(runtimeMode = mode)
     }
-    change(owner, "upsert", task.upsert(original), original?.id, done)
+    change(owner, "upsert", task.upsert(original), original?.id, done = done)
   }
 
   fun enabled(owner: Owner, id: String, enabled: Boolean) =
     change(owner, "setEnabled", json("id" to quote(id), "enabled" to enabled.toString()), id) {}
 
-  fun runNow(owner: Owner, id: String) = change(owner, "runNow", json("id" to quote(id)), id) {}
+  fun runNow(owner: Owner, id: String): RunCheck? {
+    val page = state.value[owner]?.takeIf { it.writable } ?: return null
+    val task = page.data?.tasks?.find { it.id == id } ?: return null
+    val key = owner.env to id
+    val check = RunCheck(task.runCount, task.lastRunAt, task.lastStatus)
+    while (true) {
+      val pending = pendingRuns.value
+      pending[key]?.let {
+        feed.refresh(owner)
+        return it
+      }
+      if (pendingRuns.compareAndSet(pending, pending + (key to check))) break
+    }
+    fun clear() = pendingRuns.update { if (it[key] === check) it - key else it }
+    change(owner, "runNow", json("id" to quote(id)), id, ::clear, ::clear)
+    return null
+  }
+
+  fun acknowledge(owner: Owner, id: String, check: RunCheck) {
+    val page = state.value[owner]?.takeIf { it.writable } ?: return
+    val task = page.data?.tasks?.find { it.id == id } ?: return
+    if (task.runCount == null) return
+    val key = owner.env to id
+    pendingRuns.update { if (it[key] === check) it - key else it }
+  }
 
   fun delete(owner: Owner, id: String, done: () -> Unit = {}) {
     feed.mutate(owner, "scheduledTasks.delete", json("id" to quote(id)), { list, text ->
       require(Fields(text).required("id") == id)
       list.copy(tasks = list.tasks.filterNot { it.id == id })
-    }, done)
+    }) {
+      pendingRuns.update { it - (owner.env to id) }
+      done()
+    }
   }
 }
 

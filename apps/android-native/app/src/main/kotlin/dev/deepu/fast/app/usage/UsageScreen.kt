@@ -12,8 +12,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.Canvas
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -28,10 +28,13 @@ import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.usage.*
 import java.math.BigDecimal
+import kotlin.math.roundToInt
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+internal fun Modifier.announceUsage() = semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
 internal fun UsageTab(core: T3Core, computers: List<EnvironmentModel>, modifier: Modifier) {
@@ -140,10 +143,10 @@ fun UsageScreen(
         history(usage, metric, days, hostLabels)
         return@LazyColumn
       }
-      result?.let { item("action") { Txt(it, theme.type.footnoteMedium, theme.colors.foreground) } }
+      result?.let { item("action", "action") { Txt(it, theme.type.footnoteMedium, theme.colors.foreground, Modifier.announceUsage()) } }
       items(notices, key = { "notice:${it.first.value}" }, contentType = { "notice" }) { (_, notice) ->
         GroupedCard {
-          Txt(notice, theme.type.footnote, theme.colors.warningForeground, Modifier.padding(theme.space.cardPad))
+          Txt(notice, theme.type.footnote, theme.colors.warningForeground, Modifier.padding(theme.space.cardPad).announceUsage())
         }
       }
       for (host in hosts) {
@@ -153,13 +156,13 @@ fun UsageScreen(
             it.sourceId == null && !it.fromReport && it.limits.needsUsageAccess && !it.limits.usageAccessDenied
           }.map { UsageAccessRequest(it.id, it.driver, it.driver) }).distinctBy { it.instanceId }
         }.orEmpty()
-        items(requests, key = { listOf("access", env.value, it.instanceId) }) { request ->
+        items(requests, key = { listOf("access", env.value, it.instanceId) }, contentType = { "access" }) { request ->
           AccessCard(request, hostLabels[env] ?: env.value, !busy && !refreshing && env in state.actions &&
             host.status == UsageStatus.AccessDenied) { submit(env, it) }
         }
       }
       usage.accounts.groupBy { it.account.driver }.forEach { (driver, accounts) ->
-        if (accounts.size > 1) item("provider:$driver") {
+        if (accounts.size > 1) item("provider:$driver", "heading") {
           Txt("${providerName(driver)} · ${accounts.size} accounts", theme.type.footnoteMedium, theme.colors.foregroundMuted)
         }
         items(accounts, key = { it.cardKey() }, contentType = { "quota" }) { row ->
@@ -213,13 +216,13 @@ private fun QuotaCard(
     }
     if (limits.restricted) {
       val reason = if (limits.usageAccessDenied) "Usage access denied" else "Allow usage access on this computer."
-      Txt(reason, type.footnote, colors.warningForeground, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
+      Txt(reason, type.footnote, colors.warningForeground, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp).announceUsage())
       return@GroupedCard
     }
     if (limits.probeFailed && limits.windows.isNotEmpty()) {
       Txt(
         "Quota may be out of date · Last checked ${limits.checkedAt.localTime()}",
-        type.footnote, colors.warningForeground, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        type.footnote, colors.warningForeground, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp).announceUsage(),
       )
     }
     for (window in limits.windows) {
@@ -232,7 +235,7 @@ private fun QuotaCard(
     }
     if (limits.zeroSpendCap) {
       GroupedDivider()
-      Txt("Spending limit set to $0", type.footnoteMedium, colors.dangerForeground, Modifier.padding(16.dp))
+      Txt("Spending limit set to $0", type.footnoteMedium, colors.dangerForeground, Modifier.padding(16.dp).announceUsage())
     }
     limits.resetCredits?.let {
       GroupedDivider()
@@ -252,16 +255,24 @@ private fun QuotaRow(window: QuotaWindow, clock: State<Long>) {
   }
   var expanded by remember(window.id) { mutableStateOf(false) }
   val remaining = window.remainingPercent.coerceIn(0.0, 100.0)
-  val percent = BigDecimal.valueOf(remaining).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+  val percent = remember(remaining) {
+    BigDecimal.valueOf(remaining).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+  }
   val fraction = (remaining / 100).toFloat()
   val target = window.evenRemaining(clock.value)
+  val targetLabel = target?.let { "Even pace · ${it.roundToInt()}% left" }
+  val tick = with(LocalDensity.current) { 2.dp.toPx() }
   val pace = when (window.pace(clock.value)) {
     Pace.Under -> "Under pace"
     Pace.On -> "On pace"
     Pace.Ahead -> "Ahead of pace"
     null -> null
   }
-  Column(Modifier.fillMaxWidth().tap { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 12.dp),
+  Column(Modifier.fillMaxWidth().semantics {
+    role = Role.Button
+    val state = if (expanded) "Expanded" else "Collapsed"
+    stateDescription = if (targetLabel != null && !expanded) "$state. $targetLabel" else state
+  }.tap { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Txt(window.label, type.bodyMedium, colors.foreground, Modifier.weight(1f))
@@ -273,11 +284,11 @@ private fun QuotaRow(window: QuotaWindow, clock: State<Long>) {
       drawRoundRect(color, size = size.copy(width = size.width * fraction), cornerRadius = radius)
       if (target != null) {
         val x = size.width * target.toFloat() / 100
-        drawLine(colors.foreground, androidx.compose.ui.geometry.Offset(x, -2.dp.toPx()),
-          androidx.compose.ui.geometry.Offset(x, size.height + 2.dp.toPx()), 2.dp.toPx())
+        drawLine(colors.foreground, androidx.compose.ui.geometry.Offset(x, -tick),
+          androidx.compose.ui.geometry.Offset(x, size.height + tick), tick)
       }
     }
-    if (window.blocked) Txt("Limit reached", type.label, colors.dangerForeground)
+    if (window.blocked) Txt("Limit reached", type.label, colors.dangerForeground, Modifier.announceUsage())
     val reset = window.resetCountdown(clock.value)
     if (reset != null) Row {
       Txt(if (reset == "now") "Resets now" else "Resets in $reset", type.labelTnum, colors.foregroundMuted, Modifier.weight(1f))
@@ -285,8 +296,9 @@ private fun QuotaRow(window: QuotaWindow, clock: State<Long>) {
     }
     if (window.overageAllowed) Txt("Overage allowed", type.label, colors.foregroundMuted)
     if (expanded) {
-      Txt("${BigDecimal.valueOf(window.usedPercent).stripTrailingZeros().toPlainString()}% used", type.footnote, colors.foreground)
-      if (target != null) Txt("Even pace · ${target.toInt()}% left", type.label, colors.foregroundMuted)
+      val used = remember(window.usedPercent) { BigDecimal.valueOf(window.usedPercent).stripTrailingZeros().toPlainString() }
+      Txt("$used% used", type.footnote, colors.foreground)
+      if (targetLabel != null) Txt(targetLabel, type.label, colors.foregroundMuted)
       if (window.resetsAt.isPresent) Txt("Resets ${window.resetsAt.localTime()}", type.label, colors.foregroundMuted)
       if (window.modelIds.isNotEmpty()) Txt(window.modelIds.joinToString(), type.label, colors.foregroundMuted)
     }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +49,12 @@ internal data class AgentCounts(val live: Int, val total: Int)
 internal fun RunDetail.agentCounts(): AgentCounts {
   val agents = steps.filter { it.kind == "agent" }.associateBy { it.referenceKey() }.values
   val unfinished = agents.count { it.status == "queued" || it.status == "running" }
-  return AgentCounts(if (run.active) maxOf(1, unfinished) else 0, maxOf(1, agents.size))
+  val live = when {
+    run.status == "running" -> maxOf(1, unfinished)
+    run.active -> unfinished
+    else -> 0
+  }
+  return AgentCounts(live, maxOf(1, agents.size))
 }
 
 private fun WorkflowStep.referenceKey() = environment to (thread?.value ?: name)
@@ -86,8 +92,9 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
       }
       var expanded by remember { mutableStateOf(false) }
       Box {
-        IconButton(Glyphs.Filters, "Filter workflows", { expanded = true })
         val count = listOfNotNull(kind, list.computer).size
+        val label = if (count == 0) "Filter workflows" else "Filter workflows, $count active"
+        IconButton(Glyphs.Filters, label, { expanded = true })
         if (count > 0) Txt(count.toString(), Fast.type.labelMedium, Fast.colors.primaryText, Modifier.align(Alignment.TopEnd))
         FastMenu(expanded, { expanded = false }) {
           if (count > 0) FastMenuItem("Reset filters") {
@@ -112,7 +119,9 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
         }
       }
     }
-    LazyColumn(state = list.scroll, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val loading = pages.isEmpty() || pages.values.any { it.loading }
+    val scroll = if (rows.isEmpty() && loading) rememberLazyListState() else list.scroll
+    LazyColumn(state = scroll, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       hostStatus(scoped.values, rows.isEmpty(), if (list.query.isNotBlank() || kind != null) "No matching runs." else when (tab) {
         RunFilter.NeedsInput -> "No runs need your input."
         RunFilter.Running -> "Nothing is running."

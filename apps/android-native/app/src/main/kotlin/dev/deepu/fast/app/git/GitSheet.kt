@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
@@ -50,12 +51,25 @@ internal fun GitContent(
   val status = state.status
   val branch = status?.branch
   val colors = Fast.colors
-  var message by rememberSaveable { mutableStateOf("") }
+  var lastBranch by rememberSaveable { mutableStateOf(branch) }
+  var lastRoot by rememberSaveable { mutableStateOf(status?.root) }
+  val draftBranch = if (status == null) lastBranch else branch
+  val draftRoot = if (status == null) lastRoot else status.root
+  if (status != null && (lastBranch != branch || lastRoot != status.root)) SideEffect {
+    lastBranch = branch
+    lastRoot = status.root
+  }
+  var message by rememberSaveable(draftBranch, draftRoot) { mutableStateOf("") }
   var creating by rememberSaveable { mutableStateOf(false) }
   var name by rememberSaveable { mutableStateOf("") }
-  var excluded by remember(branch, status?.root) { mutableStateOf(emptySet<String>()) }
+  var excluded by rememberSaveable(draftBranch, draftRoot) { mutableStateOf(linkedSetOf<String>()) }
   val files = status?.files.orEmpty()
-  val paths = remember(files, excluded) { if (files.isEmpty()) null else files.toSet() - excluded }
+  val selectedFiles = remember(files, excluded) { files.toSet() - excluded }
+  val paths = when {
+    files.isEmpty() && excluded.isNotEmpty() -> emptySet()
+    selectedFiles.size == files.size -> null
+    else -> selectedFiles
+  }
   var pending by remember(status) { mutableStateOf<GitAction?>(null) }
   val ready = state.ready && pending == null
   val switch = ready && state.canSwitch
@@ -64,7 +78,7 @@ internal fun GitContent(
     when (state.result?.operation) {
       GitOperation.Commit, GitOperation.CommitPush -> {
         message = ""
-        excluded = emptySet()
+        excluded = linkedSetOf()
       }
       GitOperation.Create -> {
         creating = false
@@ -102,7 +116,13 @@ internal fun GitContent(
           pushing -> "Commit and push"
           else -> "Commit"
         }
-        Txt("$verb to $destination?", Fast.type.bodyMedium, colors.foreground, Modifier.announce())
+        val count = commit?.let { it.paths?.size ?: files.size.takeIf { size -> size > 0 } ?: status.changedFiles }
+        val selection = when (count) {
+          null -> ""
+          1 -> " 1 file"
+          else -> " $count files"
+        }
+        Txt("$verb$selection to $destination?", Fast.type.bodyMedium, colors.foreground, Modifier.announce())
         Row {
           Action(GitWords.cancel, true, Modifier.weight(1f)) { pending = null }
           Action(if (pushing) GitWords.confirm else "Confirm commit", state.ready, Modifier.weight(1f)) {
@@ -147,23 +167,22 @@ internal fun GitContent(
           }
         }
       }
-      if (state.canWrite && status.dirty && branch != null && paths != null) {
-        item("selection") {
+      if (state.canWrite && status.dirty && branch != null && files.isNotEmpty()) {
+        item("selection", "selection") {
           Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt("${paths.size} of ${files.size} for commit", Fast.type.footnoteMedium, colors.foreground, Modifier.weight(1f))
-            Action(if (paths.isEmpty()) "Select all" else "Clear all", ready) {
-              excluded = if (paths.isEmpty()) emptySet() else files.toSet()
-            }
+            Txt("${selectedFiles.size} of ${files.size} for commit", Fast.type.footnoteMedium, colors.foreground, Modifier.weight(1f))
+            if (selectedFiles.size < files.size) Action("Select all", ready) { excluded = linkedSetOf() }
+            if (selectedFiles.isNotEmpty()) Action("Clear all", ready) { excluded = LinkedHashSet(files) }
           }
         }
         items(files, key = { "file:$it" }, contentType = { "file" }) { path ->
-          val included = path in paths
-          Pressable({ excluded = if (included) excluded + path else excluded - path },
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { selected = included }, enabled = ready) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-              Txt(path, Fast.type.footnote, colors.foreground, Modifier.weight(1f))
-              if (included) Icon(Glyphs.CheckCircle, colors.primaryText, 20.dp)
-            }
+          val included = path in selectedFiles
+          Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(included, interactionSource = null, indication = FastPress, enabled = ready, role = Role.Checkbox) { checked ->
+              excluded = LinkedHashSet(excluded).apply { if (checked) remove(path) else add(path) }
+            }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(path, Fast.type.footnote, colors.foreground, Modifier.weight(1f))
+            if (included) Icon(Glyphs.CheckCircle, colors.primaryText, 20.dp)
           }
         }
       }
@@ -171,7 +190,13 @@ internal fun GitContent(
         GroupedCard(Modifier.padding(top = 16.dp), header = GitWords.quickCommit) {
           Field(GitWords.message, message, ready, multiline = true) { message = it }
           val invalid = message.isNotBlank() && !validCommitMessage(message)
-          Txt(if (invalid) GitWords.invalidMessage else if (paths == null) GitWords.commitScope else "Stages only selected files when you commit.", Fast.type.footnote,
+          val scope = when {
+            invalid -> GitWords.invalidMessage
+            paths == null -> GitWords.commitScope
+            files.isEmpty() -> "Refresh to review your file selection before committing."
+            else -> "Stages only selected files when you commit."
+          }
+          Txt(scope, Fast.type.footnote,
             if (invalid) colors.dangerForeground else colors.foregroundMuted, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).announce())
           if (message.isBlank()) {
             Action("Generate message & commit…", ready && status.accepts(paths), Modifier.fillMaxWidth()) {
