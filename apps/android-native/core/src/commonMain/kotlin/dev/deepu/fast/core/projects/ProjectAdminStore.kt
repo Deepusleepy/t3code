@@ -94,7 +94,7 @@ class ProjectAdminStore(
               val cached = if (page == AdminPage.Projects) client.cached(machine) else emptyList()
               AdminHost(machine, cached.withoutScratch(machine.scratch))
             } else {
-              val scratch = machine.scratch ?: host.machine.scratch
+              val scratch = machine.scratch?.takeIf { machine.online && it.isNotBlank() }
               host.copy(
                 machine = machine.copy(scratch = scratch),
                 projects = if (scratch == host.machine.scratch) host.projects else host.projects.withoutScratch(scratch),

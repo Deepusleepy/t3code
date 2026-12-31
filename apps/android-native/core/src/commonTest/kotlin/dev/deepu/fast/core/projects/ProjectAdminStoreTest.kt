@@ -154,6 +154,26 @@ class ProjectAdminStoreTest {
     assertTrue(store.state.value.projects.isEmpty())
   }
 
+  @Test fun reconnectRequiresFreshScratchConfirmationBeforeRemoval() = runTest {
+    val store = store()
+    val members = store.state.value.groups.single().members
+    assertTrue(store.state.value.hosts.last().hasClassifiedSnapshot)
+    machineList.value = listOf(hosts.first(), hosts.last().copy(online = false))
+    runCurrent()
+    assertFalse(store.state.value.hosts.last().hasClassifiedSnapshot)
+    machineList.value = listOf(hosts.first(), hosts.last().copy(scratch = null))
+    runCurrent()
+    assertFalse(store.state.value.hosts.last().hasClassifiedSnapshot)
+    store.change(members, ProjectChange.Remove)
+    runCurrent()
+    assertTrue(calls.none { it.second == "projects.mutate" })
+    machineList.value = hosts
+    runCurrent()
+    store.change(members, ProjectChange.Remove)
+    runCurrent()
+    assertEquals(listOf(laptop, desktop), calls.filter { it.second == "projects.mutate" }.map { it.first })
+  }
+
   @Test fun lateScratchRootRevokesAnAlreadyVisibleCheckout() = runTest {
     machineList.value = listOf(hosts.first().copy(scratch = null), hosts.last())
     val store = store()

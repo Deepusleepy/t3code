@@ -50,7 +50,8 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
       val config = facts[host.id]
       AdminMachine(
         owner, host.label, host.link == LinkStatus.Online,
-        grant.allows("orchestration:operate"), grant.allows("settings:write"), config?.scratchRoot,
+        grant.allows("orchestration:operate"), grant.allows("settings:write"),
+        config?.takeIf { it.live && it.confirmedSession === registry.tools(host.id).identity }?.scratchRoot,
         config?.providers.orEmpty().filter { it.usable }.flatMap { provider ->
           provider.models.map { ModelSelection(provider.instanceId, it.slug) }
         },
