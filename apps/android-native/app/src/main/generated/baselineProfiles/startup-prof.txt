@@ -9780,6 +9780,8 @@ SPLdev/deepu/fast/core/auth/SessionAuthority;->load(Lkotlin/coroutines/Continuat
 SPLdev/deepu/fast/core/auth/SessionAuthority;->remember(Ldev/deepu/fast/core/auth/Credential;Ldev/deepu/fast/core/auth/Proofs;)Ldev/deepu/fast/core/auth/SessionAuthority$Access;
 SPLdev/deepu/fast/core/auth/SessionAuthority;->route(Ldev/deepu/fast/core/auth/Origin;ZLkotlin/jvm/functions/Function0;)Ldev/deepu/fast/core/auth/SessionAuthority$Verified;
 SPLdev/deepu/fast/core/auth/SessionAuthority;->signedRoute(Ldev/deepu/fast/core/auth/Origin;ZLkotlin/jvm/functions/Function0;)Ldev/deepu/fast/core/auth/SessionAuthority$SignedRoute;
+Ldev/deepu/fast/core/auth/SessionAuthority$dialing$1;
+SPLdev/deepu/fast/core/auth/SessionAuthority$dialing$1;-><init>(Ldev/deepu/fast/core/auth/SessionAuthority;)V
 Ldev/deepu/fast/core/auth/WrongHost;
 Ldev/deepu/fast/core/domain/AssistantPhase;
 SPLdev/deepu/fast/core/domain/AssistantPhase;->$values()[Ldev/deepu/fast/core/domain/AssistantPhase;

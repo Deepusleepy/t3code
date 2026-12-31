@@ -270,7 +270,6 @@ object StartupProfileHygiene {
       "dev/deepu/fast/core/auth/SessionAuthority\$Identity",
       "dev/deepu/fast/core/auth/SessionAuthority\$SignedRoute",
       "dev/deepu/fast/core/auth/SessionAuthority\$Verified",
-      "dev/deepu/fast/core/auth/SessionAuthority\$dialing",
       "dev/deepu/fast/core/auth/SessionAuthority\$load",
       "dev/deepu/fast/core/auth/SessionAuthority\$renew",
       "dev/deepu/fast/core/auth/SessionAuthority\$token",
@@ -302,7 +301,7 @@ object StartupProfileHygiene {
       "dev/deepu/fast/core/auth/JcaProofKey",
     )
 
-  private val rulePattern = Regex("^([HSP]*)L([^;]+);(?:->(.*))?$")
+  private val rulePattern = Regex("^([HSP]*)L([^;]+);(?:->(.+))?$")
 
   private fun isExcluded(type: String): Boolean =
     excludedPrefixes.any(type::startsWith) ||
