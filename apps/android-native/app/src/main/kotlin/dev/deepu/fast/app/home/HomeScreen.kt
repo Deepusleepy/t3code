@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,6 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.PerfMarksList
@@ -63,6 +66,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import dev.deepu.fast.app.dock.DockHeight
+import dev.deepu.fast.app.dock.scrollTabToTop
+import dev.deepu.fast.app.dock.tabContent
+import androidx.compose.ui.platform.LocalView
 import dev.deepu.fast.app.ui.FloatingDock
 import dev.deepu.fast.app.inbox.rememberInboxItems
 import dev.deepu.fast.app.inbox.InboxScreen
@@ -72,6 +78,7 @@ import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.pulls.PullsTab
+import dev.deepu.fast.app.pulls.rememberPullsStore
 import dev.deepu.fast.app.search.*
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
@@ -134,20 +141,24 @@ internal fun HomeScreen(
   projectArtwork: (@Composable (ThreadListRow) -> Unit)? = null,
 ) {
   val theme = Fast.theme
+  val styles = remember(theme.type) { ChatStyles(theme.type) }
   val shownThreads = remember(core) { ShownThreads(core.threads) }
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   remember(shownThreads, shown) { if (shown) shownThreads.catchUp() }
   if (shown) LaunchedEffect(shownThreads, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { shownThreads.follow() } }
   val list = shownThreads.model
-  val inbox = tab == RootTab.Inbox && prefs.inboxEnabled
-  LaunchedEffect(shown, tab, prefs.inboxEnabled) {
-    if (shown && tab == RootTab.Inbox && !prefs.inboxEnabled) onTab(RootTab.Chats)
+  val inboxInLayout = TabDestination.Inbox in layout.visible
+  val inboxEnabled = inboxInLayout && prefs.inboxEnabled
+  val activeTab = if (tab == RootTab.Inbox && !inboxEnabled) RootTab.Chats else tab
+  val inbox = activeTab == RootTab.Inbox
+  LaunchedEffect(shown, tab, activeTab) {
+    if (shown && activeTab != tab) onTab(activeTab)
   }
   val inboxList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   val batch = rememberInboxBatch()
   val search = rememberHomeSearch()
   val environments = core.environments.valueWhile(shown)
-  val options = remember(prefs.options, prefs.loaded, prefs.visibilityKnown, environments) {
+  val options = remember(prefs.options, prefs.visibilityKnown, environments) {
     prefs.displayOptions(environments)
   }
   val enabled = remember(environments, options.disabledEnvironmentIds) {
@@ -203,9 +214,9 @@ internal fun HomeScreen(
   var handoff by remember(shown) { mutableStateOf<ThreadRef?>(null) }
   var grouping by remember(shown) { mutableStateOf<ThreadRef?>(null) }
   var managing by remember(shown) { mutableStateOf<GroupTarget?>(null) }
-  val secondary = tab != RootTab.Chats && tab != RootTab.Inbox
+  val secondary = activeTab != RootTab.Chats && !inbox
   val searching = !secondary && !inbox && search.open
-  val showChats = shown && tab == RootTab.Chats && !search.open
+  val showChats = shown && activeTab == RootTab.Chats && !search.open
   if (showChats || shown && inbox) ReportScroll(core, if (inbox) inboxList else listState)
   LaunchedEffect(core, settledExpanded, settledLimit.intValue, showChats) {
     core.settledDemand(if (showChats && settledExpanded) settledLimit.intValue else 0)
@@ -215,7 +226,6 @@ internal fun HomeScreen(
   }
   val anyTicking = remember(items) { items.any { it.ticks() } }
   val currentOpen by rememberUpdatedState(onOpen)
-  val currentTab by rememberUpdatedState(onTab)
   val hostLabels = remember(environments) {
     environments.associate { it.id to it.label }
   }
@@ -227,24 +237,28 @@ internal fun HomeScreen(
   var dockHeight by remember { mutableIntStateOf(0) }
   val top = with(density) { if (headerHeight == 0) status + 60.dp else headerHeight.toDp() }
   val bottom = with(density) { if (dockHeight == 0) nav + DockHeight + 8.dp else dockHeight.toDp() } + 12.dp
-  val inboxItems = rememberInboxItems(core, list, enabled, shown && prefs.inboxEnabled)
+  val pulls = if (shown && inbox && prefs.loaded) rememberPullsStore(core) else null
+  val feed = pulls?.state?.collectAsStateWithLifecycle()?.value
+  val inboxItems = rememberInboxItems(core, list, enabled, visible = shown && inbox && prefs.loaded && feed?.selected == null)
   val tabs = rememberSaveableStateHolder()
-  val select: (RootTab) -> Unit = { target ->
-    if (tab != target) currentTab(target)
-    else scope.launch {
-      when (target) {
-        RootTab.Chats -> listState.animateScrollToItem(0)
-        RootTab.Inbox -> inboxList.animateScrollToItem(0)
-        else -> Unit
-      }
+  val view = LocalView.current
+  val reselect: () -> Unit = {
+    val state = when {
+      secondary || feed?.selected != null -> null
+      inbox -> inboxList
+      searching -> search.results
+      else -> listState
     }
+    if (state == null) view.scrollTabToTop() else scope.launch { state.animateScrollToItem(0) }
   }
-  CompositionLocalProvider(LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
+  CompositionLocalProvider(LocalChatStyles provides styles, LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
-      Box(Modifier.fillMaxSize().background(theme.colors.screen)) {
-        if (secondary) {
+      Box(Modifier.fillMaxSize().background(theme.colors.screen).then(if (searching) Modifier.imePadding() else Modifier)) {
+        if (!prefs.loaded) {
+          Spacer(Modifier.fillMaxSize())
+        } else if (secondary) {
           if (shown) tabs.SaveableStateProvider(tab.key) {
-            val content = Modifier.padding(bottom = bottom)
+            val content = Modifier.tabContent().padding(bottom = bottom)
             when (tab) {
               RootTab.Pulls -> PullsTab(core, environments, content, openThread)
               RootTab.Usage -> UsageTab(core, environments, content)
@@ -261,9 +275,11 @@ internal fun HomeScreen(
             }
           }
         } else if (inbox) {
-          if (shown) InboxScreen(core, inboxItems, enabled, inboxList, batch, top, bottom, openThread) { onTab(RootTab.Chats) }
+          if (pulls != null && feed != null) InboxScreen(core, inboxItems, pulls, feed, enabled, inboxList, batch, top, bottom, openThread) { onTab(RootTab.Chats) }
         } else if (searching) {
-          if (shown) Box(Modifier.padding(top = top)) { SearchResults(core, search, list, hosts, home, onSearchHit) }
+          if (shown) Box(Modifier.padding(top = top, bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom))) {
+            SearchResults(core, search, list, hosts, home, onSearchHit)
+          }
         } else if (items.isEmpty() && notStarted.isEmpty()) {
           Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
             if (enabled.isEmpty() && environments.isNotEmpty()) {
@@ -287,12 +303,12 @@ internal fun HomeScreen(
               items.size,
               key = { items[it].key },
               contentType = { index ->
-                when (val item = items[index]) {
+                when (items[index]) {
                   is HomeItem.Folder -> "folder"
                   is HomeItem.Group -> "group"
                   is HomeItem.Preview -> "preview"
                   is HomeItem.Divider -> TYPE_DIVIDER
-                  is HomeItem.Thread -> if (item.slim) TYPE_SLIM else TYPE_CARD
+                  is HomeItem.Thread -> TYPE_THREAD
                   is HomeItem.Shelf -> TYPE_SHELF
                   is HomeItem.ShowMore -> TYPE_MORE
                 }
@@ -326,7 +342,7 @@ internal fun HomeScreen(
                   ShelfHeader(item.section.name, item.count, item.expanded) {
                     if (item.section == HomeSection.Settled && item.expanded) settledLimit.intValue = SETTLED_FIRST_PAGE
                     shelves.toggle(item.section.name)
-                    if (!item.expanded && item.section != HomeSection.Working) scope.launch {
+                    if (!item.expanded) scope.launch {
                       listState.revealShelf(item.key, with(density) { 66.dp.roundToPx() }, item.count)
                     }
                   }
@@ -344,18 +360,18 @@ internal fun HomeScreen(
           }
         }
         if (!secondary) ChatsHeader(
-          inbox, linkSubtitle(enabled), search, shown, prefs, onOpenArchived, onPair, { palette = true },
+          inbox, linkSubtitle(enabled), search, shown, prefs, inboxInLayout, onOpenArchived, onPair, { palette = true },
           Modifier.align(Alignment.TopCenter).onSizeChanged { headerHeight = it.height },
-        ) { ActiveFilters(search, enabled, home) }
-        if (!searching) Column(
+        ) { if (prefs.loaded) ActiveFilters(search, enabled, home) }
+        Column(
           Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { dockHeight = it.height }
-            .windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 12.dp).padding(bottom = 8.dp),
+            .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          if (shown) HomeBar(core, unsent, onTryShareAgain)
-          FloatingDock(layout, tab, prefs.inboxEnabled, inboxItems.badge, prefs.quickComposeEnabled, select, onSettings, onNewThread)
+          if (shown && prefs.loaded) HomeBar(core, unsent, onTryShareAgain, Modifier.padding(horizontal = 12.dp))
+          FloatingDock(layout, activeTab, inboxEnabled, inboxItems.badge, prefs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)
         }
-        if (shown && palette) {
+        if (shown && prefs.loaded && palette) {
           val engine = remember(home, list, enabled) {
             val labels = enabled.associate { it.id to it.label }
             CommandPaletteEngine(home.picker, list.searchableRows.filter { it.ref.environmentId in labels }, labels)
@@ -363,7 +379,7 @@ internal fun HomeScreen(
           CommandPaletteSheet(true, engine, { palette = false }, { command ->
             when (command) {
               Command.NewChat -> onNewThread(!prefs.quickComposeEnabled)
-              Command.Inbox -> select(if (prefs.inboxEnabled) RootTab.Inbox else RootTab.Chats)
+              Command.Inbox -> onTab(if (inboxEnabled) RootTab.Inbox else RootTab.Chats)
               else -> onCommand(command)
             }
             if (command == Command.SwitchHost) search.filters = true
@@ -375,7 +391,7 @@ internal fun HomeScreen(
         handoff?.let { HandoffSheet(core, it, { handoff = null }, { ref -> handoff = null; openThread(ref) }) }
         grouping?.let { GroupDestination(core, it) { grouping = null } }
         managing?.let { ManageGroupSheet(it, remember(core) { core.groupAccess() }) { managing = null } }
-        if (shown) Filters(search, enabled, home, prefs)
+        if (shown && prefs.loaded) Filters(search, enabled, home, prefs)
         val opened = menu
         val openedRow = opened?.let { list.rowOf(it.ref) }
         if (opened != null && openedRow == null) LaunchedEffect(opened) { menu = null }
@@ -472,8 +488,7 @@ private fun HomeEmpty(environments: List<EnvironmentModel>, shown: Boolean, onPa
 }
 
 private const val TYPE_DIVIDER = 1
-private const val TYPE_CARD = 2
-private const val TYPE_SLIM = 3
+private const val TYPE_THREAD = 2
 private const val TYPE_SHELF = 4
 private const val TYPE_MORE = 5
 private const val TYPE_TOP_SCROLL_ANCHOR = 6

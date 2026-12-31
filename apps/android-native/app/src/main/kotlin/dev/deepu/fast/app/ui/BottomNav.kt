@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.dock.*
 import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.palette.TabDestination
 import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
@@ -57,7 +58,7 @@ internal fun Modifier.floatingControl() = shadow(4.dp, CircleShape)
 private fun DockTab(tab: NavTab, active: Boolean, modifier: Modifier) {
   val colors = Fast.colors
   Box(
-    modifier.clip(CircleShape)
+    modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)
       .clickable(interactionSource = null, indication = FastPress, role = Role.Tab, onClick = tab.onClick)
       .semantics {
         contentDescription = if (tab.badge > 0) "${tab.label}, ${tab.badge} waiting" else tab.label
@@ -102,26 +103,53 @@ internal fun FloatingDock(
   select: (RootTab) -> Unit,
   settings: () -> Unit,
   newThread: (Boolean) -> Unit,
+  onReselect: () -> Unit,
 ) {
-  val currentSelect by rememberUpdatedState(select)
-  val currentSettings by rememberUpdatedState(settings)
-  val destinations = remember(layout) { dockDestinations(layout) }
-  val tabs = remember(destinations) {
-    destinations.map { destination -> destination.navTab({ currentSelect(it) }, { currentSettings() }) }
+  val currentSelect by rememberUpdatedState<(RootTab) -> Unit> { target ->
+    if (target == tab) onReselect() else select(target)
   }
-  Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-    if (inboxEnabled) {
-      val inbox = remember(badge) { NavTab("Inbox", Glyphs.Inbox, badge, FilledInbox) { currentSelect(RootTab.Inbox) } }
-      DockTab(inbox, tab == RootTab.Inbox, Modifier.size(DockHeight).floatingControl())
+  val currentSettings by rememberUpdatedState(settings)
+  val destinations = remember(layout, tab) { dockDestinations(layout, tab) }
+  var more by remember { mutableStateOf(false) }
+  val tabs = remember(destinations) {
+    buildList {
+      for (destination in destinations) {
+        if (destination == TabDestination.Settings && destinations.size == 2) {
+          add(NavTab("More", Glyphs.Dots) { more = true })
+        }
+        add(destination.navTab({ currentSelect(it) }, { currentSettings() }))
+      }
     }
-    BottomNav(tabs, destinations.indexOfFirst { it.id == tab.key }, 4.dp, Modifier.weight(1f))
-    NewThreadButton(quickComposeEnabled, newThread)
+  }
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val circles = if (inboxEnabled) 2 else 1
+    val compact = maxWidth < 32.dp + 48.dp * tabs.size + (DockHeight + 10.dp) * circles
+    val circle = if (compact) 48.dp else DockHeight
+    val gap = if (compact) 4.dp else 10.dp
+    Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 6.dp else 12.dp), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
+      if (inboxEnabled) {
+        val inbox = remember(badge) { NavTab("Inbox", Glyphs.Inbox, badge, FilledInbox) { currentSelect(RootTab.Inbox) } }
+        DockTab(inbox, tab == RootTab.Inbox, Modifier.size(circle).floatingControl())
+      }
+      val selected = destinations.indexOfFirst { it.id == tab.key }
+      BottomNav(tabs, selected, 4.dp, Modifier.weight(1f))
+      NewThreadButton(quickComposeEnabled, newThread, circle)
+    }
+    FastMenu(more, { more = false }) {
+      for (destination in layout.moreDestinations) {
+        if (destination == TabDestination.Inbox) continue
+        FastMenuItem(destination.name) {
+          more = false
+          currentSelect(RootTab.entries.first { it.key == destination.id })
+        }
+      }
+    }
   }
 }
 
 @Composable
-private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit) {
-  val circle = Modifier.size(DockHeight).floatingControl()
+private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
+  val circle = Modifier.size(size).floatingControl()
   val drag = if (quick) {
     val threshold = with(LocalDensity.current) { 28.dp.toPx() }
     var lift by remember { mutableFloatStateOf(0f) }

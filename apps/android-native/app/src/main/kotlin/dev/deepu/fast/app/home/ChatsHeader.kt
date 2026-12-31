@@ -36,6 +36,7 @@ internal fun ChatsHeader(
   search: HomeSearch,
   shown: Boolean,
   prefs: HomePrefs,
+  inboxInLayout: Boolean,
   archive: () -> Unit,
   pair: () -> Unit,
   commands: () -> Unit,
@@ -63,7 +64,7 @@ internal fun ChatsHeader(
                 FastMenuItem("Archived threads") { menu = false; archive() }
                 FastMenuItem("Pair a host") { menu = false; pair() }
                 FastMenuItem("Command palette") { menu = false; commands() }
-                FastMenuItem("Inbox", prefs.inboxEnabled, prefs.loaded) { prefs.setInbox(!prefs.inboxEnabled) }
+                FastMenuItem("Inbox", inboxInLayout && prefs.inboxEnabled, inboxInLayout && prefs.loaded) { prefs.setInbox(!prefs.inboxEnabled) }
                 FastMenuItem("Quick compose", prefs.quickComposeEnabled, prefs.loaded) { prefs.setQuickCompose(!prefs.quickComposeEnabled) }
               }
             }
@@ -79,7 +80,11 @@ internal fun ChatsHeader(
 
 @Composable
 private fun Control(glyph: Glyph, label: String, click: () -> Unit) {
-  Pressable(click, Modifier.size(44.dp).floatingControl(), label = label) { Icon(glyph, Fast.colors.foreground, 21.dp) }
+  Pressable(click, Modifier.size(48.dp), label = label) {
+    Box(Modifier.size(44.dp).floatingControl(), contentAlignment = Alignment.Center) {
+      Icon(glyph, Fast.colors.foreground, 21.dp)
+    }
+  }
 }
 
 @Composable
@@ -93,8 +98,8 @@ private fun ChatSearch(search: HomeSearch, shown: Boolean) {
     if (shown) focus.requestFocus()
   }
   BackHandler(shown) { search.close() }
-  Row(Modifier.fillMaxWidth(width), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-    Row(Modifier.weight(1f).heightIn(min = 44.dp).floatingControl().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+  Row(Modifier.widthIn(min = 200.dp).fillMaxWidth(width), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Row(Modifier.weight(1f).heightIn(min = 48.dp).floatingControl().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
       BasicTextField(
         value = search.query,
         onValueChange = { search.results.requestScrollToItem(0); search.query = it.take(200) },
@@ -115,9 +120,9 @@ private fun ChatSearch(search: HomeSearch, shown: Boolean) {
         search.query = ""
         search.results.requestScrollToItem(0)
         focus.requestFocus()
-      }, Modifier.size(44.dp))
+      }, Modifier.size(48.dp))
     }
-    Pressable(search::close, Modifier.heightIn(min = 48.dp), label = "Close search") {
+    Pressable(search::close, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), label = "Close search") {
       Txt("Cancel", Fast.type.bodyMedium, Fast.colors.foreground)
     }
   }

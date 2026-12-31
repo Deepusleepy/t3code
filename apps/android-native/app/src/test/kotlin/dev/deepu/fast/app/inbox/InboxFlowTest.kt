@@ -16,7 +16,12 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.PendingRequest
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.Attention
+import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.runtime.ChildRequests
+import dev.deepu.fast.core.fakehost.Reply
+import kotlinx.serialization.json.Json
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.WaitingSignal
@@ -207,7 +212,7 @@ class InboxFlowTest {
     compose.setContent {
       FastThemeProvider(false) {
         ProvideTicker(1000) {
-          WaitingRequests(app.core, row.copy(attention = Attention.Waiting(listOf(signal))), null, true, { opens += it }) {
+          WaitingRequest(app.core, InboxRequest(row, signal), null, true, { opens += it }) {
             fail("A sign-in must never expand a runtime card")
           }
         }
@@ -230,12 +235,13 @@ class InboxFlowTest {
     app.world.askQuestions(ref.threadId.value, listOf("old" to "Earlier input", "new" to "Latest input"))
     app.waitForCore { app.core.threads.value.badge == 1 }
     val row = app.core.threads.value.waiting.single()
+    val request = InboxRequest(row, (row.attention as Attention.Waiting).signals.single())
     var selected by mutableStateOf<Selected?>(null)
     compose.setContent {
       FastThemeProvider(false) {
         ProvideTicker(1000) {
           androidx.compose.foundation.layout.Column {
-            WaitingRequests(app.core, row, selected, true, {}) { selected = it }
+            WaitingRequest(app.core, request, selected, true, {}) { selected = it }
           }
         }
       }
@@ -269,6 +275,7 @@ class InboxFlowTest {
     app.world.askQuestions(ref.threadId.value, listOf("old" to "Earlier input", "new" to "Latest input"))
     app.waitForCore { app.core.threads.value.badge == 1 }
     val row = app.core.threads.value.waiting.single()
+    val request = InboxRequest(row, (row.attention as Attention.Waiting).signals.single())
     var handles = 0
     val core = object : T3Core by app.core {
       override fun thread(ref: ThreadRef): ThreadHandle {
@@ -288,7 +295,7 @@ class InboxFlowTest {
       FastThemeProvider(false) {
         ProvideTicker(1000) {
           if (mounted) androidx.compose.foundation.layout.Column {
-            WaitingRequests(core, row, selected, true, {}) { selected = it }
+            WaitingRequest(core, request, selected, true, {}) { selected = it }
           }
         }
       }
@@ -334,10 +341,29 @@ class InboxFlowTest {
     assertTrue(row.pinned)
     val excluded = SearchScope(parent.environmentId, app.refOf("Retry failed sends").let { list.rowOf(it)!!.projectId })
     assertTrue(homeItems(list, emptySet(), 10, excluded).filterIsInstance<HomeItem.Thread>().none { it.row.ref == parent })
-    app.show(dark = true)
+    var readers = 0
+    val core = object : T3Core by app.core {
+      override fun childRequests(parent: ThreadRef, child: AskingChild): ChildRequests? {
+        val reader = app.core.childRequests(parent, child) ?: return null
+        readers++
+        return object : ChildRequests by reader {
+          override fun close() {
+            readers--
+            reader.close()
+          }
+        }
+      }
+    }
+    app.show(core = core, dark = true)
     app.waitFor("Needs you")
+    assertEquals(0, readers)
+    tap("Inbox, 1 waiting")
     app.waitFor { compose.onAllNodesWithContentDescription("Inbox, 2 waiting").fetchSemanticsNodes().isNotEmpty() }
-    tap("Inbox, 2 waiting")
+    assertEquals(1, readers)
+    tap("Chats")
+    app.waitFor("Needs you")
+    assertEquals(0, readers)
+    tap("Inbox, 1 waiting")
     app.waitFor("Waiting on you")
     compose.onAllNodesWithText("Keep drafts · Approval")[0].performClick()
     app.waitFor { app.shows("of 2", substring = true) }
@@ -369,8 +395,9 @@ class InboxFlowTest {
     app.waitFor("Needs you")
     tap("Inbox, 1 waiting")
     app.waitFor("Question")
-    compose.onNodeWithText("Question").performClick()
+    compose.onNodeWithText("Question").assert(hasStateDescription("Collapsed")).performClick()
     app.waitFor("Pick a branch")
+    compose.onNodeWithText("Question").assert(hasStateDescription("Expanded"))
     back()
     assertFalse(app.shows("Pick a branch"))
     compose.onNodeWithText("Question").performClick()
@@ -399,6 +426,7 @@ class InboxFlowTest {
     app.waitFor("Fix scroll jump")
     compose.onNodeWithText("Mark all seen").performClick()
     app.waitFor("Nothing waiting on you")
+    assertFalse(app.shows("Couldn’t confirm", substring = true))
     app.waitFor { synchronized(app.world) { app.world.ledger.committed.values.count { it.string("type") == "thread.visit" } == 2 } }
     back()
     app.waitFor("Approval card layout")
@@ -407,6 +435,66 @@ class InboxFlowTest {
     app.waitFor("Fix scroll jump")
     tap("Remove Fake host filter")
     compose.onNodeWithContentDescription("Remove Fake host filter").assertDoesNotExist()
+  }
+
+  @Test
+  fun retryNeverResendsAnEarlierMessageAndOnlyRestartsTheFailedSetup() {
+    val ref = app.pair("Fix scroll jump")
+    val thread = ref.threadId.value
+    app.world.work(thread)
+    app.world.fail(thread)
+    app.waitForCore { (app.core.threads.value.rowOf(ref)?.attention as? Attention.Result)?.failed == true }
+    val handle = app.core.thread(ref)
+    try {
+      app.waitForCore { handle.model.value.status == ThreadStatus.Current }
+      app.show()
+      app.waitFor("Fix scroll jump")
+      tap("Inbox")
+      app.waitFor("Failed")
+      compose.onNodeWithText("Fix scroll jump").performClick()
+      compose.onNodeWithText("Retry").assertIsNotEnabled()
+      val run = app.world.failSetup(thread, "Cannot fetch base")
+      app.waitFor { compose.onAllNodes(hasText("Retry") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+      compose.onNodeWithText("Retry").performClick()
+      app.waitFor { "prepared-run.retry" in app.committed() }
+      val sent = synchronized(app.world) { app.world.ledger.committed.values.toList() }
+      assertEquals(run, sent.single { it.string("type") == "prepared-run.retry" }.string("runId"))
+      assertTrue(sent.none { it.string("type") == "message.dispatch" })
+    } finally {
+      handle.close()
+    }
+  }
+
+  @Test
+  fun backClosesInboxPullDetailAndRetappingThePullsTabResetsItsList() {
+    val reviews = (1..15).joinToString(",") { number ->
+      """{"host":"github.com","projectId":"p","repository":"garden/mobile","number":$number,
+        "title":"Review $number","state":"open","viewerReviewRequested":true,"checksState":"passing",
+        "url":"https://github.com/garden/mobile/pull/$number","author":{"login":"alex"},"headBranch":"search","baseBranch":"main"}"""
+    }
+    app.host.onCall("pullRequests.list") {
+      Reply.Success(Json.parseToJsonElement("""{"entries":[$reviews],"viewers":{},"providers":[],"errors":[],"truncated":false,"nextCursors":{}}"""))
+    }
+    app.host.onCall("pullRequests.detail") { Reply.Silent }
+    app.pair()
+    app.show()
+    app.waitFor("Fix scroll jump")
+    tap("Inbox")
+    app.waitFor("Review 1")
+    compose.onNodeWithText("Review 1").performClick()
+    app.waitFor("Loading overview…")
+    back()
+    app.waitFor("Review 1")
+    compose.onNodeWithContentDescription("Inbox").assertIsSelected()
+    back()
+    compose.onNodeWithContentDescription("Chats").assertIsSelected()
+    tap("PRs")
+    app.waitFor("Review 1")
+    compose.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
+    compose.onNodeWithText("Review 1").assertDoesNotExist()
+    tap("PRs")
+    app.waitFor("Review 1")
+    compose.onNodeWithContentDescription("PRs").assertIsSelected()
   }
 
   @Test
@@ -425,7 +513,7 @@ class InboxFlowTest {
     tap("Search chats")
     compose.onNode(hasSetTextAction()).performTextInput("scróll fix")
     app.waitFor("Fix scroll jump")
-    compose.onNodeWithContentDescription("Inbox").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Inbox").assertIsDisplayed()
     compose.onNodeWithText("Fix scroll jump").performClick()
     app.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
     tap("Back")

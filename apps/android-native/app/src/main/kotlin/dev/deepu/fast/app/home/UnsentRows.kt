@@ -147,16 +147,16 @@ fun HideDiscarded(unsent: UnsentThreads) {
 
 /** The one line over the list: the newest thing done to a thread or a draft, or else that a share is not stored yet. */
 @Composable
-fun HomeBar(core: T3Core, unsent: UnsentThreads, onTryShareAgain: (() -> Unit)?) {
+fun HomeBar(core: T3Core, unsent: UnsentThreads, onTryShareAgain: (() -> Unit)?, modifier: Modifier = Modifier) {
   val actions by core.actions.collectAsState()
   val told = remember(actions) { actions.told() }
   when {
     unsent.discarded != null -> {
       LaunchedEffect(told) { unsent.yieldTo(told) }
-      Bar("Draft discarded", Modifier) { BarButton("Undo", unsent::takeBack) }
+      Bar("Draft discarded", modifier) { BarButton("Undo", unsent::takeBack) }
     }
-    told.isNotEmpty() -> ActionBar(core)
-    onTryShareAgain != null -> Bar(SHARE_STUCK, Modifier) { BarButton("Try again", onTryShareAgain) }
+    told.isNotEmpty() -> ActionBar(core, modifier)
+    onTryShareAgain != null -> Bar(SHARE_STUCK, modifier) { BarButton("Try again", onTryShareAgain) }
   }
 }
 

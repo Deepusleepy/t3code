@@ -21,19 +21,24 @@ internal suspend fun <T> observePreferences(
   read: (Map<String, *>) -> T,
   publish: (SharedPreferences, T) -> Unit,
 ) {
-  val store = withContext(Dispatchers.IO) { context.getSharedPreferences(name, Context.MODE_PRIVATE) }
   val changes = Channel<Unit>(Channel.CONFLATED)
   val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
     invalidate(key)
     changes.trySend(Unit)
   }
-  store.registerOnSharedPreferenceChangeListener(listener)
+  val (store, initial) = withContext(Dispatchers.IO) {
+    val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    prefs.registerOnSharedPreferenceChangeListener(listener)
+    prefs to read(prefs.all)
+  }
   try {
+    var snapshot = initial
     while (true) {
-      val snapshot = withContext(Dispatchers.IO) { read(store.all) }
-      if (changes.tryReceive().isSuccess) continue
-      publish(store, snapshot)
-      changes.receive()
+      if (!changes.tryReceive().isSuccess) {
+        publish(store, snapshot)
+        changes.receive()
+      }
+      snapshot = withContext(Dispatchers.IO) { read(store.all) }
     }
   } finally {
     store.unregisterOnSharedPreferenceChangeListener(listener)
@@ -103,7 +108,7 @@ internal class HomePrefs {
   }
 
   fun displayOptions(hosts: List<EnvironmentModel>) =
-    if (!loaded || visibilityKnown) options else options.copy(disabledEnvironmentIds = disabled(hosts))
+    if (visibilityKnown) options else options.copy(disabledEnvironmentIds = disabled(hosts))
 
   fun setInbox(enabled: Boolean) {
     store?.edit()?.putBoolean("inboxEnabled", enabled)?.apply()

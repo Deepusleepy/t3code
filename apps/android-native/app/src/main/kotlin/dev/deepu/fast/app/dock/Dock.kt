@@ -10,8 +10,14 @@ import dev.deepu.fast.app.ui.NavTab
 
 internal val DockHeight = 58.dp
 
-internal fun dockDestinations(layout: TabLayout) =
-  layout.visible.filter { it != TabDestination.Inbox && it != TabDestination.Settings }.take(3) + TabDestination.Settings
+internal fun dockDestinations(layout: TabLayout, tab: RootTab): List<TabDestination> {
+  val visible = layout.visible.filter { it != TabDestination.Inbox && it != TabDestination.Settings }
+  val active = TabDestination.entries.first { it.id == tab.key }
+  if (active == TabDestination.Inbox || active in visible) return visible + TabDestination.Settings
+  val destinations = visible.toMutableList()
+  if (layout.visible.size == TabLayout.Capacity) destinations.removeAt(destinations.indexOfLast { !it.required })
+  return destinations + active + TabDestination.Settings
+}
 
 internal val FilledInbox = Glyph("M2 13l3 -9h14l3 9v5a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2z M5 12h4l2 3h2l2 -3h4l-2 -6h-10z", true)
 private val chat = Glyph("M6 3h12a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-5l-6 4v-4h-1a4 4 0 0 1 -4 -4v-7a4 4 0 0 1 4 -4z", true)

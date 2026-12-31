@@ -2,7 +2,9 @@ package dev.deepu.fast.app.home
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.*
@@ -19,6 +21,7 @@ import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.present.HomeOptions
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.*
@@ -86,10 +89,17 @@ class HomeGroupingTest {
   @After fun close() = hosts.close()
 
   @Test
-  fun cachedChatsRenderWhileHomePreferencesAreStillLoading() {
-    app.pair("Fix scroll jump")
+  fun aHiddenComputerNeverShowsCachedChatsOrRequestsWhilePreferencesLoad() {
+    val ref = app.pair("Fix scroll jump")
+    app.world.askOne(ref.threadId.value, "choice", "Choose a branch")
+    app.waitForCore { app.core.threads.value.badge == 1 }
+    val context = compose.activity.applicationContext
+    val store = context.getSharedPreferences("home", 0)
+    store.edit().putString("hidden", """["${ref.environmentId.value}"]""").apply()
     val prefs = HomePrefs()
+    val load = CompletableDeferred<Unit>()
     compose.setContent {
+      LaunchedEffect(prefs) { load.await(); prefs.observe(context) }
       FastThemeProvider {
         HomeScreen(
           app.core, true, remember { WarmHandles(app.core) }, rememberLazyListState(),
@@ -100,9 +110,60 @@ class HomeGroupingTest {
         )
       }
     }
-    compose.onNodeWithText("Fix scroll jump").assertIsDisplayed()
-    compose.onNodeWithText("Loading threads").assertDoesNotExist()
+    fun assertPrivate() {
+      compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
+      compose.onNodeWithContentDescription("Inbox, 1 waiting").assertDoesNotExist()
+      compose.onNodeWithText("Loading threads").assertDoesNotExist()
+    }
     assertFalse(prefs.loaded)
+    compose.onNodeWithContentDescription("New thread").assertIsDisplayed()
+    assertPrivate()
+    load.complete(Unit)
+    app.waitFor("All computers are hidden")
+    assertPrivate()
+    compose.runOnUiThread { store.edit().remove("hidden").apply() }
+    app.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("Inbox, 1 waiting").assertExists()
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+  fun narrowDockAndSearchKeepSeparateTouchTargets() {
+    app.pair()
+    app.show(dark = true)
+    app.waitFor("Fix scroll jump")
+    fun checkTargets(vararg labels: String) {
+      val bounds = labels.map { label ->
+        val node = compose.onNodeWithContentDescription(label)
+        node.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        node.fetchSemanticsNode().boundsInRoot
+      }
+      bounds.zipWithNext().forEach { (left, right) -> assertTrue(left.right <= right.left) }
+    }
+    checkTargets("Groups and actions", "Filter chats", "Search chats")
+    checkTargets("Inbox", "Chats", "PRs", "Usage", "Settings", "New thread")
+    compose.onNodeWithContentDescription("Search chats").performClick()
+    compose.onNode(hasSetTextAction()).performTextInput("fix")
+    checkTargets("Clear search", "Close search")
+    compose.onNodeWithContentDescription("Chats").assertIsSelected()
+  }
+
+  @Test
+  fun aMinimalSavedLayoutHidesInboxAndKeepsTheOpenedDestinationSelected() {
+    compose.activity.getSharedPreferences("tabs", 0).edit().putString("layout",
+      """{"order":["home","inbox","pulls","usage","settings"],"hidden":["inbox","pulls","usage"]}""").apply()
+    app.pair()
+    app.show()
+    app.waitFor { compose.onAllNodesWithContentDescription("More").fetchSemanticsNodes().isNotEmpty() }
+    compose.onNodeWithContentDescription("Inbox").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Chats").assertIsSelected()
+    compose.onNodeWithContentDescription("Settings").assertExists()
+    compose.onNodeWithContentDescription("More").performClick()
+    compose.onNodeWithText("Usage").performClick()
+    compose.onNodeWithContentDescription("Usage").assertIsSelected()
+    compose.onNodeWithContentDescription("Chats").performClick()
+    compose.onNodeWithContentDescription("More").assertExists()
+    compose.onNodeWithContentDescription("Inbox").assertDoesNotExist()
   }
 
   @Test
@@ -113,6 +174,7 @@ class HomeGroupingTest {
     app.show()
     val inbox = hasContentDescription("Inbox, 1 waiting")
     fun chats() = compose.onNodeWithContentDescription("Chats").fetchSemanticsNode().boundsInRoot
+    app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().isNotEmpty() }
     val before = chats()
     val prefs = compose.activity.getSharedPreferences("home", 0)
     prefs.edit().putBoolean("inboxEnabled", false).apply()
@@ -125,6 +187,10 @@ class HomeGroupingTest {
     compose.onNode(inbox).performClick()
     app.waitFor("Waiting on you")
     compose.onNodeWithContentDescription("Chats").assertIsNotSelected()
+    compose.runOnUiThread { prefs.edit().putBoolean("inboxEnabled", false).apply() }
+    app.waitFor("Needs you")
+    compose.onNodeWithContentDescription("Chats").assertIsSelected()
+    compose.onNode(inbox).assertDoesNotExist()
   }
 
   @Test

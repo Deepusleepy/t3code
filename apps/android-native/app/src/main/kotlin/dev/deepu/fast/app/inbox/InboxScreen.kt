@@ -11,15 +11,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.deepu.fast.app.dock.tabContent
 import dev.deepu.fast.app.home.SectionHeading
 import dev.deepu.fast.app.home.groupRow
 import dev.deepu.fast.app.pulls.PullsDetail
-import dev.deepu.fast.app.pulls.rememberPullsStore
+import dev.deepu.fast.core.pulls.PullRequestsStore
+import dev.deepu.fast.core.pulls.PullRequestsState
 import dev.deepu.fast.core.pulls.PullRequestAggregator
-import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.app.theme.Glyph
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
@@ -78,7 +81,8 @@ internal class InboxBatch(private val scope: CoroutineScope) {
             continue
           }
           val id = core.perform(row.ref, ThreadCommand.MarkSeen(result, bulk = true)) ?: continue
-          if (core.actions.first { it.of(id)?.phase != ActionPhase.Sending }.of(id) != null) failed++
+          val outcome = core.actions.first { it.of(id)?.phase != ActionPhase.Sending }.of(id)
+          if (outcome?.phase is ActionPhase.Failed) failed++
         }
       } finally {
         sending = false
@@ -97,6 +101,8 @@ internal fun rememberInboxBatch(): InboxBatch {
 internal fun InboxScreen(
   core: T3Core,
   items: InboxItems,
+  pulls: PullRequestsStore,
+  feed: PullRequestsState,
   hosts: List<EnvironmentModel>,
   state: LazyListState,
   batch: InboxBatch,
@@ -108,22 +114,21 @@ internal fun InboxScreen(
   var selection by remember { mutableStateOf<Selected?>(null) }
   var resultKey by remember { mutableStateOf<String?>(null) }
   val selected = selection
-  if (selected != null && (items.waiting + items.asked).none { it.row.ref == selected.parent && selected.matches(it.signal) }) {
-    SideEffect { selection = null }
+  if (selected != null) {
+    fun matches(request: InboxRequest) = request.row.ref == selected.parent && selected.matches(request.signal)
+    if (items.waiting.none(::matches) && items.asked.none(::matches)) SideEffect { selection = null }
   }
-  BackHandler {
+  BackHandler(enabled = feed.selected == null) {
     if (selection == null && resultKey == null) back()
     else {
       selection = null
       resultKey = null
     }
   }
-  val pulls = rememberPullsStore(core)
   LifecycleStartEffect(pulls) {
     pulls.open()
     onStopOrDispose { pulls.exit() }
   }
-  val feed by pulls.state.collectAsStateWithLifecycle()
   val entries = remember(feed.sources, hosts) {
     val enabled = hosts.map { it.id }.toSet()
     PullRequestAggregator.rows(feed.sources.filter { it.environment in enabled })
@@ -132,7 +137,7 @@ internal fun InboxScreen(
   }
   val detail = feed.selected
   if (detail != null) {
-    Column(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
+    Column(Modifier.tabContent().fillMaxSize().padding(top = top, bottom = bottom)) {
       PullsDetail(pulls, detail, hosts.find { it.id == detail.ref.environment }?.label, null) { env, id -> open(ThreadRef(env, id)) }
     }
     return
@@ -154,17 +159,17 @@ internal fun InboxScreen(
     else -> null
   }
   LazyColumn(Modifier.fillMaxSize().imePadding(), state = state, contentPadding = PaddingValues(top = top, bottom = bottom)) {
-    if (notice != null) item { Txt(notice, Fast.type.label, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp)) }
-    if (items.waiting.isEmpty() && items.failed.isEmpty() && items.asked.isEmpty() && items.finished.isEmpty() && entries.isEmpty()) item {
+    if (notice != null) item("notice", "notice") { Txt(notice, Fast.type.label, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp)) }
+    if (items.waiting.isEmpty() && items.failed.isEmpty() && items.asked.isEmpty() && items.finished.isEmpty() && entries.isEmpty()) item("empty", "empty") {
       if (notice == null) EmptyState("Nothing waiting on you", "Approvals, questions and new results show up here.", Modifier.fillMaxWidth())
       else EmptyState("No saved activity", "Connect to check for new requests and results.", Modifier.fillMaxWidth())
     }
     fun requests(title: String, requests: List<InboxRequest>) {
       if (requests.isEmpty()) return
-      item(title) { SectionHeading(title, requests.size) }
-      itemsIndexed(requests, key = { _, request -> request.key }) { index, request ->
+      item(title, "heading") { SectionHeading(title, requests.size) }
+      itemsIndexed(requests, key = { _, request -> request.key }, contentType = { _, _ -> "request" }) { index, request ->
         Column(Modifier.groupRow(index == 0, index == requests.lastIndex)) {
-          WaitingRequests(core, request.row, selected, active, open, listOf(request.signal)) {
+          WaitingRequest(core, request, selected, active, open) {
             resultKey = null
             selection = it
           }
@@ -173,14 +178,14 @@ internal fun InboxScreen(
     }
     fun results(title: String, rows: List<ThreadListRow>, finished: Boolean) {
       if (rows.isEmpty()) return
-      item(title) {
+      item(title, "heading") {
         SectionHeading(title, rows.size) {
           if (finished) Pressable({ batch.markSeen(core, rows) }, Modifier.heightIn(min = 48.dp), enabled = !batch.sending) {
             Txt(if (batch.sending) "Marking seen…" else "Mark all seen", Fast.type.footnoteMedium.copy(fontSize = 15.sp), Fast.colors.primaryText)
           }
         }
       }
-      itemsIndexed(rows, key = { _, row -> row.resultKey() }) { index, row ->
+      itemsIndexed(rows, key = { _, row -> row.resultKey() }, contentType = { _, _ -> "result" }) { index, row ->
         val key = row.resultKey()
         val expanded = key == resultKey
         Column(Modifier.groupRow(index == 0, index == rows.lastIndex)) {
@@ -202,10 +207,10 @@ internal fun InboxScreen(
     results("Failed", items.failed, false)
     requests("Asked while working", items.asked)
     results("Finished", items.finished, true)
-    if (batch.failed > 0) item { Txt("Couldn’t confirm ${batch.failed}. Check your connections and try again.", Fast.type.label, Fast.colors.dangerForeground) }
+    if (batch.failed > 0) item("batch-error", "notice") { Txt("Couldn’t confirm ${batch.failed}. Check your connections and try again.", Fast.type.label, Fast.colors.dangerForeground) }
     if (entries.isNotEmpty()) {
-      item("pulls") { SectionHeading("Pull requests", entries.size) }
-      itemsIndexed(entries, key = { _, pair -> "pr:${pair.first.key}" }) { index, (entry, reason) ->
+      item("pulls", "heading") { SectionHeading("Pull requests", entries.size) }
+      itemsIndexed(entries, key = { _, pair -> "pr:${pair.first.key}" }, contentType = { _, _ -> "pull" }) { index, (entry, reason) ->
         Box(Modifier.groupRow(index == 0, index == entries.lastIndex)) {
           InboxTitle(entry.title, "#${entry.key.number} · $reason · ${entry.key.repository}", entry.updatedAt.epochMs, null, Glyphs.PullRequest) {
             pulls.select(entry.ref)
@@ -216,11 +221,13 @@ internal fun InboxScreen(
   }
 }
 
-private fun ThreadListRow.resultKey() = "result:${ref.inboxKey()}:$attention"
+private fun ThreadListRow.resultKey() = "result:${ref.inboxKey()}"
 
 @Composable
 private fun InboxTitle(title: String, summary: String?, at: Long, expanded: Boolean?, glyph: Glyph, click: () -> Unit) {
-  Row(Modifier.fillMaxWidth().tap(onClick = click).heightIn(min = 66.dp).padding(horizontal = 14.dp, vertical = 11.dp),
+  Row(Modifier.fillMaxWidth().tap(onClick = click).semantics {
+    if (expanded != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
+  }.heightIn(min = 66.dp).padding(horizontal = 14.dp, vertical = 11.dp),
     Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
     Icon(glyph, Fast.colors.iconMuted, 20.dp)
     Column(Modifier.weight(1f)) {
@@ -245,58 +252,44 @@ private fun RowScope.Action(text: String, primary: Boolean, enabled: Boolean = t
 private fun RowScope.Retry(core: T3Core, row: ThreadListRow, result: Attention.Result) {
   val handle = remember(core, row.ref) { Detail(core.thread(row.ref)) }.handle
   val model by handle.model.collectAsStateWithLifecycle()
-  val setup = model.setup?.takeIf { it.run == result.run && it.stage.canRetry }
-  val message = model.rows.lastOrNull { it is UserMessageRow } as? UserMessageRow
-  val operation = (message?.delivery as? Delivery.Pending)?.operation?.takeIf { it.canRetry }
-  val resend = message?.takeIf {
-    it.delivery == Delivery.Sent && it.attachments.isEmpty() && it.author == null && it.text.isNotBlank() &&
-      it.sentAtEpochMs <= result.at.epochMs && model.composer.offer == SendOffer.Send
-  }
+  val setup = model.setup?.takeIf { result.failed && it.run == result.run && it.stage.canRetry }
   var sending by remember(result) { mutableStateOf(false) }
-  val ready = model.status == ThreadStatus.Current && (setup != null || operation != null || resend != null)
-  Action("Retry", true, ready && !sending) {
-    if (core.threads.value.rowOf(row.ref)?.attention != result || handle.model.value != model) return@Action
-    sending = when {
-      setup != null -> core.perform(row.ref, ThreadCommand.RetrySetup(setup.run)) != null
-      operation != null -> { handle.retry(operation); true }
-      resend != null -> handle.send(resend.text, model.composer, keepsDraft = true) != null
-      else -> false
-    }
+  Action("Retry", true, model.status == ThreadStatus.Current && setup != null && !sending) {
+    if (setup == null || handle.model.value !== model || core.threads.value.rowOf(row.ref)?.attention != result) return@Action
+    sending = core.perform(row.ref, ThreadCommand.RetrySetup(setup.run)) != null
   }
 }
 
 @Composable
-internal fun WaitingRequests(
+internal fun WaitingRequest(
   core: T3Core,
-  row: ThreadListRow,
+  request: InboxRequest,
   selected: Selected?,
   active: Boolean,
   open: (ThreadRef) -> Unit,
-  signals: List<WaitingSignal> = (row.attention as Attention.Waiting).signals,
   select: (Selected?) -> Unit,
 ) {
-  for (signal in signals) {
-    val cardId = signal.cardId
-    val expanded = selected != null && selected.parent == row.ref && selected.matches(signal)
-    val label = when {
-      signal.guestCount > 0 -> if (signal.guestCount == 1) "Guest message" else "${signal.guestCount} guest messages"
-      signal.request?.userOnly == true && cardId == null -> "Sign in or link account"
-      cardId == null -> "Needs your attention"
-      !signal.blocking -> "Asked while working"
-      signal.request?.kind == RequestKind.UserInput -> "Question"
-      else -> "Approval"
-    }
-    val who = signal.childTitle?.let { "$it · " }.orEmpty()
-    InboxTitle(who + label, row.displayTitle(), signal.at.epochMs, if (cardId == null) null else expanded,
-      if (signal.request?.kind == RequestKind.UserInput) Glyphs.HelpCircle else Glyphs.Shield) {
-      if (cardId == null) open(signal.owner) else select(if (expanded) null else Selected(row.ref, signal.owner, cardId))
-    }
-    if (expanded && active) key(selected.parent, selected.owner, selected.originId) {
-      Column(Modifier.padding(horizontal = 14.dp)) {
-        RequestDetails(core, selected, signal.childTitle, select)
-        Pressable({ open(signal.owner) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-          Txt("Open thread", Fast.type.footnoteMedium.copy(fontSize = 15.sp), Fast.colors.primaryText)
-        }
+  val (row, signal) = request
+  val cardId = signal.cardId
+  val expanded = selected != null && selected.parent == row.ref && selected.matches(signal)
+  val label = when {
+    signal.guestCount > 0 -> if (signal.guestCount == 1) "Guest message" else "${signal.guestCount} guest messages"
+    signal.request?.userOnly == true && cardId == null -> "Sign in or link account"
+    cardId == null -> "Needs your attention"
+    !signal.blocking -> "Asked while working"
+    signal.request?.kind == RequestKind.UserInput -> "Question"
+    else -> "Approval"
+  }
+  val who = signal.childTitle?.let { "$it · " }.orEmpty()
+  InboxTitle(who + label, row.displayTitle(), signal.at.epochMs, if (cardId == null) null else expanded,
+    if (signal.request?.kind == RequestKind.UserInput) Glyphs.HelpCircle else Glyphs.Shield) {
+    if (cardId == null) open(signal.owner) else select(if (expanded) null else Selected(row.ref, signal.owner, cardId))
+  }
+  if (expanded && active) key(selected.parent, selected.owner, selected.originId) {
+    Column(Modifier.padding(horizontal = 14.dp)) {
+      RequestDetails(core, selected, signal.childTitle, select)
+      Pressable({ open(signal.owner) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Txt("Open thread", Fast.type.footnoteMedium.copy(fontSize = 15.sp), Fast.colors.primaryText)
       }
     }
   }

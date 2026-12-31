@@ -74,6 +74,7 @@ private val ignoredKinds = setOf(RequestKind.Unknown, RequestKind.DynamicToolCal
 @Composable
 internal fun rememberInboxItems(core: T3Core, list: ThreadListModel, hosts: List<EnvironmentModel>, visible: Boolean): InboxItems {
   val enabled = remember(hosts) { hosts.mapTo(mutableSetOf()) { it.id } }
+  if (!visible) return remember(list, enabled) { inboxItems(list.attention, enabled) }
   val live = remember(core) { mutableStateMapOf<ThreadRef, List<RequestCard>>() }
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   val owners = remember(list, enabled) {
@@ -82,7 +83,7 @@ internal fun rememberInboxItems(core: T3Core, list: ThreadListModel, hosts: List
         .map { InboxRequest(row, it) }
     }.distinctBy { it.signal.owner }
   }
-  if (visible) for ((row, signal) in owners) key(signal.owner) {
+  for ((row, signal) in owners) key(signal.owner) {
     LaunchedEffect(core, lifecycle, row.ref, signal.owner) {
       lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
         val ask = if (signal.request?.kind == RequestKind.UserInput) ChildAsk.Input else ChildAsk.Approval
@@ -98,7 +99,7 @@ internal fun rememberInboxItems(core: T3Core, list: ThreadListModel, hosts: List
       }
     }
   }
-  return remember(list, enabled, live.toMap()) { inboxItems(list.attention, enabled, live) }
+  return remember(list, enabled, live) { derivedStateOf { inboxItems(list.attention, enabled, live) } }.value
 }
 
 internal fun PullRequestEntry.inboxReason(): String? = when {
