@@ -18,6 +18,7 @@ import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.facts.ModelFacts
 import dev.deepu.fast.core.picker.*
+import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadHandle
@@ -26,12 +27,12 @@ import kotlinx.coroutines.flow.map
 
 @Stable
 class LiveModelControl(val core: T3Core, val handle: ThreadHandle, val resolveUnlisted: Boolean = false) {
-  private val stops = handle.model.map { model ->
-    model.stop?.takeIf { model.status == ThreadStatus.Current && !it.leftBehind }
-  }.distinctUntilChanged()
+  private fun ThreadModel.activeStop() = stop?.takeIf { status == ThreadStatus.Current && !it.leftBehind }
+
+  private val stops = handle.model.map { it.activeStop() }.distinctUntilChanged()
 
   @Composable
-  internal fun activeStop() = stops.collectAsStateWithLifecycle(null).value
+  internal fun activeStop() = stops.collectAsStateWithLifecycle(handle.model.value.activeStop()).value
 
   val switching = dev.deepu.fast.core.picker.switching(handle.ref)
   val blocked: Boolean get() = switchingNow(handle.ref)
@@ -46,7 +47,7 @@ private data class Current(val settings: RunSettings, val session: SessionIdenti
 private data class LearnedModel(val instanceId: String, val driver: String, val model: ModelFacts)
 
 @Composable
-fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
+fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boolean = control.activeStop() != null) {
   val core = control.core
   val handle = control.handle
   val ref = handle.ref
@@ -121,7 +122,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean) {
     } else null
     val root = if (unlisted) fallback?.first?.root else current.root
     val policy = project ?: fallback?.second
-    ModelPicker(core, ref.environmentId, policy, root, current.settings, { open = false }, live = true, threadSession = current.session) { tools, base, target, catalog ->
+    ModelPicker(core, ref.environmentId, policy, root, current.settings, { open = false }, live = true, running = running, threadSession = current.session) { tools, base, target, catalog ->
       if (policy == null || tools.projectWorkspace(ref.threadId)?.second != policy) return@ModelPicker SwitchResult(SwitchIssue.Changed)
       val result = core.switchModel(tools, handle, root.orEmpty(), base, target)
       if (result.issue == null || result.modelApplied) {

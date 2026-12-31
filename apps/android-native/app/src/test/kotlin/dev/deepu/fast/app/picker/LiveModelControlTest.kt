@@ -14,22 +14,42 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.corePlatform
+import dev.deepu.fast.app.coreScope
+import dev.deepu.fast.app.pairNow
+import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.TEXT_BOX
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.domain.ModelOption
 import dev.deepu.fast.core.domain.OptionValue
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.facts.ModelFacts
+import dev.deepu.fast.core.facts.ModelFavorite
 import dev.deepu.fast.core.facts.ProviderFacts
+import dev.deepu.fast.core.fakehost.FakeHost
+import dev.deepu.fast.core.fakehost.HostWire
+import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.net.WireListener
+import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.picker.RunSettings
 import dev.deepu.fast.core.picker.SwitchResult
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -110,6 +130,7 @@ class LiveModelControlTest {
     val model = compose.onNodeWithText("gpt-5.4")
     for (action in listOf(attach, send, model)) action.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
     send.assertIsNotEnabled()
+    val empty = attach.fetchSemanticsNode().boundsInRoot
     input.performClick().performTextInput("Hi")
     val compact = attach.fetchSemanticsNode().boundsInRoot
     assertEquals(compact.center.y, input.fetchSemanticsNode().boundsInRoot.center.y, 1f)
@@ -123,16 +144,21 @@ class LiveModelControlTest {
     send.assertIsEnabled().performClick()
     assertEquals(listOf(SendOffer.Send), sent)
     input.performTextClearance()
-    assertEquals(compact, attach.fetchSemanticsNode().boundsInRoot)
+    assertEquals(empty, attach.fetchSemanticsNode().boundsInRoot)
     rig.world.work(ref.threadId.value)
     val stop = hasContentDescription("Stop run")
     rig.waitFor { compose.onAllNodes(stop).fetchSemanticsNodes().isNotEmpty() }
+    assertTrue(input.fetchSemanticsNode().boundsInRoot.bottom <= attach.fetchSemanticsNode().boundsInRoot.top)
+    input.performTextInput("Queue this")
+    compose.onNode(stop).assertDoesNotExist()
+    input.performTextClearance()
     compose.onNode(stop).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
     rig.waitFor { "run.interrupt" in rig.committed() }
     handle.close()
   }
 
   @Test
+  @Config(sdk = [34], qualifiers = "w320dp-h280dp-xhdpi")
   fun providerRailFiltersModelsAndKeepsTheOptionsInPlace() {
     val models = List(24) { ModelFacts("model-$it", "Model $it", null, null, it == 0, it == 1, false) }
     val provider = ProviderFacts("agy", "antigravity", "Antigravity", true, true, null, emptyList(), true, models)
@@ -140,16 +166,20 @@ class LiveModelControlTest {
     val selection = mutableStateOf(RunSettings(ModelPick("agy", "model-0"), RuntimeMode.FullAccess))
     compose.setContent {
       FastThemeProvider {
-        PickerBody(providers, emptySet(), selection.value, listOf(RuntimeMode.FullAccess), null, true,
+        PickerBody(providers, setOf(ModelFavorite("other", "model-0")), selection.value, listOf(RuntimeMode.FullAccess), PickerWords.NEXT_TURN, true, running = true,
           onPick = { selection.value = it }, onFavorite = { _, _ -> }, onRefresh = {}, onClose = {})
       }
     }
     val options = compose.onNodeWithText(PickerWords.OPTIONS)
     val pinned = options.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
     compose.onNodeWithText("Default").assertIsSelected()
-    compose.onNodeWithText("Legacy").assertIsDisplayed()
+    compose.onNodeWithText("Legacy").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     compose.onNodeWithContentDescription("Codex").performClick().assertIsSelected()
-    compose.onNodeWithText("Other").assertIsDisplayed()
+    compose.onNodeWithText("Other").assertIsDisplayed().assertIsNotEnabled()
+    compose.onNodeWithText(PickerWords.SAME_PROVIDER).assertIsDisplayed()
+    compose.onNodeWithText("Options · Model 0").assertIsDisplayed()
+    compose.onNodeWithContentDescription(PickerWords.FAVORITES).performClick()
+    compose.onNodeWithText("Other").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Antigravity").performClick()
     compose.onNodeWithContentDescription(PickerWords.SEARCH).performTextInput("MODEL-23")
     compose.onNodeWithText("Model 0").assertDoesNotExist()
@@ -169,9 +199,11 @@ class LiveModelControlTest {
     val ref = rig.pair()
     val selection = mutableStateOf(RunSettings(ModelPick("codex", "gpt-5.4"), RuntimeMode.FullAccess))
     var closed = 0
+    var saved = 0
     compose.setContent {
       FastThemeProvider {
         ModelPicker(rig.core, ref.environmentId, null, "/work/project-site", selection.value, { closed++ }) { _, base, target, _ ->
+          saved++
           assertEquals(selection.value, base)
           selection.value = target
           SwitchResult()
@@ -179,6 +211,8 @@ class LiveModelControlTest {
       }
     }
     rig.waitFor("Fast")
+    clickWhenEnabled("GPT-5.4")
+    compose.runOnIdle { assertEquals(0, saved) }
     compose.onNodeWithContentDescription("Fast").performClick().assertIsOn()
     rig.waitFor { selection.value.model?.options?.size == 1 }
     assertEquals(OptionValue.Flag(true), selection.value.model?.options?.single()?.value)
@@ -197,6 +231,146 @@ class LiveModelControlTest {
     compose.mainClock.autoAdvance = true
     compose.onNodeWithText(PickerWords.OPTIONS).assertDoesNotExist()
     assertEquals(1, closed)
+  }
+
+  @Test
+  fun backWhileCheckingAProviderSavesOnceAndReopensOnThatProvider() = withHeldLimits {
+    pickClaude()
+    compose.onNodeWithText("Opus").assertIsNotSelected()
+    compose.onNodeWithText(PickerWords.PENDING).assertIsDisplayed()
+    backTwice()
+    assertEquals(0, closes)
+    answer("claude")
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && closes == 1 }
+    assertEquals(listOf(RunSettings(ModelPick("claude", "opus"), RuntimeMode.FullAccess)), saves)
+    compose.runOnIdle { open.value = true }
+    rig.waitFor("Opus")
+    compose.onNodeWithText("Opus").assertIsSelected()
+    assertEquals(1, closes)
+  }
+
+  @Test
+  fun delayedLimitsRequireAnExplicitPermissionAndIgnoreThePreviousProvider() = withHeldLimits {
+    pickClaude()
+    backTwice()
+    answer("claude", """{"limits":[{"mode":"full-access","reason":"Choose a safer mode"}]}""")
+    rig.waitFor("Choose a safer mode")
+    answer("codex")
+    compose.onNodeWithText("Choose a safer mode").assertIsDisplayed()
+    assertEquals(emptyList<RunSettings>(), saves)
+    assertEquals(0, closes)
+    clickWhenEnabled("Permissions")
+    compose.onNodeWithText("Ask first").performClick()
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && saves.isNotEmpty() }
+    assertEquals(listOf(RunSettings(ModelPick("claude", "opus"), RuntimeMode.ApprovalRequired)), saves)
+  }
+
+  @Test
+  fun failedCheckKeepsTheExplanationUntilCancel() = withHeldLimits {
+    pickClaude()
+    backTwice()
+    answer("claude", "{}")
+    rig.waitFor("Couldn’t confirm with the host. Try again.")
+    compose.onNodeWithText(PickerWords.CANCEL).performClick()
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && closes == 1 }
+    assertTrue(saves.isEmpty())
+  }
+
+  private inner class HeldLimits {
+    val open = mutableStateOf(true)
+    val saves = mutableListOf<RunSettings>()
+    var closes = 0
+    val listeners = ConcurrentHashMap<Int, WireListener>()
+    val limits = "server.getProviderRuntimeModeLimits"
+
+    fun pickClaude() {
+      rig.waitFor { rig.host.requestsFor(limits).isNotEmpty() }
+      compose.onNodeWithContentDescription("Claude").performClick()
+      clickWhenEnabled("Opus")
+      compose.waitForIdle()
+      rig.waitFor { rig.host.requestsFor(limits).any { it.payload["instanceId"] == JsonPrimitive("claude") } }
+    }
+
+    fun backTwice() {
+      val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+      compose.runOnIdle { repeat(2) { dialog.onBackPressedDispatcher.onBackPressed() } }
+      compose.waitForIdle()
+    }
+
+    fun answer(provider: String, result: String = """{"limits":[]}""") {
+      val request = rig.host.requestsFor(limits).single { it.payload["instanceId"] == JsonPrimitive(provider) }
+      listeners.getValue(request.connection).onMessage(HostWire.exitSuccess(request.id, Json.parseToJsonElement(result)))
+    }
+  }
+
+  private fun withHeldLimits(test: HeldLimits.() -> Unit) {
+    val held = HeldLimits()
+    val scope = coreScope()
+    val sockets = WireSocketFactory { url, headers, listener ->
+      rig.host.open(url, headers, listener).also { held.listeners[(it as FakeHost.Connection).index] = listener }
+    }
+    val core = T3Core(corePlatform(File(compose.activity.filesDir, "held"), InMemoryVault(), sockets, rig.host, scope, { "test" }))
+    try {
+      core.startInFront()
+      core.pairNow(rig.world)
+      rig.host.onCall("server.getConfig") {
+        val config = rig.world.config()
+        val providers = config.getValue("providers").jsonArray.map {
+          JsonObject(it.jsonObject + mapOf("enabled" to JsonPrimitive(true), "status" to JsonPrimitive("ready")))
+        }
+        Reply.Success(JsonObject(config + ("providers" to JsonArray(providers))))
+      }
+      rig.host.onCall(held.limits) { Reply.Silent }
+      val selection = mutableStateOf(RunSettings(ModelPick("codex", "gpt-5.4"), RuntimeMode.FullAccess))
+      compose.setContent {
+        FastThemeProvider {
+          if (held.open.value) ModelPicker(core, EnvironmentId(rig.world.environment), null, "/work/project-site", selection.value, {
+            held.closes++
+            held.open.value = false
+          }) { _, _, target, _ ->
+            held.saves.add(target)
+            selection.value = target
+            SwitchResult()
+          }
+        }
+      }
+      held.test()
+    } finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun legacyFastBecomesAnExplicitTierAndStandardClearsIt() {
+    rig.world.codexCapabilities = Json.parseToJsonElement("""{"optionDescriptors":[
+      {"id":"serviceTier","label":"Service tier","type":"select","options":[{"id":"default","label":"Standard","isDefault":true},{"id":"priority","label":"Fast"}]},
+      {"id":"reasoningEffort","label":"Effort","type":"select","options":[{"id":"low","label":"Low","isDefault":true},{"id":"high","label":"High"}]},
+      {"id":"thinking","label":"Thinking","type":"boolean"}
+    ]}""") as JsonObject
+    val ref = rig.pair()
+    val thinking = ModelOption("thinking", OptionValue.Flag(true))
+    val effort = ModelOption("reasoningEffort", OptionValue.Text("high"))
+    val options = listOf(ModelOption("fastMode", OptionValue.Flag(true)), ModelOption("obsolete", OptionValue.Text("old")), thinking)
+    val selection = mutableStateOf(RunSettings(ModelPick("codex", "gpt-5.4", options), RuntimeMode.FullAccess))
+    compose.setContent {
+      FastThemeProvider {
+        ModelPicker(rig.core, ref.environmentId, null, "/work/project-site", selection.value, {}) { _, _, target, _ ->
+          selection.value = target
+          SwitchResult()
+        }
+      }
+    }
+    rig.waitFor("Service tier")
+    compose.onNodeWithText("Service tier").assert(hasText("Fast"))
+    clickWhenEnabled("Effort")
+    compose.onNodeWithText("High").performClick()
+    rig.waitFor { rig.shows("High") && effort in selection.value.model?.options.orEmpty() }
+    assertEquals(setOf(thinking, effort, ModelOption("serviceTier", OptionValue.Text("priority"))), selection.value.model?.options?.toSet())
+    clickWhenEnabled("Service tier")
+    compose.onNodeWithText("Standard").performClick()
+    compose.runOnIdle {
+      assertEquals(setOf(thinking, effort, ModelOption("serviceTier", OptionValue.Text("default"))), selection.value.model?.options?.toSet())
+    }
   }
 
   @Test fun light() = capture(false)

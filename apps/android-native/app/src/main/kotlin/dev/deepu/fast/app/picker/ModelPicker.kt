@@ -56,6 +56,7 @@ internal fun ModelPicker(
   current: RunSettings,
   onClose: () -> Unit,
   live: Boolean = false,
+  running: Boolean = false,
   threadSession: SessionIdentity? = null,
   onApply: suspend (HostTools, RunSettings, RunSettings, HostFacts) -> SwitchResult,
 ) {
@@ -68,88 +69,109 @@ internal fun ModelPicker(
   }
   var refresh by remember { mutableIntStateOf(0) }
   var closing by remember { mutableStateOf(false) }
-  var applying by remember { mutableStateOf(false) }
-  val close = { if (!applying) closing = true }
   val finish by rememberUpdatedState(onClose)
-  FastSheet(!closing, close) {
-    DisposableEffect(Unit) {
-      onDispose { if (closing) finish() }
+  key(environment, project, root, session, refresh) {
+    var applying by remember { mutableStateOf(false) }
+    var closeAfterSave by remember { mutableStateOf(false) }
+    val tools = remember { core.tools(environment) }
+    DisposableEffect(tools) { onDispose { tools.close() } }
+    var facts by remember { mutableStateOf<HostFacts?>(null) }
+    var issue by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<RunSettings?>(null) }
+    var writing by remember { mutableStateOf(false) }
+    var base by remember { mutableStateOf(current) }
+    val target = pending ?: base
+    val scope = rememberCoroutineScope()
+    val available = session != null && tools.identity === session && (!live || session === threadSession)
+    LaunchedEffect(tools, available) {
+      if (!available) return@LaunchedEffect
+      when (val reply = tools.config()) {
+        is ToolResult.Ok -> if (reply.value.facts.confirmedSession === tools.identity) facts = reply.value.facts
+        else -> issue = PickerWords.failure(reply)
+      }
     }
-    key(environment, project, root, session, refresh) {
-      val tools = remember { core.tools(environment) }
-      DisposableEffect(tools) { onDispose { tools.close() } }
-      var facts by remember { mutableStateOf<HostFacts?>(null) }
-      var issue by remember { mutableStateOf<String?>(null) }
-      var pending by remember { mutableStateOf<RunSettings?>(null) }
-      var writing by remember { mutableStateOf(false) }
-      var base by remember { mutableStateOf(current) }
-      val target = pending ?: base
-      val scope = rememberCoroutineScope()
-      val available = session != null && tools.identity === session && (!live || session === threadSession)
-      LaunchedEffect(tools, available) {
-        if (!available) return@LaunchedEffect
-        when (val reply = tools.config()) {
-          is ToolResult.Ok -> if (reply.value.facts.confirmedSession === tools.identity) facts = reply.value.facts
-          else -> issue = PickerWords.failure(reply)
-        }
+    val catalog = facts
+    val providers = remember(catalog, project) { catalog?.providersIn(project).orEmpty() }
+    val provider = providers.provider(target.model)
+    val folder = root ?: catalog?.scratchRoot?.takeUnless { live }
+    var limitsReply by remember(provider?.instanceId, folder) { mutableStateOf<ToolResult<List<RuntimeLimit>>?>(null) }
+    LaunchedEffect(tools, provider?.instanceId, folder) {
+      if (provider == null || !provider.usable || folder.isNullOrBlank()) return@LaunchedEffect
+      limitsReply = tools.runtimeLimits(provider.instanceId, folder)
+    }
+    val limits = when (val reply = limitsReply) {
+      is ToolResult.Ok -> reply.value
+      ToolResult.Unsupported -> emptyList()
+      else -> null
+    }
+    val modes = if (limits == null) emptyList() else runtimeChoices(provider, catalog?.maxRuntime, limits)
+    val drift = current != base && !applying
+    val ready = available && !closing && !applying && !writing && !drift && catalog != null
+    val selected = target.model
+    val blocked = running && selected?.instanceId != base.model?.instanceId
+    val validModel = provider?.usable == true && selected != null && provider.modelFor(selected.model) != null
+    val invalid = !available || drift || blocked || folder.isNullOrBlank() || !validModel ||
+      (limitsReply != null && target.runtime !in modes)
+    val close = {
+      if (applying || (pending != null && !invalid)) closeAfterSave = true
+      else closing = true
+    }
+    fun cancel() {
+      if (!applying) {
+        pending = null
+        closing = true
       }
-      val catalog = facts
-      val providers = remember(catalog, project) { catalog?.providersIn(project).orEmpty() }
-      val provider = providers.provider(target.model)
-      val folder = root ?: catalog?.scratchRoot?.takeUnless { live }
-      var limits by remember(provider?.instanceId, folder) { mutableStateOf<List<RuntimeLimit>?>(null) }
-      LaunchedEffect(tools, provider?.instanceId, folder) {
-        if (provider == null || !provider.usable || folder.isNullOrBlank()) return@LaunchedEffect
-        when (val reply = tools.runtimeLimits(provider.instanceId, folder)) {
-          is ToolResult.Ok -> limits = reply.value
-          ToolResult.Unsupported -> limits = emptyList()
-          else -> issue = PickerWords.failure(reply)
-        }
+    }
+    val request = pending
+    LaunchedEffect(request, limits, available, writing, blocked) {
+      if (request == null || pending != request || closing || !ready || invalid || limits == null) return@LaunchedEffect
+      applying = true
+      try {
+        val result = onApply(tools, base, request, catalog)
+        issue = PickerWords.issue(result)
+        if (result.issue == null) {
+          base = request
+          if (closeAfterSave) closing = true
+        } else if (result.modelApplied) base = base.copy(model = request.model)
+        closeAfterSave = false
+        pending = null
+      } finally {
+        applying = false
       }
-      val modes = runtimeChoices(provider, catalog?.maxRuntime, limits.orEmpty())
-      val drift = current != base && !applying
-      val ready = available && !closing && !applying && !writing && !drift && catalog != null
-      val selected = target.model
-      LaunchedEffect(pending, limits, available, writing) {
-        val request = pending ?: return@LaunchedEffect
-        if (!ready || provider?.usable != true || selected == null ||
-          provider.modelFor(selected.model) == null || limits == null || request.runtime !in modes) return@LaunchedEffect
-        applying = true
-        try {
-          val result = onApply(tools, base, request, catalog)
-          issue = PickerWords.issue(result)
-          if (result.issue == null) base = request
-          else if (result.modelApplied) base = base.copy(model = request.model)
-          pending = null
-        } finally {
-          applying = false
-        }
-      }
-      val message = when {
-        !available -> PickerWords.DISCONNECTED
-        applying -> PickerWords.SAVING
-        drift && live -> PickerWords.winner(current.model?.model, current.runtime)
-        issue != null -> issue
-        drift -> PickerWords.CHANGED
-        catalog == null -> PickerWords.LOADING
-        folder.isNullOrBlank() -> PickerWords.DISCONNECTED
-        limits != null && modes.isEmpty() -> PickerWords.NO_MODES
-        limits != null && target.runtime !in modes -> limits?.firstOrNull { it.mode == target.runtime }?.reason ?: PickerWords.CHECK
-        pending != null -> PickerWords.LOADING
-        live -> PickerWords.NEXT_TURN
-        else -> null
+    }
+    val message = when {
+      !available -> PickerWords.DISCONNECTED
+      applying -> PickerWords.SAVING
+      drift && live -> PickerWords.winner(current.model?.model, current.runtime)
+      issue != null -> issue
+      drift -> PickerWords.CHANGED
+      catalog == null -> PickerWords.LOADING
+      folder.isNullOrBlank() -> PickerWords.DISCONNECTED
+      blocked -> PickerWords.BUSY
+      limits == null && limitsReply != null -> limitsReply?.let(PickerWords::failure)
+      limits != null && modes.isEmpty() -> PickerWords.NO_MODES
+      limits != null && target.runtime !in modes -> limits.firstOrNull { it.mode == target.runtime }?.reason ?: PickerWords.CHECK
+      pending != null -> PickerWords.CHECKING
+      live -> PickerWords.NEXT_TURN
+      else -> null
+    }
+    FastSheet(!closing, close) {
+      DisposableEffect(Unit) {
+        onDispose { if (closing) finish() }
       }
       PickerBody(
         providers, remember(catalog) { catalog?.favoriteRows().orEmpty() }, target,
-        if (limits == null) emptyList() else modes, message, ready,
+        modes, message, ready, confirmed = base, running = running,
+        onCancel = if (pending == null || applying) null else ::cancel,
         onPick = {
-          if (ready && !applying) {
-            pending = it
+          if (ready && !applying && it != target) {
+            pending = it.takeUnless { it == base }
+            if (pending == null) closeAfterSave = false
             issue = null
           }
         },
         onFavorite = { item, add ->
-          if (ready && !writing && !applying) {
+          if (ready && pending == null && !writing && !applying) {
             writing = true
             scope.launch {
               val initial = if (catalog.favorites == null) emptyList<ModelFavorite>() else null
@@ -164,7 +186,7 @@ internal fun ModelPicker(
             }
           }
         },
-        onRefresh = { if (!writing && !applying) refresh++ },
+        onRefresh = { if (pending == null && !writing && !applying) refresh++ },
         onClose = close,
       )
     }
@@ -183,6 +205,9 @@ internal fun PickerBody(
   onFavorite: (ModelFavorite, Boolean) -> Unit,
   onRefresh: () -> Unit,
   onClose: () -> Unit,
+  confirmed: RunSettings = target,
+  running: Boolean = false,
+  onCancel: (() -> Unit)? = null,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -202,6 +227,16 @@ internal fun PickerBody(
       }
     }
   }
+  val confirmedProvider = providers.provider(confirmed.model)
+  val checked = confirmed.model?.let { confirmedProvider?.modelFor(it.model) }
+  val pending = if (target == confirmed || selected == null) null else ModelFavorite(pick.instanceId, selected.slug)
+  val restricted = running && rows.any { it.provider != confirmedProvider && it.provider.usable }
+  val options = remember(pick, selected, active) {
+    if (selected != null && active != null) pick.explicitOptions(selected, active.driver) else emptyList()
+  }
+  val title = if (group != active && pick != null) {
+    "${PickerWords.OPTIONS} · ${selected?.shortLabel ?: selected?.label ?: pick.model}"
+  } else PickerWords.OPTIONS
   val peersByDriver = remember(providers) { providers.groupBy { it.driver } }
   val focus = LocalFocusManager.current
   Row(
@@ -224,24 +259,33 @@ internal fun PickerBody(
     }
     Spacer(Modifier.fillMaxHeight().width(theme.size.hairline).background(colors.border))
     BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-      val optionsHeight = maxHeight * 0.43f
+      val compact = maxHeight < 360.dp
+      val optionsHeight = if (compact) (maxHeight - theme.size.touch * 4).coerceIn(theme.size.touch, 88.dp) else maxHeight * 0.43f
       Column {
         key(tab) {
-          ModelList(rows, favorites, group, active, selected, ready, onRefresh, onClose, onFavorite) {
+          ModelList(rows, favorites, group, confirmedProvider, checked, pending, running, compact,
+            ready, onRefresh, onClose, onCancel, onFavorite) {
             focus.clearFocus()
-            onPick(target.copy(model = it.provider.pick(it.row, pick)))
+            val next = when {
+              it.provider == active && it.row == selected -> return@ModelList
+              it.provider == confirmedProvider && it.row == checked -> confirmed.model
+              else -> it.provider.pick(it.row, pick?.copy(options = options))
+            }
+            onPick(target.copy(model = next))
           }
         }
-        if (message != null) Hint(message)
-        GroupedCard(Modifier.heightIn(max = optionsHeight).verticalScroll(rememberScrollState()), header = PickerWords.OPTIONS) {
+        if (restricted && (message == null || message == PickerWords.NEXT_TURN)) Hint(PickerWords.SAME_PROVIDER)
+        else if (message != null && (!compact || message != PickerWords.NEXT_TURN)) Hint(message)
+        GroupedCard(Modifier.heightIn(max = optionsHeight).verticalScroll(rememberScrollState()), header = title) {
           PermissionMenu(target, modes, ready && pick != null, onPick)
           if (selected != null) {
             for (descriptor in selected.descriptors) {
+              if (descriptor.id == "fastMode" && active?.driver == "codex" && selected.descriptors.any { it.id == "serviceTier" }) continue
               if (descriptor.type == OptionType.Select && descriptor.options.isEmpty()) continue
               GroupedDivider()
               key(descriptor.id) {
-                ProviderOption(descriptor, pick, ready) { value ->
-                  val other = pick.options.orEmpty().filterNot { it.id == descriptor.id }
+                ProviderOption(descriptor, options, ready) { value ->
+                  val other = options.filterNot { it.id == descriptor.id }
                   onPick(target.copy(model = pick.copy(options = other + ModelOption(descriptor.id, value))))
                 }
               }
@@ -260,9 +304,13 @@ private fun ColumnScope.ModelList(
   group: ProviderFacts?,
   active: ProviderFacts?,
   selected: ModelFacts?,
+  pending: ModelFavorite?,
+  running: Boolean,
+  compact: Boolean,
   ready: Boolean,
   onRefresh: () -> Unit,
   onClose: () -> Unit,
+  onCancel: (() -> Unit)?,
   onFavorite: (ModelFavorite, Boolean) -> Unit,
   onPick: (RowModel) -> Unit,
 ) {
@@ -293,12 +341,18 @@ private fun ColumnScope.ModelList(
       )
       if (query.isNotEmpty()) IconButton(Glyphs.Close, PickerWords.CLEAR, { search("") }, iconSize = 16.dp)
     }
-    IconButton(Refresh, PickerWords.REFRESH, onRefresh, tint = colors.iconMuted)
+    if (onCancel != null) {
+      Pressable(onCancel, Modifier.sizeIn(minWidth = theme.size.touch, minHeight = theme.size.touch)) {
+        Txt(PickerWords.CANCEL, theme.type.labelMedium, colors.primaryText)
+      }
+    } else IconButton(Refresh, PickerWords.REFRESH, onRefresh, tint = colors.iconMuted, enabled = pending == null)
     IconButton(Glyphs.Close, PickerWords.CLOSE, onClose, tint = colors.icon)
   }
   val term = query.trim().lowercase()
   LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
-    if (group != null) item { Hint(if (group.usable) group.label else group.unavailableReason ?: PickerWords.UNAVAILABLE) }
+    if (group != null && (!compact || !group.usable)) item(key = "provider", contentType = "hint") {
+      Hint(if (group.usable) group.label else group.unavailableReason ?: PickerWords.UNAVAILABLE)
+    }
     var cursor = 0
     var found = false
     while (cursor < rows.size) {
@@ -307,15 +361,16 @@ private fun ColumnScope.ModelList(
       else while (cursor < rows.size && term in rows[cursor].search) cursor++
       if (cursor > start) {
         found = true
-        items(cursor - start, key = { rows[start + it].id }) { index ->
+        items(cursor - start, key = { rows[start + it].id }, contentType = { "model" }) { index ->
           val model = rows[start + index]
           val chosen = active == model.provider && selected == model.row
           val favorite = model.key in favorites
+          val allowed = model.provider.usable && (!running || active == model.provider)
           Row(
             Modifier.fillMaxWidth().clip(theme.radius.fieldShape).background(if (chosen) colors.primary.copy(alpha = 0.1f) else Color.Transparent),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Pressable({ onPick(model) }, Modifier.weight(1f).heightIn(min = theme.size.touch).semantics { this.selected = chosen }, ready && model.provider.usable) {
+            Pressable({ onPick(model) }, Modifier.weight(1f).heightIn(min = theme.size.touch).semantics { this.selected = chosen }, ready && allowed) {
               Row(Modifier.fillMaxWidth().padding(start = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 if (group == null) ProviderMark(model.provider.driver, size = 18.dp)
                 Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
@@ -327,17 +382,18 @@ private fun ColumnScope.ModelList(
                     }
                   }
                 }
-                if (chosen) Icon(Glyphs.Check, colors.primaryText, theme.size.iconSmall)
+                if (model.key == pending) Badge(PickerWords.PENDING)
+                else if (chosen) Icon(Glyphs.Check, colors.primaryText, theme.size.iconSmall)
               }
             }
             IconButton(if (favorite) FilledStar else Star, PickerWords.star(model.name, favorite), { onFavorite(model.key, !favorite) },
-              enabled = ready, tint = if (favorite) colors.primaryText else colors.iconMuted, iconSize = 18.dp)
+              enabled = ready && pending == null, tint = if (favorite) colors.primaryText else colors.iconMuted, iconSize = 18.dp)
           }
         }
       }
       cursor++
     }
-    if (!found && ready) item {
+    if (!found && ready) item(key = "empty", contentType = "hint") {
       Hint(when {
         term.isNotEmpty() -> PickerWords.NO_RESULTS
         group == null -> PickerWords.EMPTY
@@ -382,9 +438,31 @@ private fun PermissionMenu(target: RunSettings, modes: List<RuntimeMode>, ready:
   }
 }
 
+private fun ModelPick.explicitOptions(row: ModelFacts, driver: String): List<ModelOption> {
+  val saved = options ?: return emptyList()
+  val tier = if (driver == "codex") row.descriptors.firstOrNull { it.id == "serviceTier" && it.type == OptionType.Select } else null
+  val choices = saved.associate { it.id to it.value }
+  return row.descriptors.mapNotNull { descriptor ->
+    if (tier != null && descriptor.id == "fastMode") return@mapNotNull null
+    val value = choices[descriptor.id]
+    when (descriptor.type) {
+      OptionType.Boolean -> (value as? OptionValue.Flag)?.let { ModelOption(descriptor.id, it) }
+      OptionType.Select -> {
+        val id = (value as? OptionValue.Text)?.text
+        val fast = id == "priority" || id == "fast" || (id == null && choices["fastMode"] == OptionValue.Flag(true))
+        val choice = descriptor.options.firstOrNull { it.id == id } ?: if (descriptor == tier && fast) {
+          descriptor.options.firstOrNull { it.id == "fast" || it.id == "priority" }
+            ?: descriptor.options.firstOrNull { it.label == "Fast" }
+        } else null
+        choice?.let { ModelOption(descriptor.id, OptionValue.Text(it.id)) }
+      }
+    }
+  }
+}
+
 @Composable
-private fun ProviderOption(option: OptionDescriptor, pick: ModelPick, ready: Boolean, onChange: (OptionValue) -> Unit) {
-  val value = pick.options?.lastOrNull { it.id == option.id }?.value ?: option.currentValue
+private fun ProviderOption(option: OptionDescriptor, options: List<ModelOption>, ready: Boolean, onChange: (OptionValue) -> Unit) {
+  val value = options.lastOrNull { it.id == option.id }?.value ?: option.currentValue
   when (option.type) {
     OptionType.Boolean -> GroupedRow(option.label, trailing = {
       FastSwitch((value as? OptionValue.Flag)?.enabled == true, { onChange(OptionValue.Flag(it)) },

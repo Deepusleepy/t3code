@@ -180,7 +180,8 @@ fun Composer(
       var focused by remember { mutableStateOf(false) }
       val hasText by remember(field) { derivedStateOf { field.text.isNotBlank() } }
       val hasImages = images.images.isNotEmpty() || images.preparing > 0
-      val stop = if (rewrite == null && !hasText && !hasImages) liveModel?.activeStop() else null
+      val activeStop = liveModel?.activeStop()
+      val stop = activeStop?.takeIf { rewrite == null && !hasText && !hasImages }
       val caption = rewrite == null && (hasText || (offer != SendOffer.Redirect && offer != SendOffer.Answer))
       Layout(
         modifier = Modifier
@@ -206,16 +207,16 @@ fun Composer(
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             decorator = { inner ->
               Box(contentAlignment = Alignment.CenterStart) {
-                if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 1)
+                if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 2)
                 inner()
               }
             },
           )
           Row(verticalAlignment = Alignment.CenterVertically) {
             if (caption) BoxCaption(offer, modelName.takeIf { liveModel == null })
-            if (liveModel != null) LiveModelControl(liveModel, switching)
+            if (liveModel != null) LiveModelControl(liveModel, switching, running = activeStop != null)
           }
-          if (stop != null && liveModel != null) {
+          if (stop != null) {
             key(stop.run) {
               Pressable(
                 { liveModel.handle.act(ThreadAction.Stop(stop)) },
@@ -258,11 +259,10 @@ fun Composer(
         val compact = if (liveModel == null && modelName == null) 0 else
           (middle - 96.dp.roundToPx()).coerceIn(96.dp.roundToPx(), 156.dp.roundToPx()).coerceAtMost(middle)
         val value = field.text
-        val expand = value.isNotEmpty() && (
+        val expand =
           value.length > 100 || '\n' in value ||
-            (caption && (offer == SendOffer.Redirect || offer == SendOffer.Answer)) ||
+            (hasText && caption && (offer == SendOffer.Redirect || offer == SendOffer.Answer)) ||
             input.maxIntrinsicWidth(Constraints.Infinity) > middle - compact
-          )
         val chips = controls.measure(loose.copy(maxWidth = if (expand) middle else compact))
         val actions = maxOf(left.height, right.height, chips.height)
         val inset = if (expand) 16.dp.roundToPx() else 0
@@ -340,7 +340,7 @@ private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (S
   val theme = Fast.theme
   val colors = theme.colors
   BackHandler(onBack = onClose)
-  Popup(alignment = Alignment.BottomEnd, offset = IntOffset(0, -with(LocalDensity.current) { theme.size.composerRow.roundToPx() }), onDismissRequest = onClose, properties = PopupProperties(focusable = false)) {
+  Popup(alignment = Alignment.BottomEnd, offset = IntOffset(0, -with(LocalDensity.current) { theme.size.touch.roundToPx() }), onDismissRequest = onClose, properties = PopupProperties(focusable = false)) {
     Column(Modifier.width(IntrinsicSize.Max).background(colors.card, theme.radius.cardShape).border(theme.size.hairline, colors.border, theme.radius.cardShape).padding(vertical = theme.space.unit * 2)) {
       for (offer in offers) {
         Row(

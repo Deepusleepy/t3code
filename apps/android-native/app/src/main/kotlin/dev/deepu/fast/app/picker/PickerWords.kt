@@ -12,6 +12,10 @@ internal object PickerWords {
   const val EFFORT = "Effort"
   const val PERMISSIONS = "Permissions"
   const val OPTIONS = "Options"
+  const val CANCEL = "Cancel"
+  const val PENDING = "Pending"
+  const val CHECKING = "Checking permissions…"
+  const val SAME_PROVIDER = "Switch providers after this run."
   const val LEGACY = "Legacy"
   const val SEARCH = "Search models"
   const val CLEAR = "Clear search"
@@ -50,7 +54,7 @@ internal object PickerWords {
     ToolResult.Denied -> DENIED
     ToolResult.Stale, ToolResult.Disconnected -> DISCONNECTED
     is ToolResult.Refused -> answer.message ?: REFUSED
-    else -> "Couldn’t confirm with the host. Refresh and try again."
+    else -> "Couldn’t confirm with the host. Try again."
   }
 
   fun issue(result: SwitchResult): String? {
