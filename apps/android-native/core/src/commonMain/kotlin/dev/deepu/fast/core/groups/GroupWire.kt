@@ -1,15 +1,11 @@
 package dev.deepu.fast.core.groups
 
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.domain.SettledOverride
+import dev.deepu.fast.core.present.ThreadListPresenter
+import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.wire.JsonWriter
-
-sealed interface GroupIcon {
-  data class Emoji(val emoji: String) : GroupIcon
-  data class Lucide(val name: String, val color: String) : GroupIcon
-  data class Monogram(val text: String, val color: String) : GroupIcon
-}
 
 fun groupName(raw: String): String? {
   val clean = buildString {
@@ -18,7 +14,7 @@ fun groupName(raw: String): String? {
   return clean.dropLastWhile { it.isHighSurrogate() }.trimEnd().ifEmpty { null }
 }
 
-data class Group(val id: String, val name: String, val icon: GroupIcon? = null) {
+data class Group(val id: String, val name: String) {
   init {
     require(id.length in 1..64 && id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' })
     require(groupName(name) == name)
@@ -30,26 +26,34 @@ data class GroupMember(
   val title: String,
   val host: String,
   val group: Group?,
+  val owner: Owner,
   val settled: Boolean = false,
   val membershipKnown: Boolean = true,
 )
 
 class GroupTarget(members: List<GroupMember>) {
   val members = members.toList()
-  val group = requireNotNull((members.firstOrNull { it.group?.icon != null } ?: members.firstOrNull())?.group)
+  val group = requireNotNull(members.firstOrNull()?.group)
+  val active = members.any { !it.settled }
 
   init {
     require(members.all { it.group?.id == group.id })
     require(members.distinctBy { it.ref }.size == members.size)
   }
+
+  override fun equals(other: Any?) = this === other || other is GroupTarget && group == other.group && members == other.members
+
+  override fun hashCode() = 31 * group.hashCode() + members.hashCode()
 }
 
 fun groupTargets(threads: List<GroupMember>) = threads.filter { it.group != null }
   .groupBy { it.group!!.id }.values.map(::GroupTarget).sortedBy { it.group.name.lowercase() }
 
 fun T3Core.groupMembers(selected: ThreadRef? = null): List<GroupMember> = buildList {
+  val engines = (this@groupMembers as? Registry)?.engines?.associateBy { it.owner.env } ?: return@buildList
   for (host in environments.value) {
-    shell(host.id)?.value?.state?.threads?.forEach { thread ->
+    val engine = engines[host.id] ?: continue
+    engine.shell.value.state?.threads?.forEach { thread ->
       if (thread.archivedAt.isPresent || thread.deletedAt.isPresent) return@forEach
       val ref = ThreadRef(host.id, thread.id)
       if (thread.group == null && ref != selected) return@forEach
@@ -60,7 +64,7 @@ fun T3Core.groupMembers(selected: ThreadRef? = null): List<GroupMember> = buildL
           null
         }
       }
-      add(GroupMember(ref, thread.title, host.label, group, thread.settledOverride == SettledOverride.Settled,
+      add(GroupMember(ref, thread.title, host.label, group, engine.owner, ThreadListPresenter.isSettled(thread),
         membershipKnown = thread.group == null || group != null))
     }
   }
@@ -88,14 +92,6 @@ internal data class GroupWrite(val member: GroupMember, val group: Group?, val c
     JsonWriter.quote(this, value.id)
     append(""","name":""")
     JsonWriter.quote(this, value.name)
-    value.icon?.let { icon ->
-      append(""","icon":""")
-      append(JsonWriter.encodeStringMap(when (icon) {
-        is GroupIcon.Emoji -> mapOf("kind" to "emoji", "emoji" to icon.emoji)
-        is GroupIcon.Lucide -> mapOf("kind" to "lucide", "name" to icon.name, "color" to icon.color)
-        is GroupIcon.Monogram -> mapOf("kind" to "monogram", "text" to icon.text, "color" to icon.color)
-      }))
-    }
     append('}')
   }
 }

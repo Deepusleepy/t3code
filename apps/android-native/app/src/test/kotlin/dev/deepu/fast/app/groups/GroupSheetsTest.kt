@@ -3,13 +3,17 @@ package dev.deepu.fast.app.groups
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.groups.*
@@ -38,28 +42,31 @@ class GroupSheetsTest {
   private val rig = AppRig(compose)
   @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
   private val release = Group("release", "Release prep")
-  private val local = GroupMember(ThreadRef(EnvironmentId("A"), ThreadId("1")), "Draft release notes", "Laptop", release)
-  private val remote = GroupMember(ThreadRef(EnvironmentId("B"), ThreadId("1")), "Verify migrations", "Build server", release)
+  private val local = GroupMember(ThreadRef(EnvironmentId("A"), ThreadId("1")), "Draft release notes", "Laptop", release, Owner(EnvironmentId("A"), 1))
+  private val remote = GroupMember(ThreadRef(EnvironmentId("B"), ThreadId("1")), "Verify migrations", "Build server", release, Owner(EnvironmentId("B"), 1))
   private val other = remote.copy(ref = remote.ref.copy(threadId = ThreadId("2")), title = "Update screenshots", group = Group("docs", "Documentation"))
   private val thread = local.copy(ref = local.ref.copy(threadId = ThreadId("3")), group = null)
   private val sent = mutableListOf<Pair<ThreadRef, String>>()
   private var offline = false
+  private var pending: CompletableDeferred<DispatchOutcome>? = null
+  private val polite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+  private val error = SemanticsMatcher.keyIsDefined(SemanticsProperties.Error)
   private val open = mutableStateOf(true)
 
   private fun access(ref: ThreadRef): GroupAccess {
     if (offline && ref == remote.ref) return GroupAccess.Offline
-    return GroupAccess.Writable(CommandPort {
+    return GroupAccess.Writable(Owner(ref.environmentId, 1), CommandPort {
       sent.add(ref to it)
-      CompletableDeferred(DispatchOutcome.Accepted())
+      pending ?: CompletableDeferred(DispatchOutcome.Accepted())
     })
   }
 
-  private fun show(member: GroupMember? = null, dark: Boolean = false) {
+  private fun show(member: GroupMember? = null, dark: Boolean = false, members: List<GroupMember> = listOf(local, remote, other)) {
     compose.setContent {
       FastThemeProvider(dark) {
         if (open.value) {
           if (member == null) ManageGroupSheet(GroupTarget(listOf(local, remote)), ::access) { open.value = false }
-          else ThreadGroupSheet(member, groupTargets(listOf(local, remote, other)), ::access) { open.value = false }
+          else ThreadGroupSheet(member, groupTargets(members), ::access) { open.value = false }
         }
       }
     }
@@ -100,13 +107,98 @@ class GroupSheetsTest {
     assertEquals(listOf("thread.group.set"), rig.committed())
   }
 
+  @Test fun closeHasAFullTouchTarget() {
+    show(thread)
+    compose.onNodeWithText("Close").assertHasClickAction().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+    compose.waitForIdle()
+    assertFalse(open.value)
+  }
+
+  @Test fun backDismissesWhileTheHostIsStillBusy() {
+    pending = CompletableDeferred()
+    show(thread)
+    tap("Documentation")
+    val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+    compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
+    compose.waitForIdle()
+    assertFalse(open.value)
+    assertFalse(dialog.isShowing)
+    pending!!.complete(DispatchOutcome.Accepted())
+  }
+
+  @Test fun cancellingAnAnnouncedUpdateStopsQueuedWrites() {
+    pending = CompletableDeferred()
+    val members = List(8) { local.copy(ref = local.ref.copy(threadId = ThreadId("thread$it"))) }
+    compose.setContent {
+      FastThemeProvider(false) {
+        if (open.value) ManageGroupSheet(GroupTarget(members), ::access) { open.value = false }
+      }
+    }
+    tap("Dissolve group")
+    tap("Confirm dissolve")
+    compose.onNodeWithText("Updating group…").assert(polite)
+    assertEquals(4, sent.size)
+    capture("busy-light")
+    tap("Cancel")
+    assertFalse(open.value)
+    pending!!.complete(DispatchOutcome.Accepted())
+    compose.waitForIdle()
+    assertEquals(4, sent.size)
+  }
+
+  @Test fun typedActiveNameJoinsWithItsOriginalIdAndSpelling() {
+    show(thread)
+    compose.onNodeWithContentDescription("Group name").performTextReplacement("  reLEASE PreP ")
+    tap("Join group")
+    val group = Json.parseToJsonElement(sent.single().second).jsonObject.getValue("group")
+    assertEquals("""{"id":"release","name":"Release prep"}""", group.toString())
+  }
+
+  @Test fun settledNameCreatesAFreshGroup() {
+    show(thread, members = listOf(local.copy(settled = true)))
+    compose.onNodeWithContentDescription("Group name").performTextReplacement("Release prep")
+    tap("Create group")
+    val group = Json.parseToJsonElement(sent.single().second).jsonObject.getValue("group").jsonObject
+    assertNotEquals(release.id, group.getValue("id").jsonPrimitive.content)
+  }
+
+  @Test fun incompleteMembershipKeepsTheSheetOpenAndExplainsHowToRetry() {
+    val hosts = object : GroupHosts {
+      override fun invoke(ref: ThreadRef) = access(ref)
+      override fun latest(target: GroupTarget) = null
+    }
+    compose.setContent {
+      FastThemeProvider(true) {
+        if (open.value) ManageGroupSheet(GroupTarget(listOf(local)), hosts) { open.value = false }
+      }
+    }
+    tap("Dissolve group")
+    tap("Confirm dissolve")
+    compose.onNodeWithText("Load older settled threads", substring = true).assert(polite).assert(error).assertIsDisplayed()
+    assertTrue(open.value)
+    assertTrue(sent.isEmpty())
+  }
+
+  @Test fun managementUsesMembersAddedWhileConfirming() {
+    val target = mutableStateOf(GroupTarget(listOf(local)))
+    compose.setContent {
+      FastThemeProvider(false) {
+        if (open.value) ManageGroupSheet(target.value, ::access) { open.value = false }
+      }
+    }
+    tap("Dissolve group")
+    compose.runOnIdle { target.value = GroupTarget(listOf(local, remote)) }
+    tap("Confirm dissolve")
+    assertEquals(listOf(local.ref, remote.ref), sent.map { it.first })
+  }
+
   @Test fun createRejectsBlankAndOversizedNamesAndTrimsTheSubmittedValue() {
     show(thread)
     val field = compose.onNodeWithContentDescription("Group name")
     field.performTextReplacement("  ")
     compose.onNodeWithText("Create group").assertIsNotEnabled()
     field.performTextReplacement("a".repeat(81))
-    compose.onNodeWithText("Use 80 characters or fewer").assertExists()
+    compose.onNodeWithText("Use 80 characters or fewer").assert(polite).assert(error)
     compose.onNodeWithText("Create group").assertIsNotEnabled()
     field.performTextReplacement("  Design review  ")
     capture("create-light")
@@ -145,6 +237,7 @@ class GroupSheetsTest {
     compose.onNodeWithText("Build server · Verify migrations").assertIsDisplayed()
     compose.onNodeWithText("Host offline").assertIsDisplayed()
     compose.onNodeWithText("Retry failed").assertHeightIsAtLeast(48.dp)
+    compose.onNode(polite and error).assertIsDisplayed()
     capture("retry-dark")
     assertEquals(local.ref, sent.single().first)
     offline = false

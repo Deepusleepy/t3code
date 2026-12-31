@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.groups
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.outbox.CommandPort
@@ -16,28 +17,51 @@ import kotlinx.serialization.json.jsonPrimitive
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GroupWriteControllerTest {
-  private val group = Group("old", "Builds", GroupIcon.Lucide("hammer", "blue"))
-  private val laptop = GroupMember(ThreadRef(EnvironmentId("A"), ThreadId("one")), "Tests", "Laptop", group)
-  private val server = GroupMember(ThreadRef(EnvironmentId("B"), ThreadId("one")), "API", "Server", group.copy(name = "Older"))
+  private val group = Group("old", "Builds")
+  private val laptop = GroupMember(ThreadRef(EnvironmentId("A"), ThreadId("one")), "Tests", "Laptop", group, Owner(EnvironmentId("A"), 1))
+  private val server = GroupMember(ThreadRef(EnvironmentId("B"), ThreadId("one")), "API", "Server", group.copy(name = "Older"), Owner(EnvironmentId("B"), 1))
   private val third = server.copy(ref = server.ref.copy(threadId = ThreadId("two")), title = "UI")
   private val target = GroupTarget(listOf(laptop, server, third))
   private val sent = mutableListOf<Pair<ThreadRef, String>>()
 
   private fun port(ref: ThreadRef, result: () -> DispatchOutcome = { DispatchOutcome.Accepted() }) =
-    GroupAccess.Writable(CommandPort { payload ->
+    GroupAccess.Writable(Owner(ref.environmentId, 1), CommandPort { payload ->
       sent.add(ref to payload)
       CompletableDeferred(result())
     })
 
-  @Test fun exactWireIncludesExplicitNullsEscapingAndPreviousIcon() {
+  @Test fun exactWireIncludesExplicitNullsEscapingAndPreviousGroup() {
     assertEquals(
-      """{"type":"thread.group.set","commandId":"cmd","threadId":"one","group":null,"expectedGroup":{"id":"old","name":"Builds","icon":{"kind":"lucide","name":"hammer","color":"blue"}}}""",
+      """{"type":"thread.group.set","commandId":"cmd","threadId":"one","group":null,"expectedGroup":{"id":"old","name":"Builds"}}""",
       GroupWrite(laptop, null, "cmd").encode(),
     )
     assertEquals(
-      """{"type":"thread.group.set","commandId":"c\"","threadId":"one","group":{"id":"new","name":"A \"quote\"","icon":{"kind":"emoji","emoji":"✅"}},"expectedGroup":null}""",
-      GroupWrite(server.copy(group = null), Group("new", "A \"quote\"", GroupIcon.Emoji("✅")), "c\"").encode(),
+      """{"type":"thread.group.set","commandId":"c\"","threadId":"one","group":{"id":"new","name":"A \"quote\""},"expectedGroup":null}""",
+      GroupWrite(server.copy(group = null), Group("new", "A \"quote\""), "c\"").encode(),
     )
+  }
+
+  @Test fun targetsCompareByValue() {
+    val same = GroupTarget(target.members.map { it.copy() })
+    assertEquals(target, same)
+    assertEquals(target.hashCode(), same.hashCode())
+    assertNotEquals(target, GroupTarget(listOf(laptop)))
+  }
+
+  @Test fun onlyFourWritesAwaitRepliesAtOnce() = runTest {
+    val members = List(12) { laptop.copy(ref = laptop.ref.copy(threadId = ThreadId("thread$it"))) }
+    val replies = mutableListOf<CompletableDeferred<DispatchOutcome>>()
+    val controller = GroupWriteController(this) { ref ->
+      GroupAccess.Writable(Owner(ref.environmentId, 1), CommandPort { CompletableDeferred<DispatchOutcome>().also(replies::add) })
+    }
+    controller.dissolve(GroupTarget(members))
+    runCurrent()
+    for (index in members.indices) {
+      assertEquals(minOf(index + 4, members.size), replies.size)
+      replies[index].complete(DispatchOutcome.Accepted())
+      runCurrent()
+    }
+    assertTrue(controller.report.value!!.outcomes.values.all { it == GroupOutcome.Succeeded })
   }
 
   @Test fun namesMatchTheEditorAndCannotSplitEmojiAtTheLimit() {
@@ -68,7 +92,7 @@ class GroupWriteControllerTest {
     controller.leave(b.copy(group = created))
     runCurrent()
     assertEquals(listOf(b.ref, b.ref, b.ref), sent.map { it.first })
-    assertEquals(listOf("null", """{"id":"old","name":"Older","icon":{"kind":"lucide","name":"hammer","color":"blue"}}""", """{"id":"id1","name":"Ship"}"""),
+    assertEquals(listOf("null", """{"id":"old","name":"Older"}""", """{"id":"id1","name":"Ship"}"""),
       sent.map { Json.parseToJsonElement(it.second).jsonObject["expectedGroup"].toString() })
     assertEquals("null", Json.parseToJsonElement(sent.last().second).jsonObject["group"].toString())
   }
@@ -87,7 +111,6 @@ class GroupWriteControllerTest {
       val json = Json.parseToJsonElement(payload).jsonObject
       assertEquals("Release", json.getValue("group").jsonObject.getValue("name").jsonPrimitive.content)
       assertEquals(if (ref == laptop.ref) "Builds" else "Older", json.getValue("expectedGroup").jsonObject.getValue("name").jsonPrimitive.content)
-      assertEquals(json.getValue("expectedGroup").jsonObject["icon"], json.getValue("group").jsonObject["icon"])
     }
     lost = false
     assertTrue(controller.retryFailed(partial))
@@ -103,7 +126,7 @@ class GroupWriteControllerTest {
     val first = CompletableDeferred<DispatchOutcome>()
     var retry = false
     val controller = GroupWriteController(this) { ref ->
-      GroupAccess.Writable(CommandPort { payload ->
+      GroupAccess.Writable(Owner(ref.environmentId, 1), CommandPort { payload ->
         sent.add(ref to payload)
         if (ref == laptop.ref) first
         else CompletableDeferred(if (retry) DispatchOutcome.Accepted() else DispatchOutcome.Refused("Changed group"))

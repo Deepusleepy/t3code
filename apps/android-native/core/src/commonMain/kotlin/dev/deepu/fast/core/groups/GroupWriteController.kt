@@ -1,23 +1,24 @@
 package dev.deepu.fast.core.groups
 
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.outbox.DispatchOutcome
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 sealed interface GroupAccess {
   data object Offline : GroupAccess
   data object ReadOnly : GroupAccess
-  data object Disabled : GroupAccess
-  class Writable(internal val commands: CommandPort) : GroupAccess
+  class Writable(val owner: Owner, internal val commands: CommandPort) : GroupAccess
 }
 
 sealed interface GroupOutcome {
@@ -43,7 +44,7 @@ class GroupReport internal constructor(
 class GroupWriteController(
   private val scope: CoroutineScope,
   private val newId: () -> String = { Uuid.random().toString() },
-  private val access: (ThreadRef) -> GroupAccess?,
+  private val access: GroupHosts,
 ) {
   private val current = MutableStateFlow<GroupReport?>(null)
   val report = current.asStateFlow()
@@ -61,10 +62,16 @@ class GroupWriteController(
 
   fun rename(target: GroupTarget, name: String): Boolean {
     val next = requireNotNull(groupName(name))
-    return submit(target.members) { requireNotNull(it.group).copy(name = next) }
+    return update(target) { requireNotNull(it.group).copy(name = next) }
   }
 
-  fun dissolve(target: GroupTarget) = submit(target.members) { null }
+  fun dissolve(target: GroupTarget) = update(target) { null }
+
+  private fun update(target: GroupTarget, change: (GroupMember) -> Group?): Boolean {
+    val members = access.latest(target)
+    if (members.isNullOrEmpty()) return false
+    return submit(members, change)
+  }
 
   fun retryFailed(previous: GroupReport): Boolean {
     if (previous.inFlight || previous.failures.isEmpty()) return false
@@ -84,17 +91,23 @@ class GroupWriteController(
       it.member.ref to (done[it.member.ref] ?: GroupOutcome.Pending)
     })
     if (!current.compareAndSet(previous, pending)) return false
-    val results = writes.map { write -> MutableStateFlow(write to (done[write.member.ref] ?: GroupOutcome.Pending)) }
+    val completed = Array(writes.size) { index ->
+      val write = writes[index]
+      write to pending.outcomes.getValue(write.member.ref)
+    }
     val job = scope.launch {
-      coroutineScope {
-        for (slot in results) {
-          val (write, outcome) = slot.value
-          if (outcome == GroupOutcome.Pending) launch { slot.value = dispatch(write) }
+      val permits = Semaphore(4)
+      for ((index, write) in writes.withIndex()) {
+        if (write.member.ref in done) continue
+        launch {
+          permits.withPermit {
+            scope.ensureActive()
+            completed[index] = dispatch(write)
+          }
         }
       }
     }
     job.invokeOnCompletion {
-      val completed = results.map { it.value }
       val outcomes = completed.associate { (write, outcome) ->
         write.member.ref to if (outcome == GroupOutcome.Pending) GroupOutcome.Failed("Update interrupted") else outcome
       }
@@ -109,14 +122,16 @@ class GroupWriteController(
       when (val host = access(write.member.ref)) {
         null, GroupAccess.Offline -> GroupOutcome.Failed("Host offline")
         GroupAccess.ReadOnly -> GroupOutcome.Failed("Read-only access")
-        GroupAccess.Disabled -> GroupOutcome.Failed("Turn on thread groups in the host’s Labs settings")
-        is GroupAccess.Writable -> when (val reply = host.commands.dispatch(write.encode()).await()) {
-          is DispatchOutcome.Accepted -> GroupOutcome.Succeeded
-          is DispatchOutcome.Refused -> return write.copy(commandId = newId()) to GroupOutcome.Failed(reply.reason.ifBlank { "Host refused the update" })
-          is DispatchOutcome.Ambiguous -> GroupOutcome.Failed(reply.reason.ifBlank { "Could not confirm the update" })
-          DispatchOutcome.NotSent -> GroupOutcome.Failed("Host offline")
-          DispatchOutcome.SessionLost -> GroupOutcome.Failed("Connection lost")
-          DispatchOutcome.NoReply -> GroupOutcome.Failed("No reply from host")
+        is GroupAccess.Writable -> {
+          if (host.owner != write.member.owner) return write to GroupOutcome.Failed("Host pairing changed. Reopen the group.")
+          when (val reply = host.commands.dispatch(write.encode()).await()) {
+            is DispatchOutcome.Accepted -> GroupOutcome.Succeeded
+            is DispatchOutcome.Refused -> return write.copy(commandId = newId()) to GroupOutcome.Failed(reply.reason.ifBlank { "Host refused the update" })
+            is DispatchOutcome.Ambiguous -> GroupOutcome.Failed(reply.reason.ifBlank { "Could not confirm the update" })
+            DispatchOutcome.NotSent -> GroupOutcome.Failed("Host offline")
+            DispatchOutcome.SessionLost -> GroupOutcome.Failed("Connection lost")
+            DispatchOutcome.NoReply -> GroupOutcome.Failed("No reply from host")
+          }
         }
       }
     } catch (error: Exception) {
