@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.produceState
 import androidx.core.os.BundleCompat
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.newthread.Share
@@ -105,7 +106,11 @@ class MainActivity : ComponentActivity() {
       BundleCompat.getParcelableArrayList(savedInstanceState, STATE_SHARES, Bundle::class.java)?.forEach { Share.from(it)?.let(app.shares::offer) }
     }
     setContent {
-      CompositionLocalProvider(LocalPictures provides app.pictures) {
+      val drawn = produceState(app.firstFrame.isCompleted, app) {
+        app.firstFrame.await()
+        value = true
+      }
+      CompositionLocalProvider(LocalPictures providesComputed { if (drawn.value) app.pictures else null }) {
         FastAppRoot(
           app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow,
           systemDark = isSystemInDarkTheme(),

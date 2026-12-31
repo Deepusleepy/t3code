@@ -120,8 +120,6 @@ val verifyReleaseHasNoPerfMarks =
     reportFile.set(layout.buildDirectory.file("intermediates/perf_marks_verify/release.txt"))
   }
 
-tasks.matching { it.name == "assembleRelease" }.configureEach { dependsOn(verifyReleaseHasNoPerfMarks) }
-
 val verifyReleaseStartDex =
   tasks.register<VerifyStartDexTask>("verifyReleaseStartDex") {
     val bench = benchBuild
@@ -129,6 +127,18 @@ val verifyReleaseStartDex =
     maxBytes.set(2_100_000)
     reportFile.set(layout.buildDirectory.file("intermediates/start_dex_verify/release.txt"))
   }
+
+val verifyReleaseApkSize =
+  tasks.register("verifyReleaseApkSize") {
+    val bench = benchBuild
+    onlyIf("The limit is for shipping builds") { !bench }
+  }
+
+verifyReleaseStartDex.configure { dependsOn(verifyReleaseApkSize) }
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+  dependsOn(verifyReleaseHasNoPerfMarks, verifyReleaseStartDex)
+}
 
 fun VerifyBaselineProfileTask.profileSources() =
   sourceProfiles.from(
@@ -161,7 +171,17 @@ androidComponents {
     verifyReleaseHasNoPerfMarks.configure {
       mapping.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE))
     }
-    verifyReleaseStartDex.configure { apks.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK)) }
+    val releaseApks = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK)
+    verifyReleaseStartDex.configure { apks.set(releaseApks) }
+    verifyReleaseApkSize.configure {
+      inputs.dir(releaseApks)
+      doLast {
+        val size = releaseApks.get().asFile.walk().single { it.extension == "apk" }.length()
+        val limit = 6_800_000L
+        logger.lifecycle("Release APK: $size bytes")
+        if (size > limit) throw GradleException("The release APK is $size bytes, over the limit of $limit.")
+      }
+    }
     for (task in listOf(verifyReleaseBaselineProfile, pruneReleaseBaselineProfile)) {
       variant.artifacts
         .forScope(ScopedArtifacts.Scope.ALL)
@@ -212,6 +232,13 @@ val generatedStartupProfile = layout.projectDirectory.file("src/main/generated/b
 object StartupProfileHygiene {
   val excludedPrefixes =
     listOf(
+      "dev/deepu/fast/app/glass/",
+      "dev/deepu/fast/app/labs/",
+      "dev/deepu/fast/app/prompt/",
+      "dev/deepu/fast/app/review/",
+      "dev/deepu/fast/app/dock/",
+      "dev/deepu/fast/app/diagnostics/",
+      "dev/deepu/fast/core/prompt/",
       "dev/deepu/fast/app/palette/",
       "dev/deepu/fast/app/widget/",
       "dev/deepu/fast/app/handoff/",

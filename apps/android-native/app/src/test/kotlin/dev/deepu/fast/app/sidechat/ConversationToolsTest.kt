@@ -23,7 +23,13 @@ import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.*
+import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.Visibility
+import dev.deepu.fast.core.wire.ShellStreamCodec
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.*
 import dev.deepu.fast.app.commands.Suggestions
@@ -55,6 +61,25 @@ class ConversationToolsTest {
   private val citation = reply.cite(0, reply.text.length)
   private val request = SecretRequest(parent.threadId, ItemId("item"), "Access token",
     "Read the build logs for this project.", SecretStatus.Pending, Visibility.Local)
+
+  @Test fun onlySideChatsAndTheOpenThreadsRecoveryChangeTheBar() = runBlocking {
+    val initial = ShellStreamCodec().decodeArchived(
+      """{"compactShell":true,"snapshotSequence":1,"threads":[{"id":"main","projectId":"p","title":"Main","createdAt":"2026-12-01T00:00:00Z"}]}"""
+    ).threads
+    val main = initial["main"]!!
+    val child = main.copy(id = chat.id, title = chat.title, activityLive = true,
+      lineage = Lineage(main.id, main.id, LineageKind.SideChat))
+    val side = initial.put("child", child)
+    val unrelated = side.put("other", child.copy(id = ThreadId("other"), lineage = Lineage(null, main.id, LineageKind.Listed)))
+    val streaming = unrelated.put("main", main.copy(preview = "streaming"))
+    val recovering = streaming.put("main", main.copy(limitRecovery = """{"runId":"reply","resetAt":"2026-12-31T19:30:00Z"}"""))
+    val damaged = recovering.put("main", main.copy(limitRecovery = "{"))
+    val states = flowOf(initial, side, unrelated, streaming, recovering, damaged, damaged.remove("child"))
+      .conversationState(parent, parent).toList()
+    val empty = Conversation(parent)
+    val withChat = Conversation(parent, listOf(chat))
+    assertEquals(listOf(empty to null, withChat to null, withChat to limit, withChat to null, empty to null), states)
+  }
 
   @Test fun secretIsPrivateEvenWhenRevealedAndNeverSurvivesASendFailure() {
     var attempts = 0

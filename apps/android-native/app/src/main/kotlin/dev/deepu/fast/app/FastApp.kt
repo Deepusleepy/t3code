@@ -13,14 +13,17 @@ import dev.deepu.fast.app.notify.AttentionNotifier
 import dev.deepu.fast.app.notify.NotificationPrefs
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.settings.AppearancePrefs
+import dev.deepu.fast.app.widget.WidgetSnapshotStore
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.T3Core
+import java.util.concurrent.Executor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,7 +61,14 @@ class FastApp : Application() {
     Pairings(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
   }
 
-  val shares: Shares by lazy(LazyThreadSafetyMode.NONE) { Shares(core, ::pictures, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) }
+  val shares: Shares by lazy(LazyThreadSafetyMode.NONE) {
+    val afterFrame = Executor { task -> firstFrame.invokeOnCompletion { mainExecutor.execute(task) } }
+    Shares(core, ::pictures, CoroutineScope(SupervisorJob() + afterFrame.asCoroutineDispatcher()))
+  }
+
+  private val widgetObserver = lazy { io.launch { WidgetSnapshotStore.observe(this@FastApp) } }
+
+  internal fun observeWidgets() = widgetObserver.value
 
   @Volatile private var network: NetworkMonitor? = null
 
@@ -67,6 +77,7 @@ class FastApp : Application() {
     Pictures(core, ImagePrep(contentResolver, imageDir(this)), this, (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES))
   }
   val pictures: Pictures by picturesMade
+  internal val picturesInitialized get() = picturesMade.isInitialized()
 
   override fun onCreate() {
     super.onCreate()
@@ -81,7 +92,7 @@ class FastApp : Application() {
       val prefs = AppPreferences(applicationContext)
       preferences.value = prefs
       firstFrame.await()
-      dev.deepu.fast.app.widget.WidgetSnapshotStore.observeAfterFirstFrame(this@FastApp, io)
+      if (WidgetSnapshotStore.isPinned(this@FastApp)) observeWidgets()
       AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.notifications.mode)
     }
     if (BuildConfig.DEFAULT_CLIENT == "real") {
@@ -104,7 +115,7 @@ class FastApp : Application() {
     if (!::core.isInitialized) return
     val pressure = memoryPressureFor(level) ?: return
     core.trimMemory(pressure)
-    if (picturesMade.isInitialized()) pictures.trim()
+    if (picturesInitialized) pictures.trim()
   }
 
   @Deprecated("Deprecated in Java")
@@ -112,7 +123,7 @@ class FastApp : Application() {
     super.onLowMemory()
     if (!::core.isInitialized) return
     core.trimMemory(MemoryPressure.Low)
-    if (picturesMade.isInitialized()) pictures.trim()
+    if (picturesInitialized) pictures.trim()
   }
 
   internal companion object {
