@@ -27,6 +27,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.nav.WarmHandles
@@ -111,7 +112,7 @@ private fun StopButton(stop: StopControl, onStop: (StopControl) -> Unit) {
   val waits = stop.isUnderWay
   Pressable(
     onClick = { onStop(stop) },
-    modifier = Modifier.size(theme.size.composerRow, theme.size.capsule),
+    modifier = Modifier.size(theme.size.composerRow, theme.size.capsule).clip(CircleShape),
     enabled = !waits,
     fadeWhenDisabled = false,
     label = if (waits) "Stopping" else if (stop.leftBehind) "Stop all" else "Stop",
@@ -189,12 +190,12 @@ fun Sheet(onClose: () -> Unit, content: @Composable () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   BackHandler(onBack = onClose)
-  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).tap(onClick = onClose), contentAlignment = Alignment.BottomCenter) {
+  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).modalBarrier(onClose), contentAlignment = Alignment.BottomCenter) {
     Column(
       Modifier
         .widthIn(max = theme.size.readableMaxWidth)
         .fillMaxWidth()
-        .tap {}
+        .modalBarrier()
         .background(colors.card, theme.radius.cardShape)
         .border(theme.size.hairline, colors.border, theme.radius.cardShape)
         .windowInsetsPadding(WindowInsets.navigationBars)

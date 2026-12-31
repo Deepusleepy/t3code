@@ -19,7 +19,7 @@ fun ScreenTransition(
   content: @Composable () -> Unit,
 ) {
   val layoutDirection = LocalLayoutDirection.current
-  val progress = remember(screenKey, popping) { Animatable(0f) }
+  val progress = remember(screenKey) { Animatable(0f) }
   LaunchedEffect(progress) { progress.animateTo(1f, tween(200)) }
   Box(modifier.graphicsLayer {
     val remaining = 1f - progress.value

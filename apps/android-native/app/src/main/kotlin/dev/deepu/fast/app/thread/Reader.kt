@@ -24,7 +24,7 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.copyToClipboard
-import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.toned
 import dev.deepu.fast.core.domain.TextCuts
 import dev.deepu.fast.core.evidence.TextLines
@@ -42,7 +42,7 @@ fun Reader(reading: Reading, onClose: () -> Unit) {
   val ends = remember(reading) { TextCuts.ends(reading.lines.text) }
   val list = rememberLazyListState(if (reading.fromEnd) ends.lastIndex.coerceAtLeast(0) else 0, if (reading.fromEnd) Int.MAX_VALUE / 2 else 0)
   BackHandler(onBack = onClose)
-  Column(Modifier.fillMaxSize().background(colors.screen).tap {}) {
+  Column(Modifier.fillMaxSize().background(colors.screen).modalBarrier()) {
     AppBar(reading.title, reading.note, onBack = onClose) {
       IconButton(Glyphs.Copy, "Copy all", onClick = { copyToClipboard(context, reading.lines.text, reading.sensitive) })
     }

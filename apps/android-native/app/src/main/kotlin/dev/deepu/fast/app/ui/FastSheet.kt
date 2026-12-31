@@ -6,8 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -27,15 +26,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.dismiss
@@ -45,6 +48,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import dev.deepu.fast.app.theme.Fast
+import kotlinx.coroutines.launch
 
 @Composable
 fun FastSheet(
@@ -57,10 +61,10 @@ fun FastSheet(
   if (!visible && !mounted) return
   val offset = remember { Animatable(1f) }
   var drag by remember { mutableFloatStateOf(0f) }
-  var height by remember { mutableFloatStateOf(1f) }
-  var dragging by remember { mutableStateOf(false) }
-  LaunchedEffect(visible, dragging) {
-    if (dragging && visible) return@LaunchedEffect
+  val dismissSheet by rememberUpdatedState(onDismissRequest)
+  val scope = rememberCoroutineScope()
+  var completedDrags by remember { mutableIntStateOf(0) }
+  LaunchedEffect(visible, completedDrags) {
     mounted = true
     offset.snapTo((offset.value + drag).coerceIn(0f, 1f))
     drag = 0f
@@ -68,17 +72,13 @@ fun FastSheet(
     if (!visible) mounted = false
   }
   Dialog(
-    onDismissRequest,
+    onDismissRequest = { if (visible) onDismissRequest() },
     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
   ) {
     val window = (LocalView.current.parent as DialogWindowProvider).window
     SideEffect { window.setDimAmount(0f) }
     val colors = Fast.colors
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    val fling = with(LocalDensity.current) { 900.dp.toPx() }
-    val dragState = rememberDraggableState { delta ->
-      drag = (drag + delta / height).coerceIn(-offset.value, 1f - offset.value)
-    }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
       Spacer(
         Modifier.fillMaxSize().graphicsLayer { alpha = 1f - offset.value - drag }
@@ -87,25 +87,37 @@ fun FastSheet(
       )
       Column(
         modifier.statusBarsPadding().widthIn(max = 640.dp).fillMaxWidth()
-          .onSizeChanged { height = it.height.coerceAtLeast(1).toFloat() }
           .graphicsLayer { translationY = (offset.value + drag) * size.height }
           .clip(shape).background(colors.sheet).border(1.dp, colors.border, shape)
           .semantics {
-            dismiss {
-              onDismissRequest()
+            if (visible) dismiss {
+              dismissSheet()
               true
             }
           }
-          .draggable(
-            state = dragState,
-            orientation = Orientation.Vertical,
-            enabled = visible,
-            onDragStarted = { dragging = true },
-            onDragStopped = { velocity ->
-              dragging = false
-              if (velocity > fling || (velocity > -fling && drag + offset.value > 0.35f)) onDismissRequest()
-            },
-          )
+          .pointerInput(visible) {
+            if (!visible) return@pointerInput
+            val tracker = VelocityTracker()
+            val fling = 900.dp.toPx()
+            detectDragGestures(
+              orientationLock = Orientation.Vertical,
+              onDragStart = { down, _, _ ->
+                scope.launch { offset.stop() }
+                tracker.resetTracking()
+                tracker.addPointerInputChange(down)
+              },
+              onDragCancel = { completedDrags++ },
+              onDragEnd = { up ->
+                tracker.addPointerInputChange(up)
+                val velocity = tracker.calculateVelocity().y
+                completedDrags++
+                if (velocity > fling || (velocity > -fling && drag > 0.35f)) dismissSheet()
+              },
+            ) { change, delta ->
+              tracker.addPointerInputChange(change)
+              drag = (drag + delta.y / size.height).coerceIn(-offset.value, 1f - offset.value)
+            }
+          }
           .imePadding().navigationBarsPadding(),
       ) {
         Spacer(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 12.dp).size(36.dp, 4.dp).background(colors.iconMuted, CircleShape))

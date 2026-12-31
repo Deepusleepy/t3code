@@ -36,17 +36,17 @@ internal fun projectMonogramColor(title: String): Color {
   return Color(hues[index] or 0xFF000000.toInt())
 }
 
+internal fun projectMonogramInk(color: Color, dark: Boolean): Color = when {
+  !dark -> lerp(color, Color.Black, if (color.luminance() > 0.35f) 0.4f else 0.35f)
+  color.luminance() < 0.3f -> lerp(color, Color.White, 0.27f)
+  else -> color
+}
+
 @Composable
 fun ProjectChip(title: String, modifier: Modifier = Modifier, size: Dp = 20.dp) {
   val color = remember(title) { projectMonogramColor(title) }
   val dark = Fast.colors.isDark
-  val ink = remember(color, dark) {
-    when {
-      dark && color.luminance() < 0.3f -> lerp(color, Color.White, 0.27f)
-      !dark -> lerp(color, Color.Black, 0.35f)
-      else -> color
-    }
-  }
+  val ink = remember(color, dark) { projectMonogramInk(color, dark) }
   val initial = remember(title) {
     val name = title.trim().ifEmpty { "Project" }
     name.substring(0, name.offsetByCodePoints(0, 1)).uppercase()

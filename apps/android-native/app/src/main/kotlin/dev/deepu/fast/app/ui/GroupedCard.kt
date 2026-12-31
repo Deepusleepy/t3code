@@ -3,6 +3,8 @@ package dev.deepu.fast.app.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,12 +19,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
@@ -87,15 +89,16 @@ fun FastSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: M
   val layoutDirection = LocalLayoutDirection.current
   val fraction = animateFloatAsState(if (checked) 1f else 0f, tween(180), label = "Switch")
   val disabledAlpha = Fast.motion.disabledAlpha
+  val presses = remember { MutableInteractionSource() }
   Box(
     modifier.size(52.dp, 48.dp)
       .graphicsLayer { alpha = if (enabled) 1f else disabledAlpha }
-      .toggleable(checked, interactionSource = null, indication = FastPress, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
+      .toggleable(checked, interactionSource = presses, indication = null, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
     contentAlignment = Alignment.Center,
   ) {
     Box(
-      Modifier.size(52.dp, 30.dp).drawBehind {
-        drawRoundRect(lerp(colors.iconMuted, colors.primary, fraction.value), cornerRadius = CornerRadius(size.height / 2))
+      Modifier.size(52.dp, 30.dp).clip(CircleShape).indication(presses, FastPress).drawBehind {
+        drawRect(lerp(colors.iconMuted, colors.primary, fraction.value))
       }.padding(3.dp),
     ) {
       Spacer(Modifier.size(24.dp).graphicsLayer {

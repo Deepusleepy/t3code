@@ -68,9 +68,9 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
       }.distinctUntilChanged().collectLatest { running ->
         if (!running) return@collectLatest
         try {
-          while (view.windowVisibility == View.VISIBLE) {
+          while (true) {
             for (i in 1..STEPS) {
-              if (view.windowVisibility != View.VISIBLE) return@collectLatest
+              if (view.windowVisibility != View.VISIBLE) break
               step.intValue = i
               delay(STEP_MS)
             }
@@ -85,7 +85,9 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
   }
   Txt(
     text, style, colors.foregroundMuted,
-    modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
+    modifier.graphicsLayer {
+      compositingStrategy = if (step.intValue == 0) CompositingStrategy.Auto else CompositingStrategy.Offscreen
+    }.drawWithCache {
       val width = size.width * 0.65f
       val clear = colors.foreground.copy(alpha = 0f)
       val band = Brush.horizontalGradient(listOf(clear, colors.foreground, colors.foreground, clear), endX = width)

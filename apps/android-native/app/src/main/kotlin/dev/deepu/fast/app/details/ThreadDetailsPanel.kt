@@ -41,13 +41,13 @@ fun ThreadDetailsPanel(
   val workspace = tools?.workspace(ref.threadId)?.takeUnless { header.workspace == ThreadWorkspace.WorktreeMissing || header.workspace == ThreadWorkspace.WorktreeComing }
   var refresh by remember { mutableIntStateOf(0) }
   Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-    Box(Modifier.matchParentSize().background(theme.colors.floatingFill.copy(alpha = 0.65f)).tap(onClick = onDismiss))
+    Box(Modifier.matchParentSize().background(theme.colors.floatingFill.copy(alpha = 0.65f)).modalBarrier(onDismiss))
     Column(
       Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(theme.space.gutter),
       verticalArrangement = Arrangement.spacedBy(theme.space.cardGap),
     ) {
       Column(
-        Modifier.fillMaxWidth().background(theme.colors.groupedCard, theme.radius.cardShape).tap {}.padding(theme.space.cardPad),
+        Modifier.fillMaxWidth().background(theme.colors.groupedCard, theme.radius.cardShape).modalBarrier().padding(theme.space.cardPad),
         verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

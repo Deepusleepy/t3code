@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -27,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -60,6 +62,9 @@ fun Txt(
     softWrap = true,
   )
 }
+
+internal fun Modifier.modalBarrier(onDismiss: (() -> Unit)? = null): Modifier =
+  pointerInput(onDismiss) { detectTapGestures { onDismiss?.invoke() } }
 
 fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
   clickable(interactionSource = null, indication = FastPress, enabled = enabled, onClick = onClick)

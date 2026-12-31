@@ -57,6 +57,7 @@ import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.app.ui.shareText
+import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.files.FileContent
 import dev.deepu.fast.core.files.FileLinks
@@ -347,12 +348,12 @@ private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Uni
   val colors = theme.colors
   var isChoosingLine by remember { mutableStateOf(false) }
   BackHandler(onBack = onClose)
-  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = 0.6f)).tap(onClick = onClose), contentAlignment = Alignment.BottomCenter) {
+  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = 0.6f)).modalBarrier(onClose), contentAlignment = Alignment.BottomCenter) {
     Column(
       Modifier
         .widthIn(max = theme.size.readableMaxWidth)
         .fillMaxWidth()
-        .tap {}
+        .modalBarrier()
         .background(colors.card, theme.radius.cardShape)
         .border(theme.size.hairline, colors.border, theme.radius.cardShape)
         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))

@@ -137,13 +137,14 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
     val by = shrink.shrunk
     val tabWidth = lerp(fullTab, smallTab, by)
     val height = lerp(fullHeight, size.navBarShrunk.roundToPx(), by)
-    val taps = measurables.filter { it.layoutId == Part.Tap }.fastMap { it.measure(Constraints.fixed(tabWidth, height - 2 * pad)) }
+    val tapInset = minOf(pad, (height - size.touch.roundToPx()) / 2)
+    val taps = measurables.filter { it.layoutId == Part.Tap }.fastMap { it.measure(Constraints.fixed(tabWidth, height - 2 * tapInset)) }
     layout(tabWidth * tabs.size + 2 * pad, height) {
       val nameShows = if (named) 1f - by else 0f
       val iconTop = lerp((height - iconHeight) / 2, (height - iconHeight - labelHeight) / 2, nameShows)
       for (index in tabs.indices) {
         val left = pad + index * tabWidth
-        taps[index].place(left, pad)
+        taps[index].place(left, tapInset)
         icons[index].place(left + (tabWidth - icons[index].width) / 2, iconTop)
         if (nameShows > 0f) labels[index].placeWithLayer(left + (tabWidth - labels[index].width) / 2, iconTop + iconHeight) { alpha = nameShows }
       }

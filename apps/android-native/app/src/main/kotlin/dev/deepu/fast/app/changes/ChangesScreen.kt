@@ -109,7 +109,7 @@ private fun ScopeView(changes: Changes, scope: ChangeScope, select: (ChangeScope
 @Composable
 private fun Picker(title: String, count: Int, label: (Int) -> String, close: () -> Unit, pick: (Int) -> Unit) {
   BackHandler(onBack = close)
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen).tap {}.padding(horizontal = Fast.space.gutter)) {
+  Column(Modifier.fillMaxSize().background(Fast.colors.screen).modalBarrier().padding(horizontal = Fast.space.gutter)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
       Txt(title, Fast.type.headlineBold, Fast.colors.foreground, Modifier.weight(1f))
       IconButton(Glyphs.Close, "Close", close)
