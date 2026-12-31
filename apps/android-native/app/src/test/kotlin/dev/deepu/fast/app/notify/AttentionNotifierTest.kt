@@ -10,6 +10,8 @@ import android.os.Build
 import android.service.notification.StatusBarNotification
 import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.MainActivity
+import dev.deepu.fast.app.corePlatform
+import dev.deepu.fast.app.unused
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RuntimeRequestId
@@ -17,12 +19,21 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.PendingRequest
 import dev.deepu.fast.core.domain.RequestKind
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.engine.Freshness
+import dev.deepu.fast.core.engine.ShellView
+import dev.deepu.fast.core.engine.ViewSource
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.present.WaitingSignal
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.Startup
+import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -180,6 +191,58 @@ class AttentionNotifierTest {
     assertEquals(3, posted.size)
     show(idle(mac))
     assertTrue(posted.isEmpty())
+  }
+
+  @Test
+  fun anEmptyShellClearsAStaleApprovalWithoutAListOrEnvironmentChange() = runTest {
+    val job = start()
+    show(waiting(request(mac, "approval")))
+    job.cancel()
+    val shell = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Syncing))
+    val core = object : T3Core by T3Core(corePlatform(app.cacheDir, unused(), unused(), unused(), backgroundScope, { "test" })) {
+      override val startup = MutableStateFlow<Startup>(Startup.Ready)
+      override val environments = MutableStateFlow(listOf(EnvironmentModel(mac.environmentId, "Mac", "https://mac", LinkStatus.Online)))
+      override fun shell(environment: EnvironmentId) = shell
+    }
+    backgroundScope.launch { AttentionNotifier(app).observe(core, active, mode) }
+    runCurrent()
+    assertEquals(mac, posted.single().target())
+    shell.value = ShellView(1, ShellState.Empty.copy(cursor = Seq(5)), ViewSource.Live, Freshness.Current)
+    runCurrent()
+    assertTrue(posted.isEmpty())
+  }
+
+  @Test
+  fun openingTheSummaryTargetWhileOfflineLeavesOnlyAnUngroupedSurvivor() = runTest {
+    val other = mac.copy(threadId = ThreadId("other"))
+    val job = start()
+    show(result(mac), result(other))
+    job.cancel()
+    rows.value = emptyList()
+    start()
+    assertEquals(mac, posted.single { it.flags and Notification.FLAG_GROUP_SUMMARY != 0 }.target())
+    active.value = mac
+    runCurrent()
+    val survivor = posted.single()
+    assertEquals(other, survivor.target())
+    assertNull(survivor.group)
+    assertTrue(survivor.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+  }
+
+  @Test
+  fun aFilteredOfflineSummaryCountsAndOpensOnlyRemainingThreads() = runTest {
+    val others = List(2) { mac.copy(threadId = ThreadId("other-$it")) }
+    val job = start()
+    show(result(mac), result(others.first()), result(others.last()))
+    job.cancel()
+    rows.value = emptyList()
+    start()
+    active.value = mac
+    runCurrent()
+    val summary = posted.single { it.flags and Notification.FLAG_GROUP_SUMMARY != 0 }
+    assertEquals(2, summary.number)
+    assertTrue(summary.target() in others)
+    assertEquals(Notification.GROUP_ALERT_CHILDREN, summary.groupAlertBehavior)
   }
 
   @Test

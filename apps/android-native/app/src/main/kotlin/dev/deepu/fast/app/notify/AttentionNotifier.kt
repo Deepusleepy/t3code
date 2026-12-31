@@ -2,6 +2,7 @@ package dev.deepu.fast.app.notify
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.service.notification.StatusBarNotification
 import dev.deepu.fast.core.EnvironmentId
@@ -12,21 +13,40 @@ import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.WaitingSignal
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.take
 
 internal class AttentionNotifier(context: Context) {
   private val app = context.applicationContext
   private val manager = checkNotNull(app.getSystemService(NotificationManager::class.java))
   private val history = app.getSharedPreferences("notification_history", Context.MODE_PRIVATE)
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   suspend fun observe(core: T3Core, activeThread: StateFlow<ThreadRef?>, mode: StateFlow<NotificationMode>) {
     core.startup.first { it == Startup.Ready }
     val loaded = mutableSetOf<EnvironmentId>()
-    val snapshots = combine(core.threads, core.environments) { list, paired ->
+    val hosts = core.environments.flatMapLatest { paired ->
+      val waiting = paired.mapNotNull { host ->
+        val shell = core.shell(host.id) ?: return@mapNotNull null
+        if (shell.value.state?.cursor?.isKnown == true) return@mapNotNull null
+        shell.filter { it.state?.cursor?.isKnown == true }
+          .take(1)
+          .filter { it.state?.threads?.isEmpty == true }
+          .map { paired }
+      }
+      waiting.merge().onStart { emit(paired) }
+    }
+    val snapshots = combine(core.threads, hosts) { list, paired ->
       val pairedIds = paired.mapTo(mutableSetOf()) { it.id }
       loaded.retainAll(pairedIds)
       for (host in paired) {
@@ -80,6 +100,20 @@ internal class AttentionNotifier(context: Context) {
     val groups = visible.groupBy { it.ref.environmentId }
     val remaining = visible.mapTo(mutableSetOf()) { it.tag }
     val kept = mutableSetOf<String>()
+    fun keepSummary(group: String, count: Int, key: String?, title: CharSequence?, create: () -> Notification.Builder) {
+      kept.add(group)
+      val previous = summaries[group]
+      if (previous?.number == count && previous.extras.getString(EVENT) == key) return
+      val summary = create()
+        .setContentTitle(title)
+        .setContentText("$count threads")
+        .setNumber(count)
+        .setGroup(group)
+        .setGroupSummary(true)
+        .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+      summary.extras.putString(EVENT, key)
+      post(group, SUMMARY, summary.build())
+    }
     val activeTag = active?.notificationTag()
     for (env in change.awaiting) {
       val prefix = env.tagPrefix()
@@ -88,7 +122,20 @@ internal class AttentionNotifier(context: Context) {
           (mode == NotificationMode.All || notification.channelId == NotificationChannels.ATTENTION)
       }
       remaining.addAll(retained.keys)
-      if (retained.isNotEmpty()) kept.add("host:${env.value}")
+      if (retained.size == 1) {
+        val (tag, child) = retained.entries.single()
+        if (child.group != null) {
+          val ungrouped = Notification.Builder.recoverBuilder(app, child).setGroup(null).setOnlyAlertOnce(true)
+          post(tag, THREAD, ungrouped.build())
+        }
+      } else if (retained.size > 1) {
+        val group = "host:${env.value}"
+        val target = summaries[group]?.contentIntent
+        val first = retained.values.firstOrNull { it.contentIntent == target } ?: retained.values.first()
+        keepSummary(group, retained.size, first.extras.getString(EVENT), first.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)) {
+          builder(first.channelId, first.contentIntent)
+        }
+      }
     }
     for (tag in old.keys - remaining) manager.cancel(tag, THREAD)
     for ((env, notices) in groups) {
@@ -97,7 +144,7 @@ internal class AttentionNotifier(context: Context) {
       for (notice in notices) {
         val previous = old[notice.tag]
         if (previous?.extras?.getString(EVENT) == notice.key && previous.group == group) continue
-        val builder = builder(notice)
+        val builder = builder(notice.channel, NotificationIntents.open(app, notice.ref))
           .setContentTitle(notice.title)
           .setContentText(notice.message)
           .setSubText(notice.host)
@@ -108,19 +155,8 @@ internal class AttentionNotifier(context: Context) {
         post(notice.tag, THREAD, builder.build())
       }
       if (group == null) continue
-      kept.add(group)
       val first = notices.first()
-      val previous = summaries[group]
-      if (previous?.number == notices.size && previous.extras.getString(EVENT) == first.key) continue
-      val summary = builder(first)
-        .setContentTitle(first.host)
-        .setContentText("${notices.size} threads")
-        .setNumber(notices.size)
-        .setGroup(group)
-        .setGroupSummary(true)
-        .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
-      summary.extras.putString(EVENT, first.key)
-      post(group, SUMMARY, summary.build())
+      keepSummary(group, notices.size, first.key, first.host) { builder(first.channel, NotificationIntents.open(app, first.ref)) }
     }
     for (tag in summaries.keys - kept) manager.cancel(tag, SUMMARY)
     return remaining.isNotEmpty()
@@ -134,11 +170,11 @@ internal class AttentionNotifier(context: Context) {
     }
   }
 
-  private fun builder(notice: Notice) =
-    Notification.Builder(app, notice.channel)
+  private fun builder(channel: String, intent: PendingIntent) =
+    Notification.Builder(app, channel)
       .setSmallIcon(android.R.drawable.stat_notify_chat)
       .setVisibility(Notification.VISIBILITY_PRIVATE)
-      .setContentIntent(NotificationIntents.open(app, notice.ref))
+      .setContentIntent(intent)
 
   private companion object {
     const val THREAD = 0x543301
