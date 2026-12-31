@@ -1,0 +1,251 @@
+package dev.deepu.fast.app.issues
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.issues.*
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.T3Core
+
+@Composable
+fun rememberIssuesStore(core: T3Core): IssuesStore {
+  val scope = rememberCoroutineScope()
+  return remember(core) { IssuesStore(scope, core.issuesTransport()) }
+}
+
+@Composable
+fun IssuesScreen(
+  store: IssuesStore,
+  computers: List<EnvironmentModel>,
+  onOpenPull: (IssueRef, IssueReference) -> Unit,
+  onOpenThread: (ThreadRef) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  LifecycleStartEffect(store) {
+    store.open()
+    onStopOrDispose { store.exit() }
+  }
+  key(store) {
+    val state by store.state.collectAsState()
+    var filter by remember { mutableStateOf(IssueFilter()) }
+    val list = rememberLazyListState()
+    val labels = remember(computers) { computers.associate { it.id to it.label } }
+    val view = state.selected
+    Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
+      if (view != null) {
+        key(view.ref) { IssueDetailScreen(store, view, labels[view.ref.environment], onOpenPull, onOpenThread) }
+        return@Column
+      }
+      val active = filter.copy(computer = filter.computer?.takeIf { it in labels })
+      val sources = state.sources.filter { active.computer == null || it.environment == active.computer }
+      val hosts = computers.filter { active.computer == null || it.id == active.computer }
+      val rows = remember(state.sources, active) { state.rows(active) }
+      val loading = state.loading.any { active.computer == null || it == active.computer }
+      fun choose(next: IssueFilter) {
+        filter = next
+        list.requestScrollToItem(0)
+      }
+      IssueFilters(active, state, computers, store::refresh, ::choose) {
+        store.involvement(it)
+        list.requestScrollToItem(0)
+      }
+      LazyColumn(
+        Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(Fast.space.gutter),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        hosts.forEach { host ->
+          val problem = state.problems[host.id]?.words() ?: when (host.link) {
+            LinkStatus.NeedsPairing -> "Pair this computer again"
+            LinkStatus.Connecting -> "Connecting…"
+            LinkStatus.Failed -> "Connection failed"
+            LinkStatus.Offline -> "Computer offline"
+            LinkStatus.Online -> null
+          }
+          if (problem != null) item { Notice("${host.label} · $problem") }
+        }
+        sources.forEach { source ->
+          val host = labels[source.environment] ?: source.environment.value
+          items(source.page.errors) { Notice("$host · ${it.projectTitle} · ${it.message}") }
+          items(source.page.trackers.filterNot { it.configured }) { Notice("$host · ${it.host} · ${it.detail ?: "Unavailable"}") }
+        }
+        if (loading) item { SteppedShimmer("Loading issues…", Fast.type.footnote) }
+        val complete = hosts.all { it.link == LinkStatus.Online && it.id !in state.problems } &&
+          sources.all { !it.stale && it.page.errors.isEmpty() && it.page.trackers.all { tracker -> tracker.configured } && !it.page.hasMore && !it.page.truncated }
+        if (rows.isEmpty() && !loading && complete) item {
+          when {
+            hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see issues.")
+            sources.isEmpty() -> EmptyState("Issues unavailable", "Check access on this computer.")
+            active.search.isNotBlank() || active.project != null || state.involvement != Involvement.All || sources.any { it.page.entries.isNotEmpty() } ->
+              EmptyState("No matches", "Try another filter or search.")
+            else -> EmptyState("No issues", "Refresh to check for new issues.")
+          }
+        }
+        items(rows, key = { it.entry.ref.identity.toString() }) { row ->
+          val host = row.sources.map { labels[it.environment] ?: it.environment.value }.distinct().joinToString(" · ")
+          GroupedCard {
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).tap(row.online) { store.select(row.entry.ref) }.padding(14.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              IssueHeader(row.entry)
+              val meta = listOfNotNull(host, row.entry.author?.let { "@${it.login}" }, if (row.stale) "Out of date" else null)
+              Txt(meta.joinToString(" · "), Fast.type.label, Fast.colors.foregroundMuted)
+            }
+          }
+        }
+        sources.forEach { source ->
+          val host = labels[source.environment] ?: source.environment.value
+          if (source.online && !source.stale && source.page.hasMore) item {
+            FastButton(if (sources.size == 1) "Load more" else "Load more · $host", ButtonTone.Secondary,
+              { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)
+          } else if (source.page.truncated || source.page.nextCursors.isNotEmpty() && !source.page.hasMore) item {
+            Notice("$host · Some issues aren’t shown.")
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun IssueFilters(
+  filter: IssueFilter, state: IssuesState, computers: List<EnvironmentModel>, refresh: () -> Unit,
+  choose: (IssueFilter) -> Unit, involvement: (Involvement) -> Unit,
+) {
+  var projects by remember { mutableStateOf(false) }
+  var people by remember { mutableStateOf(false) }
+  val computer = computers.find { it.id == filter.computer }?.label ?: "All computers"
+  AppBar("Issues", computer, null) {
+    IconButton(Glyphs.Filters, "Filter by project or computer", { projects = true })
+    IconButton(Glyphs.Refresh, "Refresh issues", refresh)
+  }
+  Row(Modifier.padding(horizontal = Fast.space.gutter, vertical = 6.dp).background(Fast.colors.groupedCard, Fast.radius.fieldShape),
+    verticalAlignment = Alignment.CenterVertically) {
+    Icon(Glyphs.Search, Fast.colors.iconMuted, Fast.size.iconSmall, Modifier.padding(start = 12.dp))
+    IssueField(filter.search, "Search issues", Modifier.weight(1f)) { choose(filter.copy(search = it.take(200))) }
+    if (filter.search.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", { choose(filter.copy(search = "")) })
+  }
+  filter.project?.let { project ->
+    Row(Modifier.padding(horizontal = Fast.space.gutter), verticalAlignment = Alignment.CenterVertically) {
+      ProjectChip(project.scope.substringAfterLast('/'))
+      Txt("${project.host}/${project.scope}", Fast.type.labelMedium, Fast.colors.foreground, Modifier.weight(1f).padding(start = 8.dp))
+      IconButton(Glyphs.Close, "Clear project filter", { choose(filter.copy(project = null)) })
+    }
+  }
+  Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter),
+    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    (IssueCategory.entries + null).forEach { category ->
+      Choice(category?.name ?: "All", filter.category == category) { choose(filter.copy(category = category)) }
+    }
+    val active = state.involvement != Involvement.All
+    Choice(if (active) state.involvement.name else "Involvement", active) { people = true }
+  }
+  FastSheet(people, { people = false }) {
+    Involvement.entries.forEach { value ->
+      FastMenuItem(if (value == Involvement.All) "Anyone" else value.name, value == state.involvement) {
+        people = false
+        involvement(value)
+      }
+    }
+  }
+  FastSheet(projects, { projects = false }) {
+    val scopes = remember(state.sources, filter.computer) {
+      state.sources.filter { filter.computer == null || it.environment == filter.computer }.flatMap { source ->
+        source.page.scopes.values.flatten() + source.page.entries.map { it.ref.scope }
+      }.distinctBy { it.canonical }.sortedBy { it.scope.lowercase() }
+    }
+    LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
+      item { FastMenuItem("All computers", filter.computer == null) { choose(filter.copy(computer = null)) } }
+      items(computers) { host ->
+        FastMenuItem(host.label, host.id == filter.computer) { choose(filter.copy(computer = host.id, project = null)) }
+      }
+      item {
+        GroupedDivider()
+        FastMenuItem("All projects", filter.project == null) {
+          choose(filter.copy(project = null))
+          projects = false
+        }
+      }
+      items(scopes) { scope ->
+        FastMenuItem("${scope.host}/${scope.scope}", filter.project?.canonical == scope.canonical,
+          leading = { ProjectChip(scope.scope.substringAfterLast('/')) }) {
+          choose(filter.copy(project = scope))
+          projects = false
+        }
+      }
+    }
+  }
+}
+
+@Composable
+internal fun Choice(text: String, active: Boolean, click: () -> Unit) {
+  Pressable(click, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { selected = active }) {
+    Txt(text, Fast.type.labelMedium, if (active) Fast.colors.primaryForeground else Fast.colors.foreground,
+      Modifier.background(if (active) Fast.colors.primary else Fast.colors.groupedCard, CircleShape).padding(horizontal = 10.dp, vertical = 8.dp))
+  }
+}
+
+@Composable
+internal fun IssueField(value: String, label: String, modifier: Modifier = Modifier, lines: Int = 1, update: (String) -> Unit) {
+  BasicTextField(
+    value, update, modifier.heightIn(min = 48.dp).padding(12.dp).semantics { contentDescription = label },
+    textStyle = Fast.type.body.copy(color = Fast.colors.foreground), singleLine = lines == 1, maxLines = lines,
+    cursorBrush = SolidColor(Fast.colors.primaryText),
+    decorationBox = { inner ->
+      Box {
+        if (value.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted)
+        inner()
+      }
+    },
+  )
+}
+
+@Composable
+internal fun IssueHeader(entry: IssueEntry) {
+  val scope = entry.ref.scope
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    ProjectChip(scope.scope.substringAfterLast('/'))
+    Txt(if (scope.host == "github.com") scope.scope else "${scope.host}/${scope.scope}",
+      Fast.type.labelMedium, Fast.colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
+    Txt(entry.displayKey, Fast.type.labelTnum, Fast.colors.foregroundMuted)
+  }
+  Txt(entry.title, Fast.type.bodyBold, Fast.colors.foreground)
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Dot(if (entry.state.category == IssueCategory.Open) Fast.colors.statusEmerald else Fast.colors.statusIndigo, 8.dp)
+    Txt(entry.state.name, Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.weight(1f))
+    Icon(Glyphs.Message, Fast.colors.iconMuted, Fast.size.iconSmall)
+    Txt(entry.commentCount.toString(), Fast.type.labelTnum, Fast.colors.foregroundMuted)
+  }
+}
+
+@Composable
+internal fun Notice(text: String) {
+  Txt(text, Fast.type.footnote, Fast.colors.foreground,
+    Modifier.fillMaxWidth().background(Fast.colors.statusAmber.copy(alpha = 0.12f), Fast.radius.fieldShape).padding(12.dp))
+}
+
+internal fun IssueProblem.words() = when (this) {
+  IssueProblem.Offline -> "Computer offline"
+  IssueProblem.Denied -> "Access denied"
+  IssueProblem.Unconfirmed -> "Change unconfirmed. Refresh before trying again."
+  IssueProblem.Malformed -> "Couldn’t read the response"
+  IssueProblem.Unsupported -> "Issues unavailable on this computer"
+  IssueProblem.Failed -> "Request failed. Try again."
+}
