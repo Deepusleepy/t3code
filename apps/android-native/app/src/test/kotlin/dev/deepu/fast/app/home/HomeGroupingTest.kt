@@ -81,6 +81,60 @@ class HomeGroupingTest {
   @After fun close() = hosts.close()
 
   @Test
+  fun aProjectHidesUnscopedDraftsAndSwitchingToAnUnrelatedComputerClearsIt() {
+    val core = hosts.start(compose.activity.filesDir)
+    app.waitForCore { core.threads.value.rows.size == 12 }
+    for (host in core.environments.value) {
+      core.newThread().apply {
+        pickHost(host.id)
+        edit("Draft on ${host.label}")
+        leave()
+      }
+    }
+    app.waitForCore { core.unsent.value.size == 2 }
+    app.show(core = core)
+    app.waitFor("Draft on Desk")
+    fun selectProject() {
+      compose.onNodeWithContentDescription("Filter chats").performClick()
+      compose.onNodeWithText("Marketing site · Desk").performClick()
+    }
+    selectProject()
+    compose.onNodeWithText("Not started").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Remove Marketing site filter").performClick()
+    app.waitFor("Draft on Desk")
+    app.waitFor("Draft on Away")
+    selectProject()
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNode(hasText("Away") and hasAnyAncestor(isDialog())).performClick()
+    compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
+    app.waitFor("Draft on Away")
+    compose.onNodeWithContentDescription("Remove Unavailable project filter").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Remove Away filter").performClick()
+    app.waitFor("Draft on Desk")
+    compose.onNodeWithContentDescription("Remove Marketing site filter").assertDoesNotExist()
+    selectProject()
+    val desk = core.environments.value.single { it.label == "Desk" }.id
+    val store = compose.activity.getSharedPreferences("home", 0)
+    compose.runOnUiThread { store.edit().putString("hidden", """["${desk.value}"]""").apply() }
+    app.waitFor("Draft on Away")
+    compose.onNodeWithText("Draft on Desk").assertDoesNotExist()
+    compose.runOnUiThread { store.edit().remove("hidden").apply() }
+    app.waitFor("Draft on Desk")
+    compose.onNodeWithContentDescription("Remove Marketing site filter").assertDoesNotExist()
+  }
+
+  @Test
+  fun corruptFolderSettingsDoNotExposeAHiddenComputer() {
+    val host = app.pair().environmentId
+    compose.activity.getSharedPreferences("home", 0).edit()
+      .putString("hidden", """["${host.value}"]""").putString("collapsed", "[")
+      .putInt("groups", 1).putString("folders", "invalid").apply()
+    app.show()
+    app.waitFor("All computers are hidden")
+    compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
+  }
+
+  @Test
   fun repositoryFiltersAcrossComputersAndThePreviewSurvivesCollapse() {
     val core = hosts.start(compose.activity.filesDir)
     app.waitForCore { core.threads.value.rows.size == 12 }

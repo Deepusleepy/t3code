@@ -66,6 +66,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import dev.deepu.fast.app.home.queueEligible
 import dev.deepu.fast.app.home.checkouts
 import dev.deepu.fast.app.home.launchSignature
 import dev.deepu.fast.app.home.rememberHomePrefs
@@ -137,31 +141,45 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val handle = open.handle
   val field = open.field
   val live by handle.model.collectAsStateWithLifecycle()
-  val disabled = rememberHomePrefs().options.disabledEnvironmentIds
+  val prefs = rememberHomePrefs()
+  val disabled = prefs.disabled(live.hosts)
   val queue = rememberLaunchQueue()
-  val choices = LocalContext.current.getSharedPreferences("pending-project", Context.MODE_PRIVATE)
-  var needsProject by remember(handle) { mutableStateOf(choices.getBoolean(handle.draft, false)) }
+  val context = LocalContext.current.applicationContext
+  var choices by remember(handle) { mutableStateOf<SharedPreferences?>(null) }
+  var needsProject by remember(handle) { mutableStateOf(false) }
+  LaunchedEffect(handle) {
+    val (store, pending) = withContext(Dispatchers.IO) {
+      val store = context.getSharedPreferences("pending-project", Context.MODE_PRIVATE)
+      store to (store.all[handle.draft] ?: false)
+    }
+    needsProject = pending != false
+    choices = store
+  }
+  val loaded = choices != null && queue.loaded && prefs.loaded
+  val scratchRoot = if (live.project == ProjectPick.Scratch) core.facts.collectAsStateWithLifecycle().value[live.host]?.scratchRoot else null
+  val requireChoice = needsProject || live.project == ProjectPick.Scratch && scratchRoot.isNullOrBlank()
   fun requireProject(required: Boolean) {
     needsProject = required
-    val edit = choices.edit()
+    val edit = choices?.edit() ?: return
     if (required) edit.putBoolean(handle.draft, true) else edit.remove(handle.draft)
     edit.apply()
   }
-  LaunchedEffect(handle, disabled, live.host) {
-    if (live.host?.value in disabled && !live.locked && live.text.isBlank() && live.images.isEmpty()) {
+  LaunchedEffect(handle, loaded, disabled, live.host) {
+    if (loaded && live.host?.value in disabled && !live.locked && live.text.isBlank() && live.images.isEmpty()) {
       live.hosts.firstOrNull { it.id.value !in disabled }?.let {
         handle.pickHost(it.id)
         requireProject(true)
       }
     }
   }
-  val model = remember(live, disabled, needsProject) {
-    if (disabled.isEmpty() && !needsProject) return@remember live
+  val model = remember(live, disabled, requireChoice, loaded) {
+    if (!loaded) return@remember live.copy(hosts = emptyList(), host = null, projects = emptyList(), project = null, blockers = setOf(StartBlocker.NoHost))
+    if (disabled.isEmpty() && !requireChoice) return@remember live
     val hidden = live.host?.value in disabled
     val allowed = live.hosts.filterNot { it.id.value in disabled }
     when {
       hidden -> live.copy(hosts = allowed, host = null, project = null, projects = emptyList(), blockers = setOf(StartBlocker.NoHost))
-      needsProject -> live.copy(hosts = allowed, project = null, blockers = setOf(StartBlocker.NoProject))
+      requireChoice -> live.copy(hosts = allowed, project = null, blockers = setOf(StartBlocker.NoProject))
       else -> live.copy(hosts = allowed)
     }
   }
@@ -192,9 +210,11 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     val text = field.text.toString()
     handle.edit(text)
     val now = handle.model.value
-    if (now.canQueue && now.launchSignature(now.text) == model.launchSignature(text)) {
+    val root = core.facts.value[now.host]?.scratchRoot
+    val signature = now.launchSignature(now.text, root)
+    if (now.canQueue && prefs.allows(now.host) && signature != null && signature == model.launchSignature(text, scratchRoot)) {
       if (now.settledWorkspace == null) handle.pickWorkspace(WorkspaceMode.Local)
-      queue.enqueue(handle.draft, now.launchSignature(text))
+      queue.enqueue(handle.draft, signature)
       onBack()
     }
   }
@@ -226,7 +246,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
   NewThreadContent(model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) { choosing = true }
-  if (choosing && !needsProject && host != null && !model.locked && !model.phase.holdsDraft) {
+  if (choosing && !requireChoice && host != null && !model.locked && !model.phase.holdsDraft) {
     val project = (model.project as? ProjectPick.Existing)?.id
     ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
       val now = handle.model.value
@@ -725,7 +745,7 @@ private fun failureText(failure: LaunchPhase.Failed): String =
   }
 
 private val NewThreadModel.canQueue: Boolean
-  get() = !locked && !unsaved && !imagesUnread && !elsewhere && arrived.isEmpty() && !phase.holdsDraft &&
+  get() = queueEligible &&
     StartBlocker.HostOffline in blockers && blockers.all {
       it == StartBlocker.HostOffline || it == StartBlocker.EmptyMessage ||
         it == StartBlocker.WorkspaceDefaultReading || it == StartBlocker.WorkspaceDefaultUnreadable

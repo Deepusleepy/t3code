@@ -15,6 +15,7 @@ import dev.deepu.fast.core.present.ProjectCheckout
 import dev.deepu.fast.core.present.namedGroup
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.LinkStatus
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -82,6 +83,7 @@ internal data class HomeCatalog(
   val projects: List<ProjectCheckout>,
   val groups: Map<ThreadRef, NamedGroup>,
   val drivers: Map<EnvironmentId, Map<String, String>>,
+  val ready: Boolean = true,
 )
 
 internal fun ShellState.checkouts(host: EnvironmentId, scratchRoot: String?) = buildList {
@@ -91,9 +93,14 @@ internal fun ShellState.checkouts(host: EnvironmentId, scratchRoot: String?) = b
 @Composable
 internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, shown: Boolean): HomeCatalog {
   val facts = core.facts.valueWhile(shown)
-  val sources = hosts.map { host ->
+  val checkouts = ArrayList<List<ProjectCheckout>>(hosts.size)
+  val memberships = ArrayList<Map<ThreadRef, NamedGroup>>(hosts.size)
+  var ready = true
+  for (host in hosts) {
     key(host.id) {
-      val shell = core.shell(host.id)?.valueWhile(shown)?.state ?: ShellState.Empty
+      val state = core.shell(host.id)?.valueWhile(shown)?.state
+      if (state == null && host.link == LinkStatus.Connecting) ready = false
+      val shell = state ?: ShellState.Empty
       val root = facts[host.id]?.scratchRoot
       val projects = remember(shell.projects, root) { shell.checkouts(host.id, root) }
       val groups = remember(shell.threads) {
@@ -103,11 +110,12 @@ internal fun rememberCatalog(core: T3Core, hosts: List<EnvironmentModel>, shown:
           }
         }
       }
-      projects to groups
+      checkouts.add(projects)
+      memberships.add(groups)
     }
   }
   val drivers = remember(facts) { facts.mapValues { (_, host) -> host.providers.associate { it.instanceId to it.driver } } }
-  val projects = remember(sources) { sources.flatMap { it.first } }
-  val groups = remember(sources) { buildMap { sources.forEach { putAll(it.second) } } }
-  return remember(projects, groups, drivers) { HomeCatalog(projects, groups, drivers) }
+  val projects = remember(checkouts) { checkouts.flatten() }
+  val groups = remember(memberships) { buildMap { memberships.forEach { putAll(it) } } }
+  return remember(projects, groups, drivers, ready) { HomeCatalog(projects, groups, drivers, ready) }
 }

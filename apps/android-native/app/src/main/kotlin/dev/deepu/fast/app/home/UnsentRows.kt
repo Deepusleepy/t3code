@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -35,6 +36,8 @@ import dev.deepu.fast.app.ui.DividerHeader
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalManyHosts
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.Pressable
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
@@ -93,13 +96,14 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads, queue: LaunchQue
   val context = LocalContext.current
   val state = row.state
   val queued = queue.queued(row.draft)
+  val review = queue.review(row.draft)
   val status = when {
     row.unsaved && state == UnsentState.Draft -> "Draft not saved on this phone"
-    state == UnsentState.Draft && queue.review(row.draft) -> "Not sent · Review before starting"
-    state == UnsentState.Draft && queued -> "Queued · Waiting for connection"
+    review -> "Not sent · Review before starting"
+    queued -> "Queued · Waiting for connection"
     else -> stateWords(state)
   }
-  val failed = row.unsaved || state is UnsentState.Failed || state is UnsentState.Unreadable
+  val failed = row.unsaved || review || (!queued && state is UnsentState.Failed) || state is UnsentState.Unreadable
   val underWay = state == UnsentState.Starting || state is UnsentState.Started
   Row(
     Modifier
@@ -119,9 +123,11 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads, queue: LaunchQue
       Txt((listOf(status) + place).joinToString(" · "), theme.type.label, if (failed) colors.dangerForeground else colors.foregroundMuted, maxLines = if (failed) 3 else 1)
     }
     when {
-      queued -> BarButton("Unqueue") { queue.cancel(row.draft) }
+      queued -> Pressable({ queue.cancel(row.draft) }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+        Txt("Unqueue", theme.type.footnoteBold, colors.primaryText, maxLines = 1)
+      }
       state is UnsentState.Unreadable -> BarButton("Copy") { copyToClipboard(context, state.text) }
-      state is UnsentState.Failed && state.reason != LaunchFailure.NotCleared -> BarButton("Retry") { unsent.retry(row.draft) }
+      !review && state is UnsentState.Failed && state.reason != LaunchFailure.NotCleared -> BarButton("Retry") { unsent.retry(row.draft) }
     }
     if (!underWay) IconButton(Glyphs.Close, "Discard ${titleOf(row)}", onClick = { queue.cancel(row.draft); unsent.discard(row.draft) }, tint = colors.foregroundMuted, iconSize = theme.size.iconSmall)
   }

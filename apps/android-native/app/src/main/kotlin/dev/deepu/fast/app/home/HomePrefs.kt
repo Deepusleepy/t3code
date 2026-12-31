@@ -2,69 +2,131 @@ package dev.deepu.fast.app.home
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import android.util.JsonReader
+import android.util.JsonToken
+import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.present.HomeOptions
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
-internal class HomePrefs(context: Context) : SharedPreferences.OnSharedPreferenceChangeListener {
-  private val store = context.getSharedPreferences("home", Context.MODE_PRIVATE)
-
-  private fun keys(name: String): Set<String> {
-    val values = JSONArray(store.getString(name, "[]"))
-    return buildSet { for (i in 0 until values.length()) add(values.getString(i)) }
+internal suspend fun <T> observePreferences(
+  context: Context,
+  name: String,
+  invalidate: (String?) -> Unit,
+  read: (Map<String, *>) -> T,
+  publish: (SharedPreferences, T) -> Unit,
+) {
+  val store = withContext(Dispatchers.IO) { context.getSharedPreferences(name, Context.MODE_PRIVATE) }
+  val changes = Channel<Unit>(Channel.CONFLATED)
+  val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+    invalidate(key)
+    changes.trySend(Unit)
   }
+  store.registerOnSharedPreferenceChangeListener(listener)
+  try {
+    while (true) {
+      val snapshot = withContext(Dispatchers.IO) { read(store.all) }
+      if (changes.tryReceive().isSuccess) continue
+      publish(store, snapshot)
+      changes.receive()
+    }
+  } finally {
+    store.unregisterOnSharedPreferenceChangeListener(listener)
+  }
+}
 
-  private fun read() = HomeOptions(
-    disabledEnvironmentIds = keys("hidden"),
-    foldersMode = store.getBoolean("folders", false),
-    collapsedFolderKeys = keys("collapsed"),
-    showAllFolderKeys = keys("expanded"),
-    toggledGroupKeys = keys("groups"),
-  )
+private fun Map<String, *>.keysFor(name: String): Set<String>? {
+  val raw = this[name] ?: return emptySet()
+  return runCatching {
+    JsonReader((raw as String).reader()).use { reader ->
+      reader.beginArray()
+      val keys = buildSet {
+        while (reader.hasNext()) {
+          require(reader.peek() == JsonToken.STRING)
+          add(reader.nextString().also { require(it.isNotBlank()) })
+        }
+      }
+      reader.endArray()
+      require(reader.peek() == JsonToken.END_DOCUMENT)
+      keys
+    }
+  }.getOrNull()
+}
 
-  var options by mutableStateOf(read())
+internal class HomePrefs {
+  private var store by mutableStateOf<SharedPreferences?>(null)
+  val loaded get() = store != null
+  var visibilityKnown by mutableStateOf(false)
+    private set
+  var visibilityVersion by mutableIntStateOf(0)
+    private set
+  var options by mutableStateOf(HomeOptions())
     private set
 
-  fun observe() {
-    store.registerOnSharedPreferenceChangeListener(this)
-    options = read()
+  suspend fun observe(context: Context) = observePreferences(context, "home", { key ->
+    if (key == null || key == "hidden") {
+      visibilityKnown = false
+      visibilityVersion++
+    }
+  }, { data ->
+    val hidden = data.keysFor("hidden")
+    HomeOptions(
+      disabledEnvironmentIds = hidden.orEmpty(),
+      foldersMode = data["folders"] as? Boolean ?: false,
+      collapsedFolderKeys = data.keysFor("collapsed").orEmpty(),
+      showAllFolderKeys = data.keysFor("expanded").orEmpty(),
+      toggledGroupKeys = data.keysFor("groups").orEmpty(),
+    ) to (hidden != null)
+  }) { prefs, (next, valid) ->
+    store = prefs
+    options = next
+    visibilityKnown = valid
   }
 
-  fun stop() = store.unregisterOnSharedPreferenceChangeListener(this)
+  fun disabled(hosts: List<EnvironmentModel>) =
+    if (visibilityKnown) options.disabledEnvironmentIds else hosts.mapTo(mutableSetOf()) { it.id.value }
 
-  override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
-    options = read()
-  }
+  fun allows(id: EnvironmentId?) = visibilityKnown && id != null && id.value !in options.disabledEnvironmentIds
 
   private fun save(name: String, keys: Set<String>) {
-    store.edit().putString(name, JSONArray(keys.toList()).toString()).apply()
+    store?.edit()?.putString(name, JSONArray(keys.toList()).toString())?.apply()
   }
 
-  fun enable(id: EnvironmentId, enabled: Boolean) {
-    val hidden = options.disabledEnvironmentIds
+  fun enable(id: EnvironmentId, enabled: Boolean, hosts: List<EnvironmentModel>) {
+    val hidden = disabled(hosts)
     save("hidden", if (enabled) hidden - id.value else hidden + id.value)
   }
 
-  fun folders(enabled: Boolean) = store.edit().putBoolean("folders", enabled).apply()
-  fun collapsed(keys: Set<String>) = save("collapsed", keys)
-  fun expanded(keys: Set<String>) = save("expanded", keys)
-  fun groups(keys: Set<String>) = save("groups", keys)
+  fun folders(enabled: Boolean) {
+    options = options.copy(foldersMode = enabled)
+    store?.edit()?.putBoolean("folders", enabled)?.apply()
+  }
+
+  fun collapsed(keys: Set<String>) {
+    options = options.copy(collapsedFolderKeys = keys)
+    save("collapsed", keys)
+  }
+
+  fun expanded(keys: Set<String>) {
+    options = options.copy(showAllFolderKeys = keys)
+    save("expanded", keys)
+  }
+
+  fun groups(keys: Set<String>) {
+    options = options.copy(toggledGroupKeys = keys)
+    save("groups", keys)
+  }
 }
 
 @Composable
 internal fun rememberHomePrefs(): HomePrefs {
   val context = LocalContext.current.applicationContext
-  val prefs = remember(context) { HomePrefs(context) }
-  DisposableEffect(prefs) {
-    prefs.observe()
-    onDispose { prefs.stop() }
-  }
+  val prefs = remember(context) { HomePrefs() }
+  LaunchedEffect(prefs) { prefs.observe(context) }
   return prefs
 }

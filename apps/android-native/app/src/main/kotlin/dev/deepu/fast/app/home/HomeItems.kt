@@ -14,7 +14,7 @@ sealed interface HomeItem {
   }
 
   data class Thread(val row: ThreadListRow, val slim: Boolean) : HomeItem {
-    override val key = ThreadBlock(row).key
+    override val key = "thread:${row.ref.environmentId.value.length}:${row.ref.environmentId.value}/${row.ref.threadId.value}"
   }
 
   data class Folder(val block: ProjectFolderBlock) : HomeItem {

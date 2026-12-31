@@ -63,7 +63,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
       result = core.forget(environment)
       forgetting = false
       if (result == ForgetResult.Forgotten) {
-        prefs.enable(environment, true)
+        prefs.enable(environment, true, environments)
         onForgotten()
       }
     }
@@ -74,7 +74,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
       if (core.finishForgetting()) result = ForgetResult.Forgotten
       forgetting = false
       if (result == ForgetResult.Forgotten) {
-        prefs.enable(environment, true)
+        prefs.enable(environment, true, environments)
         onForgotten()
       }
     }
@@ -106,10 +106,10 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     section("Name")
     item(key = "name") { NameBlock(core, model) }
     item(key = "home") {
-      val enabled = environment.value !in prefs.options.disabledEnvironmentIds
+      val enabled = prefs.allows(environment)
       GroupedCard(footer = HostWords.HIDDEN) {
         GroupedRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = {
-          FastSwitch(enabled, { prefs.enable(environment, it) }, Modifier.semantics { contentDescription = HostWords.HOME })
+          FastSwitch(enabled, { prefs.enable(environment, it, environments) }, Modifier.semantics { contentDescription = HostWords.HOME }, enabled = prefs.loaded)
         })
       }
     }

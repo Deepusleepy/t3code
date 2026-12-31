@@ -142,8 +142,8 @@ fun ActiveFilters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeO
   val project = search.projectKey
   if (id == null && project == null) return
   Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (id != null) Pill(hosts.firstOrNull { it.id == id }?.label ?: "Unavailable computer") { search.computer = null }
-    if (project != null) Pill(home.selectedScope?.title ?: "Unavailable project") { search.projectKey = null }
+    hosts.firstOrNull { it.id == id }?.let { Pill(it.label) { search.computer = null } }
+    if (project != null) Pill(home.selectedScope?.title ?: "Loading project") { search.projectKey = null }
   }
 }
 
@@ -168,7 +168,7 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
       }
     }
     LazyColumn(Modifier.weight(1f, fill = false).padding(horizontal = Fast.space.gutter)) {
-      item {
+      item(key = "computer-header", contentType = "computer-header") {
         Row(Modifier.fillMaxWidth().clip(Fast.radius.buttonShape).background(Fast.colors.groupedCard)) {
           Option("Flat", !folders, Modifier.weight(1f)) { prefs.folders(false) }
           Option("Folders", folders, Modifier.weight(1f)) { prefs.folders(true) }
@@ -176,14 +176,17 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
         DividerHeader("Computer")
         Option("All computers", search.computer == null) { search.computer = null }
       }
-      items(hosts, key = { "host:${it.id.value}" }) { host ->
-        Option(host.label, search.computer == host.id) { search.computer = host.id }
+      items(hosts, key = { "host:${it.id.value}" }, contentType = { "host" }) { host ->
+        Option(host.label, search.computer == host.id) {
+          if (home.selectedScope?.members?.none { it.environmentId == host.id } == true) search.projectKey = null
+          search.computer = host.id
+        }
       }
-      item {
+      item(key = "project-header", contentType = "project-header") {
         DividerHeader("Project")
-        Option("All projects", home.selectedScope == null) { search.projectKey = null }
+        Option("All projects", search.projectKey == null) { search.projectKey = null }
       }
-      items(home.picker, key = { "project:${it.key}" }) { project ->
+      items(home.picker, key = { "project:${it.key}" }, contentType = { "project" }) { project ->
         val computers = project.members.map { it.environmentId }.distinct()
         val single = computers.singleOrNull()
         val label = hosts.firstOrNull { it.id == single }?.label

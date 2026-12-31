@@ -132,32 +132,39 @@ fun HomeScreen(
   val batch = rememberInboxBatch()
   val search = rememberHomeSearch()
   val prefs = rememberHomePrefs()
-  val options = prefs.options
   val environments = core.environments.valueWhile(shown)
+  val options = remember(prefs.options, prefs.visibilityKnown, environments) {
+    if (prefs.visibilityKnown) prefs.options else prefs.options.copy(disabledEnvironmentIds = prefs.disabled(environments))
+  }
   val enabled = remember(environments, options.disabledEnvironmentIds) {
     environments.filterNot { it.id.value in options.disabledEnvironmentIds }
   }
-  val computer = search.computer?.takeUnless { it.value in options.disabledEnvironmentIds }
-  LaunchedEffect(search.computer, options.disabledEnvironmentIds) {
-    if (search.computer?.value in options.disabledEnvironmentIds) search.computer = null
-  }
+  val computer = search.computer?.takeIf { id -> enabled.any { it.id == id } }
   val hosts = remember(enabled, computer) { enabled.filter { computer == null || it.id == computer } }
   val catalog = rememberCatalog(core, environments, shown)
-  val home = shownThreads.organize(
-    catalog,
+  val selection = remember(options, computer, search.projectKey, selectedThread, folderSendTimes) {
     options.copy(
       environmentId = computer,
       selectedProjectKey = search.projectKey,
       selectedThread = selectedThread,
       folderSendTimes = folderSendTimes,
-    ),
-  )
-  val drafts = core.unsent.valueWhile(shown)
-  val notStarted = remember(drafts, computer, options.disabledEnvironmentIds) {
-    drafts.filter { it.environment?.value !in options.disabledEnvironmentIds && (computer == null || it.environment == computer) }
+    )
   }
+  val home = shownThreads.organize(catalog, selection)
+  val currentHome by rememberUpdatedState(home)
+  LaunchedEffect(shown, prefs.visibilityKnown, computer, search.computer, search.projectKey, home.selectedScope, catalog.ready) {
+    if (shown && prefs.visibilityKnown && catalog.ready) {
+      if (computer == null) search.computer = null
+      if (home.selectedScope == null) search.projectKey = null
+    }
+  }
+  val drafts = core.unsent.valueWhile(shown)
   val queue = rememberLaunchQueue()
-  ResumeLaunches(core, queue, options.disabledEnvironmentIds)
+  val notStarted = remember(drafts, computer, options.disabledEnvironmentIds, search.projectKey, queue.loaded) {
+    if (search.projectKey != null || !queue.loaded) emptyList()
+    else drafts.filter { it.environment?.value !in options.disabledEnvironmentIds && (computer == null || it.environment == computer) }
+  }
+  ResumeLaunches(core, queue, prefs)
   var menu by remember { mutableStateOf<OpenMenu?>(null) }
   if (!shown) menu = null
   val openMenu: (ThreadRef) -> Unit = remember(core) { { ref -> menu = OpenMenu(ref, core.choices(ref), MenuStep.Choose) } }
@@ -216,7 +223,9 @@ fun HomeScreen(
           }
           if (!inbox) ActiveFilters(search, enabled, home)
           Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (inbox) {
+            if (!inbox && (!prefs.loaded || search.projectKey != null && home.selectedScope == null && !catalog.ready)) {
+              SteppedShimmer("Loading threads", Fast.type.bodyMedium, Modifier.align(Alignment.Center), active = shown)
+            } else if (inbox) {
               if (shown) InboxScreen(core, list, environments, inboxList, batch, shrink, overBar, openThread) { onTab(RootTab.Chats) }
             } else if (search.open) {
               if (shown) SearchResults(core, search, list, hosts, home, onSearchHit)
@@ -225,7 +234,7 @@ fun HomeScreen(
                 EmptyState("All computers are hidden", "Enable a computer in Settings to see its chats.", Modifier.align(Alignment.Center)) {
                   FastButton("Manage computers", ButtonTone.Secondary, onSettings)
                 }
-              } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, onPair, Modifier.align(Alignment.Center))
+              } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, shown, onPair, Modifier.align(Alignment.Center))
               else EmptyState("No matching chats", "Try another computer or project.", Modifier.align(Alignment.Center)) {
                 FastButton("Reset filters", ButtonTone.Secondary, search::reset)
               }
@@ -254,8 +263,8 @@ fun HomeScreen(
                 ) { index ->
                   when (val item = items[index]) {
                     is HomeItem.Divider -> DividerHeader(item.label)
-                    is HomeItem.Folder -> FolderHeader(item.block) { prefs.collapsed(home.toggleFolderCollapse(item.block.scope.key)) }
-                    is HomeItem.Preview -> PreviewToggle(item.block) { prefs.expanded(home.toggleFolderShowAll(item.block.scope.key)) }
+                    is HomeItem.Folder -> FolderHeader(item.block) { prefs.collapsed(currentHome.toggleFolderCollapse(item.block.scope.key)) }
+                    is HomeItem.Preview -> PreviewToggle(item.block) { prefs.expanded(currentHome.toggleFolderShowAll(item.block.scope.key)) }
                     is HomeItem.Group -> ShelfHeader(item.block.name, item.block.members.size, !item.block.collapsed) {
                       prefs.groups(options.toggledGroupKeys.toggleGroup(item.block.collapseKey))
                     }
@@ -394,7 +403,7 @@ fun linkSubtitle(environments: List<EnvironmentModel>): String? =
   }
 
 @Composable
-private fun HomeEmpty(environments: List<EnvironmentModel>, onPair: () -> Unit, modifier: Modifier) {
+private fun HomeEmpty(environments: List<EnvironmentModel>, shown: Boolean, onPair: () -> Unit, modifier: Modifier) {
   when {
     environments.isEmpty() ->
       EmptyState("No environments connected", "Add an environment to load projects and start coding sessions.", modifier) {
@@ -405,7 +414,7 @@ private fun HomeEmpty(environments: List<EnvironmentModel>, onPair: () -> Unit, 
         FastButton("Pair again", ButtonTone.Primary, onClick = onPair)
       }
     environments.any { it.link == LinkStatus.Connecting } ->
-      SteppedShimmer("Loading threads", Fast.type.bodyMedium, modifier)
+      SteppedShimmer("Loading threads", Fast.type.bodyMedium, modifier, active = shown)
     environments.none { it.link == LinkStatus.Online } ->
       EmptyState("Environment unavailable", "The saved environment is offline. Check that it is running and reachable.", modifier)
     else -> EmptyState("No threads yet", "Create a task to start a new coding runtime in one of your connected projects.", modifier)
