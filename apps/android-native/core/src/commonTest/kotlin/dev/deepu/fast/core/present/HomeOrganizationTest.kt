@@ -3,14 +3,16 @@ package dev.deepu.fast.core.present
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.ThreadGroup
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.newthread.checkout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
-import kotlin.time.measureTime
 
 class HomeOrganizationTest {
   private fun checkout(host: String, key: String) =
@@ -85,6 +87,72 @@ class HomeOrganizationTest {
   }
 
   @Test
+  fun repositoryFilterKeepsRowsAndActivityFromEarlierRegistrations() {
+    val host = mac.ref.environmentId
+    val project = Project(ProjectId("old"), "Old", "/work/app", null, Timestamp(1), Timestamp.None)
+    val old = project.checkout(host)
+    val current = project.copy(id = ProjectId("new"), workspaceRoot = "/work/app/", updatedAt = Timestamp(2),
+      repositoryIdentity = RawJson("""{"canonicalKey":"org/app"}""")).checkout(host)
+    val earlier = row(old, "earlier", at = 55)
+    val home = HomeOrganization(list(earlier, row(current, "later")), listOf(old, current), options = HomeOptions(selectedProjectKey = "org/app"))
+    assertTrue(home.includes(earlier))
+    assertEquals(55L, home.picker.single().latestActivityMs)
+    assertEquals(current, home.picker.single().representative)
+  }
+
+  @Test
+  fun archivedPinKeepsAnOpenClonesEmptyFolderUntilThePinHostIsDisabled() {
+    val pin = mac.copy(archived = true, pinned = true)
+    val options = HomeOptions(foldersMode = true)
+    val home = HomeOrganization(list(), listOf(pin, msi, cloud), options = options)
+    assertEquals(msi, home.folder().scope.representative)
+    assertTrue(home.picker.first().pinned)
+    val archived = home.next(projects = listOf(pin))
+    assertTrue(archived.picker.isEmpty())
+    assertTrue(archived.section(HomeSection.Active).isEmpty())
+    val disabled = home.next(options = options.copy(disabledEnvironmentIds = setOf("mac")))
+    assertTrue(disabled.section(HomeSection.Active).isEmpty())
+    assertFalse(disabled.picker.any { it.pinned })
+    assertEquals(80L, home.next(list = list(row(pin, "old", at = 80), row(msi, "new"))).folder().scope.latestActivityMs)
+  }
+
+  @Test
+  fun humanSendTimesKeepAgentUpdatesOutOfThePreviewAndPickerOrder() {
+    val recent = List(5) { row(mac, "recent$it", at = 40 + it.toLong()) }
+    val agent = row(mac, "agent", at = 100)
+    val human = row(mac, "human", at = 20)
+    val other = row(cloud, "other", at = 60)
+    val options = HomeOptions(foldersMode = true, folderSendTimes = mapOf(agent.ref to 10L, human.ref to 30L))
+    val home = HomeOrganization(list(*recent.toTypedArray(), agent, human, other), projects, options = options)
+    val folder = home.section(HomeSection.Active).filterIsInstance<ProjectFolderBlock>().single { mac.ref in it.scope.members }
+    assertEquals(recent.reversed() + human, folder.rows)
+    assertEquals(cloud, home.picker.first().representative)
+    assertEquals(44L, folder.scope.latestActivityMs)
+    val legacy = home.next(options = options.copy(folderSendTimes = mapOf(agent.ref to Timestamp.ABSENT)))
+    assertEquals(agent, (legacy.section(HomeSection.Active).first() as ProjectFolderBlock).rows.first())
+  }
+
+  @Test
+  fun waitingPinKeepsItsCompanionPinnedWhileTheRequestAppearsOnlyOnce() {
+    val pin = row(mac, "pin", ThreadListSection.Pinned)
+    val ask = pin.copy(attention = Attention.Waiting(listOf(WaitingSignal(pin.ref, null, Timestamp(90)))))
+    val running = row(msi, "running", ThreadListSection.Working)
+    val home = HomeOrganization(list(ask, running), projects, mapOf(pin.ref to release, running.ref to release))
+    assertEquals(listOf(ThreadBlock(ask)), home.section(HomeSection.NeedsYou))
+    assertEquals(listOf(running), home.group(HomeSection.Pinned).members)
+  }
+
+  @Test
+  fun outboxWithoutProjectStaysVisibleOnlyOnEligibleHosts() {
+    val unknown = ThreadListPresenter(msi.ref.environmentId, null).unsentOnly(ThreadId("offline"))
+    val options = HomeOptions(selectedProjectKey = mac.canonicalKey)
+    val home = HomeOrganization(list(unknown, row(cloud, "other", ThreadListSection.Unsent)), projects, options = options)
+    assertEquals(listOf(ThreadBlock(unknown)), home.section(HomeSection.NotConfirmed))
+    assertFalse(home.next(options = options.copy(disabledEnvironmentIds = setOf("msi"))).includes(unknown))
+    assertFalse(home.next(options = options.copy(environmentId = mac.ref.environmentId)).includes(unknown))
+  }
+
+  @Test
   fun pinCollectsRunningCompanionsButLeavesParkedMembersAndTheirTogglesIndependent() {
     val pin = row(mac, "a", ThreadListSection.Pinned)
     val running = row(msi, "b", ThreadListSection.Working)
@@ -117,7 +185,7 @@ class HomeOrganizationTest {
   }
 
   @Test
-  fun interleavedGroupsGatherAtFirstPositionWithoutGroupingByName() {
+  fun activeGroupsLeadWhileSettledGroupsKeepTheirFirstPosition() {
     val rows = List(5) { row(mac, it.toString()) }
     val groups = mapOf(rows[1].ref to release, rows[3].ref to release.copy(groupId = "second"), rows[4].ref to release)
     val home = HomeOrganization(list(*rows.toTypedArray()), projects, groups)
@@ -192,10 +260,6 @@ class HomeOrganizationTest {
     val members = blocks.flatMap { if (it is ThreadBlock) listOf(it.row) else (it as ThreadGroupBlock).members }
     assertEquals(rows.size, members.size)
     assertEquals(rows.toSet(), members.toSet())
-    repeat(1000) { assertSame(home, home.next(model, projects, groups)) }
-    val elapsed = measureTime {
-      repeat(100) { assertEquals(blocks.size, HomeOrganization(model, projects, groups).section(HomeSection.Active).size) }
-    }
-    println("510 rows across 3 hosts, mean layout time " + elapsed / 100)
+    assertSame(home, home.next(model, projects, groups))
   }
 }

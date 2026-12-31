@@ -2,12 +2,12 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.domain.ThreadSummary
+import dev.deepu.fast.core.domain.Timestamp
 
 private const val PREVIEW_SIZE = 6
 
-val ThreadSummary.folderSendTimeMs: Long
-  get() = maxOf(createdAt.epochMs, latestUserMessageAt.orElse(latestRunRequestedAt).epochMs)
+internal fun ThreadListRow.folderSendTimeMs(times: Map<ThreadRef, Long>): Long =
+  times[ref]?.takeIf { it > Timestamp.MALFORMED } ?: updatedAtEpochMs
 
 enum class HomeSection { NotConfirmed, Pinned, NeedsYou, Active, Working, Snoozed, Settled }
 
@@ -49,8 +49,11 @@ class HomeOrganization(
   private val groups: Map<ThreadRef, NamedGroup> = emptyMap(),
   private val options: HomeOptions = HomeOptions(),
 ) {
-  val scopes = logicalProjectScopes(projects, list.rows, options.mode, options.disabledEnvironmentIds, options.environmentId)
-  val picker = scopes.filter { it.pinned } + scopes.filter { it.hasNonArchived && !it.pinned }
+  val scopes = logicalProjectScopes(projects, list.rows, options.mode, options.disabledEnvironmentIds, options.environmentId, options.folderSendTimes)
+  val picker = buildList {
+    scopes.filterTo(this) { it.hasNonArchived && it.pinned }
+    scopes.filterTo(this) { it.hasNonArchived && !it.pinned }
+  }
   val selectedScope = picker.firstOrNull { it.key == options.selectedProjectKey }
   private val index = ProjectIndex<LogicalProjectScope>()
   private val sections: List<List<HomeBlock>>
@@ -87,8 +90,8 @@ class HomeOrganization(
 
   fun includes(row: ThreadListRow): Boolean {
     val host = row.ref.environmentId
-    return host.value !in options.disabledEnvironmentIds && (options.environmentId == null || options.environmentId == host) &&
-      (selectedScope == null || index[row] === selectedScope)
+    if (host.value in options.disabledEnvironmentIds || options.environmentId != null && options.environmentId != host) return false
+    return selectedScope == null || index[row] === selectedScope || row.section == ThreadListSection.Unsent && row.projectId.value.isEmpty()
   }
 
   fun next(
@@ -111,15 +114,21 @@ class HomeOrganization(
     return buildList {
       for (scope in picker + scopes.filterNot { it.hasNonArchived }) {
         if (selectedScope != null && scope !== selectedScope) continue
-        val members = buckets[scope.key] ?: ArrayList()
-        if (members.isEmpty() && scope !== selectedScope && !scope.pinned) continue
-        add(folder(scope, members))
+        val members = buckets[scope.key]
+        if (members == null && scope !== selectedScope && !(scope.pinned && scope.hasNonArchived)) continue
+        add(folder(scope, members ?: ArrayList()))
       }
       addAll(missing)
     }
   }
 
-  private fun sendTime(row: ThreadListRow) = options.folderSendTimes[row.ref] ?: row.updatedAtEpochMs
+  private fun sendTime(row: ThreadListRow) = row.folderSendTimeMs(options.folderSendTimes)
+
+  private fun compare(a: ThreadListRow, b: ThreadListRow, at: Long, bt: Long): Int {
+    if (at != bt) return bt.compareTo(at)
+    val id = a.ref.threadId.value.compareTo(b.ref.threadId.value)
+    return if (id != 0) id else a.ref.environmentId.value.compareTo(b.ref.environmentId.value)
+  }
 
   private fun folder(scope: LogicalProjectScope, members: MutableList<ThreadListRow>): ProjectFolderBlock {
     val collapsed = scope.key in options.collapsedFolderKeys
@@ -127,11 +136,17 @@ class HomeOrganization(
     val showAll = !collapsed && scope.key in options.showAllFolderKeys
     val selected = options.selectedThread
     if (!collapsed) {
-      val newest = compareByDescending<ThreadListRow> { sendTime(it) }.thenBy { it.ref.threadId.value }.thenBy { it.ref.environmentId.value }
-      if (showAll || members.size <= limit) members.sortWith(newest)
+      if (showAll || members.size <= limit) members.sortWith { a, b -> compare(a, b, sendTime(a), sendTime(b)) }
       else for (i in 0 until limit) {
         var first = i
-        for (j in i + 1 until members.size) if (newest.compare(members[j], members[first]) < 0) first = j
+        var firstTime = sendTime(members[first])
+        for (j in i + 1 until members.size) {
+          val time = sendTime(members[j])
+          if (compare(members[j], members[first], time, firstTime) < 0) {
+            first = j
+            firstTime = time
+          }
+        }
         if (first != i) {
           val row = members[first]
           members[first] = members[i]

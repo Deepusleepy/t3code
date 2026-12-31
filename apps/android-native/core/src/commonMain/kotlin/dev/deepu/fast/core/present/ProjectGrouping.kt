@@ -2,6 +2,7 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.ThreadRef
 
 enum class ProjectGroupingMode { Repository, RepositoryPath, Separate }
 
@@ -18,17 +19,28 @@ data class ProjectCheckout(
   val isScratch: Boolean = false,
   val archived: Boolean = false,
   val pinned: Boolean = false,
+  val workspacePath: String? = null,
 ) {
+  internal val physicalKey = "\u0000physical:${ref.environmentId.value.length}:${ref.environmentId.value}:" +
+    (workspacePath ?: "\u0000${ref.projectId.value}")
+
   fun scopeKey(mode: ProjectGroupingMode = ProjectGroupingMode.Repository): String {
     if (isScratch) return "\u0000no-project"
-    if (mode == ProjectGroupingMode.Separate || canonicalKey.isNullOrBlank() || '\u0000' in canonicalKey) {
-      val host = ref.environmentId.value
-      return "\u0000physical:${host.length}:$host:${ref.projectId.value}"
-    }
+    if (mode == ProjectGroupingMode.Separate || canonicalKey.isNullOrBlank() || '\u0000' in canonicalKey) return physicalKey
     if (mode != ProjectGroupingMode.RepositoryPath || relativeFolder.isNullOrEmpty()) return canonicalKey
     val path = if (windows) relativeFolder.lowercase() else relativeFolder
     return "$canonicalKey::$path"
   }
+}
+
+private val freshness = compareBy<ProjectCheckout>({ it.updatedAtMs }, { it.ref.projectId.value })
+
+internal fun List<ProjectCheckout>.resolvedCheckout(): ProjectCheckout {
+  if (size == 1) return first()
+  val winner = maxWith(freshness)
+  if (winner.canonicalKey != null) return winner
+  val repo = filter { it.canonicalKey != null }.maxWithOrNull(freshness) ?: return winner
+  return winner.copy(canonicalKey = repo.canonicalKey, repositoryName = repo.repositoryName, relativeFolder = repo.relativeFolder)
 }
 
 data class LogicalProjectScope(
@@ -50,12 +62,9 @@ private class ScopeBuilder(val key: String, val first: ProjectCheckout) {
   var latestThread = Long.MIN_VALUE
 
   fun add(project: ProjectCheckout) {
-    members.add(project.ref)
+    if (project.pinned) pinned = true
     if (project.title != first.title) sharedTitle = false
-    if (!project.archived) {
-      if (project.pinned) pinned = true
-      latestProject = maxOf(latestProject, project.updatedAtMs)
-    }
+    if (!project.archived) latestProject = maxOf(latestProject, project.updatedAtMs)
     if (representativeOrder.compare(project, representative) < 0) representative = project
   }
 
@@ -66,7 +75,7 @@ private class ScopeBuilder(val key: String, val first: ProjectCheckout) {
       else -> representative.repositoryName ?: representative.title
     }
     val activity = when {
-      latestThread != Long.MIN_VALUE -> latestThread
+      !representative.archived && latestThread != Long.MIN_VALUE -> latestThread
       latestProject != Long.MIN_VALUE -> latestProject
       else -> representative.updatedAtMs
     }
@@ -96,20 +105,46 @@ fun logicalProjectScopes(
   mode: ProjectGroupingMode = ProjectGroupingMode.Repository,
   disabledEnvironmentIds: Set<String> = emptySet(),
   environmentId: EnvironmentId? = null,
+  folderSendTimes: Map<ThreadRef, Long> = emptyMap(),
 ): List<LogicalProjectScope> {
   val groups = HashMap<String, ScopeBuilder>()
   val index = ProjectIndex<ScopeBuilder>()
-  for (project in projects) {
-    val host = project.ref.environmentId
-    if (host.value in disabledEnvironmentIds || environmentId != null && environmentId != host) continue
-    val key = project.scopeKey(mode)
+  val registrations = projects.filter {
+    val host = it.ref.environmentId
+    host.value !in disabledEnvironmentIds && (environmentId == null || environmentId == host)
+  }.groupBy { it.physicalKey }
+  val checkouts = registrations.values.map { it.resolvedCheckout() }
+  val spellings = if (mode == ProjectGroupingMode.RepositoryPath) posixFolders(checkouts) else emptyMap()
+  for (project in checkouts) {
+    val key = project.folderKey(mode, spellings)
     val group = groups.getOrPut(key) { ScopeBuilder(key, project) }
     group.add(project)
-    if (!project.archived) index[project.ref] = group
+    for (alias in registrations.getValue(project.physicalKey)) {
+      group.members.add(alias.ref)
+      index[alias.ref] = group
+    }
   }
   for (row in rows) {
     val group = index[row] ?: continue
-    group.latestThread = maxOf(group.latestThread, row.updatedAtEpochMs)
+    group.latestThread = maxOf(group.latestThread, row.folderSendTimeMs(folderSendTimes))
   }
   return groups.values.map { it.build() }.sortedWith(activityOrder)
+}
+
+private fun posixFolders(projects: List<ProjectCheckout>): Map<String, Set<String>> {
+  val spellings = HashMap<String, MutableSet<String>>()
+  for (project in projects) {
+    if (project.windows || project.isScratch || project.relativeFolder.isNullOrEmpty() || project.canonicalKey == null) continue
+    val folded = "${project.canonicalKey}::${project.relativeFolder.lowercase()}"
+    spellings.getOrPut(folded) { linkedSetOf() }.add(project.relativeFolder)
+  }
+  return spellings
+}
+
+private fun ProjectCheckout.folderKey(mode: ProjectGroupingMode, spellings: Map<String, Set<String>>): String {
+  val key = scopeKey(mode)
+  if (!windows) return key
+  val matches = spellings[key] ?: return key
+  val path = if (relativeFolder in matches) relativeFolder else matches.first()
+  return "$canonicalKey::$path"
 }

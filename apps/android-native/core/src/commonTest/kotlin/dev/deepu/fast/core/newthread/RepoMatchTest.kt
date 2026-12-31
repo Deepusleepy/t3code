@@ -42,11 +42,45 @@ class RepoMatchTest {
 
   @Test
   fun prefersExactSpellingAndPreservesPosixCase() {
-    val exact = windowsApi.copy(relativeFolder = "packages/api")
+    val exact = project("exact", "E:/packages/api", """{"canonicalKey":"org/app","rootPath":"e:/"}""").checkout(msi)
     assertSame(exact, matchDraftProject(api, msi, listOf(windowsApi, exact)))
     val otherCase = windowsApi.copy(windows = false)
     assertSame(windowsWeb, matchDraftProject(api, msi, listOf(windowsWeb, otherCase)))
     assertEquals("org/app::Packages/API", otherCase.scopeKey(ProjectGroupingMode.RepositoryPath))
+  }
+
+  @Test
+  fun duplicateRegistrationsKeepAllAliasesButOnlyTheFreshestDestination() {
+    val old = project("a", "d:/packages/api", null).checkout(msi)
+    val clone = project("clone", "D:/other", null).checkout(msi)
+    val registrations = listOf(old, windowsApi, clone)
+    for (mode in ProjectGroupingMode.entries) {
+      val scopes = logicalProjectScopes(registrations, emptyList(), mode)
+      assertEquals(2, scopes.size)
+      val apiScope = scopes.single { windowsApi.ref in it.members }
+      assertEquals(setOf(windowsApi.ref, old.ref), apiScope.members)
+      assertEquals(windowsApi, apiScope.representative)
+      assertEquals(scopes, logicalProjectScopes(registrations.reversed(), emptyList(), mode))
+    }
+    val latest = old.copy(updatedAtMs = 10)
+    val input = listOf(windowsApi, latest, clone)
+    val inherited = logicalProjectScopes(input, emptyList()).single { it.key == "org/app" }
+    assertEquals(latest.ref, inherited.representative.ref)
+    assertEquals(latest.ref, matchDraftProject(api, msi, input)?.ref)
+    assertEquals(api.ref, matchDraftProject(latest, mac, input + api)?.ref)
+  }
+
+  @Test
+  fun windowsMatchesMixedCaseFoldersWithoutMergingDistinctPosixNames() {
+    val upper = project("upper", "/Users/dev/app/Packages/API", macIdentity).checkout(mac)
+    val mode = ProjectGroupingMode.RepositoryPath
+    val mixed = logicalProjectScopes(listOf(upper, windowsApi), emptyList(), mode)
+    assertEquals(setOf(upper.ref, windowsApi.ref), mixed.single().members)
+    val distinct = logicalProjectScopes(listOf(api, upper, windowsApi), emptyList(), mode)
+    assertEquals(2, distinct.size)
+    assertEquals(mixed.single().members, distinct.single { windowsApi.ref in it.members }.members)
+    val unc = project("unc", "//PC/Share/packages/API", """{"canonicalKey":"org/app","rootPath":"//pc/share"}""").checkout(msi)
+    assertEquals(1, logicalProjectScopes(listOf(upper, unc), emptyList(), mode).size)
   }
 
   @Test

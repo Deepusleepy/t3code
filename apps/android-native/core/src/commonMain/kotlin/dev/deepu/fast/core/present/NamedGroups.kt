@@ -43,7 +43,7 @@ internal class NamedGroups(
   fun register(row: ThreadListRow) {
     val group = byThread[row.ref] ?: return
     if (group.icon != null && group.groupId !in icons) icons[group.groupId] = group
-    if (row.section == ThreadListSection.Pinned && row.attention !is Attention.Waiting) pins.add(group.groupId)
+    if (row.section == ThreadListSection.Pinned) pins.add(group.groupId)
   }
 
   fun destination(row: ThreadListRow): HomeSection {
