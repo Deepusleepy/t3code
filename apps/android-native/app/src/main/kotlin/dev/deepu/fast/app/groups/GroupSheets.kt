@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -92,17 +93,21 @@ fun ManageGroupSheet(
   onDismiss: () -> Unit,
 ) = key(target.group.id) {
   var incomplete by remember { mutableStateOf(false) }
-  var confirm by rememberSaveable { mutableStateOf(false) }
+  var confirmation by rememberSaveable { mutableStateOf<Map<String, Long>?>(null) }
   GroupSheet(target.group.name, target.summary(), access, onDismiss) { controller ->
-    if (incomplete) GroupError("Couldn’t check all members. Load older settled threads and reopen the group.")
-    if (confirm) {
+    if (incomplete) GroupError("Couldn’t check all members. Reconnect offline hosts. Load older settled threads and reopen the group.")
+    fun stillPaired() = confirmation?.let { access.generations(target).entries.containsAll(it.entries) } == true
+    if (stillPaired()) {
       Txt("Dissolve this group?", Fast.type.headline, Fast.colors.foreground)
       Txt("All threads will leave the group. Their messages and projects will stay intact.", Fast.type.body, Fast.colors.foregroundMuted)
-      FastButton("Confirm dissolve", ButtonTone.Danger, { incomplete = !controller.dissolve(target) }, Modifier.fillMaxWidth())
-      FastButton("Cancel", ButtonTone.Secondary, { confirm = false }, Modifier.fillMaxWidth())
+      FastButton("Confirm dissolve", ButtonTone.Danger, {
+        if (stillPaired()) incomplete = !controller.dissolve(target) else confirmation = null
+      }, Modifier.fillMaxWidth())
+      FastButton("Cancel", ButtonTone.Secondary, { confirmation = null }, Modifier.fillMaxWidth())
     } else {
+      if (confirmation != null) SideEffect { confirmation = null }
       NameEditor(target.group.name, "Rename group") { name, _ -> incomplete = !controller.rename(target, name) }
-      FastButton("Dissolve group", ButtonTone.Danger, { confirm = true }, Modifier.fillMaxWidth())
+      FastButton("Dissolve group", ButtonTone.Danger, { confirmation = access.generations(target) }, Modifier.fillMaxWidth())
     }
   }
 }

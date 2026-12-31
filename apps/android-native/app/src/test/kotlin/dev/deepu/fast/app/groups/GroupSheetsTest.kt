@@ -179,6 +179,32 @@ class GroupSheetsTest {
     assertTrue(sent.isEmpty())
   }
 
+  @Test fun pairingChangeRequiresFreshDissolveConfirmationForTheWholeGroup() {
+    val target = mutableStateOf(GroupTarget(listOf(local, remote)))
+    var otherGeneration = 1L
+    val hosts = object : GroupHosts {
+      override fun invoke(ref: ThreadRef) = access(ref)
+      override fun generations(target: GroupTarget) = super.generations(target) + ("C" to otherGeneration)
+    }
+    compose.setContent {
+      FastThemeProvider(false) {
+        if (open.value) ManageGroupSheet(target.value, hosts) { open.value = false }
+      }
+    }
+    tap("Dissolve group")
+    compose.onNodeWithText("Confirm dissolve").assertIsDisplayed()
+    compose.runOnIdle {
+      target.value = GroupTarget(listOf(local, remote.copy(owner = remote.owner.copy(gen = 2))))
+    }
+    compose.onNodeWithText("Confirm dissolve").assertDoesNotExist()
+    tap("Dissolve group")
+    compose.runOnIdle { otherGeneration++ }
+    tap("Confirm dissolve")
+    compose.onNodeWithText("Confirm dissolve").assertDoesNotExist()
+    compose.onNodeWithText("Dissolve group").assertHasClickAction()
+    assertTrue(sent.isEmpty())
+  }
+
   @Test fun managementUsesMembersAddedWhileConfirming() {
     val target = mutableStateOf(GroupTarget(listOf(local)))
     compose.setContent {
