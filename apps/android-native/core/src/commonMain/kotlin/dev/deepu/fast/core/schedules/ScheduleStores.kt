@@ -205,8 +205,7 @@ private data class DetailKey(
   val host: ScheduleHost,
   val loading: Boolean,
   val revision: Long?,
-  val runs: List<WorkflowRun>,
-  val questions: List<Question>,
+  val updatedAt: String?,
 )
 
 class WorkflowRunsStore(
@@ -280,9 +279,9 @@ class WorkflowRunsStore(
     detailJob = scope.launch {
       state.map { it[owner] }.distinctUntilChangedBy { page ->
         page?.let {
-          DetailKey(it.host, it.loading, it.data?.revision,
-            it.data?.runs.orEmpty().filter { run -> run.id == id || run.parent == id },
-            it.data?.questions.orEmpty().filter { question -> question.runId == id })
+          val run = it.data?.runs?.firstOrNull { run -> run.id == id }
+          if (run?.endedAt == null) DetailKey(it.host, it.loading, it.data?.revision, null)
+          else DetailKey(it.host, it.loading, null, run.updatedAt)
         }
       }.collectLatest { page ->
         if (page == null || page.data == null && page.problem != null) {

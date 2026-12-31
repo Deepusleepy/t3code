@@ -19,7 +19,7 @@ data class WorkflowRun(
   val retired: Boolean,
   val progress: String?,
   val subject: String?,
-  internal val revision: Long = 0,
+  val endedAt: String?,
 ) {
   val active get() = when (status) {
     "running", "waiting", "paused" -> true
@@ -84,6 +84,7 @@ private fun runRecord(text: String) = with(Fields(text)) {
     required("runId"), required("workflow"), required("title"), required("status"),
     text("detail"), required("updatedAt"), text("parentRunId"), raw("retired") == "true",
     obj("progress")?.obj("step")?.text("name"), obj("subject")?.text("title")?.ifBlank { null },
+    text("endedAt"),
   )
 }
 
@@ -104,9 +105,9 @@ private fun question(text: String) = with(Fields(text)) {
 internal fun runList(previous: RunList?, text: String): RunList = with(Fields(text)) {
   val runs = array("runs").map(::runRecord)
   val questions = array("questions").map(::question)
+  val revision = (previous?.revision ?: 0) + 1
   if (raw("_tag") == null) {
-    val snapshot = RunList(runs.distinctBy { it.id }, questions.distinctBy { it.runId to it.name }, previous?.revision ?: 0)
-    return if (snapshot == previous) snapshot.copy(revision = snapshot.revision + 1) else snapshot
+    return RunList(runs.distinctBy { it.id }, questions.distinctBy { it.runId to it.name }, revision)
   }
   if (required("_tag") != "changed" || previous == null) throw WireFault("Expected a workflow snapshot")
   val removed = array("removed").mapTo(mutableSetOf()) { JsonReader(it).readString() }
@@ -114,14 +115,14 @@ internal fun runList(previous: RunList?, text: String): RunList = with(Fields(te
     with(Fields(it)) { required("runId") to required("name") }
   }
   if (runs.isEmpty() && removed.isEmpty() && questions.isEmpty() && closed.isEmpty()) {
-    return previous.copy(revision = previous.revision + 1)
+    return previous.copy(revision = revision)
   }
   val kept = previous.runs.filterNot { it.id in removed }.associateByTo(linkedMapOf()) { it.id }
   val open = previous.questions.filterNot { it.runId to it.name in closed }.associateByTo(linkedMapOf()) { it.runId to it.name }
-  for (run in runs) kept[run.id] = run.copy(revision = (kept[run.id]?.revision ?: 0) + 1)
+  runs.associateByTo(kept) { it.id }
   questions.associateByTo(open) { it.runId to it.name }
   if (kept.size > 4096 || open.size > 4096) throw WireFault("Too many runs")
-  RunList(kept.values.toList(), open.values.toList(), previous.revision)
+  RunList(kept.values.toList(), open.values.toList(), revision)
 }
 
 internal fun runDetail(text: String) = with(Fields(text)) {

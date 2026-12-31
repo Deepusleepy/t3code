@@ -59,7 +59,7 @@ class ScheduleStoresTest {
     }
   }
 
-  @Test fun stepChangesRefreshOnlyTheSelectedRun() = runTest {
+  @Test fun selectedActiveRunRefreshesEvenWhenABatchOnlyNamesAnotherRun() = runTest {
     val source = Source()
     val store = WorkflowRunsStore(backgroundScope, source, StandardTestDispatcher(testScheduler))
     val events = source.events.getValue(first.owner)
@@ -82,11 +82,36 @@ class ScheduleStoresTest {
     change("")
     assertEquals("link", store.selected.value?.detail?.steps?.firstOrNull()?.thread?.value)
     source.response = detail.replace("\"running\"", "\"completed\"")
-    change(run)
-    assertEquals("completed", store.selected.value?.detail?.steps?.single()?.status)
     change(otherRun.replace("waiting", "running"))
-    change(otherRun)
+    assertEquals("completed", store.selected.value?.detail?.steps?.single()?.status)
+    source.events.getValue(other.owner).emit("""{"runs":[$run],"questions":[]}""")
+    runCurrent()
     assertEquals(3, source.requests.size)
+    change(run)
+    assertEquals(4, source.requests.size)
+    store.exit()
+  }
+
+  @Test fun endedRunRefreshesOnlyWhenItsUpdatedAtChanges() = runTest {
+    val source = Source()
+    val store = WorkflowRunsStore(backgroundScope, source, StandardTestDispatcher(testScheduler))
+    val events = source.events.getValue(first.owner)
+    val ended = """{"runId":"r","workflow":"review","title":"Review","status":"completed","updatedAt":"2027-01-01T00:00:00Z","endedAt":"2027-01-01T00:00:00Z"}"""
+    source.response = """{"run":$ended,"steps":[]}"""
+    events.emit("""{"runs":[$ended],"questions":[]}""")
+    store.open()
+    runCurrent()
+    store.select(first.owner, "r")
+    runCurrent()
+    events.emit("""{"_tag":"changed","runs":[],"removed":[],"questions":[],"closed":[]}""")
+    runCurrent()
+    events.emit("""{"_tag":"changed","runs":[$ended],"removed":[],"questions":[],"closed":[]}""")
+    runCurrent()
+    assertEquals(1, source.requests.size)
+    val updated = ended.replaceFirst("00:00:00Z", "00:00:01Z")
+    events.emit("""{"_tag":"changed","runs":[$updated],"removed":[],"questions":[],"closed":[]}""")
+    runCurrent()
+    assertEquals(2, source.requests.size)
     store.exit()
   }
 
