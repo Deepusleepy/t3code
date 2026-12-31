@@ -22,7 +22,13 @@ import dev.deepu.fast.app.theme.DarkTheme
 import dev.deepu.fast.app.theme.LightTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsOn
@@ -376,7 +382,7 @@ class SettingsFlowTest {
 
   @Test
   fun linkedTabsAndScheduledTasksNeverAppearTwice() {
-    fun entries(layout: TabLayout) = settingsGroups(layout, "").flatMap { it.second }
+    fun entries(layout: TabLayout) = SettingsGroups(layout).filter("").flatMap { it.rows }
     val default = entries(TabLayout.Default)
     assertEquals(1, default.count { it == Setting.Scheduled })
     assertTrue(Setting.Issues !in default && Setting.Pulls !in default)
@@ -385,7 +391,16 @@ class SettingsFlowTest {
     val issues = entries(hidden.setVisible(TabDestination.Issues, true))
     assertTrue(Setting.Pulls !in issues && Setting.Issues !in issues)
     assertEquals(issues.distinct(), issues)
-    assertEquals(listOf(Setting.Threads), settingsGroups(TabLayout.Default, "agents inactive days").flatMap { it.second })
+    val groups = SettingsGroups(TabLayout.Default)
+    fun search(query: String) = groups.filter(query).flatMap { it.rows }
+    assertTrue(groups.filter("") === groups.filter("  "))
+    assertEquals(listOf(Setting.Threads), search("agents   inactive days"))
+    assertEquals(listOf(Setting.Chat), search("FOLLOW-UP"))
+    assertTrue(Setting.Inbox in search("inbox"))
+    assertEquals(listOf(Setting.Chats), search("chats"))
+    assertEquals(listOf(Setting.Usage), search("usage"))
+    assertEquals(listOf(Setting.Pulls), search("pulls"))
+    assertEquals(listOf(Setting.Scheduled), search("schedules"))
   }
 
   @Test
@@ -393,12 +408,14 @@ class SettingsFlowTest {
     app.pair()
     compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}) }
     app.waitFor("System")
+    compose.onNodeWithText("Connections").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
     compose.onNodeWithContentDescription("Search settings").performClick()
-    compose.onNode(hasSetTextAction()).performTextInput("liquid glass")
+    compose.onNode(hasSetTextAction()).assertHeightIsAtLeast(48.dp).performTextInput("liquid glass")
     compose.onNodeWithText("Labs").assertDoesNotExist()
     row("Appearance").assertTextContains("System").performClick()
-    row("Liquid Glass")
-    compose.onNodeWithContentDescription("Liquid Glass").assertIsOn().performClick().assertIsOff()
+    row("Liquid Glass").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+      .assertIsOn().performClick().assertIsOff()
+    compose.onAllNodes(isToggleable()).assertCountEquals(1)
     assertEquals(false, AppearancePrefs(compose.activity).state.value.liquidGlass)
     compose.onNodeWithContentDescription("Back").performClick()
     compose.onNode(hasSetTextAction()).assertTextContains("liquid glass")
@@ -426,8 +443,8 @@ class SettingsFlowTest {
   fun inactiveDaysAllowTappingAndEditingButNeverLeaveTheRange() {
     val days = mutableIntStateOf(1)
     compose.setContent { DayStepper(days.intValue, true) { days.intValue = it } }
-    compose.onNodeWithContentDescription("Decrease").assertIsNotEnabled()
-    compose.onNodeWithContentDescription("Increase").performClick()
+    compose.onNodeWithContentDescription("Decrease inactive days").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Increase inactive days").performClick()
     compose.onNodeWithText("2 days").performClick()
     for (invalid in listOf("0", "91", "")) {
       compose.onNodeWithContentDescription("Number of days").performTextReplacement(invalid)
@@ -436,8 +453,8 @@ class SettingsFlowTest {
     compose.onNodeWithContentDescription("Number of days").performTextReplacement("90")
     compose.onNodeWithText("Set days").performClick()
     compose.onNodeWithText("90 days").assertExists()
-    compose.onNodeWithContentDescription("Increase").assertIsNotEnabled()
-    compose.onNodeWithContentDescription("Decrease").performClick()
+    compose.onNodeWithContentDescription("Increase inactive days").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Decrease inactive days").performClick()
     compose.onNodeWithText("89 days").assertExists()
   }
 }

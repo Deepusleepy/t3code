@@ -10,6 +10,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.projects.ActionSheet
@@ -22,6 +24,8 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.projects.*
 import dev.deepu.fast.core.runtime.T3Core
 
+private val workspaceModes = listOf(null, WorkspaceMode.Local, WorkspaceMode.Worktree)
+
 @Composable
 internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, back: () -> Unit) {
   val scope = rememberCoroutineScope()
@@ -31,19 +35,21 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
   val computer = computers.find { it.machine.owner.env.value == selected } ?: computers.firstOrNull()
   SettingsPage(page.title, null, back) {
     if (computer == null) {
-      item { Block {
-        Txt("Connect a computer to manage these settings.", Fast.type.body, Fast.colors.foreground)
-        FastButton("Connect a computer", ButtonTone.Primary, onPair)
-      } }
+      item(key = "empty", contentType = "empty") {
+        Block {
+          Txt("Connect a computer to manage these settings.", Fast.type.body, Fast.colors.foreground)
+          FastButton("Connect a computer", ButtonTone.Primary, onPair)
+        }
+      }
       return@SettingsPage
     }
     val machine = computer.machine
-    item("computer") {
-      GroupedCard(Modifier.padding(Fast.space.gutter), header = "Computer") {
+    item(key = "computer", contentType = "computer") {
+      SettingsCard(Modifier.padding(Fast.space.gutter), header = "Computer") {
         ChoiceRows(computers, computer, label = { it.machine.label }) { selected = it.machine.owner.env.value }
       }
     }
-    item(machine.owner.env.value) {
+    item(key = "defaults:${machine.owner.env.value}", contentType = "defaults") {
       val initial = computer.defaults
       Block {
         when {
@@ -59,7 +65,7 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
           var draft by remember(initial) { mutableStateOf(initial) }
           val editable = computer.editable
           if (page == Setting.Threads) {
-            GroupedCard(header = "Settle threads automatically") {
+            SettingsCard(header = "Settle threads automatically") {
               SwitchRow("After a merge", draft.settleMerged, editable) { draft = draft.copy(settleMerged = it) }
               GroupedDivider()
               var days by remember(initial) { mutableIntStateOf(initial.inactiveDays ?: 7) }
@@ -77,14 +83,13 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
               }
             }
           } else {
-            GroupedCard(header = "Default workspace for new threads") {
-              val options = listOf(null, WorkspaceMode.Local, WorkspaceMode.Worktree)
+            SettingsCard(header = "Default workspace for new threads") {
               fun label(mode: WorkspaceMode?) = when (mode) {
                 null -> "Automatic"
                 WorkspaceMode.Local -> "Local checkout"
                 WorkspaceMode.Worktree -> "New worktree"
               }
-              if (editable) ChoiceRows(options, draft.workspace, ::label) { draft = draft.copy(workspace = it) }
+              if (editable) ChoiceRows(workspaceModes, draft.workspace, ::label) { draft = draft.copy(workspace = it) }
               else GroupedRow(label(draft.workspace))
             }
           }
@@ -109,13 +114,13 @@ internal fun DayStepper(days: Int, enabled: Boolean, change: (Int) -> Unit) {
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    Txt("Inactive days", Fast.type.bodyMedium, Fast.colors.foreground)
+    Txt("Inactive days", Fast.type.bodyMedium, Fast.colors.foreground, Modifier.semantics { heading() })
     Row(Modifier.background(Fast.colors.secondary, CircleShape), verticalAlignment = Alignment.CenterVertically) {
-      IconButton(Minus, "Decrease", { change(days - 1) }, enabled = enabled && days > 1)
-      Pressable({ editing = true }, Modifier.sizeIn(minWidth = 76.dp, minHeight = 48.dp).clip(CircleShape), enabled) {
+      IconButton(Minus, "Decrease inactive days", { change(days - 1) }, enabled = enabled && days > 1)
+      Pressable({ editing = true }, Modifier.sizeIn(minWidth = 76.dp, minHeight = 48.dp).clip(CircleShape), enabled, label = "Edit inactive days, $days") {
         Txt(if (days == 1) "1 day" else "$days days", Fast.type.bodyMedium, Fast.colors.foreground)
       }
-      IconButton(Glyphs.Plus, "Increase", { change(days + 1) }, enabled = enabled && days < 90)
+      IconButton(Glyphs.Plus, "Increase inactive days", { change(days + 1) }, enabled = enabled && days < 90)
     }
   }
   if (editing && enabled) ActionSheet("Inactive days", { editing = false }) {

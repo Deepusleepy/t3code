@@ -102,10 +102,10 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val facts = allFacts[environment]
   val status = HostWords.status(model, host)
   SettingsPage(model.label, status.text, onBack) {
-    item(key = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
+    item(key = "status", contentType = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
     section("Name")
-    item(key = "name") { NameBlock(core, model) }
-    item(key = "home") {
+    item(key = "name", contentType = "name") { NameBlock(core, model) }
+    item(key = "home", contentType = "home") {
       val enabled = prefs.allows(environment)
       GroupedCard(footer = HostWords.HIDDEN) {
         GroupedRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = {
@@ -115,16 +115,16 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     }
     section("Addresses")
     if (handle == null || host == null) {
-      item(key = "no-routes") { Block { Txt(model.origin, Fast.type.footnoteMono, Fast.colors.foreground) } }
+      item(key = "no-routes", contentType = "no-routes") { Block { Txt(model.origin, Fast.type.footnoteMono, Fast.colors.foreground) } }
     } else {
       items(host.routes.size, key = { "route:${host.routes[it].origin}" }, contentType = { "route" }) { index ->
         RouteRow(host.routes[index], host, handle)
       }
-      item(key = "add-route") { AddRouteBlock(host, facts, handle) }
+      item(key = "add-route", contentType = "add-route") { AddRouteBlock(host, facts, handle) }
     }
     section("About this computer")
-    item(key = "about") { AboutBlock(model, facts) }
-    item(key = "forget") {
+    item(key = "about", contentType = "about") { AboutBlock(model, facts) }
+    item(key = "forget", contentType = "forget") {
       Block(Modifier.padding(top = Fast.space.unit * 4)) {
         Txt(
           "Forget removes this computer, its cached threads, its images and its unsent messages from this phone. A new thread you have not started yet keeps its text and photos and waits until you pick another computer. The computer keeps its threads.",

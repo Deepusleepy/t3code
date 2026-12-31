@@ -54,8 +54,30 @@ class DiagnosticExportTest {
     assertTrue(trace.contains("Permission denied"))
     assertTrue(trace.contains("#42"))
     for (secret in privateData) assertFalse(trace, trace.contains(secret))
-    file.dismiss()
+    file.delete()
     assertNull(file.read())
+  }
+
+  @Test
+  fun captureWithoutAPreviousHandlerBoundsAndReplacesTheReportAtomically() {
+    val target = folder.newFile()
+    val crash = CrashFile(target)
+    crash.save(IllegalStateException())
+    val previous = java.io.File(folder.root, "previous")
+    java.nio.file.Files.createLink(previous.toPath(), target.toPath())
+    val error = OutOfMemoryError("private message")
+    val frame = StackTraceElement("dev.deepu.fast.MissingClass", "render", "private path", 42)
+    val longFrame = StackTraceElement("dev.deepu.fast." + "A".repeat(120), "m".repeat(120), null, 3)
+    error.initCause(IllegalArgumentException().apply { stackTrace = Array(48) { longFrame } })
+    error.stackTrace = arrayOf(frame, StackTraceElement("dev.deepu.fast.Screen", "person@example.com", null, 1)) + Array(46) { longFrame }
+    CrashCapture(crash::save, null).uncaughtException(Thread.currentThread(), error)
+    assertTrue(previous.readText().startsWith("Illegal state"))
+    assertTrue(target.length() in 1L..CrashFile.MAX_BYTES.toLong())
+    val trace = checkNotNull(crash.read())
+    assertTrue(trace.startsWith("Out of memory"))
+    assertTrue("MissingClass::render #42" in trace)
+    assertFalse("private" in trace || "person@example.com" in trace)
+    assertEquals(2, folder.root.listFiles()!!.size)
   }
 
   @Test

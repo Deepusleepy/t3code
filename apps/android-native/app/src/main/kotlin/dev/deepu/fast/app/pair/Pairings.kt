@@ -175,20 +175,30 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
   }
 }
 
-internal fun String.pairingCopy() = replace(Regex("\\bhosts?\\b", RegexOption.IGNORE_CASE)) {
-  when (it.value) {
-    "Host" -> "Computer"
-    "hosts" -> "computers"
-    else -> "computer"
-  }
+internal fun String.pairingCopy() = when (this) {
+  "Host" -> "Computer"
+  "Hosts" -> "Computers"
+  "host" -> "computer"
+  "hosts" -> "computers"
+  "There is no pairing code. Make a new link on the host." -> "There is no pairing code. Make a new link on the computer."
+  "This link does not name its host. Make a new link on the host." -> "This link does not name a computer. Make a new link on the computer."
+  "This link names a host that cannot be read." -> "This link contains an unreadable computer address."
+  "The host is still starting. Try again in a moment." -> "The computer is still starting. Try again in a moment."
+  "Not a compatible host" -> "This address didn’t return a valid T3 Code response. Check the address and port."
+  "Token exchange refused or interrupted. Check the host and try again." -> "Token exchange refused or interrupted. Check the computer and try again."
+  "Host did not issue a device-bound token" -> "The computer did not issue a device-bound token."
+  "Your saved hosts could not be read, so nothing was sent. Try again." -> "Your saved computers could not be read, so nothing was sent. Try again."
+  "You forgot this host while it was pairing, so it was not saved. If the code no longer works, make a new one on the host." ->
+    "You forgot this computer while it was pairing, so it was not saved. If the code no longer works, make a new one on the computer."
+  else -> this
 }
 
 internal fun PairResult.Failed.forPhone(): PairResult.Failed {
-  val incompatible = reason == PairFailure.ProtocolMismatch || message == "Not a compatible host"
-  val detail = when {
-    incompatible -> "Update your computer to T3 Code 0.1.16+ and create a new link in Settings → Sharing & access."
-    reason == PairFailure.CodeRejected -> "This code was rejected. Create a new link on your computer and try again."
+  val detail = when (reason) {
+    PairFailure.ProtocolMismatch -> "Update your computer to T3 Code 0.1.16+ and create a new link in Settings → Sharing & access."
+    PairFailure.CodeRejected -> "This code was rejected. Create a new link on your computer and try again."
+    PairFailure.AlreadySaved -> message
     else -> message.pairingCopy()
   }
-  return copy(reason = if (incompatible) PairFailure.ProtocolMismatch else reason, message = detail)
+  return copy(message = detail)
 }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -84,23 +85,27 @@ internal fun SettingsScreen(
   val index = rememberSaveableStateHolder()
   val back = { page = null }
   BackHandler(page != null) { back() }
+  fun admin(destination: AdminPage) = onAdmin?.let { open -> { open(destination) } }
+  fun tab(destination: RootTab) = onTab?.let { open -> { open(destination) } }
   val current = page
   if (current == null) {
     index.SaveableStateProvider("index") {
       SettingsIndex(layout, appearance?.mode?.label, environments.size, notifications != null, onBack) { row ->
         when (row) {
-          Setting.Account -> onConnect?.invoke()
-          Setting.Navigation -> onCustomize?.invoke()
-          Setting.Access -> onAdmin?.invoke(AdminPage.Access)
-          Setting.Providers -> onAdmin?.invoke(AdminPage.Providers)
-          Setting.Projects -> onAdmin?.invoke(AdminPage.Projects)
-          Setting.Tools -> onAdmin?.invoke(AdminPage.Mcp)
-          Setting.Scheduled -> onTab?.invoke(RootTab.Schedules)
-          Setting.Pulls -> onTab?.invoke(RootTab.Pulls)
-          Setting.Issues -> onTab?.invoke(RootTab.Issues)
-          Setting.Inbox -> onTab?.invoke(RootTab.Inbox)
-          Setting.Usage -> onTab?.invoke(RootTab.Usage)
-          else -> page = row
+          Setting.Account -> onConnect
+          Setting.Navigation -> onCustomize
+          Setting.Access -> admin(AdminPage.Access)
+          Setting.Providers -> admin(AdminPage.Providers)
+          Setting.Projects -> admin(AdminPage.Projects)
+          Setting.Tools -> admin(AdminPage.Mcp)
+          Setting.Source -> if (onTab == null && onAdmin == null) null else { { page = row } }
+          Setting.Scheduled -> tab(RootTab.Schedules)
+          Setting.Pulls -> tab(RootTab.Pulls)
+          Setting.Issues -> tab(RootTab.Issues)
+          Setting.Chats -> tab(RootTab.Chats)
+          Setting.Inbox -> tab(RootTab.Inbox)
+          Setting.Usage -> tab(RootTab.Usage)
+          else -> { { page = row } }
         }
       }
     }
@@ -113,7 +118,7 @@ internal fun SettingsScreen(
     Setting.Archive -> ArchivedScreen(core, back)
     Setting.Threads, Setting.Worktrees -> ComputerDefaults(core, current, onPair, back)
     else -> SettingsPage(current.title, null, back) {
-      item(current.title) {
+      item(key = current, contentType = "page") {
         val inset = Modifier.padding(Fast.space.gutter)
         when (current) {
           Setting.Computers -> Computers(core, environments, onOpenHost, onPair)
@@ -125,35 +130,35 @@ internal fun SettingsScreen(
           Setting.Widgets -> Widgets()
           Setting.Rows -> {
             val home = rememberHomePrefs()
-            GroupedCard(inset, header = "Thread list") {
-              SwitchRow("Group by folder", home.options.foldersMode, home.loaded, home::folders)
+            SettingsCard(inset, header = "Thread list") {
+              SwitchRow("Group by folder", home.options.foldersMode, home.loaded, change = home::folders)
             }
           }
           Setting.Source -> GroupedCard(inset) {
-            GroupedRow("Source control", onClick = { onAdmin?.invoke(AdminPage.SourceControl) })
+            GroupedRow("Source control", onClick = admin(AdminPage.SourceControl))
             GroupedDivider()
-            GroupedRow("Pull requests", onClick = { onTab?.invoke(RootTab.Pulls) })
+            GroupedRow("Pull requests", onClick = tab(RootTab.Pulls))
             GroupedDivider()
-            GroupedRow("Issues", onClick = { onTab?.invoke(RootTab.Issues) })
+            GroupedRow("Issues", onClick = tab(RootTab.Issues))
             GroupedDivider()
-            GroupedRow("Workflow runs", onClick = { onAdmin?.invoke(AdminPage.Workflows) })
+            GroupedRow("Workflow runs", onClick = admin(AdminPage.Workflows))
           }
           Setting.Diffs -> if (appearance != null) {
-            GroupedCard(inset, header = "Text size", footer = "This changes text size throughout Fast.") {
+            SettingsCard(inset, header = "Text size", footer = "This changes text size throughout Fast.") {
               ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) {
                 preferences.set(appearance.copy(textSize = it))
               }
             }
           }
           Setting.Labs -> if (appearance != null) {
-            GroupedCard(inset, header = "Fast") {
-              SwitchRow("Inbox", appearance.inbox) { preferences.set(appearance.copy(inbox = it)) }
+            SettingsCard(inset, header = "Fast") {
+              SwitchRow("Inbox", appearance.inbox, subtitle = "See threads that need attention.") { preferences.set(appearance.copy(inbox = it)) }
               GroupedDivider()
-              SwitchRow("Quick compose", appearance.quickCompose) { preferences.set(appearance.copy(quickCompose = it)) }
+              SwitchRow("Quick compose", appearance.quickCompose, subtitle = "Start a thread from Home.") { preferences.set(appearance.copy(quickCompose = it)) }
             }
           }
           Setting.About -> {
-            GroupedCard(inset, header = "Fast") {
+            SettingsCard(inset, header = "Fast") {
               GroupedRow("Version", value = appVersion())
               GroupedDivider()
               GroupedRow("Open source licenses", onClick = onLicenses)
@@ -178,7 +183,7 @@ private fun Computers(core: T3Core, computers: List<EnvironmentModel>, open: (En
       GroupedRow("No computers yet", subtitle = "Connect a computer running T3 Code to see its threads here.")
       GroupedDivider()
     }
-    for (computer in computers) {
+    for (computer in computers) key(computer.id) {
       val host = core.host(computer.id)?.model?.collectAsStateWithLifecycle()?.value
       GroupedRow(
         computer.label,
@@ -237,11 +242,12 @@ private fun AndroidPreferences(title: String, action: String, footer: String) {
 @Composable
 private fun Widgets() {
   val context = LocalContext.current
-  val manager = android.appwidget.AppWidgetManager.getInstance(context)
-  val provider = android.content.ComponentName(context, dev.deepu.fast.app.widget.FastWidgetProvider::class.java)
+  val manager = remember(context) { android.appwidget.AppWidgetManager.getInstance(context) }
+  val canPin = remember(manager) { manager.isRequestPinAppWidgetSupported }
+  val provider = remember(context) { android.content.ComponentName(context, dev.deepu.fast.app.widget.FastWidgetProvider::class.java) }
   Block {
     Txt("Open recent threads or start a new one from your Home Screen.", Fast.type.body, Fast.colors.foreground)
-    if (manager.isRequestPinAppWidgetSupported) {
+    if (canPin) {
       FastButton("Add widget", ButtonTone.Primary, { manager.requestPinAppWidget(provider, null, null) })
     } else Txt("Touch and hold your Home Screen, then choose Widgets → Fast.", Fast.type.footnote, Fast.colors.foregroundMuted)
   }
@@ -298,7 +304,7 @@ private fun NotificationSettings(prefs: NotificationPrefs) {
     Txt("Beta 1 alerts arrive while Fast is open or recently active. They can’t wake a force-stopped app. Remote push is coming in Beta 2.", Fast.type.footnote, Fast.colors.foregroundMuted)
     Txt("Choose which alerts you want, then allow notifications in Android.", Fast.type.footnote, Fast.colors.foregroundMuted)
   }
-  GroupedCard(Modifier.padding(Fast.space.gutter), header = "Agent activity", footer = status) {
+  SettingsCard(Modifier.padding(Fast.space.gutter), header = "Agent activity", footer = status) {
     ChoiceRows(
       NotificationMode.entries, mode,
       label = {

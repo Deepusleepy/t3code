@@ -22,7 +22,13 @@ data class AppearanceState(
 )
 
 internal class AppearancePrefs(context: Context) {
-  private val storage = context.applicationContext.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+  private val app = context.applicationContext
+
+  init {
+    if (app is FastApp) LocalDiagnostics.install(app)
+  }
+
+  private val storage = app.getSharedPreferences("appearance", Context.MODE_PRIVATE)
   private val current = MutableStateFlow(storage.all.let { saved ->
     AppearanceState(
       mode = ThemeMode.entries.firstOrNull { it.name == saved["mode"] } ?: ThemeMode.System,
@@ -37,7 +43,7 @@ internal class AppearancePrefs(context: Context) {
   val state = current.asStateFlow()
 
   init {
-    (context.applicationContext as? FastApp)?.let(LocalDiagnostics::install)
+    if (app is FastApp) LocalDiagnostics.preferencesLoaded()
   }
 
   fun set(appearance: AppearanceState) {

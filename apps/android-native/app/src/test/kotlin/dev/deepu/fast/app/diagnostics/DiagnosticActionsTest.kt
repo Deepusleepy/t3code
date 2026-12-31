@@ -1,13 +1,14 @@
 package dev.deepu.fast.app.diagnostics
 
 import android.content.ClipboardManager
-import android.content.DialogInterface
 import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.settings.AppearanceState
 import dev.deepu.fast.app.settings.SettingsScreen
+import dev.deepu.fast.app.theme.ThemeMode
 import dev.deepu.fast.core.fakehost.FakeWorld
 import org.junit.Assert.*
 import org.junit.Rule
@@ -16,7 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -45,20 +46,31 @@ class DiagnosticActionsTest {
   }
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun crashPromptDoesNothingUntilTheUserChoosesAnAction() {
     val activity = compose.activity
     val crash = CrashFile(activity.noBackupFilesDir.resolve("test-crash"))
     crash.save(IllegalStateException("private chat"))
     val report = checkNotNull(crash.read())
-    compose.runOnIdle { LocalDiagnostics.prompt(activity, crash, report) }
-    val dialog = ShadowAlertDialog.getLatestAlertDialog()
+    fun show() {
+      compose.runOnIdle { LocalDiagnostics.prompt(activity, crash, report, AppearanceState(mode = ThemeMode.Dark)) }
+      compose.onNodeWithText("Fast closed unexpectedly").assertExists()
+    }
+    show()
     assertNull(shadowOf(activity).nextStartedActivity)
     assertNull(copied())
-    assertEquals("Dismiss", dialog.getButton(DialogInterface.BUTTON_NEGATIVE).text)
-    assertEquals("Export", dialog.getButton(DialogInterface.BUTTON_NEUTRAL).text)
-    compose.runOnIdle { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+    compose.onNodeWithText("Copy").performClick()
     compose.waitForIdle()
     assertEquals(report, copied())
     assertFalse(report.contains("private chat"))
+    compose.onNodeWithText("Export").performClick()
+    compose.waitForIdle()
+    assertEquals(Intent.ACTION_CHOOSER, shadowOf(activity).nextStartedActivity.action)
+    compose.onNodeWithText("Cancel").performClick()
+    compose.onNodeWithText("Delete report").assertDoesNotExist()
+    assertEquals(report, crash.read())
+    show()
+    compose.onNodeWithText("Delete report").performClick()
+    compose.waitUntil { crash.read() == null }
   }
 }

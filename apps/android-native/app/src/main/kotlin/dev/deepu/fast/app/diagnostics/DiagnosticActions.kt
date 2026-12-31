@@ -6,7 +6,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.ui.GroupedCard
+import dev.deepu.fast.app.settings.SettingsCard
 import dev.deepu.fast.app.ui.GroupedDivider
 import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.app.ui.copyToClipboard
@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 internal fun DiagnosticActions(core: T3Core) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  GroupedCard(
+  SettingsCard(
     Modifier.padding(horizontal = Fast.space.gutter),
     header = "Help",
     footer = "Includes versions, device details, connection states, error codes and startup times. No messages, addresses or sign-in details. You choose where to share it.",

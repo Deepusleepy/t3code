@@ -13,6 +13,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -37,6 +38,7 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
@@ -280,6 +282,9 @@ class PairingFlowTest {
     assertTrue(shows("2. Create a pairing link"))
     assertTrue(shows("Authorized clients → Create link", substring = true))
     assertTrue(shows("3. Connect this phone"))
+    assertTrue(shows("Tap “Type it instead” and paste", substring = true))
+    tap("Type it instead")
+    compose.onNode(hasContentDescription("Address")).assertIsFocused()
     assertTrue(shows("t3 up --lan, then t3 pair", substring = true))
     assertTrue(shows("t3 pair --tailscale", substring = true))
     assertTrue(shows("Sign in with T3 Connect"))
@@ -287,8 +292,20 @@ class PairingFlowTest {
   }
 
   @Test
-  fun oldComputersGetActionableUpgradeGuidance() {
-    val failure = PairResult.Failed(dev.deepu.fast.core.auth.PairFailure.ProtocolMismatch, "Host speaks protocol 1").forPhone()
+  fun pairingErrorsKeepComputerNamesAndAddressesVerbatim() {
+    val unreachable = "http://host.local:3773 did not answer. Check the address and that this phone can reach it."
+    val saved = "This address says it is Studio Host, which is saved at another address. Pair at https://host.local, or forget Studio Host first and pair again here."
+    assertEquals(unreachable, PairResult.Failed(PairFailure.Unreachable, unreachable).forPhone().message)
+    assertEquals(saved, PairResult.Failed(PairFailure.AlreadySaved, saved).forPhone().message)
+    assertEquals("Computers", "Hosts".pairingCopy())
+  }
+
+  @Test
+  fun onlyProtocolMismatchesGetActionableUpgradeGuidance() {
+    val malformed = PairResult.Failed(PairFailure.Unreachable, "Not a compatible host").forPhone()
+    assertEquals(PairFailure.Unreachable, malformed.reason)
+    assertFalse(malformed.message.contains("Update"))
+    val failure = PairResult.Failed(PairFailure.ProtocolMismatch, "Host speaks protocol 1").forPhone()
     assertTrue(failure.message.contains("T3 Code 0.1.16+"))
     assertTrue(failure.message.contains("create a new link"))
     assertFalse(failure.message.contains("Host"))

@@ -28,24 +28,24 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
   val inset = Modifier.padding(horizontal = gutter)
   val pinPreview = LocalConfiguration.current.screenHeightDp >= 480
   SettingsPage("Appearance", null, onBack) {
-    if (pinPreview) stickyHeader("preview") { AppearancePreview() }
-    else item("preview") { AppearancePreview() }
-    item("theme") {
-      GroupedCard(inset, header = "Color scheme") {
+    if (pinPreview) stickyHeader(key = "preview", contentType = "preview") { AppearancePreview() }
+    else item(key = "preview", contentType = "preview") { AppearancePreview() }
+    item(key = "theme", contentType = "theme") {
+      SettingsCard(inset, header = "Color scheme") {
         ChoiceRows(ThemeMode.entries, appearance.mode, label = { it.label }) { onChange(appearance.copy(mode = it)) }
       }
     }
-    item("glass") {
+    item(key = "glass", contentType = "glass") {
       GroupedCard(Modifier.padding(gutter)) {
-        SwitchRow("Liquid Glass", appearance.liquidGlass) { onChange(appearance.copy(liquidGlass = it)) }
+        SwitchRow("Liquid Glass", appearance.liquidGlass, subtitle = "Use translucent controls.") { onChange(appearance.copy(liquidGlass = it)) }
       }
     }
-    item("accent") {
+    item(key = "accent", contentType = "accent") {
       val base = if (colors.isDark) DarkTheme.colors else LightTheme.colors
       val context = LocalContext.current
       val config = LocalConfiguration.current
       val palettes = remember { ThemePalette.entries.filter { it != ThemePalette.MaterialYou || Build.VERSION.SDK_INT >= 31 } }
-      GroupedCard(inset, header = "Themes") {
+      SettingsCard(inset, header = "Themes") {
         ChoiceRows(
           palettes, appearance.palette, label = { it.label },
           leading = { palette ->
@@ -55,15 +55,15 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
         ) { onChange(appearance.copy(palette = it)) }
       }
     }
-    item("font") {
-      GroupedCard(Modifier.padding(gutter), header = "Font") {
+    item(key = "font", contentType = "font") {
+      SettingsCard(Modifier.padding(gutter), header = "Font") {
         ChoiceRows(FontChoice.entries, appearance.font, label = { if (it == FontChoice.DMSans) "DM Sans" else "System Sans" }) {
           onChange(appearance.copy(font = it))
         }
       }
     }
-    item("size") {
-      GroupedCard(inset, header = "Text size") {
+    item(key = "size", contentType = "size") {
+      SettingsCard(inset, header = "Text size") {
         ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) { onChange(appearance.copy(textSize = it)) }
       }
     }
@@ -73,7 +73,7 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
 @Composable
 private fun AppearancePreview() {
   val colors = Fast.colors
-  GroupedCard(Modifier.background(colors.screen).padding(Fast.space.gutter), header = "Preview") {
+  SettingsCard(Modifier.background(colors.screen).padding(Fast.space.gutter), header = "Preview") {
     GroupedRow(
       "Ready for review",
       subtitle = "All checks passed.",

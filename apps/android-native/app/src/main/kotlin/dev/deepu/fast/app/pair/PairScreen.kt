@@ -30,7 +30,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -122,17 +126,25 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
       Txt("Pair with this computer?", type.headlineBold, colors.foreground)
       Txt("Check that the address below belongs to your computer.", type.footnote, colors.foregroundMuted)
     }
-    null -> if (!recover && !busy) ConnectionGuide(scans)
+    null -> if (!recover && !busy) ConnectionGuide(scans, writes && (pairings.typing || !pairings.isBlank))
   }
   if (scans && pairings.source == null && !recover) {
     FastButton("Scan QR code", if (writes) ButtonTone.Secondary else ButtonTone.Primary, enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
   }
   if (writes) {
     val pastedLink = remember(pairings) { splitsPastedLink(pairings) }
+    val addressFocus = remember { FocusRequester() }
+    if (!scans && pairings.isBlank && !pairings.typing) {
+      FastButton("Type it instead", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = {
+        pairings.typing = true
+        addressFocus.requestFocus()
+      })
+    }
     Labelled("Address") {
       Field(
         pairings.address,
         "http://192.168.1.20:3773",
+        modifier = Modifier.focusRequester(addressFocus),
         label = "Address",
         enabled = !busy,
         keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
@@ -186,15 +198,19 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
 }
 
 @Composable
-private fun ConnectionGuide(scans: Boolean) {
+private fun ConnectionGuide(scans: Boolean, editing: Boolean) {
   val theme = Fast.theme
   Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-    Txt("1. Turn on Network access", theme.type.bodyMedium, theme.colors.foreground)
+    Txt("1. Turn on Network access", theme.type.bodyMedium, theme.colors.foreground, Modifier.semantics { heading() })
     Txt("On your computer, open T3 Code → Settings → Sharing & access and turn on Network access.", theme.type.footnote, theme.colors.foregroundMuted)
-    Txt("2. Create a pairing link", theme.type.bodyMedium, theme.colors.foreground)
+    Txt("2. Create a pairing link", theme.type.bodyMedium, theme.colors.foreground, Modifier.semantics { heading() })
     Txt("Under Authorized clients → Create link, make a link for this phone.", theme.type.footnote, theme.colors.foregroundMuted)
-    Txt("3. Connect this phone", theme.type.bodyMedium, theme.colors.foreground)
-    val action = if (scans) "Scan the QR code or choose Type it instead and paste" else "Paste"
+    Txt("3. Connect this phone", theme.type.bodyMedium, theme.colors.foreground, Modifier.semantics { heading() })
+    val action = when {
+      editing -> "Paste"
+      scans -> "Scan the QR code or tap “Type it instead” and paste"
+      else -> "Tap “Type it instead” and paste"
+    }
     Txt("$action the link into Address. Check the computer’s address, then tap Pair.", theme.type.footnote, theme.colors.foregroundMuted)
     Txt("Using a terminal? Run t3 up --lan, then t3 pair. For Tailscale, use t3 pair --tailscale.", theme.type.footnote, theme.colors.foregroundMuted)
   }
