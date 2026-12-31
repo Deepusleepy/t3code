@@ -103,6 +103,8 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val status = HostWords.status(model, host)
   SettingsPage(model.label, status.text, onBack) {
     item(key = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
+    section("Name")
+    item(key = "name") { NameBlock(core, model) }
     item(key = "home") {
       val enabled = environment.value !in prefs.options.disabledEnvironmentIds
       GroupedCard(footer = HostWords.HIDDEN) {
@@ -111,8 +113,6 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
         })
       }
     }
-    section("Name")
-    item(key = "name") { NameBlock(core, model) }
     section("Addresses")
     if (handle == null || host == null) {
       item(key = "no-routes") { Block { Txt(model.origin, Fast.type.footnoteMono, Fast.colors.foreground) } }

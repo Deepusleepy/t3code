@@ -27,6 +27,7 @@ class HostScreenVisibilityTest {
       compose.onNodeWithContentDescription("Settings").performClick()
       app.waitFor(FakeWorld.LABEL)
       compose.onNodeWithText(FakeWorld.LABEL).performClick()
+      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Show on Home"))
       val toggle = compose.onNodeWithContentDescription("Show on Home")
       if (hidden) toggle.assertIsOn() else toggle.assertIsOff()
       toggle.performClick()
