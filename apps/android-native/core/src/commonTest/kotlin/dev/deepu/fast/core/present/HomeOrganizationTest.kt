@@ -405,13 +405,67 @@ class HomeOrganizationTest {
     val last = row(cloud, "same").copy(movedFrom = middle.ref)
     val home = HomeOrganization(list(source, middle, last), projects)
     assertEquals(listOf(last), home.visibleList.rows)
-    val gone = home.next(list = list(source, middle.copy(movedFrom = null)))
+    val offline = home.next(list = list(source, middle.copy(movedFrom = null)))
+    assertEquals(listOf(middle.copy(movedFrom = null)), offline.visibleList.rows)
+    assertEquals(listOf(source), offline.next(list = list(source)).visibleList.rows)
+    val gone = offline.next(options = HomeOptions(moves = ThreadMoves(removed = setOf(last.ref))))
     assertTrue(gone.visibleList.searchableRows.isEmpty())
     assertTrue(gone.section(HomeSection.Active).isEmpty())
     assertFalse(gone.visibility.includes(source.ref))
+    val scoped = gone.next(options = HomeOptions(selectedProjectKey = "org/app", moves = ThreadMoves(removed = setOf(last.ref))))
+    assertEquals(listOf(middle.copy(movedFrom = null)), scoped.visibleList.rows)
     val disabled = gone.next(options = HomeOptions(disabledEnvironmentIds = setOf("cloud")))
     assertEquals(listOf(middle.copy(movedFrom = null)), disabled.visibleList.rows)
     assertEquals(listOf(last), gone.next(list = list(source, middle, last)).visibleList.rows)
+  }
+
+  @Test
+  fun sourceSurvivesComputerAndCheckoutFiltersThatExcludeTheDestination() {
+    val other = mac.copy(ref = mac.ref.copy(projectId = ProjectId("clone")))
+    val source = row(mac, "source")
+    val away = row(msi, "away").copy(movedFrom = source.ref)
+    val local = row(other, "local").copy(movedFrom = source.ref)
+    val home = HomeOrganization(list(source, away), projects + other)
+    assertEquals(listOf(away), home.visibleList.rows)
+    assertSame(home.visibleList, home.next(options = HomeOptions(foldersMode = true)).visibleList)
+    val computer = HomeOptions(environmentId = mac.ref.environmentId)
+    assertEquals(listOf(ThreadBlock(source)), home.next(options = computer).section(HomeSection.Active))
+    val checkout = computer.copy(mode = ProjectGroupingMode.Separate, selectedProjectKey = mac.scopeKey(ProjectGroupingMode.Separate))
+    val filtered = home.next(list = list(source, local), options = checkout)
+    assertTrue(filtered.includes(source))
+    assertFalse(filtered.includes(local))
+    assertEquals(listOf(ThreadBlock(local)), filtered.next(options = computer).section(HomeSection.Active))
+    val removed = ThreadMoves(mapOf(source.ref to away.ref), setOf(away.ref))
+    assertTrue(home.next(list = list(source), options = computer.copy(moves = removed)).includes(source))
+  }
+
+  @Test
+  fun newlySuppliedDepartureExtendsPreviouslyObservedMovesEvenWithAMissingMiddle() {
+    val source = row(mac, "a")
+    val middle = row(msi, "b").copy(movedFrom = source.ref)
+    val last = row(cloud, "c")
+    val home = HomeOrganization(list(source, middle), projects)
+    val options = HomeOptions(moves = ThreadMoves(mapOf(middle.ref to last.ref)))
+    val moved = home.next(list = list(source, last), options = options)
+    assertEquals(listOf(last), moved.visibleList.rows)
+    assertEquals(listOf(source), moved.next(list = list(source)).visibleList.rows)
+  }
+
+  @Test
+  fun cyclesKeepTheSameReachableCopyRegardlessOfOrderAndIgnoreSelfMoves() {
+    val a = row(mac, "a")
+    val b = row(msi, "b").copy(movedFrom = a.ref)
+    val c = row(cloud, "c").copy(movedFrom = b.ref)
+    val self = row(mac, "self")
+    val loop = listOf(a.copy(movedFrom = c.ref), b, c, self.copy(movedFrom = self.ref))
+    for (rows in listOf(loop, loop.reversed())) {
+      val home = HomeOrganization(list(*rows.toTypedArray()), projects)
+      assertEquals(setOf(c.ref, self.ref), home.visibleList.rows.map { it.ref }.toSet())
+      assertEquals(listOf(b), home.next(list = list(b)).visibleList.rows)
+    }
+    val links = mapOf(a.ref to b.ref, b.ref to a.ref, self.ref to self.ref)
+    val home = HomeOrganization(list(b, a, self), projects, options = HomeOptions(moves = ThreadMoves(links)))
+    assertEquals(listOf(a, self), home.visibleList.rows)
   }
 
   @Test
@@ -470,6 +524,10 @@ class HomeOrganizationTest {
     val after = pending.next(list = list(later, older, finished), nowMs = 102000)
     assertEquals(listOf(later, finished, older).map(::ThreadBlock), after.section(HomeSection.Active))
     assertEquals(null, after.nextReturnAtMs)
+    val first = older.copy(activeOrderKey = "a")
+    val second = later.copy(activeOrderKey = "b")
+    val ordered = pending.next(list = list(second, finished, first), nowMs = 102000)
+    assertEquals(listOf(first, second, finished).map(::ThreadBlock), ordered.section(HomeSection.Active))
     assertEquals(null, pending.next(list = list(finished.copy(activeOrderKey = "m")), nowMs = 100001).nextReturnAtMs)
   }
 }

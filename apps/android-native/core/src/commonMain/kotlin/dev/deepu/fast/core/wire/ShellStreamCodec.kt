@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.wire
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
@@ -115,6 +116,7 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val latestRunCompletedAt = key("latestRunCompletedAt")
   val latestRunQuiet = key("latestRunQuiet")
   val movedFrom = key("movedFrom")
+  val handoff = key("handoff")
   val lastResultAt = key("lastResultAt")
   val latestRunPermissionDenied = key("latestRunPermissionDenied")
   val activityRunStartedAt = key("activityRunStartedAt")
@@ -149,7 +151,7 @@ internal object ShellThreadKeys : KeyTable("thread") {
 
   init {
     skip(
-      "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "forkedFrom", "goal", "handoff", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
+      "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "forkedFrom", "goal", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
       "lastErrorCode", "lastTitleRegeneration", "latestRunBackgroundWake", "latestRunStopRequested",
       "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "runningSubagentCount",
       "tags", "titleRegeneration", "toolOverrides", "usageLimitResetAt", "visibleItemCount", "workflowRun",
@@ -527,6 +529,7 @@ class ShellStreamCodec {
     var latestRunCompletedAt: Timestamp = Timestamp.None
     var latestRunQuiet: Boolean = false
     var movedFrom: ThreadReference? = null
+    var departedTo: ThreadReference? = null
     var lastResultAt = Timestamp.None
     var latestRunPermissionDenied: Boolean? = null
     var activityRunStartedAt: Timestamp = Timestamp.None
@@ -586,6 +589,7 @@ class ShellStreamCodec {
       latestRunCompletedAt = Timestamp.None
       latestRunQuiet = false
       movedFrom = null
+      departedTo = null
       lastResultAt = Timestamp.None
       latestRunPermissionDenied = null
       activityRunStartedAt = Timestamp.None
@@ -654,6 +658,7 @@ class ShellStreamCodec {
         latestRunCompletedAtKnown = has(ShellThreadKeys.latestRunCompletedAt) || compact,
         latestRunQuiet = latestRunQuiet,
         movedFrom = movedFrom,
+        departedTo = departedTo,
         lastResultAt = lastResultAt,
         latestRunPermissionDenied = latestRunPermissionDenied,
         activityRunStartedAt = activityRunStartedAt,
@@ -715,6 +720,7 @@ class ShellStreamCodec {
         latestRunStartedAt = if (has(ShellThreadKeys.latestRunStartedAt)) latestRunStartedAt else base.latestRunStartedAt,
         latestRunCompletedAt = if (has(ShellThreadKeys.latestRunCompletedAt)) latestRunCompletedAt else base.latestRunCompletedAt,
         movedFrom = if (has(ShellThreadKeys.movedFrom)) movedFrom else base.movedFrom,
+        departedTo = if (has(ShellThreadKeys.handoff)) departedTo else base.departedTo,
         lastResultAt = if (has(ShellThreadKeys.lastResultAt)) lastResultAt else base.lastResultAt,
         latestRunPermissionDenied = if (has(ShellThreadKeys.latestRunPermissionDenied)) latestRunPermissionDenied else base.latestRunPermissionDenied,
         latestRunQuiet = if (has(ShellThreadKeys.latestRunQuiet)) latestRunQuiet else base.latestRunQuiet,
@@ -791,6 +797,7 @@ class ShellStreamCodec {
         ShellThreadKeys.latestRunStartedAt -> row.latestRunStartedAt = r.readTimestamp()
         ShellThreadKeys.latestRunCompletedAt -> row.latestRunCompletedAt = r.readTimestamp()
         ShellThreadKeys.movedFrom -> row.movedFrom = records.reference(internedOrNull)
+        ShellThreadKeys.handoff -> row.departedTo = departedTo()
         ShellThreadKeys.lastResultAt -> row.lastResultAt = r.readTimestamp()
         ShellThreadKeys.latestRunPermissionDenied -> row.latestRunPermissionDenied = if (r.readNull()) null else r.readBoolean()
         ShellThreadKeys.latestRunQuiet -> row.latestRunQuiet = r.readBoolean()
@@ -848,6 +855,28 @@ class ShellStreamCodec {
       }
     }
     if (row.selectionInstanceId == null) row.selectionInstanceId = legacy
+  }
+
+  private object HandoffKeys : KeyTable() {
+    val state = key("state")
+    val environment = key("environmentId")
+    val thread = key("threadId")
+  }
+
+  private fun departedTo(): ThreadReference? {
+    if (reader.readNull()) return null
+    var departed = false
+    var host: String? = null
+    var thread: String? = null
+    reader.readMembers(HandoffKeys) { key ->
+      when (key) {
+        HandoffKeys.state -> departed = reader.readString() == "departed"
+        HandoffKeys.environment -> host = interned()
+        HandoffKeys.thread -> thread = interned()
+      }
+    }
+    if (!departed) return null
+    return ThreadReference(ThreadId(thread ?: return null), EnvironmentId(host ?: return null), null)
   }
 
   private fun pendingRequest(): PendingRequest? {

@@ -85,9 +85,13 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
         ThreadListSection.Active -> sortKey(Long.MAX_VALUE - returnedAt, thread.id.value)
         ThreadListSection.Working -> sortKey(Long.MAX_VALUE - humanSend, thread.id.value)
         ThreadListSection.Snoozed -> sortKey(snoozedUntil ?: 0L, sortKey(Long.MAX_VALUE - (thread.snoozedAt.msOrNull() ?: 0L), thread.id.value))
-        ThreadListSection.Settled -> settledKey(settledAt ?: listOfNotNull(
-          thread.latestUserMessageAt.msOrNull(), requestedAt, thread.latestRunStartedAt.msOrNull(), completedAt,
-        ).maxOrNull() ?: updatedAt, thread.id.value)
+        ThreadListSection.Settled -> {
+          val latest = maxOf(
+            maxOf(thread.latestUserMessageAt.epochMs, thread.latestRunRequestedAt.epochMs),
+            maxOf(thread.latestRunStartedAt.epochMs, thread.latestRunCompletedAt.epochMs),
+          )
+          settledKey(settledAt ?: if (latest > Timestamp.MALFORMED) latest else updatedAt, thread.id.value)
+        }
         ThreadListSection.Unsent -> sortKey(createdAt, thread.id.value)
       }
     val unread = attention is Attention.Result || status == RowStatus.Done || status == RowStatus.Woke || (status == RowStatus.Failed && unseenFailure(thread))
@@ -95,10 +99,11 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
       ref = ref,
       attention = attention,
       movedFrom = thread.movedFrom?.let { ThreadRef(it.environmentId ?: environment, it.threadId) }?.takeUnless { it == ref },
+      departedTo = thread.departedTo?.let { ThreadRef(it.environmentId ?: environment, it.threadId) },
       createdAtEpochMs = createdAt,
       humanSendAtEpochMs = if (authoredAt == null) thread.latestUserMessageAt.msOrNull() else authoredAt.msOrNull() ?: thread.createdAt.msOrNull(),
       completedAtEpochMs = completedAt,
-      activeOrderKey = thread.activeOrderKey,
+      activeOrderKey = thread.activeOrderKey?.takeIf { it.isNotBlank() },
       pinOrderKey = thread.pinOrderKey?.takeIf { it.isNotBlank() },
       workingSendAtEpochMs = humanSend,
       returnedAtEpochMs = returnedAt,

@@ -9,7 +9,13 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.Timestamp
 
 /** The thread list across every paired host, sorted by section and then by sort key. Two models are equal when they are the same revision. */
-class ThreadListModel internal constructor(val revision: Long, private val sections: List<List<ThreadListRow>>, val shelf: SettledShelf, val attention: List<ThreadListRow> = emptyList()) {
+class ThreadListModel internal constructor(
+  val revision: Long,
+  private val sections: List<List<ThreadListRow>>,
+  val shelf: SettledShelf,
+  val attention: List<ThreadListRow> = emptyList(),
+  internal val departures: Map<EnvironmentId, Set<String>> = emptyMap(),
+) {
   val waiting = attention.takeWhile { it.attention is Attention.Waiting }
   val badge = waiting.count { (it.attention as Attention.Waiting).signals.first().blocking }
 
@@ -28,7 +34,7 @@ class ThreadListModel internal constructor(val revision: Long, private val secti
     val settled = kept[ThreadListSection.Settled.ordinal]
     return ThreadListModel(
       Revisions.next(), kept, shelf.visible(visibility, settled.size),
-      attention.filter { visibility.includes(it.ref) },
+      attention.filter { visibility.includes(it.ref) }, departures,
     )
   }
 
@@ -59,7 +65,7 @@ data class SettledShelf(
   }
 }
 
-class ThreadVisibility(
+data class ThreadVisibility(
   val disabledEnvironmentIds: Set<String> = emptySet(),
   val hiddenCopies: Set<ThreadRef> = emptySet(),
 ) {
@@ -74,42 +80,80 @@ data class ThreadMoves(
   private val departedTo: Map<ThreadRef, ThreadRef> = emptyMap(),
   private val removed: Set<ThreadRef> = emptySet(),
   private val observedFrom: Map<ThreadRef, ThreadRef> = emptyMap(),
+  private val destinationProjects: Map<ThreadRef, ProjectRef> = emptyMap(),
 ) {
-  internal fun observe(list: ThreadListModel): ThreadMoves {
-    var changes: MutableMap<ThreadRef, ThreadRef>? = null
-    for (row in list.searchableRows) {
-      val source = row.movedFrom ?: continue
-      if (observedFrom[row.ref] == source) continue
-      val next = changes ?: observedFrom.toMutableMap().also { changes = it }
-      next[row.ref] = source
+  internal fun observe(list: ThreadListModel, previous: ThreadMoves?): ThreadMoves {
+    val known = previous?.observedFrom.orEmpty()
+    val prior = when {
+      known.isEmpty() -> observedFrom
+      observedFrom.isEmpty() || observedFrom === known -> known
+      else -> known + observedFrom
     }
-    return changes?.let { copy(observedFrom = it) } ?: this
+    var changes: MutableMap<ThreadRef, ThreadRef>? = null
+    fun observe(source: ThreadRef, destination: ThreadRef) {
+      if (source == destination || prior[destination] == source) return
+      val next = changes ?: prior.toMutableMap().also { changes = it }
+      next[destination] = source
+    }
+    val rows = list.searchableRows
+    for (row in rows) {
+      row.departedTo?.let { observe(row.ref, it) }
+      row.movedFrom?.let { observe(it, row.ref) }
+    }
+    val links = changes ?: prior
+    if (links.isEmpty() && departedTo.isEmpty()) return this
+    val projects = previous?.destinationProjects.orEmpty().toMutableMap()
+    val destinations = departedTo.values.toSet()
+    for (row in rows) {
+      if (row.onHost && (row.ref in links || row.ref in destinations)) projects[row.ref] = ProjectRef(row.ref.environmentId, row.projectId)
+    }
+    return copy(observedFrom = links, destinationProjects = projects)
   }
 
-  internal fun visibility(list: ThreadListModel, disabledEnvironmentIds: Set<String>): ThreadVisibility {
-    val hosts = ThreadVisibility(disabledEnvironmentIds)
+  internal fun visibility(list: ThreadListModel, options: HomeOptions, scope: () -> LogicalProjectScope?): ThreadVisibility {
+    val hosts = ThreadVisibility(options.disabledEnvironmentIds)
     if (observedFrom.isEmpty() && departedTo.isEmpty()) return hosts
+    val members = scope()?.members
+    fun enabled(ref: ThreadRef) = hosts.includes(ref) && (options.environmentId == null || ref.environmentId == options.environmentId)
+    val earlier = mutableMapOf<ThreadRef, MutableSet<ThreadRef>>()
+    fun link(source: ThreadRef, destination: ThreadRef) {
+      if (source == destination || !enabled(source) || !enabled(destination)) return
+      if (members != null && destinationProjects[destination] !in members) return
+      earlier.getOrPut(destination) { mutableSetOf() }.add(source)
+    }
+    for ((destination, source) in observedFrom) link(source, destination)
+    for ((source, destination) in departedTo) link(source, destination)
+    if (earlier.isEmpty()) return hosts
+    val present = mutableSetOf<ThreadRef>()
+    for (row in list.searchableRows) if (row.onHost && row.ref in earlier) present.add(row.ref)
+    val roots = earlier.keys.filter { it in present || it in removed || it.threadId.value in list.departures[it.environmentId].orEmpty() }
     val hidden = mutableSetOf<ThreadRef>()
-    for ((destination, source) in observedFrom) {
-      if (hosts.includes(destination) && hosts.includes(source)) hidden.add(source)
+    val visited = mutableSetOf<ThreadRef>()
+    val path = mutableSetOf<ThreadRef>()
+    val stack = ArrayDeque<Pair<ThreadRef, Iterator<ThreadRef>>>()
+    fun visit(ref: ThreadRef) {
+      val sources = earlier[ref] ?: return
+      if (!visited.add(ref)) return
+      path.add(ref)
+      stack.addLast(ref to sources.iterator())
     }
-    if (departedTo.isNotEmpty()) {
-      val earlier = mutableMapOf<ThreadRef, MutableList<ThreadRef>>()
-      val queue = ArrayDeque<ThreadRef>()
-      for ((source, destination) in departedTo) {
-        if (source == destination || !hosts.includes(source) || !hosts.includes(destination)) continue
-        earlier.getOrPut(destination) { mutableListOf() }.add(source)
-      }
-      for (row in list.searchableRows) if (row.ref in earlier) queue.add(row.ref)
-      queue.addAll(hidden)
-      queue.addAll(removed)
-      while (queue.isNotEmpty()) {
-        for (source in earlier.remove(queue.removeFirst()).orEmpty()) {
-          if (hidden.add(source)) queue.add(source)
+    val order = compareBy<ThreadRef>({ it !in present }, { it.environmentId.value }, { it.threadId.value })
+    for (root in roots.sortedWith(order)) {
+      visit(root)
+      while (stack.isNotEmpty()) {
+        val (ref, sources) = stack.last()
+        if (!sources.hasNext()) {
+          path.remove(ref)
+          stack.removeLast()
+          continue
         }
+        val source = sources.next()
+        if (source in path) continue
+        hidden.add(source)
+        visit(source)
       }
     }
-    return ThreadVisibility(disabledEnvironmentIds, hidden)
+    return ThreadVisibility(options.disabledEnvironmentIds, hidden)
   }
 }
 
@@ -160,6 +204,7 @@ data class ThreadListRow(
   val onHost: Boolean = true,
   val attention: Attention? = null,
   val movedFrom: ThreadRef? = null,
+  val departedTo: ThreadRef? = null,
   val createdAtEpochMs: Long = 0,
   val humanSendAtEpochMs: Long? = null,
   val completedAtEpochMs: Long? = null,

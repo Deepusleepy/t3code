@@ -144,6 +144,17 @@ class ShellReducerTest {
   }
 
   @Test
+  fun onlyACompletedDepartureLinksTheSourceToItsDestination() {
+    fun handoff(state: String) = JsonObject(mapOf(
+      "state" to JsonPrimitive(state), "threadId" to JsonPrimitive("target"), "environmentId" to JsonPrimitive("away"),
+    ))
+    val moved = listed.after(shellValue("shell/thread-updated", "thread", "handoff", value = handoff("departed")))
+    assertEquals(ThreadReference(ThreadId("target"), EnvironmentId("away"), null), moved.threads["t1"]?.departedTo)
+    val pending = moved.after(shellValue("shell/thread-patched", "patch", "handoff", value = handoff("departing")))
+    assertNull(pending.threads["t1"]?.departedTo)
+  }
+
+  @Test
   fun staleSnapshotsAndUpdatesKeepTheKnownMoveUntilArchiveOrDeletion() {
     val source = ThreadReference(ThreadId("earlier"), EnvironmentId("other"), null)
     val original = listed.threads["t1"]!!

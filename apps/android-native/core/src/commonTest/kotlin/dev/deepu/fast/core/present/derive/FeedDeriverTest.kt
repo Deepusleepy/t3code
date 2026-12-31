@@ -14,6 +14,7 @@ import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.CallState
 import dev.deepu.fast.core.present.CompactionState
+import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
@@ -145,6 +146,21 @@ class FeedDeriverTest {
     val itemized = FeedDeriver().derive(TypedFeed.state(onlyFirst))
     assertTrue(itemized.none { it is RunFoldRow }, itemized.describe())
     assertTrue(itemized.any { it.key == work("i2") && it.foldKey == null })
+  }
+
+  @Test
+  fun liveTimelineStartsAnUnreadLabelAfterADeliveredSteer() {
+    val state = TypedFeed.inline(
+      """
+      {"runs":[{"id":"r1","ordinal":1,"status":"running","startedAt":0}],"items":[
+        {"id":"i1","runId":"r1","type":"user_message","messageId":"m1","text":"First","inputIntent":"steer"},
+        {"id":"i2","runId":"r1","type":"user_message","messageId":"m2","text":"Next","inputIntent":"promoted_queued_to_steer","status":"pending"},
+        {"id":"i3","runId":"r1","type":"user_message","messageId":"m3","text":"Also","inputIntent":"steer","status":"pending"}
+      ]}
+      """.trimIndent(),
+    )
+    val messages = FeedDeriver().derive(state).visibleRows().filterIsInstance<UserMessageRow>()
+    assertEquals(listOf(Delivery.Sent, Delivery.UnreadSteer(false), Delivery.UnreadSteer(true)), messages.map { it.delivery })
   }
 
   @Test

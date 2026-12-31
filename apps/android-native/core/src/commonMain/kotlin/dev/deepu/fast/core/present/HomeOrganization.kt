@@ -77,9 +77,10 @@ class HomeOrganization private constructor(
   ) : this(list, projects, groups, options, null, now())
 
   val mode = options.groupingMode()
-  private val moves: ThreadMoves = (previous?.takeIf { it.options.moves == options.moves }?.moves ?: options.moves).observe(list)
-  val visibility = moves.visibility(list, options.disabledEnvironmentIds)
-  val visibleList = list.visible(visibility)
+  private val moves: ThreadMoves = if (list === previous?.list && options.moves == previous.options.moves) previous.moves
+    else options.moves.observe(list, previous?.moves)
+  val visibility: ThreadVisibility
+  val visibleList: ThreadListModel
   private val returns = mutableMapOf<ThreadRef, WorkingReturn>()
   val nextReturnAtMs: Long?
 
@@ -93,12 +94,17 @@ class HomeOrganization private constructor(
 
   init {
     val catalog = ProjectCatalog(projects, mode)
+    val selectedKey = options.selectedProjectKey?.let(catalog::resolve)
+    visibility = moves.visibility(list, options) {
+      if (selectedKey == null) null else catalog.scopes(emptyList(), options.disabledEnvironmentIds, options.environmentId, emptyMap())
+        .firstOrNull { it.key == selectedKey && it.hasNonArchived }
+    }
+    visibleList = if (previous != null && list === previous.list && visibility == previous.visibility) previous.visibleList else list.visible(visibility)
     scopes = catalog.scopes(visibleList.rows, options.disabledEnvironmentIds, options.environmentId, options.folderSendTimes)
     picker = buildList {
       scopes.filterTo(this) { it.hasNonArchived && it.pinned }
       scopes.filterTo(this) { it.hasNonArchived && !it.pinned }
     }
-    val selectedKey = options.selectedProjectKey?.let(catalog::resolve)
     selectedScope = picker.firstOrNull { it.key == selectedKey }
     collapsedKeys = catalog.savedKeysByFolder(options.collapsedFolderKeys)
     showAllKeys = catalog.savedKeysByFolder(options.showAllFolderKeys)
@@ -132,8 +138,11 @@ class HomeOrganization private constructor(
       buckets[section.ordinal].add(row)
     }
     nextReturnAtMs = returns.values.minOfOrNull { if (it.deadline > nowMs) it.deadline else Long.MAX_VALUE }?.takeUnless { it == Long.MAX_VALUE }
-    if (returns.values.any { it.observedAt != null && it.deadline <= nowMs }) buckets[HomeSection.Active.ordinal].sortWith(
-      compareByDescending<ThreadListRow> { maxOf(it.returnedAtEpochMs, returns[it.ref]?.observedAt ?: 0L) }
+    val active = buckets[HomeSection.Active.ordinal]
+    if (active.any { it.activeOrderKey != null } || returns.values.any { it.observedAt != null && it.deadline <= nowMs }) active.sortWith(
+      compareBy<ThreadListRow> { it.activeOrderKey == null }
+        .thenBy { it.activeOrderKey }
+        .thenByDescending { maxOf(it.returnedAtEpochMs, returns[it.ref]?.observedAt ?: 0L) }
         .thenBy { it.ref.threadId.value }.thenBy { it.ref.environmentId.value },
     )
     if (nextReturnAtMs != null) buckets[HomeSection.Working.ordinal].sortWith(

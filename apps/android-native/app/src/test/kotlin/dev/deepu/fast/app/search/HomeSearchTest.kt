@@ -52,6 +52,30 @@ class HomeSearchTest {
   }
 
   @Test
+  fun searchRestoresTheSourceWhenItsDestinationIsOutsideTheChosenComputerOrCheckout() {
+    val core = hosts.start(compose.activity.filesDir, moved = true)
+    app.waitForCore { core.threads.value.rows.size == 12 && core.threads.value.rows.any { it.movedFrom != null } }
+    app.show(core = core)
+    compose.onNodeWithContentDescription("Search chats").performClick()
+    compose.onNode(hasSetTextAction()).performTextInput("scroll fix")
+    val rpc = "orchestration.searchThreads"
+    app.waitFor { hosts.remote.requestsFor(rpc).isNotEmpty() && hosts.local.requestsFor(rpc).isNotEmpty() }
+    app.waitFor("Fix scroll jump")
+    compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNode(hasText("Desk") and hasAnyAncestor(isDialog())).performClick()
+    compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
+    app.waitFor { hosts.local.requestsFor(rpc).size >= 2 }
+    compose.onNodeWithText("Fix scroll jump").assertExists()
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNodeWithText("All computers").performClick()
+    compose.onNodeWithText("Checkout").performClick()
+    compose.onNodeWithText("Marketing site · /work/project-site · Desk").performClick()
+    app.waitFor { hosts.local.requestsFor(rpc).any { it.payload["projectIds"].toString() == """["project-site"]""" } }
+    compose.onNodeWithText("Fix scroll jump").assertExists()
+  }
+
+  @Test
   fun disabledComputerDoesNotReceiveSearchOrReturnLocalMatchesUntilReenabled() {
     val core = hosts.start(compose.activity.filesDir)
     app.waitForCore { core.threads.value.rows.size == 12 }
@@ -60,6 +84,9 @@ class HomeSearchTest {
     prefs.edit().putString("hidden", """["${away.value}"]""").apply()
     app.show(core = core, dark = true)
     app.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("Filter chats").performClick()
+    compose.onNode(hasText("Away") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+    compose.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
     compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
     compose.onNodeWithContentDescription("Search chats").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("scroll fix")

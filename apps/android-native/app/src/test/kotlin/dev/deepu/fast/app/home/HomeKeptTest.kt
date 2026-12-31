@@ -19,7 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi")
 class HomeKeptTest {
   @get:Rule(order = 0) val compose = createAndroidComposeRule<ComponentActivity>()
 
@@ -75,8 +75,8 @@ class HomeKeptTest {
   }
 
   private companion object {
-    const val OPENED = "Cold start profile"
-    const val RENAMED_FROM = "Approval card layout"
-    const val RENAMED_TO = "Review approval cards"
+    const val OPENED = "Fix scroll jump"
+    const val RENAMED_FROM = "Retry failed sends"
+    const val RENAMED_TO = "Retry every failed send"
   }
 }

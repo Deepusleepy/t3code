@@ -175,9 +175,14 @@ internal fun LogicalProjectScope.displayName(mode: ProjectGroupingMode): String 
 internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeOrganization, prefs: HomePrefs) {
   val deadline = home.nextReturnAtMs
   if (deadline != null) LaunchedEffect(deadline) {
-    delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+    while (true) {
+      val remaining = deadline - System.currentTimeMillis()
+      if (remaining <= 0) break
+      delay(remaining)
+    }
     search.homeScope?.invalidate()
   }
+  val enabled = remember(hosts, home.visibility.disabledEnvironmentIds) { hosts.filter { home.visibility.includes(it.id) } }
   FastSheet(search.filters, { search.filters = false }) {
     val folders = prefs.options.foldersMode
     Row(Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter), verticalAlignment = Alignment.CenterVertically) {
@@ -195,7 +200,7 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
         DividerHeader("Computer")
         Option("All computers", search.computer == null) { search.computer = null }
       }
-      items(hosts, key = { "host:${it.id.value}" }, contentType = { "host" }) { host ->
+      items(enabled, key = { "host:${it.id.value}" }, contentType = { "host" }) { host ->
         Option(host.label, search.computer == host.id) { search.computer = host.id }
       }
       item(key = "project-header", contentType = "project-header") {
@@ -229,7 +234,7 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
       items(home.picker, key = { "project:${it.key}" }, contentType = { "project" }) { project ->
         val computers = project.members.map { it.environmentId }.distinct()
         val single = computers.singleOrNull()
-        val label = hosts.firstOrNull { it.id == single }?.label
+        val label = enabled.firstOrNull { it.id == single }?.label
         val title = project.displayName(home.mode)
         val name = when {
           computers.size > 1 -> "$title · ${computers.size} computers"
@@ -237,7 +242,7 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
           else -> title
         }
         Option(name, home.selectedScope?.key == project.key, project = project.title) {
-          if (hosts.size == 1 && project.representative.canonicalKey == null) search.computer = single
+          if (enabled.size == 1 && project.representative.canonicalKey == null) search.computer = single
           search.projectKey = project.key
           search.filters = false
         }
@@ -312,7 +317,7 @@ fun SearchResults(
   val query = search.query.trim()
   val members = home.selectedScope?.members
   val theme = Fast.theme
-  val eligible = hosts.filter { home.includes(it.id) }
+  val eligible = remember(hosts, home) { hosts.filter { home.includes(it.id) } }
   val flow = remember(core, query, members, eligible) { core.projectSearch(query, eligible, members) }
   val progress by key(flow) { flow.collectAsStateWithLifecycle(SearchProgress(pending = if (query.length >= 2) 1 else 0)) }
   val terms = remember(query) { SearchTerms(query) }

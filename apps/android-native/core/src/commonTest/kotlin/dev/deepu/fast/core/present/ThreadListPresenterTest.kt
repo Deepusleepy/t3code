@@ -403,6 +403,26 @@ class ThreadListPresenterTest {
   }
 
   @Test
+  fun liveDepartureChangesVisibilityEvenWhenTheDestinationWasNeverLoaded() {
+    val source = ThreadRef(env, ThreadId("t1"))
+    val moved = fromWire { id, thread ->
+      if (id != "t1") thread else JsonObject(thread + ("handoff" to JsonObject(mapOf(
+        "state" to JsonPrimitive("departed"), "environmentId" to JsonPrimitive("away"), "threadId" to JsonPrimitive("older"),
+      ))))
+    }
+    val desk = HostThreads(ThreadListPresenter(env, "Desk"), moved, emptySet(), emptyList(), live = true)
+    val away = ThreadListPresenter(EnvironmentId("away"), "Away")
+    fun hosts(removed: Set<String>) = listOf(desk, HostThreads(away, ShellState.Empty, emptySet(), emptyList(), live = true, departed = removed))
+    val before = Inbox.empty().next(hosts(emptySet()), now)
+    val home = HomeOrganization(before.model, emptyList())
+    assertTrue(home.visibility.includes(source))
+    val confirmed = before.next(hosts(setOf("older")), now)
+    val archived = home.next(list = confirmed.model)
+    assertFalse(archived.visibility.includes(source))
+    assertTrue(archived.next(list = confirmed.next(hosts(emptySet()), now).model).visibility.includes(source))
+  }
+
+  @Test
   fun pendingSteerAfterACompletedSteerKeepsItsOwnUnreadLabel() {
     fun message(status: ItemStatus, intent: InputIntent) = TurnItem.UserMessage(
       ItemHeader(ItemId("i"), null, null, null, null, 1, status, null, Timestamp(1), Timestamp(1), Timestamp.None, false, null),
