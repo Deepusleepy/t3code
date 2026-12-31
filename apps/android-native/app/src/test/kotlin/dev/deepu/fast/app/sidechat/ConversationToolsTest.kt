@@ -1,0 +1,215 @@
+package dev.deepu.fast.app.sidechat
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.theme.*
+import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.core.*
+import dev.deepu.fast.core.sidechat.*
+import java.io.File
+import kotlin.test.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h640dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ConversationToolsTest {
+  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+  private val parent = ThreadRef(EnvironmentId("host"), ThreadId("main"))
+  private val chat = SideChat(parent, ThreadId("child"), "Test strategy", running = true)
+  private val run = RunId("reply")
+  private val limit = RateLimit(parent.threadId, run, "2026-12-31T19:30:00Z")
+  private val reply = AssistantMessage(parent, MessageId("msg"), "Keep the cache local to each host.")
+  private val citation = reply.cite(0, reply.text.length)
+  private val request = SecretRequest(parent.threadId, ItemId("item"), "Access token",
+    "Read the build logs for this project.", SecretStatus.Pending)
+
+  @Test fun secretIsPrivateEvenWhenRevealedAndNeverSurvivesASendFailure() {
+    var attempts = 0
+    var dismissed = false
+    lateinit var borrowed: CharArray
+    compose.setContent {
+      FastThemeProvider {
+        SecretRequestSheet(request, { _, payload ->
+          borrowed = payload
+          if (++attempts == 1) error("Transport failure")
+        }) { dismissed = true }
+      }
+    }
+    val field = compose.onNodeWithContentDescription("Access token")
+    compose.onNodeWithText("Submit").assertIsNotEnabled()
+    field.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("sample-private")) }
+    compose.onNodeWithText("Show").performClick()
+    compose.onNodeWithText("Hide").assertIsDisplayed()
+    val config = field.fetchSemanticsNode().config
+    assertTrue(SemanticsProperties.Password in config)
+    assertFalse(config.toString().contains("sample-private"))
+    assertTrue(ShadowDialog.getLatestDialog().window!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+    compose.onNodeWithText("Submit").performClick()
+    compose.onNodeWithText("Submit").assertIsNotEnabled()
+    assertTrue(borrowed.all { it == '\u0000' })
+    compose.onNodeWithText("Show").assertIsDisplayed()
+    assertFalse(dismissed)
+    field.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("replacement")) }
+    compose.onNodeWithText("Submit").performClick()
+    compose.onNodeWithText("Submit").assertDoesNotExist()
+    assertEquals(0, compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
+    assertTrue(dismissed && borrowed.all { it == '\u0000' })
+  }
+
+  @Test fun dismissDoesNotDeclineOrCarryInputIntoAnotherRequest() {
+    var item by mutableStateOf(request)
+    var action: String? = null
+    compose.setContent {
+      FastThemeProvider {
+        SecretRequestSheet(item, { _, payload ->
+          val response = Json.parseToJsonElement(payload.concatToString()).jsonObject.getValue("answer").jsonObject
+          action = response.getValue("type").jsonPrimitive.content
+          assertEquals(setOf("type"), response.keys)
+        }) {}
+      }
+    }
+    compose.onNodeWithContentDescription("Access token").performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("sample")) }
+    compose.onNodeWithText("Submit").assertIsEnabled()
+    compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+    compose.onNodeWithText("Submit").assertDoesNotExist()
+    assertNull(action)
+    compose.runOnIdle { item = request.copy(itemId = ItemId("other")) }
+    compose.onNodeWithText("Submit").assertIsNotEnabled()
+    compose.onNodeWithText("Decline").performClick()
+    assertEquals("decline", action)
+  }
+
+  @Test fun launchQuestionAndForkFromTheChosenReply() {
+    var question by mutableStateOf<String?>(null)
+    var chosen: ForkPoint? = null
+    compose.setContent {
+      FastThemeProvider {
+        if (question == null) SideChatSheet({}, { question = it })
+        else ForkThreadSheet(ForkPoint.Reply(run), reply.text, {}) { chosen = it }
+      }
+    }
+    compose.onNodeWithText("Start side chat").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Side question").performTextInput("Why?")
+    compose.onNodeWithText("Start side chat").performClick()
+    compose.onNode(hasText("Fork thread") and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
+    assertEquals("Why?", question)
+    assertEquals(ForkPoint.Reply(run), chosen)
+  }
+
+  @Test fun chooseSideChatReturnToMainJumpAndToggleRecovery() {
+    var state by mutableStateOf(Conversation(parent, listOf(chat)))
+    var recovery by mutableStateOf(limit)
+    var time by mutableLongStateOf(limit.resetMs - 1)
+    var jump: CitationJump? = null
+    compose.setContent {
+      FastThemeProvider {
+        Column {
+          SideChatsRow(state, {}, { state = state.select(it) })
+          CitationPill(citation, { jump = it.resolve(listOf(reply)) })
+          RateLimitBanner(recovery, time, { recovery = it.copy(autoResume = !it.autoResume) })
+        }
+      }
+    }
+    compose.onNodeWithText("Side chat").assertWidthIsAtLeast(80.dp)
+    compose.onNodeWithText(chat.title).assertHeightIsAtLeast(48.dp).performClick()
+    assertEquals(chat.id, state.open)
+    compose.onNodeWithText("Main chat").assertWidthIsAtLeast(80.dp).performClick()
+    assertNull(state.open)
+    compose.onNodeWithContentDescription("Jump to quoted reply").assertHeightIsAtLeast(48.dp).performClick()
+    assertEquals(CitationJump(0, reply.text.indices), jump)
+    compose.onNodeWithText("Resume at reset").performClick()
+    compose.onNodeWithText("Cancel auto-resume").performClick()
+    compose.runOnIdle { time++ }
+    compose.onNodeWithText("Resume now").performClick()
+    assertTrue(recovery.autoResume)
+  }
+
+  @Test fun contrastAndLayoutsInBothThemes() {
+    fun checkContrast(a: Color, b: Color) {
+      val x = a.luminance()
+      val y = b.luminance()
+      assertTrue((maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f) >= 4.5f)
+    }
+    var dark by mutableStateOf(false)
+    var sheet by mutableStateOf("tools")
+    compose.setContent {
+      FastThemeProvider(dark = dark) {
+        Column(Modifier.fillMaxSize().background(Fast.colors.screen).padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(16.dp)) {
+          Txt("Build review", Fast.type.titleBold, Fast.colors.foreground)
+          SideChatsRow(Conversation(parent, listOf(chat)), {}, {})
+          CitationPill(citation, {})
+          RateLimitBanner(limit, 0L, {})
+        }
+        when (sheet) {
+          "secret" -> SecretRequestSheet(request, { _, _ -> }) {}
+          "side" -> SideChatSheet({}, {})
+          "fork" -> ForkThreadSheet(ForkPoint.Reply(run), reply.text, {}, {})
+        }
+      }
+    }
+    for (theme in listOf(LightTheme, DarkTheme)) {
+      val colors = theme.colors
+      checkContrast(colors.foreground, colors.card)
+      checkContrast(colors.foregroundMuted, colors.groupedCard)
+      checkContrast(colors.foregroundMuted, colors.secondary)
+      checkContrast(colors.primaryText, colors.secondary)
+      checkContrast(colors.primaryForeground, colors.primary)
+      for (name in listOf("tools", "secret", "side", "fork")) {
+        compose.runOnIdle {
+          dark = colors.isDark
+          sheet = name
+        }
+        compose.waitForIdle()
+        val label = when (name) {
+          "secret" -> "Submit"
+          "side" -> "Start side chat"
+          "fork" -> "Fork thread"
+          else -> "Resume at reset"
+        }
+        compose.onNode(hasText(label) and hasClickAction()).assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        if (name == "secret") {
+          compose.onNodeWithContentDescription("Access token").performSemanticsAction(SemanticsActions.SetText) {
+            it(AnnotatedString("example"))
+          }
+          compose.onNodeWithText("Submit").assertIsEnabled()
+        }
+        val directory = System.getenv("SIDECHAT_RENDERS") ?: continue
+        compose.runOnIdle {
+          val view = compose.activity.window.decorView
+          val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+          val canvas = Canvas(image)
+          view.draw(canvas)
+          if (name != "tools") ShadowDialog.getLatestDialog().window!!.decorView.draw(canvas)
+          val mode = if (dark) "dark" else "light"
+          File(directory, "$name-$mode.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+          image.recycle()
+        }
+      }
+    }
+  }
+}
