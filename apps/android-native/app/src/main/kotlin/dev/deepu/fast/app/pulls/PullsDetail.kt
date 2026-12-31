@@ -1,0 +1,143 @@
+package dev.deepu.fast.app.pulls
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.markdown.MarkdownParser
+import dev.deepu.fast.core.markdown.MdBlock
+import dev.deepu.fast.core.pulls.*
+import dev.deepu.fast.core.pulls.PullRequestSection.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private enum class Tab { Overview, Discussion, Files }
+
+@Composable
+internal fun PullsDetail(
+  store: PullRequestsStore,
+  view: PullRequestView,
+  host: String?,
+  comments: ThreadComments?,
+  open: (EnvironmentId, ThreadId) -> Unit,
+) {
+  val ref = view.ref
+  val detail = view.detail
+  var tab by remember { mutableStateOf(Tab.Overview) }
+  val overview = rememberLazyListState()
+  val discussion = rememberLazyListState()
+  var replies by remember { mutableStateOf(Replies()) }
+  val linked = remember(view.threads) { view.linkedThreads }
+  val titles = remember(view.threads) { view.threads.associate { it.ref to it.title } }
+  val files = remember(detail?.entry?.ref) { FilePages() }
+  BackHandler(onBack = store::dismiss)
+  AppBar("${ref.key.repository} #${ref.key.number}", host, store::dismiss) {
+    IconButton(Glyphs.Refresh, "Refresh pull request", {
+      replies = Replies()
+      store.select(ref)
+    })
+  }
+  PillRow {
+    Tab.entries.forEach { option -> Pill(option.name, tab == option) { tab = option } }
+  }
+  when (tab) {
+    Tab.Overview -> LazyColumn(
+      state = overview, contentPadding = PaddingValues(Fast.space.gutter),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      section(view, Detail, "Overview")
+      if (detail != null) {
+        val entry = detail.entry
+        item("overview") {
+          GroupedCard {
+            PullHeader(entry, host ?: ref.environment.value, remember(detail.checks) { detail.checks.summary }, false)
+            GroupedDivider()
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Txt("${entry.headBranch} → ${entry.baseBranch}", Fast.type.footnoteMono, Fast.colors.foregroundMuted)
+              val filesLabel = if (detail.changedFiles == 1) "1 file" else "${detail.changedFiles} files"
+              Txt("$filesLabel · +${entry.additions} −${entry.deletions}", Fast.type.labelTnum, Fast.colors.foregroundMuted)
+              if (detail.body.isBlank()) Txt("No description", Fast.type.footnote, Fast.colors.foregroundMuted)
+              else PullMarkdown(detail.body)
+            }
+          }
+        }
+      }
+      section(view, Threads, "Linked threads")
+      if (linked.isNotEmpty()) {
+        item("linked") { Heading("Linked threads") }
+        items(linked, key = { "thread:${it.environmentId.value}:${it.threadId.value}" }) { thread -> GroupedCard { ThreadLink(thread, titles[thread], open) } }
+      }
+      section(view, Activity, "Reviews")
+      if (detail != null || view.activity != null) item("reviews") {
+        GroupedCard(header = "Reviews") {
+          Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            detail?.entry?.reviewDecision?.let { Txt(it.words(), Fast.type.bodyMedium, Fast.colors.foreground) }
+            detail?.reviewers?.let { Actors("Reviewers", it) }
+            view.activity?.let { activity ->
+              Actors("Approved by", activity.approvers)
+              val count = activity.unresolvedCount
+              val more = if (activity.reviewThreadsTruncated) "+" else ""
+              val label = if (count == 1 && more.isEmpty()) "1 unresolved thread" else "$count$more unresolved threads"
+              Txt(label, Fast.type.footnote, Fast.colors.foregroundMuted)
+            }
+          }
+        }
+      }
+      if (detail != null) {
+        item("checks") {
+          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Txt("Checks", Fast.type.bodyBold, Fast.colors.foreground, Modifier.weight(1f))
+            IconButton(Glyphs.Refresh, "Refresh checks", store::refreshChecks, enabled = Checks !in view.loading)
+          }
+        }
+        section(view, Checks, "Checks")
+        if (detail.checks.checks.isEmpty()) item("no-checks") { Txt("No checks reported", Fast.type.footnote, Fast.colors.foregroundMuted) }
+        itemsIndexed(detail.checks.checks, key = { index, check -> "check:$index:${check.name}" }) { _, check ->
+          GroupedCard {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+              Txt(check.name, Fast.type.bodyMedium, Fast.colors.foreground)
+              Txt(check.words() + (if (check.required == true) " · Required" else ""), Fast.type.footnoteMedium, Fast.colors.foregroundMuted)
+              check.description?.takeIf { it.isNotBlank() }?.let { Txt(it, Fast.type.footnote, Fast.colors.foregroundMuted) }
+            }
+          }
+        }
+      }
+    }
+    Tab.Discussion -> key(replies) { Discussion(view, discussion, replies, comments) }
+    Tab.Files -> PullFiles(store, view, files)
+  }
+}
+
+internal fun LazyListScope.section(view: PullRequestView, section: PullRequestSection, title: String) {
+  if (section in view.loading) item("loading:$section") { SteppedShimmer("Loading ${title.lowercase()}…", Fast.type.footnote) }
+  view.problems[section]?.let { issue -> item("error:$section") { Banner("$title · ${issue.words()}") } }
+}
+
+@Composable
+internal fun Heading(title: String) {
+  Txt(title, Fast.type.bodyBold, Fast.colors.foreground)
+}
+
+@Composable
+private fun Actors(label: String, actors: List<PullRequestActor>) {
+  val names = actors.joinToString(", ") { "@${it.login}" }
+  Txt("$label · ${names.ifEmpty { "None" }}", Fast.type.footnote, Fast.colors.foreground)
+}
+
+@Composable
+internal fun PullMarkdown(text: String) {
+  key(text) {
+    val blocks by produceState<List<MdBlock>?>(null) {
+      value = withContext(Dispatchers.Default) { MarkdownParser.parse(text) }
+    }
+    blocks?.let { MarkdownBlocks(it, Fast.theme.assistantMd) } ?: SteppedShimmer("Loading text…", Fast.type.body)
+  }
+}
