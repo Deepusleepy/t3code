@@ -3,6 +3,7 @@ package dev.deepu.fast.app.notify
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.service.notification.StatusBarNotification
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.RequestKind
@@ -26,6 +27,8 @@ internal class AttentionNotifier(context: Context) {
     core.startup.first { it == Startup.Ready }
     val loaded = mutableSetOf<EnvironmentId>()
     val snapshots = combine(core.threads, core.environments) { list, paired ->
+      val pairedIds = paired.mapTo(mutableSetOf()) { it.id }
+      loaded.retainAll(pairedIds)
       for (host in paired) {
         if (host.id in loaded) continue
         val state = core.shell(host.id)?.value?.state ?: continue
@@ -33,7 +36,7 @@ internal class AttentionNotifier(context: Context) {
           loaded.add(host.id)
         }
       }
-      AttentionSnapshot(list.attention, loaded.toSet()) { ref ->
+      AttentionSnapshot(list.attention, loaded.toSet(), pairedIds) { ref ->
         core.shell(ref.environmentId)?.value?.state?.threads?.get(ref.threadId.value)?.pendingGuestMessageCount == 0
       }
     }
@@ -46,22 +49,24 @@ internal class AttentionNotifier(context: Context) {
     var mayHavePosted = true
     val inputs = combine(snapshots, activeThread, mode, ::Triple)
     inputs.distinctUntilChanged { (before, active, mode), (after, nextActive, nextMode) ->
-      active == nextActive && mode == nextMode && before.loaded == after.loaded &&
+      active == nextActive && mode == nextMode && before.loaded == after.loaded && before.paired == after.paired &&
         before.attention == after.attention && !diff.awaitingGuestClear
     }.collect { (snapshot, active, preference) ->
-      val change = diff.update(snapshot, active, preference, System.currentTimeMillis()) ?: return@collect
+      val posted by lazy(LazyThreadSafetyMode.NONE) { manager.activeNotifications.filter { it.id == THREAD || it.id == SUMMARY } }
+      val change = diff.update(snapshot, active, preference, System.currentTimeMillis()) { tag ->
+        posted.firstOrNull { it.id == THREAD && it.tag == tag }?.notification?.extras?.getString(EVENT)
+      } ?: return@collect
       if (change.updates.isNotEmpty() || change.removals.isNotEmpty()) {
         val editor = history.edit()
         change.removals.forEach(editor::remove)
         change.updates.forEach { (key, version) -> editor.putLong(key, version) }
         editor.apply()
       }
-      if (mayHavePosted || change.notices.isNotEmpty()) mayHavePosted = render(change)
+      if (mayHavePosted || change.notices.isNotEmpty()) mayHavePosted = render(change, posted, active, preference)
     }
   }
 
-  private fun render(change: Changes): Boolean {
-    val posted = manager.activeNotifications.filter { it.id == THREAD || it.id == SUMMARY }
+  private fun render(change: Changes, posted: List<StatusBarNotification>, active: ThreadRef?, mode: NotificationMode): Boolean {
     val old = posted.filter { it.id == THREAD }.associate { it.tag to it.notification }
     val summaries = posted.filter { it.id == SUMMARY }.associate { it.tag to it.notification }
     val channels =
@@ -74,8 +79,18 @@ internal class AttentionNotifier(context: Context) {
     }
     val groups = visible.groupBy { it.ref.environmentId }
     val remaining = visible.mapTo(mutableSetOf()) { it.tag }
-    for (tag in old.keys - remaining) manager.cancel(tag, THREAD)
     val kept = mutableSetOf<String>()
+    val activeTag = active?.notificationTag()
+    for (env in change.awaiting) {
+      val prefix = env.tagPrefix()
+      val retained = old.filter { (tag, notification) ->
+        tag.startsWith(prefix) && tag != activeTag &&
+          (mode == NotificationMode.All || notification.channelId == NotificationChannels.ATTENTION)
+      }
+      remaining.addAll(retained.keys)
+      if (retained.isNotEmpty()) kept.add("host:${env.value}")
+    }
+    for (tag in old.keys - remaining) manager.cancel(tag, THREAD)
     for ((env, notices) in groups) {
       val group = "host:${env.value}".takeIf { notices.size > 1 }
       val alert = notices.firstOrNull(change::isNew)
@@ -108,7 +123,7 @@ internal class AttentionNotifier(context: Context) {
       post(group, SUMMARY, summary.build())
     }
     for (tag in summaries.keys - kept) manager.cancel(tag, SUMMARY)
-    return visible.isNotEmpty()
+    return remaining.isNotEmpty()
   }
 
   private fun post(tag: String, id: Int, notification: Notification) {
@@ -132,9 +147,14 @@ internal class AttentionNotifier(context: Context) {
   }
 }
 
+private fun EnvironmentId.tagPrefix() = "${value.length}:$value"
+
+private fun ThreadRef.notificationTag() = environmentId.tagPrefix() + threadId.value
+
 internal class AttentionSnapshot(
   val attention: List<ThreadListRow>,
   val loaded: Set<EnvironmentId>,
+  val paired: Set<EnvironmentId>,
   val guestCleared: (ThreadRef) -> Boolean,
 )
 
@@ -148,7 +168,7 @@ internal data class Notice(
   val channel: String = NotificationChannels.ATTENTION,
   val blocking: Boolean = false,
 ) {
-  val tag = "${ref.environmentId.value.length}:${ref.environmentId.value}${ref.threadId.value}"
+  val tag = ref.notificationTag()
   val historyKey = "${tag.length}:$tag$event"
   val key = "${resultAt ?: 0}:$historyKey"
 }
@@ -158,6 +178,7 @@ internal class Changes(
   val updates: Map<String, Long>,
   val removals: Set<String>,
   val replacements: Map<ThreadRef, String>,
+  val awaiting: Set<EnvironmentId>,
   private val fresh: Set<String>,
 ) {
   fun isNew(notice: Notice) = notice.key in fresh
@@ -170,6 +191,7 @@ internal class AttentionDiff(previous: Map<String, *>) {
   private val guests = mutableMapOf<ThreadRef, String>()
   private val initialized = mutableSetOf<EnvironmentId>()
   private var last: Map<ThreadRef, Notice>? = null
+  private var hadAwaiting = false
 
   var awaitingGuestClear = false
     private set
@@ -180,7 +202,7 @@ internal class AttentionDiff(previous: Map<String, *>) {
     }
   }
 
-  fun update(snapshot: AttentionSnapshot, active: ThreadRef?, mode: NotificationMode, now: Long): Changes? {
+  fun update(snapshot: AttentionSnapshot, active: ThreadRef?, mode: NotificationMode, now: Long, postedKey: (String) -> String?): Changes? {
     val updates = mutableMapOf<String, Long>()
     val removals = discarded.toMutableSet()
     discarded.clear()
@@ -206,11 +228,13 @@ internal class AttentionDiff(previous: Map<String, *>) {
         notice.blocking != selected.blocking -> notice.blocking
         selected.key in fresh -> false
         notice.key in fresh -> true
+        notice.ref.environmentId !in initialized -> postedKey(notice.tag) == notice.key
         else -> last?.get(notice.ref)?.key == notice.key
       }
       if (preferred) notices[notice.ref] = notice
     }
     for (row in snapshot.attention) {
+      if (row.ref.environmentId !in snapshot.paired) continue
       val title = row.title ?: row.projectTitle
       val host = row.environmentLabel ?: row.ref.environmentId.value
       when (val item = row.attention) {
@@ -232,20 +256,24 @@ internal class AttentionDiff(previous: Map<String, *>) {
     }
     initialized.addAll(snapshot.loaded)
     for (row in snapshot.attention) initialized.add(row.ref.environmentId)
+    initialized.retainAll(snapshot.paired)
     awaitingGuestClear = false
     for ((ref, key) in guests) {
       if (key in current) continue
       if (snapshot.guestCleared(ref)) removals.add(key) else awaitingGuestClear = true
     }
     reconcileHistory(current, updates, removals)
-    if (last == notices && updates.isEmpty() && removals.isEmpty() && fresh.isEmpty()) return null
+    val awaiting = if (mode == NotificationMode.Off) emptySet() else snapshot.paired - initialized
+    val reconcile = hadAwaiting || awaiting.isNotEmpty()
+    hadAwaiting = awaiting.isNotEmpty()
+    if (!reconcile && last == notices && updates.isEmpty() && removals.isEmpty() && fresh.isEmpty()) return null
     val replacements = mutableMapOf<ThreadRef, String>()
     for ((ref, notice) in notices) {
       val prior = last?.get(ref) ?: continue
       if (prior.resultAt == null && notice.resultAt == null && prior.key != notice.key) replacements[ref] = prior.key
     }
     last = notices
-    return Changes(notices.values.toList(), updates, removals, replacements, fresh)
+    return Changes(notices.values.toList(), updates, removals, replacements, awaiting, fresh)
   }
 
   private fun reconcileHistory(current: Set<String>, updates: MutableMap<String, Long>, removals: MutableSet<String>) {

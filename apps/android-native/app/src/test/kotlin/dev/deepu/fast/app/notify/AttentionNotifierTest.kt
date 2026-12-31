@@ -25,7 +25,7 @@ import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.present.WaitingSignal
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -54,8 +54,9 @@ class AttentionNotifierTest {
   private val msi = ThreadRef(EnvironmentId("msi"), mac.threadId)
 
   private val rows = MutableStateFlow(listOf(idle(mac), idle(msi)))
-  private val snapshots = rows.map { items ->
-    AttentionSnapshot(items.filter { it.attention != null }, items.mapTo(mutableSetOf()) { it.ref.environmentId }) { ref ->
+  private val paired = MutableStateFlow(setOf(mac.environmentId, msi.environmentId))
+  private val snapshots = combine(rows, paired) { items, hosts ->
+    AttentionSnapshot(items.filter { it.attention != null }, items.mapTo(mutableSetOf()) { it.ref.environmentId }, hosts) { ref ->
       items.any { row ->
         row.ref == ref && row.onHost && (row.attention as? Attention.Waiting)?.signals.orEmpty().none { it.guestCount > 0 }
       }
@@ -130,6 +131,71 @@ class AttentionNotifierTest {
     assertEquals(mac, posted.single().target())
     show(result(mac), result(msi, 3))
     assertEquals(2, posted.size)
+  }
+
+  @Test
+  @Config(shadows = [NotificationProbe::class])
+  fun restartPreservesThePostedApprovalUntilItClearsWithoutRevivingDismissals() = runTest {
+    val guest = WaitingSignal(mac, null, Timestamp.None, guestCount = 1)
+    val both = waiting(guest, request(mac, "approve"))
+    val job = start()
+    show(waiting(guest))
+    show(both)
+    assertEquals("Approval needed", posted.single().extras.getString(Notification.EXTRA_TEXT))
+    val probe = shadowOf(manager) as NotificationProbe
+    val count = probe.posts
+    job.cancel()
+    val restarted = start()
+    assertEquals("Approval needed", posted.single().extras.getString(Notification.EXTRA_TEXT))
+    assertEquals(count, probe.posts)
+    show(waiting(guest))
+    assertEquals("Needs your attention", posted.single().extras.getString(Notification.EXTRA_TEXT))
+    assertTrue(posted.single().flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+    restarted.cancel()
+    manager.cancelAll()
+    start()
+    assertTrue(posted.isEmpty())
+  }
+
+  @Test
+  @Config(shadows = [NotificationProbe::class])
+  fun latePairedHostKeepsItsGroupUntilItsFirstSnapshotConfirmsWhatRemains() = runTest {
+    val other = mac.copy(threadId = ThreadId("other"))
+    val approval = waiting(request(mac, "approve"))
+    val job = start()
+    show(approval, result(other), result(msi))
+    val probe = shadowOf(manager) as NotificationProbe
+    val count = probe.posts
+    job.cancel()
+    rows.value = listOf(idle(msi))
+    val restarted = start()
+    assertEquals(3, posted.size)
+    assertEquals(1, posted.count { it.flags and Notification.FLAG_GROUP_SUMMARY != 0 })
+    show(approval, result(other))
+    assertEquals(3, posted.size)
+    assertEquals(count, probe.posts)
+    restarted.cancel()
+    rows.value = emptyList()
+    start()
+    assertEquals(3, posted.size)
+    show(idle(mac))
+    assertTrue(posted.isEmpty())
+  }
+
+  @Test
+  fun unpairingAndTurningOffStillClearPostsWhileHostsAreLoading() = runTest {
+    val job = start()
+    show(result(mac), result(msi))
+    job.cancel()
+    rows.value = emptyList()
+    start()
+    assertEquals(2, posted.size)
+    paired.value = setOf(msi.environmentId)
+    runCurrent()
+    assertEquals(msi, posted.single().target())
+    mode.value = NotificationMode.Off
+    runCurrent()
+    assertTrue(posted.isEmpty())
   }
 
   @Test
@@ -433,10 +499,12 @@ class AttentionNotifierTest {
 class NotificationProbe : ShadowNotificationManager() {
   var reject = false
   var queries = 0
+  var posts = 0
 
   @Implementation
   override fun notify(tag: String?, id: Int, notification: Notification) {
     if (reject) throw SecurityException()
+    posts++
     super.notify(tag, id, notification)
   }
 
