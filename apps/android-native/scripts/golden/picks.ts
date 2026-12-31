@@ -756,6 +756,8 @@ export const types: Record<string, TypePick> = {
       "environment.capabilities.threadSnooze",
       "environment.capabilities.threadForceStop",
       "environment.capabilities.commandOutputStreaming",
+      "environment.capabilities.sideChats",
+      "environment.capabilities.voiceTranscription",
       "homeDirectory",
       "scratchWorkspaceRoot",
       "providers[].instanceId",

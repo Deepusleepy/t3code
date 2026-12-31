@@ -9,7 +9,6 @@ import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import org.json.JSONArray
@@ -21,7 +20,7 @@ internal object WidgetSnapshotStore {
   private const val MAX_JSON = 12_288
   private val sensitive = Regex("""(?i)://|bearer\s|password|secret|token|api[_ -]?key|\bsk-|gh[pousr]_|github_pat_|[a-z0-9_+/=-]{32}""")
 
-  fun observeAfterFirstFrame(app: FastApp) = app.core.threads.onEach { list ->
+  fun observeAfterFirstFrame(app: FastApp, io: CoroutineScope) = app.core.threads.onEach { list ->
     val summary = snapshot(
       list.badge,
       list.waiting,
@@ -30,7 +29,7 @@ internal object WidgetSnapshotStore {
       list.section(ThreadListSection.Active),
     )
     publish(app, summary)
-  }.launchIn(CoroutineScope(Dispatchers.IO))
+  }.launchIn(io)
 
   internal fun snapshot(
     badge: Int,

@@ -131,6 +131,7 @@ internal fun Suggestions(text: TextFieldState, source: @Composable () -> Command
   val actions = if (side == null) setOf(BuiltIn.Model) else setOf(BuiltIn.Model, BuiltIn.Side, BuiltIn.Btw)
   ComposerSuggestions(text, source(), actions) { edit ->
     val ask = edit.action == BuiltIn.Side || edit.action == BuiltIn.Btw
+    if (ask && side == null) return@ComposerSuggestions
     text.edit {
       replace(0, length, if (ask) edit.text.substringAfter(' ', "") else edit.text)
       selection = androidx.compose.ui.text.TextRange(if (ask) length else edit.cursor)

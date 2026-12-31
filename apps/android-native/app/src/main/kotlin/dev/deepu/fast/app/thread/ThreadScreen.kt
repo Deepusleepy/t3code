@@ -185,13 +185,6 @@ fun ThreadScreen(
   if (location == null) LaunchedEffect(handle) { snapshotFlow { foldToggled.value }.collect(handle::folds) }
   LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
   LaunchedEffect(handle) { handle.unclaimed.collect { open.claim() } }
-  LaunchedEffect(handle, autoSend) {
-    if (autoSend == null) return@LaunchedEffect
-    val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
-    transcript.followNextAppend()
-    handle.send(autoSend, ready.composer, offer = ready.composer.messageOffer(core.followUp.value))
-    onAutoSendConsumed()
-  }
   var reading by remember(handle) { mutableStateOf<Reading?>(null) }
   var menu by remember(handle) { mutableStateOf<MenuStep?>(null) }
   var details by remember(handle) { mutableStateOf(false) }
@@ -199,7 +192,12 @@ fun ThreadScreen(
   var tool by remember(handle) { mutableStateOf<ThreadTool?>(null) }
   val scope = rememberCoroutineScope()
   val live = remember(core, handle, model.confirmedSession) { model.confirmedSession?.let { core.conversation(route.ref, it) } }
-  val speaker = reader(core, route.ref)
+  val env = route.ref.environmentId
+  val facts by remember(core, env) { core.facts.map { it[env] }.distinctUntilChanged() }
+    .collectAsState(core.facts.value[env])
+  val supported = facts?.confirmedSession === model.confirmedSession && facts?.abilities?.sideChats == true
+  val onSide: (() -> Unit)? = if (model.header.canStartSideChat(live != null, supported)) ({ tool = ThreadTool.Side }) else null
+  val speaker = reader(core, route.ref, model.confirmedSession)
   val actions =
     remember(handle, speaker) {
       TranscriptActions(
@@ -240,7 +238,7 @@ fun ThreadScreen(
                 onActions = { menu = MenuStep.Choose },
                 onGit = { tool = ThreadTool.Git },
               )
-              if (live != null) ConversationBar(core, route.ref, model, live, tool, { tool = it }, onOpenThread, onSideChat)
+              ConversationBar(core, route.ref, model, live, onSide, tool, { tool = it }, onOpenThread, onSideChat)
               Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (model.rows.isEmpty()) ThreadEmpty(model.status, isLoaded = model.header.isLoaded, Modifier.align(Alignment.Center))
                 val visible = location?.frozen ?: model
@@ -255,16 +253,20 @@ fun ThreadScreen(
             }
             reading?.let { Reader(it, onClose = { reading = null }) }
           }
-          val env = route.ref.environmentId
-          val attachments by remember(core, env) { core.facts.map { it[env]?.abilities?.attachments == true }.distinctUntilChanged() }
-            .collectAsState(core.facts.value[env]?.abilities?.attachments == true)
+          if (autoSend != null) InitialMessage(autoSend, onAutoSendConsumed) {
+            val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
+            val offer = ready.composer.messageOffer(core.followUp.value)
+            val sent = handle.send(autoSend, ready.composer, offer = offer, keepsDraft = true)
+            if (sent != null) transcript.followNextAppend()
+            sent
+          }
           val stop = model.stop?.takeIf { model.status == ThreadStatus.Current }
           BottomPanels(
             model.requests, model.status, model.operations, model.queue, model.composer, stop, model.running, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
             modelName = model.header.model,
-            onSide = { tool = ThreadTool.Side },
+            onSide = onSide,
             onShowRunning = remember { { showsRunning = true } },
-            attachments = attachments,
+            attachments = facts?.abilities?.attachments == true,
             family = model.header.family,
             core = core,
             warm = warm,
@@ -286,7 +288,7 @@ fun ThreadScreen(
             onStop = { handle.act(ThreadAction.Stop(it)) },
             onClose = { showsRunning = false },
             stopAgent = { work ->
-              val target = live?.stopTarget(work.key)
+              val target = live?.stopTarget(work)
               if (target == null) null else ({
                 scope.launch { if (!live.stop(target, UUID.randomUUID().toString())) android.widget.Toast.makeText(context, "Couldn’t confirm stop", android.widget.Toast.LENGTH_SHORT).show() }
                 Unit
@@ -552,7 +554,7 @@ private fun BottomPanels(
   transcript: TranscriptHandle,
   modelName: String?,
   onShowRunning: () -> Unit,
-  onSide: () -> Unit,
+  onSide: (() -> Unit)?,
   attachments: Boolean,
   family: ThreadFamily,
   core: T3Core,
@@ -704,7 +706,7 @@ private fun BottomPanels(
     var redirecting by remember(handle) { mutableStateOf(false) }
     val approval = card as? ApprovalCard
     val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
-    if (family.takesMessages) Suggestions(field, {
+    if (family.takesMessages && editing == null) Suggestions(field, {
       val current by handle.model.collectAsState()
       val header = current.header
       remember(handle, current.confirmedSession, header) {

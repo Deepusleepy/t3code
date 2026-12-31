@@ -34,7 +34,7 @@ import dev.deepu.fast.core.persist.BlobReader
  * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
  */
 object ModelBlobs {
-  const val FORMAT = 14
+  const val FORMAT = 15
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
@@ -228,6 +228,7 @@ internal object ShellBlob {
       out.optId(task.childThread?.value)
       out.bool(task.needsUser)
       out.time(task.needsUserAt)
+      out.optId(task.nativeItemId)
     }
     out.bool(thread.backgroundTaskNeedsUser)
     out.time(thread.backgroundTaskNeedsUserAt)
@@ -294,7 +295,7 @@ internal object ShellBlob {
       latestUserAuthoredMessageAt = if (input.bool()) input.time() else null,
       pullRequests = input.opt(),
       limitRecovery = input.opt(),
-      backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool(), input.time()) },
+      backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool(), input.time(), input.optId()) },
       backgroundTaskNeedsUser = input.bool(),
       backgroundTaskNeedsUserAt = input.time(),
       backgroundTaskHolds = input.bool(),

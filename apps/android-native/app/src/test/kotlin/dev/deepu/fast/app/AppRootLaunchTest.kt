@@ -127,6 +127,25 @@ class AppRootLaunchTest {
   @Test
   @Config(qualifiers = "w360dp-h800dp")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun externalThreadLaunchClearsHomeEditorAndBackReturnsDirectlyToChats() {
+    val launches = showPairedShell()
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    compose.onNode(hasContentDescription("Command palette")).performClick()
+    compose.onNode(hasText("Customize tabs")).performClick()
+    val editor = hasContentDescription("Close tab editor")
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(editor).fetchSemanticsNodes().isNotEmpty() }
+    val ref = ThreadRef(EnvironmentId(FakeWorld.ENVIRONMENT), ThreadId("thread-2"))
+    launches.value = LaunchRequest.from(Intent(Intent.ACTION_VIEW, NotificationIntents.uri(ref)), 2)
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") && !shows("Chats") }
+    compose.onNode(editor).assertDoesNotExist()
+    back()
+    compose.waitUntil(WAIT_MS) { shows("Chats") }
+    compose.onNode(editor).assertDoesNotExist()
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun paletteCanReplaceInboxWithIssuesInTheTabBar() {
     showPairedShell()
     compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }

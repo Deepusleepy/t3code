@@ -2333,6 +2333,8 @@ internal data class HostCapabilities(
   val threadSnooze: Boolean? = null,
   val threadForceStop: Boolean? = null,
   val commandOutputStreaming: Boolean? = null,
+  val sideChats: Boolean? = null,
+  val voiceTranscription: Boolean? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -2343,6 +2345,8 @@ internal data class HostCapabilities(
     if (threadSnooze != null) { out.key("threadSnooze"); out.append(threadSnooze) }
     if (threadForceStop != null) { out.key("threadForceStop"); out.append(threadForceStop) }
     if (commandOutputStreaming != null) { out.key("commandOutputStreaming"); out.append(commandOutputStreaming) }
+    if (sideChats != null) { out.key("sideChats"); out.append(sideChats) }
+    if (voiceTranscription != null) { out.key("voiceTranscription"); out.append(voiceTranscription) }
     out.append('}')
   }
 
@@ -2355,6 +2359,8 @@ internal data class HostCapabilities(
       var threadSnooze: Boolean? = null
       var threadForceStop: Boolean? = null
       var commandOutputStreaming: Boolean? = null
+      var sideChats: Boolean? = null
+      var voiceTranscription: Boolean? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
@@ -2364,6 +2370,8 @@ internal data class HostCapabilities(
           4 -> threadSnooze = if (r.readNull()) null else r.readBoolean()
           5 -> threadForceStop = if (r.readNull()) null else r.readBoolean()
           6 -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
+          7 -> sideChats = if (r.readNull()) null else r.readBoolean()
+          8 -> voiceTranscription = if (r.readNull()) null else r.readBoolean()
           else -> r.skipValue()
         }
       }
@@ -2375,6 +2383,8 @@ internal data class HostCapabilities(
         threadSnooze = threadSnooze,
         threadForceStop = threadForceStop,
         commandOutputStreaming = commandOutputStreaming,
+        sideChats = sideChats,
+        voiceTranscription = voiceTranscription,
       )
     }
   }
@@ -2388,6 +2398,8 @@ internal data class HostCapabilities(
       key("threadSnooze")
       key("threadForceStop")
       key("commandOutputStreaming")
+      key("sideChats")
+      key("voiceTranscription")
     }
   }
 }

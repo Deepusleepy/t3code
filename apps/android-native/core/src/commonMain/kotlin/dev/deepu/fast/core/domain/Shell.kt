@@ -20,7 +20,7 @@ enum class BackgroundKind {
   PullRequestWatch,
 }
 
-data class BackgroundTask(val id: String, val kind: BackgroundKind, val label: String?, val childThread: ThreadId?, val needsUser: Boolean, val needsUserAt: Timestamp = Timestamp.None)
+data class BackgroundTask(val id: String, val kind: BackgroundKind, val label: String?, val childThread: ThreadId?, val needsUser: Boolean, val needsUserAt: Timestamp = Timestamp.None, val nativeItemId: String? = null)
 
 data class ThreadSummary(
   val id: ThreadId,

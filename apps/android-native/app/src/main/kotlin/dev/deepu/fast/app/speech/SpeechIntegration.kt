@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.access.speechService
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
@@ -35,10 +36,13 @@ private fun hosts(core: T3Core, input: AndroidDictation, settings: SpeechSetting
   val environments by core.environments.collectAsState()
   val local = remember(input) { input.device() }
   if (!settings.enabled) return listOf(local)
+  val facts by core.facts.collectAsState()
   return listOf(local) + environments.filter { choose || it.id == settings.hostId }.map { host ->
     key(host.id) {
-      val online = host.link == LinkStatus.Online
-      val status = if (!choose) Availability.Ready else produceState(Availability.Checking, core, online) {
+      val config = facts[host.id]
+      val online = host.link == LinkStatus.Online && config?.confirmedSession != null
+      val supported = config?.abilities?.voiceTranscription == true
+      val status = if (!choose || !supported) Availability.Ready else produceState(Availability.Checking, core, online, config?.confirmedSession) {
         value = if (!online) Availability.Offline else try {
           core.speechService(host.id)?.status() ?: Availability.Offline
         } catch (cancelled: CancellationException) {
@@ -47,7 +51,7 @@ private fun hosts(core: T3Core, input: AndroidDictation, settings: SpeechSetting
           Availability.Unsupported
         }
       }.value
-      TranscriptionHost.remote(host.id, host.label, online, true, status = status)
+      TranscriptionHost.remote(host.id, host.label, online, supported, status = status)
     }
   }
 }
@@ -68,12 +72,12 @@ internal fun Dictation(core: T3Core, ref: ThreadRef, field: TextFieldState) {
 }
 
 @Composable
-internal fun reader(core: T3Core, ref: ThreadRef): ReadAloudController {
+internal fun reader(core: T3Core, ref: ThreadRef, session: SessionIdentity?): ReadAloudController {
   val context = LocalContext.current
   val settings = speechPrefs()?.state?.collectAsState()?.value
   val host = settings?.takeIf { it.enabled && it.hostId == ref.environmentId }?.hostId
-  val speaker = remember(host, context, core) {
-    host?.let(core::speechService)?.let { AndroidSpeaker(it, Voice(SynthesisProvider.local)) } ?: AndroidSpeaker(context)
+  val speaker = remember(host, session, context, core) {
+    host?.takeIf { session != null }?.let(core::speechService)?.let { AndroidSpeaker(it, Voice(SynthesisProvider.local)) } ?: AndroidSpeaker(context)
   }
   return rememberReadAloudController(ref, speaker)
 }

@@ -673,6 +673,7 @@ sealed interface TurnItem {
     val progress: String?,
     val result: String?,
     val resultDetail: Detail,
+    val nativeId: String? = null,
   ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }

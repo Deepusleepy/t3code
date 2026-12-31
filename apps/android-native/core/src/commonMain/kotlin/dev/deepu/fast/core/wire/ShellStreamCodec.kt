@@ -180,11 +180,12 @@ internal object BackgroundTaskKeys : KeyTable("backgroundTask") {
   val kind = key("kind")
   val childThreadId = key("childThreadId")
   val taskId = required("taskId")
+  val nativeItemId = key("nativeItemId")
   val description = key("description")
   val command = key("command")
 
   init {
-    skip("itemId", "nativeItemId", "parentTaskId", "providerInstanceId", "runId", "sourceThreadId")
+    skip("itemId", "parentTaskId", "providerInstanceId", "runId", "sourceThreadId")
   }
 }
 
@@ -891,6 +892,7 @@ class ShellStreamCodec {
       var command: String? = null
       var kind = BackgroundKind.Task
       var childThread: String? = null
+      var nativeItemId: String? = null
       var needsUser = false
       var needsUserAt = Timestamp.None
       var awaited = false
@@ -902,6 +904,7 @@ class ShellStreamCodec {
           BackgroundTaskKeys.kind -> kind = WireTokens.backgroundKind.readFrom(r)
           BackgroundTaskKeys.childThreadId -> childThread = r.readStringOrNull()
           BackgroundTaskKeys.taskId -> id = r.readString()
+          BackgroundTaskKeys.nativeItemId -> nativeItemId = r.readStringOrNull()
           BackgroundTaskKeys.description -> description = r.readStringOrNull()
           BackgroundTaskKeys.command -> command = r.readStringOrNull()
         }
@@ -910,7 +913,7 @@ class ShellStreamCodec {
       val ownThread = childThread != null
       if (id.startsWith(PULL_REQUEST_WATCH)) kind = BackgroundKind.PullRequestWatch
       val label = (description?.ifBlank { null } ?: command)?.trim()?.take(ThreadSummary.PREVIEW_LIMIT)?.ifEmpty { null }
-      (tasks ?: ArrayList<BackgroundTask>().also { tasks = it }).add(BackgroundTask(id, kind, label, childThread?.let(::ThreadId), needsUser, needsUserAt))
+      (tasks ?: ArrayList<BackgroundTask>().also { tasks = it }).add(BackgroundTask(id, kind, label, childThread?.let(::ThreadId), needsUser, needsUserAt, nativeItemId))
       if (awaited || !(leftRunning || ownThread)) row.backgroundTaskHolds = true
       if (needsUser) {
         row.backgroundTaskNeedsUser = true

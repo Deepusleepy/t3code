@@ -53,7 +53,7 @@ private fun Schedule.label(zone: String?) = when (this) {
 }
 
 @Composable
-fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null) {
+fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, modifier: Modifier = Modifier.navigationBarsPadding()) {
   LifecycleStartEffect(store) {
     store.open()
     onStopOrDispose { store.exit() }
@@ -66,7 +66,7 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null) {
       .sortedWith(compareByDescending<TaskRow> { it.task.draft.enabled }.thenBy { it.task.nextRunAt ?: "~" })
   }
   val writable = pages.values.filter { it.writable }
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding()) {
+  Column(modifier.fillMaxSize().background(Fast.colors.screen)) {
     AppBar("Scheduled tasks", null, onBack) {
       IconButton(Glyphs.Refresh, "Refresh", store::refresh)
       IconButton(Glyphs.Plus, "New task", { writable.firstOrNull()?.let { editor = Editor(it.host.owner) } }, enabled = writable.isNotEmpty())

@@ -103,6 +103,12 @@ internal class FeedDeriver {
     return 48L + cap * 4L + size * (32L + if (valueBoxed) 16L else 0L)
   }
 
+  fun pendingSecret() = slots.firstNotNullOfOrNull { slot ->
+    (slot.item as? TurnItem.SecretRequest)?.request?.takeIf {
+      it.answerable && slot.ref.isLocal && it.threadId == slot.ref.source && it.itemId == slot.itemId
+    }
+  }
+
   fun derive(state: ThreadState): List<FeedRow> {
     val current = slotsOf(state)
     val latest = latestRunOf(state)

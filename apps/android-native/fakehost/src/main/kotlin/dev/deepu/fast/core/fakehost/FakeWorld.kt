@@ -877,11 +877,11 @@ class FakeWorld(
   fun fail(threadId: String) = synchronized(this) { end(threads.getValue(threadId), "failed") }
 
   /** Something [threadId] started keeps going after its turn, such as a dev server. It is over when [kind] is null. */
-  fun background(threadId: String, kind: String?, needsUser: Boolean = false, description: String? = null, child: String? = null) =
+  fun background(threadId: String, kind: String?, needsUser: Boolean = false, description: String? = null, child: String? = null, taskId: String = "task-1", nativeItemId: String? = null) =
     synchronized(this) {
       val world = threads.getValue(threadId)
       val attention = if (needsUser) mapOf("awaited" to JsonPrimitive(true), "needsUserAction" to JsonPrimitive(true), "needsUserActionAt" to str(now())) else emptyMap()
-      world.background = if (kind == null) emptyList() else listOf(JsonObject(mapOf("taskId" to str("task-1"), "kind" to str(kind)) + listOfNotNull(description?.let { "description" to str(it) }, child?.let { "childThreadId" to str(it) }) + attention))
+      world.background = if (kind == null) emptyList() else listOf(JsonObject(mapOf("taskId" to str(taskId), "kind" to str(kind)) + listOfNotNull(nativeItemId?.let { "nativeItemId" to str(it) }, description?.let { "description" to str(it) }, child?.let { "childThreadId" to str(it) }) + attention))
       shellChanged(world)
     }
 

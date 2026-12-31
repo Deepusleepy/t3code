@@ -17,7 +17,7 @@ data class SecretField(
 enum class SecretStatus { Pending, Saved, Declined, Cancelled }
 
 fun interface SecretTransport {
-  fun send(method: String, borrowedPayload: CharArray)
+  suspend fun send(method: String, borrowedPayload: CharArray)
 }
 
 data class SecretRequest(
@@ -45,13 +45,13 @@ data class SecretRequest(
     answerable && inputs.indices.all { inputs[it].optional || hasValue(it) } &&
       inputs.indices.any(hasValue)
 
-  fun decline(transport: SecretTransport) {
+  suspend fun decline(transport: SecretTransport) {
     check(answerable)
     val answer = """$header{"type":"decline"}}"""
     send(answer.length, transport) { answer.toCharArray(it) }
   }
 
-  fun submit(values: List<CharArray>, transport: SecretTransport) {
+  suspend fun submit(values: List<CharArray>, transport: SecretTransport) {
     try {
       require(values.size == inputs.size)
       val ranges = values.map { value ->
@@ -89,7 +89,7 @@ data class SecretRequest(
 
   private val header get() = """{"threadId":${quote(threadId.value)},"turnItemId":${quote(itemId.value)},"answer":"""
 
-  private inline fun send(size: Int, transport: SecretTransport, encode: (CharArray) -> Unit) {
+  private suspend inline fun send(size: Int, transport: SecretTransport, encode: (CharArray) -> Unit) {
     val payload = CharArray(size)
     try {
       encode(payload)

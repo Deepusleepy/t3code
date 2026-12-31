@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.sidechat
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -45,30 +47,34 @@ fun SecretRequestSheet(
   key(environmentId, request, transport) {
     val entries = remember { request.inputs.map { TextFieldState() } }
     var failures by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
     var closed by remember { mutableStateOf(false) }
     fun clear() = entries.forEach { it.clearEntry() }
     fun dismiss() {
-      if (closed) return
+      if (closed || busy) return
       clear()
       closed = true
       onDismiss()
     }
     fun answer(save: Boolean) {
-      if (closed) return
-      try {
-        if (save) {
-          val values = entries.map { entry -> entry.text.let { value -> CharArray(value.length) { value[it] } } }
+      if (closed || busy) return
+      busy = true
+      scope.launch {
+        try {
+          val values = if (save) entries.map { entry -> entry.text.let { value -> CharArray(value.length) { value[it] } } } else null
           clear()
-          request.submit(values, transport)
-        } else {
-          clear()
-          request.decline(transport)
+          if (values != null) request.submit(values, transport) else request.decline(transport)
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          failures++
+          return@launch
+        } finally {
+          busy = false
         }
-      } catch (_: Exception) {
-        failures++
-        return
+        dismiss()
       }
-      dismiss()
     }
     DisposableEffect(Unit) { onDispose { clear() } }
     if (!closed) SecureSheet(::dismiss) {
@@ -80,13 +86,13 @@ fun SecretRequestSheet(
           Txt(notice, Fast.type.footnote, Fast.colors.foreground)
         }
         for ((index, field) in request.inputs.withIndex()) {
-          key(failures, field.name) { SecretInput(field, entries[index], request.fields != null) }
+          key(failures, field.name) { SecretInput(field, entries[index], request.fields != null, !busy) }
         }
         if (failures > 0) Txt(
           "Couldn’t send the answer. Try again.", Fast.type.footnote, Fast.colors.dangerForeground,
           Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
-        SheetActions("Decline", { answer(false) }, "Submit", request.canSubmit { entries[it].text.isNotBlank() }) {
+        SheetActions("Decline", { answer(false) }, "Submit", !busy && request.canSubmit { entries[it].text.isNotBlank() }, !busy) {
           answer(true)
         }
       }
@@ -116,7 +122,7 @@ private fun SecureSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) 
 }
 
 @Composable
-private fun SecretInput(field: SecretField, entry: TextFieldState, showLabel: Boolean) {
+private fun SecretInput(field: SecretField, entry: TextFieldState, showLabel: Boolean, enabled: Boolean) {
   val label = if (field.optional) "${field.label} (optional)" else field.label
   Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     if (showLabel) Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground)
@@ -145,6 +151,7 @@ private fun SecretInput(field: SecretField, entry: TextFieldState, showLabel: Bo
         var revealed by remember(entry) { mutableStateOf(false) }
         BasicSecureTextField(
           state = entry,
+          enabled = enabled,
           modifier = modifier,
           textStyle = Fast.theme.composerTextStyle,
           cursorBrush = Fast.theme.cursorBrush,
@@ -158,6 +165,7 @@ private fun SecretInput(field: SecretField, entry: TextFieldState, showLabel: Bo
       } else {
         BasicTextField(
           state = entry,
+          enabled = enabled,
           modifier = modifier,
           textStyle = Fast.theme.composerTextStyle,
           cursorBrush = Fast.theme.cursorBrush,

@@ -76,7 +76,10 @@ import dev.deepu.fast.app.home.checkouts
 import dev.deepu.fast.app.home.launchSignature
 import dev.deepu.fast.app.home.rememberHomePrefs
 import dev.deepu.fast.app.home.rememberLaunchQueue
+import dev.deepu.fast.app.speech.Dictation
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.newthread.matchDraftProject
 import dev.deepu.fast.app.files.LineField
 import dev.deepu.fast.app.images.ImageTray
@@ -349,6 +352,9 @@ private fun NewThreadContent(
           handle = handle,
           modifier = Modifier.weight(1f).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.screen),
         )
+      }
+      if (enabled) model.host?.let { host ->
+        Dictation(core, ThreadRef(host, ThreadId(handle.draft)), field)
       }
       if (enabled) Suggestions(field, {
         val root = model.projects.find { it.pick == model.project }?.path

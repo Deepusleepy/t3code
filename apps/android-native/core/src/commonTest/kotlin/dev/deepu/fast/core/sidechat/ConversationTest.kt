@@ -8,6 +8,7 @@ import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.testing.shellValues
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
@@ -17,7 +18,7 @@ class ConversationTest {
   private val run = RunId("run")
   private val card = """{"type":"secret_request","threadId":"thread","id":"item","secretStatus":"pending","label":"Key","reason":"Connect","delivery":"file","extra":{}}"""
 
-  @Test fun singleValueUsesOnlyTheSecretEndpointAndWipesBothBuffers() {
+  @Test fun singleValueUsesOnlyTheSecretEndpointAndWipesBothBuffers() = runTest {
     val request = decodeSecretRequest(card, Visibility.Local)
     assertTrue(request.file)
     val input = " a\n\"🔑 ".toCharArray()
@@ -34,7 +35,7 @@ class ConversationTest {
     }
   }
 
-  @Test fun multiValueOmitsBlankOptionalFieldsAndWipesOnFailure() {
+  @Test fun multiValueOmitsBlankOptionalFieldsAndWipesOnFailure() = runTest {
     val fields = """[{"name":"user","label":"Email","secret":false},{"name":"token","label":"Token"},{"name":"otp","label":"OTP","optional":true}]"""
     val request = decodeSecretRequest(card.dropLast(1) + ""","fields":$fields}""", Visibility.Local)
     assertFalse(request.inputs.first().secret)
@@ -53,7 +54,7 @@ class ConversationTest {
     assertTrue(missing.all { it.cleared() })
   }
 
-  @Test fun onlyLocalPendingRequestsCanBeAnswered() {
+  @Test fun onlyLocalPendingRequestsCanBeAnswered() = runTest {
     val nonLocal = listOf(Visibility.Inherited, Visibility.Synthetic, Visibility.Unknown)
     val ended = listOf("saved", "declined", "cancelled").map { decodeSecretRequest(card.replace("pending", it), Visibility.Local) }
     for (request in ended + nonLocal.map { decodeSecretRequest(card, it) }) {

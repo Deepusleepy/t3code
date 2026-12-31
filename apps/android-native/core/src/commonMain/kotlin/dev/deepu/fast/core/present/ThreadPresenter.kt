@@ -4,6 +4,7 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.BackgroundKind
 import dev.deepu.fast.core.domain.BackgroundTask
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.ResponseCapability
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.InteractionMode
@@ -591,6 +592,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         owner = owner,
         proof = proofOf(view),
         confirmedSession = view.confirmedSession,
+        pendingSecret = if (current) deriver.pendingSecret() else null,
       )
     val prior = last
     if (prior != null && same(prior, model)) return prior
@@ -669,7 +671,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   private fun same(a: ThreadModel, b: ThreadModel): Boolean =
-    a.confirmedSession === b.confirmedSession && a.status == b.status && a.header == b.header && a.rows === b.rows && a.older == b.older && a.stop == b.stop && a.running == b.running && a.requests === b.requests &&
+    a.confirmedSession === b.confirmedSession && a.pendingSecret == b.pendingSecret && a.status == b.status && a.header == b.header && a.rows === b.rows && a.older == b.older && a.stop == b.stop && a.running == b.running && a.requests === b.requests &&
       a.composer == b.composer && a.operations == b.operations && a.queue == b.queue && a.setup == b.setup && sameProof(a.proof, b.proof)
 
   private fun sameProof(a: VisitProof?, b: VisitProof?): Boolean =
@@ -876,7 +878,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           BackgroundKind.Subagent -> RunningKind.Subagent
           BackgroundKind.Task -> RunningKind.Task
         }
-      RunningWork(task.id, kind, task.label, null, task.childThread, task.needsUser)
+      RunningWork(task.id, kind, task.label, null, task.childThread, task.needsUser, task.nativeItemId)
     }
   }
 
@@ -925,6 +927,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       meta.title, label?.project, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null }, family,
       selection = dev.deepu.fast.core.domain.ModelSelection(meta.selectionInstanceId ?: meta.providerInstanceId, meta.model, meta.options),
       activeProviderThreadId = meta.activeProviderThreadId,
+      sideChatReady = runs(state).ran != null && meta.lineage.kind != LineageKind.Subagent && meta.lineage.kind != LineageKind.SideChat,
       projectRoot = label?.root, branch = meta.branch, workspace = runs(state).workspace(state.meta), worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
     )
   }
@@ -994,7 +997,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery
 
     private fun ThreadModel.next(rows: List<FeedRow> = this.rows, proof: VisitProof? = this.proof) =
-      ThreadModel(Revisions.next(), status, header, rows, older, stop, running, requests, composer, operations, queue, setup, owner, proof, confirmedSession)
+      ThreadModel(Revisions.next(), status, header, rows, older, stop, running, requests, composer, operations, queue, setup, owner, proof, confirmedSession, pendingSecret)
 
     private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap(), null, emptyMap(), emptySet(), emptyList())
     private val NO_HEADER = ThreadHeader("", null, null, null)

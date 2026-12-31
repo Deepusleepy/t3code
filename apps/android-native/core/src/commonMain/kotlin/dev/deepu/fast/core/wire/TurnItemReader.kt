@@ -54,6 +54,7 @@ internal abstract class ItemFields(val type: String) : KeyTable(type) {
     key("deferredWork")
     required("threadId")
     required("type")
+    if (type != "subagent") skip("nativeItemRef")
     skip(*SKIPPED_HEADER)
   }
 
@@ -74,7 +75,7 @@ internal abstract class ItemFields(val type: String) : KeyTable(type) {
     const val THREAD_ID = 13
     const val TYPE = 14
     const val HEADER_KEYS = 15
-    val SKIPPED_HEADER = arrayOf("nativeItemRef", "providerThreadId", "toolIcon", "toolSource", "toolSurface")
+    val SKIPPED_HEADER = arrayOf("providerThreadId", "toolIcon", "toolSource", "toolSurface")
   }
 }
 
@@ -320,6 +321,7 @@ internal object HandoffRequestFields : ItemFields("handoff_request") {
 
 internal object SubagentFields : ItemFields("subagent") {
   val subagentId = required("subagentId")
+  val nativeItemRef = required("nativeItemRef")
   val origin = required("origin")
   val providerInstanceId = required("providerInstanceId")
   val childThreadId = required("childThreadId")
@@ -1039,6 +1041,7 @@ internal class TurnItemReader(private val records: RecordReader) {
   private fun subagent(): ItemRead {
     val r = reader
     var subagentId = ""
+    var nativeId: String? = null
     var origin = ""
     var providerInstanceId = ""
     var childThreadId: String? = null
@@ -1050,6 +1053,13 @@ internal class TurnItemReader(private val records: RecordReader) {
     readVariant(SubagentFields) { key ->
       when (key) {
         SubagentFields.subagentId -> subagentId = records.id()
+        SubagentFields.nativeItemRef -> if (!r.readNull()) {
+          r.beginObject()
+          while (true) when (r.nextKeyString() ?: break) {
+            "nativeId" -> nativeId = r.readStringOrNull()
+            else -> r.skipValue()
+          }
+        }
         SubagentFields.origin -> origin = records.pooled()
         SubagentFields.providerInstanceId -> providerInstanceId = records.id()
         SubagentFields.childThreadId -> childThreadId = records.idOrNull()
@@ -1063,7 +1073,7 @@ internal class TurnItemReader(private val records: RecordReader) {
     val item =
       TurnItem.Subagent(
         header.build(keepProviderTurnId = true), subagentId, origin, providerInstanceId, childThreadId?.let(::ThreadId), prompt, clipped(promptOmitted), progress,
-        result, clipped(resultOmitted),
+        result, clipped(resultOmitted), nativeId,
       )
     return ItemRead(item, Omission.of(item))
   }

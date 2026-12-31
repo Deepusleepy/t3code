@@ -820,6 +820,7 @@ internal object ThreadBlob {
         out.opt(item.progress)
         out.opt(item.result)
         out.detail(item.resultDetail)
+        out.optId(item.nativeId)
       }
       is TurnItem.DynamicTool -> {
         begin(out, DYNAMIC_TOOL, item)
@@ -942,6 +943,7 @@ internal object ThreadBlob {
           input.opt(),
           input.opt(),
           input.detail(),
+          input.optId(),
         )
       DYNAMIC_TOOL -> TurnItem.DynamicTool(header, input.optId(), input.opt()?.let(::RawJson), outputExpired = input.bool(), detail = input.detail())
       UNKNOWN -> TurnItem.Unknown(header, input.id())

@@ -4,6 +4,15 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.present.ThreadHeader
+import dev.deepu.fast.core.present.ThreadWorkspace
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.core.*
@@ -23,7 +32,8 @@ internal fun ConversationBar(
   core: T3Core,
   ref: ThreadRef,
   model: ThreadModel,
-  live: LiveConversation,
+  live: LiveConversation?,
+  onSide: (() -> Unit)?,
   tool: ThreadTool?,
   choose: (ThreadTool?) -> Unit,
   open: (ThreadRef) -> Unit,
@@ -31,51 +41,48 @@ internal fun ConversationBar(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val rows = core.shell(ref.environmentId)?.collectAsState()?.value?.state?.threads
   val parent = model.header.family.parent?.takeIf { it.kind == ChildKind.SideChat }?.ref ?: ref
-  val conversation = remember(rows, parent, ref) {
-    var state = Conversation(parent)
-    rows?.forEach { if (it.lineage.parent == parent.threadId) state = state.update(ref.environmentId, it) }
-    state.copy(open = ref.threadId.takeIf { parent != ref })
-  }
-  var pending by remember(live) { mutableStateOf<ThreadFork?>(null) }
-  fun failed() = Toast.makeText(context, "Couldn’t confirm the change", Toast.LENGTH_SHORT).show()
-  fun fork(point: ForkPoint, question: String? = null) {
-    if (pending != null) return
-    val target = ThreadId(UUID.randomUUID().toString())
-    val request = ThreadFork(UUID.randomUUID().toString(), ref, target, point, sideChat = question != null)
-    pending = request
-    choose(null)
-    scope.launch {
-      val ok = live.send(request.command())
-      pending = null
-      if (!ok) failed() else {
-        val destination = ThreadRef(ref.environmentId, target)
-        if (question != null) start(destination, question) else open(destination)
+  val shell = core.shell(ref.environmentId)
+  val projection = remember(shell, parent, ref) {
+    shell?.map { view ->
+      val rows = view.state?.threads
+      var conversation = Conversation(parent, open = ref.threadId.takeIf { parent != ref })
+      rows?.forEach {
+        if (it.lineage.kind == LineageKind.SideChat && it.lineage.parent == parent.threadId) {
+          conversation = conversation.update(ref.environmentId, it)
+        }
       }
-    }
+      conversation to rows?.get(ref.threadId.value)?.limitRecovery
+    }?.distinctUntilChanged()
+  }?.collectAsStateWithLifecycle(null)?.value
+  val conversation = projection?.first ?: Conversation(parent)
+  fun failed() = Toast.makeText(context, "Couldn’t confirm the change", Toast.LENGTH_SHORT).show()
+  if (onSide != null || conversation.open != null || conversation.chats.isNotEmpty()) {
+    SideChatsRow(conversation, onSide, { id ->
+      val next = if (id == null) parent else ThreadRef(ref.environmentId, id)
+      if (next != ref) open(next)
+    })
   }
-  SideChatsRow(conversation.copy(pending = pending), { choose(ThreadTool.Side) }, { id ->
-    val next = if (id == null) parent else ThreadRef(ref.environmentId, id)
-    if (next != ref) open(next)
-  })
-  if (tool == ThreadTool.Side) SideChatSheet({ choose(null) }) { fork(ForkPoint.Latest, it) }
-  if (tool == ThreadTool.Fork) ForkThreadSheet(ForkPoint.Latest, model.header.title, { choose(null) }) { fork(it) }
-  val secret = remember(live, model.revision) { live.pendingSecret() }
+  if (tool == ThreadTool.Side || tool == ThreadTool.Fork) {
+    ForkSheet(ref, model.header.title, tool == ThreadTool.Side, live != null && (tool != ThreadTool.Side || onSide != null),
+      { choose(null) }, { request -> live?.send(request.command()) == true }, open, start)
+  }
+  if (live == null) return
+  val secret = model.pendingSecret
   if (secret != null) {
     FastButton(secret.label, ButtonTone.Secondary, { choose(ThreadTool.Secret) })
     if (tool == ThreadTool.Secret) {
       val transport = remember(live, secret) {
         SecretTransport { method, payload ->
-          check(live.pendingSecret() == secret)
+          check(live.canAnswer(secret))
           val call = ConversationCall(method, payload.concatToString())
-          scope.launch { if (!live.send(call)) failed() }
+          check(live.send(call))
         }
       }
       SecretRequestSheet(ref.environmentId, secret, transport) { choose(null) }
     }
   }
-  val raw = rows?.get(ref.threadId.value)?.limitRecovery
+  val raw = projection?.second
   val limit = remember(raw, ref) {
     raw?.let { runCatching {
       val json = JSONObject(it)
@@ -90,6 +97,63 @@ internal fun ConversationBar(
     RateLimitBanner(limit, now, { change ->
       scope.launch { if (!live.send(change.toggle(UUID.randomUUID().toString()))) failed() }
     })
+  }
+}
+
+internal fun ThreadHeader.canStartSideChat(connected: Boolean, supported: Boolean) =
+  connected && supported && sideChatReady && family.parent == null &&
+    (workspace == ThreadWorkspace.Checkout || workspace == ThreadWorkspace.Worktree)
+
+@Composable
+internal fun ForkSheet(
+  ref: ThreadRef,
+  title: String,
+  side: Boolean,
+  available: Boolean,
+  dismiss: () -> Unit,
+  send: suspend (ThreadFork) -> Boolean,
+  open: (ThreadRef) -> Unit,
+  start: (ThreadRef, String) -> Unit,
+) {
+  val scope = rememberCoroutineScope()
+  var request by remember(ref, side) { mutableStateOf<ThreadFork?>(null) }
+  var busy by remember { mutableStateOf(false) }
+  val close = { if (!busy) dismiss() }
+  fun fork(point: ForkPoint, question: String?) {
+    if (busy || !available) return
+    val pending = request ?: ThreadFork(UUID.randomUUID().toString(), ref, ThreadId(UUID.randomUUID().toString()), point, sideChat = side)
+    request = pending
+    busy = true
+    scope.launch {
+      val ok = send(pending)
+      busy = false
+      if (ok) {
+        dismiss()
+        val destination = ThreadRef(ref.environmentId, pending.target)
+        if (question != null) start(destination, question) else open(destination)
+      }
+    }
+  }
+  val error = when {
+    !available -> "Unavailable right now. Try again when the thread is ready."
+    !busy && request != null -> "Couldn’t confirm the fork. Try again."
+    else -> null
+  }
+  if (side) SideChatSheet(close, { fork(ForkPoint.Latest, it) }, busy, available, error)
+  else ForkThreadSheet(ForkPoint.Latest, title, close, busy, available, error) { fork(it, null) }
+}
+
+@Composable
+internal fun InitialMessage(question: String, consumed: () -> Unit, enqueue: suspend () -> OperationId?) {
+  var retry by remember(question) { mutableStateOf(false) }
+  LaunchedEffect(question, retry) {
+    if (!retry) {
+      if (enqueue() != null) consumed() else retry = true
+    }
+  }
+  if (retry) {
+    Txt(question, Fast.type.body, Fast.colors.foreground, maxLines = 3)
+    FastButton("Couldn’t send. Retry", ButtonTone.Secondary, { retry = false })
   }
 }
 

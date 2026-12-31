@@ -19039,7 +19039,6 @@ PLdev/deepu/fast/core/facts/FactsFeed$infoOf$1;-><init>(Ldev/deepu/fast/core/fac
 PLdev/deepu/fast/core/facts/FactsFeed$persist$1;-><init>(Ldev/deepu/fast/core/facts/FactsFeed;Lkotlin/coroutines/Continuation;)V
 PLdev/deepu/fast/core/facts/FactsFeed$storedConfig$1;-><init>(Ldev/deepu/fast/core/facts/FactsFeed;Lkotlin/coroutines/Continuation;)V
 PLdev/deepu/fast/core/facts/FactsFeed$take$1;-><init>(Ldev/deepu/fast/core/facts/FactsFeed;Lkotlin/coroutines/Continuation;)V
-PLdev/deepu/fast/core/facts/HostAbilities;-><init>(ZZZZZZZ)V
 PLdev/deepu/fast/core/facts/HostAbilities;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/facts/HostAbilities;->getAttachments()Z
 PLdev/deepu/fast/core/facts/HostFacts;->equals(Ljava/lang/Object;)Z
@@ -19159,7 +19158,6 @@ PLdev/deepu/fast/core/lane/wire/EndpointKind$Companion;-><init>()V
 PLdev/deepu/fast/core/lane/wire/EndpointKind$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 Ldev/deepu/fast/core/lane/wire/HostCapabilities;
 PLdev/deepu/fast/core/lane/wire/HostCapabilities;-><clinit>()V
-SPLdev/deepu/fast/core/lane/wire/HostCapabilities;-><init>(Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/lang/Boolean;)V
 PLdev/deepu/fast/core/lane/wire/HostCapabilities;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/lane/wire/HostCapabilities;->getAccessTokenRenewal()Ljava/lang/Boolean;
 PLdev/deepu/fast/core/lane/wire/HostCapabilities;->getAttachmentUploads()Ljava/lang/Boolean;
@@ -21062,8 +21060,6 @@ PLdev/deepu/fast/core/present/ThreadFamily;->getTakesMessages()Z
 PLdev/deepu/fast/core/present/ThreadFamily$Companion;-><init>()V
 PLdev/deepu/fast/core/present/ThreadFamily$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/present/ThreadFamily$Companion;->getNone()Ldev/deepu/fast/core/present/ThreadFamily;
-PLdev/deepu/fast/core/present/ThreadHeader;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/present/ThreadFamily;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/present/ThreadWorkspace;Ljava/lang/String;Ldev/deepu/fast/core/domain/RuntimeMode;ZLdev/deepu/fast/core/domain/ModelSelection;Ljava/lang/String;)V
-PLdev/deepu/fast/core/present/ThreadHeader;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/present/ThreadFamily;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/present/ThreadWorkspace;Ljava/lang/String;Ldev/deepu/fast/core/domain/RuntimeMode;ZLdev/deepu/fast/core/domain/ModelSelection;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/present/ThreadHeader;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/present/ThreadHeader;->getBranch()Ljava/lang/String;
 PLdev/deepu/fast/core/present/ThreadHeader;->getFamily()Ldev/deepu/fast/core/present/ThreadFamily;
@@ -21185,8 +21181,6 @@ SPLdev/deepu/fast/core/present/ThreadListSection;-><clinit>()V
 SPLdev/deepu/fast/core/present/ThreadListSection;-><init>(Ljava/lang/String;I)V
 SPLdev/deepu/fast/core/present/ThreadListSection;->getEntries()Lkotlin/enums/EnumEntries;
 SPLdev/deepu/fast/core/present/ThreadListSection;->values()[Ldev/deepu/fast/core/present/ThreadListSection;
-PLdev/deepu/fast/core/present/ThreadModel;-><init>(JLdev/deepu/fast/core/present/ThreadStatus;Ldev/deepu/fast/core/present/ThreadHeader;Ljava/util/List;Ldev/deepu/fast/core/present/OlderHistory;Ldev/deepu/fast/core/present/StopControl;Ljava/util/List;Ljava/util/List;Ldev/deepu/fast/core/present/ComposerModel;Ljava/util/List;Ldev/deepu/fast/core/present/QueueModel;Ldev/deepu/fast/core/present/SetupModel;Ljava/lang/Object;Ldev/deepu/fast/core/present/VisitProof;Ldev/deepu/fast/core/engine/SessionIdentity;)V
-PLdev/deepu/fast/core/present/ThreadModel;-><init>(JLdev/deepu/fast/core/present/ThreadStatus;Ldev/deepu/fast/core/present/ThreadHeader;Ljava/util/List;Ldev/deepu/fast/core/present/OlderHistory;Ldev/deepu/fast/core/present/StopControl;Ljava/util/List;Ljava/util/List;Ldev/deepu/fast/core/present/ComposerModel;Ljava/util/List;Ldev/deepu/fast/core/present/QueueModel;Ldev/deepu/fast/core/present/SetupModel;Ljava/lang/Object;Ldev/deepu/fast/core/present/VisitProof;Ldev/deepu/fast/core/engine/SessionIdentity;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/present/ThreadModel;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/present/ThreadModel;->getComposer()Ldev/deepu/fast/core/present/ComposerModel;
 PLdev/deepu/fast/core/present/ThreadModel;->getConfirmedSession()Ldev/deepu/fast/core/engine/SessionIdentity;
@@ -21343,15 +21337,12 @@ PLdev/deepu/fast/core/present/derive/FeedDeriver;->$r8$lambda$ViArNuq2wHHQrZIm8x
 PLdev/deepu/fast/core/present/derive/FeedDeriver;-><clinit>()V
 PLdev/deepu/fast/core/present/derive/FeedDeriver;-><init>()V
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->boundsFor-a15caVo(Ljava/util/List;Ljava/lang/String;)[I
-PLdev/deepu/fast/core/present/derive/FeedDeriver;->derive$lambda$2(Lkotlin/jvm/internal/Ref$ObjectRef;Ljava/util/List;Ljava/util/List;)Ljava/util/Map;
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->derive(Ldev/deepu/fast/core/domain/ThreadState;)Ljava/util/List;
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->extendBounds(Ljava/util/List;)Z
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->hashMapBytes(IZ)J
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->heapBytes$core()J
-PLdev/deepu/fast/core/present/derive/FeedDeriver;->latestRunOf$lambda$7(Lkotlin/jvm/internal/Ref$ObjectRef;Ldev/deepu/fast/core/domain/Run;)Lkotlin/Unit;
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->latestRunOf(Ldev/deepu/fast/core/domain/ThreadState;)Ldev/deepu/fast/core/domain/Run;
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->rederive(Ldev/deepu/fast/core/domain/RecordMap;Ljava/util/List;IILdev/deepu/fast/core/present/derive/SegmentContext;Ldev/deepu/fast/core/present/derive/Segment;Lkotlin/jvm/functions/Function0;)Ldev/deepu/fast/core/present/derive/Segment;
-PLdev/deepu/fast/core/present/derive/FeedDeriver;->refresh$lambda$6(Ldev/deepu/fast/core/present/derive/FeedDeriver;Lkotlin/jvm/internal/Ref$BooleanRef;ILjava/util/ArrayList;Ldev/deepu/fast/core/domain/ThreadState;Ljava/lang/String;)Lkotlin/Unit;
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->refresh(Ldev/deepu/fast/core/domain/ThreadState;Ljava/util/ArrayList;I)Z
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->sameRange(Ljava/util/List;Ljava/util/List;II)Z
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->sameShape$default(Ldev/deepu/fast/core/present/derive/FeedDeriver;Ljava/util/List;Ljava/util/List;IILjava/lang/Object;)Z

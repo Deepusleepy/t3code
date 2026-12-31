@@ -33,6 +33,7 @@ class ThreadModel internal constructor(
   internal val owner: Any,
   internal val proof: VisitProof?,
   val confirmedSession: dev.deepu.fast.core.engine.SessionIdentity? = null,
+  val pendingSecret: dev.deepu.fast.core.sidechat.SecretRequest? = null,
 ) {
   override fun equals(other: Any?): Boolean = other is ThreadModel && other.revision == revision
 
@@ -60,6 +61,7 @@ data class ThreadHeader(
   val plan: Boolean = false,
   val selection: dev.deepu.fast.core.domain.ModelSelection? = null,
   val activeProviderThreadId: String? = null,
+  val sideChatReady: Boolean = false,
 ) {
   /** Whether this device has read the thread at all, which one with no messages has too. */
   val isLoaded: Boolean
@@ -105,7 +107,7 @@ data class StopControl internal constructor(
 
 enum class RunningKind { Command, Watch, Subagent, Task }
 
-data class RunningWork(val key: String, val kind: RunningKind, val label: String?, val startedAtEpochMs: Long?, val thread: ThreadId?, val needsUser: Boolean)
+data class RunningWork(val key: String, val kind: RunningKind, val label: String?, val startedAtEpochMs: Long?, val thread: ThreadId?, val needsUser: Boolean, val nativeItemId: String? = null)
 
 /**
  * The workspace the host prepares for [run] before its agent starts. [worktree] is false when the host checks the project's own

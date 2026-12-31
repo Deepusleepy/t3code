@@ -40,6 +40,7 @@ import androidx.core.app.ActivityOptionsCompat
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.composerField
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ThreadId
@@ -320,6 +321,28 @@ class SpeechUiTest {
   private val result = CompletableDeferred<String>()
   private val draft = TextFieldState("A word here", TextRange(2, 6))
   private var fail = false
+
+  @Test fun dictationFollowsTheVisibleQueuedEditAndThenTheMainDraft() {
+    val queued = TextFieldState("Queued")
+    var editing by mutableStateOf<TextFieldState?>(queued)
+    val input = DictationInput { _, stop, _ -> stop.await(); "words" }
+    compose.setContent {
+      FastThemeProvider {
+        val field = composerField(draft, editing)
+        DictationBar(thread.value, SpeechSettings(true), hosts, rememberDictationController(thread.value, field, input))
+      }
+    }
+    click("Dictate")
+    click("Stop")
+    compose.runOnIdle {
+      assertEquals("Queued words", queued.text.toString())
+      assertEquals("A word here", draft.text.toString())
+      editing = null
+    }
+    click("Dictate")
+    click("Stop")
+    compose.runOnIdle { assertEquals("A words here", draft.text.toString()) }
+  }
 
   @Test fun stopRetryAndCancelOnlyInsertAcceptedResults() {
     fail = true

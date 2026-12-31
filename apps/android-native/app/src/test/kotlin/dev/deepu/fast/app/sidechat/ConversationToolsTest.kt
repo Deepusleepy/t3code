@@ -24,6 +24,10 @@ import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.*
 import dev.deepu.fast.core.domain.Visibility
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.*
+import dev.deepu.fast.app.commands.Suggestions
+import kotlinx.coroutines.CompletableDeferred
 import dev.deepu.fast.core.sidechat.*
 import java.io.File
 import kotlin.test.*
@@ -172,6 +176,96 @@ class ConversationToolsTest {
     assertEquals("decline", action)
   }
 
+  @Test fun failedForkKeepsTheQuestionAndRetriesTheSameRequestAcrossReconnect() {
+    val sent = mutableListOf<ThreadFork>()
+    var available by mutableStateOf(true)
+    var dismissed by mutableStateOf(false)
+    var started: Pair<ThreadRef, String>? = null
+    compose.setContent {
+      FastThemeProvider {
+        if (!dismissed) ForkSheet(parent, "Main", true, available, { dismissed = true },
+          { sent.add(it); sent.size == 2 }, { fail() }, { ref, question -> started = ref to question })
+      }
+    }
+    compose.onNodeWithContentDescription("Side question").performTextInput("Why?")
+    compose.onNodeWithText("Start side chat").performClick()
+    compose.onNodeWithText("Couldn’t confirm the fork. Try again.").assertExists()
+    assertNull(started)
+    compose.runOnIdle { available = false }
+    compose.onNodeWithText("Start side chat").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Side question").assertTextEquals("Why?")
+    compose.runOnIdle { available = true }
+    compose.onNodeWithText("Start side chat").performClick()
+    compose.waitForIdle()
+    assertSame(sent.first(), sent.last())
+    assertEquals(ThreadRef(parent.environmentId, sent.first().target) to "Why?", started)
+    assertTrue(dismissed)
+  }
+
+  @Test fun initialQuestionIsConsumedOnlyAfterRetryEnqueuesIt() {
+    var attempts = 0
+    var consumed = 0
+    compose.setContent {
+      FastThemeProvider {
+        InitialMessage("Why?", { consumed++ }) { if (++attempts == 1) null else OperationId("sent") }
+      }
+    }
+    compose.onNodeWithText("Why?").assertExists()
+    assertEquals(0, consumed)
+    compose.onNodeWithText("Couldn’t send. Retry").performClick()
+    compose.waitForIdle()
+    assertEquals(2, attempts)
+    assertEquals(1, consumed)
+  }
+
+  @Test fun onlyConnectedReadyMainThreadsOfferSideCommands() {
+    val ready = ThreadHeader("Main", null, null, null, workspace = ThreadWorkspace.Checkout, sideChatReady = true)
+    assertTrue(ready.canStartSideChat(true, true))
+    assertFalse(ready.canStartSideChat(false, true))
+    assertFalse(ready.canStartSideChat(true, false))
+    assertFalse(ready.copy(sideChatReady = false).canStartSideChat(true, true))
+    for (workspace in listOf(ThreadWorkspace.WorktreeMissing, ThreadWorkspace.WorktreeComing)) {
+      assertFalse(ready.copy(workspace = workspace).canStartSideChat(true, true))
+    }
+    for (kind in ChildKind.entries) {
+      val family = ThreadFamily(ParentLink(parent, "Main", kind), emptyList())
+      assertFalse(ready.copy(family = family).canStartSideChat(true, true))
+    }
+    var connected by mutableStateOf(false)
+    val field = TextFieldState("/")
+    compose.setContent {
+      FastThemeProvider {
+        val side: (() -> Unit)? = if (ready.canStartSideChat(connected, true)) ({}) else null
+        Column {
+          SideChatsRow(Conversation(parent, listOf(chat)), side, {})
+          Suggestions(field, { null }, {}, side)
+        }
+      }
+    }
+    compose.onNodeWithText(chat.title).assertExists()
+    for (label in listOf("Side chat", "/side", "/btw")) compose.onNodeWithText(label).assertDoesNotExist()
+    compose.runOnIdle { connected = true }
+    for (label in listOf("Side chat", "/side", "/btw")) compose.onNodeWithText(label).assertExists()
+  }
+
+  @Test fun declineWaitsForTransportAndAllowsRetryAfterFailure() {
+    val result = CompletableDeferred<Boolean>()
+    var attempts = 0
+    var dismissed = false
+    val transport = SecretTransport { _, _ -> if (++attempts == 1) check(result.await()) }
+    compose.setContent {
+      FastThemeProvider { SecretRequestSheet(parent.environmentId, request, transport) { dismissed = true } }
+    }
+    compose.onNodeWithText("Decline").performClick()
+    compose.onNodeWithText("Decline").assertIsNotEnabled()
+    assertFalse(dismissed)
+    compose.runOnIdle { result.complete(false) }
+    compose.onNodeWithText("Couldn’t send the answer. Try again.").assertExists()
+    compose.onNodeWithText("Decline").performClick()
+    compose.waitForIdle()
+    assertTrue(dismissed)
+  }
+
   @Test fun launchQuestionAndForkFromTheChosenReply() {
     var question by mutableStateOf<String?>(null)
     var chosen: ForkPoint? = null
@@ -248,7 +342,7 @@ class ConversationToolsTest {
         when (sheet) {
           "secret" -> SecretRequestSheet(parent.environmentId, request, { _, _ -> }) {}
           "side" -> SideChatSheet({}, {})
-          "fork" -> ForkThreadSheet(ForkPoint.Reply(run), reply.text, {}, {})
+          "fork" -> ForkThreadSheet(ForkPoint.Reply(run), reply.text, {}) {}
         }
       }
     }

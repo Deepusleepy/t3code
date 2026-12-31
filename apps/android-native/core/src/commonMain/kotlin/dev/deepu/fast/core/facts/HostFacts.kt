@@ -104,6 +104,8 @@ data class HostAbilities(
   val renewableSessions: Boolean,
   val commandOutputStreaming: Boolean,
   val shellOlderSettled: Boolean = false,
+  val sideChats: Boolean = false,
+  val voiceTranscription: Boolean = false,
 )
 
 internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Project>?, live: Boolean, session: SessionIdentity? = null, demand: UsageConfig? = null): HostFacts {
@@ -157,6 +159,8 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
         renewableSessions = capabilities.accessTokenRenewal == true,
         commandOutputStreaming = capabilities.commandOutputStreaming == true,
         shellOlderSettled = capabilities.shellOlderSettled == true,
+        sideChats = capabilities.sideChats == true,
+        voiceTranscription = capabilities.voiceTranscription == true,
       ),
     homeDirectory = homeDirectory,
     scratchRoot = scratchWorkspaceRoot,

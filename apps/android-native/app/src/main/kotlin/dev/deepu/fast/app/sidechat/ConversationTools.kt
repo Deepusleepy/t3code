@@ -25,10 +25,10 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun SideChatsRow(state: Conversation, onNew: () -> Unit, onSelect: (ThreadId?) -> Unit, modifier: Modifier = Modifier) {
+fun SideChatsRow(state: Conversation, onNew: (() -> Unit)?, onSelect: (ThreadId?) -> Unit, modifier: Modifier = Modifier) {
   Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     val chip = Modifier.widthIn(max = 252.dp)
-    ToolChip("Side chat", Glyphs.Plus, onNew, chip, enabled = state.pending == null)
+    if (onNew != null) ToolChip("Side chat", Glyphs.Plus, onNew, chip, enabled = state.pending == null)
     if (state.open != null) ToolChip("Main chat", Glyphs.ArrowBackUp, { onSelect(null) }, chip)
     for (chat in state.chats) {
       key(chat.id) {
@@ -47,12 +47,13 @@ fun SideChatsRow(state: Conversation, onNew: () -> Unit, onSelect: (ThreadId?) -
 }
 
 @Composable
-fun SideChatSheet(onDismiss: () -> Unit, onStart: (String) -> Unit) {
+fun SideChatSheet(onDismiss: () -> Unit, onStart: (String) -> Unit, busy: Boolean = false, available: Boolean = true, error: String? = null) {
   var question by remember { mutableStateOf("") }
   FastSheet(true, onDismiss) {
     SheetContent("New side chat", "Ask about the latest stable reply while the main chat keeps running.") {
       BasicTextField(
         value = question,
+        readOnly = busy,
         onValueChange = { if (it.length <= CommandWire.MAX_TEXT_CHARS) question = it },
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Side question" }
           .background(Fast.colors.secondary, Fast.radius.fieldShape)
@@ -66,13 +67,14 @@ fun SideChatSheet(onDismiss: () -> Unit, onStart: (String) -> Unit) {
           field()
         },
       )
-      SheetActions("Cancel", onDismiss, "Start side chat", question.isNotBlank()) { onStart(question.trim()) }
+      if (error != null) Txt(error, Fast.type.footnote, Fast.colors.dangerForeground)
+      SheetActions("Cancel", onDismiss, "Start side chat", available && !busy && question.isNotBlank(), !busy) { onStart(question.trim()) }
     }
   }
 }
 
 @Composable
-fun ForkThreadSheet(point: ForkPoint, preview: String, onDismiss: () -> Unit, onFork: (ForkPoint) -> Unit) {
+fun ForkThreadSheet(point: ForkPoint, preview: String, onDismiss: () -> Unit, busy: Boolean = false, available: Boolean = true, error: String? = null, onFork: (ForkPoint) -> Unit) {
   val from = when (point) {
     ForkPoint.Latest -> "the latest stable reply"
     is ForkPoint.Reply -> "this reply"
@@ -84,7 +86,8 @@ fun ForkThreadSheet(point: ForkPoint, preview: String, onDismiss: () -> Unit, on
         Txt(preview, Fast.type.body, Fast.colors.foreground,
           Modifier.fillMaxWidth().background(Fast.colors.secondary, Fast.radius.fieldShape).padding(14.dp), maxLines = 4)
       }
-      SheetActions("Cancel", onDismiss, "Fork thread") { onFork(point) }
+      if (error != null) Txt(error, Fast.type.footnote, Fast.colors.dangerForeground)
+      SheetActions("Cancel", onDismiss, "Fork thread", available && !busy, !busy) { onFork(point) }
     }
   }
 }
@@ -162,9 +165,9 @@ internal fun SheetContent(title: String, detail: String, content: @Composable Co
 }
 
 @Composable
-internal fun SheetActions(cancel: String, onCancel: () -> Unit, action: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun SheetActions(cancel: String, onCancel: () -> Unit, action: String, enabled: Boolean = true, cancelEnabled: Boolean = true, onClick: () -> Unit) {
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    FastButton(cancel, ButtonTone.Secondary, onCancel, Modifier.weight(1f))
+    FastButton(cancel, ButtonTone.Secondary, onCancel, Modifier.weight(1f), enabled = cancelEnabled)
     FastButton(action, ButtonTone.Primary, onClick, Modifier.weight(1.35f), enabled = enabled)
   }
 }

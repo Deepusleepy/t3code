@@ -81,7 +81,7 @@ class FastApp : Application() {
       val prefs = AppPreferences(applicationContext)
       preferences.value = prefs
       firstFrame.await()
-      dev.deepu.fast.app.widget.WidgetSnapshotStore.observeAfterFirstFrame(this@FastApp)
+      dev.deepu.fast.app.widget.WidgetSnapshotStore.observeAfterFirstFrame(this@FastApp, io)
       AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.notifications.mode)
     }
     if (BuildConfig.DEFAULT_CLIENT == "real") {

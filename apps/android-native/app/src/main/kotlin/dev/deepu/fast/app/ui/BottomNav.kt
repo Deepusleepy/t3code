@@ -174,18 +174,20 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Mo
 
 @Composable
 internal fun BottomNav(layout: TabLayout, tab: RootTab, badge: Int, shrink: BarShrink, select: (RootTab) -> Unit, settings: () -> Unit) {
-  val tabs = layout.visible.map { destination ->
-    val glyph = when (destination) {
-      TabDestination.Chats -> Glyphs.Message
-      TabDestination.Inbox -> Glyphs.Inbox
-      TabDestination.Pulls -> Glyphs.PullRequest
-      TabDestination.Usage -> Glyphs.Usage
-      TabDestination.Settings -> Glyphs.Settings
-      TabDestination.Issues -> Glyphs.AlertCircle
-      TabDestination.Schedules -> Glyphs.Clock
-    }
-    NavTab(destination.name, glyph, if (destination == TabDestination.Inbox) badge else 0) {
-      if (destination == TabDestination.Settings) settings() else select(RootTab.valueOf(destination.name))
+  val tabs = remember(layout, badge, select, settings) {
+    layout.visible.map { destination ->
+      val glyph = when (destination) {
+        TabDestination.Chats -> Glyphs.Message
+        TabDestination.Inbox -> Glyphs.Inbox
+        TabDestination.Pulls -> Glyphs.PullRequest
+        TabDestination.Usage -> Glyphs.Usage
+        TabDestination.Settings -> Glyphs.Settings
+        TabDestination.Issues -> Glyphs.AlertCircle
+        TabDestination.Schedules -> Glyphs.Clock
+      }
+      NavTab(destination.name, glyph, if (destination == TabDestination.Inbox) badge else 0) {
+        if (destination == TabDestination.Settings) settings() else select(RootTab.valueOf(destination.name))
+      }
     }
   }
   BottomNav(tabs, layout.visible.indexOfFirst { it.id == tab.key }, shrink)

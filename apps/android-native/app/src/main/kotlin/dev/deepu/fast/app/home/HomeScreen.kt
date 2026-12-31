@@ -199,10 +199,10 @@ internal fun HomeScreen(
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val settledExpanded = ThreadListSection.Settled.name in shelves.value
-  var palette by remember { mutableStateOf(false) }
-  var handoff by remember { mutableStateOf<ThreadRef?>(null) }
-  var grouping by remember { mutableStateOf<ThreadRef?>(null) }
-  var managing by remember { mutableStateOf<GroupTarget?>(null) }
+  var palette by remember(shown) { mutableStateOf(false) }
+  var handoff by remember(shown) { mutableStateOf<ThreadRef?>(null) }
+  var grouping by remember(shown) { mutableStateOf<ThreadRef?>(null) }
+  var managing by remember(shown) { mutableStateOf<GroupTarget?>(null) }
   val secondary = tab != RootTab.Chats && !inbox
   val showChats = shown && tab == RootTab.Chats && !search.open
   if (showChats || shown && inbox) ReportScroll(core, if (inbox) inboxList else listState)
@@ -261,9 +261,9 @@ internal fun HomeScreen(
                       if (pull.url.startsWith("https://")) runCatching { uri.openUri(pull.url) }
                     }, openThread, content)
                   }
-                  RootTab.Schedules -> Box(content) {
+                  RootTab.Schedules -> {
                     val scope = rememberCoroutineScope()
-                    ScheduledTasksScreen(remember(core) { core.schedules(scope) })
+                    ScheduledTasksScreen(remember(core) { core.schedules(scope) }, modifier = content)
                   }
                   else -> Unit
                 }
