@@ -89,7 +89,10 @@ class HomeOrganizationTest {
       assertTrue(home.folder().collapsed)
     }
 
-    val windows = all.next(projects = listOf(api, web))
+    val windows = all.next(projects = listOf(api.copy(relativeFolder = "packages/api"), web))
+    val restored = windows.next(options = collapsed)
+    assertEquals(setOf(api.ref), restored.selectedScope?.members)
+    assertTrue(restored.folder().collapsed)
     val first = windows.picker.single { api.ref in it.members }.key
     val expanded = windows.next(options = options.copy(selectedProjectKey = first, showAllFolderKeys = setOf(first)))
     val loaded = expanded.next(projects = projects)
@@ -99,11 +102,16 @@ class HomeOrganizationTest {
     assertTrue(loaded.folder().canShowLess)
 
     val lower = cloud.copy(canonicalKey = upper.canonicalKey, relativeFolder = "packages/api")
-    val siblings = all.next(projects = projects + lower)
-    val exact = siblings.picker.single { api.ref in it.members }.key
-    val narrowed = siblings.next(options = options.copy(selectedProjectKey = exact, environmentId = api.ref.environmentId))
+    val siblings = selected.next(projects = projects + lower)
+    assertEquals(setOf(upper.ref, api.ref), siblings.selectedScope?.members)
+    assertTrue(apiRows.all(siblings::includes))
+    assertFalse(siblings.includes(row(lower, "cloud")))
+    assertTrue(siblings.folder().collapsed)
+    val narrowed = siblings.next(options = collapsed.copy(environmentId = api.ref.environmentId))
     assertEquals(setOf(api.ref), narrowed.selectedScope?.members)
     assertFalse(narrowed.includes(webRow))
+    val cloudOnly = siblings.next(options = collapsed.copy(environmentId = lower.ref.environmentId))
+    assertEquals(null, cloudOnly.selectedScope)
   }
 
   @Test

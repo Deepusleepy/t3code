@@ -106,12 +106,35 @@ fun logicalProjectScopes(
   disabledEnvironmentIds: Set<String> = emptySet(),
   environmentId: EnvironmentId? = null,
   folderSendTimes: Map<ThreadRef, Long> = emptyMap(),
+): List<LogicalProjectScope> =
+  ProjectCatalog(projects, mode).scopes(rows, disabledEnvironmentIds, environmentId, folderSendTimes)
+
+internal class ProjectCatalog(projects: List<ProjectCheckout>, val mode: ProjectGroupingMode) {
+  val registrations = projects.groupBy { it.physicalKey }
+  val checkouts = registrations.values.map { it.resolvedCheckout() }
+  val spellings = if (mode == ProjectGroupingMode.RepositoryPath) folderSpellings(checkouts) else emptyMap()
+
+  fun resolve(key: String): String {
+    if (spellings.isEmpty() || key.startsWith('\u0000')) return key
+    val separator = key.indexOf("::")
+    if (separator < 0) return key
+    val prefix = key.substring(0, separator + 2)
+    val folded = prefix + key.substring(prefix.length).lowercase()
+    return spellings[folded]?.singleOrNull()?.let { prefix + it } ?: key
+  }
+
+  fun resolve(keys: Set<String>): Set<String> =
+    if (spellings.isEmpty() || keys.isEmpty()) keys else keys.mapTo(HashSet(), ::resolve)
+}
+
+internal fun ProjectCatalog.scopes(
+  rows: List<ThreadListRow>,
+  disabledEnvironmentIds: Set<String>,
+  environmentId: EnvironmentId?,
+  folderSendTimes: Map<ThreadRef, Long>,
 ): List<LogicalProjectScope> {
   val groups = HashMap<String, ScopeBuilder>()
   val index = ProjectIndex<ScopeBuilder>()
-  val registrations = projects.groupBy { it.physicalKey }
-  val checkouts = registrations.values.map { it.resolvedCheckout() }
-  val spellings = if (mode == ProjectGroupingMode.RepositoryPath) posixFolders(checkouts) else emptyMap()
   for (project in checkouts) {
     val host = project.ref.environmentId
     if (host.value in disabledEnvironmentIds || environmentId != null && environmentId != host) continue
@@ -130,22 +153,24 @@ fun logicalProjectScopes(
   return groups.values.map { it.build() }.sortedWith(activityOrder)
 }
 
-private fun posixFolders(projects: List<ProjectCheckout>): Map<String, Set<String>> {
+private fun folderSpellings(projects: List<ProjectCheckout>): Map<String, Set<String>> {
   val spellings = HashMap<String, MutableSet<String>>()
+  val windows = HashMap<String, String>()
   for (project in projects) {
-    if (project.windows || project.isScratch || project.relativeFolder.isNullOrEmpty() || project.canonicalKey == null) continue
-    val folded = "${project.canonicalKey}::${project.relativeFolder.lowercase()}"
-    spellings.getOrPut(folded) { linkedSetOf() }.add(project.relativeFolder)
+    val path = project.relativeFolder
+    if (project.isScratch || path.isNullOrEmpty() || project.canonicalKey == null) continue
+    val folded = "${project.canonicalKey}::${path.lowercase()}"
+    if (project.windows) windows[folded] = minOf(path, windows[folded] ?: path)
+    else spellings.getOrPut(folded) { linkedSetOf() }.add(path)
   }
+  for ((key, path) in windows) spellings.getOrPut(key) { mutableSetOf(path) }
   return spellings
 }
 
 private fun ProjectCheckout.folderKey(mode: ProjectGroupingMode, spellings: Map<String, Set<String>>): String {
   val key = scopeKey(mode)
-  if (spellings.isEmpty() || isScratch || key == physicalKey || relativeFolder.isNullOrEmpty()) return key
-  val folded = "$canonicalKey::${relativeFolder.lowercase()}"
-  val matches = spellings[folded] ?: return folded
-  if (matches.size == 1) return folded
-  val path = if (!windows || relativeFolder in matches) relativeFolder else matches.min()
+  if (!windows) return key
+  val matches = spellings[key] ?: return key
+  val path = if (relativeFolder in matches) relativeFolder else matches.min()
   return "$canonicalKey::$path"
 }

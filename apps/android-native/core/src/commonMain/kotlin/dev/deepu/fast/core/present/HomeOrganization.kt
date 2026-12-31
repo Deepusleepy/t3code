@@ -49,16 +49,25 @@ class HomeOrganization(
   private val groups: Map<ThreadRef, NamedGroup> = emptyMap(),
   private val options: HomeOptions = HomeOptions(),
 ) {
-  val scopes = logicalProjectScopes(projects, list.rows, options.mode, options.disabledEnvironmentIds, options.environmentId, options.folderSendTimes)
-  val picker = buildList {
-    scopes.filterTo(this) { it.hasNonArchived && it.pinned }
-    scopes.filterTo(this) { it.hasNonArchived && !it.pinned }
-  }
-  val selectedScope = picker.firstOrNull { it.key == options.selectedProjectKey }
+  val scopes: List<LogicalProjectScope>
+  val picker: List<LogicalProjectScope>
+  val selectedScope: LogicalProjectScope?
+  private val collapsedKeys: Set<String>
+  private val showAllKeys: Set<String>
   private val index = ProjectIndex<LogicalProjectScope>()
   private val sections: List<List<HomeBlock>>
 
   init {
+    val catalog = ProjectCatalog(projects, options.mode)
+    scopes = catalog.scopes(list.rows, options.disabledEnvironmentIds, options.environmentId, options.folderSendTimes)
+    picker = buildList {
+      scopes.filterTo(this) { it.hasNonArchived && it.pinned }
+      scopes.filterTo(this) { it.hasNonArchived && !it.pinned }
+    }
+    val selectedKey = options.selectedProjectKey?.let(catalog::resolve)
+    selectedScope = picker.firstOrNull { it.key == selectedKey }
+    collapsedKeys = catalog.resolve(options.collapsedFolderKeys)
+    showAllKeys = catalog.resolve(options.showAllFolderKeys)
     for (scope in scopes) for (ref in scope.members) index[ref] = scope
     val named = NamedGroups(groups, options)
     val buckets = List(HomeSection.entries.size) { ArrayList<ThreadListRow>() }
@@ -131,9 +140,9 @@ class HomeOrganization(
   }
 
   private fun folder(scope: LogicalProjectScope, members: MutableList<ThreadListRow>): ProjectFolderBlock {
-    val collapsed = scope.key in options.collapsedFolderKeys
+    val collapsed = scope.key in collapsedKeys
     val limit = if (collapsed) 0 else PREVIEW_SIZE
-    val showAll = !collapsed && scope.key in options.showAllFolderKeys
+    val showAll = !collapsed && scope.key in showAllKeys
     val selected = options.selectedThread
     if (!collapsed) {
       if (showAll || members.size <= limit) members.sortWith { a, b -> compare(a, b, sendTime(a), sendTime(b)) }
