@@ -343,4 +343,133 @@ class HomeOrganizationTest {
     assertEquals(rows.toSet(), members.toSet())
     assertSame(home, home.next(model, projects, groups))
   }
+
+  @Test
+  fun twoClonesOnOneHostStayDistinctAfterRestoringTheGroupingAndChangingComputers() {
+    val left = mac.copy(workspacePath = "/one/app", relativeFolder = "src")
+    val right = left.copy(ref = left.ref.copy(projectId = ProjectId("second")), workspacePath = "/two/app")
+    val old = right.copy(ref = right.ref.copy(projectId = ProjectId("prior")), updatedAtMs = 50)
+    val web = right.copy(ref = right.ref.copy(projectId = ProjectId("web")), workspacePath = "/two/web", relativeFolder = "web")
+    val clones = listOf(left, right, old, web, msi)
+    val input = list(row(left, "one"), row(right, "two"), row(old, "old"), row(web, "web"))
+    val home = HomeOrganization(input, clones)
+    assertEquals(1, home.picker.size)
+    val saved = setOf("unrelated").withGroupingMode(ProjectGroupingMode.RepositoryPath)
+    assertEquals(3, home.next(options = HomeOptions(collapsedFolderKeys = saved)).picker.size)
+    val separate = saved.withGroupingMode(ProjectGroupingMode.Separate)
+    val options = HomeOptions(collapsedFolderKeys = separate, selectedProjectKey = right.scopeKey(ProjectGroupingMode.Separate))
+    val restored = home.next(options = options)
+    assertEquals(4, restored.picker.size)
+    assertEquals(setOf(right.ref, old.ref), restored.selectedScope?.members)
+    assertEquals(listOf("two", "old"), input.rows.filter(restored::includes).map { it.ref.threadId.value })
+    val single = restored.next(options = options.copy(environmentId = mac.ref.environmentId))
+    assertEquals(restored.selectedScope, single.selectedScope)
+    val away = single.next(options = options.copy(environmentId = msi.ref.environmentId))
+    assertEquals(null, away.selectedScope)
+    assertEquals(restored.selectedScope, away.next(options = options).selectedScope)
+    assertEquals(setOf("unrelated"), separate.withGroupingMode(ProjectGroupingMode.Repository))
+  }
+
+  @Test
+  fun disabledHostIsAbsentFromInboxBadgesHomeSearchAndUnloadedCounts() {
+    fun ask(project: ProjectCheckout): ThreadListRow {
+      val row = row(project, "same")
+      return row.copy(attention = Attention.Waiting(listOf(WaitingSignal(row.ref, null, Timestamp(1)))))
+    }
+    val shown = ask(mac)
+    val hidden = ask(msi)
+    val result = row(msi, "result").copy(attention = Attention.Result(null, Timestamp(5), false))
+    val older = row(msi, "older", ThreadListSection.Settled)
+    val counts = mapOf(mac.ref.environmentId to mapOf("p" to 2), msi.ref.environmentId to mapOf("p" to 7))
+    val rows = listOf(shown, hidden, result)
+    val model = ThreadListModel(45, ThreadListSection.entries.map { section -> rows.filter { it.section == section } },
+      SettledShelf(10, false, false, counts, listOf(older)), rows.sortedWith(attentionOrder))
+    val home = HomeOrganization(model, projects, options = HomeOptions(disabledEnvironmentIds = setOf("msi")))
+    val inbox = home.visibleList
+    assertEquals(listOf(shown), inbox.attention)
+    assertEquals(listOf(shown), inbox.waiting)
+    assertEquals(1, inbox.badge)
+    assertEquals(listOf(ThreadBlock(shown)), home.section(HomeSection.NeedsYou))
+    assertEquals(listOf(shown), inbox.searchableRows)
+    assertEquals(2, inbox.shelf.total)
+    assertEquals(0, inbox.shelf.remaining(msi.ref.environmentId, null))
+    assertFalse(home.includes(msi.ref.environmentId))
+    assertSame(model, home.next(options = HomeOptions()).visibleList)
+    assertEquals(2, model.badge)
+  }
+
+  @Test
+  fun observedMoveChainSurvivesAnArchivedOrDeletedDestinationAndStaleMiddleCopy() {
+    val source = row(mac, "same")
+    val middle = row(msi, "same").copy(movedFrom = source.ref)
+    val last = row(cloud, "same").copy(movedFrom = middle.ref)
+    val home = HomeOrganization(list(source, middle, last), projects)
+    assertEquals(listOf(last), home.visibleList.rows)
+    val gone = home.next(list = list(source, middle.copy(movedFrom = null)))
+    assertTrue(gone.visibleList.searchableRows.isEmpty())
+    assertTrue(gone.section(HomeSection.Active).isEmpty())
+    assertFalse(gone.visibility.includes(source.ref))
+    val disabled = gone.next(options = HomeOptions(disabledEnvironmentIds = setOf("cloud")))
+    assertEquals(listOf(middle.copy(movedFrom = null)), disabled.visibleList.rows)
+    assertEquals(listOf(last), gone.next(list = list(source, middle, last)).visibleList.rows)
+  }
+
+  @Test
+  fun departedLinksBridgeOlderHostsOnlyWhenTheDestinationIsKnown() {
+    val a = row(mac, "a")
+    val b = row(msi, "b").copy(movedFrom = a.ref)
+    val c = row(cloud, "c")
+    val d = row(checkout("other", "repo"), "d")
+    val links = mapOf(b.ref to c.ref, c.ref to d.ref)
+    val input = list(a, b, c)
+    val offline = HomeOrganization(input, projects, options = HomeOptions(moves = ThreadMoves(links)))
+    assertEquals(listOf(c), offline.visibleList.rows)
+    val removed = HomeOptions(moves = ThreadMoves(links, setOf(d.ref)))
+    assertTrue(offline.next(options = removed).visibleList.rows.isEmpty())
+    assertEquals(listOf(c), offline.next(options = removed.copy(disabledEnvironmentIds = setOf("other"))).visibleList.rows)
+  }
+
+  @Test
+  fun workingGraceDoesNotRestartOrDelayAnActionFailureOrStaleCompletion() {
+    val work = row(mac, "run", ThreadListSection.Working)
+    val done = work.copy(section = ThreadListSection.Active, status = RowStatus.Done, completedAtEpochMs = 99000)
+    val home = HomeOrganization(list(work), projects)
+    val grace = home.next(list = list(done), nowMs = 100000)
+    assertEquals(102000L, grace.nextReturnAtMs)
+    assertEquals(listOf(ThreadBlock(done)), grace.section(HomeSection.Working))
+    val refreshed = grace.next(list = list(done.copy(title = "renamed")), nowMs = 101500)
+    assertEquals(102000L, refreshed.nextReturnAtMs)
+    assertEquals(1, refreshed.next(nowMs = 102000).section(HomeSection.Active).size)
+    assertEquals(null, grace.next(list = list(work), nowMs = 101000).nextReturnAtMs)
+    for (row in listOf(done.copy(failed = true), done.copy(completedAtEpochMs = 40000), done.copy(activeOrderKey = "m"),
+      done.copy(section = ThreadListSection.Pinned), done.copy(attention = Attention.Waiting(listOf(WaitingSignal(done.ref, null, Timestamp(5))))))) {
+      assertEquals(null, home.next(list = list(row), nowMs = 100000).nextReturnAtMs)
+    }
+  }
+
+  @Test
+  fun keylessGroupPinsStayAtTheirOldestMembersPlaceAfterOrderedPins() {
+    val ordered = row(mac, "ordered", ThreadListSection.Pinned).copy(pinOrderKey = "z")
+    val first = row(mac, "first", ThreadListSection.Pinned).copy(createdAtEpochMs = 10)
+    val last = row(msi, "last", ThreadListSection.Pinned).copy(createdAtEpochMs = 50)
+    val single = row(cloud, "single", ThreadListSection.Pinned).copy(createdAtEpochMs = 30)
+    val home = HomeOrganization(list(ordered, last, single, first), projects, mapOf(first.ref to release, last.ref to release))
+    val blocks = home.section(HomeSection.Pinned)
+    assertEquals(listOf(ThreadBlock(ordered), ThreadBlock(single)), blocks.take(2))
+    assertEquals(listOf(first, last), (blocks.last() as ThreadGroupBlock).members)
+  }
+
+  @Test
+  fun backgroundReturnUsesTheObservedTimeAndNeverTheGraceDeadline() {
+    val work = row(mac, "run", ThreadListSection.Working).copy(completedAtEpochMs = 10)
+    val finished = work.copy(section = ThreadListSection.Active, status = RowStatus.Idle)
+    val older = row(msi, "older").copy(returnedAtEpochMs = 90000)
+    val later = row(cloud, "later").copy(returnedAtEpochMs = 101000)
+    val before = HomeOrganization(list(older, work), projects)
+    val pending = before.next(list = list(older, finished), nowMs = 100000)
+    val after = pending.next(list = list(later, older, finished), nowMs = 102000)
+    assertEquals(listOf(later, finished, older).map(::ThreadBlock), after.section(HomeSection.Active))
+    assertEquals(null, after.nextReturnAtMs)
+    assertEquals(null, pending.next(list = list(finished.copy(activeOrderKey = "m")), nowMs = 100001).nextReturnAtMs)
+  }
 }

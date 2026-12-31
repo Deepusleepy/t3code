@@ -520,7 +520,7 @@ class SortThreadsTest {
     }
 
   private companion object {
-    const val TITLE = "Fix scroll jump"
+    const val TITLE = "Approval card layout"
     const val OTHER = "Keep drafts"
   }
 }

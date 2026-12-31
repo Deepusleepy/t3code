@@ -36,7 +36,10 @@ import androidx.compose.ui.semantics.selected
 import dev.deepu.fast.app.home.HomePrefs
 import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.core.present.HomeOrganization
+import dev.deepu.fast.core.present.LogicalProjectScope
+import dev.deepu.fast.core.present.ProjectGroupingMode
 import dev.deepu.fast.core.present.ProjectRef
+import dev.deepu.fast.core.present.withGroupingMode
 import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -59,6 +62,7 @@ import kotlinx.coroutines.withContext
 
 @Stable
 class HomeSearch(host: EnvironmentId? = null, project: String? = null) {
+  internal var homeScope: RecomposeScope? = null
   var computer by mutableStateOf(host)
   var projectKey by mutableStateOf(project)
 
@@ -89,7 +93,7 @@ fun rememberHomeSearch() = rememberSaveable(
     save = { listOf(it.computer?.value.orEmpty(), it.projectKey.orEmpty()) },
     restore = { HomeSearch(it[0].takeIf(String::isNotEmpty)?.let(::EnvironmentId), it[1].takeIf(String::isNotEmpty)) },
   ),
-) { HomeSearch() }
+) { HomeSearch() }.also { it.homeScope = currentRecomposeScope }
 
 @Composable
 fun FilterButton(search: HomeSearch) {
@@ -143,7 +147,7 @@ fun ActiveFilters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeO
   if (id == null && project == null) return
   Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     hosts.firstOrNull { it.id == id }?.let { Pill(it.label) { search.computer = null } }
-    if (project != null) Pill(home.selectedScope?.title ?: "Loading project") { search.projectKey = null }
+    if (project != null) Pill(home.selectedScope?.displayName(home.mode) ?: "Loading project") { search.projectKey = null }
   }
 }
 
@@ -157,8 +161,23 @@ private fun Pill(label: String, clear: () -> Unit) {
   }
 }
 
+internal fun LogicalProjectScope.displayName(mode: ProjectGroupingMode): String {
+  if (representative.isScratch) return title
+  val detail = when (mode) {
+    ProjectGroupingMode.Repository -> null
+    ProjectGroupingMode.RepositoryPath -> representative.relativeFolder
+    ProjectGroupingMode.Separate -> representative.workspacePath ?: representative.ref.projectId.value
+  }
+  return if (detail.isNullOrBlank() || detail == title) title else "$title · $detail"
+}
+
 @Composable
 internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeOrganization, prefs: HomePrefs) {
+  val deadline = home.nextReturnAtMs
+  if (deadline != null) LaunchedEffect(deadline) {
+    delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+    search.homeScope?.invalidate()
+  }
   FastSheet(search.filters, { search.filters = false }) {
     val folders = prefs.options.foldersMode
     Row(Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter), verticalAlignment = Alignment.CenterVertically) {
@@ -180,6 +199,30 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
         Option(host.label, search.computer == host.id) { search.computer = host.id }
       }
       item(key = "project-header", contentType = "project-header") {
+        DividerHeader("Group projects by")
+        Row(Modifier.fillMaxWidth().clip(Fast.radius.buttonShape).background(Fast.colors.groupedCard)) {
+          for (mode in ProjectGroupingMode.entries) {
+            val label = when (mode) {
+              ProjectGroupingMode.Repository -> "Repository"
+              ProjectGroupingMode.RepositoryPath -> "Subfolder"
+              ProjectGroupingMode.Separate -> "Checkout"
+            }
+            val checked = home.mode == mode
+            Box(
+              Modifier.weight(1f).clip(Fast.radius.buttonShape)
+                .background(if (checked) Fast.colors.primary else Fast.colors.groupedCard)
+                .semantics { selected = checked }.tap {
+                  if (!checked) {
+                    search.projectKey = null
+                    prefs.collapsed(prefs.options.collapsedFolderKeys.withGroupingMode(mode))
+                  }
+                }.heightIn(min = 48.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Txt(label, Fast.type.labelMedium, if (checked) Fast.colors.primaryForeground else Fast.colors.foreground, maxLines = 1)
+            }
+          }
+        }
         DividerHeader("Project")
         Option("All projects", search.projectKey == null) { search.projectKey = null }
       }
@@ -187,10 +230,11 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
         val computers = project.members.map { it.environmentId }.distinct()
         val single = computers.singleOrNull()
         val label = hosts.firstOrNull { it.id == single }?.label
+        val title = project.displayName(home.mode)
         val name = when {
-          computers.size > 1 -> "${project.title} · ${computers.size} computers"
-          search.computer == null && label != null -> "${project.title} · $label"
-          else -> project.title
+          computers.size > 1 -> "$title · ${computers.size} computers"
+          search.computer == null && label != null -> "$title · $label"
+          else -> title
         }
         Option(name, home.selectedScope?.key == project.key, project = project.title) {
           if (hosts.size == 1 && project.representative.canonicalKey == null) search.computer = single
@@ -268,14 +312,17 @@ fun SearchResults(
   val query = search.query.trim()
   val members = home.selectedScope?.members
   val theme = Fast.theme
-  val flow = remember(core, query, members, hosts) { core.projectSearch(query, hosts, members) }
+  val eligible = hosts.filter { home.includes(it.id) }
+  val flow = remember(core, query, members, eligible) { core.projectSearch(query, eligible, members) }
   val progress by key(flow) { flow.collectAsStateWithLifecycle(SearchProgress(pending = if (query.length >= 2) 1 else 0)) }
   val terms = remember(query) { SearchTerms(query) }
   val hits by key(flow) {
     produceState<List<SearchHit>?>(null, home, progress) {
       val pages = progress.pages
       value = withContext(Dispatchers.Default) {
-        terms.matches(SearchScope(), list.searchableRows.filter(home::includes), hosts.associate { it.id to it.label }, pages) { core.shell(it)?.value?.state }
+        terms.matches(SearchScope(), list.searchableRows.filter(home::includes), eligible.associate { it.id to it.label }, pages) {
+          core.shell(it)?.value?.state
+        }.filter { home.visibility.includes(it.ref) }
       }
     }
   }

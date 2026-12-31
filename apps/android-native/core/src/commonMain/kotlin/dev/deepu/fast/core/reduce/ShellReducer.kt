@@ -6,6 +6,7 @@ import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
+import dev.deepu.fast.core.domain.ThreadSummary
 
 sealed interface ShellReduction {
   data class Applied(val state: ShellState) : ShellReduction
@@ -26,7 +27,7 @@ object ShellReducer {
   fun reduce(state: ShellState?, value: ShellStreamValue): ShellReduction =
     when (value) {
       is ShellStreamValue.Snapshot ->
-        ShellReduction.Applied(ShellState(retainIdentities(state, value.projects), value.threads, value.olderSettled, emptyMap(), value.sequence))
+        ShellReduction.Applied(ShellState(retainIdentities(state, value.projects), retainMoves(state, value.threads), value.olderSettled, emptyMap(), value.sequence))
       is ShellStreamValue.IdentityRefresh -> if (state == null) ShellReduction.Unchanged else refreshIdentities(state, value)
       is ShellStreamValue.Synchronized -> ShellReduction.Unchanged
       ShellStreamValue.SnapshotRequired -> ShellReduction.SnapshotRequired
@@ -40,7 +41,7 @@ object ShellReducer {
       is ShellStreamValue.ThreadUpdated ->
         delta(state, value.sequence) {
           val id = value.thread.id.value
-          it.copy(threads = if (value.location == ShellLocation.Active) it.threads.put(id, value.thread) else it.threads.remove(id))
+          it.copy(threads = if (value.location == ShellLocation.Active) it.threads.put(id, retainMove(it.threads[id], value.thread)) else it.threads.remove(id))
         }
       is ShellStreamValue.ThreadRemoved -> delta(state, value.sequence) { it.copy(threads = it.threads.remove(value.threadId.value)) }
       is ShellStreamValue.ThreadPatched ->
@@ -48,7 +49,7 @@ object ShellReducer {
           val id = value.threadId.value
           if (value.location != ShellLocation.Active) return@delta it.copy(threads = it.threads.remove(id))
           val held = it.threads[id] ?: return ShellReduction.SnapshotRequired
-          it.copy(threads = it.threads.put(id, value.patch.applyTo(held)))
+          it.copy(threads = it.threads.put(id, retainMove(held, value.patch.applyTo(held))))
         }
     }
 
@@ -56,6 +57,21 @@ object ShellReducer {
     if (state == null) return ShellReduction.SnapshotRequired
     if (sequence <= state.cursor) return ShellReduction.Unchanged
     return ShellReduction.Applied(change(state).copy(cursor = sequence))
+  }
+
+  private fun retainMove(previous: ThreadSummary?, next: ThreadSummary): ThreadSummary {
+    if (next.movedFrom != null || previous?.movedFrom == null || previous.createdAt != next.createdAt) return next
+    return next.copy(movedFrom = previous.movedFrom)
+  }
+
+  private fun retainMoves(state: ShellState?, threads: RecordMap<ThreadSummary>): RecordMap<ThreadSummary> {
+    if (state == null) return threads
+    var out = threads
+    threads.forEach { thread ->
+      val kept = retainMove(state.threads[thread.id.value], thread)
+      if (kept !== thread) out = out.put(thread.id.value, kept)
+    }
+    return out
   }
 
   private fun retainIdentity(previous: Project?, next: Project): Project {

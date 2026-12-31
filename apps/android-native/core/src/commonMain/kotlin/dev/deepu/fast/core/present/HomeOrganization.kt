@@ -3,11 +3,28 @@ package dev.deepu.fast.core.present
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.Timestamp
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 
 private const val PREVIEW_SIZE = 6
+private const val RETURN_GRACE_MS = 2_000L
+private const val STALE_RETURN_MS = 60_000L
+private data class WorkingReturn(val deadline: Long, val observedAt: Long?, val orderKey: String?)
+
+private fun ThreadListRow.workingReturn(previous: ThreadListRow?, pending: WorkingReturn?, nowMs: Long): WorkingReturn? {
+  if (section != ThreadListSection.Active || failed || status != RowStatus.Idle && status != RowStatus.Done) return null
+  if (pending != null) return pending.takeIf { it.orderKey == activeOrderKey }
+  if (previous == null || previous.activeOrderKey != activeOrderKey) return null
+  val completed = completedAtEpochMs?.takeUnless { it == previous.completedAtEpochMs }
+  if (completed != null && completed <= nowMs - STALE_RETURN_MS) return null
+  return WorkingReturn(nowMs + RETURN_GRACE_MS, nowMs.takeIf { completed == null }, activeOrderKey)
+}
+
+@OptIn(ExperimentalTime::class)
+private fun now() = Clock.System.now().toEpochMilliseconds()
 
 internal fun ThreadListRow.folderSendTimeMs(times: Map<ThreadRef, Long>): Long =
-  times[ref]?.takeIf { it > Timestamp.MALFORMED } ?: updatedAtEpochMs
+  times[ref]?.takeIf { it > Timestamp.MALFORMED } ?: humanSendAtEpochMs ?: updatedAtEpochMs
 
 enum class HomeSection { NotConfirmed, Pinned, NeedsYou, Active, Working, Snoozed, Settled }
 
@@ -41,14 +58,31 @@ data class HomeOptions(
   val showAllFolderKeys: Set<String> = emptySet(),
   val selectedThread: ThreadRef? = null,
   val folderSendTimes: Map<ThreadRef, Long> = emptyMap(),
+  val moves: ThreadMoves = ThreadMoves(),
 )
 
-class HomeOrganization(
+class HomeOrganization private constructor(
   private val list: ThreadListModel,
   private val projects: List<ProjectCheckout>,
-  private val groups: Map<ThreadRef, NamedGroup> = emptyMap(),
-  private val options: HomeOptions = HomeOptions(),
+  private val groups: Map<ThreadRef, NamedGroup>,
+  private val options: HomeOptions,
+  previous: HomeOrganization?,
+  nowMs: Long,
 ) {
+  constructor(
+    list: ThreadListModel,
+    projects: List<ProjectCheckout>,
+    groups: Map<ThreadRef, NamedGroup> = emptyMap(),
+    options: HomeOptions = HomeOptions(),
+  ) : this(list, projects, groups, options, null, now())
+
+  val mode = options.groupingMode()
+  private val moves: ThreadMoves = (previous?.takeIf { it.options.moves == options.moves }?.moves ?: options.moves).observe(list)
+  val visibility = moves.visibility(list, options.disabledEnvironmentIds)
+  val visibleList = list.visible(visibility)
+  private val returns = mutableMapOf<ThreadRef, WorkingReturn>()
+  val nextReturnAtMs: Long?
+
   val scopes: List<LogicalProjectScope>
   val picker: List<LogicalProjectScope>
   val selectedScope: LogicalProjectScope?
@@ -58,8 +92,8 @@ class HomeOrganization(
   private val sections: List<List<HomeBlock>>
 
   init {
-    val catalog = ProjectCatalog(projects, options.mode)
-    scopes = catalog.scopes(list.rows, options.disabledEnvironmentIds, options.environmentId, options.folderSendTimes)
+    val catalog = ProjectCatalog(projects, mode)
+    scopes = catalog.scopes(visibleList.rows, options.disabledEnvironmentIds, options.environmentId, options.folderSendTimes)
     picker = buildList {
       scopes.filterTo(this) { it.hasNonArchived && it.pinned }
       scopes.filterTo(this) { it.hasNonArchived && !it.pinned }
@@ -71,8 +105,10 @@ class HomeOrganization(
     for (scope in scopes) for (ref in scope.members) index[ref] = scope
     val named = NamedGroups(groups, options)
     val buckets = List(HomeSection.entries.size) { ArrayList<ThreadListRow>() }
-    for (row in list.waiting) if (includes(row)) buckets[HomeSection.NeedsYou.ordinal].add(row)
-    for (row in list.rows) {
+    val working = previous?.visibleList?.section(ThreadListSection.Working).orEmpty()
+    val previousWork = if (working.isEmpty()) emptyMap() else working.associateBy { it.ref }
+    for (row in visibleList.waiting) if (includes(row)) buckets[HomeSection.NeedsYou.ordinal].add(row)
+    for (row in visibleList.rows) {
       if (!includes(row)) continue
       named.register(row)
       if (row.attention is Attention.Waiting) continue
@@ -83,8 +119,27 @@ class HomeOrganization(
         ThreadListSection.Snoozed -> HomeSection.Snoozed
         ThreadListSection.Settled -> HomeSection.Settled
       }
+      if (section == HomeSection.Active && !options.foldersMode && row.ref !in groups) {
+        val exit = row.workingReturn(previousWork[row.ref], previous?.returns?.get(row.ref), nowMs)
+        if (exit != null) {
+          if (exit.observedAt != null || exit.deadline > nowMs) returns[row.ref] = exit
+          if (exit.deadline > nowMs) {
+            buckets[HomeSection.Working.ordinal].add(row)
+            continue
+          }
+        }
+      }
       buckets[section.ordinal].add(row)
     }
+    nextReturnAtMs = returns.values.minOfOrNull { if (it.deadline > nowMs) it.deadline else Long.MAX_VALUE }?.takeUnless { it == Long.MAX_VALUE }
+    if (returns.values.any { it.observedAt != null && it.deadline <= nowMs }) buckets[HomeSection.Active.ordinal].sortWith(
+      compareByDescending<ThreadListRow> { maxOf(it.returnedAtEpochMs, returns[it.ref]?.observedAt ?: 0L) }
+        .thenBy { it.ref.threadId.value }.thenBy { it.ref.environmentId.value },
+    )
+    if (nextReturnAtMs != null) buckets[HomeSection.Working.ordinal].sortWith(
+      compareByDescending<ThreadListRow> { it.workingSendAtEpochMs }
+        .thenBy { it.ref.threadId.value }.thenBy { it.ref.environmentId.value },
+    )
     sections = HomeSection.entries.map { section ->
       val rows = buckets[section.ordinal]
       when {
@@ -103,9 +158,10 @@ class HomeOrganization(
   fun toggleFolderShowAll(key: String): Set<String> =
     showAllKeys[key]?.let { options.showAllFolderKeys - it } ?: (options.showAllFolderKeys + key)
 
+  fun includes(host: EnvironmentId) = visibility.includes(host) && (options.environmentId == null || options.environmentId == host)
+
   fun includes(row: ThreadListRow): Boolean {
-    val host = row.ref.environmentId
-    if (host.value in options.disabledEnvironmentIds || options.environmentId != null && options.environmentId != host) return false
+    if (!includes(row.ref.environmentId) || !visibility.includes(row.ref)) return false
     return selectedScope == null || index[row] === selectedScope || row.section == ThreadListSection.Unsent && row.projectId.value.isEmpty()
   }
 
@@ -114,9 +170,11 @@ class HomeOrganization(
     projects: List<ProjectCheckout> = this.projects,
     groups: Map<ThreadRef, NamedGroup> = this.groups,
     options: HomeOptions = this.options,
+    nowMs: Long = now(),
   ): HomeOrganization =
-    if (list === this.list && projects === this.projects && groups === this.groups && options == this.options) this
-    else HomeOrganization(list, projects, groups, options)
+    if (list === this.list && projects === this.projects && groups === this.groups && options == this.options &&
+      (nextReturnAtMs ?: Long.MAX_VALUE) > nowMs) this
+    else HomeOrganization(list, projects, groups, options, this, nowMs)
 
   private fun folders(rows: List<ThreadListRow>): List<HomeBlock> {
     val buckets = HashMap<String, MutableList<ThreadListRow>>()

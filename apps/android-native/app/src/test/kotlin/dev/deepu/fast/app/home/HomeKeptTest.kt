@@ -75,8 +75,8 @@ class HomeKeptTest {
   }
 
   private companion object {
-    const val OPENED = "Fix scroll jump"
-    const val RENAMED_FROM = "Retry failed sends"
-    const val RENAMED_TO = "Retry every failed send"
+    const val OPENED = "Cold start profile"
+    const val RENAMED_FROM = "Approval card layout"
+    const val RENAMED_TO = "Review approval cards"
   }
 }

@@ -57,8 +57,9 @@ internal class NamedGroups(
 
   fun blocks(section: HomeSection, rows: List<ThreadListRow>): List<HomeBlock> {
     if (rows.isEmpty()) return emptyList()
+    val ordered = if (section == HomeSection.Pinned && pins.isNotEmpty()) orderPins(rows) else rows
     val grouped = linkedMapOf<String, MutableList<ThreadListRow>>()
-    for (row in rows) {
+    for (row in ordered) {
       val group = byThread[row.ref] ?: continue
       grouped.getOrPut(group.groupId) { ArrayList() }.add(row)
     }
@@ -66,12 +67,32 @@ internal class NamedGroups(
     val groupsFirst = section == HomeSection.Active || section == HomeSection.Snoozed
     return buildList {
       if (groupsFirst) for (members in grouped.values) add(block(section, members))
-      for (row in rows) {
+      for (row in ordered) {
         val group = byThread[row.ref]
         if (group == null) add(ThreadBlock(row))
         else if (!groupsFirst) grouped.remove(group.groupId)?.let { add(block(section, it)) }
       }
     }
+  }
+
+  private fun orderPins(rows: List<ThreadListRow>): List<ThreadListRow> {
+    val oldest = mutableMapOf<String, Long>()
+    for (row in rows) {
+      val id = byThread[row.ref]?.groupId ?: continue
+      if (row.section == ThreadListSection.Pinned && row.pinOrderKey == null) {
+        oldest[id] = minOf(oldest[id] ?: Long.MAX_VALUE, row.createdAtEpochMs)
+      }
+    }
+    if (oldest.isEmpty()) return rows
+    return rows.sortedWith(
+      compareBy<ThreadListRow> { it.section != ThreadListSection.Pinned }
+        .thenBy { it.pinOrderKey == null }
+        .thenBy { it.pinOrderKey }
+        .thenByDescending { if (it.pinOrderKey == null) oldest[byThread[it.ref]?.groupId] ?: it.createdAtEpochMs else 0L }
+        .thenBy { if (it.pinOrderKey == null) it.createdAtEpochMs else 0L }
+        .thenBy { it.ref.threadId.value }
+        .thenBy { it.ref.environmentId.value },
+    )
   }
 
   private fun block(section: HomeSection, members: List<ThreadListRow>): ThreadGroupBlock {

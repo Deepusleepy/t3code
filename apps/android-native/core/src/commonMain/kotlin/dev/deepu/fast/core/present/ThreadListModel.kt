@@ -22,6 +22,16 @@ class ThreadListModel internal constructor(val revision: Long, private val secti
 
   fun rowOf(ref: ThreadRef): ThreadListRow? = sections.firstNotNullOfOrNull { rows -> rows.firstOrNull { it.ref == ref } }
 
+  fun visible(visibility: ThreadVisibility): ThreadListModel {
+    if (visibility.unrestricted) return this
+    val kept = sections.map { rows -> rows.filter { visibility.includes(it.ref) } }
+    val settled = kept[ThreadListSection.Settled.ordinal]
+    return ThreadListModel(
+      Revisions.next(), kept, shelf.visible(visibility, settled.size),
+      attention.filter { visibility.includes(it.ref) },
+    )
+  }
+
   override fun equals(other: Any?): Boolean = other is ThreadListModel && other.revision == revision
 
   override fun hashCode(): Int = revision.hashCode()
@@ -35,10 +45,71 @@ data class SettledShelf(
   private val unloaded: Map<EnvironmentId, Map<String, Int>> = emptyMap(),
   internal val beyondFrontier: List<ThreadListRow> = emptyList(),
 ) {
+  internal fun visible(visibility: ThreadVisibility, loaded: Int): SettledShelf {
+    val counts = unloaded.filterKeys(visibility::includes)
+    val beyond = beyondFrontier.filter { visibility.includes(it.ref) }
+    val pending = counts.values.sumOf { it.values.sum() }
+    return SettledShelf(loaded + beyond.size + pending, loading && pending > 0, failed && pending > 0, counts, beyond)
+  }
+
   fun remaining(host: EnvironmentId, project: ProjectId?): Int {
     val counts = unloaded[host].orEmpty()
     val missing = if (project == null) counts.values.sum() else counts[project.value] ?: 0
     return missing + beyondFrontier.count { it.ref.environmentId == host && (project == null || it.projectId == project) && it.attention !is Attention.Waiting }
+  }
+}
+
+class ThreadVisibility(
+  val disabledEnvironmentIds: Set<String> = emptySet(),
+  val hiddenCopies: Set<ThreadRef> = emptySet(),
+) {
+  internal val unrestricted get() = disabledEnvironmentIds.isEmpty() && hiddenCopies.isEmpty()
+
+  fun includes(host: EnvironmentId) = host.value !in disabledEnvironmentIds
+
+  fun includes(ref: ThreadRef) = includes(ref.environmentId) && ref !in hiddenCopies
+}
+
+data class ThreadMoves(
+  private val departedTo: Map<ThreadRef, ThreadRef> = emptyMap(),
+  private val removed: Set<ThreadRef> = emptySet(),
+  private val observedFrom: Map<ThreadRef, ThreadRef> = emptyMap(),
+) {
+  internal fun observe(list: ThreadListModel): ThreadMoves {
+    var changes: MutableMap<ThreadRef, ThreadRef>? = null
+    for (row in list.searchableRows) {
+      val source = row.movedFrom ?: continue
+      if (observedFrom[row.ref] == source) continue
+      val next = changes ?: observedFrom.toMutableMap().also { changes = it }
+      next[row.ref] = source
+    }
+    return changes?.let { copy(observedFrom = it) } ?: this
+  }
+
+  internal fun visibility(list: ThreadListModel, disabledEnvironmentIds: Set<String>): ThreadVisibility {
+    val hosts = ThreadVisibility(disabledEnvironmentIds)
+    if (observedFrom.isEmpty() && departedTo.isEmpty()) return hosts
+    val hidden = mutableSetOf<ThreadRef>()
+    for ((destination, source) in observedFrom) {
+      if (hosts.includes(destination) && hosts.includes(source)) hidden.add(source)
+    }
+    if (departedTo.isNotEmpty()) {
+      val earlier = mutableMapOf<ThreadRef, MutableList<ThreadRef>>()
+      val queue = ArrayDeque<ThreadRef>()
+      for ((source, destination) in departedTo) {
+        if (source == destination || !hosts.includes(source) || !hosts.includes(destination)) continue
+        earlier.getOrPut(destination) { mutableListOf() }.add(source)
+      }
+      for (row in list.searchableRows) if (row.ref in earlier) queue.add(row.ref)
+      queue.addAll(hidden)
+      queue.addAll(removed)
+      while (queue.isNotEmpty()) {
+        for (source in earlier.remove(queue.removeFirst()).orEmpty()) {
+          if (hidden.add(source)) queue.add(source)
+        }
+      }
+    }
+    return ThreadVisibility(disabledEnvironmentIds, hidden)
   }
 }
 
@@ -88,6 +159,15 @@ data class ThreadListRow(
   /** False while the thread is known only from an unsent message: the host has no thread to act on yet. */
   val onHost: Boolean = true,
   val attention: Attention? = null,
+  val movedFrom: ThreadRef? = null,
+  val createdAtEpochMs: Long = 0,
+  val humanSendAtEpochMs: Long? = null,
+  val completedAtEpochMs: Long? = null,
+  val activeOrderKey: String? = null,
+  val pinOrderKey: String? = null,
+  val workingSendAtEpochMs: Long = createdAtEpochMs,
+  val returnedAtEpochMs: Long = createdAtEpochMs,
+  val failed: Boolean = false,
 ) {
   /** Snoozed until woken by hand: no time wakes it. */
   val snoozedIndefinitely: Boolean

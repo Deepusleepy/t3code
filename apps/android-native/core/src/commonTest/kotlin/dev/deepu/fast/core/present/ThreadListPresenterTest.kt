@@ -1,10 +1,15 @@
 package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.InputIntent
+import dev.deepu.fast.core.domain.ItemHeader
+import dev.deepu.fast.core.domain.ItemStatus
+import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
@@ -365,5 +370,52 @@ class ThreadListPresenterTest {
   private companion object {
     const val SNOOZED_AT = "2026-12-15T08:30:00.000Z"
     const val WAKES_AT = "2026-12-15T12:00:00.000Z"
+  }
+
+  @Test
+  fun workingUsesHumanTimeAndActiveUsesReturnTimeInsteadOfAgentEdits() {
+    val original = shell.threads["t1"]!!.copy(createdAt = Timestamp(5), updatedAt = Timestamp(999),
+      latestRunRequestedAt = Timestamp(30), latestRunCompletedAt = Timestamp.None, unsettledAt = Timestamp.None,
+      latestUserAuthoredMessageAt = Timestamp(20), latestUserMessageAt = Timestamp(900))
+    val presenter = ThreadListPresenter(env, "Desk")
+    fun row(thread: ThreadSummary) = presenter.rowOf(thread, "", now)
+    val sent = row(original)
+    assertEquals(20L, sent.folderSendTimeMs(emptyMap()))
+    assertTrue(sent.sortKey < row(original.copy(latestUserAuthoredMessageAt = Timestamp.None)).sortKey)
+    assertTrue(sent.sortKey > row(original.copy(latestUserAuthoredMessageAt = null)).sortKey)
+    val active = original.copy(status = RunStatus.Completed, latestRunCompletedAt = Timestamp(60))
+    assertTrue(row(active).sortKey < row(active.copy(latestRunCompletedAt = Timestamp(40), updatedAt = Timestamp(1000))).sortKey)
+    assertTrue(row(active).sortKey > row(active.copy(unsettledAt = Timestamp(70))).sortKey)
+    assertTrue(row(active).sortKey > row(active.copy(latestRunRequestedAt = Timestamp(80))).sortKey)
+  }
+
+  @Test
+  fun pinsWithKeysLeadAndKeylessPinsUseCreationWhileEqualWakesUseNewestSnooze() {
+    val base = shell.threads["t1"]!!.copy(pinnedAt = Timestamp(20), pinOrderKey = null, createdAt = Timestamp(5))
+    val presenter = ThreadListPresenter(env, "Desk")
+    fun key(summary: ThreadSummary) = presenter.rowOf(summary, "", now).sortKey
+    assertTrue(key(base.copy(pinOrderKey = "z")) < key(base))
+    assertTrue(key(base.copy(createdAt = Timestamp(10), pinnedAt = Timestamp(1))) < key(base))
+    val asleep = base.copy(snoozedUntil = Timestamp(INDEFINITE_SNOOZE_MS), snoozedAt = Timestamp(200))
+    assertTrue(key(asleep) < key(asleep.copy(snoozedAt = Timestamp(100))))
+    assertTrue(key(asleep) < key(asleep.copy(snoozedAt = Timestamp.None)))
+    assertTrue(key(asleep.copy(snoozedUntil = Timestamp(now + 1))) < key(asleep))
+  }
+
+  @Test
+  fun pendingSteerAfterACompletedSteerKeepsItsOwnUnreadLabel() {
+    fun message(status: ItemStatus, intent: InputIntent) = TurnItem.UserMessage(
+      ItemHeader(ItemId("i"), null, null, null, null, 1, status, null, Timestamp(1), Timestamp(1), Timestamp.None, false, null),
+      MessageId("m"), "More", emptyList(), intent, "user", "user", false, null,
+    )
+    for (intent in listOf(InputIntent.Steer, InputIntent.PromotedQueuedToSteer)) {
+      val pending = message(ItemStatus.Pending, intent)
+      val read = message(ItemStatus.Completed, InputIntent.Steer)
+      assertFalse(pending.continuesSteerLabel(read))
+      assertFalse(pending.continuesSteerLabel(null))
+      assertFalse(pending.continuesSteerLabel(message(ItemStatus.Pending, InputIntent.QueuedTurn)))
+      assertTrue(pending.continuesSteerLabel(pending))
+      assertTrue(read.continuesSteerLabel(pending))
+    }
   }
 }
