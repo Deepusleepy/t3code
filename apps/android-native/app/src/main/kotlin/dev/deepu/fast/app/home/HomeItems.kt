@@ -9,7 +9,7 @@ import dev.deepu.fast.core.search.SearchScope
 sealed interface HomeItem {
   val key: String
 
-  data class Divider(val label: String) : HomeItem {
+  data class Divider(val label: String, val count: Int) : HomeItem {
     override val key = "divider:$label"
   }
 
@@ -68,28 +68,35 @@ internal fun homeItems(
   home: HomeOrganization,
   remaining: Int,
 ): List<HomeItem> = buildList {
-  for (section in HomeSection.entries) {
+  for (section in sectionOrder) {
     val blocks = home.section(section)
     val settled = section == HomeSection.Settled
     if (blocks.isEmpty() && !(settled && remaining > 0)) continue
     val slim = settled || section == HomeSection.Snoozed
-    val loaded = if (settled) blocks.sumOf { it.count } else 0
+    val loaded = blocks.sumOf { it.count }
     when (section) {
-      HomeSection.NotConfirmed -> add(HomeItem.Divider("Not confirmed"))
-      HomeSection.NeedsYou -> add(HomeItem.Divider("Needs you"))
-      HomeSection.Pinned -> add(HomeItem.Divider("Pinned"))
-      HomeSection.Active -> if (blocks.firstOrNull() !is ProjectFolderBlock) add(HomeItem.Divider("Active"))
+      HomeSection.NotConfirmed -> add(HomeItem.Divider("Not confirmed", loaded))
+      HomeSection.NeedsYou -> add(HomeItem.Divider("Needs you", loaded))
+      HomeSection.Pinned -> add(HomeItem.Divider("Pinned", loaded))
+      HomeSection.Active -> Unit
       HomeSection.Working, HomeSection.Snoozed, HomeSection.Settled -> {
         val expanded = section.name in expandedShelves
-        add(HomeItem.Shelf(section, if (settled) loaded + remaining else blocks.sumOf { it.count }, expanded))
+        add(HomeItem.Shelf(section, if (settled) loaded + remaining else loaded, expanded))
         if (!expanded) continue
       }
     }
+    var recent = section == HomeSection.Active && blocks.firstOrNull() !is ProjectFolderBlock
     var slots = if (settled) settledLimit else Int.MAX_VALUE
     for (block in blocks) {
       if (slots <= 0) break
       when (block) {
-        is ThreadBlock -> add(HomeItem.Thread(block.row, slim))
+        is ThreadBlock -> {
+          if (recent) {
+            add(HomeItem.Divider("Recent", blocks.count { it is ThreadBlock }))
+            recent = false
+          }
+          add(HomeItem.Thread(block.row, slim))
+        }
         is ThreadGroupBlock -> {
           add(HomeItem.Group(block))
           for (index in 0 until minOf(slots, block.visibleMembers.size)) add(HomeItem.Thread(block.visibleMembers[index], slim))
@@ -109,3 +116,8 @@ internal fun homeItems(
     }
   }
 }
+
+private val sectionOrder = listOf(
+  HomeSection.NotConfirmed, HomeSection.Pinned, HomeSection.NeedsYou, HomeSection.Working,
+  HomeSection.Active, HomeSection.Snoozed, HomeSection.Settled,
+)

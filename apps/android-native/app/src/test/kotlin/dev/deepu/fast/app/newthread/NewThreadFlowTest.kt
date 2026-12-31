@@ -117,6 +117,24 @@ class NewThreadFlowTest {
   }
 
   @Test
+  fun swipingUpOnNewThreadOpensTheWholePageDirectly() {
+    show()
+    compose.onNode(NEW_THREAD).performTouchInput { swipeUp(startY = bottom, endY = -height.toFloat(), durationMillis = 180) }
+    await(hasText("Plan first"))
+    compose.onNode(hasContentDescription("Open the whole page")).assertDoesNotExist()
+  }
+
+  @Test
+  fun disablingQuickComposeRemovesTheHoldHintAndOpensThePageOnTap() {
+    compose.activity.getSharedPreferences("home", 0).edit().putBoolean("quickComposeEnabled", false).apply()
+    show()
+    await(NEW_THREAD and SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
+    compose.onNode(NEW_THREAD).performClick()
+    await(hasText("Plan first"))
+    compose.onNode(hasContentDescription("Open the whole page")).assertDoesNotExist()
+  }
+
+  @Test
   fun holdingTheComposeButtonOpensTheWholePage() {
     show()
     compose.onNode(NEW_THREAD).performTouchInput { longClick() }

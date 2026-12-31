@@ -173,6 +173,30 @@ class InboxFlowTest {
   }
 
   @Test
+  fun onlyDistinctBlockingRequestsOnEnabledComputersCountOldestFirst() {
+    val ref = app.pair()
+    val row = checkNotNull(app.core.threads.value.rowOf(ref))
+    fun signal(id: String, time: Long, blocking: Boolean = true) = WaitingSignal(
+      ref, PendingRequest(RuntimeRequestId(id), RequestKind.UserInput, Timestamp(time), blocking = blocking), Timestamp(time),
+    )
+    val first = signal("first", 10)
+    val second = signal("second", 20)
+    val optional = signal("optional", 5, blocking = false)
+    val rows = listOf(
+      row.copy(attention = Attention.Waiting(listOf(second, optional, first, second))),
+      row.copy(attention = Attention.Result(null, Timestamp(30), failed = true)),
+      row.copy(attention = Attention.Result(null, Timestamp(40), failed = false), unread = true),
+    )
+    val items = inboxItems(rows, setOf(ref.environmentId))
+    assertEquals(2, items.badge)
+    assertEquals(listOf(first, second), items.waiting.map { it.signal })
+    assertEquals(optional, items.asked.single().signal)
+    assertEquals(1, items.failed.size)
+    assertEquals(1, items.finished.size)
+    assertEquals(0, inboxItems(rows, emptySet()).badge)
+  }
+
+  @Test
   fun aChildSignInOpensTheChildEvenWithAnOlderRuntimeQuestion() {
     val parent = app.pair("Fix scroll jump")
     val child = app.refOf("Keep drafts")
@@ -189,7 +213,7 @@ class InboxFlowTest {
         }
       }
     }
-    val label = "Keep drafts · Needs your attention"
+    val label = "Keep drafts · Sign in or link account"
     compose.onNodeWithText(label).performClick()
     app.world.askOne(child.threadId.value, "earlier", "Earlier question")
     app.waitForCore { app.core.threads.value.badge == 1 }
@@ -312,9 +336,10 @@ class InboxFlowTest {
     assertTrue(homeItems(list, emptySet(), 10, excluded).filterIsInstance<HomeItem.Thread>().none { it.row.ref == parent })
     app.show(dark = true)
     app.waitFor("Needs you")
-    tap("Inbox, 1 waiting")
+    app.waitFor { compose.onAllNodesWithContentDescription("Inbox, 2 waiting").fetchSemanticsNodes().isNotEmpty() }
+    tap("Inbox, 2 waiting")
     app.waitFor("Waiting on you")
-    compose.onNodeWithText("Keep drafts · Approval").performClick()
+    compose.onAllNodesWithText("Keep drafts · Approval")[0].performClick()
     app.waitFor { app.shows("of 2", substring = true) }
     app.world.elsewhere(child.threadId.value, "thread.metadata.update", "title" to "Renamed child")
     app.waitFor("Renamed child · Approval")
@@ -367,7 +392,7 @@ class InboxFlowTest {
     app.waitFor("Fix scroll jump")
     tap("Filter chats")
     app.waitFor("Computer")
-    compose.onNodeWithText("Android app · Fake host").performClick()
+    compose.onNode(hasText("Android app · Fake host") and hasAnyAncestor(isDialog())).performClick()
     app.waitFor("Approval card layout")
     assertFalse(app.shows("Fix scroll jump"))
     tap("Inbox")
@@ -390,11 +415,12 @@ class InboxFlowTest {
     app.show()
     app.waitFor("Fix scroll jump")
     tap("Inbox")
-    app.waitFor("Finished since you looked")
+    app.waitFor("Finished")
     compose.onNodeWithText("Fix scroll jump").performClick()
+    compose.onNodeWithText("Open thread").performClick()
     app.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
     tap("Back")
-    app.waitFor("Finished since you looked")
+    app.waitFor("Finished")
     tap("Chats")
     tap("Search chats")
     compose.onNode(hasSetTextAction()).performTextInput("scróll fix")

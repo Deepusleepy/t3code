@@ -1,9 +1,14 @@
 package dev.deepu.fast.app.home
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.*
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.CompositionCounts
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
@@ -81,6 +86,48 @@ class HomeGroupingTest {
   @After fun close() = hosts.close()
 
   @Test
+  fun cachedChatsRenderWhileHomePreferencesAreStillLoading() {
+    app.pair("Fix scroll jump")
+    val prefs = HomePrefs()
+    compose.setContent {
+      FastThemeProvider {
+        HomeScreen(
+          app.core, true, remember { WarmHandles(app.core) }, rememberLazyListState(),
+          onOpen = {}, tab = RootTab.Chats, onTab = {}, onSearchHit = { _, _ -> },
+          onOpenUnsupported = {}, onPair = {}, onOpenArchived = {},
+          unsent = remember { UnsentThreads(app.core, {}, {}) }, onTryShareAgain = null,
+          onNewThread = {}, onSettings = {}, prefs = prefs,
+        )
+      }
+    }
+    compose.onNodeWithText("Fix scroll jump").assertIsDisplayed()
+    compose.onNodeWithText("Loading threads").assertDoesNotExist()
+    assertFalse(prefs.loaded)
+  }
+
+  @Test
+  fun hidingInboxGivesItsSpaceToTheTabsAndKeepsTheRequest() {
+    val ref = app.pair()
+    app.world.askOne(ref.threadId.value, "choice", "Choose a branch")
+    app.waitForCore { app.core.threads.value.badge == 1 }
+    app.show()
+    val inbox = hasContentDescription("Inbox, 1 waiting")
+    fun chats() = compose.onNodeWithContentDescription("Chats").fetchSemanticsNode().boundsInRoot
+    val before = chats()
+    val prefs = compose.activity.getSharedPreferences("home", 0)
+    prefs.edit().putBoolean("inboxEnabled", false).apply()
+    app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().isEmpty() && chats().width > before.width }
+    compose.onNode(hasContentDescription("Inbox", substring = true)).assertDoesNotExist()
+    assertTrue(chats().left < before.left)
+    prefs.edit().putBoolean("inboxEnabled", true).apply()
+    app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().size == 1 }
+    assertEquals(before, chats())
+    compose.onNode(inbox).performClick()
+    app.waitFor("Waiting on you")
+    compose.onNodeWithContentDescription("Chats").assertIsNotSelected()
+  }
+
+  @Test
   fun aProjectHidesUnscopedDraftsAndSwitchingToAnUnrelatedComputerClearsIt() {
     val core = hosts.start(compose.activity.filesDir)
     app.waitForCore { core.threads.value.rows.size == 12 }
@@ -96,7 +143,7 @@ class HomeGroupingTest {
     app.waitFor("Draft on Desk")
     fun selectProject() {
       compose.onNodeWithContentDescription("Filter chats").performClick()
-      compose.onNodeWithText("Marketing site · Desk").performClick()
+      compose.onNode(hasText("Marketing site · Desk") and hasAnyAncestor(isDialog())).performClick()
     }
     selectProject()
     compose.onNodeWithText("Not started").assertDoesNotExist()
@@ -131,7 +178,7 @@ class HomeGroupingTest {
       .putInt("groups", 1).putString("folders", "invalid").apply()
     app.show()
     app.waitFor("All computers are hidden")
-    compose.onNodeWithContentDescription("New thread").assertDoesNotExist()
+    compose.onNodeWithContentDescription("New thread").assertExists()
     compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
   }
 
@@ -204,7 +251,7 @@ class HomeGroupingTest {
     val core = hosts.start(compose.activity.filesDir, groups = true)
     app.show(core = core)
     app.waitFor("Release")
-    for (title in listOf("Needs you", "Pinned", "Active", "In progress")) compose.onNodeWithText(title).assertExists()
+    for (title in listOf("Needs you", "Pinned", "Recent", "In progress")) compose.onNodeWithText(title).assertExists()
     compose.onNodeWithText("Release").performClick()
     compose.onNodeWithText("Retry failed sends").assertDoesNotExist()
     compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
@@ -216,6 +263,10 @@ class HomeGroupingTest {
       compose.onNodeWithText(group).performClick()
       compose.onNodeWithText(title).assertExists()
     }
+    compose.onNodeWithText("Approval card layout").assertIsDisplayed()
+    compose.onNodeWithText("Snoozed").performClick()
+    compose.onNodeWithText("Approval card layout").assertDoesNotExist()
+    compose.onNodeWithText("Keep drafts").assertIsDisplayed()
   }
 
   @Test

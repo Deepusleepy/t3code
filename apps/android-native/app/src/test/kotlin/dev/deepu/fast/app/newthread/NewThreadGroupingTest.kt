@@ -205,7 +205,7 @@ class NewThreadGroupingTest {
     app.waitForCore { core.threads.value.rows.size == 12 }
     app.show(core = core)
     compose.onNodeWithContentDescription("New thread").performTouchInput { longClick() }
-    app.waitFor("Host")
+    app.waitFor("Computer")
     compose.onNodeWithContentDescription("Desk").performClick()
     compose.onNodeWithContentDescription("Android app, /repo/ui").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("Run here")
