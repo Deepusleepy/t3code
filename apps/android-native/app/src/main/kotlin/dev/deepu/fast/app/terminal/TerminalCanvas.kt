@@ -215,10 +215,13 @@ internal fun TerminalCanvas(
     (old - next) * painter.cellHeight
   }
   LaunchedEffect(frame) {
-    var inHistory = false
-    snapshotFlow { frame.value.screen.offset > 0 }.collect { back ->
-      if (inHistory && !back && anchor < frame.value.screen.scrollback) anchor = Float.NaN
-      inHistory = back
+    var previousHistory = 0
+    snapshotFlow {
+      val screen = frame.value.screen
+      if (screen.offset > 0) screen.scrollback else 0
+    }.collect { history ->
+      if (history == 0 && anchor < previousHistory) anchor = Float.NaN
+      previousHistory = history
     }
   }
   LaunchedEffect(extra) {

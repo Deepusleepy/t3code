@@ -201,8 +201,8 @@ private fun TerminalView(
     if (writable && viewport != null && viewport != requested) {
       delay(100)
       request(clearFailure = false) {
-        session.resize(viewport.cols, viewport.rows)
         requested = viewport
+        session.resize(viewport.cols, viewport.rows)
       }
     }
   }

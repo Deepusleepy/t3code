@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -173,6 +174,25 @@ class TerminalScreenTest {
     assertEquals(1, rig.host.requestsFor("terminal.resize").size)
   }
 
+  @Config(qualifiers = "w360dp-h835dp-xhdpi")
+  @Test fun keyboardDismissalRestoresFullHeightBeforeShrinkReply() {
+    show()
+    fun resizes() = rig.host.requestsFor("terminal.resize")
+    assertEquals("40", streams.single().request.payload["rows"].toString())
+    rig.host.faults.delay(30_000) { it.tag == "Exit" && it.requestId == resizes().firstOrNull()?.id }
+    compose.runOnIdle { inset.value = 350.dp }
+    compose.waitForIdle()
+    compose.mainClock.advanceTimeBy(250)
+    rig.waitFor { resizes().isNotEmpty() }
+    assertEquals("20", resizes().single().payload["rows"].toString())
+    compose.runOnIdle { inset.value = 0.dp }
+    compose.waitForIdle()
+    compose.mainClock.advanceTimeBy(250)
+    rig.waitFor { resizes().size == 2 }
+    assertEquals(listOf("20", "40"), resizes().map { it.payload["rows"].toString() })
+    assertEquals(1, streams.size)
+  }
+
   private fun hasRedMarker(): Boolean {
     val bounds = viewport.fetchSemanticsNode().boundsInWindow
     return compose.runOnIdle {
@@ -322,6 +342,32 @@ class TerminalScreenTest {
     compose.waitForIdle()
     compose.onNodeWithText(TerminalWords.Jump).assertDoesNotExist()
     assertEquals(0, frame.value.screen.offset)
+  }
+
+  @Test fun shorterReplayReturnsFromHistoryToTheNewPromptOnAnOversizedGrid() {
+    val parser = AnsiParser(TerminalGrid(40, 60))
+    parser.feed("\r\n".repeat(99) + "\u001b[Hready")
+    val frame = mutableStateOf(TerminalFrame(parser.grid.snapshot()))
+    compose.setContent {
+      FastThemeProvider(false) {
+        TerminalCanvas(frame, TerminalCursor.Block, {}, { offset ->
+          frame.value = TerminalFrame(parser.grid.snapshot(offset))
+        }, Modifier.height(362.dp))
+      }
+    }
+    viewport.performTouchInput { swipeDown(durationMillis = 1000) }
+    compose.waitForIdle()
+    assertEquals(40, frame.value.screen.scrollback)
+    assertTrue(frame.value.screen.offset in 1..38)
+    compose.onNodeWithText(TerminalWords.Jump).assertExists()
+    compose.runOnIdle {
+      parser.reset()
+      parser.feed("cleared\r\n\u001b[48;5;196mprompt")
+      frame.value = TerminalFrame(parser.grid.snapshot())
+    }
+    compose.waitForIdle()
+    assertTrue("New prompt should be visible after replay", hasRedMarker())
+    compose.onNodeWithText(TerminalWords.Jump).assertDoesNotExist()
   }
 
   @Test fun switchAndNewDetachOnlyTheViewerAndCloseTargetsTheSelectedSession() {
