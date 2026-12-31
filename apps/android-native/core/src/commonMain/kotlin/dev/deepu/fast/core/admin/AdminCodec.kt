@@ -28,8 +28,9 @@ internal fun String.elements(): List<String> {
 
 private fun Fields.text(key: String) = get(key)?.let { JsonReader(it).readStringOrNull() }
 private fun Fields.required(key: String) = requireNotNull(text(key)?.takeIf(String::isNotBlank))
-private fun Fields.flag(key: String, default: Boolean = false) = get(key)?.let { JsonReader(it).readBoolean() } ?: default
-private fun Fields.child(key: String) = get(key)?.takeUnless { it == "null" }?.fields().orEmpty()
+private fun Fields.value(key: String) = get(key)?.takeUnless { it == "null" }
+private fun Fields.flag(key: String, default: Boolean = false) = value(key)?.let { JsonReader(it).readBoolean() } ?: default
+private fun Fields.child(key: String) = value(key)?.fields().orEmpty()
 private fun Fields.json() = entries.joinToString(",", "{", "}") { quote(it.key) + ":" + it.value }
 private fun obj(vararg entries: Pair<String, String>) = mapOf(*entries).json()
 private val slug = Regex("[a-zA-Z][a-zA-Z0-9_-]{0,63}")
@@ -43,15 +44,41 @@ internal object AdminCodec {
       server(name, data.child("transport"), data.flag("enabled", true))
     }
     val providers = if (page == AdminPage.Servers) emptyList() else {
-      val instances = settings.child("providerInstances")
-      val live = config.getValue("providers").elements().associate { raw ->
-        val data = raw.fields("instanceId", "driver", "displayName", "enabled", "installed", "version",
-          "installedVersion", "status", "auth", "setup", "versionAdvisory", "updateState")
-        data.required("instanceId") to data
-      }
-      (live.keys + instances.keys).map { id -> provider(id, live[id].orEmpty(), instances[id]?.fields()) }
+      providers(config, settings.child("providerInstances").mapValues { it.value.fields() })
     }
     return AdminRow(host, servers, providers = providers)
+  }
+
+  private fun providers(config: Fields, instances: Map<String, Fields>): List<AdminProvider> {
+    val live = config.getValue("providers").elements().associate { raw ->
+      val data = raw.fields("instanceId", "driver", "displayName", "enabled", "installed", "version",
+        "installedVersion", "status", "auth", "setup", "versionAdvisory", "updateState")
+      data.required("instanceId") to data
+    }
+    return (live.keys + instances.keys).map { id -> provider(id, live[id].orEmpty(), instances[id]) }
+  }
+
+  const val providerSubscription = """{"omitKeybindings":true,"workspaceSnapshotsOnDemand":true,"providerCatalogsOnDemand":true,"checkStampDeltas":true}"""
+
+  fun providerEvent(row: AdminRow, json: String): AdminRow? {
+    val event = json.fields("type", "config", "payload")
+    return when (event.required("type")) {
+      "snapshot", "compactSnapshot" -> row.copy(providers = config(row.host, event.getValue("config"), AdminPage.Providers).providers)
+      "providerStatuses" -> {
+        val instances = row.providers.mapNotNull { p -> p.instance?.let { p.id to it } }.toMap()
+        row.copy(providers = providers(event.child("payload"), instances))
+      }
+      "settingsUpdated", "settingsPatched", "providerStatusDeltas" -> null
+      else -> row
+    }
+  }
+
+  fun updateResult(provider: AdminProvider, json: String): ProviderUpdate? {
+    val target = json.fields("providers").getValue("providers").elements()
+      .map { it.fields("instanceId", "driver", "updateState") }
+      .single { it.text("instanceId") == provider.id && it.text("driver") == provider.driver }
+    val status = target.child("updateState").text("status")
+    return if (status == "failed" || status == "unchanged") ProviderUpdate(provider.id, status) else null
   }
 
   fun agents(json: String) = json.fields("servers").getValue("servers").elements().map { raw ->
@@ -59,7 +86,7 @@ internal object AdminCodec {
     val name = data.required("name")
     val agents = data.getValue("sources").elements().map { it.fields().required("agent") }.distinct()
     AgentServer(name, agents.joinToString(), data.text("unsupported") == "sse",
-      data["transport"]?.let { server(name, it.fields(), true).summary })
+      data.value("transport")?.let { server(name, it.fields(), true).summary })
   }
 
   private fun server(name: String, transport: Fields, enabled: Boolean): McpServer {
@@ -68,15 +95,15 @@ internal object AdminCodec {
       "http" -> false
       else -> throw AdminFailure(AdminProblem.Invalid)
     }
-    val variables = transport[if (command) "env" else "headers"]?.elements().orEmpty().map {
+    val variables = transport.value(if (command) "env" else "headers")?.elements().orEmpty().map {
       val field = it.fields()
       val hidden = field.flag("valueRedacted")
       McpVariable(field.required("name"), if (hidden) "" else field.text("value").orEmpty(), field.flag("sensitive"), hidden)
     }
     return McpServer(name, if (command) Transport.Command else Transport.Url,
       transport.required(if (command) "command" else "url"),
-      transport["args"]?.elements().orEmpty().map { JsonReader(it).readString() },
-      variables, enabled, transport["oauth"])
+      transport.value("args")?.elements().orEmpty().map { JsonReader(it).readString() },
+      variables, enabled, transport.value("oauth"))
   }
 
   fun save(server: McpServer): String {
@@ -154,11 +181,18 @@ internal object AdminCodec {
     }
   }.json()
 
+  fun credentials(auth: Setup.Auth, values: Map<String, String>) = obj(
+    "instanceId" to quote(auth.instanceId),
+    "flowId" to quote(requireNotNull(auth.flowId)),
+    "interactionId" to quote(requireNotNull(auth.interactionId)),
+    "response" to obj("type" to quote("credentials"), "values" to values.mapValues { quote(it.value) }.json()),
+  )
+
   fun install(provider: AdminProvider, json: String): Setup.Install {
     val data = json.fields()
     require(data.required("driver") == provider.driver)
-    return Setup.Install(provider.id, data.required("phase"), data.text("operationId"),
-      data.getValue("downloadedBytes").toLong(), data["totalBytes"]?.toLongOrNull())
+    return Setup.Install(provider.id, data.required("phase"), data.text("operationId")?.takeIf(String::isNotBlank),
+      data.value("downloadedBytes")?.toLong() ?: 0L, data["totalBytes"]?.toLongOrNull())
   }
 
   fun auth(id: String, json: String): Setup.Auth {
@@ -168,10 +202,16 @@ internal object AdminCodec {
     val type = interaction.text("type")
     val url = interaction.text("url") ?: data.text("authorizationUrl")
     require(url == null || webAddress(url))
-    return Setup.Auth(id, data.required("phase"), data.text("flowId"), url,
+    val fields = if (type != "credentials") emptyList() else interaction.getValue("fields").elements().map {
+      val field = it.fields()
+      CredentialField(field.required("name"), field.required("label"), field.flag("secret", true))
+    }
+    require(fields.size <= 16 && fields.distinctBy { it.name }.size == fields.size)
+    return Setup.Auth(id, data.required("phase"), data.text("flowId")?.takeIf(String::isNotBlank), url,
       if (type == "deviceCode") interaction.required("userCode") else null,
       if (type == "browser" && interaction.flag("requiresConsent")) interaction.required("id") else null,
-      type != null && type != "browser" && type != "deviceCode",
-      if (type == "browser" && interaction.flag("acceptsCallback")) interaction.text("callbackKind") ?: "url" else null)
+      type != null && type != "browser" && type != "deviceCode" && type != "credentials",
+      type == "browser" && interaction.flag("acceptsCallback"),
+      if (type == "credentials") interaction.required("id") else null, fields)
   }
 }

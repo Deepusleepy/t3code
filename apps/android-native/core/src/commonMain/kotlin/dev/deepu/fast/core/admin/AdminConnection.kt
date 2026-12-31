@@ -8,7 +8,9 @@ import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
@@ -79,7 +81,7 @@ private data class LiveAdmin(
     try {
       for (chunk in chunks) {
         if (!allowed(method)) throw AdminFailure(AdminProblem.Denied)
-        chunk.elements().forEach { emit(it) }
+        withContext(Dispatchers.Default) { chunk.elements() }.forEach { emit(it) }
         handle.caughtUp()
         handle.ack()
       }

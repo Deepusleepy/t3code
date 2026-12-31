@@ -25,9 +25,9 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
   AdminList("Providers", rows, store, modifier, onBack) { visible ->
     val accounts = providerAccounts(visible)
     if (visible.isNotEmpty() && accounts.isEmpty() && visible.all { it.problem == null && !it.busy }) {
-      item("providers-empty") { EmptyState("No providers", "No provider instances found on these computers.") }
+      item("providers-empty", contentType = "empty") { EmptyState("No providers", "No provider instances found on these computers.") }
     }
-    items(accounts.entries.toList(), key = { it.key.toString() }) { (_, hosts) ->
+    items(accounts.entries.toList(), key = { it.key.toString() }, contentType = { "account" }) { (_, hosts) ->
       val first = hosts.first().provider
       GroupedCard {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -94,6 +94,10 @@ private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: Admi
     if (provider.installed && provider.canUpdate && provider.latest != null) {
       Txt("Update available · " + provider.latest, Fast.type.footnote, colors.primaryText)
     }
+    when (row.updateResult?.takeIf { it.instanceId == provider.id }?.status) {
+      "failed" -> Txt("Update failed", Fast.type.footnote, colors.dangerForeground)
+      "unchanged" -> Txt("Version unchanged", Fast.type.footnote, colors.foregroundMuted)
+    }
     if (active is Setup.Install) {
       val total = active.total
       if (total != null && total > 0) Txt("Downloaded " + (100.0 * active.downloaded / total).toInt() + "%",
@@ -126,19 +130,19 @@ private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: Admi
 private fun SignInSheet(row: AdminRow, auth: Setup.Auth, store: AdminStore) {
   val uri = LocalUriHandler.current
   var failed by remember(auth.url) { mutableStateOf(false) }
-  val cancel = { if (row.writable) store.cancel(row) }
+  val cancel = { store.cancel(row) }
   AdminSheet("Sign in on " + row.host.label, cancel) {
     val url = auth.url
     val code = auth.code
     when {
+      auth.flowId == null -> Txt("Sign-in is in progress on another device.", Fast.type.body, Fast.colors.foreground)
       auth.unsupported -> Txt("Finish this sign-in method on the computer.", Fast.type.body, Fast.colors.foreground)
-      url == null -> Txt("Waiting for the provider…", Fast.type.body, Fast.colors.foreground)
-      else -> {
+      url != null -> {
         if (code != null) {
           Txt("Enter this device code in your browser.", Fast.type.body, Fast.colors.foreground)
           SelectionContainer { Txt(code, Fast.type.titleBold, Fast.colors.foreground) }
         }
-        Txt(url.substringBefore('?').substringBefore('#'), Fast.type.footnote, Fast.colors.foreground)
+        Txt(publicAddress(url), Fast.type.footnote, Fast.colors.foreground)
         FastButton("Open browser", ButtonTone.Primary, {
           fun openBrowser() {
             try {
@@ -149,15 +153,24 @@ private fun SignInSheet(row: AdminRow, auth: Setup.Auth, store: AdminStore) {
           }
           if (auth.consent != null) store.accept(row, ::openBrowser) else openBrowser()
         }, Modifier.fillMaxWidth(), enabled = row.writable)
-        if (auth.callback != null && auth.consent == null) {
-          var value by remember(auth.flowId) { mutableStateOf("") }
-          AdminInput(if (auth.callback == "code") "One-time code" else "Paste the final redirect URL", value, secret = true) { value = it }
+        if (auth.acceptsCallback && auth.consent == null) {
+          var value by remember(row.host.owner, auth.flowId) { mutableStateOf("") }
+          AdminInput("Paste the code or final redirect URL", value, secret = true) { value = it }
           FastButton("Finish sign-in", ButtonTone.Secondary, { store.complete(row, value) },
             Modifier.fillMaxWidth(), row.writable && value.trim().length in 1..16384)
         }
         if (failed) Txt("Couldn’t open a browser.", Fast.type.footnote, Fast.colors.dangerForeground)
       }
+      auth.interactionId == null -> Txt("Waiting for the provider…", Fast.type.body, Fast.colors.foreground)
     }
-    FastButton("Cancel sign-in", ButtonTone.Secondary, cancel, Modifier.fillMaxWidth(), row.writable && auth.flowId != null)
+    if (auth.flowId != null && auth.interactionId != null) {
+      val values = remember(row.host.owner, auth.flowId, auth.interactionId) { mutableStateMapOf<String, String>() }
+      for (field in auth.fields) {
+        AdminInput(field.label, values[field.name].orEmpty(), secret = field.secret) { values[field.name] = it }
+      }
+      FastButton("Finish sign-in", ButtonTone.Primary, { store.submitCredentials(row, values.toMap()) },
+        Modifier.fillMaxWidth(), row.writable && auth.fields.all { values[it.name].orEmpty().length in 1..16384 })
+    }
+    FastButton("Cancel sign-in", ButtonTone.Secondary, cancel, Modifier.fillMaxWidth())
   }
 }

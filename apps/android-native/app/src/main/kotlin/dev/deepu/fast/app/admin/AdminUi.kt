@@ -23,8 +23,8 @@ import dev.deepu.fast.core.admin.*
 @Composable
 internal fun adminRows(store: AdminStore, page: AdminPage): List<AdminRow> {
   DisposableEffect(store, page) {
-    store.open(page)
-    onDispose { store.exit() }
+    val token = store.open(page)
+    onDispose { store.exit(token) }
   }
   return store.state.collectAsState().value
 }
@@ -51,10 +51,10 @@ internal fun AdminList(
       contentPadding = PaddingValues(gutter),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      if (rows.isEmpty()) item("empty") {
+      if (rows.isEmpty()) item("empty", contentType = "empty") {
         EmptyState("No computers paired", "Pair a computer to manage its settings.", Modifier.fillMaxWidth())
       }
-      if (rows.size > 1) item("filters") {
+      if (rows.size > 1) item("filters", contentType = "filters") {
         AdminChoices(listOf("All computers") + rows.map { it.host.label },
           rows.indexOfFirst { it.host.owner == filter } + 1) { selected = rows.getOrNull(it - 1)?.host?.owner }
       }
@@ -72,7 +72,7 @@ internal fun AdminList(
             else -> null
           }
         }
-        if (notice != null) item("notice:" + row.host.owner.env.value) {
+        if (notice != null) item("notice:" + row.host.owner.env.value, contentType = "notice") {
           Txt(row.host.label + " · " + notice, Fast.type.footnote, Fast.colors.foreground)
         }
       }

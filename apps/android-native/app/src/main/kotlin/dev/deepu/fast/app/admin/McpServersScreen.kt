@@ -20,8 +20,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.admin.*
 
-private fun secretCommand(value: String) = value.contains("://") || value.contains('?') || value.contains('=') || value.contains(" --")
-
 private class Editor(val row: AdminRow, val server: McpServer? = null, val remove: Boolean = false)
 
 @Composable
@@ -29,7 +27,7 @@ fun McpServersScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (
   val rows = adminRows(store, AdminPage.Servers)
   var editor by remember { mutableStateOf<Editor?>(null) }
   AdminList("MCP servers", rows, store, modifier, onBack) { visible ->
-    items(visible, key = { "host:" + it.host.owner.env.value }) { row ->
+    items(visible, key = { "host:" + it.host.owner.env.value }, contentType = { "host" }) { row ->
       GroupedCard {
         GroupedRow(row.host.label, trailing = {
           if (row.host.canManage) FastButton("Add server", ButtonTone.Primary, { editor = Editor(row) }, enabled = row.writable)
@@ -108,11 +106,11 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
     if (original == null) AdminInput("Server name", name) { name = it }
     AdminChoices(listOf("Command", "URL"), type.ordinal) { type = Transport.entries[it] }
     if (stdio) {
-      AdminInput("Command", command, secret = secretCommand(command)) { command = it }
+      AdminInput("Command", command, secret = draft.summary != command) { command = it }
       args.forEachIndexed { index, value ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
           Box(Modifier.weight(1f)) {
-            AdminInput("Argument " + (index + 1), value, secret = draft.argumentSummary(index) != value) {
+            AdminInput("Argument " + (index + 1), value, secret = true) {
               args = args.toMutableList().apply { set(index, it) }
             }
           }
@@ -121,7 +119,7 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
       }
       FastButton("Add argument", ButtonTone.Secondary, { args = args + "" })
     } else {
-      AdminInput("Server URL", url, secret = '?' in url || '#' in url || '@' in url) { url = it }
+      AdminInput("Server URL", url, secret = true) { url = it }
     }
     variables.forEachIndexed { index, variable ->
       GroupedDivider()

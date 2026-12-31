@@ -28,6 +28,8 @@ class AdminScreensTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
   private val dark = mutableStateOf(false)
   private val calls = mutableListOf<String>()
+  private var updateStatus = "failed"
+  private var hideFlow = false
 
   private inner class Computer(val name: String, val installed: Boolean) : AdminConnection {
     val host = AdminHost(Owner(EnvironmentId(name), 1), name, this, true)
@@ -40,17 +42,20 @@ class AdminScreensTest {
       """{"files":{"transport":{"type":"stdio","command":"npx","args":["-y","files-mcp"],"env":[{"name":"FILES_KEY","valueRedacted":true,"sensitive":true}]}}}"""
     }
 
-    override suspend fun call(method: String, payload: String): String {
-      calls += "$name $method $payload"
-      return when (method) {
-        "server.getConfig" -> """
+    val config = """
           {"settings":{"providerInstances":{"work":{"driver":"codex"}},"mcpServers":$server},
           "providers":[{"driver":"codex","instanceId":"work","displayName":"Codex","installed":$installed,"enabled":true,
             "version":${if (installed) "\"1.4.2\"" else "null"},"status":"ready","auth":{"status":"unauthenticated","email":"sam@example.org"},
             "versionAdvisory":{"canUpdate":true,"latestVersion":"1.5.0"},"setup":{"canInstall":true,"canAuthenticate":true}}]}
         """.trimIndent()
+
+    override suspend fun call(method: String, payload: String): String {
+      calls += "$name $method $payload"
+      return when (method) {
+        "server.getConfig" -> config
         "tools.agentMcpServers" -> """{"servers":[]}"""
-        "provider.auth.start" -> auth
+        "server.updateProvider" -> """{"providers":[{"instanceId":"work","driver":"codex","updateState":{"status":"$updateStatus","output":"private"}}]}"""
+        "provider.auth.start" -> if (hideFlow) auth.replace("\"flow\"", "null") else auth
         "provider.auth.cancel" -> auth.replace("waiting", "cancelled")
         "provider.install.start" -> install
         "provider.install.cancel" -> install.replace("downloading", "cancelled")
@@ -58,7 +63,9 @@ class AdminScreensTest {
       }
     }
 
-    override fun subscribe(method: String, payload: String) = MutableSharedFlow<String>()
+    override fun subscribe(method: String, payload: String) = if (method == "subscribeServerConfig") {
+      flowOf("""{"version":1,"type":"snapshot","config":$config}""")
+    } else MutableSharedFlow<String>()
   }
 
   private fun show(providers: Boolean) {
@@ -111,6 +118,25 @@ class AdminScreensTest {
     compose.onNodeWithText("Remove files?").assertIsDisplayed()
     compose.onNodeWithText("Cancel").performClick()
     compose.runOnIdle { assertTrue(calls.none { "\"files\":null" in it }) }
+  }
+
+  @Test fun showsUpdateOutcomesEvenWhenTheNextSnapshotHasNoUpdateState() {
+    show(true)
+    compose.onNodeWithText("Update").performClick()
+    compose.onNodeWithText("Update failed").assertIsDisplayed()
+    compose.onNodeWithText("private", substring = true).assertDoesNotExist()
+    updateStatus = "unchanged"
+    compose.onNodeWithText("Update").performClick()
+    compose.onNodeWithText("Version unchanged").assertIsDisplayed()
+  }
+
+  @Test fun signInWithoutAFlowCanAlwaysBeDismissedLocally() {
+    hideFlow = true
+    show(true)
+    compose.onNodeWithText("Sign in").performClick()
+    compose.onNodeWithText("Cancel sign-in").assertIsEnabled().performClick()
+    compose.onNodeWithText("Cancel sign-in").assertDoesNotExist()
+    compose.runOnIdle { assertTrue(calls.none { "provider.auth.cancel" in it }) }
   }
 
   @Test fun providerAccountSharesItsHeadingButInstallationAndAuthenticationStayOnTheirHost() {

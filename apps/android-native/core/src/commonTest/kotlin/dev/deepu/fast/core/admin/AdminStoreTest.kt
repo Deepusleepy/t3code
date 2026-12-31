@@ -27,6 +27,7 @@ class AdminStoreTest {
     val host = AdminHost(Owner(EnvironmentId(label), 1), label, this, true)
     val calls = mutableListOf<Pair<String, JsonObject>>()
     val events = MutableSharedFlow<String>()
+    val configs = MutableSharedFlow<String>()
     var respond: suspend (String) -> String = { method ->
       when (method) {
         "server.getConfig" -> config
@@ -34,6 +35,7 @@ class AdminStoreTest {
         "provider.install.start" -> installing
         "provider.install.cancel" -> installing.replace("downloading", "cancelled")
         "provider.auth.start" -> waiting
+        "server.updateProvider" -> config
         else -> "{}"
       }
     }
@@ -43,10 +45,126 @@ class AdminStoreTest {
       return respond(method)
     }
 
-    override fun subscribe(method: String, payload: String) = events
+    override fun subscribe(method: String, payload: String) = if (method == "subscribeServerConfig") configs else events
     fun last(method: String) = calls.last { it.first == method }.second
     fun mutation() = last("server.updateSettings").getValue("providerInstanceMutation").jsonObject
     fun patch() = last("server.updateSettings").getValue("patch").jsonObject.getValue("mcpServers").jsonObject
+  }
+
+  @Test fun hidesArgumentsAndUrlSecretsIncludingDiscoveredServers() {
+    val args = listOf("private", "--header", "Authorization: Bearer private", "--auth=private", "-Hprivate", "--", "-private")
+    val server = McpServer("local", Transport.Command, "node", args)
+    assertFalse("private" in server.summary)
+    val url = "https://example.org/private/mcp?token=private#private"
+    assertFalse("private" in McpServer("remote", Transport.Url, url).summary)
+    assertFalse("private" in McpServer("remote", Transport.Url, "https://private@example.org/mcp").summary)
+    assertFalse("private" in server.copy(endpoint = "node private").summary)
+    val agents = AdminCodec.agents("""{"servers":[
+      {"name":"remote","sources":[],"transport":{"type":"http","url":"$url"}},
+      {"name":"local","sources":[],"transport":{"type":"stdio","command":"node","args":["private"]}}]}""")
+    assertFalse("private" in agents.toString())
+  }
+
+  @Test fun validatesReferencesPortsAndSensitiveReplacements() {
+    val server = McpServer("remote", Transport.Url, "\${MCP_URL}")
+    assertNull(server.validation())
+    assertNull(server.copy(endpoint = "https://\${env:HOST}:\${PORT}/mcp").validation())
+    assertNull(server.copy(endpoint = "\${MCP_URL:-https://example.org/mcp}").validation())
+    assertNull(server.copy(endpoint = "https://example.org:65535").validation())
+    assertNotNull(server.copy(endpoint = "https://example.org:65536").validation())
+    assertFalse(webAddress(server.endpoint))
+    assertNotNull(server.copy(variables = listOf(McpVariable("Key"))).validation())
+    assertNull(server.copy(variables = listOf(McpVariable("Key", redacted = true))).validation())
+  }
+
+  @Test fun refusesHiddenOrReplacedSetupIds() = runTest {
+    val client = Host()
+    val store = AdminStore(backgroundScope, flowOf(listOf(client.host)), StandardTestDispatcher(testScheduler))
+    fun row() = store.state.value.single()
+    store.open(AdminPage.Providers)
+    runCurrent()
+    store.signIn(row(), row().providers.single())
+    runCurrent()
+    client.events.emit(waiting.replace("\"f\"", "null"))
+    runCurrent()
+    assertNull(row().setup)
+    assertEquals(AdminProblem.Unconfirmed, row().problem)
+    store.refresh()
+    runCurrent()
+    store.install(row(), row().providers.single())
+    runCurrent()
+    client.events.emit(installing.replace("\"op-1\"", "null"))
+    runCurrent()
+    assertNull(row().setup)
+    assertEquals(AdminProblem.Unconfirmed, row().problem)
+    assertEquals(0, client.events.subscriptionCount.value)
+  }
+
+  @Test fun usesOnlyAdvertisedSignInInteractions() {
+    fun auth(interaction: String) = AdminCodec.auth("work",
+      """{"instanceId":"work","flowId":"f","phase":"waiting","interaction":$interaction}""")
+    val browser = auth("""{"type":"browser","id":"i","url":"https://example.org","requiresConsent":false,"acceptsCallback":true,"callbackKind":"code"}""")
+    assertTrue(browser.acceptsCallback)
+    val credentials = auth("""{"type":"credentials","id":"i","fields":[{"name":"key","label":"API key","secret":true}]}""")
+    assertFalse(credentials.unsupported)
+    assertFalse(credentials.acceptsCallback)
+    assertEquals(listOf(CredentialField("key", "API key", true)), credentials.fields)
+  }
+
+  @Test fun dismissingInFlightCredentialsStopsTheRequestAndCannotAdoptAnotherFlow() = runTest {
+    val client = Host()
+    val reply = CompletableDeferred<String>()
+    val prompt = """{"instanceId":"work","flowId":"f","phase":"waiting","interaction":{"type":"credentials","id":"c","fields":[{"name":"key","label":"API key","secret":true}]}}"""
+    client.respond = { method ->
+      when (method) {
+        "provider.auth.start" -> prompt
+        "provider.auth.respond" -> withContext(NonCancellable) { reply.await() }
+        else -> config
+      }
+    }
+    val store = AdminStore(backgroundScope, flowOf(listOf(client.host)), StandardTestDispatcher(testScheduler))
+    fun row() = store.state.value.single()
+    store.open(AdminPage.Providers)
+    runCurrent()
+    store.signIn(row(), row().providers.single())
+    runCurrent()
+    store.submitCredentials(row(), mapOf("key" to "private"))
+    runCurrent()
+    assertEquals(Json.parseToJsonElement("""{"instanceId":"work","flowId":"f","interactionId":"c","response":{"type":"credentials","values":{"key":"private"}}}"""),
+      client.last("provider.auth.respond"))
+    assertFalse(row().writable)
+    store.cancel(row())
+    assertNull(row().setup)
+    reply.complete(waiting.replace("\"f\"", "\"other\""))
+    runCurrent()
+    assertNull(row().setup)
+    assertTrue(row().writable)
+    assertEquals(0, client.events.subscriptionCount.value)
+  }
+
+  @Test fun followsProviderReconciliationAfterAnInitiallyStaleSnapshot() = runTest {
+    val client = Host()
+    val store = AdminStore(backgroundScope, flowOf(listOf(client.host)), StandardTestDispatcher(testScheduler))
+    fun row() = store.state.value.single()
+    val outgoing = store.open(AdminPage.Servers)
+    val incoming = store.open(AdminPage.Providers)
+    runCurrent()
+    store.exit(outgoing)
+    store.setEnabled(row(), row().providers.single(), false)
+    runCurrent()
+    val disabled = config.replace("\"enabled\":true", "\"enabled\":false")
+    client.configs.emit("""{"version":1,"type":"snapshot","config":$config}""")
+    client.configs.emit("""{"version":1,"type":"providerStatuses","payload":$disabled}""")
+    runCurrent()
+    assertFalse(row().providers.single().enabled)
+    store.remove(row(), row().providers.single())
+    runCurrent()
+    client.configs.emit("""{"version":1,"type":"snapshot","config":{"settings":{},"providers":[]}}""")
+    runCurrent()
+    assertTrue(row().providers.isEmpty())
+    store.exit(incoming)
+    runCurrent()
+    assertEquals(0, client.configs.subscriptionCount.value)
   }
 
   @Test fun scopedPatchesPreserveMaskedHeadersAndOauth() = runTest {
@@ -55,8 +173,12 @@ class AdminStoreTest {
     fun row() = store.state.value.single()
     store.open(AdminPage.Servers)
     runCurrent()
+    val nullable = AdminCodec.config(client.host, """{"settings":{"mcpServers":{
+      "a":{"enabled":null,"transport":{"type":"stdio","command":"node","args":null,"env":null}},
+      "b":{"transport":{"type":"http","url":"https://example.org","headers":null}}}}}""", AdminPage.Servers)
+    assertTrue(nullable.servers.all { it.enabled && it.args.isEmpty() && it.variables.isEmpty() })
     val docs = row().servers.single()
-    assertEquals("https://example.org/mcp", docs.summary)
+    assertEquals("https://example.org", docs.summary)
     assertTrue(row().agents.single().legacySse)
     store.save(row(), docs.copy(enabled = false), docs)
     runCurrent()
@@ -95,6 +217,7 @@ class AdminStoreTest {
     assertEquals(2, providerAccounts(store.state.value).values.single().size)
     val other = row().copy(providers = listOf(provider().copy(workspace = "two")))
     assertEquals(2, providerAccounts(listOf(row(), other)).size)
+    assertEquals(0L, AdminCodec.install(provider(), """{"driver":"codex","phase":"idle"}""").downloaded)
     store.install(row(), provider())
     runCurrent()
     assertEquals("op-1", assertIs<Setup.Install>(row().setup).operationId)
