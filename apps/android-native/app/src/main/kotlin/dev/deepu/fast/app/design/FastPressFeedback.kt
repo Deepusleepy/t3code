@@ -1,4 +1,4 @@
-package dev.deepu.fast.app.theme
+package dev.deepu.fast.app.design
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -31,11 +31,12 @@ import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.theme.LocalFastTheme
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-enum class FastPress : IndicationNodeFactory {
+enum class FastPressFeedback : IndicationNodeFactory {
   Row, Split, Circle, Strong;
 
   internal fun overlay(dark: Boolean): Color {
@@ -51,7 +52,7 @@ enum class FastPress : IndicationNodeFactory {
   override fun create(interactionSource: InteractionSource): DelegatableNode = PressNode(interactionSource, this)
 }
 
-fun Modifier.fastClickable(target: FastPress, enabled: Boolean = true, onClick: () -> Unit): Modifier =
+fun Modifier.fastClickable(target: FastPressFeedback, enabled: Boolean = true, onClick: () -> Unit): Modifier =
   then(PressInput).clickable(interactionSource = null, indication = target, enabled = enabled, role = Role.Button, onClick = onClick)
 
 internal data object PressInput : ModifierNodeElement<PressInputNode>() {
@@ -74,7 +75,7 @@ internal class PressInputNode : Modifier.Node(), PointerInputModifierNode, Trave
 
 private val releaseEase = CubicBezierEasing(0.22f, 0.6f, 0.3f, 1f)
 
-private class PressNode(private val source: InteractionSource, private val target: FastPress) :
+private class PressNode(private val source: InteractionSource, private val target: FastPressFeedback) :
   Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode, PointerInputModifierNode {
   private val opacity = Animatable(0f)
   private var animation: Job? = null
@@ -166,14 +167,14 @@ private class PressNode(private val source: InteractionSource, private val targe
     if (alpha <= 0f) return
     val color = target.overlay(currentValueOf(LocalFastTheme).colors.isDark)
     when (target) {
-      FastPress.Circle -> {
+      FastPressFeedback.Circle -> {
         val diameter = minOf(36.dp.toPx(), size.minDimension - 4.dp.toPx())
         if (diameter > 0) drawCircle(color, diameter / 2, alpha = alpha)
       }
-      FastPress.Strong -> drawRoundRect(color, cornerRadius = CornerRadius(size.minDimension / 2), alpha = alpha)
+      FastPressFeedback.Strong -> drawRoundRect(color, cornerRadius = CornerRadius(size.minDimension / 2), alpha = alpha)
       else -> {
         val x = 4.dp.toPx()
-        val y = if (target == FastPress.Split) x else 3.dp.toPx()
+        val y = if (target == FastPressFeedback.Split) x else 3.dp.toPx()
         val inner = Size(size.width - 2 * x, size.height - 2 * y)
         if (!inner.isEmpty()) drawRoundRect(color, Offset(x, y), inner, CornerRadius(minOf(12.dp.toPx(), inner.height * 0.4f)), alpha = alpha)
       }

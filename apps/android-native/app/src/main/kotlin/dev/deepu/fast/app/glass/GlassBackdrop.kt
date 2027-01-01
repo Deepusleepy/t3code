@@ -52,7 +52,7 @@ internal fun GlassBackdropHost(
   backdrop: @Composable BoxScope.() -> Unit,
   chrome: (@Composable BoxScope.() -> Unit)? = null,
 ) {
-  val source = rememberGlassBackdrop()
+  val source = rememberGlassBackdrop(environment)
   CompositionLocalProvider(LocalGlass provides environment, LocalGlassBackdrop provides source) {
     FastSheetHost(modifier) { sheetVisible ->
       Backdrop(source, capture = sheetVisible || chrome != null, content = backdrop)
@@ -62,19 +62,20 @@ internal fun GlassBackdropHost(
 }
 
 @Composable
-internal fun rememberGlassBackdrop(): GlassBackdrop {
+internal fun rememberGlassBackdrop(environment: GlassEnvironment = LocalGlass.current): GlassBackdrop? {
+  if (environment === GlassEnvironment.Default) return null
   val view = LocalView.current
   return remember(view) { GlassBackdrop(view) }
 }
 
 @Composable
-internal fun Backdrop(source: GlassBackdrop, capture: Boolean = true, content: @Composable BoxScope.() -> Unit) {
+internal fun Backdrop(source: GlassBackdrop?, capture: Boolean = true, content: @Composable BoxScope.() -> Unit) {
   val background = Fast.colors.screen
-  val layer = if (capture && LocalGlass.current.tier.capturesBackdrop) rememberGraphicsLayer() else null
-  SideEffect { source.layer = layer }
+  val layer = if (source != null && capture && LocalGlass.current.tier.capturesBackdrop) rememberGraphicsLayer() else null
+  if (source != null) SideEffect { source.layer = layer }
   val modifier = Modifier.fillMaxSize()
   Box(
-    if (layer == null) modifier else modifier
+    if (layer == null || source == null) modifier else modifier
       .onGloballyPositioned { source.origin = it.positionInRoot() }
       .drawWithContent {
         if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || layer.isReleased || size.minDimension < 2f) {

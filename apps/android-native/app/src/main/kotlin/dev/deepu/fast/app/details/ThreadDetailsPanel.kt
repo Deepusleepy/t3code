@@ -85,7 +85,7 @@ internal fun ThreadDetailsPanel(
   Box(Modifier.fillMaxSize().background(theme.colors.scrim.copy(alpha = .14f)).modalBarrier(onDismiss)
     .padding(top = appBarTop() + 56.dp).navigationBarsPadding().padding(horizontal = 12.dp).padding(bottom = 12.dp),
     contentAlignment = Alignment.TopCenter) {
-    Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().clip(RoundedCornerShape(30.dp)).glassSurface(GlassStyle.TitlePanel, 30.dp)
+    Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().glassSurface(GlassStyle.TitlePanel, 30.dp).clip(RoundedCornerShape(30.dp))
       .modalBarrier().padding(10.dp)) {
       Column(Modifier.weight(1f, fill = false).verticalScroll(scroll)) {
         Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {

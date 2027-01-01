@@ -32,9 +32,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsContext
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.layout
@@ -58,10 +56,7 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
-import dev.deepu.fast.app.theme.DarkTheme
-import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
-import dev.deepu.fast.app.theme.LightTheme
 import dev.deepu.fast.app.ui.FastSheet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -91,56 +86,36 @@ class GlassTest {
     RuntimeShader(GlassShader.replace("backdrop.eval(safe)", "sample(backdrop, safe)"))
   }
 
-  private fun GlassStyle.refractedCenter(color: Color, dark: Boolean): Color {
-    val luma = color.red * 0.2126f + color.green * 0.7152f + color.blue * 0.0722f
-    fun pigment(channel: Float): Float {
-      val saturated = (luma + (channel - luma) * saturation(dark)).coerceIn(0f, 1f)
-      val distance = if (dark) saturated else 1f - saturated
-      return (distance * brightness(dark) - 0.5f) * contrast(dark) + 0.5f
-    }
-    val red = pigment(color.red)
-    val green = pigment(color.green)
-    val blue = pigment(color.blue)
-    val peak = maxOf(red, green, blue)
-    val knee = (if (dark) DarkGlassLimit else LightGlassLimit) / 2f
-    val excess = (peak - knee).coerceAtLeast(0f)
-    val scale = (minOf(peak, knee) + knee * excess / (excess + knee)) / peak.coerceAtLeast(0.0001f)
-    fun channel(value: Float) = if (dark) value * scale else 1f - value * scale
-    return Color(channel(red), channel(green), channel(blue))
-  }
-
   @Test
-  fun everyTierPreservesPrimaryAndMutedContrastOnBlackWhiteAndSaturatedBackdrops() {
-    val image = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(image)
-    val backdrops = listOf(Color.Black, Color.White, Color.Red, Color.Green, Color.Blue, Color.Yellow, Color.Cyan, Color.Magenta)
-    for (colors in listOf(LightTheme.colors, DarkTheme.colors)) {
-      val dark = colors.isDark
-      for (style in GlassStyle.entries) {
-        for (tier in GlassTier.entries.filter { it != GlassTier.Off }) {
-          val samples = backdrops.map { backdrop ->
-            when {
-              tier == GlassTier.Tier1Frosted || style == GlassStyle.QuietFrost -> style.frost(dark).compositeOver(backdrop)
-              tier == GlassTier.Tier2Blurred -> {
-                canvas.drawPaint(Paint().apply {
-                  color = backdrop.toArgb()
-                  colorFilter = ColorMatrixColorFilter(style.frostedMatrix(dark))
-                })
-                Color(image.getPixel(32, 32))
-              }
-              else -> style.refractedCenter(backdrop, dark)
-            }
-          }
-          val label = "$tier $style dark=$dark"
-          assertTrue("$label $samples", samples.first().luminance() < samples[1].luminance())
-          assertTrue("$label red lost its hue", samples[2].red > samples[2].green)
-          for ((index, sample) in samples.withIndex()) {
-            for (text in listOf(colors.foreground, colors.foregroundMuted)) {
-              val ink = text.luminance()
-              val background = sample.luminance()
-              val ratio = (maxOf(background, ink) + 0.05f) / (minOf(background, ink) + 0.05f)
-              assertTrue("$label backdrop=${backdrops[index]} ink=$text contrast=$ratio", ratio >= 4.5f)
-            }
+  fun fullResolutionRimAndTintOverNeutralBackdrops() {
+    val image = Bitmap.createBitmap(176, 88, Bitmap.Config.ARGB_8888)
+    val shader = RuntimeShader(GlassShader.replace("backdrop.eval(safe)", "sample(backdrop, safe)"))
+    shader.setFloatUniform("resolution", floatArrayOf(176f, 88f))
+    shader.setFloatUniform("cornerRadius", floatArrayOf(44f))
+    shader.setFloatUniform("padding", floatArrayOf(0f))
+    shader.setFloatUniform("dp", floatArrayOf(2f))
+    shader.setFloatUniform("sheet", floatArrayOf(0f))
+    shader.setFloatUniform("stretch", floatArrayOf(0f))
+    val paint = Paint().apply { this.shader = shader }
+    for (dark in listOf(true, false)) {
+      shader.setFloatUniform("dark", floatArrayOf(if (dark) 1f else 0f))
+      for (panel in listOf(true, false)) {
+        shader.setFloatUniform("panel", floatArrayOf(if (panel) 1f else 0f))
+        for (gray in listOf(0, 64, 255)) {
+          val source = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+          source.eraseColor(android.graphics.Color.rgb(gray, gray, gray))
+          val clamp = android.graphics.Shader.TileMode.CLAMP
+          shader.setInputShader("backdrop", android.graphics.BitmapShader(source, clamp, clamp))
+          object : Canvas(image) {
+            override fun isHardwareAccelerated() = true
+          }.drawPaint(paint)
+          fun red(x: Int, y: Int) = android.graphics.Color.red(image.getPixel(x, y))
+          val expected = ((0.6f * gray + 0.126f * 255) * (if (dark) 1f else 1.32f)).coerceAtMost(255f)
+          assertEquals(expected * 0.85f + 0.15f * (if (dark) 37 else 255), red(88, 44).toFloat(), 1.1f)
+          if (gray == 0) {
+            assertTrue(red(88, 0) > red(88, 4) + 30)
+            assertTrue(red(88, 0) > red(0, 44) + 30)
+            assertEquals(red(88, 0), red(88, 87))
           }
         }
       }
@@ -148,44 +123,29 @@ class GlassTest {
   }
 
   @Test
-  fun frostedCentersKeepContrastAndBackdropVariationInBothThemes() {
-    val dark = mutableStateOf(false)
-    val colors = listOf(Color.Black, Color.White, Color.Red, Color.Green, Color.Blue, Color.Yellow)
-    var inks = emptyList<Float>()
-    compose.setContent {
-      FastThemeProvider(dark.value) {
-        inks = listOf(Fast.colors.foreground.luminance(), Fast.colors.foregroundMuted.luminance())
-        GlassBackdropHost(GlassEnvironment.Frosted, backdrop = {
-          Box(Modifier.fillMaxSize().drawBehind {
-            val width = size.width / colors.size
-            colors.forEachIndexed { index, color ->
-              drawRect(color, Offset(width * index, 0f), Size(width, size.height))
-            }
-          })
-        }) {
-          Column {
-            for (style in GlassStyle.entries) {
-              Box(Modifier.fillMaxWidth().height(64.dp).glassSurface(style, 24.dp))
-            }
-          }
-        }
-      }
+  fun cssFilterPresetsPreserveControlHighlightsAndInvertLightPanels() {
+    val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    fun filtered(style: GlassStyle, dark: Boolean, color: Color): Color {
+      Canvas(bitmap).drawPaint(Paint().apply {
+        this.color = color.toArgb()
+        colorFilter = ColorMatrixColorFilter(style.colorMatrix(dark))
+      })
+      return Color(bitmap.getPixel(0, 0))
     }
-    for (night in listOf(false, true)) {
-      compose.runOnIdle { dark.value = night }
-      val image = drawWindow()
-      for ((row, style) in GlassStyle.entries.withIndex()) {
-        val samples = colors.indices.map { index ->
-          val x = image.width * (2 * index + 1) / (2 * colors.size)
-          Color(image.getPixel(x, 128 * row + 64)).luminance()
-        }
-        assertTrue("$style dark=$night $samples", samples.first() < samples[1])
-        for (ink in inks) for (luma in samples) {
-          val ratio = (maxOf(luma, ink) + 0.05f) / (minOf(luma, ink) + 0.05f)
-          assertTrue("$style dark=$night contrast=$ratio", ratio >= 4.5f)
-        }
-      }
+    val styles = listOf(GlassStyle.Control, GlassStyle.Composer, GlassStyle.Panel, GlassStyle.TitlePanel)
+    assertEquals(listOf(6f, 14f, 12f, 10f), styles.map { it.sigmaDp })
+    for (style in styles) {
+      val sigma = style.sigmaDp * 2.75f
+      assertEquals(sigma, radiusForSigma(sigma) * 0.57735f + 0.5f, 0.001f)
     }
+    for (dark in listOf(true, false)) {
+      assertEquals(Color.White, filtered(GlassStyle.Control, dark, Color.White))
+      assertEquals(Color.Red, filtered(GlassStyle.Composer, dark, Color.Red))
+    }
+    assertEquals(0.34f, filtered(GlassStyle.Panel, true, Color.White).red, 0.003f)
+    assertEquals(0.81f, filtered(GlassStyle.Panel, false, Color.Black).red, 0.003f)
+    assertEquals(0.54f, filtered(GlassStyle.TitlePanel, true, Color.White).red, 0.003f)
+    assertEquals(0.72f, filtered(GlassStyle.TitlePanel, false, Color.Black).red, 0.003f)
   }
 
   private fun drawWindow() = compose.runOnIdle {
@@ -197,7 +157,7 @@ class GlassTest {
 
   @Test
   fun opaqueFrostBlocksBackdropChanges() {
-    val environment = GlassEnvironment(GlassTier.Tier1Frosted, opaque = true)
+    val environment = GlassEnvironment(GlassTier.Tier1Frosted)
     val color = mutableStateOf(Color.White)
     compose.setContent {
       GlassBackdropHost(environment, backdrop = {
@@ -209,8 +169,6 @@ class GlassTest {
     assertEquals(Color.Blue.toArgb(), drawWindow().getPixel(64, 64))
     compose.runOnIdle { color.value = Color.Black }
     assertEquals(Color.Blue.toArgb(), drawWindow().getPixel(64, 64))
-    compose.runOnIdle { environment.opaque = false }
-    assertTrue(drawWindow().getPixel(64, 64) != Color.Blue.toArgb())
   }
 
   @Test

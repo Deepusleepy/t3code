@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.design.PressInput
 import dev.deepu.fast.app.ui.Txt
 
 private val switchMotion = FastMotion.spec<Float>(FastMotion.CONTROL)

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.heightIn
 import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.glass.Backdrop
+import dev.deepu.fast.app.glass.HeaderGuard
+import dev.deepu.fast.app.glass.scrollEdgeMask
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.rememberGlassBackdrop
 import dev.deepu.fast.app.labs.LocalFastLabs
@@ -339,7 +341,7 @@ internal fun HomeScreen(
           } else {
             LazyColumn(
               state = listState,
-              modifier = Modifier.fillMaxSize(),
+              modifier = Modifier.fillMaxSize().scrollEdgeMask(top - 12.dp, top + 6.dp),
               contentPadding = PaddingValues(top = top, bottom = bottom),
             ) {
               item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(theme.space.listTop)) }
@@ -410,6 +412,7 @@ internal fun HomeScreen(
               }
             }
           }
+          if (!secondary) HeaderGuard(theme.colors.screen, status + 60.dp, thread = false)
         }
         if (!secondary) ChatsHeader(
           inbox, linkSubtitle(enabled), search, shown, prefs, onOpenArchived, onPair, { palette = true },

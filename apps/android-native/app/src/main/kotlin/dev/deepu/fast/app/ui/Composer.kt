@@ -223,7 +223,7 @@ fun Composer(
         modifier = Modifier
           .fillMaxWidth()
           .horizontalSwipe(resting, beforeChildren = true) { if (liveModel != null && liveModel.swipe == 0) liveModel.swipe = it }
-          .clip(ComposerShape).glassSurface(GlassStyle.Composer, 28.dp)
+          .glassSurface(GlassStyle.Composer, 28.dp).clip(ComposerShape)
           .animateContentSize(tween(150), Alignment.BottomCenter)
           .padding(vertical = 2.dp),
         content = {

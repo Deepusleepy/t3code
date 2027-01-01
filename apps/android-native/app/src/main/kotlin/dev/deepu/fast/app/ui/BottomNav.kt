@@ -16,7 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
@@ -50,8 +49,8 @@ internal fun ReportScroll(core: T3Core, list: LazyListState) {
 }
 
 @Composable
-internal fun Modifier.floatingControl() = shadow(4.dp, CircleShape)
-  .glassSurface(GlassStyle.Control, 50.dp, Fast.colors.dockedBarBg.copy(alpha = 1f))
+internal fun Modifier.floatingControl(stretch: Boolean = false) =
+  glassSurface(GlassStyle.Control, 50.dp, Fast.colors.dockedBarBg.copy(alpha = 1f), stretch = stretch)
   .clip(CircleShape)
 
 @Composable
@@ -79,7 +78,7 @@ internal fun rememberBarShrink() = 4.dp
 
 @Composable
 internal fun BottomNav(tabs: List<NavTab>, selected: Int, padding: Dp, modifier: Modifier = Modifier) {
-  Box(modifier.height(DockHeight).floatingControl().padding(padding)) {
+  Box(modifier.height(DockHeight).floatingControl(stretch = true).padding(padding)) {
     if (selected in tabs.indices) {
       val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
       val position = animateFloatAsState(selected.toFloat(), tween(160), label = "Tab")

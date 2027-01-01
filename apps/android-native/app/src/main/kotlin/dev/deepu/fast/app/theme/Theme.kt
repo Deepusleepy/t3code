@@ -587,7 +587,7 @@ private val dmSans by lazy(LazyThreadSafetyMode.NONE) {
   )
 }
 
-private fun makeType(font: FontChoice, baseFontSp: Int): FastType {
+internal fun makeType(font: FontChoice, baseFontSp: Int): FastType {
   val sans = if (font == FontChoice.DMSans) dmSans else FontFamily.SansSerif
   val scale = baseFontSp.coerceIn(14, 20) / 16f
   fun style(size: Float, line: Float, weight: FontWeight = FontWeight.Normal) =
