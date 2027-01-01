@@ -3,6 +3,8 @@ package dev.deepu.fast.app.theme
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.LocalAutofillHighlightBrush
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -801,7 +803,12 @@ fun FastThemeProvider(
       space, radius, sizes, motion,
     )
   }
-  CompositionLocalProvider(LocalFastTheme provides theme, LocalFastPalette provides palette, LocalIndication provides FastPress.Row) {
-    content()
-  }
+  CompositionLocalProvider(
+    LocalFastTheme provides theme,
+    LocalFastPalette provides palette,
+    LocalIndication provides FastPress.Row,
+    LocalAutofillHighlightBrush provides SolidColor(Color.Transparent),
+    LocalTextSelectionColors provides theme.textSelectionColors,
+    content = content,
+  )
 }

@@ -37,6 +37,7 @@ class ThreadActionsUiTest {
     menuOn(TITLE)
     compose.onNode(hasText("Archive")).performClick()
     app.waitFor { app.shows("Archived “$TITLE”") && !app.shows(TITLE) }
+    app.waitFor { app.committed() == listOf("thread.archive") }
 
     compose.onNode(hasText("Undo")).performClick()
     app.waitFor { app.shows(TITLE) && !app.core.actions.value.actions.any() }

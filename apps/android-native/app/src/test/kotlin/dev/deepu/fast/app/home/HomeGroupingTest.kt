@@ -23,6 +23,7 @@ import dev.deepu.fast.app.palette.TabDestination
 import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.FloatingDock
+import dev.deepu.fast.app.ui.displayTitle
 import dev.deepu.fast.app.ui.CompositionCounts
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
@@ -31,6 +32,7 @@ import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.present.HomeOptions
+import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
@@ -106,6 +108,36 @@ class HomeGroupingTest {
   private val hosts = PairedProjects()
 
   @After fun close() = hosts.close()
+
+  @Test fun workingEndsBeforeTheUngroupedCard() = checkActiveCard(ThreadListSection.Working)
+
+  @Test fun pinnedEndsBeforeTheUngroupedCard() = checkActiveCard(ThreadListSection.Pinned)
+
+  private fun checkActiveCard(section: ThreadListSection) {
+    val ref = app.pair("Fix scroll jump")
+    if (section == ThreadListSection.Working) app.world.work(ref.threadId.value)
+    else app.world.elsewhere(ref.threadId.value, "thread.pin", "orderKey" to "a")
+    app.waitForCore { app.core.threads.value.rowOf(ref)?.section == section }
+    val items = homeItems(app.core.threads.value, setOf("Working"), SETTLED_FIRST_PAGE)
+    val rows = items.filterIsInstance<HomeItem.Thread>()
+    assertEquals(ref, rows.first().row.ref)
+    assertFalse(rows[0].sharesCard(rows[1]))
+    assertFalse(rows[1].sharesCard(rows[0]))
+    assertTrue(rows[1].sharesCard(rows[2]))
+    assertFalse(items.any { it is HomeItem.Divider && it.label == "Recent" })
+    app.show(dark = true)
+    app.waitFor(rows[2].row.displayTitle())
+    compose.onNodeWithText(section.name).assertIsDisplayed()
+    compose.onNodeWithText("Recent").assertDoesNotExist()
+    fun bounds(index: Int) = compose.onNodeWithText(rows[index].row.displayTitle()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    val density = compose.density.density
+    assertEquals(14f, (bounds(1).top - bounds(0).bottom) / density, 0.5f)
+    assertEquals(0f, (bounds(2).top - bounds(1).bottom) / density, 0.5f)
+    compose.onNodeWithContentDescription("Groups and actions").performClick()
+    compose.onNodeWithText("Arrange threads").performClick()
+    compose.onNodeWithText("Active").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Move Fix scroll jump down").assertIsNotEnabled()
+  }
 
   @Test
   fun cachedChatsRenderImmediatelyAndHiddenComputersAreFilteredBeforeInboxCountsAppear() {

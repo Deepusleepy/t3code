@@ -76,7 +76,8 @@ internal class ConnectController(
     private set
   private var message by mutableStateOf<String?>(null)
   val error get() = if (limited) ConnectWords.rateLimit else message
-  private var working by mutableStateOf(false)
+  var working by mutableStateOf(false)
+    private set
   private var dismissing by mutableStateOf(false)
   val busy get() = working || dismissing
   var cleanupFailed by mutableStateOf(false)
@@ -220,18 +221,19 @@ internal class ConnectController(
 
   fun editEmail() {
     if (busy || signingOut) return
-    if (engine.pendingSignIn != null) dismissLogin()
-    resumedChallenge = false
-    login = Login()
-    message = null
+    resetLogin(Login())
   }
 
   fun dismissLogin() {
-    if (login == null) return
+    if (login != null) resetLogin(null)
+  }
+
+  private fun resetLogin(next: Login?) {
     expiry?.cancel()
     resumedChallenge = false
-    login = null
+    login = next
     message = null
+    if (dismissing || next != null && engine.pendingSignIn == null) return
     dismissing = true
     val previous = work
     previous?.cancel()

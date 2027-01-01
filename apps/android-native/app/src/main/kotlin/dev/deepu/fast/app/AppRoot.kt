@@ -49,7 +49,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
@@ -602,7 +601,7 @@ private fun RootContent(
       onLicenses = { stack.push { id -> Route.Licenses(id) } },
     )
   }
-  CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors, LocalDestination provides destination) {
+  CompositionLocalProvider(LocalDestination provides destination) {
     Box(shortcuts.fillMaxSize().onFocusChanged { hasFocus = it.hasFocus }.focusRequester(focus).focusable()) {
       unavailable?.let { message ->
         SheetScaffold("Link unavailable", { unavailable = null }) {

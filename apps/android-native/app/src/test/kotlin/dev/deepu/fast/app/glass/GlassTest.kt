@@ -76,6 +76,10 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.LightTheme
 import dev.deepu.fast.app.theme.ProviderIcons
 import dev.deepu.fast.app.ui.FastSheet
+import dev.deepu.fast.app.ui.PageBackdrop
+import dev.deepu.fast.app.projects.SettingsPage
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -219,6 +223,46 @@ class GlassTest {
     val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
     view.draw(Canvas(bitmap))
     bitmap
+  }
+
+  @Test
+  fun nestedPageHeaderUsesItsOwnBackdropWhileSheetsSampleTheWindow() {
+    lateinit var window: GlassBackdrop
+    lateinit var header: GlassBackdrop
+    lateinit var sheet: GlassBackdrop
+    val open = mutableStateOf(false)
+    compose.setContent {
+      FastThemeProvider(dark = true) {
+        WindowGlassHost(true, Modifier) {
+          window = checkNotNull(LocalGlassBackdrop.current)
+          assertSame(window, rememberGlassBackdrop())
+          PageBackdrop {
+            SettingsPage("T3 Connect", {}, actions = {
+              header = checkNotNull(LocalGlassBackdrop.current)
+            }) {
+              Box(Modifier.fillMaxSize().background(Color.Red))
+            }
+            FastSheet(open.value, { open.value = false }) {
+              sheet = checkNotNull(LocalGlassBackdrop.current)
+              Box(Modifier.size(48.dp).testTag("sheet"))
+            }
+          }
+        }
+      }
+    }
+    compose.waitUntil(15000) { compose.runOnIdle { window.layer != null && header.layer != null } }
+    compose.onNodeWithContentDescription("Back").assertIsDisplayed()
+    compose.runOnIdle {
+      assertNotSame(window, header)
+      assertNotSame(window.layer, header.layer)
+      assertTrue(!header.recording)
+      open.value = true
+    }
+    compose.onNodeWithTag("sheet").assertIsDisplayed()
+    compose.runOnIdle {
+      assertSame(window, sheet)
+      assertTrue(!sheet.recording)
+    }
   }
 
   @Test

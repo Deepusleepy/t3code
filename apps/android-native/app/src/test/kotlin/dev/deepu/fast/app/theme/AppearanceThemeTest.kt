@@ -1,5 +1,12 @@
 package dev.deepu.fast.app.theme
 
+import android.content.res.Configuration
+import android.view.ContextThemeWrapper
+import androidx.compose.foundation.text.LocalAutofillHighlightBrush
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import dev.deepu.fast.app.R
 import dev.deepu.fast.app.FastAppTheme
 import dev.deepu.fast.app.design.FastDesign
 import dev.deepu.fast.app.design.FastSurface
@@ -33,6 +40,32 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class AppearanceThemeTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+  @Test
+  fun bothThemesKeepAutofillTransparentAndUseTheirOwnSelectionColors() {
+    val dark = mutableStateOf(false)
+    compose.setContent {
+      FastThemeProvider(dark.value) {
+        assertEquals(SolidColor(Color.Transparent), LocalAutofillHighlightBrush.current)
+        assertEquals(Fast.theme.textSelectionColors, LocalTextSelectionColors.current)
+      }
+    }
+    for (night in listOf(false, true)) {
+      compose.runOnIdle { dark.value = night }
+      compose.waitForIdle()
+      val config = Configuration().apply {
+        uiMode = if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+      }
+      val context = ContextThemeWrapper(compose.activity.createConfigurationContext(config), R.style.Theme_Fast)
+      val attr = context.obtainStyledAttributes(intArrayOf(android.R.attr.autofilledHighlight))
+      try {
+        assertEquals(android.R.color.transparent, attr.getResourceId(0, 0))
+      } finally {
+        attr.recycle()
+      }
+    }
+  }
+
   @Test
   fun appearanceControlsGlassWithoutChangingThePalette() {
     lateinit var theme: FastTheme

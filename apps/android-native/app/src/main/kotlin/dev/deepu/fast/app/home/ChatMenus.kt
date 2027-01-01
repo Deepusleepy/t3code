@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.deepu.fast.core.present.HomeSection
 import dev.deepu.fast.core.present.ProjectGroupingMode
 import androidx.compose.runtime.*
 import androidx.compose.ui.unit.dp
@@ -114,12 +115,12 @@ internal fun ThreadRowOptions(
 internal fun ArrangeThreads(items: List<HomeItem>, prefs: HomePrefs, dismiss: () -> Unit) {
   val sections = remember(items) {
     val result = linkedMapOf<String, MutableList<Pair<String, String>>>()
-    var title = "Active"
     for (item in items) when (item) {
-      is HomeItem.Divider -> title = item.label
-      is HomeItem.Shelf -> title = item.section.name
       is HomeItem.Group -> result.getOrPut("Groups · ${item.block.section}") { mutableListOf() }.add(item.key to item.block.name)
-      is HomeItem.Thread -> if (!item.grouped) result.getOrPut(title) { mutableListOf() }.add(item.key to item.row.displayTitle())
+      is HomeItem.Thread -> if (!item.grouped) {
+        val title = if (item.section == HomeSection.NotConfirmed) "Not confirmed" else item.section.name
+        result.getOrPut(title) { mutableListOf() }.add(item.key to item.row.displayTitle())
+      }
       is HomeItem.Folder -> result.getOrPut("Projects") { mutableListOf() }.add(item.key to item.block.scope.title)
       else -> Unit
     }

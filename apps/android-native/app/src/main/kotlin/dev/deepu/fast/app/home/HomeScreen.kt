@@ -428,8 +428,10 @@ internal fun HomeScreen(
                     ) { prefs.groups(options.toggledGroupKeys.toggleGroup(item.block.collapseKey)) }
                     is HomeItem.Thread -> {
                       val row = item.row
-                      val first = items.getOrNull(index - 1) !is HomeItem.Thread
-                      val last = items.getOrNull(index + 1) !is HomeItem.Thread
+                      val previous = items.getOrNull(index - 1)
+                      val first = !item.sharesCard(previous)
+                      val last = !item.sharesCard(items.getOrNull(index + 1))
+                      if (first && previous is HomeItem.Thread) Spacer(Modifier.height(14.dp))
                       if (selecting) {
                         SelectableThread(row, first, last, row.ref in selected) {
                           selected = if (it) selected + row.ref else selected - row.ref

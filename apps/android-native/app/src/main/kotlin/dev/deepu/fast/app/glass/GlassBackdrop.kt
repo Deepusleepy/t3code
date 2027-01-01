@@ -111,7 +111,7 @@ internal fun GlassBackdropHost(
 internal fun rememberGlassBackdrop(environment: GlassEnvironment = LocalGlass.current, isolated: Boolean = false): GlassBackdrop? {
   if (environment === GlassEnvironment.Default) return null
   val view = LocalView.current
-  if (!isolated) LocalWindowBackdrop.current?.takeIf { it.view === view }?.let { return it }
+  if (!isolated && !LocalRecording.current) LocalWindowBackdrop.current?.takeIf { it.view === view }?.let { return it }
   val source = remember(view) { GlassBackdrop(view) }
   val layer = if (environment.tier.capturesBackdrop) rememberGlassLayer() else null
   SideEffect { source.layer = layer }
