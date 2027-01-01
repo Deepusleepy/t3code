@@ -13,7 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class LiveAccessTest {
-  @Test fun onlyTheDiscoveredAccountAndOriginalLinkCanBeRemoved() = runTest {
+  @Test fun verificationRequiresTheExactAccountMachineAndTimestampAndNeverDeletes() = runTest {
     val vault = MemoryVault()
     vault.write(CredentialRef("connect.clerk"), "stored")
     val keys = SealedProofKeys(vault)
@@ -25,6 +25,7 @@ class LiveAccessTest {
     val claims = """{"iss":"$CLERK_ORIGIN","sub":"owner","aud":"t3-code-relay","exp":1893456000}"""
     val jwt = "header.${unpadded.encode(claims.encodeToByteArray())}.sig"
     var user = "other"
+    var machine = "desk"
     var linkedAt = "2025-01-02T00:00:00.000Z"
     val deletes = mutableListOf<HttpRequest>()
     val http = CloudHttp { request ->
@@ -33,7 +34,7 @@ class LiveAccessTest {
           """{"response":{"sessions":[{"id":"s","status":"active","user":{"id":"$user"}}]}}"""
         request.url.contains("/tokens/") -> """{"response":{"jwt":"$jwt"}}"""
         request.url == "$RELAY_ORIGIN/v1/environments" ->
-          """{"environments":[{"environmentId":"desk","label":"Desk","linkedAt":"$linkedAt","endpoint":{"providerKind":"t3_relay","httpBaseUrl":"https://desk.test","wsBaseUrl":"wss://desk.test/ws"}}]}"""
+          """{"environments":[{"environmentId":"$machine","label":"Desk","linkedAt":"$linkedAt","endpoint":{"providerKind":"t3_relay","httpBaseUrl":"https://desk.test","wsBaseUrl":"wss://desk.test/ws"}}]}"""
         request.method == "DELETE" -> {
           deletes += request
           """{"ok":true}"""
@@ -42,13 +43,15 @@ class LiveAccessTest {
       }
       CloudResponse(HttpResponse(200, body))
     }
-    assertFails { link.deregister(http, "test") }
+    assertFails { link.matchesRegistration(http, "test") }
     user = "owner"
-    assertFalse(link.deregister(http, "test"))
+    assertFalse(link.matchesRegistration(http, "test"))
     assertTrue(deletes.isEmpty())
     linkedAt = "2025-01-01T00:00:00.000Z"
-    assertTrue(link.deregister(http, "test"))
-    assertEquals("$RELAY_ORIGIN/v1/client/environment-links/desk?linkedAt=2025-01-01T00%3A00%3A00.000Z", deletes.single().url)
-    assertEquals(listOf("Authorization" to "Bearer $jwt"), deletes.single().headers)
+    machine = "other"
+    assertFalse(link.matchesRegistration(http, "test"))
+    machine = "desk"
+    assertTrue(link.matchesRegistration(http, "test"))
+    assertTrue(deletes.isEmpty())
   }
 }

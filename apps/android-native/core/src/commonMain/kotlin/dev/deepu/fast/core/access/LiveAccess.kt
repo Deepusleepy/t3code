@@ -6,8 +6,6 @@ import dev.deepu.fast.core.cloud.CloudHttp
 import dev.deepu.fast.core.cloud.ConnectRoute
 import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.cloud.RELAY_ORIGIN
-import dev.deepu.fast.core.cloud.segment
-import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.speech.SpeechService
@@ -41,25 +39,18 @@ internal fun ConnectRoute.registration(
   return ServerRegistration(id, link) { http, version ->
     withContext(Dispatchers.Default) {
       check(current())
-      var discovery: HttpRequest? = null
-      var linkedAt: String? = null
+      var exactLink = false
       val client = account(CloudHttp { request ->
         http.execute(request).also { response ->
           if (request.method == "GET" && request.url == "$RELAY_ORIGIN/v1/environments") {
-            discovery = request
-            linkedAt = AccessWire.linkedAt(response.checked().body, id, link.linkedAtMs)
+            exactLink = AccessWire.linkedAt(response.checked().body, id, link.linkedAtMs) != null
           }
         }
       }, version)
       try {
         check(client.restore()?.userId == link.accountId && current())
         val machines = client.discover()
-        val timestamp = linkedAt ?: return@withContext false
-        if (machines.singleOrNull { it.id == id }?.linkedAtMs != link.linkedAtMs) return@withContext false
-        val url = "$RELAY_ORIGIN/v1/client/environment-links/${segment(id.value)}?linkedAt=${segment(timestamp)}"
-        check(current())
-        val request = HttpRequest("DELETE", url, checkNotNull(discovery).headers)
-        AccessWire.ok(http.execute(request).checked().body)
+        current() && exactLink && machines.singleOrNull { it.id == id }?.linkedAtMs == link.linkedAtMs
       } finally {
         client.invalidateAccess()
       }

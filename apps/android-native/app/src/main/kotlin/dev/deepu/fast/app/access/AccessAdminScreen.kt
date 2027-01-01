@@ -28,7 +28,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.AppBar
-import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.GroupedCard
 import dev.deepu.fast.app.ui.GroupedDivider
 import dev.deepu.fast.app.ui.GroupedRow
@@ -156,7 +155,7 @@ fun AccessAdminScreen(
         }
         if (machine.registered && grant.canManage) item("account:${id.value}", contentType = "account") {
           GroupedCard(header = "T3 Connect") {
-            GroupedRow("Deregister server", onClick = { selection = Selection(id, Detail.Registration, registration = machine.registration) })
+            GroupedRow("Server registration", onClick = { selection = Selection(id, Detail.Registration, registration = machine.registration) })
           }
         }
       }
@@ -192,7 +191,7 @@ private fun Details(machine: MachineAccess, target: Selection, store: AccessAdmi
     Detail.Permissions -> "Your effective permissions"
     Detail.Client -> client?.name ?: "Session ended"
     Detail.Link -> link?.label ?: "Pairing link"
-    else -> "Deregister server"
+    else -> "Server registration"
   }
   AccessSheet(title, machine, dismiss) {
     if (grant == null) return@AccessSheet
@@ -219,19 +218,15 @@ private fun Details(machine: MachineAccess, target: Selection, store: AccessAdmi
         }
         Permissions(link.permissions)
       } else Note("This link is no longer pending.")
-      Detail.Registration -> if (machine.registration == null) {
-        val app = LocalContext.current.applicationContext as? FastApp
-        LaunchedEffect(target) { app?.connect?.takeIf { it.signedInAs != null }?.refresh() }
-        Note("Server deregistered.")
-      } else if (!grant.canManage || machine.registration !== target.registration) {
+      Detail.Registration -> if (!grant.canManage || target.registration == null || machine.registration !== target.registration) {
         Note("Access changed. Check the current link before trying again.")
       } else {
         val app = LocalContext.current.applicationContext as? FastApp
-        Note("Remove ${machine.name} from T3 Connect? Remote connections through this account will stop.")
-        Action("Confirm deregister server", ButtonTone.Danger, !machine.busy) {
+        LaunchedEffect(target) {
           val transport by lazy { OkHttpCloudTransport(checkNotNull(app).transport.okHttp) }
-          store.deregister(checkNotNull(target.registration), { transport.execute(it) }, BuildConfig.VERSION_NAME)
+          store.verifyRegistration(target.registration, { transport.execute(it) }, BuildConfig.VERSION_NAME)
         }
+        Note("To disconnect this server from T3 Connect, unlink it on ${machine.name}.")
       }
       else -> Unit
     }

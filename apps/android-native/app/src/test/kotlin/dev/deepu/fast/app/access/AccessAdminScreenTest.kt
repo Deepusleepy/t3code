@@ -63,7 +63,7 @@ class AccessAdminScreenTest {
   private var connectAllowed = true
   private val requests = mutableListOf<String>()
   private val relay = ServerRegistration(desk, Membership("account", 1)) { _, _ ->
-    requests += "DELETE"
+    requests += "verify"
     true
   }
   private val rpc = object : AccessRpc {
@@ -173,10 +173,10 @@ class AccessAdminScreenTest {
     tap("Confirm stop sharing")
     tap("Done")
     assertTrue(requests.any { "thread.guest-share.close" in it && "shareId" !in it })
-    open("Deregister server")
-    tap("Confirm deregister server")
-    compose.onNodeWithText("Server deregistered.").assertIsDisplayed()
-    assertEquals("DELETE", requests.last())
+    open("Server registration")
+    compose.onNodeWithText("To disconnect this server from T3 Connect, unlink it on Studio Mac.").assertIsDisplayed()
+    compose.onNodeWithText("Confirm deregister server").assertDoesNotExist()
+    assertEquals("verify", requests.last())
   }
 
   @Test fun lightReadOnly() = pairing(false)

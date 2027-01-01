@@ -369,10 +369,12 @@ internal fun IssueChange.request(ref: IssueRef, detail: IssueDetail): Pair<Strin
       "issues.setState" to ref.payload(""""state":${quote(state.name)}""")
     }
     is IssueChange.Edit -> {
-      require(detail.allows("edit") && title.isNotBlank() && title.length <= ISSUE_TITLE_LIMIT && body.length <= ISSUE_BODY_LIMIT)
+      require(detail.allows("edit"))
+      require(title == null || title.isNotBlank() && title.length <= ISSUE_TITLE_LIMIT)
+      require(body == null || body.length <= ISSUE_BODY_LIMIT)
       val fields = listOfNotNull(
-        if (title.trim() != detail.entry.title) """"title":${quote(title.trim())}""" else null,
-        if (body != detail.body) """"body":${quote(body)}""" else null,
+        if (title != null && title.trim() != detail.entry.title) """"title":${quote(title.trim())}""" else null,
+        if (body != null && body != detail.body) """"body":${quote(body)}""" else null,
       )
       require(fields.isNotEmpty())
       update(fields.joinToString(","))

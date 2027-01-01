@@ -392,6 +392,7 @@ class IssuesStoreTest {
     store.submit(edit)
     runCurrent()
     assertEquals("Confirmed", store.state.value.rows().single().entry.title)
+    assertTrue(store.state.value.selected!!.readOnly)
     val count = client.calls.size
     store.submit(IssueChange.Labels(listOf(PullRequestLabel("security", null))))
     runCurrent()
@@ -408,6 +409,7 @@ class IssuesStoreTest {
     store.pause()
     runCurrent()
     assertEquals(0, client.hosts.subscriptionCount.value)
+    assertFalse(store.state.value.selected!!.readOnly)
     assertEquals(target, store.state.value.selected?.ref)
     val fresh = CompletableDeferred<String>()
     client.read = { fresh.await() }
@@ -415,6 +417,7 @@ class IssuesStoreTest {
     runCurrent()
     store.submit(IssueChange.Comment("draft"))
     assertFalse(store.state.value.selected!!.canWrite)
+    assertFalse(store.state.value.selected!!.readOnly)
     fresh.complete(detail)
     runCurrent()
     assertTrue(store.state.value.selected!!.canWrite)

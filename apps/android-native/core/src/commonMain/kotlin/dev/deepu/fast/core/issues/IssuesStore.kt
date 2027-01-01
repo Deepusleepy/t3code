@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.issues
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.pulls.LinkedThread
 import dev.deepu.fast.core.pulls.PullRequestCodec
 import dev.deepu.fast.core.wire.JsonWriter.quote
@@ -23,6 +24,8 @@ data class IssueView(
   val saved: Int = 0,
 ) {
   val unconfirmed get() = problems[IssueSection.Write] == IssueProblem.Unconfirmed
+  val readOnly get() = online && IssueSection.Detail !in loading && IssueSection.Detail !in problems &&
+    detail != null && (!canWrite || !detail.writable)
   val busy get() = !online || IssueSection.Write in loading || IssueSection.Detail in loading
   fun allows(action: String) = canWrite && detail?.allows(action) == true
 }
@@ -57,6 +60,18 @@ class IssuesStore(
   private val lists = mutableMapOf<EnvironmentId, Job>()
   private val sections = mutableMapOf<IssueSection, Job>()
   private var observer: Job? = null
+
+  fun selection(): Pair<Owner, IssueRef>? {
+    val ref = state.value.selected?.ref ?: return null
+    val owner = hosts[ref.environment]?.owner ?: return null
+    return owner to ref
+  }
+
+  fun restoreSelection(owner: Owner, ref: IssueRef) {
+    require(owner.env == ref.environment && observer == null)
+    hosts = mapOf(owner.env to IssuesHost(owner, online = false, canWrite = false))
+    model.value = IssuesState(selected = IssueView(ref, canWrite = false, online = false))
+  }
 
   fun open() {
     if (observer != null) return
@@ -361,7 +376,7 @@ private fun IssuePage.merge(previous: IssuePage?, more: Boolean): IssuePage {
 
 private fun IssueEntry.preview(change: IssueChange) = when (change) {
   is IssueChange.Move -> copy(state = change.state)
-  is IssueChange.Edit -> copy(title = change.title.trim())
+  is IssueChange.Edit -> copy(title = change.title?.trim() ?: title)
   is IssueChange.Assign -> copy(assignees = change.people)
   is IssueChange.Labels -> copy(labels = change.labels)
   is IssueChange.Comment -> copy(commentCount = commentCount + 1)

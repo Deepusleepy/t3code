@@ -311,11 +311,11 @@ class AccessAdminStore(
     it.withShare(threadId, latest).copy(error = "Guest access changed. Review the current link before trying again.")
   }
 
-  fun deregister(link: ServerRegistration, http: CloudHttp, version: String) =
+  fun verifyRegistration(link: ServerRegistration, http: CloudHttp, version: String) =
     mutate(link.environmentId, { machine, grant -> grant.canManage && machine.registration === link }) {
-      if (!link.deregister(http, version)) return@mutate {
+      if (!link.matchesRegistration(http, version)) return@mutate {
         it.copy(error = "This server was removed or linked again. Refresh T3 Connect and check the link.")
       }
-      return@mutate { it.copy(registration = null) }
+      return@mutate { it }
     }
 }

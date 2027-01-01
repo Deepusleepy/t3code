@@ -89,7 +89,7 @@ class TerminalHost internal constructor(
 
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
   internal fun current(port: SessionPort) = sessions.value === port && !port.ended.isCompleted &&
-    (approval == null || approval.value === port.info.getCompleted().identity)
+    (approval == null || port.info.isCompleted && !port.info.isCancelled && approval.value === port.info.getCompleted().identity)
 
   internal val streams: Flow<SessionPort?> = if (approval == null) sessions else
     sessions.combine(approval) { port, _ -> port?.takeIf(::current) }.distinctUntilChanged()

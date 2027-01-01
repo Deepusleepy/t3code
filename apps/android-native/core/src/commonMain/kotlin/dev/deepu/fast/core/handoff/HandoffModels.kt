@@ -17,14 +17,17 @@ data class HandoffTarget(
   val suggested: ProjectId?,
   val unavailable: String? = null,
   val reason: String? = null,
-  val scratch: Boolean = false,
 )
 
 sealed interface HandoffState {
   data object Loading : HandoffState
   data class AwaitingAdoption(val error: String? = null) : HandoffState
   data object Adopting : HandoffState
-  data class Choosing(val targets: List<HandoffTarget>, val requestId: String? = null) : HandoffState
+  data class Choosing(
+    val targets: List<HandoffTarget>,
+    val requestId: String? = null,
+    internal val checkedItemId: String? = requestId,
+  ) : HandoffState
   data class Starting(val label: String) : HandoffState
   sealed interface Move : HandoffState {
     val id: String
@@ -45,11 +48,11 @@ internal data class HandoffOption(
   val reason: String?,
   val selectionRequired: Boolean,
   val choices: List<HandoffFolder>,
-  val scratch: Boolean = false,
 )
 
 internal data class StartMove(val threadId: ThreadId, val environmentId: EnvironmentId, val projectId: ProjectId?, val requestId: String?)
 internal data class MoveRequest(val threadId: ThreadId, val itemId: String)
+internal data class RequestStatus(val request: MoveRequest, val pending: Boolean)
 internal data class CancelMove(val threadId: ThreadId, val handoffId: String)
 internal data class Transfer(val environmentId: EnvironmentId, val state: HandoffState)
 internal data class SourceThread(val id: ThreadId, val transfer: Transfer?, val fenced: Boolean)
@@ -62,10 +65,6 @@ internal fun HandoffOption.target(
   fun unavailable(message: String) = HandoffTarget(environmentId, label, emptyList(), null, message)
   if (environmentId == source.ref.environmentId) return unavailable("This is the current computer.")
   if (reason != null && !selectionRequired) return unavailable(reason)
-
-  if (scratch && projectId == null && !selectionRequired && choices.isEmpty()) {
-    return HandoffTarget(environmentId, label, emptyList(), null, scratch = true)
-  }
 
   val folders = choices.associateByTo(linkedMapOf()) { it.id }
   val checkouts = mutableMapOf<ProjectId, ProjectCheckout>()

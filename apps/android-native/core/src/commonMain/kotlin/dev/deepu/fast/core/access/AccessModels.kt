@@ -126,5 +126,5 @@ class AccessHost(
 class ServerRegistration(
   val environmentId: EnvironmentId,
   val membership: Membership,
-  internal val deregister: suspend (CloudHttp, String) -> Boolean,
+  internal val matchesRegistration: suspend (CloudHttp, String) -> Boolean,
 )

@@ -17,6 +17,8 @@ import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 fun T3Core.handoff(scope: CoroutineScope, ref: ThreadRef) = HandoffController(scope, LiveHandoff(runtime as? Registry, ref))
 
@@ -25,8 +27,10 @@ suspend fun T3Core.scratchHandoffGzip(id: EnvironmentId): Boolean {
   val session = registry.port(id)?.sessions?.value ?: return false
   val (origin, http) = registry.activeHttp(id, session) ?: return false
   return try {
-    val reply = http.execute(HttpRequest("GET", "${origin.value}/.well-known/t3/environment"))
-    reply.code == 200 && EnvironmentDescriptor.decodeJson(reply.body).supportsScratchGzip(id)
+    val reply = http.execute(HttpRequest("GET", "${origin.value}/.well-known/t3/environment", maxResponseBytes = 64 * 1024L))
+    reply.code == 200 && withContext(Dispatchers.Default) {
+      EnvironmentDescriptor.decodeJson(reply.body).supportsScratchGzip(id)
+    }
   } catch (cancelled: CancellationException) {
     throw cancelled
   } catch (_: Exception) {
@@ -70,13 +74,15 @@ private class LiveHandoff(private val core: Registry?, override val ref: ThreadR
     return latest?.header?.id?.value
   }
 
-  override fun blocked(): String? {
+  override fun blocked(pendingRequest: Boolean): String? {
     val detail = engine?.threadView(ref.threadId)?.value?.state ?: return "Wait for the thread to reconnect."
     val row = engine.shell.value.state?.threads?.get(ref.threadId.value)
     return when {
       detail.meta.id != ref.threadId || detail.meta.deletedAt.isPresent -> "This thread is no longer available."
       detail.meta.archivedAt.isPresent || row?.archivedAt?.isPresent == true -> "Unarchive this thread before moving it."
-      detail.runs.any { it.queueHeld } && requestId() == null -> "Send or discard the held message before moving."
+      !pendingRequest && detail.runs.any { it.queueHeld } -> "Send or discard the held message before moving."
+      !pendingRequest && (detail.runs.any { it.status.isActive } || row?.status?.isActive == true) ->
+        "Wait for the turn to finish or stop it before moving this thread."
       engine.receipts.value.values.any {
         it.thread == ref.threadId && it.kind is OperationKind.Message &&
           it.status != ReceiptStatus.Accepted && it.status != ReceiptStatus.Echoed

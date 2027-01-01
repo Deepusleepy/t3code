@@ -15,6 +15,7 @@ import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -365,7 +366,7 @@ class AccessAdminTest {
     assertNotNull(store.state.value.getValue(phone).grant)
   }
 
-  @Test fun deregistrationRequiresTheExactRegistrationShownAndAConfirmedRemoval() = runTest {
+  @Test fun checkingTheExactRegistrationNeverRemovesTheLink() = runTest {
     var confirmations = 0
     var ok = false
     val original = ServerRegistration(desk, Membership("account", 1)) { _, _ -> error("stale") }
@@ -377,17 +378,18 @@ class AccessAdminTest {
     registration = replacement
     store.refresh()
     runCurrent()
-    store.deregister(original, { error("unused") }, "test")
+    store.verifyRegistration(original, { error("unused") }, "test")
     runCurrent()
     assertEquals(0, confirmations)
-    store.deregister(replacement, { error("unused") }, "test")
+    store.verifyRegistration(replacement, { error("unused") }, "test")
     runCurrent()
     assertTrue(store.state.value.getValue(desk).registered)
     assertNotNull(store.state.value.getValue(desk).error)
     ok = true
-    store.deregister(replacement, { error("unused") }, "test")
+    store.verifyRegistration(replacement, { error("unused") }, "test")
     runCurrent()
-    assertFalse(store.state.value.getValue(desk).registered)
+    assertSame(replacement, store.state.value.getValue(desk).registration)
+    assertNull(store.state.value.getValue(desk).error)
     assertEquals(2, confirmations)
   }
 }

@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.pulls.PullMarkdown
@@ -16,6 +18,11 @@ import dev.deepu.fast.core.issues.*
 
 internal enum class Editor { Edit, State, Assignees, Labels, Comment }
 
+private val draftEditor = Saver<Editor?, String>(
+  save = { editor -> editor?.takeIf { it == Editor.Edit || it == Editor.Comment }?.name },
+  restore = Editor::valueOf,
+)
+
 @Composable
 fun IssueDetailScreen(
   store: IssuesStore,
@@ -26,7 +33,7 @@ fun IssueDetailScreen(
 ) {
   BackHandler(onBack = store::dismiss)
   val detail = view.detail
-  var editor by remember(view.saved) { mutableStateOf<Editor?>(null) }
+  var editor by rememberSaveable(view.ref, view.saved, stateSaver = draftEditor) { mutableStateOf<Editor?>(null) }
   fun action(field: Editor, permission: String): (() -> Unit)? {
     if (!view.allows(permission) || view.busy) return null
     return {
@@ -41,6 +48,7 @@ fun IssueDetailScreen(
     val timeline = remember(detail) { detail?.timeline.orEmpty() }
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(Fast.space.gutter),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      if (!view.online) item("offline", "notice") { Notice("Reconnecting to the computer…") }
       if (IssueSection.Detail in view.loading) item("loading", "loading") { SteppedShimmer("Loading issue…", Fast.type.footnote) }
       view.problems[IssueSection.Detail]?.let { item("detail-error", "notice") { Notice(it.words()) } }
       view.problems[IssueSection.Write]?.let { item("write-error", "notice") { Notice(it.words()) } }
@@ -60,7 +68,7 @@ fun IssueDetailScreen(
           }
         }
       }
-      if (!view.canWrite || !detail.writable) item("read-only", "notice") { Notice("This issue is read-only.") }
+      if (view.readOnly) item("read-only", "notice") { Notice("This issue is read-only.") }
       item("actions", "actions") {
         GroupedCard {
           val moves = detail.states.filter { it.name != entry.state.name }

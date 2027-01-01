@@ -154,7 +154,7 @@ data class IssueDetail(
 
 sealed interface IssueChange {
   data class Move(val state: IssueState) : IssueChange
-  data class Edit(val title: String, val body: String) : IssueChange
+  data class Edit(val title: String? = null, val body: String? = null) : IssueChange
   data class Labels(val labels: List<PullRequestLabel>) : IssueChange
   data class Assign(val people: List<Assignee>) : IssueChange
   data class Comment(val body: String, val publicReply: Boolean = false) : IssueChange

@@ -93,6 +93,20 @@ class TerminalSessionTest {
   }
 
   @Test
+  fun unfinishedAndCancelledHandshakesCannotAuthorizeATerminal() = runTest {
+    val f = Fixture(this)
+    f.connect()
+    val port = object : SessionPort by checkNotNull(f.sessions.value) {
+      override val info = CompletableDeferred<ServerInfo>()
+    }
+    f.sessions.value = port
+    val host = f.host.confirmed(MutableStateFlow(null))
+    assertFalse(host.current(port))
+    port.info.cancel()
+    assertFalse(host.current(port))
+  }
+
+  @Test
   fun withdrawnSessionApprovalBlocksWritesBeforeTheCollectorRuns() = runTest {
     val f = Fixture(this)
     val socket = f.connect()

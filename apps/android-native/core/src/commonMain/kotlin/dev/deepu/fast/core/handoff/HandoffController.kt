@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 
 internal interface HandoffHost {
   val ref: ThreadRef
-  fun blocked(): String?
+  fun blocked(pendingRequest: Boolean): String?
   fun requestId(): String? = null
   fun targets(options: List<HandoffOption>): List<HandoffTarget>
   fun available(target: HandoffTarget, folder: HandoffFolder): Boolean
@@ -67,17 +67,14 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
     val shown = current.value as? HandoffState.Choosing ?: return
     val target = shown.targets.singleOrNull { it.environmentId == environmentId } ?: return
     if (environmentId == host.ref.environmentId || target.unavailable != null) return
-    val folder = target.folders.singleOrNull { it.id == projectId }
-    if (target.scratch) {
-      if (projectId != null) return
-    } else if (folder == null) return
+    val folder = target.folders.singleOrNull { it.id == projectId } ?: return
     val starting = HandoffState.Starting(target.label)
     if (!current.compareAndSet(shown, starting)) return
     scope.launch {
-      fun eligible() = host.blocked() == null && (folder == null || host.available(target, folder)) &&
-        (shown.requestId == null || host.requestId() == shown.requestId)
+      fun eligible() = host.requestId() == shown.checkedItemId && host.blocked(shown.requestId != null) == null &&
+        host.available(target, folder)
       val result = if (!eligible()) {
-        HandoffState.Failed(host.blocked() ?: "The destination changed. Check the available computers again.")
+        HandoffState.Failed(host.blocked(shown.requestId != null) ?: "The request or destination changed. Refresh and try again.")
       } else {
         val move = StartMove(thread, environmentId, projectId, shown.requestId)
         val reply = host.call(HandoffCodec.start, move, ::eligible)
@@ -108,19 +105,25 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
   private fun load(retrying: String? = null) = scope.launch {
     val existing = status()
     val retry = retrying != null && existing is HandoffState.Failed && existing.id == retrying
-    val result = existing?.takeUnless { retry } ?: host.blocked()?.let { HandoffState.Failed(it) } ?: run {
-      when (val reply = host.call(HandoffCodec.options, thread) { true }) {
-        is Outcome.Ok -> {
-          val request = host.requestId()?.let { MoveRequest(thread, it) }
-          val pending = request?.takeIf {
-            (host.call(HandoffCodec.request, it) { true } as? Outcome.Ok)?.value == it
-          }
-          HandoffState.Choosing(host.targets(reply.value), pending?.itemId)
-        }
-        else -> reply.failure()
+    publish(HandoffState.Loading, existing?.takeUnless { retry } ?: choices())
+  }
+
+  private suspend fun choices(): HandoffState {
+    val itemId = host.requestId()
+    val pending = if (itemId == null) false else {
+      val request = MoveRequest(thread, itemId)
+      val reply = host.call(HandoffCodec.request, request) { host.requestId() == itemId }
+      val status = (reply as? Outcome.Ok)?.value
+      if (status == null || status.request != request) {
+        return HandoffState.Failed("Couldn’t verify the agent’s move request. Try again before moving this thread.")
       }
+      status.pending
     }
-    publish(HandoffState.Loading, result)
+    host.blocked(pending)?.let { return HandoffState.Failed(it) }
+    return when (val reply = host.call(HandoffCodec.options, thread) { true }) {
+      is Outcome.Ok -> HandoffState.Choosing(host.targets(reply.value), itemId.takeIf { pending }, itemId)
+      else -> reply.failure()
+    }
   }
 
   private suspend fun status(fallbackId: String? = null): HandoffState? {

@@ -108,7 +108,6 @@ internal object AccessWire {
     parse(raw).array("environments").map { it.obj() }.singleOrNull { it.text("environmentId") == id.value }
       ?.takeIf { it.time("linkedAt") == expected }?.text("linkedAt")
 
-  fun ok(raw: String) = parse(raw).flag("ok")
   fun dispatched(raw: String) = parse(raw).number("sequence")
 
   fun sharingEnabled(raw: String): Boolean = with(parse(raw)) {
