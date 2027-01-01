@@ -17,6 +17,25 @@ enum class PeerAccess(val wire: String, val label: String) {
   Full("full-access", "Full access"),
 }
 
+enum class PeerAnswer(val message: String) {
+  Linked("Computer linked."),
+  Declined("Link request declined."),
+  Cancelled("Link request cancelled."),
+  Rejected("The link was rejected. Ask for a new request."),
+  Failed("Couldn’t link the computer. Check the connection and ask for a new link request.");
+
+  companion object {
+    fun from(status: String?) = when (status) {
+      "linked" -> Linked
+      "declined" -> Declined
+      "cancelled" -> Cancelled
+      "rejected" -> Rejected
+      "failed" -> Failed
+      else -> null
+    }
+  }
+}
+
 enum class PeerStatus { Reachable, Unreachable, Expired }
 
 data class PeerLink(

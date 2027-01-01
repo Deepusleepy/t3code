@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.admin
 
 import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.McpSignIn
 import dev.deepu.fast.core.domain.TurnItem
@@ -47,17 +48,23 @@ fun T3Core.mcpSignInHost(ref: ThreadRef, item: ItemId, target: McpSignIn): Flow<
 
 class McpSignInController(
   private val scope: CoroutineScope,
-  private val host: AdminHost,
   val target: McpSignIn,
+  private val liveHost: () -> AdminHost?,
 ) {
   private val model = MutableStateFlow(McpSignInState())
   val state = model.asStateFlow()
   private var page: String? = null
+  private var owner: Owner? = null
   private var job: Job? = null
   private var closed = false
-  val canWrite get() = host.canManage && host.canOperate && host.canRead && host.connection != null &&
-    !target.providerThreadId.isNullOrBlank() && target.threadId.value.isNotBlank() &&
-    target.server.isNotBlank() && target.server.length <= 256
+
+  private fun confirmedHost() = liveHost()?.takeIf { host ->
+    (owner == null || owner == host.owner) && host.canManage && host.canRead && host.connection != null &&
+      !target.providerThreadId.isNullOrBlank() && target.threadId.value.isNotBlank() &&
+      target.server.isNotBlank() && target.server.length <= 256
+  }
+
+  val canWrite get() = confirmedHost() != null
 
   fun start(openBrowser: (String) -> Boolean) = submit(null, openBrowser)
 
@@ -88,6 +95,7 @@ class McpSignInController(
     model.value = current.copy(busy = true, problem = null, browserFailed = false)
     job = scope.launch {
       try {
+        val host = confirmedHost() ?: throw AdminFailure(AdminProblem.Denied)
         if (callback != null || page == null) {
           val payload = buildMap {
             put("threadId", quote(target.threadId.value))
@@ -107,6 +115,7 @@ class McpSignInController(
             return@launch
           }
           if (!validAuthorizationUrl(url)) throw AdminFailure(AdminProblem.Invalid)
+          owner = host.owner
           page = url
         }
         val opened = checkNotNull(openBrowser)(checkNotNull(page))

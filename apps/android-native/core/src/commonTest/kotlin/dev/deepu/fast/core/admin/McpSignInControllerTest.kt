@@ -19,6 +19,8 @@ class McpSignInControllerTest {
       override fun subscribe(method: String, payload: String) = emptyFlow<String>()
     }, true)
 
+  private fun TestScope.controller(host: AdminHost) = McpSignInController(this, target) { host }
+
   @Test fun onlyHttpsOrExplicitLoopbackCanOpen() {
     listOf("https://login.example.org/oauth?redirect=http%3A%2F%2Fexample.org", "http://localhost:8000",
       "http://127.0.0.1:42/callback", "http://[::1]/").forEach { assertTrue(validAuthorizationUrl(it), it) }
@@ -31,7 +33,7 @@ class McpSignInControllerTest {
   @Test fun startReopenAndCompleteUseOnlyTheOriginalTarget() = runTest {
     var starts = 0
     var finishes = 0
-    val controller = McpSignInController(this, host { method, payload ->
+    val controller = controller(host { method, payload ->
       val input = payload.fields()
       assertEquals("thread", input.text("threadId"))
       assertEquals("session", input.text("providerThreadId"))
@@ -45,7 +47,7 @@ class McpSignInControllerTest {
         }
         else -> fail()
       }
-    }, target)
+    })
     controller.start { false }
     runCurrent()
     assertTrue(controller.state.value.browserFailed)
@@ -65,9 +67,9 @@ class McpSignInControllerTest {
 
   @Test fun cancellationDiscardsLateRepliesAndStopsWork() = runTest {
     var cancelled = false
-    val controller = McpSignInController(this, host { _, _ ->
+    val controller = controller(host { _, _ ->
       try { awaitCancellation() } finally { cancelled = true }
-    }, target)
+    })
     controller.start { fail() }
     runCurrent()
     controller.cancel()
@@ -77,9 +79,9 @@ class McpSignInControllerTest {
   }
 
   @Test fun alreadySignedInInvalidAndDeniedNeverLaunch() = runTest {
-    val signed = McpSignInController(this, host { _, _ -> """{"authorizationUrl":null,"signedInAt":"2026-07-12T10:00:00Z"}""" }, target)
-    val invalid = McpSignInController(this, host { _, _ -> start.replace("https:", "intent:") }, target)
-    val denied = McpSignInController(this, host { _, _ -> fail() }.copy(canOperate = false), target)
+    val signed = controller(host { _, _ -> """{"authorizationUrl":null,"signedInAt":"2026-07-12T10:00:00Z"}""" })
+    val invalid = controller(host { _, _ -> start.replace("https:", "intent:") })
+    val denied = controller(host { _, _ -> fail() }.copy(canManage = false))
     listOf(signed, invalid, denied).forEach { it.start { fail() } }
     runCurrent()
     assertNotNull(signed.state.value.signedInAt)
@@ -89,9 +91,9 @@ class McpSignInControllerTest {
 
   @Test fun unconfirmedCompletionIsNeverReplayed() = runTest {
     var count = 0
-    val controller = McpSignInController(this, host { method, _ ->
+    val controller = controller(host { method, _ ->
       if (method.endsWith("start")) start else { count++; throw AdminFailure(AdminProblem.Unconfirmed) }
-    }, target)
+    })
     controller.start { true }
     runCurrent()
     repeat(2) {

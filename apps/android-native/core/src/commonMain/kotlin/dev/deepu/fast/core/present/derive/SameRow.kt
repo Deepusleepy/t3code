@@ -34,7 +34,8 @@ internal object SameRow {
           a.startedAtEpochMs == b.startedAtEpochMs && a.endedAtEpochMs == b.endedAtEpochMs && a.childThreadId == b.childThreadId
       is ErrorRow ->
         b is ErrorRow && a.itemId == b.itemId && a.failureClass == b.failureClass && a.message == b.message && a.atEpochMs == b.atEpochMs
-      is NoticeRow -> b is NoticeRow && a.itemId == b.itemId && a.level == b.level && a.text == b.text
+      is NoticeRow -> b is NoticeRow && a.itemId == b.itemId && a.level == b.level && a.text == b.text &&
+        a.mcpSignIn == b.mcpSignIn && a.peerRequest == b.peerRequest
       is DividerRow -> b is DividerRow && a.kind == b.kind && a.label == b.label && a.active == b.active && a.failed == b.failed
       is UnsupportedRow -> b is UnsupportedRow && a.itemId == b.itemId && a.itemType == b.itemType && a.title == b.title
     }
@@ -52,7 +53,7 @@ internal object SameRow {
       is WorkGroupRow -> WorkGroupRow(row.key, foldKey, row.summary, row.live, row.failed, row.entries)
       is SubagentRow -> SubagentRow(row.key, foldKey, row.itemId, row.title, row.providerInstanceId, row.status, row.startedAtEpochMs, row.endedAtEpochMs, row.childThreadId)
       is ErrorRow -> ErrorRow(row.key, foldKey, row.itemId, row.failureClass, row.message, row.atEpochMs)
-      is NoticeRow -> NoticeRow(row.key, foldKey, row.itemId, row.level, row.text)
+      is NoticeRow -> NoticeRow(row.key, foldKey, row.itemId, row.level, row.text, row.mcpSignIn, row.peerRequest)
       is DividerRow -> DividerRow(row.key, foldKey, row.kind, row.label, row.active, row.failed)
       is UnsupportedRow -> UnsupportedRow(row.key, foldKey, row.itemId, row.itemType, row.title)
     }

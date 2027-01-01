@@ -43,7 +43,7 @@ class AccountSheetsTest {
       return when (method) {
         "provider.mcpSignIn.start" -> """{"authorizationUrl":"https://auth.example.org/start","signedInAt":null}"""
         "provider.mcpSignIn.complete" -> """{"signedInAt":"2026-07-12T10:00:00Z"}"""
-        "server.getConfig" -> config
+        "server.getConfig", "server.refreshProviders" -> config
         "server.updateSettings" -> {
           if ("defaultModelSelection" in payload) {
             assertTrue("claudeAgent_work" in payload)
@@ -59,10 +59,10 @@ class AccountSheetsTest {
   }
   private val host = AdminHost(Owner(EnvironmentId("home"), 1), "Studio", connection, true, canWriteSettings = true)
 
-  private fun showMcp() {
+  private fun showMcp(hosts: Flow<AdminHost?> = flowOf(host)) {
     compose.setContent {
       FastThemeProvider(dark = dark.value) {
-        FastSheetHost { McpSignInAction(McpSignIn(ThreadId("thread"), "session", "Docs")) { flowOf(host) } }
+        FastSheetHost { McpSignInAction(McpSignIn(ThreadId("thread"), "session", "Docs")) { hosts } }
       }
     }
     compose.onNodeWithText("Sign in to Docs").performClick()
@@ -87,12 +87,50 @@ class AccountSheetsTest {
     assertEquals(listOf("provider.mcpSignIn.start", "provider.mcpSignIn.complete"), methods)
   }
 
+  @Test fun browserHandoffSurvivesSuspensionAndUsesOnlyTheReconfirmedSession() {
+    val hosts = MutableStateFlow<AdminHost?>(host.copy(canOperate = false))
+    showMcp(hosts)
+    compose.onNodeWithText("Open sign-in page").performClick()
+    compose.onNodeWithContentDescription("Callback URL").performTextInput("http://localhost/cb?code=test")
+    compose.runOnIdle { hosts.value = null }
+    compose.onNodeWithText("Finish sign-in").assertIsNotEnabled()
+    compose.runOnIdle { hosts.value = host.copy(owner = Owner(EnvironmentId("home"), 2)) }
+    compose.onNodeWithText("Finish sign-in").assertIsNotEnabled()
+    val resumed = object : AdminConnection by connection {
+      override suspend fun call(method: String, payload: String): String {
+        methods += "resumed"
+        return connection.call(method, payload)
+      }
+    }
+    compose.runOnIdle { hosts.value = host.copy(connection = resumed, canOperate = false) }
+    compose.onNodeWithText("Open sign-in page").performClick()
+    compose.onNodeWithText("Finish sign-in").performClick()
+    compose.onNodeWithText("Signed in to Docs").assertIsDisplayed()
+    assertEquals(listOf("provider.mcpSignIn.start", "resumed", "provider.mcpSignIn.complete"), methods)
+  }
+
   @Test fun cancelIsLocalAndNeverCompletesSignIn() {
     showMcp()
     compose.onNodeWithText("Open sign-in page").performClick()
     compose.onNodeWithText("Cancel").performClick()
     compose.onNodeWithText("Finish sign-in").assertDoesNotExist()
     assertEquals(listOf("provider.mcpSignIn.start"), methods)
+  }
+
+  @Test fun returningHostDoesNotReopenDismissedAccounts() {
+    val hosts = MutableStateFlow(listOf(host))
+    compose.setContent {
+      val scope = rememberCoroutineScope()
+      val store = remember { AdminStore(scope, hosts, Dispatchers.Main.immediate) }
+      FastThemeProvider(dark = dark.value) { FastSheetHost { ProvidersAdminScreen(store) } }
+    }
+    compose.onAllNodesWithText("Claude accounts")[0].performClick()
+    compose.onNodeWithText("Default · sonnet").assertExists()
+    compose.runOnIdle { hosts.value = emptyList() }
+    compose.onNodeWithText("Default · sonnet").assertDoesNotExist()
+    compose.runOnIdle { hosts.value = listOf(host) }
+    compose.onAllNodesWithText("Claude accounts")[0].assertExists()
+    compose.onNodeWithText("Default · sonnet").assertDoesNotExist()
   }
 
   @Test fun claudeAccountsOpenInsideProvidersAndConfirmSignOut() {

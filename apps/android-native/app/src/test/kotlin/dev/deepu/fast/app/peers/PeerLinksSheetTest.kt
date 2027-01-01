@@ -28,6 +28,7 @@ class PeerLinksSheetTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
   private val dark = mutableStateOf(false)
   private var answers = 0
+  private var response = "null"
   private var relinks = 0
   private val connection = object : AdminConnection {
     override suspend fun call(method: String, payload: String): String = when (method) {
@@ -35,7 +36,7 @@ class PeerLinksSheetTest {
         {"environmentId":"studio","label":"Studio","access":"read-only","status":"reachable","urls":["https://studio.example"]},
         {"environmentId":"work","label":"Office","access":"read-only","status":"expired","urls":["https://office.example"]}
       ]}"""
-      "peerLinks.answerRequest" -> { answers++; "null" }
+      "peerLinks.answerRequest" -> { answers++; response }
       "peerLinks.link" -> { relinks++; """{"environmentId":"work","access":"read-only"}""" }
       else -> error("Unexpected RPC")
     }
@@ -44,7 +45,7 @@ class PeerLinksSheetTest {
 
   private fun show(write: Boolean = true) {
     val host = AdminHost(Owner(EnvironmentId("home"), 1), "Laptop", connection, false,
-      canOperate = true, canReadPeers = true, canWritePeers = write)
+      canOperate = false, canReadPeers = true, canWritePeers = write)
     val request = PeerRequest(ThreadId("thread"), ItemId("item"), "Review the changes on Studio")
     compose.setContent {
       FastThemeProvider(dark = dark.value) {
@@ -72,6 +73,21 @@ class PeerLinksSheetTest {
     compose.onNodeWithText("Linked computers").assertDoesNotExist()
     assertEquals(1, answers)
     assertEquals(1, relinks)
+  }
+
+  @Test fun cancelNewLinkThenShowSafeFailureForExistingLink() {
+    response = """{"linkStatus":"failed","failure":"private pairing code"}"""
+    show()
+    compose.onNodeWithText("Link another computer").performScrollTo().performClick()
+    compose.onNodeWithContentDescription("Pairing code").performScrollTo().performTextInput("one-time")
+    compose.onNodeWithText("Cancel").performScrollTo().performClick()
+    compose.onNodeWithContentDescription("Pairing code").assertDoesNotExist()
+    compose.onNodeWithText("Approve existing link").performScrollTo().performClick()
+    compose.onNodeWithText("Couldn’t link", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("private", substring = true).assertDoesNotExist()
+    compose.onNodeWithText("Link request").assertDoesNotExist()
+    compose.renderBoth("peer-failure", dark)
+    assertEquals(1, answers)
   }
 
   @Test fun readOnlySessionHasNoApprovalControls() {

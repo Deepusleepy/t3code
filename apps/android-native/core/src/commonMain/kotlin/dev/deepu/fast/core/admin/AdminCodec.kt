@@ -77,6 +77,12 @@ internal object AdminCodec {
     }
   }
 
+  fun refreshedProvider(id: String, json: String): AdminProvider? {
+    val data = json.fields("providers").getValue("providers").elements()
+      .singleOrNull { it.fields("instanceId").text("instanceId") == id } ?: return null
+    return provider(id, data.fields(), null)
+  }
+
   fun updateResult(provider: AdminProvider, json: String): ProviderUpdate? {
     val target = json.fields("providers").getValue("providers").elements()
       .map { it.fields("instanceId", "driver", "updateState") }
@@ -151,7 +157,7 @@ internal object AdminCodec {
       setup.flag("canAuthenticate"), advisory.flag("canUpdate"), advisory.text("latestVersion"),
       data.child("updateState").text("status") in listOf("queued", "running"), instance,
       auth.flag("canLogout", setup.flag("canAuthenticate")),
-      if (driver == CLAUDE_DRIVER) claudeModels(data) else emptyList())
+      if (driver == CLAUDE_DRIVER) claudeModels(data) else emptyList(), auth.text("profileId"))
   }
 
   fun instance(provider: AdminProvider, enabled: Boolean?): String {

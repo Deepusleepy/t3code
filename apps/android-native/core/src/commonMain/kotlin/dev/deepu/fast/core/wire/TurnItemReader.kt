@@ -237,7 +237,7 @@ internal object SystemNoticeFields : ItemFields("system_notice") {
   val message = required("message")
   val level = key("level")
 
-  val providerThreadId = key("providerThreadId")
+  val providerThreadId = required("providerThreadId")
   val mcpSignIn = key("mcpSignIn")
 }
 
@@ -303,7 +303,7 @@ internal object LinkRequestFields : ItemFields("link_request") {
   val reason = required("reason")
 
   val environmentId = key("environmentId")
-  val linkStatus = key("linkStatus")
+  val linkStatus = required("linkStatus")
   val requestedAccess = key("requestedAccess")
   val hint = key("hint")
   val url = key("url")
@@ -1043,7 +1043,7 @@ internal class TurnItemReader(private val records: RecordReader) {
     var target: String? = null
     var access: String? = null
     var hint: String? = null
-    var pending = false
+    var linkStatus: String? = null
     var hasUrl = false
     readVariant(LinkRequestFields) { key ->
       when (key) {
@@ -1051,16 +1051,16 @@ internal class TurnItemReader(private val records: RecordReader) {
         LinkRequestFields.environmentId -> target = records.idOrNull()
         LinkRequestFields.requestedAccess -> access = reader.readStringOrNull()
         LinkRequestFields.hint -> hint = reader.readStringOrNull()
-        LinkRequestFields.linkStatus -> pending = reader.readString() == "pending"
+        LinkRequestFields.linkStatus -> linkStatus = reader.readStringOrNull()
         LinkRequestFields.url -> hasUrl = reader.readStringOrNull() != null
       }
     }
     val item = header.build()
-    val request = if (!pending) null else PeerRequest(
+    val request = if (linkStatus != "pending") null else PeerRequest(
       ThreadId(checkNotNull(records.ownerOfLastRecord)), item.id, reason,
       if (hasUrl) null else target?.let(::EnvironmentId), access, hint,
     )
-    return TurnItem.LinkRequest(item, reason, request)
+    return TurnItem.LinkRequest(item, reason, request, linkStatus)
   }
 
   private fun feedbackRequest(): TurnItem {

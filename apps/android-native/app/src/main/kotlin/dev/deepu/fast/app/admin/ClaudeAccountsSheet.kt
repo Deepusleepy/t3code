@@ -30,7 +30,7 @@ fun ClaudeAccountsSheet(row: AdminRow, store: AdminStore, onDismiss: () -> Unit)
         FastButton("Refresh", ButtonTone.Secondary, store::refresh)
       }
     }
-    for (account in row.claudeAccounts) {
+    for (account in row.claudeAccounts) key(account.id) {
       val model = row.claudeModel(account)
       val current = row.claude.defaultInstance == account.id
       val status = when {

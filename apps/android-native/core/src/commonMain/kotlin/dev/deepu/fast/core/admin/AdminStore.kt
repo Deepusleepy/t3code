@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.admin
 
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.wire.JsonWriter.quote
 import dev.deepu.fast.core.wire.WireFault
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -109,7 +110,18 @@ class AdminStore(
   fun logoutClaudeAccount(row: AdminRow, provider: AdminProvider) {
     if (!row.writable || row.setup != null || !row.owns(provider) || !provider.supportsClaudeLogout) return
     run(row, follow = true) { host, _ ->
-      val result = checkNotNull(host.connection).call("provider.auth.logout", AdminCodec.target(provider.id))
+      val connection = checkNotNull(host.connection)
+      val payload = obj("instanceId" to quote(provider.id), "fresh" to "true")
+      val reply = connection.call("server.refreshProviders", payload)
+      val refreshed = withContext(decode) { AdminCodec.refreshedProvider(provider.id, reply) }
+      val current = snapshot(host)
+      val account = current.claudeAccounts.singleOrNull { it.id == provider.id }
+      if (!current.claude.allowed || refreshed?.matchesClaudeLogin(provider) != true ||
+        account?.matchesClaudeLogin(provider) != true || account.instance != provider.instance) {
+        return@run current.copy(problem = AdminProblem.Unconfirmed)
+      }
+      currentCoroutineContext().ensureActive()
+      val result = connection.call("provider.auth.logout", AdminCodec.target(provider.id))
       val auth = AdminCodec.auth(provider.id, result)
       if (auth.phase != "idle") throw AdminFailure(AdminProblem.Failed)
       snapshot(host)

@@ -25,24 +25,16 @@ internal fun McpSignInAction(target: McpSignIn, hosts: () -> Flow<AdminHost?>) {
     { visible = true })
   if (!visible) return
   val host by remember(target) { hosts() }.collectAsState(null)
-  val current = host
-  if (current == null) {
-    AdminSheet("Sign in to " + target.server, { visible = false }) {
-      Txt("Waiting for this computer to confirm the request.", Fast.type.body, Fast.colors.foreground)
-      FastButton("Cancel", ButtonTone.Secondary, { visible = false }, Modifier.fillMaxWidth())
-    }
-    return
-  }
   val scope = rememberCoroutineScope()
-  val controller = remember(current, target) { McpSignInController(scope, current, target) }
-  McpSignInSheet(controller) {
+  val controller = remember(target) { McpSignInController(scope, target) { host } }
+  McpSignInSheet(controller, host == null) {
     signedIn = controller.state.value.signedInAt != null
     visible = false
   }
 }
 
 @Composable
-fun McpSignInSheet(controller: McpSignInController, onDismiss: () -> Unit) {
+fun McpSignInSheet(controller: McpSignInController, reconnecting: Boolean, onDismiss: () -> Unit) {
   val context = LocalContext.current
   val state by controller.state.collectAsState()
   var callback by remember(controller) { mutableStateOf("") }
@@ -79,6 +71,7 @@ fun McpSignInSheet(controller: McpSignInController, onDismiss: () -> Unit) {
       }, Modifier.fillMaxWidth(), enabled && callback.isNotBlank())
     }
     val message = when {
+      reconnecting -> "Waiting for this computer to confirm the request."
       !controller.canWrite || state.problem == AdminProblem.Denied -> "Sign-in isn’t available for this session."
       state.browserFailed -> "Couldn’t open a browser. Try opening the page again."
       state.problem == AdminProblem.Invalid -> "Check the sign-in address. Use HTTPS or a local callback."
@@ -86,7 +79,8 @@ fun McpSignInSheet(controller: McpSignInController, onDismiss: () -> Unit) {
       state.problem != null -> "Couldn’t finish sign-in. Check the connection and try again."
       else -> null
     }
-    if (message != null) Txt(message, Fast.type.footnote, Fast.colors.dangerForeground)
+    if (message != null) Txt(message, Fast.type.footnote,
+      if (reconnecting) Fast.colors.foregroundMuted else Fast.colors.dangerForeground)
     FastButton("Cancel", ButtonTone.Secondary, close, Modifier.fillMaxWidth())
   }
 }

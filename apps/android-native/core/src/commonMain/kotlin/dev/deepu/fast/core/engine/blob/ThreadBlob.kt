@@ -809,6 +809,7 @@ internal object ThreadBlob {
       is TurnItem.LinkRequest -> {
         begin(out, LINK_REQUEST, item)
         out.str(item.reason)
+        out.opt(item.linkStatus)
         out.optId(item.pending?.threadId?.value)
         item.pending?.let {
           out.optId(it.environmentId?.value)
@@ -948,9 +949,10 @@ internal object ThreadBlob {
       }
       LINK_REQUEST -> {
         val reason = input.str()
+        val linkStatus = input.opt()
         TurnItem.LinkRequest(header, reason, input.optId()?.let {
           PeerRequest(ThreadId(it), header.id, reason, input.optId()?.let(::EnvironmentId), input.opt(), input.opt())
-        })
+        }, linkStatus)
       }
       FEEDBACK_REQUEST -> TurnItem.FeedbackRequest(header, input.str())
       HANDOFF_REQUEST -> TurnItem.HandoffRequest(header, input.opt())

@@ -47,8 +47,11 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
       }
     }
   }
-  rows.find { it.host == claudeHost && it.host.canManage }?.let { row ->
-    ClaudeAccountsSheet(row, store) { claudeHost = null }
+  val selected = claudeHost
+  if (selected != null) {
+    val row = rows.find { it.host == selected && it.host.canManage }
+    if (row != null) ClaudeAccountsSheet(row, store) { claudeHost = null }
+    else LaunchedEffect(selected) { claudeHost = null }
   }
   val prompt = confirm
   if (prompt != null && rows.any { it === prompt.row }) {

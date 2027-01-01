@@ -43,13 +43,16 @@ fun PeerLinksSheet(store: PeerLinksStore, onDismiss: () -> Unit) {
       AdminProblem.Failed -> "The request failed. Check the link and try again."
       null -> when {
         state.busy -> "Working…"
+        state.outcome != null -> state.outcome?.message
         !state.canWrite -> "View only. Managing links requires access permission."
+        host?.canReadPeers == false -> "You can answer requests, but can’t view existing links."
         state.links.isEmpty() && state.requests.isEmpty() -> "No linked computers or pending requests."
         else -> null
       }
     }
     if (notice != null) Txt(notice, Fast.type.footnote,
-      if (state.problem == null) Fast.colors.foregroundMuted else Fast.colors.dangerForeground)
+      if (state.problem != null || state.outcome == PeerAnswer.Failed || state.outcome == PeerAnswer.Rejected)
+        Fast.colors.dangerForeground else Fast.colors.foregroundMuted)
     key(host) {
       for (request in state.requests) key(request) { PeerRequestsCard(request, state, store) }
       for (peer in state.links) key(peer) { LinkedComputer(peer, state, store) }
@@ -74,17 +77,17 @@ fun PeerRequestsCard(request: PeerRequest, state: PeerLinksState, store: PeerLin
       val suggested = PeerAccess.entries.find { it.wire == request.requestedAccess }
       val detail = listOfNotNull(target?.value ?: request.hint, suggested?.label).joinToString(" · ")
       if (detail.isNotEmpty()) Txt("Requested · $detail", Fast.type.footnote, Fast.colors.foregroundMuted)
-      if (state.host?.canWritePeers == true && state.host?.canOperate == true) {
-        for (peer in options) {
+      if (state.host?.canWritePeers == true) {
+        if (!adding) for (peer in options) {
           Txt(peer.label + " · " + peer.access.label, Fast.type.bodyMedium, Fast.colors.foreground)
           Txt(peer.id.value, Fast.type.footnote, Fast.colors.foregroundMuted)
           FastButton("Approve existing link", ButtonTone.Primary, { store.approve(request, peer) },
             Modifier.fillMaxWidth(), state.canWrite)
         }
-        if (adding || options.isEmpty()) {
+        if (adding) {
           var address by remember(request) { mutableStateOf("") }
           var code by remember(request) { mutableStateOf("") }
-          val levels = PeerAccess.entries.filter { it != PeerAccess.Full || state.host?.canGrantFullAccess == true }
+          val levels = PeerAccess.entries
           var level by remember(request) { mutableStateOf(PeerAccess.Read) }
           Txt("Enter the address and a fresh pairing code from the computer you trust.", Fast.type.footnote, Fast.colors.foregroundMuted)
           AdminInput("Computer URL", address) { address = it }
@@ -94,8 +97,10 @@ fun PeerRequestsCard(request: PeerRequest, state: PeerLinksState, store: PeerLin
             store.approve(request, address, level, code)
             code = ""
           }, Modifier.fillMaxWidth(), state.canWrite && validPeerAddress(address) && code.isNotBlank())
-        } else if (target == null) {
-          FastButton("Link another computer", ButtonTone.Secondary, { adding = true }, Modifier.fillMaxWidth(), state.canWrite)
+          FastButton("Cancel", ButtonTone.Secondary, { adding = false }, Modifier.fillMaxWidth(), !state.busy)
+        } else if (target == null || options.isEmpty()) {
+          FastButton(if (options.isEmpty()) "Link a computer" else "Link another computer",
+            ButtonTone.Secondary, { adding = true }, Modifier.fillMaxWidth(), state.canWrite)
         }
         FastButton("Deny", ButtonTone.Secondary, { store.deny(request) }, Modifier.fillMaxWidth(), state.canWrite)
       }
@@ -110,8 +115,8 @@ private fun LinkedComputer(peer: PeerLink, state: PeerLinksState, store: PeerLin
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Txt(peer.label, Fast.type.bodyBold, Fast.colors.foreground)
       Txt(peer.status.name + " · " + peer.access.label, Fast.type.footnote, Fast.colors.foregroundMuted)
-      if (peer.status == PeerStatus.Expired && state.host?.canWritePeers == true && state.host?.canOperate == true) {
-        if (peer.urls.isEmpty() || peer.access == PeerAccess.Full && state.host?.canGrantFullAccess != true) {
+      if (peer.status == PeerStatus.Expired && state.host?.canWritePeers == true) {
+        if (peer.urls.isEmpty()) {
           Txt("Re-link from a computer with access to this peer.", Fast.type.footnote, Fast.colors.foregroundMuted)
         } else if (!editing) {
           FastButton("Re-link", ButtonTone.Secondary, { editing = true }, enabled = state.canWrite)

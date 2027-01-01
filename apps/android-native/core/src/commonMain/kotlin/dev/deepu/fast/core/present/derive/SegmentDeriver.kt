@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.peers.PeerAnswer
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
@@ -715,7 +716,12 @@ internal class SegmentDeriver(
             item.message,
             item.mcpSignIn,
           )
-        is TurnItem.LinkRequest -> NoticeRow(key, foldKey, activity.itemId, NoticeLevel.Info, item.reason, peerRequest = item.pending)
+        is TurnItem.LinkRequest -> {
+          val outcome = PeerAnswer.from(item.linkStatus)
+          val level = if (outcome == PeerAnswer.Failed || outcome == PeerAnswer.Rejected) NoticeLevel.Error else NoticeLevel.Info
+          val text = if (outcome == null) item.reason else item.reason + " · " + outcome.message
+          NoticeRow(key, foldKey, activity.itemId, level, text, peerRequest = item.pending)
+        }
         is TurnItem.Notification -> rows.notice(key, activity.itemId, if (item.outcome == "failed") NoticeLevel.Error else NoticeLevel.Info, item.summary)
         is TurnItem.ProposedPlan -> rows.plan(key, activity.itemId, item.markdown, item.streaming)
         is TurnItem.Error -> rows.error(key, activity.itemId, item.failureClass, item.message, item.header.updatedAtMs ?: item.header.createdAtMs)
@@ -866,12 +872,7 @@ internal class SegmentDeriver(
       val row = out[index]
       val foldKey = outFoldKeys[index]
       val hiddenCount = if (row is RunFoldRow && row.kind != FoldKind.Working) hiddenCounts?.get(row.key) ?: 0 else null
-      val prior = rows.finalize(row, foldKey, hiddenCount)
-      if (row is NoticeRow && prior is NoticeRow && (row.mcpSignIn != prior.mcpSignIn || row.peerRequest != prior.peerRequest)) {
-        result.add(row)
-      } else {
-        result.add(prior)
-      }
+      result.add(rows.finalize(row, foldKey, hiddenCount))
     }
     return result
   }

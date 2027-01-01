@@ -32,7 +32,7 @@ data class AdminRow(
   val updateResult: ProviderUpdate? = null,
   val claude: ClaudeSettings = ClaudeSettings(),
 ) {
-  val writable get() = host.canManage && host.canOperate && host.canRead && host.connection != null &&
+  val writable get() = host.canManage && host.canRead && host.connection != null &&
     !busy && (problem == null || problem == AdminProblem.Failed)
 }
 
@@ -131,6 +131,7 @@ data class AdminProvider(
   internal val instance: Map<String, String>?,
   val canLogout: Boolean = false,
   val models: List<String> = emptyList(),
+  val profileId: String? = null,
 ) {
   val configured get() = instance != null
   val isDefault get() = driver == id

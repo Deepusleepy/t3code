@@ -53,7 +53,7 @@ class PeerLinksStoreTest {
   }
 
   @Test fun deniedOrStaleCardsCannotBeAnsweredAndDeclineHasNoCredential() = runTest {
-    hosts.value = host.copy(canOperate = false)
+    hosts.value = host.copy(canWritePeers = false)
     val store = store()
     store.open()
     runCurrent()
@@ -69,6 +69,53 @@ class PeerLinksStoreTest {
     store.deny(request)
     runCurrent()
     assertEquals(1, calls.count { it == "peerLinks.answerRequest" })
+    store.exit()
+  }
+
+  @Test fun answeringDoesNotRequireListingOtherLinks() = runTest {
+    hosts.value = host.copy(canOperate = false, canReadPeers = false)
+    val store = store()
+    store.open()
+    runCurrent()
+    store.approve(request, "https://studio.example", PeerAccess.Read, "test")
+    runCurrent()
+    assertEquals(listOf("peerLinks.answerRequest"), calls)
+    store.exit()
+  }
+
+  @Test fun rejectedApprovalKeepsOtherRequestsAndNeverExposesServerDetails() = runTest {
+    hosts.value = host.copy(canOperate = false)
+    val store = store()
+    store.open()
+    runCurrent()
+    val other = request.copy(itemId = ItemId("next"))
+    val response = CompletableDeferred<String>()
+    reply = { _, _ -> response.await() }
+    store.approve(request, store.state.value.links.single())
+    runCurrent()
+    pending.value = listOf(request, other)
+    runCurrent()
+    response.complete("""{"linkStatus":"rejected","failure":"private pairing code"}""")
+    runCurrent()
+    assertEquals(PeerAnswer.Rejected, store.state.value.outcome)
+    assertFalse(store.state.value.toString().contains("private"))
+    assertEquals(listOf(other), store.state.value.requests)
+    store.deny(request)
+    assertEquals(1, calls.count { it == "peerLinks.answerRequest" })
+    store.exit()
+  }
+
+  @Test fun pairingOnlyRequiresThePermissionsBeingDelegated() = runTest {
+    hosts.value = host.copy(canOperate = false)
+    val store = store()
+    store.open()
+    runCurrent()
+    val peer = store.state.value.links.single()
+    store.pairLink(peer, PeerAccess.Auto) { _, _, _ -> fail() }
+    assertFalse(store.state.value.busy)
+    store.pairLink(peer, PeerAccess.Read) { _, _, _ -> fail() }
+    runCurrent()
+    assertEquals(1, calls.count { it == "peerLinks.pairLink" })
     store.exit()
   }
 

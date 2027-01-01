@@ -90,7 +90,7 @@ class ModelBlobsTest {
       """
       {"items":[
         {"id":"a","type":"system_notice","message":"Sign in","mcpSignIn":{"server":"repo","requested":true},"providerThreadId":"pt1"},
-        {"id":"b","type":"system_notice","message":"Other","mcpSignIn":{"server":"docs"}},
+        {"id":"b","type":"system_notice","providerThreadId":null,"message":"Other","mcpSignIn":{"server":"docs"}},
         {"id":"c","type":"link_request","reason":"Review","linkStatus":"pending","environmentId":"remote","requestedAccess":"read-only"},
         {"id":"d","type":"link_request","reason":"Old","linkStatus":"linked"}
       ]}
@@ -102,7 +102,8 @@ class ModelBlobsTest {
     assertEquals(McpSignIn(ThreadId("t1"), null, "docs"), (restored.items["b"] as TurnItem.SystemNotice).mcpSignIn)
     assertEquals(EnvironmentId("remote"), (restored.items["c"] as TurnItem.LinkRequest).pending?.environmentId)
     assertEquals(null, (restored.items["d"] as TurnItem.LinkRequest).pending)
-    assertFailsWith<BlobFormatException> { ModelBlobs.thread.decode(ThreadBlob.encode(state, 16)) }
+    assertEquals("linked", (restored.items["d"] as TurnItem.LinkRequest).linkStatus)
+    assertFailsWith<BlobFormatException> { ModelBlobs.thread.decode(ThreadBlob.encode(state, 17)) }
   }
 
   private fun everyStep(name: String) {

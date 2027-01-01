@@ -64,25 +64,49 @@ internal fun AdminHost.liveThread(thread: ThreadId): Flow<ThreadState?> {
   }
 }
 
+internal fun adminScopes(method: String, payload: String): List<String> = when (method) {
+  "server.getConfig", "server.refreshProviders", "subscribeServerConfig", "provider.install.subscribe" ->
+    listOf("orchestration:read")
+  "server.updateSettings" -> {
+    val input = payload.fields("patch", "providerInstanceMutation")
+    val patch = input.child("patch")
+    buildList {
+      if ("providerInstanceMutation" in input || "mcpServers" in patch) add("providers:manage")
+      if (isEmpty() || patch.keys.any { it != "mcpServers" }) add("settings:write")
+    }
+  }
+  "tools.agentMcpServers", "server.updateProvider", "provider.mcpSignIn.start", "provider.mcpSignIn.complete",
+  "provider.auth.start", "provider.auth.complete", "provider.auth.respond", "provider.auth.cancel",
+  "provider.auth.logout", "provider.auth.subscribe", "provider.install.start", "provider.install.cancel" ->
+    listOf("providers:manage")
+  "peerLinks.list" -> listOf("access:read")
+  "peerLinks.link", "peerLinks.pairClient", "peerLinks.answerRequest" -> listOf("access:write")
+  "peerLinks.pairLink" -> buildList {
+    val access = payload.fields("access").required("access")
+    add("access:write")
+    add("orchestration:read")
+    if (access != "read-only") add("orchestration:operate")
+    if (access == "full-access") {
+      add("settings:write")
+      add("source-control:write")
+    }
+  }
+  else -> throw AdminFailure(AdminProblem.Denied)
+}
+
 private data class LiveAdmin(
   val engine: EnvironmentEngine,
   val port: HostPort,
   val session: SessionPort,
 ) : AdminConnection {
-  private fun allowed(method: String) = engine.grantLease.isCurrent && port.sessions.value === session &&
-    !session.ended.isCompleted && engine.permissions.allows("orchestration:read") &&
-    when (method) {
-      "server.getConfig" -> true
-      "peerLinks.list" -> engine.permissions.allows("access:read")
-      "peerLinks.link", "peerLinks.pairClient", "peerLinks.pairLink", "peerLinks.answerRequest" ->
-        engine.permissions.allows("access:write") && engine.permissions.allows("orchestration:operate")
-      else -> engine.permissions.allows("providers:manage") && engine.permissions.allows("orchestration:operate")
-    }
+  private fun allowed(scopes: List<String>) = engine.grantLease.isCurrent && port.sessions.value === session &&
+    !session.ended.isCompleted && scopes.all(engine.permissions::allows)
 
   override suspend fun call(method: String, payload: String): String {
+    val scopes = adminScopes(method, payload)
     val rpc = Rpc<String, String>(method, { json, out -> out.append(json) }) { it.readRaw() }
-    return when (val result = port.callOn(session, rpc, payload) { allowed(method) }) {
-      is Outcome.Ok -> if (allowed(method)) result.value else throw AdminFailure(AdminProblem.Denied)
+    return when (val result = port.callOn(session, rpc, payload) { allowed(scopes) }) {
+      is Outcome.Ok -> if (allowed(scopes)) result.value else throw AdminFailure(AdminProblem.Denied)
       Outcome.NotPermitted -> throw AdminFailure(AdminProblem.Denied)
       Outcome.Offline -> throw AdminFailure(AdminProblem.Offline)
       Outcome.Unconfirmed -> throw AdminFailure(AdminProblem.Unconfirmed)
@@ -92,7 +116,8 @@ private data class LiveAdmin(
   }
 
   override fun subscribe(method: String, payload: String) = flow {
-    if (!allowed(method)) throw AdminFailure(AdminProblem.Denied)
+    val scopes = adminScopes(method, payload)
+    if (!allowed(scopes)) throw AdminFailure(AdminProblem.Denied)
     val chunks = Channel<String>(Channel.BUFFERED)
     val handle = session.subscribe(method, payload, object : StreamSink {
       override fun chunk(text: String, start: Int, end: Int) {
@@ -110,7 +135,7 @@ private data class LiveAdmin(
     })
     try {
       for (chunk in chunks) {
-        if (!allowed(method)) throw AdminFailure(AdminProblem.Denied)
+        if (!allowed(scopes)) throw AdminFailure(AdminProblem.Denied)
         withContext(Dispatchers.Default) { chunk.elements() }.forEach { emit(it) }
         handle.caughtUp()
         handle.ack()

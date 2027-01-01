@@ -16,9 +16,10 @@ data class PeerLinksState(
   val requests: List<PeerRequest> = emptyList(),
   val busy: Boolean = false,
   val problem: AdminProblem? = null,
+  val outcome: PeerAnswer? = null,
 ) {
-  val canWrite get() = host != null && host.connection != null && host.canRead && host.canWritePeers &&
-    host.canOperate && !busy && (problem == null || problem == AdminProblem.Failed)
+  val canWrite get() = host != null && host.connection != null && host.canWritePeers &&
+    !busy && (problem == null || problem == AdminProblem.Failed)
 }
 
 fun T3Core.peerLinksStore(scope: CoroutineScope, ref: ThreadRef): PeerLinksStore {
@@ -58,12 +59,13 @@ class PeerLinksStore(
         answered.clear()
         val problem = when {
           host == null || host.connection == null -> AdminProblem.Offline
-          !host.canRead || !host.canReadPeers -> AdminProblem.Denied
+          !host.canReadPeers && !(host.canRead && host.canWritePeers) -> AdminProblem.Denied
           else -> null
         }
         model.value = PeerLinksState(host, problem = problem)
         if (host != null && problem == null) {
-          refresh()
+          if (host.canReadPeers) refresh()
+          if (!host.canRead) return@collectLatest
           pending(host).collect { items ->
             ensureActive()
             answered.retainAll(items.toSet())
@@ -103,7 +105,7 @@ class PeerLinksStore(
 
   fun approve(request: PeerRequest, address: String, access: PeerAccess, pairingCode: String) {
     val url = peerAddress(address.trim()) ?: return
-    if (!validCode(pairingCode) || !canGrant(access)) return
+    if (!validCode(pairingCode)) return
     answer(request, buildMap {
       put("type", quote("link"))
       put("urls", "[${quote(url)}]")
@@ -116,17 +118,22 @@ class PeerLinksStore(
   private fun answer(request: PeerRequest, answer: String, refreshLinks: Boolean = true) {
     if (model.value.requests.none { it === request }) return
     run { connection ->
-      connection.call("peerLinks.answerRequest", request.answer(answer))
+      val reply = connection.call("peerLinks.answerRequest", request.answer(answer))
       currentCoroutineContext().ensureActive()
+      val outcome = if (reply.trim() == "null") null else {
+        val fields = reply.fields("linkStatus", "status", "failure")
+        PeerAnswer.from(fields.text("linkStatus") ?: fields.text("status"))
+          ?: if (fields.value("failure") != null) PeerAnswer.Failed else throw AdminFailure(AdminProblem.Unconfirmed)
+      }
       answered.add(request)
-      model.update { it.copy(requests = it.requests - request) }
-      if (refreshLinks) load(connection)
+      model.update { it.copy(requests = it.requests - request, outcome = outcome) }
+      if (refreshLinks && model.value.host?.canReadPeers == true && (outcome == null || outcome == PeerAnswer.Linked)) load(connection)
     }
   }
 
   fun relink(peer: PeerLink, pairingCode: String) {
     if (!current(peer) || peer.status != PeerStatus.Expired || peer.urls.isEmpty() ||
-      !validCode(pairingCode) || !canGrant(peer.access)) return
+      !validCode(pairingCode)) return
     run { connection ->
       val reply = connection.call("peerLinks.link", peer.relinkPayload(pairingCode.trim())).fields("environmentId", "access")
       if (reply.required("environmentId") != peer.id.value || reply.required("access") != peer.access.wire)
@@ -161,14 +168,20 @@ class PeerLinksStore(
 
   private fun current(peer: PeerLink) = model.value.links.any { it === peer }
   private fun validCode(code: String) = code.trim().length in 1..16384 && code.none { it.isISOControl() }
-  private fun canGrant(access: PeerAccess) = access != PeerAccess.Full || model.value.host?.canGrantFullAccess == true
+  private fun canGrant(access: PeerAccess): Boolean {
+    val host = model.value.host ?: return false
+    return host.canRead && (access == PeerAccess.Read || host.canOperate) &&
+      (access != PeerAccess.Full || host.canGrantFullAccess)
+  }
 
   private fun run(write: Boolean = true, block: suspend (AdminConnection) -> Unit) {
     val state = model.value
     val host = state.host ?: return
     val connection = host.connection ?: return
-    if (!scope.isActive || state.busy || !host.canRead || !host.canReadPeers || write && !state.canWrite) return
-    model.value = state.copy(busy = true, problem = null)
+    if (!scope.isActive || state.busy) return
+    val permitted = if (write) state.canWrite else host.canReadPeers
+    if (!permitted) return
+    model.update { it.copy(busy = true, problem = null, outcome = null) }
     action = scope.launch {
       val problem = try {
         block(connection)

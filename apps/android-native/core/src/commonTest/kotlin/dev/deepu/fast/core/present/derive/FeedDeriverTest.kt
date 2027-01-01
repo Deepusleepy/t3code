@@ -182,7 +182,7 @@ class FeedDeriverTest {
     val state = TypedFeed.inline("""
       {"runs":[{"id":"r1","ordinal":1,"status":"running","startedAt":0}],"items":[
         {"id":"i1","runId":"r1","type":"system_notice","message":"Sign in","providerThreadId":"pt","mcpSignIn":{"server":"docs","requested":true}},
-        {"id":"i2","runId":"r1","type":"system_notice","message":"Ready"}
+        {"id":"i2","runId":"r1","type":"system_notice","providerThreadId":null,"message":"Ready"}
       ]}
     """)
     val deriver = FeedDeriver()
@@ -205,6 +205,8 @@ class FeedDeriverTest {
     """)).keyed(item("link")))
     assertEquals(EnvironmentId("office"), notice("pending").peerRequest?.environmentId)
     assertNull(notice("linked").peerRequest)
+    assertTrue(notice("failed").text.contains("Couldn’t link"))
+    assertNull(notice("failed").peerRequest)
   }
 
   @Test

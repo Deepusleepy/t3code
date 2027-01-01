@@ -43,7 +43,12 @@ internal fun claudeModels(data: Fields) = data.value("models")?.elements().orEmp
 
 val AdminRow.claudeAccounts get() = providers.filter { it.driver == CLAUDE_DRIVER }
 
-val AdminProvider.supportsClaudeLogout get() = driver == CLAUDE_DRIVER && auth == "authenticated" && canLogout
+val AdminProvider.supportsClaudeLogout get() = driver == CLAUDE_DRIVER && auth == "authenticated" && canLogout &&
+  (!email.isNullOrBlank() || !profileId.isNullOrBlank())
+
+internal fun AdminProvider.matchesClaudeLogin(confirmed: AdminProvider) =
+  supportsClaudeLogout && id == confirmed.id && profileId == confirmed.profileId && email == confirmed.email &&
+    workspace == confirmed.workspace && accountLabel == confirmed.accountLabel
 
 fun AdminRow.claudeModel(provider: AdminProvider): String? {
   if (provider.driver != CLAUDE_DRIVER || !provider.enabled || !provider.installed || provider.auth != "authenticated" ||

@@ -661,7 +661,12 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class LinkRequest(override val header: ItemHeader, val reason: String, val pending: PeerRequest? = null) : TurnItem {
+  data class LinkRequest(
+    override val header: ItemHeader,
+    val reason: String,
+    val pending: PeerRequest? = null,
+    val linkStatus: String? = null,
+  ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
