@@ -26,7 +26,7 @@ internal fun AccessCard(request: UsageAccessRequest, computer: String, enabled: 
 }
 
 @Composable
-internal fun CreditOptions(credits: ResetCredits, source: CreditSource?, submit: (EnvironmentId, UsageAction) -> Unit) {
+internal fun CreditOptions(credits: ResetCredits, source: CreditSource?, title: String, submit: (EnvironmentId, UsageAction) -> Unit) {
   var confirming by remember(source, credits) { mutableStateOf<UsageAction.Redeem?>(null) }
   GroupedRow("Reset credits", value = "${credits.availableCount} available")
   if (source == null || credits.availableCount == 0L) return
@@ -38,13 +38,13 @@ internal fun CreditOptions(credits: ResetCredits, source: CreditSource?, submit:
     }
   } else {
     credits.options.filter { it.availableCount > 0 }.forEach { option ->
-      GroupedRow(option.label, subtitle = option.description, value = option.availableCount.toString(),
+      GroupedRow(option.label.usageLabel() ?: "Reset credit", subtitle = option.description.usageLabel(), value = option.availableCount.toString(),
         onClick = { confirming = UsageAction.Redeem(account, option.creditId) })
     }
   }
   confirming?.let { action ->
-    val label = credits.options.find { it.creditId == action.creditId }?.label ?: "reset credit"
-    Txt("Use one $label for ${account.email ?: account.displayName ?: providerName(account.driver)}?",
+    val label = credits.options.find { it.creditId == action.creditId }?.label?.usageLabel() ?: "reset credit"
+    Txt("Use one $label for $title?",
       Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.padding(horizontal = 16.dp))
     Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       FastButton("Cancel", ButtonTone.Secondary, { confirming = null }, Modifier.weight(1f))

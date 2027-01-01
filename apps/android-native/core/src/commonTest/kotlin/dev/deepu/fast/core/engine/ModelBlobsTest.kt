@@ -250,7 +250,7 @@ class ModelBlobsTest {
         group = ThreadGroup("g1", "Group"),
         lastVisitedAt = at(16),
         deletedAt = at(17),
-        delegatedFrom = true,
+        delegatedFrom = dev.deepu.fast.core.domain.ThreadReference(ThreadId("parent"), EnvironmentId("peer"), "Parent"),
         createdByProvider = true,
       )
     val older = OlderSettled(at(18), Seq(77), mapOf("p1" to 4, "p2" to 1), SettledCursor(at(19), ThreadId("t9")), LoadState.Failed("offline"))

@@ -155,14 +155,39 @@ class UsageScreenTest {
 
   @Test
   fun sharedLoginCollapsesAcrossHostsButKeepsSeparateWorkspaces() {
-    val work = account.copy(workspaceId = "Work")
+    val workspace = "adc19682-65fe-49e3-86f2-afebd5eba4e0"
+    val id = "07bd9b19-5fb7-43b6-9fc6-8a48d89285e5"
+    val work = account.copy(id = id, workspaceId = workspace, displayName = account.email, plan = "Team · $workspace")
     show(listOf(laptop, desktop)) { host ->
-      if (host == laptop) snapshot(work, account.copy(workspaceId = "Studio")) else snapshot(work)
+      if (host == laptop) snapshot(work, account.copy(workspaceId = "Studio", displayName = id)) else snapshot(work)
     }
-    compose.onNodeWithText("sam@example.com · Work").assertIsDisplayed()
+    compose.onNodeWithText("Codex · 2 accounts").assertIsDisplayed()
+    compose.onNodeWithText("Codex · Account 1").assertIsDisplayed()
     compose.onNodeWithText("Desktop · Laptop").assertIsDisplayed()
-    compose.onNodeWithText("sam@example.com · Studio").assertIsDisplayed()
+    compose.onNodeWithText("Codex · Account 2").assertIsDisplayed()
+    for (secret in listOf("sam@example.com", workspace, id, "Studio")) {
+      compose.onNode(hasText(secret, substring = true) or hasContentDescription(secret, substring = true), useUnmergedTree = true)
+        .assertDoesNotExist()
+    }
     compose.onAllNodesWithText("18.75% left").assertCountEquals(2)
+  }
+
+  @Test
+  fun resetConfirmationUsesTheSamePrivateLabelAsTheCard() {
+    val workspace = "adc19682-65fe-49e3-86f2-afebd5eba4e0"
+    val privateAccount = account.copy(displayName = account.email, workspaceId = workspace, plan = workspace)
+    val credits = ResetCredits(1, Timestamp.None, null, emptyList())
+    compose.setContent {
+      FastThemeProvider {
+        androidx.compose.foundation.layout.Column {
+          CreditOptions(credits, CreditSource(laptop, privateAccount), privateAccount.cardTitle(2)) { _, _ -> error("Unexpected redemption") }
+        }
+      }
+    }
+    compose.onNodeWithText("Use reset credit").performClick()
+    compose.onNodeWithText("Use one reset credit for Codex · Account 2?").assertIsDisplayed()
+    compose.onNodeWithText("sam@example.com", substring = true).assertDoesNotExist()
+    compose.onNodeWithText(workspace, substring = true).assertDoesNotExist()
   }
 
   @Test
@@ -383,7 +408,7 @@ class UsageScreenTest {
     }
     compose.onNodeWithText("Cost").performClick()
     compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
-    compose.onNodeWithText("Workspace 9", substring = true).assertIsNotDisplayed()
+    compose.onNodeWithText("Account 10", substring = true).assertIsNotDisplayed()
     compose.runOnIdle { desktopReady.complete(Unit) }
     compose.onNodeWithText("100 input · 0 output").assertIsDisplayed()
     compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()

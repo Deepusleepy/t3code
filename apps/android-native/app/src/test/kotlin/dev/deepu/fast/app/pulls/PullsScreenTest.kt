@@ -24,6 +24,7 @@ import dev.deepu.fast.core.runtime.LinkStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -298,12 +299,20 @@ class PullsScreenTest {
     assertEquals(2, rig.host.requestsFor(list).size)
   }
 
-  @Test fun filtersAndSearchAreLocalAndLinkedChatsKeepTheirOwnComputer() {
+  @Test fun statusReloadsWhileSearchAndComputerFiltersStayLocal() {
     val draft = entry.replace("12", "13").replace("Improve search results", "Design draft")
       .replace("passing", "pending").replace("true", "false,\"isDraft\":true")
     val merged = entry.replace("12", "14").replace("Improve search results", "Released").replace("open", "merged")
     val closed = entry.replace("12", "15").replace("Improve search results", "Rejected").replace("open", "closed")
-    rig.host.onCall(list) { page("$entry,$draft,$merged,$closed") }
+    rig.host.onCall(list) {
+      when (it.payload.getValue("state").jsonPrimitive.content) {
+        "open" -> page("$entry,$draft")
+        "closed" -> page(closed)
+        "merged" -> page(merged)
+        "all" -> page("$entry,$draft,$merged,$closed")
+        else -> error("Unexpected state")
+      }
+    }
     show(links = PullRequestCodec.threadLinks(other, """[{"host":"github.com","repository":"garden/mobile",
       "number":12,"source":"manual","url":"https://github.com/garden/mobile/pull/12"}]"""))
     rig.waitFor("Passing")
@@ -317,12 +326,13 @@ class PullsScreenTest {
     compose.onNodeWithText("Design draft").assertDoesNotExist()
     compose.onNodeWithText("Improve search results").assertExists()
     filter("Merged")
-    compose.onNodeWithText("Released").assertExists()
+    rig.waitFor("Released")
     compose.onNodeWithText("Rejected").assertDoesNotExist()
     filter("Closed")
-    compose.onNodeWithText("Rejected").assertExists()
+    rig.waitFor("Rejected")
     compose.onNodeWithText("Released").assertDoesNotExist()
     filter("All")
+    rig.waitFor("Improve search results")
     compose.onNodeWithContentDescription("Search pull requests").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("#14")
     compose.onNodeWithText("Released").assertExists()
@@ -336,7 +346,7 @@ class PullsScreenTest {
     click("Laptop")
     compose.onNodeWithText("Review search").assertDoesNotExist()
     compose.onNodeWithText("Improve search results").assertExists()
-    assertEquals(1, rig.host.requestsFor(list).size)
+    assertEquals(listOf("open", "merged", "closed", "all"), rig.host.requestsFor(list).map { it.payload.getValue("state").jsonPrimitive.content })
   }
 
   @Test fun continuationKeepsRowsAndFailedRefreshMarksThemStaleUntilACompleteEmptyResult() {
@@ -442,9 +452,12 @@ class PullsScreenTest {
     rig.waitFor("No checks reported")
     compose.onNodeWithContentDescription("Back").performClick()
     compose.onNodeWithText("Improve search results").assertDoesNotExist()
+    rig.host.onCall(list) { page(entry.replace("open", "merged")) }
     filter("Merged")
-    compose.onNodeWithText("Improve search results").assertExists()
+    rig.waitFor("Improve search results")
+    rig.host.onCall(list) { page("") }
     filter("Needs review")
+    rig.waitFor("No pull requests")
     compose.onNodeWithText("Improve search results").assertDoesNotExist()
   }
 

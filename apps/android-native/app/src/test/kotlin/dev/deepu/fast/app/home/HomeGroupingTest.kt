@@ -257,7 +257,9 @@ class HomeGroupingTest {
     app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().isEmpty() }
     compose.onNodeWithText("Waiting on you").assertDoesNotExist()
     compose.onNodeWithContentDescription("Chats").assertIsSelected()
-    app.waitFor("Needs you")
+    app.waitFor("Recent")
+    compose.onNodeWithText("Needs you").assertDoesNotExist()
+    assertEquals(1, app.core.threads.value.badge)
   }
 
   @Test
@@ -384,11 +386,14 @@ class HomeGroupingTest {
     val core = hosts.start(compose.activity.filesDir, groups = true)
     app.show(core = core)
     app.waitFor("Release")
-    for (title in listOf("Needs you", "Pinned", "Recent", "In progress")) compose.onNodeWithText(title).assertExists()
-    compose.onNodeWithText("Release").performClick()
-    compose.onNodeWithText("Retry failed sends").assertDoesNotExist()
+    compose.onNodeWithText("Needs you").assertDoesNotExist()
+    for (title in listOf("Pinned", "Recent", "In progress")) compose.onNodeWithText(title).assertExists()
     compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
     compose.onNodeWithText("Release").performClick()
+    compose.onNodeWithText("Retry failed sends").assertDoesNotExist()
+    compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
+    compose.onNodeWithText("Release").performClick()
+    compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
     compose.onNodeWithText("Retry failed sends").assertExists()
     for ((shelf, group, title) in listOf(Triple("Snoozed", "Later", "Approval card layout"), Triple("Settled", "Past work", "Keep drafts"))) {
       compose.onNodeWithText(shelf).performClick()

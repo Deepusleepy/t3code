@@ -4,6 +4,8 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.changes.Side
+import dev.deepu.fast.core.engine.LinkState
+import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
 import kotlin.test.*
 import kotlinx.serialization.json.*
@@ -57,6 +59,64 @@ class PullRequestsStoreTest {
 
   private fun TestScope.store(client: Client, diff: PullRequestDiffTransport? = null) =
     PullRequestsStore(backgroundScope, client, diff, StandardTestDispatcher(testScheduler))
+
+  @Test fun listLoadsOnlyTheRequestedStateAndKeepsLocalFiltersLocal() = runTest {
+    val requests = mutableListOf<String>()
+    val client = Client(laptop)
+    client.list = { _, payload ->
+      requests += Json.parseToJsonElement(payload).jsonObject.getValue("state").jsonPrimitive.content
+      listJson
+    }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    assertEquals(listOf("open"), requests)
+    for (status in listOf(PullStatus.NeedsReview, PullStatus.Closed, PullStatus.Merged, PullStatus.All, PullStatus.Open)) {
+      store.search(PullSearch(status = status))
+      runCurrent()
+    }
+    assertEquals(listOf("open", "closed", "merged", "all", "open"), requests)
+  }
+
+  @Test fun reopeningShowsCachedRowsWhileRefreshing() = runTest {
+    val client = Client(laptop)
+    val store = store(client)
+    store.open()
+    runCurrent()
+    val cached = store.state.value.rows().single()
+    store.exit()
+    val next = CompletableDeferred<String>()
+    client.list = { _, _ -> next.await() }
+    store.open()
+    runCurrent()
+    assertEquals(setOf(mac), store.state.value.loading)
+    assertEquals(cached, store.state.value.rows().single())
+    next.complete(page())
+    runCurrent()
+    assertTrue(store.state.value.rows().isEmpty())
+    assertTrue(store.state.value.loading.isEmpty())
+  }
+
+  @Test fun transitioningHostStopsLoadingWhenNoSessionArrives() = runTest {
+    val port = HostPort(MutableStateFlow(null), MutableStateFlow(LinkState.Connecting), {})
+    val client = Client(laptop)
+    client.list = { _, _ ->
+      port.pullSession(write = false)
+      listJson
+    }
+    val store = store(client)
+    store.open()
+    advanceTimeBy(10_000)
+    assertEquals(setOf(mac), store.state.value.loading)
+    runCurrent()
+    assertTrue(store.state.value.loading.isEmpty())
+    assertEquals(PullRequestProblem.Offline, store.state.value.problems[mac])
+    client.list = { _, _ -> listJson }
+    store.refresh()
+    runCurrent()
+    assertTrue(store.state.value.problems.isEmpty())
+    assertEquals(1, store.state.value.rows().size)
+  }
 
   private fun writable() = Client(laptop.copy(canWrite = true)).apply {
     detail = detailJson.replace(""""diff":true""", """"diff":true,"comment":true,"review":{"reply":true,"resolve":true,
@@ -508,7 +568,7 @@ class PullRequestsStoreTest {
     runCurrent()
     store.more(mac)
     runCurrent()
-    assertEquals(listOf("""{"state":"all","limit":30}""", """{"state":"all","limit":60}"""), requests)
+    assertEquals(listOf("""{"state":"open","limit":30}""", """{"state":"open","limit":60}"""), requests)
     assertEquals(1, store.state.value.rows().size)
     client.list = { _, _ -> page(errors = """{"projectId":"p","reason":"forbidden","message":"denied"}""") }
     store.refresh()

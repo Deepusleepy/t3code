@@ -3,6 +3,8 @@ package dev.deepu.fast.core.present
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.ThreadReference
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.LoadState
@@ -29,6 +31,53 @@ class InboxTest {
   private val seed: ShellState = shellValues("shell/two-projects-same-titles").fold(null as ShellState?) { state, value -> (ShellReducer.reduce(state, value) as? ShellReduction.Applied)?.state ?: state }!!
   private val plain: ThreadSummary = seed.threads["t3"]!!.copy(settledAt = Timestamp.None, settledOverride = null, pendingRequest = null)
   private val start = 1_797_325_200_000L
+
+  private fun host(env: String, vararg threads: ThreadSummary): HostThreads {
+    val state = threads.fold(ShellState.Empty) { shell, thread -> shell.copy(threads = shell.threads.put(thread.id.value, thread)) }
+    return HostThreads(ThreadListPresenter(EnvironmentId(env), env), state, emptySet(), emptyList(), live = true)
+  }
+
+  @Test
+  fun crossHostDelegationFollowsParentAvailabilityWithoutLeakingAttention() {
+    val parent = plain.copy(id = ThreadId("parent"), latestRunId = null, status = RunStatus.Idle)
+    val link = ThreadReference(parent.id, EnvironmentId("desk"), "Parent")
+    val waiting = plain.copy(id = ThreadId("question"), delegatedFrom = link,
+      pendingRequest = PendingRequest(RuntimeRequestId("ask"), RequestKind.UserInput, Timestamp(start), blocking = false))
+    val done = plain.copy(id = ThreadId("done"), delegatedFrom = link, latestRunId = RunId("run"),
+      status = RunStatus.Completed, latestRunCompletedAt = Timestamp(start), lastVisitedAt = Timestamp(start - 1))
+    val failed = done.copy(id = ThreadId("failed"), status = RunStatus.Failed)
+    val children = host("away", waiting, done, failed, parent)
+    val desk = host("desk", parent)
+    var inbox = Inbox.empty().next(listOf(children), start)
+    assertEquals(3, inbox.model.attention.size)
+    inbox = inbox.next(listOf(children, desk), start)
+    assertTrue(inbox.model.attention.isEmpty())
+    assertEquals(listOf(parent.id, parent.id), inbox.model.rows.map { it.ref.threadId })
+    assertEquals(3, inbox.model.visible(ThreadVisibility(setOf("desk"))).attention.size)
+    inbox = inbox.next(listOf(children, host("desk", parent.copy(archivedAt = Timestamp(start)))), start)
+    assertEquals(3, inbox.model.attention.size)
+    inbox = inbox.next(listOf(children, desk), start)
+    assertTrue(inbox.model.attention.isEmpty())
+    assertEquals(3, inbox.next(listOf(children), start).model.attention.size)
+  }
+
+  @Test
+  fun settledRowsLeaveEveryInboxBucketAndBadgeOnAnIncrementalUpdate() {
+    val waiting = plain.copy(pendingRequest = PendingRequest(RuntimeRequestId("ask"), RequestKind.Command, Timestamp(start)))
+    val done = plain.copy(id = ThreadId("done"), latestRunId = RunId("run"), status = RunStatus.Completed,
+      latestRunCompletedAt = Timestamp(start), lastVisitedAt = Timestamp(start - 1))
+    val failed = done.copy(id = ThreadId("failed"), status = RunStatus.Failed)
+    val active = Inbox.empty().next(listOf(host("desk", waiting, done, failed)), start)
+    assertEquals(3, active.model.attention.size)
+    assertEquals(1, active.model.badge)
+    val settled = host("desk", waiting.copy(settledOverride = SettledOverride.Settled),
+      done.copy(settledAt = Timestamp(start)), failed.copy(settledAt = Timestamp(start)))
+    val model = active.next(listOf(settled), start).model
+    assertTrue(model.attention.isEmpty())
+    assertEquals(0, model.badge)
+    assertEquals(3, model.section(ThreadListSection.Settled).size)
+    assertTrue(model.rows.none { it.unread })
+  }
 
   private inner class Source(index: Int, private val random: Random) {
     private val presenter = ThreadListPresenter(EnvironmentId("env-$index"), "Host $index")

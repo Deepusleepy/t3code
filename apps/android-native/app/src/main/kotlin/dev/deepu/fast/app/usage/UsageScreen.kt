@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -86,7 +87,7 @@ fun UsageScreen(
     result = null
     scope.launch {
       try {
-        result = send(action)
+        result = send(action).usageLabel() ?: "Check usage for the latest status."
         monitor.refresh()
       } finally {
         busy = false
@@ -98,7 +99,7 @@ fun UsageScreen(
   val notices = remember(hosts, hostLabels) {
     hosts.mapNotNull { host ->
       val id = host.environment
-      host.notice(hostLabels[id] ?: id.value)?.let { id to it }
+      host.notice(hostLabels.computer(id))?.let { id to it }
     }
   }
   val lastReset = remember(usage.accounts) {
@@ -157,7 +158,7 @@ fun UsageScreen(
           }.map { UsageAccessRequest(it.id, it.driver, it.driver) }).distinctBy { it.instanceId }
         }.orEmpty()
         items(requests, key = { listOf("access", env.value, it.instanceId) }, contentType = { "access" }) { request ->
-          AccessCard(request, hostLabels[env] ?: env.value, !busy && !refreshing && env in state.actions &&
+          AccessCard(request, hostLabels.computer(env), !busy && !refreshing && env in state.actions &&
             host.status == UsageStatus.AccessDenied) { submit(env, it) }
         }
       }
@@ -165,10 +166,11 @@ fun UsageScreen(
         if (accounts.size > 1) item("provider:$driver", "heading") {
           Txt("${providerName(driver)} · ${accounts.size} accounts", theme.type.footnoteMedium, theme.colors.foregroundMuted)
         }
-        items(accounts, key = { it.cardKey() }, contentType = { "quota" }) { row ->
-          val computers = row.environments.joinToString(" · ") { hostLabels[it] ?: it.value }
+        itemsIndexed(accounts, key = { _, row -> row.cardKey() }, contentType = { _, _ -> "quota" }) { index, row ->
+          val computers = row.environments.joinToString(" · ") { hostLabels.computer(it) }
           val source = row.creditSource?.takeIf { it.environment in state.actions && !busy && !refreshing }
-          QuotaCard(row.account, computers, clock, source, ::submit)
+          val title = row.account.cardTitle(if (accounts.size > 1) index + 1 else null)
+          QuotaCard(row.account, title, computers, clock, source, ::submit)
         }
       }
       if (usage.accounts.isEmpty() && hosts.none { !it.snapshot?.summary?.accessRequests.isNullOrEmpty() }) item(key = "empty", contentType = "empty") {
@@ -193,14 +195,12 @@ fun UsageScreen(
 
 @Composable
 private fun QuotaCard(
-  account: UsageAccount, computers: String, clock: State<Long>, source: CreditSource?,
+  account: UsageAccount, title: String, computers: String, clock: State<Long>, source: CreditSource?,
   submit: (EnvironmentId, UsageAction) -> Unit,
 ) {
   val colors = Fast.colors
   val type = Fast.type
   val limits = account.limits
-  val provider = providerName(account.driver)
-  val name = account.displayName?.takeIf { it.isNotBlank() && !it.equals(provider, ignoreCase = true) }
   GroupedCard {
     Row(
       Modifier.fillMaxWidth().padding(16.dp),
@@ -208,9 +208,7 @@ private fun QuotaCard(
     ) {
       ProviderMark(account.driver)
       Column(Modifier.weight(1f)) {
-        Txt(listOfNotNull(provider, name, account.plan).joinToString(" · "), type.bodyMedium, colors.foreground)
-        val identity = listOfNotNull(account.email, account.workspaceId).joinToString(" · ")
-        if (identity.isNotEmpty()) Txt(identity, type.label, colors.foregroundMuted)
+        Txt(title, type.bodyMedium, colors.foreground)
         Txt(computers, type.caption, colors.foregroundMuted)
       }
     }
@@ -239,7 +237,7 @@ private fun QuotaCard(
     }
     limits.resetCredits?.let {
       GroupedDivider()
-      CreditOptions(it, source, submit)
+      CreditOptions(it, source, title, submit)
     }
   }
 }
@@ -254,6 +252,7 @@ private fun QuotaRow(window: QuotaWindow, clock: State<Long>) {
     else -> colors.primaryText
   }
   var expanded by remember(window.id) { mutableStateOf(false) }
+  val label = window.label.usageLabel() ?: "Quota"
   val remaining = window.remainingPercent.coerceIn(0.0, 100.0)
   val percent = remember(remaining) {
     BigDecimal.valueOf(remaining).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
@@ -275,10 +274,10 @@ private fun QuotaRow(window: QuotaWindow, clock: State<Long>) {
   }.tap { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Txt(window.label, type.bodyMedium, colors.foreground, Modifier.weight(1f))
+      Txt(label, type.bodyMedium, colors.foreground, Modifier.weight(1f))
       Txt("$percent% left", type.footnoteMedium, color)
     }
-    Canvas(Modifier.fillMaxWidth().height(7.dp).semantics { contentDescription = window.label }.progressSemantics(fraction)) {
+    Canvas(Modifier.fillMaxWidth().height(7.dp).semantics { contentDescription = label }.progressSemantics(fraction)) {
       val radius = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
       drawRoundRect(colors.border, cornerRadius = radius)
       drawRoundRect(color, size = size.copy(width = size.width * fraction), cornerRadius = radius)
@@ -300,7 +299,8 @@ private fun QuotaRow(window: QuotaWindow, clock: State<Long>) {
       Txt("$used% used", type.footnote, colors.foreground)
       if (targetLabel != null) Txt(targetLabel, type.label, colors.foregroundMuted)
       if (window.resetsAt.isPresent) Txt("Resets ${window.resetsAt.localTime()}", type.label, colors.foregroundMuted)
-      if (window.modelIds.isNotEmpty()) Txt(window.modelIds.joinToString(), type.label, colors.foregroundMuted)
+      val models = window.modelIds.mapNotNull { it.usageLabel() }
+      if (models.isNotEmpty()) Txt(models.joinToString(), type.label, colors.foregroundMuted)
     }
   }
 }

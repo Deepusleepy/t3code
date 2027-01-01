@@ -11,6 +11,7 @@ import dev.deepu.fast.core.domain.ItemHeader
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.domain.RunStatus
+import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.ThreadSummary
@@ -194,6 +195,43 @@ class ThreadListPresenterTest {
     val archived = shell.with("t1") { it.copy(archivedAt = Timestamp(now)) }.with("t2") { it.copy(deletedAt = Timestamp(now)) }
     assertEquals(listOf("t3"), presenter().present(archived, emptyList(), now).map { it.ref.threadId.value })
     assertTrue(presenter().present(null, emptyList(), now).isEmpty())
+  }
+
+  @Test
+  fun delegatedWireReferenceHidesTheChildOnlyWhileItsParentIsPresent() {
+    val state = fromWire { id, thread ->
+      if (id != "t2") thread else JsonObject(thread + ("delegatedFrom" to JsonObject(mapOf(
+        "threadId" to JsonPrimitive("t1"), "environmentId" to JsonPrimitive(env.value), "title" to JsonPrimitive("Parent"),
+      ))))
+    }
+    val parent = state.threads["t2"]!!.delegatedFrom
+    assertEquals(env, parent?.environmentId)
+    assertEquals(ThreadId("t1"), parent?.threadId)
+    val presenter = presenter()
+    assertFalse(presenter.present(state, emptyList(), now).any { it.ref.threadId.value == "t2" })
+    val archived = state.with("t1") { it.copy(archivedAt = Timestamp(now)) }
+    assertEquals(RowStatus.Approval, presenter.present(archived, emptyList(), now).row("t2").status)
+    assertFalse(presenter.present(state, emptyList(), now).any { it.ref.threadId.value == "t2" })
+  }
+
+  @Test
+  fun settlingSuppressesPendingRequestsFailuresAndUnvisitedCompletions() {
+    val presenter = ThreadListPresenter(env, "Dev")
+    val waiting = shell.threads["t2"]!!
+    val completed = waiting.copy(pendingRequest = null, status = RunStatus.Completed, latestRunId = RunId("r"),
+      latestRunCompletedAt = Timestamp(now), lastVisitedAt = Timestamp(now - 1), latestRunQuiet = false)
+    for (thread in listOf(waiting, completed, completed.copy(status = RunStatus.Failed))) {
+      assertTrue(presenter.rowOf(thread, "", now).attention != null)
+      for (settled in listOf(thread.copy(settledOverride = SettledOverride.Settled, settledAt = Timestamp.None),
+        thread.copy(settledOverride = null, settledAt = Timestamp(now)),
+        thread.copy(settledOverride = SettledOverride.Active, settledAt = Timestamp(now)))) {
+        val row = presenter.rowOf(settled, "", now)
+        assertEquals(ThreadListSection.Settled, row.section)
+        assertNull(row.attention)
+        assertFalse(row.unread)
+        assertNull(ThreadListPresenter.resultOf(settled))
+      }
+    }
   }
 
   private fun JsonObject.childOf(parent: String, relation: String = "subagent"): JsonObject {

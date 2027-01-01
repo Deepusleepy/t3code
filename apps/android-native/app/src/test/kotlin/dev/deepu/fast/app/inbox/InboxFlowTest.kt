@@ -24,6 +24,7 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.Attention
+import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.ChildRequests
 import dev.deepu.fast.core.fakehost.FakeHost
@@ -208,6 +209,8 @@ class InboxFlowTest {
     assertEquals(1, items.failed.size)
     assertEquals(1, items.finished.size)
     assertEquals(0, inboxItems(rows, emptySet()).badge)
+    val settled = inboxItems(rows.map { it.copy(section = ThreadListSection.Settled) }, setOf(ref.environmentId))
+    assertEquals(InboxItems(emptyList(), emptyList(), emptyList(), emptyList()), settled)
   }
 
   @Test
@@ -364,13 +367,15 @@ class InboxFlowTest {
       }
     }
     app.show(core = core, dark = true)
-    app.waitFor("Needs you")
+    app.waitFor("Fix scroll jump")
+    assertFalse(app.shows("Needs you"))
     assertEquals(0, readers)
     tap("Inbox, 1 waiting")
     app.waitFor { compose.onAllNodesWithContentDescription("Inbox, 2 waiting").fetchSemanticsNodes().isNotEmpty() }
     assertEquals(1, readers)
     tap("Chats")
-    app.waitFor("Needs you")
+    app.waitFor("Fix scroll jump")
+    assertFalse(app.shows("Needs you"))
     assertEquals(0, readers)
     tap("Inbox, 1 waiting")
     app.waitFor("Waiting on you")
@@ -401,7 +406,8 @@ class InboxFlowTest {
     app.world.askOne(ref.threadId.value, "pick", "Pick a branch")
     app.waitForCore { app.core.threads.value.badge == 1 }
     app.show()
-    app.waitFor("Needs you")
+    app.waitFor("Fix scroll jump")
+    assertFalse(app.shows("Needs you"))
     tap("Inbox, 1 waiting")
     app.waitFor("Question")
     compose.onNodeWithText("Question").assert(hasStateDescription("Collapsed")).performClick()

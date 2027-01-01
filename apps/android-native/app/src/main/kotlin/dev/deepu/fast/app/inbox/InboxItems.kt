@@ -43,7 +43,7 @@ internal fun inboxItems(
   val failed = mutableListOf<ThreadListRow>()
   val finished = mutableListOf<ThreadListRow>()
   for (row in rows) {
-    if (row.ref.environmentId !in enabled) continue
+    if (row.ref.environmentId !in enabled || row.section == ThreadListSection.Settled) continue
     when (val attention = row.attention) {
       is Attention.Result -> if (attention.failed) failed.add(row) else if (row.unread) finished.add(row)
       is Attention.Waiting -> for (signal in attention.signals) {

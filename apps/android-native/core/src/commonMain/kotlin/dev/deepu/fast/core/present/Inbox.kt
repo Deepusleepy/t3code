@@ -2,6 +2,8 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.ThreadReference
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OlderSettled
 import dev.deepu.fast.core.domain.ShellState
@@ -94,7 +96,12 @@ internal class Inbox private constructor(
   private val frontier: String?,
   val model: ThreadListModel,
 ) {
-  private class Seen(val host: HostThreads, val asks: ChildAsks, val olderHeld: Map<String, Int>) {
+  private class Seen(
+    val host: HostThreads,
+    val asks: ChildAsks,
+    val olderHeld: Map<String, Int>,
+    val delegated: Map<String, ThreadReference>,
+  ) {
     private val counts = host.older?.countsByProject.orEmpty()
     private val counted = counts.values.sum()
     val unloadedByProject = if (olderHeld.isEmpty()) counts else counts.mapValues { (project, total) -> (total - (olderHeld[project] ?: 0)).coerceAtLeast(0) }
@@ -136,8 +143,20 @@ internal class Inbox private constructor(
       if (complete < settled.size) settled.subList(complete, settled.size) else emptyList(),
     )
     val departures = if (current.none { it.departed.isNotEmpty() }) emptyMap() else current.associate { it.env to it.departed }
-    val unmoved = !look.moved && shelf == model.shelf && complete == model.section(ThreadListSection.Settled).size && departures == model.departures
-    val shown = if (unmoved) model else ThreadListModel(Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows }, shelf, look.attention, departures)
+    val underParent = buildMap {
+      for (source in seen) for ((id, parent) in source.delegated) {
+        val env = parent.environmentId ?: source.host.env
+        val host = current.firstOrNull { it.env == env } ?: continue
+        val thread = host.state?.threads?.get(parent.threadId.value) ?: continue
+        if (!thread.archivedAt.isPresent && !thread.deletedAt.isPresent) put(ThreadRef(source.host.env, ThreadId(id)), env)
+      }
+    }
+    val unmoved = !look.moved && shelf == model.allShelf && complete == model.allSections[SETTLED].size &&
+      departures == model.departures && underParent == model.underParent
+    val shown = if (unmoved) model else ThreadListModel(
+      Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows },
+      shelf, look.attention, departures, underParent,
+    )
     return Inbox(seen, look.sections, frontier, shown)
   }
 
@@ -148,11 +167,11 @@ internal class Inbox private constructor(
       private set
 
     private var changedAttention: ArrayList<ThreadListRow>? = null
-    val attention: List<ThreadListRow> get() = changedAttention ?: model.attention
+    val attention: List<ThreadListRow> get() = changedAttention ?: model.allAttention
 
     private fun updateAttention(old: ThreadListRow?, row: ThreadListRow?) {
       if ((old?.attention == null && row?.attention == null) || old == row) return
-      val current = changedAttention ?: ArrayList(model.attention).also { changedAttention = it }
+      val current = changedAttention ?: ArrayList(model.allAttention).also { changedAttention = it }
       if (old?.attention != null) current.removeAt(current.binarySearch(old, attentionOrder))
       if (row?.attention != null) current.add(-current.binarySearch(row, attentionOrder) - 1, row)
     }
@@ -166,12 +185,14 @@ internal class Inbox private constructor(
       val older = host.older
       val asks = host.childAsks()
       val olderHeld = mutableMapOf<String, Int>()
+      val delegated = mutableMapOf<String, ThreadReference>()
       threads?.forEach { thread ->
+        thread.delegatedFrom?.let { delegated[thread.id.value] = it }
         if (older != null && isOlderSettledThread(thread, older.before)) olderHeld.adjust(thread, 1)
         host.row(thread.id.value, thread, asks, nowMs)?.let(fresh::add)
       }
       for (id in host.unsent + host.patches.keys) if (threads == null || id !in threads) host.row(id, null, asks, nowMs)?.let(fresh::add)
-      return Seen(host, asks, olderHeld)
+      return Seen(host, asks, olderHeld, delegated)
     }
 
     fun changed(prior: Seen, host: HostThreads): Seen? {
@@ -182,17 +203,23 @@ internal class Inbox private constructor(
       ids += asks.movedSince(prior.asks)
       val cut = host.older?.before ?: Timestamp.None
       var olderHeld: MutableMap<String, Int>? = null
+      var delegated: MutableMap<String, ThreadReference>? = null
       fun heldCounts() = olderHeld ?: prior.olderHeld.toMutableMap().also { olderHeld = it }
       for (id in ids) {
         val was = before?.get(id)
         val held = threads?.get(id)
+        if (was?.delegatedFrom != held?.delegatedFrom) {
+          val links = delegated ?: prior.delegated.toMutableMap().also { delegated = it }
+          val parent = held?.delegatedFrom
+          if (parent == null) links.remove(id) else links[id] = parent
+        }
         if (was !== held && cut.isPresent) {
           if (was != null && isOlderSettledThread(was, cut)) heldCounts().adjust(was, -1)
           if (held != null && isOlderSettledThread(held, cut)) heldCounts().adjust(held, 1)
         }
         put(host.env, id, host.row(id, held, asks, nowMs))
       }
-      return Seen(host, asks, olderHeld ?: prior.olderHeld)
+      return Seen(host, asks, olderHeld ?: prior.olderHeld, delegated ?: prior.delegated)
     }
 
     private fun MutableMap<String, Int>.adjust(thread: ThreadSummary, delta: Int) {
