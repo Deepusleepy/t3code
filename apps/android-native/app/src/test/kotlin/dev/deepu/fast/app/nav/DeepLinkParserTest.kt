@@ -55,7 +55,7 @@ class DeepLinkParserTest {
     val thread = DeepLinkParser.parse("t3code://threads/host/chat:1?prompt=private")
     assertEquals(DeepLink.Thread(ref, prompt = "private"), thread)
     assertFalse("private" in thread.toString())
-    for (hidden in listOf("%F3%A0%80%80", "%F3%A0%81%BF", "%F0%9D%85%B3", "%E2%80%8B", "%C2%85", "%01")) {
+    for (hidden in listOf("%F3%A0%80%80", "%F3%A0%81%BF", "%F3%A0%84%80", "%CD%8F", "%F0%9D%85%B3", "%E2%80%8B", "%C2%85", "%01")) {
       for (route in listOf("new?prompt=a", "new?prompt=a&model=b", "threads/a/b?prompt=a", "threads/a/b", "files/a/b/c")) {
         assertNull(DeepLinkParser.parse("t3code://$route$hidden"), "$route$hidden")
       }

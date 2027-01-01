@@ -177,7 +177,10 @@ object DeepLinkParser {
 }
 
 internal fun String.hasUnsafeCharacters(multiline: Boolean = false) = codePoints().anyMatch { point ->
-  point == 0xFFFD || point in 0xD800..0xDFFF || point in 0xE0000..0xE007F ||
+  point == 0xFFFD || point in 0xD800..0xDFFF || point in 0xE0000..0xE0FFF ||
+    point == 0x034F || point in 0x115F..0x1160 || point in 0x17B4..0x17B5 || point in 0x180B..0x180F ||
+    point in 0x2060..0x206F || point == 0x3164 || point in 0xFE00..0xFE0D || point == 0xFFA0 ||
+    point in 0xFFF0..0xFFFB ||
     Character.getType(point) == Character.FORMAT.toInt() ||
     Character.isISOControl(point) && !(multiline && point == '\n'.code)
 }
