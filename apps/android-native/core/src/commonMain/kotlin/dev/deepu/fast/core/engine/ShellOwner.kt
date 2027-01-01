@@ -261,7 +261,7 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
         }
       }
       is ShellStreamValue.ThreadRemoved -> {
-        noteDeparture(value.threadId.value, Timestamp.None.takeIf { value.deleted || before?.olderSettled != null })
+        noteDeparture(value.threadId.value, Timestamp.None)
         if (value.deleted) parts.toEngine(EngineMessage.Deleted(value.threadId))
       }
       else -> Unit

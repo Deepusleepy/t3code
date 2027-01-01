@@ -19,7 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi")
+@Config(sdk = [34])
 class HomeKeptTest {
   @get:Rule(order = 0) val compose = createAndroidComposeRule<ComponentActivity>()
 

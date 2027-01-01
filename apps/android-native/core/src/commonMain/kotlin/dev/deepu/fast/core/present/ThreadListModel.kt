@@ -80,6 +80,7 @@ data class ThreadMoves(
   private val departedTo: Map<ThreadRef, ThreadRef> = emptyMap(),
   private val removed: Set<ThreadRef> = emptySet(),
   private val observedFrom: Map<ThreadRef, ThreadRef> = emptyMap(),
+  private val observedCreatedAt: Map<ThreadRef, Long> = emptyMap(),
   private val destinationProjects: Map<ThreadRef, ProjectRef> = emptyMap(),
 ) {
   internal fun observe(list: ThreadListModel, previous: ThreadMoves?): ThreadMoves {
@@ -90,10 +91,10 @@ data class ThreadMoves(
       else -> known + observedFrom
     }
     var changes: MutableMap<ThreadRef, ThreadRef>? = null
+    fun mutableLinks() = changes ?: prior.toMutableMap().also { changes = it }
     fun observe(source: ThreadRef, destination: ThreadRef) {
       if (source == destination || prior[destination] == source) return
-      val next = changes ?: prior.toMutableMap().also { changes = it }
-      next[destination] = source
+      mutableLinks()[destination] = source
     }
     val rows = list.searchableRows
     for (row in rows) {
@@ -104,10 +105,19 @@ data class ThreadMoves(
     if (links.isEmpty() && departedTo.isEmpty()) return this
     val projects = previous?.destinationProjects.orEmpty().toMutableMap()
     val destinations = departedTo.values.toSet()
+    val sources = links.values.toSet()
+    val createdAt = previous?.observedCreatedAt.orEmpty().toMutableMap()
     for (row in rows) {
-      if (row.onHost && (row.ref in links || row.ref in destinations)) projects[row.ref] = ProjectRef(row.ref.environmentId, row.projectId)
+      if (!row.onHost) continue
+      if (row.ref in links || row.ref in destinations) projects[row.ref] = ProjectRef(row.ref.environmentId, row.projectId)
+      if (row.ref !in links && row.ref !in sources) continue
+      val original = createdAt[row.ref]
+      if (original != null && original != row.createdAtEpochMs && row.movedFrom == null && row.ref in links) {
+        mutableLinks().remove(row.ref)
+      }
+      if (original == null || row.movedFrom != null || row.departedTo != null) createdAt[row.ref] = row.createdAtEpochMs
     }
-    return copy(observedFrom = links, destinationProjects = projects)
+    return copy(observedFrom = changes ?: prior, observedCreatedAt = createdAt, destinationProjects = projects)
   }
 
   internal fun visibility(list: ThreadListModel, options: HomeOptions, scope: () -> LogicalProjectScope?): ThreadVisibility {
@@ -125,7 +135,13 @@ data class ThreadMoves(
     for ((source, destination) in departedTo) link(source, destination)
     if (earlier.isEmpty()) return hosts
     val present = mutableSetOf<ThreadRef>()
-    for (row in list.searchableRows) if (row.onHost && row.ref in earlier) present.add(row.ref)
+    val replaced = mutableSetOf<ThreadRef>()
+    for (row in list.searchableRows) {
+      if (!row.onHost) continue
+      if (row.ref in earlier) present.add(row.ref)
+      val original = observedCreatedAt[row.ref] ?: continue
+      if (original != row.createdAtEpochMs) replaced.add(row.ref)
+    }
     val roots = earlier.keys.filter { it in present || it in removed || it.threadId.value in list.departures[it.environmentId].orEmpty() }
     val hidden = mutableSetOf<ThreadRef>()
     val visited = mutableSetOf<ThreadRef>()
@@ -148,7 +164,7 @@ data class ThreadMoves(
           continue
         }
         val source = sources.next()
-        if (source in path) continue
+        if (source in path || source in replaced) continue
         hidden.add(source)
         visit(source)
       }

@@ -149,7 +149,7 @@ class FakeWorld(
     for ((index, title) in TITLES.withIndex()) {
       val world = World("thread-${index + 1}", if (index % 2 == 0) "project-app" else "project-site", title)
       threads[world.id] = world
-      seed(world, if (index < longThreads) longRows / 2 else 3 + index)
+      seed(world, if (index < longThreads) longRows / 2 else 3 + index, TITLES.lastIndex - index)
     }
     host.onHttp(::http)
     host.onCall(CONFIG) { Reply.Success(config()) }
@@ -260,9 +260,9 @@ class FakeWorld(
 
   fun itemCount(threadId: String): Int = synchronized(this) { threads.getValue(threadId).items.size }
 
-  private fun seed(world: World, turns: Int) {
+  private fun seed(world: World, turns: Int, startMinute: Int) {
     for (turn in 1..turns) {
-      val at = time(turn.toLong() * 60_000)
+      val at = time((startMinute + turn).toLong() * 60_000)
       val run = "${world.id}-run-$turn"
       val user = "${world.id}-um-$turn"
       val assistant = "${world.id}-am-$turn"
@@ -277,7 +277,7 @@ class FakeWorld(
       world.askedAt = at
       world.lastText = answer
     }
-    world.lastVisitedAt = if (world.id in UNREAD) time((turns - 1).toLong() * 60_000) else world.updatedAt
+    world.lastVisitedAt = if (world.id in UNREAD) time((startMinute + turns - 1).toLong() * 60_000) else world.updatedAt
     world.sequence = ++sequence
     world.base = world.sequence
   }

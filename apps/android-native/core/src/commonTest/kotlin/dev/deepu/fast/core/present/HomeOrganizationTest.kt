@@ -420,6 +420,19 @@ class HomeOrganizationTest {
   }
 
   @Test
+  fun reusedThreadIdsDoNotInheritObservedMoves() {
+    val source = row(mac, "a").copy(createdAtEpochMs = 10)
+    val destination = row(msi, "b").copy(createdAtEpochMs = 20, movedFrom = source.ref)
+    val home = HomeOrganization(list(source, destination), projects)
+    assertEquals(listOf(destination), home.visibleList.rows)
+    val missing = home.next(list = list(source))
+    val replacement = destination.copy(createdAtEpochMs = 30, movedFrom = null)
+    assertEquals(listOf(source, replacement), missing.next(list = list(source, replacement)).visibleList.rows)
+    val newSource = source.copy(createdAtEpochMs = 40)
+    assertEquals(listOf(newSource, destination), home.next(list = list(newSource, destination)).visibleList.rows)
+  }
+
+  @Test
   fun sourceSurvivesComputerAndCheckoutFiltersThatExcludeTheDestination() {
     val other = mac.copy(ref = mac.ref.copy(projectId = ProjectId("clone")))
     val source = row(mac, "source")

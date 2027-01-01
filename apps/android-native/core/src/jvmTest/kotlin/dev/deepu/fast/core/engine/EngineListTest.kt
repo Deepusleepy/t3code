@@ -30,6 +30,22 @@ class EngineListTest {
   private val eightAm = 1_797_321_600_000L
 
   @Test
+  fun liveRemovalWithoutPaginationConfirmsDepartureUntilTheThreadReturns() = runTest {
+    val rig = EngineRig(this).start()
+    rig.pass()
+    val ref = assertNotNull(rig.row(T1)).ref
+    assertNull(rig.engine.hostThreads.older)
+    rig.shell.happen(Golden.values("shell/thread-removed").first().at(51))
+    rig.pass()
+    assertEquals(setOf(T1.value), rig.inbox().model.departures[ref.environmentId])
+    rig.shell.happen(Golden.values("shell/thread-updated").first().at(52))
+    rig.pass()
+    assertEquals(ref, rig.row(T1)?.ref)
+    assertNull(rig.inbox().model.departures[ref.environmentId])
+    rig.assertQuiet()
+  }
+
+  @Test
   fun replayingAnOldRemovalCannotEraseTheTimestampNeededToUndoAnArchive() = runTest {
     val rig = EngineRig(this).start()
     rig.pass()
