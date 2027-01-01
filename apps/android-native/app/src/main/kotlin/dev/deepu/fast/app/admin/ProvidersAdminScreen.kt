@@ -21,6 +21,7 @@ private class Confirmation(val row: AdminRow, val provider: AdminProvider, val r
 @Composable
 fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
   val rows = adminRows(store, AdminPage.Providers)
+  var claudeHost by remember(store) { mutableStateOf<AdminHost?>(null) }
   var confirm by remember { mutableStateOf<Confirmation?>(null) }
   AdminList("Providers", rows, store, modifier, onBack) { visible ->
     val accounts = providerAccounts(visible)
@@ -41,10 +42,16 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
         }
         for ((row, provider) in hosts) {
           GroupedDivider()
-          ProviderInstance(row, provider, store) { confirm = Confirmation(row, provider, it) }
+          ProviderInstance(row, provider, store, { claudeHost = row.host }) { confirm = Confirmation(row, provider, it) }
         }
       }
     }
+  }
+  val selected = claudeHost
+  if (selected != null) {
+    val row = rows.find { it.host == selected && it.host.canManage }
+    if (row != null) ClaudeAccountsSheet(row, store) { claudeHost = null }
+    else LaunchedEffect(selected) { claudeHost = null }
   }
   val prompt = confirm
   if (prompt != null && rows.any { it === prompt.row }) {
@@ -67,7 +74,7 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
 }
 
 @Composable
-private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: AdminStore, confirm: (Boolean) -> Unit) {
+private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: AdminStore, accounts: () -> Unit, confirm: (Boolean) -> Unit) {
   val active = row.setup?.takeIf { it.instanceId == provider.id }
   val available = row.writable && row.setup == null
   val colors = Fast.colors
@@ -105,6 +112,9 @@ private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: Admi
       FastButton("Cancel", ButtonTone.Secondary, { store.cancel(row) }, enabled = row.writable && active.operationId != null)
     } else if (row.host.canManage) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (provider.driver == CLAUDE_DRIVER && row.claude.allowed) {
+          FastButton("Claude accounts", ButtonTone.Secondary, accounts, enabled = available)
+        }
         if (provider.enabled) {
           if (!provider.installed && provider.canInstall) {
             FastButton("Install", ButtonTone.Primary, { store.install(row, provider) }, enabled = available)

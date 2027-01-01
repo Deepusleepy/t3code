@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
@@ -79,21 +80,7 @@ class AdminScreensTest {
     }
   }
 
-  private fun renderBoth(name: String) {
-    val directory = System.getenv("ADMIN_RENDER_DIR") ?: return
-    for (night in listOf(false, true)) {
-      compose.runOnIdle { dark.value = night }
-      compose.runOnIdle {
-        val view = compose.activity.window.decorView
-        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(bitmap))
-        File(directory, name + (if (night) "-dark.png" else "-light.png")).outputStream().use {
-          check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
-        }
-        bitmap.recycle()
-      }
-    }
-  }
+  private fun renderBoth(name: String) = compose.renderBoth(name, dark)
 
   @Test fun serversKeepSecretsPrivateAndScopeEditsToTheSelectedHost() {
     show(false)
@@ -157,6 +144,22 @@ class AdminScreensTest {
       assertTrue(calls.any { it.startsWith("Laptop provider.install.cancel") })
       assertTrue(calls.any { it.startsWith("Studio provider.auth.cancel") })
       assertTrue(calls.none { "server.updateSettings" in it })
+    }
+  }
+}
+
+internal fun AndroidComposeTestRule<*, ComponentActivity>.renderBoth(name: String, dark: MutableState<Boolean>) {
+  val directory = System.getenv("ADMIN_RENDER_DIR") ?: return
+  for (night in listOf(false, true)) {
+    runOnIdle { dark.value = night }
+    runOnIdle {
+      val view = activity.window.decorView
+      val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+      view.draw(Canvas(bitmap))
+      File(directory, name + (if (night) "-dark.png" else "-light.png")).outputStream().use {
+        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+      }
+      bitmap.recycle()
     }
   }
 }

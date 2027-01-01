@@ -3,9 +3,9 @@ package dev.deepu.fast.core.admin
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter.quote
 
-private typealias Fields = Map<String, String>
+internal typealias Fields = Map<String, String>
 
-private fun String.fields(vararg keep: String): Fields {
+internal fun String.fields(vararg keep: String): Fields {
   val reader = JsonReader(this)
   reader.beginObject()
   return buildMap {
@@ -26,19 +26,19 @@ internal fun String.elements(): List<String> {
   }
 }
 
-private fun Fields.text(key: String) = get(key)?.let { JsonReader(it).readStringOrNull() }
-private fun Fields.required(key: String) = requireNotNull(text(key)?.takeIf(String::isNotBlank))
-private fun Fields.value(key: String) = get(key)?.takeUnless { it == "null" }
-private fun Fields.flag(key: String, default: Boolean = false) = value(key)?.let { JsonReader(it).readBoolean() } ?: default
-private fun Fields.child(key: String) = value(key)?.fields().orEmpty()
-private fun Fields.json() = entries.joinToString(",", "{", "}") { quote(it.key) + ":" + it.value }
-private fun obj(vararg entries: Pair<String, String>) = mapOf(*entries).json()
+internal fun Fields.text(key: String) = get(key)?.let { JsonReader(it).readStringOrNull() }
+internal fun Fields.required(key: String) = requireNotNull(text(key)?.takeIf(String::isNotBlank))
+internal fun Fields.value(key: String) = get(key)?.takeUnless { it == "null" }
+internal fun Fields.flag(key: String, default: Boolean = false) = value(key)?.let { JsonReader(it).readBoolean() } ?: default
+internal fun Fields.child(key: String) = value(key)?.fields().orEmpty()
+internal fun Fields.json() = entries.joinToString(",", "{", "}") { quote(it.key) + ":" + it.value }
+internal fun obj(vararg entries: Pair<String, String>) = mapOf(*entries).json()
 private val slug = Regex("[a-zA-Z][a-zA-Z0-9_-]{0,63}")
 
 internal object AdminCodec {
   fun config(host: AdminHost, json: String, page: AdminPage): AdminRow {
-    val config = json.fields("settings", "providers")
-    val settings = config.getValue("settings").fields("mcpServers", "providerInstances")
+    val config = json.fields("settings", "providers", "managedPolicy")
+    val settings = config.getValue("settings").fields("mcpServers", "providerInstances", "defaultModelSelection")
     val servers = if (page == AdminPage.Providers) emptyList() else settings.child("mcpServers").map { (name, raw) ->
       val data = raw.fields()
       server(name, data.child("transport"), data.flag("enabled", true))
@@ -46,13 +46,14 @@ internal object AdminCodec {
     val providers = if (page == AdminPage.Servers) emptyList() else {
       providers(config, settings.child("providerInstances").mapValues { it.value.fields() })
     }
-    return AdminRow(host, servers, providers = providers)
+    return AdminRow(host, servers, providers = providers,
+      claude = ClaudeSettings.read(settings, config.child("managedPolicy")))
   }
 
   private fun providers(config: Fields, instances: Map<String, Fields>): List<AdminProvider> {
     val live = config.getValue("providers").elements().associate { raw ->
       val data = raw.fields("instanceId", "driver", "displayName", "enabled", "installed", "version",
-        "installedVersion", "status", "auth", "setup", "versionAdvisory", "updateState")
+        "installedVersion", "status", "auth", "setup", "versionAdvisory", "updateState", "models")
       data.required("instanceId") to data
     }
     return (live.keys + instances.keys).map { id -> provider(id, live[id].orEmpty(), instances[id]) }
@@ -63,7 +64,10 @@ internal object AdminCodec {
   fun providerEvent(row: AdminRow, json: String): AdminRow? {
     val event = json.fields("type", "config", "payload")
     return when (event.required("type")) {
-      "snapshot", "compactSnapshot" -> row.copy(providers = config(row.host, event.getValue("config"), AdminPage.Providers).providers)
+      "snapshot", "compactSnapshot" -> {
+        val next = config(row.host, event.getValue("config"), AdminPage.Providers)
+        row.copy(providers = next.providers, claude = next.claude)
+      }
       "providerStatuses" -> {
         val instances = row.providers.mapNotNull { p -> p.instance?.let { p.id to it } }.toMap()
         row.copy(providers = providers(event.child("payload"), instances))
@@ -71,6 +75,12 @@ internal object AdminCodec {
       "settingsUpdated", "settingsPatched", "providerStatusDeltas" -> null
       else -> row
     }
+  }
+
+  fun refreshedProvider(id: String, json: String): AdminProvider? {
+    val data = json.fields("providers").getValue("providers").elements()
+      .singleOrNull { it.fields("instanceId").text("instanceId") == id } ?: return null
+    return provider(id, data.fields(), null)
   }
 
   fun updateResult(provider: AdminProvider, json: String): ProviderUpdate? {
@@ -145,7 +155,9 @@ internal object AdminCodec {
       data.text("status") ?: if (enabled) "unavailable" else "disabled", auth.text("status") ?: "unknown",
       auth.text("email"), auth.text("label"), auth.text("workspaceId"), setup.flag("canInstall"),
       setup.flag("canAuthenticate"), advisory.flag("canUpdate"), advisory.text("latestVersion"),
-      data.child("updateState").text("status") in listOf("queued", "running"), instance)
+      data.child("updateState").text("status") in listOf("queued", "running"), instance,
+      auth.flag("canLogout", setup.flag("canAuthenticate")),
+      if (driver == CLAUDE_DRIVER) claudeModels(data) else emptyList(), auth.text("profileId"))
   }
 
   fun instance(provider: AdminProvider, enabled: Boolean?): String {

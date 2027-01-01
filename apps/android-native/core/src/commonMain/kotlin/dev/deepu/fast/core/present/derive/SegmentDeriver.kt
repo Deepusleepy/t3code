@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.peers.PeerAnswer
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
@@ -17,6 +18,7 @@ import dev.deepu.fast.core.present.FeedLabels
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
+import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.SubagentStatus
@@ -702,8 +704,9 @@ internal class SegmentDeriver(
         is TurnItem.Fork -> rows.divider(key, DividerKind.Fork, activity.summary, false, false)
         is TurnItem.ThreadCreated -> rows.divider(key, DividerKind.Fork, activity.summary, false, false)
         is TurnItem.SystemNotice ->
-          rows.notice(
+          NoticeRow(
             key,
+            foldKey,
             activity.itemId,
             when (item.level) {
               ItemNoticeLevel.Info -> NoticeLevel.Info
@@ -711,7 +714,14 @@ internal class SegmentDeriver(
               else -> NoticeLevel.Warning
             },
             item.message,
+            item.mcpSignIn,
           )
+        is TurnItem.LinkRequest -> {
+          val outcome = PeerAnswer.from(item.linkStatus)
+          val level = if (outcome == PeerAnswer.Failed || outcome == PeerAnswer.Rejected) NoticeLevel.Error else NoticeLevel.Info
+          val text = if (outcome == null) item.reason else item.reason + " · " + outcome.message
+          NoticeRow(key, foldKey, activity.itemId, level, text, peerRequest = item.pending)
+        }
         is TurnItem.Notification -> rows.notice(key, activity.itemId, if (item.outcome == "failed") NoticeLevel.Error else NoticeLevel.Info, item.summary)
         is TurnItem.ProposedPlan -> rows.plan(key, activity.itemId, item.markdown, item.streaming)
         is TurnItem.Error -> rows.error(key, activity.itemId, item.failureClass, item.message, item.header.updatedAtMs ?: item.header.createdAtMs)

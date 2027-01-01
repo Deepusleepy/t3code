@@ -42,6 +42,8 @@ import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.MessageRole
+import dev.deepu.fast.core.domain.McpSignIn
+import dev.deepu.fast.core.domain.PeerRequest
 import dev.deepu.fast.core.domain.NoticeLevel
 import dev.deepu.fast.core.domain.Page
 import dev.deepu.fast.core.domain.Plan
@@ -749,6 +751,13 @@ internal object ThreadBlob {
         val level = item.level
         out.bool(level != null)
         if (level != null) out.code(StoredCodes.noticeLevel, level)
+        out.bool(item.mcpSignIn != null)
+        item.mcpSignIn?.let {
+          out.id(it.threadId.value)
+          out.optId(it.providerThreadId)
+          out.str(it.server)
+          out.bool(it.requested)
+        }
       }
       is TurnItem.Error -> {
         begin(out, ERROR, item)
@@ -800,6 +809,13 @@ internal object ThreadBlob {
       is TurnItem.LinkRequest -> {
         begin(out, LINK_REQUEST, item)
         out.str(item.reason)
+        out.opt(item.linkStatus)
+        out.optId(item.pending?.threadId?.value)
+        item.pending?.let {
+          out.optId(it.environmentId?.value)
+          out.opt(it.requestedAccess)
+          out.opt(it.hint)
+        }
       }
       is TurnItem.FeedbackRequest -> {
         begin(out, FEEDBACK_REQUEST, item)
@@ -912,7 +928,10 @@ internal object ThreadBlob {
       CHECKPOINT -> TurnItem.Checkpoint(header, input.id(), files(input), totals(input), input.detail())
       RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str(), input.time(), reference(input))
       RUN_INTERRUPT_RESULT -> TurnItem.RunInterruptResult(header, input.str())
-      SYSTEM_NOTICE -> TurnItem.SystemNotice(header, input.str(), if (input.bool()) input.code(StoredCodes.noticeLevel) else null)
+      SYSTEM_NOTICE -> TurnItem.SystemNotice(
+        header, input.str(), if (input.bool()) input.code(StoredCodes.noticeLevel) else null,
+        if (input.bool()) McpSignIn(ThreadId(input.id()), input.optId(), input.str(), input.bool()) else null,
+      )
       ERROR -> TurnItem.Error(header, input.str(), input.str(), input.opt())
       COMPACTION -> TurnItem.Compaction(header, input.optLong(), input.optLong())
       HANDOFF -> TurnItem.Handoff(header, input.opt())
@@ -928,7 +947,13 @@ internal object ThreadBlob {
         )
         TurnItem.SecretRequest(header, label, reason, request)
       }
-      LINK_REQUEST -> TurnItem.LinkRequest(header, input.str())
+      LINK_REQUEST -> {
+        val reason = input.str()
+        val linkStatus = input.opt()
+        TurnItem.LinkRequest(header, reason, input.optId()?.let {
+          PeerRequest(ThreadId(it), header.id, reason, input.optId()?.let(::EnvironmentId), input.opt(), input.opt())
+        }, linkStatus)
+      }
       FEEDBACK_REQUEST -> TurnItem.FeedbackRequest(header, input.str())
       HANDOFF_REQUEST -> TurnItem.HandoffRequest(header, input.opt())
       SUBAGENT ->

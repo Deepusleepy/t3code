@@ -5,6 +5,8 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.McpSignIn
+import dev.deepu.fast.core.domain.PeerRequest
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.isoInstant
@@ -222,7 +224,7 @@ internal fun FeedRow.withKey(key: String): FeedRow =
     is SubagentRow -> SubagentRow(key, foldKey, itemId, title, providerInstanceId, status, startedAtEpochMs, endedAtEpochMs, childThreadId)
     is PlanRow -> PlanRow(key, foldKey, itemId, text, blocks, streaming)
     is ErrorRow -> ErrorRow(key, foldKey, itemId, failureClass, message, atEpochMs)
-    is NoticeRow -> NoticeRow(key, foldKey, itemId, level, text)
+    is NoticeRow -> NoticeRow(key, foldKey, itemId, level, text, mcpSignIn, peerRequest)
     is DividerRow -> DividerRow(key, foldKey, kind, label, active, failed)
     is UnsupportedRow -> UnsupportedRow(key, foldKey, itemId, itemType, title)
   }
@@ -353,7 +355,15 @@ class ErrorRow(
   val atEpochMs: Long?,
 ) : FeedRow
 
-class NoticeRow(override val key: String, override val foldKey: String?, val itemId: ItemId, val level: NoticeLevel, val text: String) : FeedRow
+class NoticeRow(
+  override val key: String,
+  override val foldKey: String?,
+  val itemId: ItemId,
+  val level: NoticeLevel,
+  val text: String,
+  val mcpSignIn: McpSignIn? = null,
+  val peerRequest: PeerRequest? = null,
+) : FeedRow
 
 enum class NoticeLevel { Info, Warning, Error }
 

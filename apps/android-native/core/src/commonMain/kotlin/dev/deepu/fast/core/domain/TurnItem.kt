@@ -289,6 +289,17 @@ enum class AssistantPhase {
   Unknown,
 }
 
+data class McpSignIn(val threadId: ThreadId, val providerThreadId: String?, val server: String, val requested: Boolean = false)
+
+data class PeerRequest(
+  val threadId: ThreadId,
+  val itemId: ItemId,
+  val reason: String,
+  val environmentId: EnvironmentId? = null,
+  val requestedAccess: String? = null,
+  val hint: String? = null,
+)
+
 enum class NoticeLevel {
   Info,
   Warning,
@@ -622,7 +633,7 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class SystemNotice(override val header: ItemHeader, val message: String, val level: NoticeLevel?) : TurnItem {
+  data class SystemNotice(override val header: ItemHeader, val message: String, val level: NoticeLevel?, val mcpSignIn: McpSignIn? = null) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
@@ -650,7 +661,12 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class LinkRequest(override val header: ItemHeader, val reason: String) : TurnItem {
+  data class LinkRequest(
+    override val header: ItemHeader,
+    val reason: String,
+    val pending: PeerRequest? = null,
+    val linkStatus: String? = null,
+  ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
