@@ -3,6 +3,7 @@ package dev.deepu.fast.core.cloud
 import com.sun.net.httpserver.HttpServer
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.SealedProofKeys
@@ -10,6 +11,9 @@ import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.auth.unpadded
 import dev.deepu.fast.core.engine.ConnectFailure
 import dev.deepu.fast.core.engine.ConnectFailureKind
+import dev.deepu.fast.core.engine.FillFailed
+import dev.deepu.fast.core.engine.HostRoutes
+import dev.deepu.fast.core.engine.OptInSet
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
@@ -309,7 +313,10 @@ class CloudAccountEngineTest {
 
   @Test fun expiredDirectCredentialDoesNotSignOutConnect() = directRefusal("""{"credentialFailureReason":"session_expired"}""")
 
-  private fun directRefusal(body: String) = runTest {
+  @Test fun revokedRefreshOnEstablishedDirectSessionFallsBackToConnect() =
+    directRefusal("""{"credentialFailureReason":"session_revoked"}""", established = true)
+
+  private fun directRefusal(body: String, established: Boolean = false) = runTest {
     val rig = CoreRig(this)
     var rejected = false
     rig.http = HttpTransport { request ->
@@ -323,7 +330,17 @@ class CloudAccountEngineTest {
     rig.pass()
     val f = Fixture()
     core.attachConnect(f.engine, f.approved(id))
+    val routes = assertIs<HostRoutes>(core.host(id))
+    if (established) {
+      routes.reconnect()
+      rig.pass()
+      assertTrue(rig.host.connections.single { it.open }.url.startsWith("ws://"))
+    }
     rig.wallAheadMs += 3_600_000
+    if (established) {
+      val failure = assertFailsWith<FillFailed> { routes.history(ThreadId("thread"), "cursor", OptInSet.None) }
+      assertEquals(ConnectFailureKind.RouteRefused, assertIs<ConnectFailure>(failure.cause).kind)
+    }
     core.network(NetworkEvent.Available)
     rig.pass()
     assertTrue(rejected)

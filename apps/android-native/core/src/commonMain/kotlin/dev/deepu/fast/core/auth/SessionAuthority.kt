@@ -141,7 +141,7 @@ internal class SessionAuthority(
     private suspend fun refused(reason: SignOutReason, renewalDenied: Boolean = false): Nothing {
       confirmIdentity()
       checkRoute()
-      if (identity != Identity.Session && (reason == SignOutReason.Revoked || reason == SignOutReason.Expired) && hasTunnel()) {
+      if ((reason == SignOutReason.Revoked || reason == SignOutReason.Expired) && hasTunnel()) {
         throw ConnectFailure(ConnectFailureKind.RouteRefused)
       }
       if (alternatives && identity != Identity.Session && reason == SignOutReason.Refused) {
