@@ -9,7 +9,7 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.FastSheetHost
 import dev.deepu.fast.core.*
 import dev.deepu.fast.core.admin.*
-import dev.deepu.fast.core.domain.PeerRequest
+import dev.deepu.fast.core.domain.*
 import dev.deepu.fast.core.peers.*
 import kotlin.test.assertEquals
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +28,12 @@ class PeerLinksSheetTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
   private val dark = mutableStateOf(false)
   private var answers = 0
-  private var response = "null"
+  private val request = PeerRequest(ThreadId("thread"), ItemId("item"), "Review the changes on Studio")
+  private val item = TurnItem.LinkRequest(
+    ItemHeader(request.itemId, null, null, null, null, 1, ItemStatus.Waiting, null, Timestamp(1), Timestamp(1), Timestamp.None, false, null),
+    request.reason, request, "pending",
+  )
+  private val feed = MutableStateFlow(listOf(item))
   private var relinks = 0
   private val connection = object : AdminConnection {
     override suspend fun call(method: String, payload: String): String = when (method) {
@@ -36,7 +41,7 @@ class PeerLinksSheetTest {
         {"environmentId":"studio","label":"Studio","access":"read-only","status":"reachable","urls":["https://studio.example"]},
         {"environmentId":"work","label":"Office","access":"read-only","status":"expired","urls":["https://office.example"]}
       ]}"""
-      "peerLinks.answerRequest" -> { answers++; response }
+      "peerLinks.answerRequest" -> { answers++; "null" }
       "peerLinks.link" -> { relinks++; """{"environmentId":"work","access":"read-only"}""" }
       else -> error("Unexpected RPC")
     }
@@ -46,12 +51,11 @@ class PeerLinksSheetTest {
   private fun show(write: Boolean = true) {
     val host = AdminHost(Owner(EnvironmentId("home"), 1), "Laptop", connection, false,
       canOperate = false, canReadPeers = true, canWritePeers = write)
-    val request = PeerRequest(ThreadId("thread"), ItemId("item"), "Review the changes on Studio")
     compose.setContent {
       FastThemeProvider(dark = dark.value) {
         FastSheetHost {
-          PeerRequestAction(request) { scope ->
-            PeerLinksStore(scope, flowOf(host), Dispatchers.Main.immediate) { flowOf(listOf(request)) }
+          PeerRequestAction(feed.collectAsState().value.single().pending) { scope ->
+            PeerLinksStore(scope, flowOf(host), Dispatchers.Main.immediate) { feed }
           }
         }
       }
@@ -76,15 +80,17 @@ class PeerLinksSheetTest {
   }
 
   @Test fun cancelNewLinkThenShowSafeFailureForExistingLink() {
-    response = """{"linkStatus":"failed","failure":"private pairing code"}"""
     show()
     compose.onNodeWithText("Link another computer").performScrollTo().performClick()
     compose.onNodeWithContentDescription("Pairing code").performScrollTo().performTextInput("one-time")
     compose.onNodeWithText("Cancel").performScrollTo().performClick()
     compose.onNodeWithContentDescription("Pairing code").assertDoesNotExist()
     compose.onNodeWithText("Approve existing link").performScrollTo().performClick()
-    compose.onNodeWithText("Couldn’t link", substring = true).assertIsDisplayed()
-    compose.onNodeWithText("private", substring = true).assertDoesNotExist()
+    compose.onNodeWithText("Link request").assertDoesNotExist()
+    compose.onNodeWithText("Couldn’t link", substring = true).assertDoesNotExist()
+    compose.runOnIdle { feed.value = listOf(item.copy(pending = null, linkStatus = "failed")) }
+    compose.onNodeWithText("Review link request").assertDoesNotExist()
+    compose.onNodeWithText("Couldn’t link the computer. Check the connection and ask for a new link request.").assertIsDisplayed()
     compose.onNodeWithText("Link request").assertDoesNotExist()
     compose.renderBoth("peer-failure", dark)
     assertEquals(1, answers)

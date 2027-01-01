@@ -15,12 +15,12 @@ import dev.deepu.fast.core.peers.*
 import kotlinx.coroutines.CoroutineScope
 
 @Composable
-internal fun PeerRequestAction(request: PeerRequest, createStore: (CoroutineScope) -> PeerLinksStore) {
-  var visible by remember(request) { mutableStateOf(false) }
-  FastButton("Review link request", ButtonTone.Secondary, { visible = true })
+internal fun PeerRequestAction(request: PeerRequest?, createStore: (CoroutineScope) -> PeerLinksStore) {
+  var visible by remember { mutableStateOf(false) }
+  if (request != null) FastButton("Review link request", ButtonTone.Secondary, { visible = true })
   if (visible) {
     val scope = rememberCoroutineScope()
-    val store = remember(request) { createStore(scope) }
+    val store = remember { createStore(scope) }
     PeerLinksSheet(store) { visible = false }
   }
 }
@@ -42,8 +42,8 @@ fun PeerLinksSheet(store: PeerLinksStore, onDismiss: () -> Unit) {
       AdminProblem.Invalid -> "Couldn’t verify the reply. Refresh to check the links."
       AdminProblem.Failed -> "The request failed. Check the link and try again."
       null -> when {
-        state.busy -> "Working…"
         state.outcome != null -> state.outcome?.message
+        state.busy -> "Working…"
         !state.canWrite -> "View only. Managing links requires access permission."
         host?.canReadPeers == false -> "You can answer requests, but can’t view existing links."
         state.links.isEmpty() && state.requests.isEmpty() -> "No linked computers or pending requests."

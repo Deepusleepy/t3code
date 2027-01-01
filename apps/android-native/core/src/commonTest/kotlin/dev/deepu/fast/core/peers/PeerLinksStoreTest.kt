@@ -2,7 +2,7 @@ package dev.deepu.fast.core.peers
 
 import dev.deepu.fast.core.*
 import dev.deepu.fast.core.admin.*
-import dev.deepu.fast.core.domain.PeerRequest
+import dev.deepu.fast.core.domain.*
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -11,7 +11,12 @@ import kotlinx.coroutines.test.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class PeerLinksStoreTest {
   private val request = PeerRequest(ThreadId("thread"), ItemId("item"), "Review")
-  private val pending = MutableStateFlow(listOf(request))
+  private fun PeerRequest.item(status: String = "pending") = TurnItem.LinkRequest(
+    ItemHeader(itemId, null, null, null, null, 1, if (status == "pending") ItemStatus.Waiting else ItemStatus.Completed,
+      null, Timestamp(1), Timestamp(1), Timestamp.None, false, null),
+    reason, takeIf { status == "pending" }, status,
+  )
+  private val feed = MutableStateFlow(listOf(request.item()))
   private val calls = mutableListOf<String>()
   private var links = """{"links":[{"environmentId":"remote","label":"Studio","access":"full-access","status":"reachable","urls":["https://studio.example"]}]}"""
   private var reply: suspend (String, String) -> String = { _, _ -> "null" }
@@ -25,7 +30,7 @@ class PeerLinksStoreTest {
   private val host = AdminHost(Owner(EnvironmentId("home"), 1), "Home", connection, false,
     canOperate = true, canReadPeers = true, canWritePeers = true, canGrantFullAccess = true)
   private val hosts = MutableStateFlow(host)
-  private fun TestScope.store() = PeerLinksStore(this, hosts, StandardTestDispatcher(testScheduler)) { pending }
+  private fun TestScope.store() = PeerLinksStore(this, hosts, StandardTestDispatcher(testScheduler)) { feed }
 
   @Test fun openObservesOnlyOnDemandAndApprovesExistingOnce() = runTest {
     val store = store()
@@ -34,20 +39,23 @@ class PeerLinksStoreTest {
     store.open()
     store.exit(old)
     runCurrent()
-    assertEquals(1, pending.subscriptionCount.value)
+    assertEquals(1, feed.subscriptionCount.value)
     reply = { method, payload ->
       assertEquals("peerLinks.answerRequest", method)
       assertEquals("""{"threadId":"thread","turnItemId":"item","answer":{"type":"use-existing","environmentId":"remote"}}""", payload)
-      "null"
+      feed.value = listOf(request.item("linked"))
+      yield()
+      "{}"
     }
     store.approve(request, store.state.value.links.single())
     store.deny(request)
     runCurrent()
     assertTrue(store.state.value.requests.isEmpty())
+    assertEquals(PeerAnswer.Linked, store.state.value.outcome)
     assertEquals(1, calls.count { it == "peerLinks.answerRequest" })
     store.exit()
     runCurrent()
-    assertEquals(0, pending.subscriptionCount.value)
+    assertEquals(0, feed.subscriptionCount.value)
     assertEquals(0, hosts.subscriptionCount.value)
     assertEquals(PeerLinksState(), store.state.value)
   }
@@ -83,22 +91,20 @@ class PeerLinksStoreTest {
     store.exit()
   }
 
-  @Test fun rejectedApprovalKeepsOtherRequestsAndNeverExposesServerDetails() = runTest {
-    hosts.value = host.copy(canOperate = false)
+  @Test fun failedThreadUpdateAfterVoidAnswerKeepsOtherRequests() = runTest {
     val store = store()
     store.open()
     runCurrent()
     val other = request.copy(itemId = ItemId("next"))
-    val response = CompletableDeferred<String>()
-    reply = { _, _ -> response.await() }
     store.approve(request, store.state.value.links.single())
     runCurrent()
-    pending.value = listOf(request, other)
+    assertNull(store.state.value.outcome)
+    feed.value = listOf(other.item(), request.copy(itemId = ItemId("old")).item("failed"))
     runCurrent()
-    response.complete("""{"linkStatus":"rejected","failure":"private pairing code"}""")
+    assertNull(store.state.value.outcome)
+    feed.value = listOf(other.item(), request.item("failed"))
     runCurrent()
-    assertEquals(PeerAnswer.Rejected, store.state.value.outcome)
-    assertFalse(store.state.value.toString().contains("private"))
+    assertEquals(PeerAnswer.Failed, store.state.value.outcome)
     assertEquals(listOf(other), store.state.value.requests)
     store.deny(request)
     assertEquals(1, calls.count { it == "peerLinks.answerRequest" })

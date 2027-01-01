@@ -585,7 +585,8 @@ fun Notice(row: NoticeRow) {
   }
   val signIn = row.mcpSignIn
   val request = row.peerRequest
-  val thread = signIn?.threadId ?: request?.threadId ?: return
+  val reviewThread = remember(row.itemId) { request?.threadId }
+  val thread = signIn?.threadId ?: request?.threadId ?: reviewThread ?: return
   val environment = LocalImageHost.current ?: return
   val app = LocalContext.current.applicationContext as? FastApp ?: return
   val ref = ThreadRef(environment, thread)
@@ -595,7 +596,7 @@ fun Notice(row: NoticeRow) {
     if (signIn != null && !signIn.providerThreadId.isNullOrBlank()) {
       McpSignInAction(signIn) { app.core.mcpSignInHost(ref, row.itemId, signIn) }
     }
-    if (request != null) {
+    if (request != null || reviewThread != null) {
       PeerRequestAction(request) { scope -> app.core.peerLinksStore(scope, ref) }
     }
   }

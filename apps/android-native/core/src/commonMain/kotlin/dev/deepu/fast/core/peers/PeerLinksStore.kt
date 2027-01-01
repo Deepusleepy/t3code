@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.peers
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.admin.*
 import dev.deepu.fast.core.domain.PeerRequest
@@ -29,8 +30,8 @@ fun T3Core.peerLinksStore(scope: CoroutineScope, ref: ThreadRef): PeerLinksStore
       else buildList {
         for (page in state.timeline.pages) for (index in 0 until page.size) {
           if (!page.isLocalAt(index) || page.sourceAt(index) != ref.threadId.value) continue
-          val request = (state.items[page.itemIdAt(index)] as? TurnItem.LinkRequest)?.pending ?: continue
-          if (request.threadId == ref.threadId) add(request)
+          val request = state.items[page.itemIdAt(index)] as? TurnItem.LinkRequest ?: continue
+          if (request.pending == null || request.pending.threadId == ref.threadId) add(request)
         }
       }
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
@@ -41,14 +42,15 @@ class PeerLinksStore(
   private val scope: CoroutineScope,
   private val hosts: Flow<AdminHost?>,
   private val decode: CoroutineDispatcher = Dispatchers.Default,
-  private val pending: (AdminHost) -> Flow<List<PeerRequest>> = { flowOf(emptyList()) },
+  private val requests: (AdminHost) -> Flow<List<TurnItem.LinkRequest>> = { flowOf(emptyList()) },
 ) {
   private val model = MutableStateFlow(PeerLinksState())
   val state = model.asStateFlow()
   private var observer: Job? = null
   private var action: Job? = null
   private var token = 0L
-  private val answered = mutableSetOf<PeerRequest>()
+  private val answered = mutableSetOf<ItemId>()
+  private var latest = emptyList<TurnItem.LinkRequest>()
 
   fun open(): Long {
     token++
@@ -57,6 +59,7 @@ class PeerLinksStore(
       hosts.collectLatest { host ->
         action?.cancel()
         answered.clear()
+        latest = emptyList()
         val problem = when {
           host == null || host.connection == null -> AdminProblem.Offline
           !host.canReadPeers && !(host.canRead && host.canWritePeers) -> AdminProblem.Denied
@@ -66,15 +69,29 @@ class PeerLinksStore(
         if (host != null && problem == null) {
           if (host.canReadPeers) refresh()
           if (!host.canRead) return@collectLatest
-          pending(host).collect { items ->
+          requests(host).collect { items ->
             ensureActive()
-            answered.retainAll(items.toSet())
-            model.update { it.copy(requests = items.filterNot(answered::contains)) }
+            latest = items
+            updateRequests()
           }
         }
       }
     }
     return token
+  }
+
+  private fun updateRequests() {
+    var outcome: PeerAnswer? = null
+    val pending = latest.mapNotNull { item ->
+      val id = item.header.id
+      if (id !in answered) return@mapNotNull item.pending
+      PeerAnswer.from(item.linkStatus)?.let {
+        answered.remove(id)
+        outcome = it
+      }
+      null
+    }
+    model.update { it.copy(requests = pending, outcome = outcome ?: it.outcome) }
   }
 
   fun exit(token: Long = this.token) {
@@ -84,6 +101,7 @@ class PeerLinksStore(
     action?.cancel()
     action = null
     answered.clear()
+    latest = emptyList()
     model.value = PeerLinksState()
   }
 
@@ -118,16 +136,11 @@ class PeerLinksStore(
   private fun answer(request: PeerRequest, answer: String, refreshLinks: Boolean = true) {
     if (model.value.requests.none { it === request }) return
     run { connection ->
-      val reply = connection.call("peerLinks.answerRequest", request.answer(answer))
+      connection.call("peerLinks.answerRequest", request.answer(answer))
       currentCoroutineContext().ensureActive()
-      val outcome = if (reply.trim() == "null") null else {
-        val fields = reply.fields("linkStatus", "status", "failure")
-        PeerAnswer.from(fields.text("linkStatus") ?: fields.text("status"))
-          ?: if (fields.value("failure") != null) PeerAnswer.Failed else throw AdminFailure(AdminProblem.Unconfirmed)
-      }
-      answered.add(request)
-      model.update { it.copy(requests = it.requests - request, outcome = outcome) }
-      if (refreshLinks && model.value.host?.canReadPeers == true && (outcome == null || outcome == PeerAnswer.Linked)) load(connection)
+      answered.add(request.itemId)
+      updateRequests()
+      if (refreshLinks && model.value.host?.canReadPeers == true) load(connection)
     }
   }
 
