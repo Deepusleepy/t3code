@@ -103,7 +103,7 @@ class ThreadIntegrationTest {
     field.performTextInput("Keep this")
     tap(title)
     waitFor(hasContentDescription("Close details"))
-    for (label in listOf("Files", "Changes", "Pin", "Snooze…", "Settle")) compose.onNodeWithText(label).assertExists()
+    for (label in listOf("Files", "Changes", "Pin", "Snooze…", "Settle")) rig.waitFor(label)
     tap("Changes")
     rig.waitFor("Uncommitted")
     restore.emulateSavedInstanceStateRestore()

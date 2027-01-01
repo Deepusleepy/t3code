@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.cloud
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.deepu.fast.app.ui.IconButton
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -146,12 +149,23 @@ internal fun maskedAccount(account: String): String {
 @Composable
 internal fun ConnectAccount(account: String, enabled: Boolean, signOut: () -> Unit) {
   SectionCard(header = "Account") {
-    SectionRow(maskedAccount(account), leading = {
-      Icon(Glyphs.Person, Fast.colors.foregroundMuted, 19.dp)
-    }, trailing = {
-      PillButton("Sign out", ButtonTone.Danger, signOut, enabled = enabled)
-    })
+    AccountEmail(account)
+    SectionDivider()
+    SectionRow("Sign out", onClick = if (enabled) signOut else null)
   }
+}
+
+@Composable
+internal fun AccountEmail(account: String, prefix: String = "") {
+  var visible by remember(account) { mutableStateOf(false) }
+  val masked = remember(account) { maskedAccount(account) }
+  SectionRow(prefix + if (visible) account else masked, leading = {
+    Icon(Glyphs.Person, Fast.colors.foregroundMuted, 19.dp)
+  }, trailing = {
+    if (masked != "T3 account") {
+      IconButton(Glyphs.Eye, if (visible) "Hide email" else "Show email", { visible = !visible })
+    }
+  })
 }
 
 @Composable

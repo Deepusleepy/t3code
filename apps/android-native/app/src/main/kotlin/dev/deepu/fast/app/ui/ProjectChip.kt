@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.theme.Fast
 import java.text.Normalizer
 
+private val chipShape = RoundedCornerShape(25)
+
 private val hues = intArrayOf(
   0x6B7280, 0xEF4444, 0xF97316, 0xF59E0B, 0xEAB308, 0x84CC16,
   0x22C55E, 0x10B981, 0x14B8A6, 0x06B6D4, 0x0EA5E9, 0x3B82F6,
@@ -50,11 +52,14 @@ fun ProjectChip(title: String, modifier: Modifier = Modifier, size: Dp = 20.dp) 
     title.trim().split('-', '_', ' ', '.', '/').asSequence().filter { it.isNotBlank() }.take(2)
       .joinToString("") { it.substring(0, it.offsetByCodePoints(0, 1)) }.uppercase().ifEmpty { "?" }
   }
-  val shape = RoundedCornerShape(25)
+  val base = Fast.type.microBadge
+  val style = remember(base, size, initial.length) {
+    base.copy(fontSize = (size.value * if (initial.length > 1) 0.45f else 0.58f).sp, lineHeight = (size.value * 0.7f).sp)
+  }
   Box(
-    modifier.size(size).background(color.copy(alpha = 0.15f), shape),
+    modifier.size(size).background(color.copy(alpha = 0.15f), chipShape),
     contentAlignment = Alignment.Center,
   ) {
-    Txt(initial, Fast.type.microBadge.copy(fontSize = (size.value * if (initial.length > 1) 0.45f else 0.58f).sp, lineHeight = (size.value * 0.7f).sp), ink, maxLines = 1)
+    Txt(initial, style, ink, maxLines = 1)
   }
 }

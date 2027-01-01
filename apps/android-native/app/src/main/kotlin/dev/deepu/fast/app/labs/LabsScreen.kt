@@ -88,6 +88,9 @@ internal fun LabsContent(
         }
       }
     }
+    if (online.any { it.settings.isNotEmpty() }) item("experimental", "heading") {
+      Txt("Experimental", Fast.type.section, Fast.colors.foregroundMuted, inset.padding(horizontal = 14.dp))
+    }
     if (online.isEmpty()) item("offline", "notice") {
       Txt("Connect a computer to try its experimental features.", Fast.type.footnote, Fast.colors.foregroundMuted, inset.padding(horizontal = 14.dp))
     }

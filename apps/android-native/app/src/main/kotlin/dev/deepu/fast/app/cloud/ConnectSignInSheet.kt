@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastSheet
-import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Txt
 
 @Composable
@@ -57,14 +56,13 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
     ) {
       Txt("Sign in to T3 Connect", Fast.type.titleBold, Fast.colors.foreground)
       if (form.email.isNotEmpty()) {
-        Txt(when {
-          factor != Factor.Email -> maskedAccount(form.email)
-          form.deliveries > 1 -> "New code sent to ${maskedAccount(form.email)}"
-          else -> "Code sent to ${maskedAccount(form.email)}"
-        },
-          Fast.type.footnote, Fast.colors.foregroundMuted)
+        AccountEmail(form.email, when {
+          factor != Factor.Email -> ""
+          form.deliveries > 1 -> "New code sent to "
+          else -> "Code sent to "
+        })
       }
-      if (controller.busy) SteppedShimmer("Please wait…", Fast.type.footnote)
+      if (controller.busy) Txt("Please wait…", Fast.type.footnote, Fast.colors.foregroundMuted)
       if (form.email.isEmpty() || factor != null) {
         key(form) { LoginField(factor, controller) }
       } else {

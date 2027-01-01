@@ -58,7 +58,7 @@ fun AddProjectSheet(
     if (option == null || host == null) {
       ProjectSources(hosts.map { it.machine }, host?.machine, close, { chosen = it.owner.env }, { source = it })
     } else key(host.machine.owner, option) {
-      AddProjectForm(store, host, option, state.changing, ::back, close, onAdded)
+      FastSheetHost { AddProjectForm(store, host, option, state.changing, ::back, close, onAdded) }
     }
   }
 }

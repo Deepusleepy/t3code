@@ -48,10 +48,11 @@ internal fun GroupHeading(
   expanded: Boolean,
   separated: Boolean,
   manage: () -> Unit,
+  hasRows: Boolean = expanded,
   toggle: () -> Unit,
 ) {
   Row(
-    Modifier.padding(top = if (separated) 12.dp else 0.dp).groupRow(true, !expanded)
+    Modifier.padding(top = if (separated) 12.dp else 0.dp).groupRow(true, !hasRows)
       .fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {

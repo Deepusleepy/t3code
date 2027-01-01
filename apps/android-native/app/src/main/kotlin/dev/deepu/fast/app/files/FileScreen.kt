@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.files
 
+import dev.deepu.fast.app.thread.LocalDraftTargets
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -345,6 +346,7 @@ private fun stand(layout: SourceLayout, match: Int) {
 /** Copy and Share take exactly what is highlighted. Quote takes whole lines, so over part of a line it names them itself. */
 @Composable
 private fun SelectionBar(core: T3Core, workspace: Workspace, path: String, marks: Marks, onShare: (String) -> Unit) {
+  val targets = LocalDraftTargets.current
   val selected = marks.selected ?: return
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -369,7 +371,7 @@ private fun SelectionBar(core: T3Core, workspace: Workspace, path: String, marks
         if (folder != null && folder.root != workspace.root) return@launch tell(context, "Not quoted. This thread works in another folder now.")
         val named = if (folder?.isConfirmed == true) path else FileLinks.absolute(workspace.root, path)
         val quote = quoteOf(named, marks.source, lines.first, lines.last) ?: return@launch tell(context, "That is too long for one message. Select fewer lines.")
-        if (!core.addToDraft(workspace.ref, quote)) return@launch tell(context, "This host is no longer paired.")
+        if (!(targets?.append(core, workspace.ref, quote) ?: core.addToDraft(workspace.ref, quote))) return@launch tell(context, "This host is no longer paired.")
         tell(context, "Quoted in your message")
         clear()
       }

@@ -91,7 +91,7 @@ private fun SampleChats(shelves: Boolean) {
   }
   if (shelves) {
     chat("Release notes generator", "docs", false, true, 6, RowStatus.Working)
-    GroupHeading("Billing", null, 2, true, true, {}, {})
+    GroupHeading("Billing", null, 2, true, true, {}) {}
     chat("Invoice PDF rendering", "billing-api", false, false, 21, compact = true)
     chat("Stripe webhook retries", "billing-api", false, true, 32, compact = true)
     SectionHeading("Recent", 4)
@@ -106,14 +106,14 @@ private fun SampleChats(shelves: Boolean) {
     SectionHeading("Pinned", 5, first = true)
     chat("Resume interrupted uploads", "mobile-app", true, false, 8, RowStatus.Approval)
     chat("Billing API main", "billing-api", false, true, 297, RowStatus.Working)
-    GroupHeading("Android launch", "rocket", 3, true, true, {}, {})
+    GroupHeading("Android launch", "rocket", 3, true, true, {}) {}
     chat("Performance-first app rebuild", "perf-app", false, false, 6, RowStatus.Input)
     chat("Offline sync for the mobile app", "mobile-app", false, false, 20, unread = true)
     chat("Play Store release build", "mobile-app", false, true, 5, RowStatus.Working)
     SectionHeading("Working", 2)
     chat("Ingest pipeline", "ingest", true, false, 9, RowStatus.Working)
     chat("Release notes generator", "docs", false, true, 6, RowStatus.Working)
-    GroupHeading("Billing", null, 2, true, true, {}, {})
+    GroupHeading("Billing", null, 2, true, true, {}) {}
     chat("Invoice PDF rendering", "billing-api", false, false, 21, compact = true)
     chat("Stripe webhook retries", "billing-api", false, true, 32, compact = true)
   }

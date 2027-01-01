@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.review
 
+import dev.deepu.fast.app.ui.PageBar
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -37,15 +38,8 @@ internal fun ToolButton(glyph: Glyph, label: String, onClick: () -> Unit, enable
 
 @Composable
 internal fun ToolBand(modifier: Modifier, content: @Composable (Modifier) -> Unit) {
-  val existing = LocalGlassBackdrop.current
-  val source = existing ?: rememberGlassBackdrop()
   Box(modifier) {
-    if (existing == null && source != null) {
-      Box(Modifier.matchParentSize()) { Backdrop(source, background = Fast.colors.screen) {} }
-    }
-    CompositionLocalProvider(LocalGlassBackdrop provides source) {
-      GlassBlurBand(GlassStyle.Control, content)
-    }
+    GlassBlurBand(GlassStyle.Control, content)
   }
 }
 
@@ -55,18 +49,21 @@ internal fun ToolHeader(
   inset: Boolean = true, secondary: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
 ) {
   val top = if (inset) WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() else 0.dp
-  ToolBand(Modifier.fillMaxWidth().padding(top = top).height(G.threadHeader)) { band ->
-    Box(Modifier.fillMaxSize().padding(horizontal = 12.dp).then(band), contentAlignment = Alignment.Center) {
-      if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) { ToolButton(Glyphs.ChevronLeft, "Back", onBack) }
-      Column(Modifier.padding(horizontal = if (actionCount > 1) 100.dp else 52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Txt(title, Fast.type.body.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
-          letterSpacing = (-0.025f).em), Fast.colors.foreground, Modifier.semantics { heading() }, maxLines = 1)
-        if (secondary != null) secondary() else if (!subtitle.isNullOrBlank()) Txt(subtitle, Fast.type.footnote.copy(fontSize = 13.sp, lineHeight = 18.sp),
-          Fast.colors.foregroundMuted, maxLines = 1)
+  val header: @Composable () -> Unit = {
+    ToolBand(Modifier.fillMaxWidth().padding(top = top).height(G.threadHeader)) { band ->
+      Box(Modifier.fillMaxSize().padding(horizontal = 12.dp).then(band), contentAlignment = Alignment.Center) {
+        if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) { ToolButton(Glyphs.ChevronLeft, "Back", onBack) }
+        Column(Modifier.padding(horizontal = if (actionCount > 1) 100.dp else 52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+          Txt(title, Fast.type.body.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.025f).em), Fast.colors.foreground, Modifier.semantics { heading() }, maxLines = 1)
+          if (secondary != null) secondary() else if (!subtitle.isNullOrBlank()) Txt(subtitle, Fast.type.footnote.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            Fast.colors.foregroundMuted, maxLines = 1)
+        }
+        Row(Modifier.align(Alignment.CenterEnd), Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically, actions)
       }
-      Row(Modifier.align(Alignment.CenterEnd), Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically, actions)
     }
   }
+  if (inset) PageBar(top + G.threadHeader, header) else header()
 }
 
 @Composable
@@ -102,12 +99,18 @@ internal fun ToolSegments(labels: List<String>, index: Int, modifier: Modifier =
   }
 }
 
+private val rowShapes = arrayOf(
+  RoundedCornerShape(0.dp),
+  RoundedCornerShape(topStart = G.groupRadius, topEnd = G.groupRadius),
+  RoundedCornerShape(bottomStart = G.groupRadius, bottomEnd = G.groupRadius),
+  RoundedCornerShape(G.groupRadius),
+)
+
 @Composable
 internal fun Modifier.groupRow(first: Boolean, last: Boolean, divider: Dp = 46.dp): Modifier {
-  val top = if (first) G.groupRadius else 0.dp
-  val bottom = if (last) G.groupRadius else 0.dp
+  val shape = rowShapes[(if (first) 1 else 0) + (if (last) 2 else 0)]
   val separator = Fast.colors.separator
-  return clip(RoundedCornerShape(top, top, bottom, bottom)).background(Fast.colors.groupedCard).drawBehind {
+  return clip(shape).background(Fast.colors.groupedCard).drawBehind {
     if (!first) drawLine(separator, Offset(divider.toPx(), .5f), Offset(size.width, .5f))
   }
 }

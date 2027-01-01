@@ -202,6 +202,11 @@ class ConnectScreenTest {
     await("Desktop")
     compose.onNodeWithText("a***@example.org").assertIsDisplayed()
     compose.onNodeWithText("alex@example.org", substring = true).assertDoesNotExist()
+    compose.onNodeWithContentDescription("Show email").performClick()
+    compose.onNodeWithText("alex@example.org").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Hide email").performClick()
+    compose.onNodeWithText("a***@example.org").assertIsDisplayed()
+    compose.onNodeWithText("alex@example.org", substring = true).assertDoesNotExist()
   }
 
   @Test fun passwordThenAuthenticator() = passwordChallenge(backup = false)

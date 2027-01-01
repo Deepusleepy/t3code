@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.changes
 
+import dev.deepu.fast.app.thread.LocalDraftTargets
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
@@ -36,6 +37,7 @@ fun ChangesScreen(core: T3Core, workspace: Workspace, initialScope: ChangeScope,
   key(core, workspace, initialScope) {
     var scope by remember { mutableStateOf(initialScope) }
     var refresh by remember { mutableIntStateOf(0) }
+    val targets = LocalDraftTargets.current
     val visible = visibleTools(core, workspace.ref)
     val tools = visible.tools
     val retry = { refresh += 1 }
@@ -53,7 +55,7 @@ fun ChangesScreen(core: T3Core, workspace: Workspace, initialScope: ChangeScope,
         if (trimmed) Notice("Changes were cleared to free memory.", action = "Reload", onAction = retry)
         else if (changes == null || tools == null) Notice((if (tools == null) Problem.Offline else Problem.Stale).words(), action = "Try again", onAction = retry)
         else ScopeView(changes, scope, { scope = it }, retry, { progress = it }) { quote ->
-          if (tools.workspace(workspace.thread) == workspace && core.addToDraft(workspace.ref, quote)) {
+          if (tools.workspace(workspace.thread) == workspace && (targets?.append(core, workspace.ref, quote) ?: core.addToDraft(workspace.ref, quote))) {
             onQuoted()
             true
           } else false

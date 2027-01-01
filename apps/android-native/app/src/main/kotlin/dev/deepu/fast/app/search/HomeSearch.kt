@@ -171,7 +171,7 @@ internal fun LogicalProjectScope.displayName(mode: ProjectGroupingMode): String 
 }
 
 @Composable
-internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeOrganization, folders: Boolean, toggleFolders: () -> Unit) {
+internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeOrganization, folders: Boolean, changeMode: (ProjectGroupingMode) -> Unit, toggleFolders: () -> Unit) {
   val deadline = home.nextReturnAtMs
   if (deadline != null) LaunchedEffect(deadline) {
     while (true) {
@@ -192,6 +192,10 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
         search.computer = host.id
       }
     }
+    MenuHeading("Group projects by", divider = true)
+    FastMenuItem("Repository", home.mode == ProjectGroupingMode.Repository) { changeMode(ProjectGroupingMode.Repository) }
+    FastMenuItem("Subfolder", home.mode == ProjectGroupingMode.RepositoryPath) { changeMode(ProjectGroupingMode.RepositoryPath) }
+    FastMenuItem("Checkout", home.mode == ProjectGroupingMode.Separate) { changeMode(ProjectGroupingMode.Separate) }
     MenuHeading("Project", divider = true)
     FastMenuItem("All projects", search.projectKey == null, leading = { Icon(Glyphs.Folder, Fast.colors.glassMuted, 19.dp) }) {
       search.projectKey = null

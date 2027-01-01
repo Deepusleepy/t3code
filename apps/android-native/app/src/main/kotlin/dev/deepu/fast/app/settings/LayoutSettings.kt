@@ -33,22 +33,13 @@ private val inset = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)
 private val eyeOff = Glyph("M3 3l18 18 M9 5a12 12 0 0 1 13 7l-3 4 M14 19A12 12 0 0 1 2 12l3-4 M9 9a4 4 0 0 0 6 6")
 
 @Composable
-internal fun NavigationSettings(layout: TabLayout, prefs: PersonalizationPrefs, back: () -> Unit, customize: (() -> Unit)?) {
+internal fun NavigationSettings(native: TabLayoutPrefs, prefs: PersonalizationPrefs, back: () -> Unit, customize: (() -> Unit)?) {
   val state by prefs.state.collectAsStateWithLifecycle()
-  val native = rememberTabLayoutPrefs()
-  NavigationTabs(state.tabs ?: NavigationOrder.from(layout), back, customize) { next ->
+  val layout = native.layout
+  val saved = state.tabs?.takeIf { it.shown == layout.visible.filter { tab -> tab in editableTabs } }
+  NavigationTabs(saved ?: NavigationOrder.from(layout), back, customize, inlinePreview = false) { next ->
     prefs.update { it.copy(tabs = next) }
-    native.applyOrder(next)
-  }
-}
-
-private fun TabLayoutPrefs.applyOrder(next: NavigationOrder) {
-  val desired = next.shown
-  for (tab in editableTabs) if (tab !in desired) setVisible(tab, false)
-  for (tab in desired) setVisible(tab, true)
-  for (tab in desired.asReversed()) {
-    val index = layout.visible.indexOf(tab)
-    if (index > 0) repeat(index) { move(tab, up = true) }
+    native.arrange(next.order, next.shown)
   }
 }
 
@@ -102,8 +93,8 @@ internal fun NavigationTabs(order: NavigationOrder, back: () -> Unit, customize:
       }
     }
     if (customize != null) item("current", "current") {
-      SettingsGroupCard(inset, footer = "The current dock keeps Chats visible. Restart Fast to apply compatible changes, or edit the current dock now.") {
-        SettingRow("Customize current dock", onClick = customize)
+      SettingsGroupCard(inset) {
+        SettingRow("Customize tabs", onClick = customize)
       }
     }
   }
@@ -193,7 +184,7 @@ internal fun ThreadRows(
       }
     }
     item("swipe", "swipe") {
-      SettingsCard(inset, "Swipe actions", "A full swipe runs the first button. Snooze opens a time picker.") {
+      SettingsCard(inset, "Swipe actions", "Swipe left for the first action or right for the second. Snooze opens a time picker.") {
         for (full in listOf(true, false)) {
           var open by remember { mutableStateOf(false) }
           val selected = if (full) state.fullSwipe else state.secondSwipe

@@ -73,6 +73,7 @@ class ThreadActionsUiTest {
     compose.onNode(hasText("Worktree not made", substring = true)).performClick()
     app.waitFor { compose.onAllNodes(hasText("Project: /", substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
+    compose.onNode(hasContentDescription("Close details")).performClick()
     compose.onNode(hasText("Retry")).performClick()
     app.waitFor { app.shows("Setting up worktree…") }
     assertEquals(false, app.shows("Retry") || app.shows("network unreachable"))

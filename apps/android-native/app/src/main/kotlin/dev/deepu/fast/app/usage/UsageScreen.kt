@@ -155,7 +155,7 @@ internal fun UsageContent(
   val theme = Fast.theme
   val gutter = theme.space.gutter
   val canvas = FastSurface.Usage.canvas(theme.colors.isDark)
-  val source = rememberGlassBackdrop()
+  val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
   val boundary = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp
   val limits = metric == Metric.Limits
   val controls = boundary + if (limits) 58.dp else 114.dp
@@ -185,7 +185,7 @@ internal fun UsageContent(
                 it.sourceId == null && !it.fromReport && it.limits.needsUsageAccess && !it.limits.usageAccessDenied
               }.map { UsageAccessRequest(it.id, it.driver, it.driver) }).distinctBy { it.instanceId }
             }.orEmpty()
-            items(requests, key = { listOf("access", env.value, it.instanceId) }, contentType = { "access" }) { request ->
+            items(requests, key = { "access:${env.value.length}:${env.value}:${it.instanceId}" }, contentType = { "access" }) { request ->
               AccessCard(request, hostLabels.computer(env), !busy && !refreshing && env in actions &&
                 host.status == UsageStatus.AccessDenied) { submit(env, it) }
             }

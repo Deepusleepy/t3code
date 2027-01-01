@@ -203,7 +203,7 @@ internal fun InboxScreen(
         val expanded = key == resultKey
         Column(Modifier.groupRow(index == 0, index == rows.lastIndex, 40.dp)) {
           val result = row.attention as Attention.Result
-          val summary = if (result.failed) row.errorText else row.projectTitle
+          val summary = row.errorText?.takeIf { result.failed && it.isNotBlank() } ?: row.projectTitle
           InboxTitle(row.displayTitle(), summary, result.at.epochMs, expanded, if (finished) Glyphs.Check else Glyphs.Refresh) {
             selection = null
             resultKey = if (expanded) null else key
@@ -251,7 +251,10 @@ internal fun InboxTitle(title: String, summary: String?, at: Long, expanded: Boo
       Txt(title, Fast.type.inboxTitle, Fast.colors.foreground, maxLines = 2)
       if (!summary.isNullOrBlank() && summary != title) Txt(summary, Fast.type.inboxMeta, Fast.colors.foregroundMuted, maxLines = if (expanded == true) Int.MAX_VALUE else 1)
     }
-    if (at > 0) Txt(Format.relative(at, LocalTicker.current.coarse.value), Fast.type.labelTnum.copy(fontSize = 14.sp), Fast.colors.foregroundMuted)
+    if (at > 0) {
+      val base = Fast.type.labelTnum
+      Txt(Format.relative(at, LocalTicker.current.coarse.value), remember(base) { base.copy(fontSize = 14.sp) }, Fast.colors.foregroundMuted)
+    }
     Icon(when (expanded) { true -> Glyphs.ChevronUp; false -> Glyphs.ChevronDown; null -> Glyphs.ChevronRight }, Fast.colors.iconMuted, 14.dp)
   }
 }

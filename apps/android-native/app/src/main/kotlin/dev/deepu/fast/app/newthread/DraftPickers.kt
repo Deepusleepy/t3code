@@ -66,7 +66,7 @@ internal fun DraftPicker(
       when (panel) {
         DraftPanel.Project -> ProjectPicker(core, model, ::select) { show(DraftPanel.Add) }
         DraftPanel.Computer -> LazyColumn {
-          items(model.hosts, key = { it.id.value }) { host ->
+          items(model.hosts, key = { it.id.value }, contentType = { "computer" }) { host ->
             PickRow(host.label, null, host.id == model.host,
               { Icon(computerIcon(host.label), Fast.colors.iconMuted, 19.dp) }) {
               pickHost(host.id)
@@ -146,13 +146,13 @@ private fun ColumnScope.ProjectPicker(
   LazyColumn(Modifier.weight(1f, fill = false)) {
     for ((host, projects) in groups) {
       if (projects.isEmpty()) continue
-      item { Txt(host.label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(12.dp)) }
-      items(projects) { project ->
+      item("host:${host.id.value}", "host") { Txt(host.label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(12.dp)) }
+      items(projects, key = { "project:${host.id.value}:${it.pick}" }, contentType = { "project" }) { project ->
         PickRow(project.title, project.path, model.host == host.id && project.pick == model.project,
           { ProjectChip(project.title) }) { select(host.id, project.pick) }
       }
     }
-    if (groups.all { it.second.isEmpty() }) item { SectionRow("No matching projects") }
+    if (groups.all { it.second.isEmpty() }) item("empty", "empty") { SectionRow("No matching projects") }
   }
   SectionRow("Add project", leading = { Icon(Glyphs.Plus, Fast.colors.foreground, 20.dp) }, onClick = add)
 }
@@ -179,7 +179,10 @@ private fun BranchPicker(model: NewThreadModel, handle: NewThreadHandle, close: 
   }
   val local = model.workspace == WorkspaceMode.Local
   val worktree = WorkspaceMode.NewWorktree in model.workspaces
-  val shown = found ?: model.branches.filter { it.name.contains(query.text.toString(), true) }
+  val needle = query.text.toString().trim()
+  val shown = remember(found, model.branches, needle) {
+    found ?: model.branches.filter { it.name.contains(needle, true) }
+  }
   if (local && worktree) Txt("Choosing another branch starts a new worktree.", Fast.type.footnote, Fast.colors.foregroundMuted)
   if (model.baseFromRemote) Txt("Starts from the remote’s newest commits.", Fast.type.footnote, Fast.colors.foregroundMuted)
   if (model.hasMoreBranches || model.branches.size > 8) LineField(query, "Search branches", glyph = Glyphs.Search)
@@ -189,7 +192,7 @@ private fun BranchPicker(model: NewThreadModel, handle: NewThreadHandle, close: 
     else -> "No matching branches."
   }, Fast.type.footnote, Fast.colors.foregroundMuted)
   LazyColumn {
-    items(shown) { branch ->
+    items(shown, key = { it.name }, contentType = { "branch" }) { branch ->
       val label = branch.name + when {
         branch.isCurrent -> " · current"
         branch.isDefault -> " · default"
@@ -217,7 +220,7 @@ private fun DraftFiles(core: T3Core, workspace: Workspace) {
   if (folder?.entries?.isEmpty() == true) SectionRow("Empty folder")
   val context = androidx.compose.ui.platform.LocalContext.current
   LazyColumn {
-    items(folder?.entries.orEmpty(), key = { it.path }) { entry ->
+    items(folder?.entries.orEmpty(), key = { it.path }, contentType = { "file" }) { entry ->
       SectionRow(entry.name, leading = {
         Icon(if (entry.isFolder) FolderIcon else FileGlyphs.File, Fast.colors.foregroundMuted, 18.dp)
       }, trailing = {

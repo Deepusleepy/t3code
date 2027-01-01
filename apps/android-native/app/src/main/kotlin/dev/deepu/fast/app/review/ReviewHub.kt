@@ -133,7 +133,7 @@ internal fun ReviewSurface(peer: ReviewPeer, modifier: Modifier = Modifier, cont
 
 @Composable
 internal fun ReviewPage(
-  state: ReviewState, refresh: () -> Unit, switch: Boolean = true,
+  state: ReviewState, refresh: () -> Unit, switch: Boolean = true, back: (() -> Unit)? = null,
   query: String = state.current.query, onQuery: (String) -> Unit = { state.current.query = it },
   filters: @Composable () -> Unit, content: @Composable (Dp) -> Unit,
 ) {
@@ -142,8 +142,9 @@ internal fun ReviewPage(
   val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
   val boundary = top + G.rootHeader + if (peer == ReviewPeer.Workflows) 46.dp else 50.dp
   var choosing by remember(peer) { mutableStateOf(false) }
-  val progress by animateFloatAsState(if (choosing) 1f else 0f, FastMotion.spec(if (choosing) FastMotion.LIST else FastMotion.CONTROL), label = "Review menu")
-  val source = rememberGlassBackdrop()
+  val progress = animateFloatAsState(if (choosing) 1f else 0f, FastMotion.spec(if (choosing) FastMotion.LIST else FastMotion.CONTROL), label = "Review menu")
+  val mounted by remember(progress) { derivedStateOf { progress.value > 0f } }
+  val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
   val pulls = peer == ReviewPeer.Pulls
   Box(Modifier.fillMaxSize()) {
     val edge = if (pulls) Modifier.scrollEdgeMask(boundary, 0.dp, 0.dp) else Modifier.padding(top = boundary)
@@ -153,14 +154,15 @@ internal fun ReviewPage(
     CompositionLocalProvider(LocalGlassBackdrop provides source) {
       if (pulls) HeaderGuard(Fast.colors.screen, top + G.rootHeader, thread = false)
       Column(Modifier.padding(top = top)) {
-        ReviewHeader(state, refresh, switch, query, onQuery, choosing) { choosing = true }
+        ReviewHeader(state, refresh, switch, query, onQuery, choosing, back) { choosing = true }
         filters()
       }
-      if (choosing || progress > 0f) {
+      if (choosing || mounted) {
         BackHandler { choosing = false }
         Box(Modifier.fillMaxSize().modalBarrier { choosing = false }) {
           Column(Modifier.padding(start = 16.dp, top = top + G.rootHeader).width(232.dp)
             .graphicsLayer {
+              val progress = progress.value
               transformOrigin = TransformOrigin(0.15f, 0f)
               scaleX = .95f + .05f * progress
               scaleY = scaleX
@@ -188,7 +190,7 @@ internal fun ReviewPage(
 
 @Composable
 private fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolean, query: String,
-  onQuery: (String) -> Unit, choosing: Boolean, choose: () -> Unit,
+  onQuery: (String) -> Unit, choosing: Boolean, back: (() -> Unit)?, choose: () -> Unit,
 ) {
   val peer = state.peer
   val list = state.current
@@ -196,6 +198,7 @@ private fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolea
   val clear = { list.update { onQuery("") } }
   Row(Modifier.fillMaxWidth().padding(horizontal = G.headerInset).height(G.rootHeader),
     Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically) {
+    if (back != null && !list.searching) ToolButton(Glyphs.ChevronLeft, "Back", back)
     if (list.searching) {
       val focus = remember { FocusRequester() }
       BackHandler { list.searching = false }
@@ -252,8 +255,8 @@ internal fun FilterBar(views: @Composable () -> Unit, content: @Composable RowSc
 
 @Composable
 internal fun FilterPill(label: String, active: Boolean = false, click: () -> Unit) {
-  Box(Modifier.height(48.dp).widthIn(min = 60.dp).semantics(mergeDescendants = true) { selected = active }.fastClickable(Press.Circle, onClick = click).padding(top = 2.dp, bottom = 8.dp)
-    .glassSurface(GlassStyle.Control, G.filterHeight / 2, Fast.colors.control).clip(CircleShape)) {
+  Box(Modifier.height(48.dp).widthIn(min = 60.dp).semantics(mergeDescendants = true) { selected = active }.padding(top = 2.dp, bottom = 8.dp)
+    .glassSurface(GlassStyle.Control, G.filterHeight / 2, Fast.colors.control).clip(CircleShape).fastClickable(Press.Circle, onClick = click)) {
     Row(Modifier.height(G.filterHeight).padding(start = 14.dp, end = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
       Txt(label, Fast.type.footnoteMedium.copy(fontSize = 14.sp), if (active) Fast.colors.focus else Fast.colors.glassMuted, maxLines = 1)
       Icon(Glyphs.ChevronDown, Fast.colors.glassMuted, 16.dp)

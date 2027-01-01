@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.home
 
+import dev.deepu.fast.app.settings.Personalization
+import dev.deepu.fast.app.settings.RowField
+import dev.deepu.fast.app.settings.defaultLines
+import dev.deepu.fast.app.review.linkedPulls
+import org.json.JSONArray
 import androidx.compose.foundation.background
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -78,12 +83,13 @@ internal fun ChatRow(
   compact: Boolean,
   showComputer: Boolean,
   showProvider: Boolean,
+  personalization: Personalization,
 ) {
   countComposition("ThreadRow")
   val presses = remember { MutableInteractionSource() }
   ChatRowContent(row, modifier.groupRow(first, last, if (compact) 14.dp else 46.dp)
     .indication(presses, FastPressFeedback.Row).openGesture(row.ref, warm, open, menu, presses),
-    artwork, compact, showComputer, showProvider)
+    artwork, compact, showComputer && personalization.multiple, showProvider, personalization)
 }
 
 @Composable
@@ -94,6 +100,7 @@ internal fun ChatRowContent(
   compact: Boolean = false,
   showComputer: Boolean = true,
   showProvider: Boolean = true,
+  personalization: Personalization? = null,
 ) {
   val colors = Fast.colors
   val styles = LocalChatStyles.current
@@ -102,9 +109,84 @@ internal fun ChatRowContent(
   val instance = row.providerInstanceId
   val driver = if (instance == null) null else LocalDrivers.current[row.ref.environmentId]?.get(instance)
     ?: remember(instance) { instance.substringBefore(':') }
+  val pull = remember(row.ref, row.pullRequests) {
+    row.pullRequests?.let { raw ->
+      runCatching { linkedPulls(row.ref, raw).joinToString { "#${it.key.number}" }.ifBlank { null } }.getOrNull()
+    }
+  }
+  if (personalization != null && personalization.lines != defaultLines) {
+    val issues = remember(row.issues) {
+      row.issues?.let { raw ->
+        runCatching {
+          val array = JSONArray(raw)
+          (0 until array.length()).mapNotNull { array.optJSONObject(it)?.optString("key")?.takeIf(String::isNotBlank) }
+            .joinToString().ifBlank { null }
+        }.getOrNull()
+      }
+    }
+    val branch = remember(row.branch, row.worktreePath) {
+      listOfNotNull(row.branch, row.worktreePath?.substringAfterLast('/')).distinct().joinToString(" · ").ifBlank { null }
+    }
+    Column(modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = G.rowPaddingHorizontal, vertical = G.rowPaddingVertical)
+      .then(if (row.pending) Modifier.alpha(PENDING_ALPHA) else Modifier), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      var drawn = false
+      for (index in 0..2) {
+        val fields = personalization.lines[index]
+        if (fields.isEmpty()) continue
+        val visible = fields.filter {
+          when (it) {
+            RowField.Environment -> showComputer && !computer.isNullOrBlank()
+            RowField.Agent -> showProvider && driver != null
+            RowField.Project -> row.projectTitle.isNotBlank()
+            RowField.Pull -> pull != null
+            RowField.Issues -> issues != null
+            RowField.Branch -> branch != null
+            RowField.Subagents -> row.runningSubagentCount > 0
+            else -> true
+          }
+        }
+        val hasContent = visible.any { it != RowField.Spacer }
+        if (!hasContent && !personalization.sameHeight) continue
+        Row(Modifier.fillMaxWidth().heightIn(min = 22.dp), verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (!drawn && hasContent && row.unread) Dot(colors.primaryText, 7.dp, Modifier.semantics { contentDescription = "Unread" })
+          for (field in visible) when (field) {
+            RowField.Title -> Txt(row.displayTitle(), styles.title, colors.foreground, Modifier.weight(1f), maxLines = 1)
+            RowField.ProjectIcon -> Box(Modifier.size(G.projectIcon).clip(projectShape)) {
+              if (artwork != null) artwork(row) else ProjectChip(row.projectTitle)
+            }
+            RowField.Agent -> ProviderMark(checkNotNull(driver), size = 14.dp)
+            RowField.Spacer -> Spacer(Modifier.weight(1f))
+            RowField.Time -> {
+              if (status != null && row.status != RowStatus.Done) {
+                Icon(status.glyph, status.color, 14.dp, Modifier.semantics { contentDescription = status.label })
+              }
+              RowTime(row, status?.timed == true)
+            }
+            else -> {
+              val text = when (field) {
+                RowField.Environment -> computer.orEmpty()
+                RowField.Project -> row.projectTitle
+                RowField.Branch -> branch.orEmpty()
+                RowField.Subagents -> "${row.runningSubagentCount} running"
+                RowField.Pull -> pull.orEmpty()
+                else -> issues.orEmpty()
+              }
+              Txt(text, styles.meta, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
+            }
+          }
+        }
+        drawn = drawn || hasContent
+      }
+      if (!drawn) Txt(row.displayTitle(), styles.title, colors.foreground, maxLines = 1)
+    }
+    return
+  }
+  val showMeta = !compact && (personalization?.sameHeight != false || showComputer && !computer.isNullOrBlank() ||
+    showProvider && driver != null || pull != null)
   Row(
     modifier.fillMaxWidth().then(if (row.pending) Modifier.alpha(PENDING_ALPHA) else Modifier)
-      .heightIn(min = if (compact) 44.dp else G.rowHeight)
+      .heightIn(min = if (showMeta) G.rowHeight else 44.dp)
       .padding(horizontal = G.rowPaddingHorizontal, vertical = G.rowPaddingVertical),
     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -132,10 +214,12 @@ internal fun ChatRowContent(
         }
         if (compact && showProvider && driver != null) ProviderMark(driver, size = 14.dp)
       }
-      if (!compact) Row(Modifier.heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (showMeta) Row(Modifier.heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (showComputer && !computer.isNullOrBlank()) ComputerIcon(computer, small = true)
-        Txt(if (showComputer && !computer.isNullOrBlank()) computer else row.projectTitle,
-          styles.meta, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
+        if (showComputer && !computer.isNullOrBlank()) {
+          Txt(computer, styles.meta, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
+        } else Spacer(Modifier.weight(1f))
+        if (pull != null) Txt(pull, styles.meta, colors.foregroundMuted, Modifier.widthIn(max = 100.dp), maxLines = 1)
         if (showProvider && driver != null) ProviderMark(driver, size = 14.dp)
       }
     }

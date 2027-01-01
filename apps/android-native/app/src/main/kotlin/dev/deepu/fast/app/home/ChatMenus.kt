@@ -35,7 +35,7 @@ internal fun GroupIcon(name: String, icon: String?) {
   else ProjectChip(name.take(1))
 }
 
-internal enum class ChatAction { Select, Arrange, Folders, Working, Rows, NewGroup }
+internal enum class ChatAction { Select, Arrange, Folders, Working, Rows, NewGroup, Commands, Pair, Archive }
 
 @Composable
 internal fun ChatActionsMenu(
@@ -58,6 +58,9 @@ internal fun ChatActionsMenu(
     item("Group by project", Glyphs.Folder, ChatAction.Folders, folders)
     item("Working section", Glyphs.Working, ChatAction.Working, working)
     item("Thread rows", Sliders, ChatAction.Rows)
+    item("Command palette", Glyphs.Terminal, ChatAction.Commands)
+    item("Pair a host", Laptop, ChatAction.Pair)
+    item("Archived threads", Glyphs.Archive, ChatAction.Archive)
     MenuHeading("Groups", divider = true)
     for (group in groups) key(group.groupId) {
       FastMenuItem(group.name, leading = { GroupIcon(group.name, group.icon) }) { manage(group.groupId) }

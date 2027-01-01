@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.settings
 
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -103,8 +105,14 @@ private fun RowScope.ChoiceTile(label: String, checked: Boolean, choose: () -> U
 
 @Composable
 private fun SchemeSample(mode: ThemeMode) {
-  Canvas(Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(12.dp))) {
-    fun paint(dark: Boolean) {
+  Spacer(Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(12.dp)).drawWithCache {
+    val diagonal = Path().apply {
+      moveTo(size.width, 0f)
+      lineTo(size.width, size.height)
+      lineTo(0f, size.height)
+      close()
+    }
+    fun DrawScope.paint(dark: Boolean) {
       val ink = if (dark) Color(0xFFA5A5AB) else Color(0xFF66666B)
       drawRect(if (dark) Color(0xFF0A0A0A) else Color(0xFFF2F2F6))
       fun line(x: Float, y: Int, w: Float, h: Int, tint: Color = ink) {
@@ -116,14 +124,11 @@ private fun SchemeSample(mode: ThemeMode) {
       line(.1f, 56, .47f, 5)
       line(.1f, 66, .8f, 12, ink.copy(alpha = .16f))
     }
-    paint(mode == ThemeMode.Dark)
-    if (mode == ThemeMode.System) clipPath(Path().apply {
-      moveTo(size.width, 0f)
-      lineTo(size.width, size.height)
-      lineTo(0f, size.height)
-      close()
-    }) { paint(true) }
-  }
+    onDrawBehind {
+      paint(mode == ThemeMode.Dark)
+      if (mode == ThemeMode.System) clipPath(diagonal) { paint(true) }
+    }
+  })
 }
 
 internal val ThemeMode.label get() = name

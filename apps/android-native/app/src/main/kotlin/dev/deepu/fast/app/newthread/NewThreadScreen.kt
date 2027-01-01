@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.newthread
 
+import dev.deepu.fast.app.picker.DraftPickerHost
+import androidx.compose.runtime.derivedStateOf
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
@@ -208,20 +210,22 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
-  FastDesign.Theme(FastSurface.NewThread, Fast.colors.isDark) {
-    NewThreadContent(core, model, field, handle, full, beganQuick, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) {
-      if (model.project != null) choosing = true
+  DraftPickerHost {
+    FastDesign.Theme(FastSurface.NewThread, Fast.colors.isDark) {
+      NewThreadContent(core, model, field, handle, full, beganQuick, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) {
+        if (model.project != null) choosing = true
+      }
     }
-  }
-  if (choosing && !requireChoice && host != null && !model.locked && !model.phase.holdsDraft) {
-    val project = (model.project as? ProjectPick.Existing)?.id
-    ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
-      val now = handle.model.value
-      if (now.host != host || now.project != model.project || now.projects.firstOrNull { it.pick == now.project } != destination ||
-        base != RunSettings(now.model, now.runtime) || tools.identity !== core.shell(host)?.value?.confirmedSession) SwitchResult(SwitchIssue.Changed)
-      else {
-        handle.applySelection(catalog, target)
-        SwitchResult()
+    if (choosing && !requireChoice && host != null && !model.locked && !model.phase.holdsDraft) {
+      val project = (model.project as? ProjectPick.Existing)?.id
+      ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
+        val now = handle.model.value
+        if (now.host != host || now.project != model.project || now.projects.firstOrNull { it.pick == now.project } != destination ||
+          base != RunSettings(now.model, now.runtime) || tools.identity !== core.shell(host)?.value?.confirmedSession) SwitchResult(SwitchIssue.Changed)
+        else {
+          handle.applySelection(catalog, target)
+          SwitchResult()
+        }
       }
     }
   }
@@ -298,7 +302,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, field: TextFi
   }
   val pick = model.host?.let { rememberAttachmentPicker(core, it, room, handle::attach) }
   val shape = theme.radius.fieldShape
-  val holds = field.text.isNotBlank() || images.isNotEmpty()
+  val holds by remember(field, images) { derivedStateOf { field.text.isNotBlank() || images.isNotEmpty() } }
   var givingUp by remember(model.phase) { mutableStateOf(false) }
   Column(
     Modifier.fillMaxWidth(),

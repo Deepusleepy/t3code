@@ -1,5 +1,14 @@
 package dev.deepu.fast.app.thread
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import dev.deepu.fast.app.settings.ChatOption
+import dev.deepu.fast.app.theme.DevicePreferences
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalView
+import dev.deepu.fast.core.present.AssistantMessageRow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.graphics.graphicsLayer
@@ -211,9 +220,16 @@ fun ThreadScreen(
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
   val field = open.field
+  val targets = LocalDraftTargets.current
+  DisposableEffect(targets, open) {
+    targets?.fields?.put(route.ref, field)
+    onDispose { targets?.fields?.remove(route.ref, field) }
+  }
   val model by handle.model.collectAsState()
   val expanded = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val foldToggled = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
+  val personalization by DevicePreferences.get(LocalContext.current).appearance.personalization.state.collectAsStateWithLifecycle()
+  if (ChatOption.Haptics in personalization.chat) StreamingHaptics(handle)
   val transcript = rememberTranscriptHandle()
   val location = route.anchor?.let { locate(it, handle, transcript, foldToggled, expanded, onAnchorConsumed) }
   if (location == null) LaunchedEffect(handle) { snapshotFlow { foldToggled.value }.collect(handle::folds) }
@@ -313,12 +329,13 @@ fun ThreadScreen(
             header.family.parent != null -> header.family.parent?.let(Words::parentOf)
             request is ApprovalCard -> "Approval needed"
             request is QuestionCard && request.prompts.any { it.requirement == dev.deepu.fast.core.present.Requirement.Required } -> "Question"
-            model.stop != null -> model.stop?.startedAtEpochMs?.let { "Working · " + Format.elapsed(it, LocalTicker.current.now.value) } ?: "Working"
+            model.stop != null -> "Working"
             else -> null
           }
           ThreadHeaderBar(header.title, subtitle, { panel.value }, details, onBack,
             onDetails = { focusManager.clearFocus(); details = !details },
             onActions = { menu = MenuStep.Choose },
+            startedAt = model.stop?.startedAtEpochMs?.takeIf { subtitle == "Working" },
           )
           ConversationBar(core, route.ref, model, live, onSide, tool, { tool = it }, onOpenThread, onSideChat)
         },
@@ -358,6 +375,8 @@ fun ThreadScreen(
               visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
               core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
               topInset = top, bottomInset = bottom,
+              showActions = ChatOption.Actions in personalization.chat,
+              lastMessage = ChatOption.LastMessage in personalization.chat,
             )
           }
           HeaderGuard(theme.colors.screen, top, thread = true, expanded = details)
@@ -436,7 +455,7 @@ fun ThreadScreen(
             },
             onTerminal = { workspace -> onPush { id -> Route.Terminal(id, workspace, model.header.worktreePath) } },
             onChanges = { workspace -> onPush { id -> Route.Changes(id, workspace) } },
-            onTool = { menu = null; tool = it },
+            onTool = { details = false; menu = null; tool = it },
             onAgents = { showsRunning = true },
             onHost = { menu = null; onPush { Route.Host(it, env) } },
             onModel = { control.open = true },
@@ -1054,5 +1073,27 @@ internal fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: Str
       )
     }
     is WaitingCard -> WaitingCardView(card, owner, onRetry = handle::retry, onDiscard = handle::discard)
+  }
+}
+
+@Composable
+private fun StreamingHaptics(handle: ThreadHandle) {
+  val view = LocalView.current
+  val owner = LocalLifecycleOwner.current
+  LaunchedEffect(handle, view, owner) {
+    owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      var previous = 0
+      var lastPulse = 0L
+      handle.model.collect { model ->
+        val message = model.rows.lastOrNull() as? AssistantMessageRow
+        val length = if (message?.streaming == true) message.text.length else 0
+        val now = android.os.SystemClock.uptimeMillis()
+        if (previous > 0 && length > previous && now - lastPulse >= 100 && view.hasWindowFocus()) {
+          view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+          lastPulse = now
+        }
+        previous = length
+      }
+    }
   }
 }

@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.palette.TabLayoutPrefs
+import dev.deepu.fast.app.palette.rememberTabLayoutPrefs
 import android.Manifest
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
@@ -72,7 +74,7 @@ internal fun SettingsScreen(
   onCustomize: (() -> Unit)? = null,
   onAdmin: ((AdminPage) -> Unit)? = null,
   onTab: ((RootTab) -> Unit)? = null,
-  layout: TabLayout = TabLayout.Default,
+  tabs: TabLayoutPrefs = rememberTabLayoutPrefs(),
   onReset: suspend () -> Unit = core::reset,
 ) {
   val preferences = DevicePreferences.get(LocalContext.current).appearance
@@ -94,7 +96,7 @@ internal fun SettingsScreen(
   val current = page
   if (current == null) {
     index.SaveableStateProvider("index") {
-      SettingsIndex(layout, appearance.mode.label, environments.size, notifications != null, onBack,
+      SettingsIndex(tabs.layout, appearance.mode.label, environments.size, notifications != null, onBack,
         (LocalContext.current.applicationContext as? FastApp)?.connect?.signedInAs != null) { row ->
         when (row) {
           Setting.Labs -> onLabs
@@ -120,7 +122,7 @@ internal fun SettingsScreen(
   when (current) {
     Setting.Appearance -> AppearanceScreen(appearance, preferences::update, back)
     Setting.Archive -> ArchivedScreen(core, back)
-    Setting.Navigation -> NavigationSettings(layout, preferences.personalization, back, onCustomize)
+    Setting.Navigation -> NavigationSettings(tabs, preferences.personalization, back, onCustomize)
     Setting.Rows -> {
       val home = rememberHomePrefs()
       val prefs = preferences.personalization

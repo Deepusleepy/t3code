@@ -23,7 +23,7 @@ internal enum class ProjectSource(val title: String, val domain: String? = null)
   GitCafe("GitCafe", "git.cafe"), Forgejo("Forgejo", "codeberg.org"), Azure("Azure DevOps", "dev.azure.com"),
   Cursor("Cursor Origin"), TanStack("TanStack Source", "source.tanstack.com"), DataCenter("Bitbucket Data Center");
 
-  val forge get() = ordinal > Clone.ordinal
+  val forge get() = domain != null
   val label get() = if (forge) "$title repository" else title
   val detail get() = when (this) {
     New -> "Start a new Git repository from a name"

@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.newthread
 
+import dev.deepu.fast.app.picker.LocalPickerLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -53,56 +55,52 @@ internal fun FullDraft(
   project: String?, computer: String?, tools: Boolean, enabled: Boolean, onBack: () -> Unit,
   open: (DraftPanel) -> Unit, composer: @Composable () -> Unit,
 ) {
-  val source = rememberGlassBackdrop()
   Box(Modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.safeDrawing)) {
-    Backdrop(source, background = Fast.colors.screen) {}
-    CompositionLocalProvider(LocalGlassBackdrop provides source) {
-      Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        PageHeader("New thread", onBack, newThread = true) {
-          if (tools) {
-            ToolbarButton(FolderIcon, "Browse project files", { open(DraftPanel.Files) }, enabled)
-            ToolbarButton(BranchIcon, "Git controls", { open(DraftPanel.Git) }, enabled)
-          }
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+      PageHeader("New thread", onBack, newThread = true) {
+        if (tools) {
+          ToolbarButton(FolderIcon, "Browse project files", { open(DraftPanel.Files) }, enabled)
+          ToolbarButton(BranchIcon, "Git controls", { open(DraftPanel.Git) }, enabled)
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-          val size = (maxWidth.value * .061f).coerceIn(21f, 24f)
-          val style = FastDesign.threadTitle.copy(fontSize = size.sp, lineHeight = (size * 1.3f).sp,
-            fontWeight = FontWeight.Medium, letterSpacing = (-.03f).em, textAlign = TextAlign.Center)
-          val colors = Fast.colors
-          val rule = colors.foregroundTertiary
-          if (maxHeight >= 130.dp) Column(Modifier.align(Alignment.Center).offset(y = -((maxHeight - 130.dp) * .165f))
-            .padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Txt("What should we build", style, colors.foreground)
-            Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-              Txt("in ", style, colors.foreground)
-              Box(Modifier.weight(1f, fill = false).heightIn(min = 44.dp).clip(CircleShape)
-                .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Project) }
-                .semantics { contentDescription = "Choose project" }, contentAlignment = Alignment.Center) {
-                Txt(project ?: "Choose project", style.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-.035f).em),
-                  colors.foreground, Modifier.drawBehind {
-                    drawLine(rule, Offset(0f, this.size.height), Offset(this.size.width, this.size.height), 1.dp.toPx())
-                  }, maxLines = 1)
-              }
-              Txt("?", style, colors.foreground)
+      }
+      BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+        val size = (maxWidth.value * .061f).coerceIn(21f, 24f)
+        val style = FastDesign.threadTitle.copy(fontSize = size.sp, lineHeight = (size * 1.3f).sp,
+          fontWeight = FontWeight.Medium, letterSpacing = (-.03f).em, textAlign = TextAlign.Center)
+        val colors = Fast.colors
+        val rule = colors.foregroundTertiary
+        if (maxHeight >= 130.dp) Column(Modifier.align(Alignment.Center).offset(y = -((maxHeight - 130.dp) * .165f))
+          .padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+          Txt("What should we build", style, colors.foreground)
+          Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt("in ", style, colors.foreground)
+            Box(Modifier.weight(1f, fill = false).heightIn(min = 44.dp).clip(CircleShape)
+              .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Project) }
+              .semantics { contentDescription = "Choose project" }, contentAlignment = Alignment.Center) {
+              Txt(project ?: "Choose project", style.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-.035f).em),
+                colors.foreground, Modifier.drawBehind {
+                  drawLine(rule, Offset(0f, this.size.height), Offset(this.size.width, this.size.height), 1.dp.toPx())
+                }, maxLines = 1)
             }
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).semantics { contentDescription = "Choose computer" }
-              .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Computer) }.padding(horizontal = 6.dp),
-              Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-              Icon(computerIcon(computer.orEmpty()), colors.foregroundMuted, 15.dp)
-              Txt(computer?.let { "on $it" } ?: "Choose computer", Fast.type.body.copy(fontSize = 15.sp),
-                colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
-              Icon(Glyphs.ChevronRight, colors.foregroundMuted, 14.dp)
-            }
-          } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Selector(FolderIcon, project ?: "Choose project", enabled) { open(DraftPanel.Project) }
-            Selector(computerIcon(computer.orEmpty()), computer ?: "Choose computer", enabled) { open(DraftPanel.Computer) }
+            Txt("?", style, colors.foreground)
           }
+          Spacer(Modifier.height(6.dp))
+          Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).semantics { contentDescription = "Choose computer" }
+            .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Computer) }.padding(horizontal = 6.dp),
+            Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+            Icon(computerIcon(computer.orEmpty()), colors.foregroundMuted, 15.dp)
+            Txt(computer?.let { "on $it" } ?: "Choose computer", Fast.type.body.copy(fontSize = 15.sp),
+              colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
+            Icon(Glyphs.ChevronRight, colors.foregroundMuted, 14.dp)
+          }
+        } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+          Selector(FolderIcon, project ?: "Choose project", enabled) { open(DraftPanel.Project) }
+          Selector(computerIcon(computer.orEmpty()), computer ?: "Choose computer", enabled) { open(DraftPanel.Computer) }
         }
-        Column(Modifier.widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp)) {
-          composer()
-        }
+      }
+      Column(Modifier.widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp)) {
+        composer()
       }
     }
   }
@@ -140,11 +138,11 @@ internal fun QuickComposeSheet(
   var drag by remember { mutableFloatStateOf(0f) }
   val settle = remember { Animatable(0f) }
   var expanding by remember { mutableStateOf(false) }
-  var space by remember { mutableFloatStateOf(0f) }
+  val space = remember { FloatArray(1) }
   val pull = rememberDraggableState { drag = (drag - it).coerceAtLeast(0f) }
   LaunchedEffect(expanding) {
     if (expanding) {
-      settle.animateTo((space - resistedDrag(drag, threshold)).coerceAtLeast(0f), FastMotion.spec(FastMotion.NAV))
+      settle.animateTo((space[0] - resistedDrag(drag, threshold)).coerceAtLeast(0f), FastMotion.spec(FastMotion.NAV))
       onFull()
     }
   }
@@ -180,8 +178,8 @@ internal fun QuickComposeSheet(
       val body = children[1].measure(constraints.copy(minHeight = 0,
         maxHeight = (constraints.maxHeight - header.height + overlap).coerceAtLeast(0)))
       val height = (header.height + body.height - overlap).coerceAtLeast(0)
-      space = (constraints.maxHeight - height - 4.dp.roundToPx()).coerceAtLeast(0).toFloat()
-      val extra = (resistedDrag(drag, threshold) + settle.value).coerceIn(0f, space).roundToInt()
+      space[0] = (constraints.maxHeight - height - 4.dp.roundToPx()).coerceAtLeast(0).toFloat()
+      val extra = (resistedDrag(drag, threshold) + settle.value).coerceIn(0f, space[0]).roundToInt()
       layout(constraints.maxWidth, height + extra) {
         header.place(0, -overlap)
         body.place(0, height + extra - body.height)
@@ -198,7 +196,8 @@ internal fun DraftCapsule(
 ) {
   val colors = Fast.colors
   val shape = RoundedCornerShape(FastGeometry.composerRadius)
-  Row(Modifier.fillMaxWidth().heightIn(min = FastGeometry.composerHeight)
+  val picker = LocalPickerLayer.current
+  Row(Modifier.fillMaxWidth().heightIn(min = FastGeometry.composerHeight).onSizeChanged { picker?.composerHeight = it.height }
     .then(if (full) Modifier.glassSurface(GlassStyle.Composer, FastGeometry.composerRadius, stretch = true)
       else Modifier.background(colors.choice, shape))
     .clip(shape).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {

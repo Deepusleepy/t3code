@@ -252,6 +252,11 @@ data class ThreadListRow(
   val workingSendAtEpochMs: Long = createdAtEpochMs,
   val returnedAtEpochMs: Long = createdAtEpochMs,
   val failed: Boolean = false,
+  val branch: String? = null,
+  val worktreePath: String? = null,
+  val pullRequests: String? = null,
+  val issues: String? = null,
+  val runningSubagentCount: Int = 0,
 ) {
   /** Snoozed until woken by hand: no time wakes it. */
   val snoozedIndefinitely: Boolean

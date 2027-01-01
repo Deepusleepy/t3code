@@ -43,14 +43,16 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
   }
   if (usage.byProvider.isEmpty()) return
   item("summary", "summary") {
-    val counts = usage.totals.tokens
-    Txt("${tokens(counts.inputTokens)} input · ${tokens(counts.outputTokens)} output",
-      Fast.type.labelTnum, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp), maxLines = 1)
-    if (usage.totals.unpricedRecords > 0) Txt("Some usage has no price.", Fast.type.label, Fast.colors.warningForeground,
-      Modifier.padding(horizontal = 16.dp).announceUsage())
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      val counts = usage.totals.tokens
+      Txt("${tokens(counts.inputTokens)} input · ${tokens(counts.outputTokens)} output",
+        Fast.type.labelTnum, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp), maxLines = 1)
+      if (usage.totals.unpricedRecords > 0) Txt("Some usage has no price.", Fast.type.label, Fast.colors.warningForeground,
+        Modifier.padding(horizontal = 16.dp).announceUsage())
+    }
   }
   item("models", "heading") { Txt("By model", Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(start = 16.dp)) }
-  items(usage.byModel.entries.toList(), key = { listOf(it.key.provider, it.key.model) }, contentType = { "model" }) { (model, totals) ->
+  items(usage.byModel.entries.toList(), key = { "model:${it.key.provider.length}:${it.key.provider}:${it.key.model}" }, contentType = { "model" }) { (model, totals) ->
     SettingsGroupCard {
       Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {

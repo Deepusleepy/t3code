@@ -391,6 +391,8 @@ fun Transcript(
   core: T3Core? = null,
   topInset: Dp = 0.dp,
   bottomInset: Dp = 0.dp,
+  showActions: Boolean = false,
+  lastMessage: Boolean = false,
 ) {
   val scope = rememberCoroutineScope()
   var snap by remember { mutableStateOf<Job?>(null) }
@@ -407,9 +409,12 @@ fun Transcript(
   val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
   val cuts = remember(handle, LocalDensity.current) { HashMap<String, CutBlock>() }
   val headerCount = if (older != OlderHistory.None) 1 else 0
+  var opened by rememberSaveable { mutableStateOf(false) }
+  val initial = if (!opened && lastMessage && !locating) rows.lastOrNull { it is UserMessageRow }?.key else null
   SideEffect {
-    handle.locating = locating
-    handle.update(items, headerCount, isCurrent, target)
+    if (locating || rows.isNotEmpty()) opened = true
+    handle.locating = locating || initial != null
+    handle.update(items, headerCount, isCurrent, target ?: initial)
   }
   val currentLive by rememberUpdatedState(live)
   val currentItems by rememberUpdatedState(items)
@@ -484,7 +489,8 @@ fun Transcript(
           val at = items.pieceIndexOf(item)
           val showTime = (peek || keepTimes) && (pieces == null || at == pieces.lastIndex)
           val fold = if (row is AssistantMessageRow) remember(items, r) { shownRows.replyFold(r) } else null
-          MessageActions(row, fold, actions, showTime, keepTimes, { keepTimes = !keepTimes }, { distance }) {
+          MessageActions(row, fold, actions, showTime, keepTimes, { keepTimes = !keepTimes }, { distance },
+            showActions && (pieces == null || at == pieces.lastIndex)) {
             if (row is AssistantMessageRow) {
               CompositionLocalProvider(LocalFastTheme provides replyTheme) {
                 if (pieces != null) {

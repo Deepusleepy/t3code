@@ -55,11 +55,29 @@ class VisualParityActivity : ComponentActivity() {
     val bars = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
     enableEdgeToEdge(bars, bars)
     setContent {
-      FastDesign.Theme(if (state == "chats_header") FastSurface.Chats else FastSurface.Thread, dark) {
-        Preview(state, glass, ::finish)
-      }
+      ParityScreen(state, dark, glass, ::finish)
     }
     window.decorView.viewTreeObserver.registerFrameCommitCallback { (application as FastApp).firstFrame.complete(Unit) }
+  }
+}
+
+@Composable
+internal fun ParityScreen(state: String, dark: Boolean, glass: Boolean, exit: () -> Unit) {
+  when (state) {
+    "01_chats", "02_chats_filter", "03_chats_groups", "04_chats_shelves", "05_inbox" ->
+      WaveAPreview(state, dark, glass)
+    "06_new_thread", "07_add_project", "quick_compose", "connect", "pair" ->
+      WaveCPreview(state, dark, glass)
+    "08_thread_messages", "09_thread_approval", "10_thread_question", "11_thread_multi_q",
+    "12_thread_details", "13_model_picker", "14_thread_bg_work" -> WaveBPreview(state, dark, glass)
+    "15_workspace_files", "16_workspace_changes", "17_workspace_git", "18_workspace_terminal",
+    "19_workspace_linked", "20_workspace_agents", "21_pulls", "22_pull_detail", "23_issues", "24_workflows" ->
+      WaveD1Preview(state, dark, glass)
+    "25_usage_limits", "26_usage_cost", "27_usage_tokens", "28_settings", "29_settings_appearance",
+    "30_settings_chat", "31_settings_labs", "32_settings_rows", "33_settings_tabs" -> WaveD2Preview(state, dark, glass)
+    else -> FastDesign.Theme(if (state == "chats_header") FastSurface.Chats else FastSurface.Thread, dark) {
+      Preview(state, glass, exit)
+    }
   }
 }
 

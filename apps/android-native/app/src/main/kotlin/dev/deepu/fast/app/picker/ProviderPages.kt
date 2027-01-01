@@ -29,6 +29,7 @@ internal fun ProviderPages(
   BoxWithConstraints(modifier.clipToBounds()) {
     val span = with(LocalDensity.current) { (maxWidth + 8.dp).toPx() }
     var offset by remember(tab, searching, span) { mutableFloatStateOf(0f) }
+    var origin by remember(tab, searching, span) { mutableFloatStateOf(0f) }
     var settle by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(tab, searching, span, tabs) { onDispose { settle?.cancel() } }
     val neighbor by remember(tab, searching, span) {
@@ -36,12 +37,23 @@ internal fun ProviderPages(
     }
     Box(Modifier.fillMaxSize().horizontalSwipe(!searching && tabs.size > 1, beforeChildren = true,
       drag = { dx ->
-        settle?.cancel()
-        val edge = index == 0 && dx > 0 || index == tabs.lastIndex && dx < 0
-        offset = dx.coerceIn(-span, span) * if (edge) .18f else 1f
+        if (settle != null) {
+          settle?.cancel()
+          settle = null
+          origin = offset
+        }
+        val next = (origin + dx).coerceIn(-span, span)
+        val edge = index == 0 && next > 0 || index == tabs.lastIndex && next < 0
+        offset = if (edge) next * .18f else next
       },
       release = { step ->
-        val direction = if (index + step in tabs.indices) step else 0
+        val desired = when {
+          offset * step < 0 -> step
+          offset < -span * .5f -> 1
+          offset > span * .5f -> -1
+          else -> 0
+        }
+        val direction = if (index + desired in tabs.indices) desired else 0
         settle = scope.launch {
           animate(offset, -direction * span, animationSpec = tween(FastMotion.CONTROL, easing = FastMotion.provider)) { x, _ -> offset = x }
           if (direction != 0) browse(tabs[index + direction])

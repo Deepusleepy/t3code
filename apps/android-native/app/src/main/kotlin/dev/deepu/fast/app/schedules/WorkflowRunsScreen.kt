@@ -98,7 +98,7 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
   if (view != null && page != null) {
     key(view.owner, view.id) { RunTimeline(store, page, view) }
   } else {
-    ReviewPage(state, store::refresh, switch = !standalone, filters = {
+    ReviewPage(state, store::refresh, switch = !standalone, back = back.takeIf { standalone }, filters = {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp).height(44.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
       Box(Modifier.weight(1f)) {
         ToolSegments(runLabels, tab.ordinal, Modifier.fillMaxWidth()) { list.update { state.status = RunFilter.entries[it] } }

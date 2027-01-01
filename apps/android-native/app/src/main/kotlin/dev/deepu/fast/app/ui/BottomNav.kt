@@ -193,7 +193,6 @@ private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
   val ready = remember(quick) { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
   val drag = if (!quick) Modifier else Modifier
-    .semantics { onLongClick("Open full screen") { current(true); true } }
     .pointerInput(Unit) {
       val threshold = 76.dp.toPx()
       val slop = 8.dp.toPx()
@@ -250,7 +249,10 @@ private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
     }
     Box(Modifier.fillMaxSize().graphicsLayer { translationY = -lift.floatValue }
       .floatingControl().fastClickable(FastPressFeedback.Circle) { current(!quick) }
-      .semantics { contentDescription = "New thread" }, contentAlignment = Alignment.Center) {
+      .semantics {
+        contentDescription = "New thread"
+        if (quick) onLongClick("Open full screen") { current(true); true }
+      }, contentAlignment = Alignment.Center) {
       NewThreadIcon(24.dp)
     }
   }

@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.picker
 
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -39,7 +43,7 @@ internal fun PickerOptions(
   ready: Boolean,
   queued: Boolean,
   pick: (RunSettings) -> Unit,
-  openPermissions: () -> Unit,
+  permissions: PermissionMenuState,
   modifier: Modifier,
 ) {
   val colors = Fast.colors
@@ -87,8 +91,9 @@ internal fun PickerOptions(
       OptionDivider()
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
+      .onGloballyPositioned { permissions.rowTop = it.positionInRoot().y }
       .fastClickable(FastPressFeedback.Row, canChange) {
-        openPermissions()
+        permissions.open = true
       }.padding(horizontal = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
       Txt(PickerWords.PERMISSIONS, Fast.type.body, colors.foreground, Modifier.weight(1f), maxLines = 1)
       Txt(PickerWords.access(target.runtime), Fast.type.footnote, colors.glassMuted, maxLines = 2)
@@ -104,6 +109,8 @@ internal fun PickerOptions(
 
 internal class PermissionMenuState {
   var open by mutableStateOf(false)
+  var rowTop by mutableFloatStateOf(0f)
+  var panelTop by mutableFloatStateOf(0f)
 }
 
 
@@ -113,7 +120,11 @@ internal fun BoxScope.PermissionsPopover(state: PermissionMenuState, modes: List
   val close = { state.open = false }
   BackHandler(onBack = close)
   Spacer(Modifier.matchParentSize().modalBarrier(close))
-  Column(Modifier.align(Alignment.BottomEnd).padding(bottom = 48.dp).widthIn(max = 250.dp).fillMaxWidth()
+  Column(Modifier.align(Alignment.TopEnd).layout { child, constraints ->
+    val above = (state.rowTop - state.panelTop).roundToInt().coerceIn(0, constraints.maxHeight)
+    val menu = child.measure(constraints.copy(minHeight = 0, maxHeight = above))
+    layout(menu.width, above) { menu.place(0, above - menu.height) }
+  }.widthIn(max = 250.dp).fillMaxWidth()
     .glassSurface(GlassStyle.Panel, 30.dp).clip(RoundedCornerShape(30.dp)).modalBarrier()
     .verticalScroll(rememberScrollState()).padding(10.dp)) {
     for (mode in modes) {

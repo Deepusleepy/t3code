@@ -135,12 +135,12 @@ class PairingFlowTest {
     pairNow()
     show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Computers") }
+    compose.waitUntil(WAIT_MS) { shows("Environments") }
 
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = THREAD) }
-    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() && !shows("Computers") }
+    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() && !shows("Environments") }
     back()
-    compose.waitUntil(WAIT_MS) { shows("Computers") }
+    compose.waitUntil(WAIT_MS) { shows("Environments") }
   }
 
   @Test
@@ -148,14 +148,14 @@ class PairingFlowTest {
     pairNow()
     show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Computers") }
+    compose.waitUntil(WAIT_MS) { shows("Environments") }
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
     compose.waitUntil(WAIT_MS) { shows("Host not paired") }
     tap("Pair a host")
     pasteAndPair(awayWorld)
     compose.waitUntil(WAIT_MS) { AWAY_THREAD in opened && !showsForm() }
     back()
-    compose.waitUntil(WAIT_MS) { shows("Computers") && !shows("Host not paired") }
+    compose.waitUntil(WAIT_MS) { shows("Environments") && !shows("Host not paired") }
   }
 
   @Test
@@ -213,7 +213,8 @@ class PairingFlowTest {
       refused.await()
       throw java.io.IOException("exchange refused")
     }
-    compose.onNode(hasContentDescription("Pair a host")).performClick()
+    compose.onNode(hasContentDescription("Groups and actions")).performClick()
+    tap("Pair a host")
     pasteAndPair()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
     back()
@@ -240,7 +241,8 @@ class PairingFlowTest {
       refused.await()
       throw java.io.IOException("exchange refused")
     }
-    compose.onNode(hasContentDescription("Pair a host")).performClick()
+    compose.onNode(hasContentDescription("Groups and actions")).performClick()
+    tap("Pair a host")
     pasteAndPair()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
     back()

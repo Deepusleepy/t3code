@@ -95,6 +95,7 @@ internal fun ThreadDetailsPanel(
       if (request == null) null else onDismiss)
     if (!header.family.takesMessages || header.workspace == ThreadWorkspace.WorktreeMissing) {
       Words.place(header.forDisplay(), null)?.let { Detail(it) }
+      header.projectRoot?.let { Detail("Project: $it") }
     }
     SectionRule()
     fun current() = workspace != null && tools?.workspace(ref.threadId) == workspace

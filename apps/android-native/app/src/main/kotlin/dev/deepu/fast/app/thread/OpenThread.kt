@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.thread
 
+import androidx.compose.runtime.staticCompositionLocalOf
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.runtime.T3Core
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.IntState
@@ -31,3 +34,16 @@ class OpenThread(val handle: ThreadHandle, val field: TextFieldState) : Remember
 
   override fun onAbandoned() = handle.close()
 }
+
+internal class DraftTargets {
+  val fields = mutableMapOf<ThreadRef, TextFieldState>()
+
+  fun append(core: T3Core, ref: ThreadRef, quote: String): Boolean {
+    val field = fields[ref] ?: return core.addToDraft(ref, quote)
+    val existing = field.text.toString()
+    field.setTextAndPlaceCursorAtEnd(if (existing.isBlank()) quote else "$existing\n\n$quote")
+    return true
+  }
+}
+
+internal val LocalDraftTargets = staticCompositionLocalOf<DraftTargets?> { null }

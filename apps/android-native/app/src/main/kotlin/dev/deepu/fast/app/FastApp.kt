@@ -1,5 +1,7 @@
 package dev.deepu.fast.app
 
+import dev.deepu.fast.app.home.HomePrefs
+import dev.deepu.fast.app.settings.ChatOption
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
@@ -34,6 +36,7 @@ class FastApp : Application() {
   private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + reportFailure)
   internal val notifications = MutableStateFlow<NotificationPrefs?>(null)
   internal val speech by lazy { dev.deepu.fast.app.speech.SpeechPrefs(this, io) }
+  internal val homePrefs = HomePrefs()
   internal val activeThread = MutableStateFlow<ThreadRef?>(null)
   internal val transport by lazy { LazyTransport() }
   private var controller: ConnectController? = null
@@ -79,7 +82,9 @@ class FastApp : Application() {
   @Volatile private var network: NetworkMonitor? = null
 
   val pictures by lazy {
-    Pictures(core, this, firstFrame, { ImagePrep(contentResolver, imageDir(this)) }) {
+    Pictures(core, this, firstFrame, { ImagePrep(contentResolver, imageDir(this), resize = {
+      ChatOption.Resize in DevicePreferences.get(this).appearance.personalization.state.value.chat
+    }) }) {
       val memoryClass = getSystemService(ActivityManager::class.java)?.memoryClass ?: DEFAULT_MEMORY_CLASS_MB
       (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES)
     }
@@ -89,6 +94,7 @@ class FastApp : Application() {
   override fun onCreate() {
     LocalDiagnostics.install(this)
     super.onCreate()
+    io.launch(Dispatchers.Main.immediate) { homePrefs.observe(this@FastApp) }
     DevicePreferences.get(this)
     val core = CoreFactory.create(this)
     this.core = core

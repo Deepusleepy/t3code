@@ -47,7 +47,7 @@ internal fun ToolbarButton(glyph: Glyph, label: String, onClick: () -> Unit, ena
 
 @Composable
 internal fun PageHeader(
-  title: String, back: (() -> Unit)?, newThread: Boolean = false,
+  title: String, back: (() -> Unit)?, newThread: Boolean = false, backLabel: String = "Back",
   actions: @Composable RowScope.() -> Unit = {},
 ) {
   GlassBlurBand(GlassStyle.Control) { band ->
@@ -62,7 +62,7 @@ internal fun PageHeader(
         Modifier.padding(horizontal = if (newThread) 108.dp else 62.dp).semantics { heading() }, maxLines = 1)
       Row(Modifier.fillMaxWidth().padding(horizontal = if (newThread) 12.dp else 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (back != null) ToolbarButton(Glyphs.ChevronLeft, "Back", back)
+        if (back != null) ToolbarButton(Glyphs.ChevronLeft, backLabel, back)
         Spacer(Modifier.weight(1f))
         actions()
       }
@@ -79,12 +79,11 @@ internal fun SettingsPage(
     val source = rememberGlassBackdrop()
     Box(Modifier.fillMaxSize().background(Fast.colors.screen)
       .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
-      Backdrop(source, background = Fast.colors.screen) {}
+      Backdrop(source, background = Fast.colors.screen) {
+        Column(Modifier.fillMaxSize().padding(top = FastGeometry.threadHeader), horizontalAlignment = Alignment.CenterHorizontally, content = content)
+      }
       CompositionLocalProvider(LocalGlassBackdrop provides source) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-          PageHeader(title, back, actions = actions)
-          content()
-        }
+        PageHeader(title, back, actions = actions)
       }
     }
   }
@@ -99,7 +98,7 @@ internal fun SectionCard(
     if (header != null) Txt(header, Fast.type.footnoteMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
       Fast.colors.foregroundMuted, Modifier.padding(start = 12.dp).semantics { heading() })
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(FastGeometry.groupRadius))
-      .background(if (Fast.colors.isDark) Color(0xFF1C1C1E) else Color.White), content = content)
+      .background(Fast.colors.card), content = content)
     if (footer != null) Txt(footer, Fast.type.caption, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 12.dp))
   }
 }

@@ -37,6 +37,7 @@ internal class TabLayoutPrefs {
 
   fun move(tab: TabDestination, up: Boolean, inboxEnabled: Boolean = true) = update { it.move(tab, up, inboxEnabled) }
   fun setVisible(tab: TabDestination, show: Boolean, inboxEnabled: Boolean = true) = update { it.setVisible(tab, show, inboxEnabled) }
+  fun arrange(order: List<TabDestination>, shown: List<TabDestination>) = update { it.arrange(order, shown) }
   fun reset() = update { TabLayout.Default }
 
   private fun update(edit: (TabLayout) -> TabLayout) {
@@ -50,6 +51,7 @@ internal class TabLayoutPrefs {
 
   private fun save(storage: SharedPreferences) {
     val json = JSONObject()
+      .put("hideChats", TabDestination.Chats in layout.hidden)
       .put("order", JSONArray(layout.order.map { it.id }))
       .put("hidden", JSONArray(layout.hidden.map { it.id }))
     storage.edit().putString("layout", json.toString()).apply()
@@ -59,7 +61,13 @@ internal class TabLayoutPrefs {
     if (raw == null) return TabLayout.Default
     return try {
       val json = JSONObject(raw)
-      TabLayout.restore(json.getJSONArray("order").ids(), json.getJSONArray("hidden").ids())
+      val order = json.getJSONArray("order").ids()
+      val hidden = json.getJSONArray("hidden").ids()
+      val layout = TabLayout.restore(order, hidden)
+      if (!json.optBoolean("hideChats") || TabDestination.Chats.id !in hidden) layout else {
+        val editable = layout.order.filter { it != TabDestination.Inbox && it != TabDestination.Settings && it != TabDestination.Schedules }
+        layout.arrange(editable, editable.filterNot { it.id in hidden }.take(3))
+      }
     } catch (_: JSONException) {
       TabLayout.Default
     }

@@ -30,10 +30,15 @@ private val LocalBarHost = compositionLocalOf<BarHost?> { null }
 internal fun PageBackdrop(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
   val view = LocalView.current
   val host = remember(view) { BarHost(view) }
-  GlassBackdropHost(LocalGlass.current, modifier, backdrop = {
-    CompositionLocalProvider(LocalBarHost provides host, content = content)
-  }) {
-    host.bars.forEach { bar -> key(bar) { bar() } }
+  val inherited = LocalGlassBackdrop.current
+  val source = inherited ?: rememberGlassBackdrop()
+  CompositionLocalProvider(LocalGlassBackdrop provides source) {
+    FastSheetHost(modifier) { sheet ->
+      Backdrop(source, capture = inherited != null || sheet || host.bars.isNotEmpty()) {
+        CompositionLocalProvider(LocalBarHost provides host, content = content)
+      }
+      host.bars.forEach { bar -> key(bar) { bar() } }
+    }
   }
 }
 
@@ -47,7 +52,6 @@ fun AppBar(
   onTitle: (() -> Unit)? = null,
   actions: @Composable RowScope.() -> Unit = {},
 ) {
-  val host = LocalBarHost.current
   val top = appBarTop()
   val height = FastGeometry.threadHeader
   val bar: @Composable () -> Unit = {
@@ -88,10 +92,16 @@ fun AppBar(
       }
     }
   }
+  PageBar(top + height, bar)
+}
+
+@Composable
+internal fun PageBar(height: androidx.compose.ui.unit.Dp, bar: @Composable () -> Unit) {
+  val host = LocalBarHost.current
   if (host == null || host.view !== LocalView.current || LocalGlassBackdrop.current != null) {
     bar()
   } else {
-    Spacer(Modifier.fillMaxWidth().height(top + height))
+    Spacer(Modifier.fillMaxWidth().height(height))
     val locals = currentCompositionLocalContext
     val current by rememberUpdatedState(bar)
     val context by rememberUpdatedState(locals)

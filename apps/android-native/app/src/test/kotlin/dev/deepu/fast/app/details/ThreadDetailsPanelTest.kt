@@ -41,6 +41,7 @@ class ThreadDetailsPanelTest {
     val top = usage.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
     assertEquals(cells.last(), compose.onNodeWithText("Pin").fetchSemanticsNode().boundsInRoot)
     usage.performClick()
+    rig.waitFor("Back to thread")
     compose.onAllNodesWithText("Usage").assertCountEquals(2)
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
     rig.waitFor("Usage")

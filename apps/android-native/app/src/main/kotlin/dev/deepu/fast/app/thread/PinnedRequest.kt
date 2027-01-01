@@ -64,7 +64,9 @@ internal fun ColumnScope.PinnedRequest(
       states.SaveableStateProvider(card.key) {
         val step = rememberSaveable { mutableIntStateOf(0) }
         val heading = if (card is QuestionCard && card.prompts.size > 1) {
-          "Question ${step.intValue + 1} of ${card.prompts.size}"
+          val optional = card.prompts.getOrNull(step.intValue)?.requirement == Requirement.Optional
+          val label = if (optional) "Optional question" else "Question"
+          if (requests.size > 1) label else "$label ${step.intValue + 1} of ${card.prompts.size}"
         } else title
         RequestHeader(heading, at, requests.size, collapsed, { collapsed = !collapsed },
           { index -> requests.getOrNull(index)?.let(onSelect) }, card is ApprovalCard && card.type == RequestType.Command)
@@ -130,7 +132,7 @@ internal fun ColumnScope.ApprovalBody(
     for (choice in card.choices) {
       if (choice in scopes || choice == allow) continue
       val withFeedback = inlineFeedback && writing && choice == decline
-      RequestButton(choice.label ?: Words.choice(choice.kind), false, !withFeedback || feedback.text.isNotBlank()) {
+      RequestButton(choice.label ?: Words.choice(choice.kind), false, !withFeedback || remember(feedback) { derivedStateOf { feedback.text.isNotBlank() } }.value) {
         respond(choice, if (withFeedback) feedback.text.toString().trim() else null)
       }
     }
@@ -159,7 +161,7 @@ private fun ColumnScope.Questions(card: QuestionCard, status: ThreadStatus, hand
   fun other(p: QuestionPrompt) = customOpen[p.id]?.isNotEmpty() ?: (p.initial is AnswerValue.Single || p.choices.isEmpty())
   fun draft(p: QuestionPrompt) = if (other(p)) QuestionDraft(custom = custom[p.id]?.text?.toString())
     else QuestionDraft(selected = selections[p.id].orEmpty())
-  val current = draft(prompt)
+  val current = if (other(prompt)) QuestionDraft() else QuestionDraft(selected = selections[id].orEmpty())
   val colors = Fast.colors
   key(id) {
     Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp)) {
@@ -201,13 +203,19 @@ private fun ColumnScope.Questions(card: QuestionCard, status: ThreadStatus, hand
     else if (card.dismissible) RequestButton("Dismiss", false) { handle.act(ThreadAction.Dismiss(card)) }
     Spacer(Modifier.weight(1f))
     if (step < card.prompts.lastIndex) {
-      RequestButton("Next", true, prompt.requirement == Requirement.Optional || QuestionAnswers.resolve(prompt, current) != null) { step++ }
+      RequestButton("Next", true, prompt.requirement == Requirement.Optional || remember(prompt, custom, selections, customOpen) {
+        derivedStateOf { QuestionAnswers.resolve(prompt, draft(prompt)) != null }
+      }.value) { step++ }
     } else {
-      val answers = QuestionAnswers.build(card.prompts, card.prompts.associate { it.id to draft(it) })
-      val enabled = answers != null && (card.prompts.any { it.requirement != Requirement.Optional } ||
-        card.prompts.any { draft(it).let { d -> d.selected.isNotEmpty() || !d.custom.isNullOrBlank() } })
+      fun answers() = QuestionAnswers.build(card.prompts, card.prompts.associate { it.id to draft(it) })
+      val enabled by remember(card.prompts, custom, selections, customOpen) {
+        derivedStateOf {
+          answers() != null && (card.prompts.any { it.requirement != Requirement.Optional } ||
+            card.prompts.any { draft(it).let { d -> d.selected.isNotEmpty() || !d.custom.isNullOrBlank() } })
+        }
+      }
       RequestButton(if (card.prompts.size == 1) "Send answer" else "Submit answers", true, enabled) {
-        if (answers != null) handle.act(ThreadAction.Answer(card, answers))
+        answers()?.let { handle.act(ThreadAction.Answer(card, it)) }
       }
     }
   }

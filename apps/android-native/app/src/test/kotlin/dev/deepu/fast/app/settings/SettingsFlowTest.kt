@@ -19,8 +19,7 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.ActivityOptionsCompat
-import dev.deepu.fast.app.theme.DarkTheme
-import dev.deepu.fast.app.theme.LightTheme
+import dev.deepu.fast.app.design.FastSurface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -101,7 +100,7 @@ class SettingsFlowTest {
     val controller = checkNotNull(compose.activity.window.insetsController)
     val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
     fun assertLightStatusBar(expected: Boolean) = compose.runOnIdle {
-      val screen = if (expected) LightTheme.colors.screen else DarkTheme.colors.screen
+      val screen = FastSurface.Chats.canvas(!expected)
       assertEquals(screen.toArgb(), (compose.activity.window.decorView.background as ColorDrawable).color)
       assertEquals(expected, controller.systemBarsAppearance and light != 0)
       assertEquals(expected, controller.systemBarsAppearance and WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS != 0)

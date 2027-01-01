@@ -91,6 +91,7 @@ internal fun ScreenStack(
   routes: List<Route>,
   pop: () -> Unit,
   showHome: Boolean,
+  covered: Boolean,
   content: @Composable (Route, Boolean) -> Unit,
 ) {
   val layoutDirection = LocalLayoutDirection.current
@@ -149,7 +150,7 @@ internal fun ScreenStack(
     }
   }
   val motion = if (gesture.moving) gesture else slide
-  val quick = top is Route.NewThread && !top.full
+  val quick = top is Route.NewThread && (!top.full || !covered)
   val pages = buildList {
     for (route in routes) {
       if (route == top || route.id == motion.back?.id && motion.moving || route == below && quick ||
@@ -163,10 +164,10 @@ internal fun ScreenStack(
     val placed = active || motion.moving && (front || route.id == motion.back?.id) || quick && route == below
     val plane = Modifier.graphicsLayer {
       val p = motion.offset.value
-      val x = if (front) p else if (active && !motion.moving) 0f else -FastMotion.PARALLAX * (1f - p)
+      val x = if (quick && route == below) 0f else if (front) p else if (active && !motion.moving) 0f else -FastMotion.PARALLAX * (1f - p)
       translationX = size.width * x * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     }
-    PageLayer(active, placed, if (route is Route.NewThread && !route.full) plane else plane.background(Fast.colors.screen)) {
+    PageLayer(active, placed, if (quick && active || route is Route.NewThread && !route.full) plane else plane.background(Fast.colors.screen)) {
       content(route, active)
     }
   }
@@ -175,22 +176,29 @@ internal fun ScreenStack(
 @Composable
 internal fun TabTransition(tab: RootTab, order: List<String>, content: @Composable (RootTab) -> Unit) {
   val layoutDirection = LocalLayoutDirection.current
+  val reduced = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
   var previous by remember { mutableStateOf(tab) }
   var outgoing by remember { mutableStateOf<RootTab?>(null) }
   val from = remember(tab) { previous }
   val direction = if (order.indexOf(tab.key) >= order.indexOf(from.key)) 1 else -1
   SideEffect {
+    if (reduced) outgoing = null
     if (previous != tab) {
-      outgoing = previous
+      if (!reduced) outgoing = previous
       previous = tab
     }
   }
-  val old = if (previous != tab) previous else outgoing
+  val old = if (reduced) null else if (previous != tab) previous else outgoing
   for (page in listOfNotNull(old, tab).distinct()) key(page) {
     val active = page == tab
-    val opacity = remember { Animatable(if (from == tab) 1f else 0.3f) }
-    val shift = remember { Animatable(if (from == tab) 0f else direction.toFloat()) }
-    LaunchedEffect(active, tab) {
+    val opacity = remember { Animatable(if (reduced || from == tab) 1f else 0.3f) }
+    val shift = remember { Animatable(if (reduced || from == tab) 0f else direction.toFloat()) }
+    LaunchedEffect(active, tab, reduced) {
+      if (reduced) {
+        opacity.snapTo(1f)
+        shift.snapTo(0f)
+        return@LaunchedEffect
+      }
       val duration = if (active) FastMotion.CONTROL else FastMotion.QUICK
       val spec = FastMotion.spec<Float>(duration, exiting = !active)
       launch { shift.animateTo(if (active) 0f else -direction.toFloat(), spec) }
@@ -198,8 +206,8 @@ internal fun TabTransition(tab: RootTab, order: List<String>, content: @Composab
       if (!active && outgoing == page) outgoing = null
     }
     PageLayer(active, true, Modifier.graphicsLayer {
-      alpha = opacity.value
-      translationX = shift.value * 10.dp.toPx() * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
+      alpha = if (reduced) 1f else opacity.value
+      translationX = if (reduced) 0f else shift.value * 10.dp.toPx() * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     }) { content(page) }
   }
 }

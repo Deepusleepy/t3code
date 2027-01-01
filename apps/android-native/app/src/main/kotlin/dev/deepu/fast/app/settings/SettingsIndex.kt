@@ -62,8 +62,6 @@ internal enum class Setting(val title: String, val icon: Glyph, val keywords: St
   Chats("Chats", Glyphs.Message, "home"),
 }
 
-private val whitespace = Regex("""\s+""")
-
 internal enum class Section(val title: String? = null) {
   Destinations("Tabs"), Connections("Connections"), Preferences, Agents("Agents"), Code("Code"), Support,
 }
@@ -83,6 +81,7 @@ internal class SettingsGroups(layout: TabLayout, inboxEnabled: Boolean = true) {
   }
   private val overflow = destinations.filter {
     when (it) {
+      Setting.Chats -> TabDestination.Chats in layout.hidden
       Setting.Usage -> TabDestination.Usage in layout.hidden
       Setting.Inbox -> TabDestination.Inbox in layout.hidden
       Setting.Pulls, Setting.Issues -> TabDestination.Pulls in layout.hidden && TabDestination.Issues in layout.hidden
@@ -106,7 +105,7 @@ internal class SettingsGroups(layout: TabLayout, inboxEnabled: Boolean = true) {
 
   fun filter(query: String): List<SettingsGroup> {
     if (query.isBlank()) return browse
-    val terms = query.trim().lowercase().split(whitespace)
+    val terms = query.lowercase().split(' ', '\t', '\n', '\r').filter(String::isNotEmpty)
     return groups.mapNotNull { group ->
       val matches = group.rows.filter { row ->
         val text = searchable.getValue(row)

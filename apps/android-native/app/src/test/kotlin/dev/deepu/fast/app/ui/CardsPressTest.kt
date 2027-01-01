@@ -190,7 +190,7 @@ class CardsPressTest {
     core = startedCore("cards-press")
     newThread = true
     showTheScreen()
-    awaitNode(hasText("Start") and isEnabled())
+    awaitNode(hasContentDescription("Start") and isEnabled())
   }
 
   private fun storedText(draft: String): String? =
@@ -424,7 +424,7 @@ class CardsPressTest {
   @Test
   fun startTappedTwiceOnAColdStartWithOnlyWordsMakesOneThread() {
     coldNewThread("only words", photo = false)
-    repeat(2) { compose.onNode(hasText("Start")).performClick() }
+    repeat(2) { compose.onNode(hasContentDescription("Start")).performClick() }
     compose.waitForIdle()
     assertEquals(0, launches())
     read()
@@ -436,7 +436,7 @@ class CardsPressTest {
   @Test
   fun startTappedOnAColdStartWithAPhotoShowsItAndStartsNothing() {
     coldNewThread("words", photo = true)
-    compose.onNode(hasText("Start")).performClick()
+    compose.onNode(hasContentDescription("Start")).performClick()
     read()
     awaitNode(hasText("This draft has attachments you had not seen yet", substring = true))
     compose.onNode(hasContentDescription("Remove old.png")).assertExists()
@@ -446,7 +446,7 @@ class CardsPressTest {
   @Test
   fun startTappedOnAColdStartIsDroppedWhenTheScreenCloses() {
     coldNewThread("only words", photo = false)
-    compose.onNode(hasText("Start")).performClick()
+    compose.onNode(hasContentDescription("Start")).performClick()
     leaveTheScreen()
     read()
     showTheScreen()

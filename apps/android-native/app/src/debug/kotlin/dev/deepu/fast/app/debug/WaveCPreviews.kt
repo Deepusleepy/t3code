@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.debug
 
+import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.pair.PairScreen
+import dev.deepu.fast.app.pair.Pairings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +41,11 @@ fun WaveCPreview(state: String, dark: Boolean, glass: Boolean) {
   FastDesign.Theme(if (full) FastSurface.NewThread else FastSurface.Settings, dark) {
     GlassBackdropHost(glass, Modifier.background(Fast.colors.screen), backdrop = {
       when {
+        state == "pair" -> {
+          val app = LocalContext.current.applicationContext as FastApp
+          val scope = rememberCoroutineScope()
+          PairScreen(remember { Pairings(app.core, scope) }, emptyList(), { null }, {}, {})
+        }
         state == "07_add_project" -> ProjectSources(hosts, selected, {}, { selected = it }, {})
         state == "connect" -> SettingsPage("T3 Connect", {}, actions = { ToolbarButton(Glyphs.Refresh, "Refresh", {}) }) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {

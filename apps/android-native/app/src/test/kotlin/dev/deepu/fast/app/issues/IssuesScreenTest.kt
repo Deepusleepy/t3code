@@ -156,9 +156,11 @@ class IssuesScreenTest {
     button("Filter by project or computer").performClick()
     compose.onNodeWithText("Mobile").assertExists()
     click("Android app")
+    click("Apply filters")
     compose.onNodeWithText("No matches").assertExists()
     select("Filters · 1")
     click("Clear project filter")
+    click("Apply filters")
     compose.onNodeWithText(title).assertExists()
   }
 
@@ -214,6 +216,7 @@ class IssuesScreenTest {
     select("Filters")
     button("Filter by project or computer").performClick()
     click("Mobile")
+    click("Apply filters")
     compose.onNodeWithText(title).assertExists()
     compose.onNodeWithText("Improve setup instructions").assertExists()
     button("Search issues").performClick()
@@ -221,6 +224,7 @@ class IssuesScreenTest {
     compose.onNodeWithText("No matches").assertExists()
     select("Filters · 1")
     click("Clear project filter")
+    click("Apply filters")
     compose.onNodeWithText("Web issue").assertExists()
   }
 
@@ -235,6 +239,7 @@ class IssuesScreenTest {
     select("Filters")
     button("Filter by project or computer").performClick()
     click("github.com/garden/mobile")
+    click("Apply filters")
     compose.onNodeWithText("Improve setup instructions").assertDoesNotExist()
     compose.onNodeWithText("Sync labels across workspaces").assertDoesNotExist()
     button("Search issues").performClick()
@@ -242,6 +247,7 @@ class IssuesScreenTest {
     compose.onNodeWithText("No matches").assertExists()
     select("Filters · 1")
     click("Clear project filter")
+    click("Apply filters")
     compose.onNodeWithText("Improve setup instructions").assertExists()
     assertEquals(1, rig.host.requestsFor("issues.list").size)
     select("Filters")

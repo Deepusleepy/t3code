@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.ui
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,7 +53,7 @@ fun GroupedCard(
 
 @Composable
 fun GroupedDivider() {
-  Spacer(Modifier.padding(start = 16.dp).fillMaxWidth().height(androidx.compose.ui.unit.Dp.Hairline).background(Fast.colors.separator))
+  Spacer(Modifier.padding(start = 16.dp).fillMaxWidth().height(with(LocalDensity.current) { 1f.toDp() }).background(Fast.colors.separator))
 }
 
 @Composable

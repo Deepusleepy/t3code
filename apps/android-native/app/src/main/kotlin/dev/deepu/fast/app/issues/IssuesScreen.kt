@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.issues
 
+import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import androidx.compose.foundation.background
@@ -75,9 +76,12 @@ fun IssuesScreen(
   onOpenPull: (IssueRef, IssueReference) -> Unit,
   onOpenThread: (ThreadRef) -> Unit,
   modifier: Modifier = Modifier.navigationBarsPadding(),
+  onStartAgent: StartAgent? = null,
 ) {
   DisposableEffect(store) { onDispose { store.exit() } }
-  LifecycleStartEffect(store) {
+  val core = (LocalContext.current.applicationContext as? FastApp)?.core
+  val hub = remember(store) { ReviewState(ReviewPeer.Issues) }
+  if (core == null || hub.peer == ReviewPeer.Issues) LifecycleStartEffect(store) {
     store.open()
     onStopOrDispose { store.pause() }
   }
@@ -102,12 +106,10 @@ fun IssuesScreen(
       destination.consume()
     }
   }
-  val core = (LocalContext.current.applicationContext as? FastApp)?.core
-  val hub = remember(store) { ReviewState(ReviewPeer.Issues) }
   LaunchedEffect(issue) { if (issue != null) hub.peer = ReviewPeer.Issues }
   when {
     core == null || hub.peer == ReviewPeer.Issues -> IssueList(if (core == null) null else hub, store, computers, onOpenThread, modifier, onOpenPull)
-    hub.peer == ReviewPeer.Pulls -> Box(modifier) { PullsTab(core, computers, hub, onOpenThread) }
+    hub.peer == ReviewPeer.Pulls -> Box(modifier) { PullsTab(core, computers, hub, onOpenThread, onStartAgent) }
     else -> {
       val scope = rememberCoroutineScope()
       val workflows = remember(core) { core.workflowRuns(scope) }
@@ -197,7 +199,7 @@ internal fun IssueList(
         }
         itemsIndexed(rows, key = { _, row -> row.entry.ref.identity.toString() }, contentType = { _, _ -> "issue" }) { index, row ->
           Box(Modifier.groupRow(index == 0, index == rows.lastIndex)) {
-            IssueRowContent(row.entry, row.stale, row.online) { store.select(row.entry.ref) }
+            IssueRowContent(row.entry, row.stale, row.online, if (active.computer == null) labels[row.entry.ref.environment] else null) { store.select(row.entry.ref) }
           }
         }
         sources.forEach { source ->
@@ -222,14 +224,16 @@ private fun IssueFilters(
 ) {
   var projects by remember { mutableStateOf(false) }
   var filters by remember { mutableStateOf(false) }
-  val pages = remember(state.sources, filter.computer) {
-    state.sources.filter { filter.computer == null || it.environment == filter.computer }.map { it.page }
+  var scopeDraft by remember { mutableStateOf<IssueFilter?>(null) }
+  val scoped = scopeDraft ?: filter
+  val pages = remember(state.sources, scoped.computer) {
+    state.sources.filter { scoped.computer == null || it.environment == scoped.computer }.map { it.page }
   }
   val shellProjects by store.projects.collectAsStateWithLifecycle(emptyMap())
-  val titles = remember(pages, shellProjects, filter.computer) {
+  val titles = remember(pages, shellProjects, scoped.computer) {
     val names = buildMap<ProjectId, String> {
       for ((env, projects) in shellProjects) {
-        if (filter.computer == null || filter.computer == env) projects.forEach { put(it.id, it.title) }
+        if (scoped.computer == null || scoped.computer == env) projects.forEach { put(it.id, it.title) }
       }
       for (page in pages) {
         page.scopes.keys.forEach { putIfAbsent(it, it.value) }
@@ -240,7 +244,7 @@ private fun IssueFilters(
     val counts = names.values.groupingBy { it }.eachCount()
     names.mapValues { (id, title) -> if (counts[title] == 1) title else "$title · ${id.value}" }
   }
-  val selection = filter.projectId?.let { titles[it] ?: it.value } ?: filter.project?.let { "${it.host}/${it.scope}" }
+  val selection = scoped.projectId?.let { titles[it] ?: it.value } ?: scoped.project?.let { "${it.host}/${it.scope}" }
   val count = filter.labels.size + listOfNotNull(filter.assignee, selection, filter.computer).size +
     (if (filter.sort != IssueSort.Updated) 1 else 0) + (if (filter.involvement != Involvement.All) 1 else 0)
   FilterBar(views = { SavedViewsBar(filter, choose) }) {
@@ -256,50 +260,53 @@ private fun IssueFilters(
   }
   if (filters) IssueFiltersSheet(filter, pages, {
     filters = false
+    scopeDraft = null
     choose(it)
-  }, { filters = false }, {
-    GroupedRow(selection ?: "Projects and computers", Modifier.semantics { contentDescription = "Filter by project or computer" },
-      subtitle = computers.find { it.id == filter.computer }?.label, onClick = { filters = false; projects = true })
-    if (selection != null) FastMenuItem("Clear project filter") {
-      choose(filter.copy(project = null, projectId = null))
-      filters = false
+  }, { filters = false; scopeDraft = null }, { draft, update ->
+    val title = draft.projectId?.let { titles[it] ?: it.value } ?: draft.project?.let { "${it.host}/${it.scope}" }
+    GroupedRow(title ?: "Projects and computers", Modifier.semantics { contentDescription = "Filter by project or computer" },
+      subtitle = computers.find { it.id == draft.computer }?.label, onClick = { scopeDraft = draft; projects = true })
+    if (title != null) FastMenuItem("Clear project filter") { update(draft.copy(project = null, projectId = null)) }
+    fun select(next: IssueFilter) {
+      scopeDraft = next
+      update(next)
+    }
+    FastSheet(projects, { projects = false }) {
+      val choices = remember(titles) { titles.entries.sortedBy { it.value.lowercase() } }
+      val scopes = remember(pages) {
+        pages.flatMap { page ->
+          page.scopes.values.flatten() + page.entries.map { it.ref.scope }
+        }.distinctBy { it.canonical }.sortedBy { it.scope.lowercase() }
+      }
+      LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
+        item("all-computers", "choice") { FastMenuItem("All computers", draft.computer == null) { select(draft.copy(computer = null)) } }
+        items(computers, key = { "computer:${it.id.value}" }, contentType = { "choice" }) { host ->
+          FastMenuItem(host.label, host.id == draft.computer) { select(draft.copy(computer = host.id, project = null, projectId = null)) }
+        }
+        item("all-projects", "all-projects") {
+          GroupedDivider()
+          FastMenuItem("All projects", title == null) {
+            select(draft.copy(project = null, projectId = null))
+            projects = false
+          }
+        }
+        items(choices, key = { "project:${it.key.value}" }, contentType = { "choice" }) { (id, title) ->
+          FastMenuItem(title, id == draft.projectId, leading = { ProjectChip(title) }) {
+            select(draft.copy(projectId = id, project = null))
+            projects = false
+          }
+        }
+        if (scopes.isNotEmpty()) item("scopes", "divider") { GroupedDivider() }
+        items(scopes, key = { "scope:${it.canonical}" }, contentType = { "choice" }) { scope ->
+          FastMenuItem("${scope.host}/${scope.scope}", draft.project?.canonical == scope.canonical,
+            leading = { ProjectChip(scope.scope.substringAfterLast('/')) }) {
+            select(draft.copy(project = scope, projectId = null))
+            projects = false
+          }
+        }
+      }
     }
   })
-  FastSheet(projects, { projects = false }) {
-    val choices = remember(titles) { titles.entries.sortedBy { it.value.lowercase() } }
-    val scopes = remember(pages) {
-      pages.flatMap { page ->
-        page.scopes.values.flatten() + page.entries.map { it.ref.scope }
-      }.distinctBy { it.canonical }.sortedBy { it.scope.lowercase() }
-    }
-    LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
-      item("all-computers", "choice") { FastMenuItem("All computers", filter.computer == null) { choose(filter.copy(computer = null)) } }
-      items(computers, key = { "computer:${it.id.value}" }, contentType = { "choice" }) { host ->
-        FastMenuItem(host.label, host.id == filter.computer) { choose(filter.copy(computer = host.id, project = null, projectId = null)) }
-      }
-      item("all-projects", "all-projects") {
-        GroupedDivider()
-        FastMenuItem("All projects", selection == null) {
-          choose(filter.copy(project = null, projectId = null))
-          projects = false
-        }
-      }
-      items(choices, key = { "project:${it.key.value}" }, contentType = { "choice" }) { (id, title) ->
-        FastMenuItem(title, id == filter.projectId, leading = { ProjectChip(title) }) {
-          choose(filter.copy(projectId = id, project = null))
-          projects = false
-        }
-      }
-      if (scopes.isNotEmpty()) item("scopes", "divider") { GroupedDivider() }
-      items(scopes, key = { "scope:${it.canonical}" }, contentType = { "choice" }) { scope ->
-        FastMenuItem("${scope.host}/${scope.scope}", filter.project?.canonical == scope.canonical,
-          leading = { ProjectChip(scope.scope.substringAfterLast('/')) }) {
-          choose(filter.copy(project = scope, projectId = null))
-          projects = false
-        }
-      }
-    }
-  }
 }
 
 @Composable

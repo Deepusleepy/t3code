@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.thread
 
+import dev.deepu.fast.app.ui.LocalTicker
+import dev.deepu.fast.app.ui.Format
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -27,6 +29,7 @@ internal fun ThreadHeaderBar(
   onBack: () -> Unit,
   onDetails: () -> Unit,
   onActions: () -> Unit,
+  startedAt: Long? = null,
 ) {
   val colors = Fast.colors
   val muted = if (!colors.isDark && LocalGlass.current.tier.capturesBackdrop) colors.glassMuted else colors.foregroundMuted
@@ -53,9 +56,15 @@ internal fun ThreadHeaderBar(
           Txt(title, FastDesign.threadTitle, colors.headerForeground, Modifier.weight(1f, false), maxLines = 1)
           Icon(Glyphs.ChevronDown, muted, 15.dp, Modifier.graphicsLayer { scaleY = 1f - 2f * progress() })
         }
-        if (!subtitle.isNullOrBlank()) Txt(subtitle, FastDesign.threadStatus, muted, maxLines = 1)
+        if (!subtitle.isNullOrBlank()) HeaderStatus(subtitle, startedAt, muted)
       }
       circle("Thread actions", Glyphs.Dots, Alignment.CenterEnd, onActions)
     }
   }
+}
+
+@Composable
+private fun HeaderStatus(subtitle: String, startedAt: Long?, color: androidx.compose.ui.graphics.Color) {
+  val text = if (startedAt == null) subtitle else "$subtitle · " + Format.elapsed(startedAt, LocalTicker.current.now.value)
+  Txt(text, FastDesign.threadStatus, color, maxLines = 1)
 }

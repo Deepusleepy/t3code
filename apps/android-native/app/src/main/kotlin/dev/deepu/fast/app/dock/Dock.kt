@@ -13,7 +13,7 @@ internal val DockHeight = 58.dp
 internal fun dockDestinations(layout: TabLayout, tab: RootTab): List<TabDestination> {
   val destinations = layout.visible.filterTo(mutableListOf()) { it != TabDestination.Inbox && it != TabDestination.Settings }
   val active = TabDestination.entries.first { it.id == tab.key }
-  if (!active.required && active != TabDestination.Inbox && active !in destinations) destinations.add(active)
+  if (active != TabDestination.Settings && active != TabDestination.Inbox && active !in destinations) destinations.add(active)
   val capacity = TabLayout.Capacity - if (TabDestination.Inbox in layout.visible) 2 else 1
   while (destinations.size > capacity) {
     destinations.removeAt(destinations.indexOfLast { !it.required && it != active })

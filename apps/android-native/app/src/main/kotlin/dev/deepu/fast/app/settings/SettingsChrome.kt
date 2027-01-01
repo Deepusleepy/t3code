@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.ui.PageBar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -29,13 +30,10 @@ internal val settingsCanvas @Composable get() = FastSurface.Settings.canvas(Fast
 
 @Composable
 internal fun SettingsChrome(root: Boolean = false, content: @Composable BoxScope.() -> Unit) {
-  val source = rememberGlassBackdrop()
-  val canvas = settingsCanvas
-  Box(Modifier.statusBarsPadding().fillMaxWidth().height(if (root) FastGeometry.rootHeader else FastGeometry.threadHeader)) {
-    Backdrop(source, background = canvas) {}
-    CompositionLocalProvider(LocalGlassBackdrop provides source) {
-      Box(Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.Center, content = content)
-    }
+  val height = if (root) FastGeometry.rootHeader else FastGeometry.threadHeader
+  PageBar(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + height) {
+    Box(Modifier.statusBarsPadding().fillMaxWidth().height(height)
+      .padding(horizontal = 14.dp), contentAlignment = Alignment.Center, content = content)
   }
 }
 

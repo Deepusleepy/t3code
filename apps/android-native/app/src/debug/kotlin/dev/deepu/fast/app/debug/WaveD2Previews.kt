@@ -46,7 +46,6 @@ fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
     var appearance by remember { mutableStateOf(AppearanceState(liquidGlass = glass)) }
     var preferences by remember { mutableStateOf(Personalization()) }
     var delivery by remember { mutableStateOf(FollowUp.Steer) }
-    var days by remember { mutableIntStateOf(14) }
     var folders by remember { mutableStateOf(false) }
     val tabs = preferences.tabs ?: NavigationOrder()
     FastDesign.Theme(if (metric == null) FastSurface.Settings else FastSurface.Usage, dark) {
@@ -58,11 +57,6 @@ fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
           "29_settings_appearance" -> AppearanceScreen(appearance, { appearance = it(appearance) }) {}
           "30_settings_chat" -> SettingsPage("Chat", null, {}) {
             chatOptions(preferences, { preferences = it(preferences) }, delivery) { delivery = it }
-            item("days", "days") {
-              SettingsGroupCard(Modifier.padding(horizontal = 16.dp), "Settle threads automatically") {
-                DayStepper(days, true) { days = it }
-              }
-            }
           }
           "31_settings_labs" -> SampleLabs()
           "32_settings_rows" -> ThreadRows(preferences, { preferences = it(preferences) }, folders, true, { folders = it }) {}
@@ -115,7 +109,7 @@ private fun SampleLabs() {
   var experiments by remember { mutableStateOf(ExperimentalState()) }
   val hosts = computers.map { (id, name) ->
     val machine = AdminMachine(Owner(id, 1), name, true, true, true)
-    LabsHost(machine, HostExperiment.entries.associateWith { feature ->
+    LabsHost(machine, HostExperiment.entries.filterNot { it == HostExperiment.DeleteOldToolCalls }.associateWith { feature ->
       var checked by remember { mutableStateOf(feature == HostExperiment.ThreadGroups) }
       HostSetting(checked) { checked = it }
     })

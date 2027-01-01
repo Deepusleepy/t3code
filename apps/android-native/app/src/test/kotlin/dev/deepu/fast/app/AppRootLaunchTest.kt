@@ -44,7 +44,7 @@ import dev.deepu.fast.app.widget.WidgetRenderer
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.DarkTheme
 import dev.deepu.fast.app.theme.FastThemeProvider
-import dev.deepu.fast.app.theme.LightTheme
+import dev.deepu.fast.app.design.FastSurface
 import dev.deepu.fast.app.theme.ThemeMode
 import dev.deepu.fast.app.theme.ThemePalette
 import dev.deepu.fast.app.theme.withPalette
@@ -214,6 +214,8 @@ class AppRootLaunchTest {
     val launches = showPairedShell()
     compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
     compose.onNode(hasContentDescription("Settings")).performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Navigation tabs"))
+    compose.onNode(hasText("Navigation tabs")).performClick()
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Customize tabs"))
     compose.onNode(hasText("Customize tabs")).performClick()
     val editor = hasContentDescription("Close tab editor")
@@ -223,7 +225,7 @@ class AppRootLaunchTest {
     compose.waitUntil(WAIT_MS) { shows("New thread") }
     compose.onNode(editor).assertDoesNotExist()
     back()
-    compose.onNode(hasText("Settings")).assertExists()
+    compose.onNode(hasText("Navigation tabs")).assertExists()
     compose.onNode(editor).assertDoesNotExist()
   }
 
@@ -285,6 +287,7 @@ class AppRootLaunchTest {
     compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
     fun open(row: String) {
       compose.onNode(details).performClick()
+      if (row != "Git") compose.onNode(hasText("More actions")).performScrollTo().performClick()
       compose.waitUntil(WAIT_MS) { shows(row) }
       compose.onNode(hasText(row)).performScrollTo().performClick()
       compose.onNode(hasContentDescription("Close details")).assertDoesNotExist()
@@ -328,7 +331,7 @@ class AppRootLaunchTest {
         }
       }
       compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
-      compose.runOnIdle { assertEquals(LightTheme.colors.screen.toArgb(), background()) }
+      compose.runOnIdle { assertEquals(FastSurface.Chats.canvas(false).toArgb(), background()) }
     } finally {
       release.countDown()
     }
@@ -360,10 +363,10 @@ class AppRootLaunchTest {
     compose.waitUntil(WAIT_MS) { host.requestsFor(pulls).isNotEmpty() }
     back()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.onNode(hasText("T3 Connect")).performClick()
+    compose.onNode(hasText("T3 Account")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Sign in") }
     back()
-    compose.onNode(hasText("Computers")).performClick()
+    compose.onNode(hasText("Environments")).performClick()
     compose.onNode(hasText("Connect a computer")).performClick()
     compose.onNode(hasText("Sign in with T3 Connect")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Sign in") }
@@ -415,6 +418,9 @@ class AppRootLaunchTest {
     compose.waitUntil(WAIT_MS) { active.value == ref }
     compose.waitUntil(WAIT_MS) { streams.none { it.open } }
     assertTrue(host.requestsFor("terminal.close").isEmpty())
+    compose.onNode(hasContentDescription("Close details")).assertExists()
+    back()
+    compose.onNode(hasContentDescription("Close details")).assertDoesNotExist()
     back()
     compose.waitUntil(WAIT_MS) { active.value == null && shows("Chats") }
   }

@@ -1,5 +1,13 @@
 package dev.deepu.fast.app.files
 
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import dev.deepu.fast.app.glass.Backdrop
+import dev.deepu.fast.app.glass.LocalGlassBackdrop
+import dev.deepu.fast.app.glass.rememberGlassBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -106,10 +114,10 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
     query.clearText()
   }
   BackHandler(searching) { cancel() }
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    FilesHeader(remember(route) { listOfNotNull(route.project, route.branch).joinToString(" · ") },
-      query, searching, { searching = true }, ::cancel, refresh, onBack)
-    Column(Modifier.weight(1f).fillMaxWidth().imePadding()) {
+  val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
+  Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+    Backdrop(source, background = Fast.colors.screen) {
+      Column(Modifier.fillMaxSize().imePadding()) {
       val found by remember(files) { files.search(snapshotFlow { query.text.toString() }) }.collectAsState(SearchModel.EMPTY)
       Box(Modifier.weight(1f).fillMaxWidth()) {
         if (query.text.isBlank()) {
@@ -123,6 +131,11 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
         }
       }
       ThreadLines(core, route.workspace, onThread, onMoved)
+      }
+    }
+    CompositionLocalProvider(LocalGlassBackdrop provides source) {
+      FilesHeader(remember(route) { listOfNotNull(route.project, route.branch).joinToString(" · ") },
+        query, searching, { searching = true }, ::cancel, refresh, onBack)
     }
   }
 }
@@ -138,7 +151,7 @@ internal fun FilesHeader(subtitle: String, query: TextFieldState, searching: Boo
       ToolButton(Glyphs.Search, "Search files", search)
     }
   } else {
-    ToolBand(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 12.dp)) { band ->
+    ToolBand(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).height(56.dp).padding(horizontal = 12.dp)) { band ->
       Row(Modifier.fillMaxSize().then(band), Arrangement.spacedBy(8.dp, Alignment.End), Alignment.CenterVertically) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
           LineField(query, "Search files", Modifier.fillMaxWidth(.18f + .82f * reveal), Glyphs.Search, takesFocus = searching, glass = true)
@@ -290,7 +303,7 @@ private suspend fun AwaitPointerEventScope.awaitTap(down: PointerInputChange, wi
 }
 
 @Composable
-private fun listPadding(): PaddingValues = PaddingValues(start = 10.dp, end = 10.dp, top = 14.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + Fast.space.gutter)
+private fun listPadding(): PaddingValues = PaddingValues(start = 10.dp, end = 10.dp, top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() + 70.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + Fast.space.gutter)
 
 /** A one-line field with room for [trailing] at its end, or a way to clear it. */
 @Composable
@@ -314,8 +327,9 @@ internal fun LineField(
   Row(
     modifier
       .fillMaxWidth()
-      .background(colors.composerSurface, theme.radius.fieldShape)
-      .border(theme.size.hairline, colors.composerBorder, theme.radius.fieldShape)
+      .then(if (glass) Modifier.glassSurface(GlassStyle.Control, 23.dp, colors.control, stretch = true)
+        else Modifier.background(colors.composerSurface, theme.radius.fieldShape)
+          .border(theme.size.hairline, colors.composerBorder, theme.radius.fieldShape))
       .heightIn(min = 46.dp)
       .padding(start = theme.space.unit * 3),
     verticalAlignment = Alignment.CenterVertically,

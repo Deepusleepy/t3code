@@ -88,7 +88,7 @@ class KeyboardShortcutsTest {
       assertEquals(listOf(KeyboardShortcut.Palette, KeyboardShortcut.NewChat, KeyboardShortcut.Search, KeyboardShortcut.Settings), commands)
       commands.clear()
       for (code in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_6) assertTrue(dispatchShortcut(key(code, modifier), commands::add))
-      assertEquals(RootTab.entries, commands.mapNotNull { it.tab })
+      assertEquals(RootTab.entries - RootTab.Settings, commands.mapNotNull { it.tab })
     }
     assertTrue(dispatchShortcut(key(KeyEvent.KEYCODE_ESCAPE), commands::add))
     assertEquals(KeyboardShortcut.Back, commands.last())

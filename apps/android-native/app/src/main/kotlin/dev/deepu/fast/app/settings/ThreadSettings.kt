@@ -33,16 +33,19 @@ private val workspaceModes = listOf(null, WorkspaceMode.Local, WorkspaceMode.Wor
 
 @Composable
 internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, back: () -> Unit) {
+  if (page == Setting.Chat) {
+    val prefs = DevicePreferences.get(LocalContext.current).appearance.personalization
+    val options by prefs.state.collectAsStateWithLifecycle()
+    val delivery by core.followUp.collectAsStateWithLifecycle()
+    SettingsPage(page.title, null, back) { chatOptions(options, prefs::update, delivery, core::followUp) }
+    return
+  }
   val scope = rememberCoroutineScope()
   val store = remember(core) { core.projectAdmin(scope) }
   val computers = store.visit(AdminPage.Projects).hosts
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val computer = computers.find { it.machine.owner.env.value == selected } ?: computers.firstOrNull()
-  val prefs = DevicePreferences.get(LocalContext.current).appearance.personalization
-  val options by prefs.state.collectAsStateWithLifecycle()
-  val delivery by core.followUp.collectAsStateWithLifecycle()
   SettingsPage(page.title, null, back) {
-    if (page == Setting.Chat) chatOptions(options, prefs::update, delivery, core::followUp)
     if (computer == null) {
       item(key = "empty", contentType = "empty") {
         Block {

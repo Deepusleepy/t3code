@@ -75,7 +75,7 @@ internal fun HandoffSheet(
     val type = Fast.type
     PageHeader(if (foldersOpen) "Choose a folder" else "Move thread", {
       if (foldersOpen) foldersOpen = false else onDismiss()
-    }) {
+    }, backLabel = if (foldersOpen) "Back" else "Close move sheet") {
       if (state is HandoffState.Choosing && !foldersOpen) ToolbarButton(Glyphs.Refresh, "Refresh computers", refresh)
     }
     if (state is HandoffState.Choosing) {

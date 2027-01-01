@@ -148,12 +148,14 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val delegatedFrom = key("delegatedFrom")
   val creationSource = required("creationSource")
   val activityRunStatus = key("activityRunStatus")
+  val issues = key("issues")
+  val runningSubagentCount = key("runningSubagentCount")
 
   init {
     skip(
-      "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "forkedFrom", "goal", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
+      "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "forkedFrom", "goal", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin",
       "lastErrorCode", "lastTitleRegeneration", "latestRunBackgroundWake", "latestRunStopRequested",
-      "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "runningSubagentCount",
+      "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory",
       "tags", "titleRegeneration", "toolOverrides", "usageLimitResetAt", "visibleItemCount", "workflowRun",
     )
   }
@@ -542,6 +544,8 @@ class ShellStreamCodec {
     var preview: String? = null
     var latestUserAuthoredMessageAt: Timestamp? = null
     var pullRequests: String? = null
+    var issues: String? = null
+    var runningSubagentCount: Int = 0
     var limitRecovery: String? = null
     var latestUserMessageAt: Timestamp = Timestamp.None
     var itemCount: Int = 0
@@ -602,6 +606,8 @@ class ShellStreamCodec {
       preview = null
       latestUserAuthoredMessageAt = null
       pullRequests = null
+      issues = null
+      runningSubagentCount = 0
       limitRecovery = null
       latestUserMessageAt = Timestamp.None
       itemCount = 0
@@ -670,6 +676,8 @@ class ShellStreamCodec {
         preview = preview,
         latestUserAuthoredMessageAt = latestUserAuthoredMessageAt,
         pullRequests = pullRequests,
+        issues = issues,
+        runningSubagentCount = runningSubagentCount,
         limitRecovery = limitRecovery,
         latestUserMessageAt = latestUserMessageAt,
         backgroundTasks = backgroundTasks,
@@ -735,6 +743,8 @@ class ShellStreamCodec {
         latestUserAuthoredMessageAt = if (has(ShellThreadKeys.latestUserAuthoredMessageAt)) latestUserAuthoredMessageAt else base.latestUserAuthoredMessageAt,
         limitRecovery = if (has(ShellThreadKeys.limitRecovery)) limitRecovery else base.limitRecovery,
         pullRequests = if (has(ShellThreadKeys.pullRequests)) pullRequests else base.pullRequests,
+        issues = if (has(ShellThreadKeys.issues)) issues else base.issues,
+        runningSubagentCount = if (has(ShellThreadKeys.runningSubagentCount)) runningSubagentCount else base.runningSubagentCount,
         latestUserMessageAt = if (has(ShellThreadKeys.latestUserMessageAt)) latestUserMessageAt else base.latestUserMessageAt,
         backgroundTasks = if (has(ShellThreadKeys.pendingBackgroundTasks)) backgroundTasks else base.backgroundTasks,
         backgroundTaskNeedsUser = if (has(ShellThreadKeys.pendingBackgroundTasks)) backgroundTaskNeedsUser else base.backgroundTaskNeedsUser,
@@ -814,6 +824,8 @@ class ShellStreamCodec {
         }
         ShellThreadKeys.limitRecovery -> row.limitRecovery = if (r.readNull()) null else r.readRaw()
         ShellThreadKeys.pullRequests -> row.pullRequests = if (r.isArray()) r.readRaw().takeUnless { it == "[]" } else null.also { r.skipValue() }
+        ShellThreadKeys.issues -> row.issues = if (r.isArray()) r.readRaw().takeUnless { it == "[]" } else null.also { r.skipValue() }
+        ShellThreadKeys.runningSubagentCount -> row.runningSubagentCount = r.readIndex()
         ShellThreadKeys.latestUserMessageAt -> row.latestUserMessageAt = r.readTimestamp()
         ShellThreadKeys.pendingBackgroundTasks -> backgroundTasks(row)
         ShellThreadKeys.itemCount -> row.itemCount = r.readIndex()

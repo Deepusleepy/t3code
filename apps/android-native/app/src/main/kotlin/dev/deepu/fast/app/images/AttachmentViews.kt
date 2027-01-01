@@ -102,7 +102,7 @@ fun AttachmentActionSheet(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (
         checking -> Txt("Checking available attachments…", Fast.type.body, Fast.colors.foregroundMuted)
         photos == null && camera == null && files == null -> Txt("Attachments are unavailable on this host.", Fast.type.body, Fast.colors.foregroundMuted)
         else -> {
-          option(if (files == null) "Photos" else "Photo or video", photos)
+          option("Photos", photos)
           option("Camera", camera)
           option("Files", files)
         }

@@ -45,8 +45,8 @@ internal fun WorkspaceSheet(store: GitStore, visible: Boolean, dismiss: () -> Un
   val thread = context.row
   val state by store.state.collectAsState()
   val identity = context.tools?.identity
-  val live = remember(core, ref, identity, state.canSwitch) {
-    if (identity != null && state.canSwitch) core.conversation(ref, identity) else null
+  val live = remember(core, ref, identity) {
+    identity?.let { core.conversation(ref, it) }
   }
   val links = remember(thread?.pullRequests, ref) { runCatching { linkedPulls(ref, thread?.pullRequests) }.getOrNull() }
   var page by remember(store) { mutableStateOf(GitPage.Menu) }

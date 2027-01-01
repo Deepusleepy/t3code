@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.ui
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
@@ -83,7 +84,7 @@ fun FastMenu(
         scaleX = 0.92f + 0.08f * progress.value
         scaleY = scaleX
         transformOrigin = position.pivot
-      }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(shape)
+      }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(shape.ambientShape)
         .widthIn(min = 192.dp, max = 320.dp).width(IntrinsicSize.Max)
         .verticalScroll(rememberScrollState()).padding(6.dp),
       content = content,
@@ -103,7 +104,7 @@ fun FastMenuItem(
   val tint = colors.foreground
   Pressable(
     onClick,
-    Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(PanelShape(G.menuInner))
+    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(PanelShape(G.menuInner).ambientShape)
       .background(if (selected) colors.foreground.copy(alpha = if (colors.isDark) 0.098f else 0.073f) else Color.Transparent)
       .semantics { this.selected = selected },
     enabled,
@@ -135,7 +136,7 @@ internal fun AnchoredMenu(
         scaleY = scaleX
         alpha = progress.value
         translationY = -7.dp.toPx() * (1f - progress.value)
-      }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(PanelShape(G.menuOuter))
+      }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(PanelShape(G.menuOuter).ambientShape)
         .semantics { dialog(); dismiss { onDismiss(); true } }
         .modalBarrier().verticalScroll(rememberScrollState()).padding(6.dp),
       content = content,
@@ -147,7 +148,7 @@ internal fun AnchoredMenu(
 internal fun MenuHeading(title: String, divider: Boolean = false) {
   if (divider) {
     Spacer(Modifier.padding(horizontal = 6.dp, vertical = 4.dp).fillMaxWidth()
-      .height(Dp.Hairline).background(Fast.colors.separator))
+      .height(with(LocalDensity.current) { 1f.toDp() }).background(Fast.colors.separator))
   }
   Box(Modifier.heightIn(min = 32.dp).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
     Txt(title, Fast.type.labelMedium, Fast.colors.glassMuted)

@@ -90,6 +90,7 @@ internal fun MessageActions(
   keepTimes: Boolean,
   toggleTimes: () -> Unit,
   distance: () -> Float,
+  showActions: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val user = row as? UserMessageRow
@@ -97,21 +98,31 @@ internal fun MessageActions(
   var open by remember(row.key) { mutableStateOf(false) }
   var citing by remember(row.key) { mutableStateOf(false) }
   Column(Modifier.fillMaxWidth().pointerInput(row.key) {
-    detectTapGestures(onLongPress = { open = true })
+    detectTapGestures(onLongPress = { open = true }, onTap = { open = true })
   }.semantics { onLongClick("Message actions") { open = true; true } }) {
     val time = user?.sentAtEpochMs ?: fold?.endedAtEpochMs
-    if (showTime && time != null && time > 0) {
-      val clock = LocalIs24Hour.current
-      val label = remember(time, clock) { Format.messageTime(time, System.currentTimeMillis(), clock) }
-      if (keepTimes) {
-        content()
-        Txt(label, Fast.type.caption, Fast.colors.foregroundMuted, Modifier.align(if (user == null) Alignment.Start else Alignment.End))
-      } else Box(Modifier.fillMaxWidth()) {
-        Txt(label, Fast.type.caption, Fast.colors.foregroundMuted, Modifier.align(Alignment.CenterStart).widthIn(max = 84.dp)
-          .graphicsLayer { alpha = (distance() / 64.dp.toPx()).coerceIn(0f, 1f) })
-        Column(Modifier.graphicsLayer { translationX = distance().coerceIn(0f, 92.dp.toPx()) }) { content() }
+    val clock = LocalIs24Hour.current
+    val label = if (showTime && time != null && time > 0) remember(time, clock) {
+      Format.messageTime(time, System.currentTimeMillis(), clock)
+    } else null
+    Box(Modifier.fillMaxWidth()) {
+      Box(Modifier.fillMaxWidth().graphicsLayer {
+        val shift = if (label == null || keepTimes) 0f else distance().coerceIn(0f, 92.dp.toPx())
+        translationX = if (user == null) shift else -minOf(shift, size.width * .16f)
+      }) { content() }
+      if (!keepTimes && label != null) {
+        Txt(label, Fast.type.caption, Fast.colors.foregroundMuted,
+          Modifier.align(if (user == null) Alignment.CenterStart else Alignment.CenterEnd)
+            .then(if (user == null) Modifier.widthIn(max = 84.dp) else Modifier.fillMaxWidth(.15f))
+            .graphicsLayer { alpha = (distance() / 64.dp.toPx()).coerceIn(0f, 1f) })
       }
-    } else content()
+    }
+    if (keepTimes && label != null) Txt(label, Fast.type.caption, Fast.colors.foregroundMuted,
+      Modifier.align(if (user == null) Alignment.Start else Alignment.End))
+    if (showActions) {
+      IconButton(Glyphs.Dots, "Message actions", { open = true },
+        Modifier.align(if (user == null) Alignment.Start else Alignment.End).size(40.dp))
+    }
     if (open || citing) {
       val context = LocalContext.current
       val scope = rememberCoroutineScope()

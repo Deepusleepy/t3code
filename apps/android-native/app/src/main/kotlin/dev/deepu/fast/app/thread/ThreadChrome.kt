@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.thread
 
+import dev.deepu.fast.app.picker.PickerOverlay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -46,7 +47,7 @@ internal fun ThreadChrome(
         }
       }
       dialogs()
-      picker.overlay?.invoke()
+      PickerOverlay(picker)
     }
   }
 }

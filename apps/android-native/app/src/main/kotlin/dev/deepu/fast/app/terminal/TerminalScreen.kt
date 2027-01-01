@@ -287,7 +287,7 @@ private fun TerminalView(
       }
     }) {
       ToolButton(Glyphs.Terminal, TerminalWords.Pick, { sheet = true }, !reconnecting)
-      if (!writable && !reconnecting && canOperate) ToolButton(Glyphs.Refresh, reconnectLabel, { onReconnect(restart) })
+      if (!reconnecting && !writable && (!connected || canOperate)) ToolButton(Glyphs.Refresh, reconnectLabel, { onReconnect(restart) })
       else if (onNew != null) ToolButton(Glyphs.Plus, TerminalWords.New, onNew)
     }
     val notice = failure ?: error ?: if (!canOperate) TerminalWords.ReadOnly else null

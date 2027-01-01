@@ -19,7 +19,7 @@ import dev.deepu.fast.core.issues.*
 import dev.deepu.fast.core.pulls.*
 
 @Composable
-internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boolean, enabled: Boolean, open: () -> Unit) {
+internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boolean, enabled: Boolean, host: String? = null, open: () -> Unit) {
   val colors = Fast.colors
   val repo = entry.key.repository.substringAfterLast('/')
   val status = when {
@@ -51,13 +51,14 @@ internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boole
         }
         ChangeCounts(entry.additions, entry.deletions)
       }
+      if (host != null) Txt(host, Fast.type.caption, colors.foregroundMuted, maxLines = 1)
       if (stale) Txt("Out of date", Fast.type.caption, colors.warningForeground)
     }
   }
 }
 
 @Composable
-internal fun IssueRowContent(entry: IssueEntry, stale: Boolean, enabled: Boolean, open: () -> Unit) {
+internal fun IssueRowContent(entry: IssueEntry, stale: Boolean, enabled: Boolean, host: String? = null, open: () -> Unit) {
   val colors = Fast.colors
   val tint = if (entry.state.category == IssueCategory.Open) colors.statusDone else colors.statusIndigo
   Row(Modifier.fillMaxWidth().fastClickable(Press.Row, enabled, open).padding(horizontal = 14.dp, vertical = 11.dp),
@@ -69,7 +70,7 @@ internal fun IssueRowContent(entry: IssueEntry, stale: Boolean, enabled: Boolean
     Column(Modifier.weight(1f)) {
       Txt(entry.title, Fast.type.chatRow, colors.foreground, maxLines = 2)
       val repo = entry.ref.scope.scope.substringAfterLast('/')
-      val meta = listOfNotNull("$repo ${entry.displayKey}", entry.author?.login, if (stale) "Out of date" else null)
+      val meta = listOfNotNull("$repo ${entry.displayKey}", host, entry.author?.login, if (stale) "Out of date" else null)
       Txt(meta.joinToString(" · "), Fast.type.footnote, colors.foregroundMuted, maxLines = 1)
       Row(Modifier.padding(top = 3.dp).heightIn(min = 21.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) {

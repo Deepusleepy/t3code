@@ -304,7 +304,7 @@ internal fun PullsScreen(
         itemsIndexed(matches, key = { _, row -> "${row.entry.key.repositoryKey}#${row.entry.key.number}" }, contentType = { _, _ -> "pull" }) { index, row ->
           Column(Modifier.groupRow(index == 0, index == matches.lastIndex)) {
             val checks = observations[row.entry.key]?.checks
-            PullRow(row.entry, if (checks == null) row.entry.checksState else checks.state, row.stale, row.online) { store.select(row.entry.ref) }
+            PullRow(row.entry, if (checks == null) row.entry.checksState else checks.state, row.stale, row.online, if (scope == null) labels[row.entry.ref.environment] else null) { store.select(row.entry.ref) }
             if ((checks?.actionRequired ?: 0) > 0) Banner("Workflow approvals required")
             row.linkedThreads.forEach { ref ->
               GroupedDivider()

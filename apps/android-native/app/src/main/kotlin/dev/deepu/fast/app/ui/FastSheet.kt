@@ -251,7 +251,7 @@ fun FastSheet(
               p.place(0, (position * p.height).roundToInt())
             }
           }
-          .glassSurface(GlassStyle.Panel, 28.dp, colors.sheet, sheet = true).clip(shape)
+          .glassSurface(GlassStyle.Panel, 28.dp, colors.sheet, sheet = true).clip(shape.ambientShape)
           .focusRequester(focus).focusable(active)
           .semantics {
             isTraversalGroup = true

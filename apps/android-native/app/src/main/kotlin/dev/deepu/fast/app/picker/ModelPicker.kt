@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.picker
 
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.focus.FocusRequester
@@ -261,7 +265,12 @@ internal fun PickerBody(
   val title = if (group != active && pick != null) {
     "${PickerWords.OPTIONS} · ${if (selected != null && active != null) selected.shortName(active) else pick.model}"
   } else PickerWords.OPTIONS
-  val restricted = running && (group == null || group != confirmedProvider) && providers.any { it != confirmedProvider && it.usable }
+  fun RowModel.visible(id: String?) = when {
+    term.isNotEmpty() -> term in search
+    id == null -> key in favorites
+    else -> provider.instanceId == id
+  }
+  val restricted = running && all.any { it.visible(tab) && it.provider != confirmedProvider && it.provider.usable }
   val note = when {
     message != null && message != PickerWords.NEXT_TURN -> message
     restricted -> PickerWords.SAME_PROVIDER
@@ -273,7 +282,7 @@ internal fun PickerBody(
     .modalBarrier().padding(G.pickerPadding).semantics { paneTitle = PickerWords.MODEL }) {
     val compact = maxHeight < 370.dp
     val permissions = remember(pick?.instanceId, pick?.model, modes) { PermissionMenuState() }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().onGloballyPositioned { permissions.panelTop = it.positionInRoot().y }) {
       Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!searching) {
           Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
@@ -322,11 +331,7 @@ internal fun PickerBody(
       }
       ProviderPages(tabs, tab, term.isNotEmpty(), ::browse, Modifier.fillMaxWidth().weight(1f)) { id ->
         val rows = remember(all, id, favorites, term) {
-          when {
-            term.isNotEmpty() -> all.filter { term in it.search }
-            id == null -> all.filter { it.key in favorites }
-            else -> all.filter { it.provider.instanceId == id }
-          }
+          all.filter { it.visible(id) }
         }
         val list = rememberLazyListState()
         if (term.isNotEmpty()) LaunchedEffect(term) { list.scrollToItem(0) }
@@ -352,7 +357,7 @@ internal fun PickerBody(
       }
       Txt(title, Fast.type.captionMedium, colors.glassMuted,
         Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = if (compact) 3.dp else 8.dp), maxLines = 1)
-      PickerOptions(target, selected, active, options, modes, ready, queued, onPick, { permissions.open = true },
+      PickerOptions(target, selected, active, options, modes, ready, queued, onPick, permissions,
         Modifier.heightIn(max = (this@BoxWithConstraints.maxHeight * .43f).coerceAtLeast(48.dp)))
     }
     PermissionsPopover(permissions, modes, target.runtime) { if (ready && !queued) onPick(target.copy(runtime = it)) }
@@ -390,7 +395,9 @@ private fun ModelRow(
 
 @Composable
 private fun Tab(label: String, chosen: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
-  Box(Modifier.size(44.dp).clip(CircleShape)
+  val reveal = remember { BringIntoViewRequester() }
+  LaunchedEffect(chosen, label) { if (chosen) reveal.bringIntoView() }
+  Box(Modifier.size(44.dp).bringIntoViewRequester(reveal).clip(CircleShape)
     .background(if (chosen) Fast.colors.foreground.copy(alpha = .14f) else Color.Transparent)
     .clickable(interactionSource = null, indication = FastPressFeedback.Circle, role = Role.Tab, onClick = onClick)
     .semantics { selected = chosen; contentDescription = label }, contentAlignment = Alignment.Center) { content() }

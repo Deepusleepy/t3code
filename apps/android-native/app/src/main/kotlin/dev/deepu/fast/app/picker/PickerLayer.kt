@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.picker
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
+import dev.deepu.fast.app.glass.Backdrop
+import dev.deepu.fast.app.glass.rememberGlassBackdrop
+import dev.deepu.fast.app.ui.FastSheetHost
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -31,6 +36,27 @@ internal class PickerLayer {
 internal val LocalPickerLayer = staticCompositionLocalOf<PickerLayer?> { null }
 
 @Composable
+internal fun PickerOverlay(layer: PickerLayer) {
+  layer.overlay?.invoke()
+}
+
+@Composable
+internal fun DraftPickerHost(content: @Composable () -> Unit) {
+  val layer = remember { PickerLayer() }
+  val source = rememberGlassBackdrop()
+  CompositionLocalProvider(LocalPickerLayer provides layer, LocalGlassBackdrop provides source) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+      val picking = layer.overlay != null
+      val underlay = if (picking) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
+      Backdrop(source, modifier = underlay, capture = picking) {
+        FastSheetHost { content() }
+      }
+      PickerOverlay(layer)
+    }
+  }
+}
+
+@Composable
 internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Unit, content: @Composable () -> Unit) {
   val layer = LocalPickerLayer.current
   var closed by remember { mutableStateOf(false) }
@@ -47,7 +73,7 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
   }
   val draw by rememberUpdatedState<@Composable () -> Unit> {
     BackHandler { if (!closing) close() }
-    val bottom = with(LocalDensity.current) { layer?.composerHeight?.toDp() ?: 12.dp }
+    val bottom = with(LocalDensity.current) { layer?.composerHeight?.takeIf { it > 0 }?.toDp() ?: if (layer != null) 64.dp else 12.dp }
     Box(Modifier.fillMaxSize().semantics { dialog() }, contentAlignment = Alignment.BottomCenter) {
       Spacer(Modifier.fillMaxSize().clickable(null, null, enabled = !closing, onClick = close)
         .padding(bottom = if (layer == null) 0.dp else bottom + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
@@ -56,8 +82,9 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
       Spacer(Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).height(44.dp)
         .semantics { contentDescription = PickerWords.CLOSE }
         .clickable(null, null, enabled = !closing, onClick = close))
-      Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))
-        .padding(horizontal = G.pickerInset).padding(top = 8.dp, bottom = bottom)
+      val safe = if (layer == null) WindowInsets.safeDrawing else WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical)
+      Box(Modifier.windowInsetsPadding(safe.union(WindowInsets.ime))
+        .padding(horizontal = G.pickerInset).padding(top = 44.dp, bottom = bottom)
         .widthIn(max = 500.dp).fillMaxWidth().graphicsLayer {
           alpha = progress.value
           translationY = (1f - progress.value) * 18.dp.toPx()

@@ -80,8 +80,8 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
       contentAlignment = Alignment.TopCenter,
     ) {
       Column(
-        Modifier.verticalScroll(rememberScrollState()).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
+        Modifier.verticalScroll(rememberScrollState()).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
       ) {
         Form(pairings, environments, routesOf, scans)
         if (onConnect != null && pairings.attempt == null && pairings.confirmation == null) {

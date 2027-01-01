@@ -22,6 +22,8 @@ import dev.deepu.fast.core.pulls.PullRequestSection.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val pullTabLabels = PullTab.entries.map { it.name }
+
 @Composable
 internal fun PullsDetail(
   store: PullRequestsStore,
@@ -47,6 +49,7 @@ internal fun PullsDetail(
   }
   BackHandler(onBack = store::dismiss)
   val scope = rememberCoroutineScope()
+  val tabsHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
   ToolHeader("#${ref.key.number}", ref.key.repository, store::dismiss) {
     DetailMore("Refresh pull request", !view.writing, ::refresh) { close ->
       FastMenuItem("Refresh checks") { close(); store.refreshChecks() }
@@ -54,7 +57,7 @@ internal fun PullsDetail(
     }
   }
   val tabs = @Composable {
-    ToolSegments(PullTab.entries.map { it.name }, tab.ordinal, Modifier.fillMaxWidth().background(Fast.colors.screen)) {
+    ToolSegments(pullTabLabels, tab.ordinal, Modifier.fillMaxWidth().background(Fast.colors.screen)) {
       store.tab(PullTab.entries[it])
     }
   }
@@ -83,7 +86,10 @@ internal fun PullsDetail(
         val entry = detail.entry
         item("status", "status") {
           PullStatusCard(entry, remember(detail.checks) { detail.checks.summary }, {
-            scope.launch { overview.animateScrollToItem(overview.layoutInfo.totalItemsCount - 1) }
+            val rows = maxOf(1, detail.checks.checks.size) +
+              (if (Checks in view.loading) 1 else 0) + (if (Checks in view.problems) 1 else 0)
+            val index = overview.layoutInfo.totalItemsCount - rows - 1
+            scope.launch { overview.animateScrollToItem(index.coerceAtLeast(0), -tabsHeight) }
           }, { store.tab(PullTab.Discussion) }) {
             PullActions(store, view, onStartAgent)
           }
