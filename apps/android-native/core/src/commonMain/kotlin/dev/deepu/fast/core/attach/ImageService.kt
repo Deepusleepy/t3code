@@ -203,11 +203,11 @@ internal class ImageService(
     var stored = false
     locked { user ->
       val slot = slotOf() ?: return@locked
+      if (local.isDocument && !ImageRules.fitsOneMessage(user.images(slot) + local)) return@locked
       val tray = if (slot == batch.slot) batch else trayOf(slot)
       var shown = false
       change(tray) { now ->
-        shown = current() && !now.retired && (!local.isDocument ||
-          now.loaded.orEmpty().sumOf { if (it.isDocument) it.sizeBytes else 0L } + local.sizeBytes <= ImageRules.MAX_TOTAL_DOCUMENT_BYTES)
+        shown = current() && !now.retired
         if (shown) now.copy(loaded = now.loaded?.plus(local), preparing = if (tray === batch) (now.preparing - 1).coerceAtLeast(0) else now.preparing) else now
       }
       if (!shown) return@locked

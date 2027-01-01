@@ -40,8 +40,13 @@ import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.files.DelimitedTable
 import dev.deepu.fast.core.files.FileContent
+import dev.deepu.fast.core.files.SourceText
 import dev.deepu.fast.core.files.readDelimited
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,9 +54,22 @@ import kotlinx.coroutines.withContext
 private sealed interface Preview {
   class Page(val bitmap: Bitmap, val count: Int) : Preview
   class Table(val table: DelimitedTable) : Preview
+  class Raw(val content: FileContent.Text) : Preview
   class Zip(val archive: Archive) : Preview
   data object External : Preview
   data object Failed : Preview
+}
+
+internal fun readRawPreview(file: File): FileContent.Text = RandomAccessFile(file, "r").use { input ->
+  val length = input.length()
+  val bytes = ByteArray(minOf(length, 256L * 1024).toInt())
+  input.readFully(bytes)
+  val partial = length > bytes.size
+  val chars = CharBuffer.allocate(bytes.size)
+  val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
+  decoder.decode(ByteBuffer.wrap(bytes), chars, !partial)
+  chars.flip()
+  FileContent.Text(SourceText(chars.toString().removePrefix("\uFEFF")), length, partial, outside = false)
 }
 
 private fun renderPage(file: File, number: Int): Preview.Page {
@@ -76,20 +94,28 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
   val actions = rememberFileActions(name, FileContent.Document(file.path, outside = false), mime)
   var page by rememberSaveable(file) { mutableIntStateOf(0) }
   Column(modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.navigationBars)) {
+    val pdf = mime == "application/pdf" || name.endsWith(".pdf", true)
+    val zip = mime == "application/zip" || name.endsWith(".zip", true)
+    val delimiter = when {
+      pdf || zip -> null
+      mime == "text/tab-separated-values" || name.endsWith(".tsv", true) -> '\t'
+      mime == "text/csv" || name.endsWith(".csv", true) -> ','
+      else -> null
+    }
+    var raw by rememberSaveable(file, name, mime) { mutableStateOf(false) }
+    if (delimiter != null) TableModeBar(!raw) { raw = !raw }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-      key(file, page, mime) {
+      key(file, name, page, mime, raw) {
         var shown by remember { mutableStateOf<Preview?>(null) }
         LaunchedEffect(Unit) {
           withFrameNanos { }
           try {
             shown = withContext(Dispatchers.IO) {
               when {
-                mime == "application/pdf" || name.endsWith(".pdf", true) -> renderPage(file, page)
-                mime == "application/zip" || name.endsWith(".zip", true) -> Preview.Zip(readArchive(file))
-                mime == "text/csv" || mime == "text/tab-separated-values" || name.endsWith(".csv", true) || name.endsWith(".tsv", true) -> {
-                  val separator = if (mime == "text/tab-separated-values" || name.endsWith(".tsv", true)) '\t' else ','
-                  Preview.Table(file.bufferedReader().use { readDelimited(separator, it::read) })
-                }
+                pdf -> renderPage(file, page)
+                zip -> Preview.Zip(readArchive(file))
+                raw -> Preview.Raw(readRawPreview(file))
+                delimiter != null -> Preview.Table(file.bufferedReader().use { readDelimited(delimiter, it::read) })
                 else -> Preview.External
               }
             }
@@ -103,6 +129,7 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
           null -> Notice("Loading…")
           Preview.Failed -> Notice("Preview unavailable. Open this file in another app or save a copy.")
           Preview.External -> Notice("Open this file in another app or save a copy.")
+          is Preview.Raw -> Column(Modifier.fillMaxSize()) { RawDocument(preview.content, name) }
           is Preview.Table -> TablePreview(preview.table)
           is Preview.Zip -> ArchivePreview(preview.archive)
           is Preview.Page -> Column(Modifier.fillMaxSize()) {

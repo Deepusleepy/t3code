@@ -146,12 +146,9 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
         IconButton(FileGlyphs.More, "More", onClick = { isMenuOpen = true })
       }
       if (text != null && delimiter != null) {
-        Row(Modifier.fillMaxWidth().background(Fast.colors.subtle), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-          Txt(if (table) "Table preview" else "Raw text", Fast.type.labelMedium, Fast.colors.foreground, Modifier.padding(start = Fast.space.gutter))
-          BarWord(if (table) "Raw text" else "Table preview") {
-            if (raw) tools.stopFinding()
-            raw = !raw
-          }
+        TableModeBar(table) {
+          if (raw) tools.stopFinding()
+          raw = !raw
         }
       }
       if (text != null && tools.isFinding) FindBar(find, layout, tools::stopFinding)
@@ -216,6 +213,21 @@ private fun SlowNotice() {
     value = true
   }
   if (isSlow) Notice("Loading…")
+}
+
+@Composable
+internal fun TableModeBar(table: Boolean, onToggle: () -> Unit) {
+  Row(Modifier.fillMaxWidth().background(Fast.colors.subtle), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+    Txt(if (table) "Table preview" else "Raw text", Fast.type.labelMedium, Fast.colors.foreground, Modifier.padding(start = Fast.space.gutter))
+    BarWord(if (table) "Raw text" else "Table preview", onToggle)
+  }
+}
+
+@Composable
+internal fun RawDocument(content: FileContent.Text, name: String) {
+  if (content.partial) TopNote("Preview truncated to the first 256 KiB")
+  if (content.source.text.isEmpty()) Notice("This file is empty.")
+  else TextFile(content, false, name, remember { TextTools() }, NOWHERE, NOWHERE, {}, Modifier.fillMaxSize(), null)
 }
 
 @Composable

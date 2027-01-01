@@ -33,6 +33,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -186,6 +187,27 @@ class ImageServiceTest {
     assertEquals(Intake(2, 0, 1, 0), rig.images.take(picks) { composer }.await())
     assertEquals(2, rig.shown(composer).images.size)
     assertEquals(setOf("own/0.pdf", "own/1.pdf"), rig.disk.files)
+  }
+
+  @Test
+  fun switchingToAnUnopenedDraftDuringPreparationCountsItsStoredDocuments() = runTest {
+    val rig = rig()
+    val user = rig.storage.user
+    repeat(2) { index ->
+      val path = "own/$index.pdf"
+      val document = LocalImage("stored-$index", "$index.pdf", "application/pdf", AttachmentLimits.MAX_FILE_BYTES, 0, 0, path, path)
+      assertTrue(user.addImage(composer, document, 0))
+    }
+    var slot: ImageSlot = ImageSlot.Launch("start")
+    val path = "own/extra.pdf"
+    rig.disk.files += path
+    val pick = DocumentSource(AttachmentLimits(true, AttachmentLimits.MAX_FILE_BYTES)) {
+      slot = composer
+      PreparedImage(path, path, "extra.pdf", "application/pdf", 1, 0, 0)
+    }
+    assertEquals(Intake(0, 0, 1, 0), rig.images.take(listOf(pick)) { slot }.await())
+    assertEquals(2, user.images(composer).size)
+    assertTrue(path !in rig.disk.files)
   }
 
   @Test

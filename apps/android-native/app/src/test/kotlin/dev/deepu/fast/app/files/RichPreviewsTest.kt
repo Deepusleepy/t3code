@@ -12,12 +12,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.core.content.FileProvider
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.files.FileContent
 import dev.deepu.fast.core.files.SourceText
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.assertFails
@@ -88,6 +91,26 @@ class RichPreviewsTest {
     waitFor("Share")
     file = File(compose.activity.cacheDir, "locked.pdf").apply { writeText("broken") }
     waitFor("Preview unavailable")
+  }
+
+  @Test
+  fun largeDelimitedDocumentsToggleToABoundedUtf8PrefixAndBack() {
+    val file = File(compose.activity.cacheDir, "large.tsv")
+    val header = "Item\tQty\nTea\t2\n"
+    val prefix = header + "x".repeat(256 * 1024 - header.length - 1)
+    RandomAccessFile(file, "rw").use {
+      it.write((prefix + "€").encodeToByteArray())
+      it.setLength(9L * 1024 * 1024)
+    }
+    assertEquals(prefix, readRawPreview(file).source.text)
+    compose.setContent { FastThemeProvider(dark = false) { RichPreview(file, file.name) } }
+    waitFor("Tea")
+    compose.onNodeWithText("Raw text").performClick()
+    waitFor("Preview truncated to the first 256 KiB")
+    waitFor("Item\tQty")
+    compose.onNodeWithText("Table preview").performClick()
+    waitFor("Tea")
+    compose.onNodeWithText("Qty").assertExists()
   }
 
   @Test
