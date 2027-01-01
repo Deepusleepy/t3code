@@ -10,8 +10,9 @@ import kotlinx.coroutines.Deferred
 @Immutable
 data class FastLabsState(
   val inboxEnabled: Boolean = true,
-  val quickComposeEnabled: Boolean = true,
 ) {
+  val quickComposeEnabled get() = false
+
   companion object {
     val Default = FastLabsState()
   }

@@ -93,18 +93,11 @@ internal fun homeItems(
         if (!expanded) continue
       }
     }
-    var recent = section == HomeSection.Active && blocks.firstOrNull() !is ProjectFolderBlock
     var slots = if (settled) settledLimit else Int.MAX_VALUE
     for (block in blocks) {
       if (slots <= 0) break
       when (block) {
-        is ThreadBlock -> {
-          if (recent) {
-            add(HomeItem.Divider("Recent", blocks.count { it is ThreadBlock }))
-            recent = false
-          }
-          add(HomeItem.Thread(block.row, slim))
-        }
+        is ThreadBlock -> add(HomeItem.Thread(block.row, slim))
         is ThreadGroupBlock -> {
           add(HomeItem.Group(block))
           for (index in 0 until minOf(slots, block.visibleMembers.size)) add(HomeItem.Thread(block.visibleMembers[index], slim, grouped = true))

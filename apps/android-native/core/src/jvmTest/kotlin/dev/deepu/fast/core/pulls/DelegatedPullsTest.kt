@@ -155,7 +155,7 @@ class DelegatedPullsTest {
     rig.assertQuiet()
   }
 
-  @Test fun wrappedCoreUsesThePairedSocketOnlyOnDemandAndPurgesOnDetailDenial() = runTest {
+  @Test fun wrappedCoreKeepsTheReadableListOnDetailDenial() = runTest {
     val rig = paired()
     rig.host.latencyMs = 0
     val core = object : T3Core by rig.core {}
@@ -171,9 +171,9 @@ class DelegatedPullsTest {
     assertEquals(core.environments.value.single().id, ref.environment)
     store.select(ref)
     rig.settle()
-    assertEquals(PullRequestProblem.Denied, store.state.value.problems[ref.environment])
-    assertTrue(store.state.value.sources.isEmpty())
-    assertNull(store.state.value.selected)
+    assertEquals(PullRequestProblem.Denied, store.state.value.selected?.problems?.get(PullRequestSection.Detail))
+    assertEquals(ref, store.state.value.rows().single().entry.ref)
+    assertTrue(store.state.value.problems.isEmpty())
     store.close()
     rig.assertQuiet()
   }

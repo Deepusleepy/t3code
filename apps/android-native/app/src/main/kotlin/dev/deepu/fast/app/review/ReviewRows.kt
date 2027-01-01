@@ -76,7 +76,7 @@ internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boole
       Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         Txt(entry.title, Fast.type.chatRow, colors.foreground, Modifier.weight(1f), maxLines = 2)
         if (status != null) Icon(status.first, status.second, 15.dp, Modifier.padding(top = 3.dp).semantics { contentDescription = status.third })
-        if (entry.updatedAt.isPresent) Txt(ageLabel(entry.updatedAt.epochMs), Fast.type.labelTnum, colors.foregroundMuted)
+        if (entry.updatedAt.isPresent) Txt(pullAge(entry.updatedAt.epochMs), Fast.type.labelTnum, colors.foregroundMuted)
       }
       Row(Modifier.heightIn(min = 22.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
         Row(Modifier.weight(1f), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
@@ -85,7 +85,7 @@ internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boole
           Txt("#${entry.key.number}", Fast.type.footnote, colors.foregroundMuted)
           entry.author?.let { Txt("· ${it.login}", Fast.type.footnote, colors.foregroundMuted, Modifier.weight(1f, false), maxLines = 1) }
         }
-        ChangeCounts(entry.additions, entry.deletions)
+        if (entry.statsLoaded) ChangeCounts(entry.additions, entry.deletions)
       }
       if (host != null) Txt(host, Fast.type.caption, colors.foregroundMuted, maxLines = 1)
       if (stale) Txt("Out of date", Fast.type.caption, colors.warningForeground)

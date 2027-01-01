@@ -131,6 +131,8 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
           }
         } catch (_: CancellationException) {
           null
+        } catch (_: Exception) {
+          PairResult.Failed(PairFailure.Unknown, "Pairing failed. Check the address and try again.")
         }
       val untouched = (typed() as? PairingParse.Ok)?.target == target
       attempt = null

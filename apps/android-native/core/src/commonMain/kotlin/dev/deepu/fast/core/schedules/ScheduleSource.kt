@@ -81,7 +81,7 @@ internal class RequestRefused(message: String) : Exception(message)
 internal class AccessDenied : Exception("Access denied")
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private class LiveSchedules(private val core: Registry, tasks: Boolean) : ScheduleSource {
+internal class LiveSchedules(val core: Registry, tasks: Boolean) : ScheduleSource {
   private fun readable(engine: EnvironmentEngine) =
     engine.grantLease.isCurrent && engine.permissions.allows("orchestration:read")
 

@@ -2,7 +2,6 @@ package dev.deepu.fast.app.cloud
 
 import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.projects.*
-import dev.deepu.fast.app.pair.HiddenFromRecents
 import android.util.Patterns
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,7 +42,6 @@ import dev.deepu.fast.app.ui.Txt
 internal fun ConnectSignInSheet(controller: ConnectController) {
   val active = controller.login
   DetailSheet("Sign in to T3 Connect", controller::dismissLogin, active != null) {
-    HiddenFromRecents()
     var lastForm by remember { mutableStateOf(active) }
     if (active != null) SideEffect { lastForm = active }
     val form = active ?: lastForm ?: return@DetailSheet
@@ -87,7 +85,8 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
 private fun LoginField(factor: Factor?, controller: ConnectController) {
   val label = factor?.label ?: "Email address"
   val focus = remember { FocusRequester() }
-  var value by remember { mutableStateOf("") }
+  var value by if (factor == null) androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    else remember { mutableStateOf("") }
   var validation by remember { mutableStateOf<String?>(null) }
   val enabled = controller.login != null && !controller.busy && !controller.limited
   val keyboard = when (factor) {

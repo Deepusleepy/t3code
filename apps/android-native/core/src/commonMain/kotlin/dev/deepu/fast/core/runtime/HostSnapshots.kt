@@ -1,0 +1,99 @@
+package dev.deepu.fast.core.runtime
+
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.admin.AdminPage
+import dev.deepu.fast.core.admin.AdminRow
+import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.issues.IssueCodec
+import dev.deepu.fast.core.issues.IssueFilter
+import dev.deepu.fast.core.issues.IssueSource
+import dev.deepu.fast.core.issues.issuesTransport
+import dev.deepu.fast.core.issues.listPayload
+import dev.deepu.fast.core.persist.Blob
+import dev.deepu.fast.core.persist.SnapshotKind
+import dev.deepu.fast.core.projects.AdminHost
+import dev.deepu.fast.core.pulls.LivePulls
+import dev.deepu.fast.core.pulls.PAGE_SIZE
+import dev.deepu.fast.core.pulls.PullRequestCodec
+import dev.deepu.fast.core.pulls.PullRequestSource
+import dev.deepu.fast.core.schedules.HostPage
+import dev.deepu.fast.core.schedules.LiveSchedules
+import dev.deepu.fast.core.schedules.TaskList
+import dev.deepu.fast.core.schedules.taskList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal class HostSnapshots(val owner: Owner, val session: SessionPort) {
+  val admin = MutableStateFlow(emptyMap<AdminPage, AdminRow>())
+  val projects = MutableStateFlow<AdminHost?>(null)
+  val issues = MutableStateFlow<IssueSource?>(null)
+  val pulls = MutableStateFlow<PullRequestSource?>(null)
+  val schedules = MutableStateFlow<HostPage<TaskList>?>(null)
+}
+
+fun T3Core.warmHostSnapshots() = (runtime as Registry).warmSnapshots()
+
+internal fun Registry.warm(snapshot: HostSnapshots, scope: CoroutineScope, permits: Semaphore) {
+  val owner = snapshot.owner
+  val env = owner.env
+  fun read(fetch: suspend () -> Unit) {
+    scope.launch {
+      permits.withPermit {
+        if (snapshots(owner) !== snapshot) return@withPermit
+        try {
+          withTimeoutOrNull(12_000) { fetch() }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          return@withPermit
+        }
+      }
+    }
+  }
+  read {
+    val tools = tools(env)
+    try {
+      tools.resources()
+    } finally {
+      tools.close()
+    }
+  }
+  read {
+    val client = LivePulls(this)
+    val cache = client.cache(owner)
+    val saved = cache?.snapshot(owner, SnapshotKind.OpenPulls)
+    if (saved != null) {
+      val page = runCatching { PullRequestCodec.list(env, saved.shared().decodeToString()) }.getOrNull()
+      if (page != null) snapshot.pulls.compareAndSet(null, PullRequestSource(env, page, true, client.projects(owner), stale = true))
+    }
+    val held = snapshot.pulls.value
+    if (held?.stale == false) return@read
+    val raw = client.request(owner, "pullRequests.list", """{"state":"open","limit":$PAGE_SIZE}""")
+    val page = PullRequestCodec.list(env, raw)
+    if (snapshots(owner) !== snapshot) return@read
+    if (page.errors.isEmpty() && snapshot.pulls.compareAndSet(held, PullRequestSource(env, page, true, client.projects(owner)))) {
+      cache?.save(owner, SnapshotKind.OpenPulls, Blob.adopt(raw.encodeToByteArray()))
+    } else if (page.errors.any { !it.mayRetain }) {
+      snapshot.pulls.compareAndSet(held, null)
+      cache?.save(owner, SnapshotKind.OpenPulls, null)
+    }
+  }
+  read {
+    val client = issuesTransport()
+    val raw = client.request(owner, "issues.list", listPayload(IssueFilter(), null, false))
+    val page = IssueCodec.list(env, raw)
+    if (page.errors.isEmpty()) snapshot.issues.compareAndSet(null, IssueSource(env, page))
+  }
+  read {
+    val source = LiveSchedules(this, true)
+    val host = source.hosts.first().find { it.owner == owner && it.online } ?: return@read
+    val raw = source.subscribe(host, "scheduledTasks.subscribe", "{}").first()
+    snapshot.schedules.compareAndSet(null, HostPage(host, taskList(raw)))
+  }
+}

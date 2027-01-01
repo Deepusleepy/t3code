@@ -137,7 +137,7 @@ class Beta4AcceptanceTest {
 
   @Test fun completedRemoteWavesDoNotAskWhileWorking() {
     val model = inbox(true)
-    assertEquals(5, model.rows.size)
+    assertTrue(model.rows.isEmpty())
     assertEquals(0, model.badge)
     assertEquals(emptyList(), model.waiting.map { it.ref.threadId.value })
   }

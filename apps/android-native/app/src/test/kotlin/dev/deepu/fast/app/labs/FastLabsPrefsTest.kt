@@ -26,12 +26,11 @@ class FastLabsPrefsTest {
 
   @Test
   fun everyCombinationSurvivesReopeningTheStore() = runBlocking {
-    for (inbox in listOf(true, false)) for (quick in listOf(true, false)) {
-      val expected = FastLabsState(inbox, quick)
+    for (inbox in listOf(true, false)) {
+      val expected = FastLabsState(inbox)
       coroutineScope {
         val prefs = AppearancePrefs(app, this, null)
         prefs.updateLabs { it.copy(inboxEnabled = inbox) }
-        prefs.updateLabs { it.copy(quickComposeEnabled = quick) }
       }
       val restored = coroutineScope { AppearancePrefs(app, this, null) }
       assertEquals(expected, restored.state.value.labs)
@@ -40,7 +39,6 @@ class FastLabsPrefsTest {
 
   @Test
   fun noStorageUntilFirstFrameThenReplayEditsOnTheSavedStateOffMain() = runBlocking {
-    storage.edit().putBoolean("quickCompose", false).commit()
     val frame = CompletableDeferred<Unit>()
     var opened = false
     val context = object : ContextWrapper(app) {
@@ -54,24 +52,24 @@ class FastLabsPrefsTest {
     }
     val prefs = coroutineScope {
       val store = AppearancePrefs(context, this, frame)
-      assertEquals(FastLabsState(true, true), store.state.value.labs)
+      assertEquals(FastLabsState(true), store.state.value.labs)
       repeat(3) { store.updateLabs { it.copy(inboxEnabled = !it.inboxEnabled) } }
-      assertEquals(FastLabsState(false, true), store.state.value.labs)
+      assertEquals(FastLabsState(false), store.state.value.labs)
       assertFalse(opened)
       frame.complete(Unit)
       store
     }
     assertTrue(opened)
-    assertEquals(FastLabsState(false, false), prefs.state.value.labs)
+    assertEquals(FastLabsState(false), prefs.state.value.labs)
     assertEquals(prefs.state.value.labs, coroutineScope { AppearancePrefs(app, this, null) }.state.value.labs)
   }
 
   @Test
   fun badTypesFailClosedAndAnAbsentKeyDefaultsOn() = runBlocking {
     storage.edit().putString("inbox", "true").commit()
-    assertEquals(FastLabsState(false, true), coroutineScope { AppearancePrefs(app, this, null) }.state.value.labs)
-    storage.edit().putInt("quickCompose", 1).commit()
-    assertEquals(FastLabsState(false, false), coroutineScope { AppearancePrefs(app, this, null) }.state.value.labs)
+    assertEquals(FastLabsState(false), coroutineScope { AppearancePrefs(app, this, null) }.state.value.labs)
+    storage.edit().remove("inbox").commit()
+    assertEquals(FastLabsState(true), coroutineScope { AppearancePrefs(app, this, null) }.state.value.labs)
   }
 
   @Test
@@ -80,8 +78,8 @@ class FastLabsPrefsTest {
     coroutineScope {
       val store = AppearancePrefs(app, this, null)
       store.state.first { !it.labs.inboxEnabled }
-      repeat(101) { store.updateLabs { it.copy(quickComposeEnabled = !it.quickComposeEnabled) } }
+      repeat(101) { store.updateLabs { it.copy(inboxEnabled = !it.inboxEnabled) } }
     }
-    assertEquals(FastLabsState(false, false), coroutineScope { AppearancePrefs(app, this, null) }.state.value.labs)
+    assertEquals(FastLabsState(true), coroutineScope { AppearancePrefs(app, this, null) }.state.value.labs)
   }
 }

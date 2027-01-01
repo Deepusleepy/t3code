@@ -5,6 +5,7 @@ import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.JsonWriter
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -13,6 +14,10 @@ import kotlinx.coroutines.withContext
 sealed interface SignIn
 data class CloudAccount(val userId: String, val sessionId: String) : SignIn
 data class Challenge(val status: String, val strategies: Set<String>) : SignIn
+
+data class PendingSignIn(val email: String, val challenge: Challenge, val prepared: Boolean, val timestamp: Long) {
+  fun live(now: Long) = timestamp >= 0 && now - timestamp in 0 until 10 * 60_000L
+}
 
 internal class ClerkClient(
   private val http: CloudHttp,
@@ -23,6 +28,9 @@ internal class ClerkClient(
 ) {
   private val lock = Mutex()
   private val ref = CredentialRef("connect.clerk")
+  private val checkpoint = CredentialRef("connect.clerk.pending")
+  @kotlin.concurrent.Volatile var pending: PendingSignIn? = null
+    private set
   private var clientId: String? = null
   private var attempt: ClerkReply? = null
   private var cached: String? = null
@@ -32,17 +40,60 @@ internal class ClerkClient(
     private set
 
   suspend fun restore() = lock.withLock {
-    if (hydrated) return@withLock account
-    if (vault.read(ref) == null) return@withLock null
-    if (hydrate() && account == null) clear()
+    if (hydrated) {
+      if (pending?.live(nowMs()) == false) clear()
+      return@withLock account
+    }
+    if (vault.read(ref) == null) {
+      vault.delete(checkpoint)
+      return@withLock null
+    }
+    val saved = vault.read(checkpoint)?.let { raw ->
+      runCatching { JsonWriter.decodeStringMap(raw) }.getOrNull()
+    }
+    clientId = saved?.get("clientId")?.takeIf { it.isNotBlank() }
+    if (hydrate()) {
+      if (account != null) vault.delete(checkpoint)
+      else if (saved == null || !resume(saved)) clear()
+    }
     account
+  }
+
+  private fun resume(saved: Map<String, String>): Boolean = try {
+    require(saved.getValue("clientId").required() == clientId)
+    val restored = ClerkReply().apply {
+      id = saved.getValue("signInId").required().also { segment(it) }
+      status = saved.getValue("stage")
+      restoreFactors(saved.getValue("strategies").split(','), saved["emailAddressId"])
+    }
+    val factors = restored.factors()
+    require(factors.isNotEmpty() && ("email_code" !in factors || !factors["email_code"].isNullOrBlank()))
+    val form = PendingSignIn(saved.getValue("email").required(), Challenge(restored.status.required(), factors.keys.toSet()),
+      saved.getValue("prepared").toBooleanStrict(), saved.getValue("timestamp").toLong())
+    require(form.live(nowMs()) && (!form.prepared || "email_code" in factors))
+    pending = form
+    attempt = restored
+    true
+  } catch (_: Exception) {
+    false
+  }
+
+  private suspend fun forget() {
+    pending = null
+    attempt = null
+    vault.delete(checkpoint)
+  }
+
+  private suspend fun currentAttempt(): ClerkReply {
+    if (pending?.live(nowMs()) == false) forget()
+    return checkNotNull(attempt)
   }
 
   private suspend fun clear() = withContext(NonCancellable) {
     account = null
     cached = null
     expires = 0L
-    attempt = null
+    forget()
     clientId = null
     hydrated = false
     vault.delete(ref)
@@ -72,32 +123,51 @@ internal class ClerkClient(
   suspend fun begin(email: String) = lock.withLock {
     if (!hydrated && !hydrate()) check(hydrate()) { "Unable to start a Clerk client" }
     account ?: run {
-      attempt = null
-      advance(call("/sign_ins", form("identifier" to email.trim())))
+      forget()
+      advance(call("/sign_ins", form("identifier" to email.trim())), email.trim())
     }
   }
 
   suspend fun prepareEmail() = lock.withLock {
-    val current = checkNotNull(attempt)
+    val current = currentAttempt()
     val id = current.factors()["email_code"].required()
-    advance(call(current.path("prepare"), form("strategy" to "email_code", "email_address_id" to id)))
+    advance(call(current.path("prepare"), form("strategy" to "email_code", "email_address_id" to id)), prepared = true)
   }
 
   suspend fun verify(strategy: String, input: String) = lock.withLock {
-    val current = checkNotNull(attempt)
+    val current = currentAttempt()
     require(strategy in current.factors() && strategy in setOf("email_code", "password", "totp", "backup_code"))
     val field = if (strategy == "password") "password" else "code"
     advance(call(current.path("attempt"), form("strategy" to strategy, field to input)))
   }
 
-  private suspend fun advance(reply: ClerkReply): SignIn {
-    attempt = reply
-    if (reply.status != "complete") return Challenge(reply.status.required(), reply.factors().keys.toSet())
+  private suspend fun advance(reply: ClerkReply, email: String = pending?.email.orEmpty(), prepared: Boolean = false): SignIn {
+    if (reply.status != "complete") {
+      val factors = reply.factors()
+      val challenge = Challenge(reply.status.required(), factors.keys.toSet())
+      val form = PendingSignIn(email, challenge, prepared, nowMs())
+      if (factors.isNotEmpty() && clientId != null && reply.id != null) {
+        val fields = buildMap {
+          put("clientId", clientId.required())
+          put("signInId", reply.id.required())
+          put("email", email)
+          put("stage", challenge.status)
+          put("strategies", factors.keys.joinToString(","))
+          factors["email_code"]?.let { put("emailAddressId", it) }
+          put("prepared", prepared.toString())
+          put("timestamp", form.timestamp.toString())
+        }
+        vault.write(checkpoint, JsonWriter.encodeStringMap(fields))
+      } else vault.delete(checkpoint)
+      attempt = reply
+      pending = form
+      return challenge
+    }
+    forget()
     val sid = reply.sessionId.required()
     val active = (reply.client?.active(sid) ?: call("").active(sid))
     check(active != null && vault.read(ref) != null) { "Missing active Clerk session" }
     account = active
-    attempt = null
     return active
   }
 
@@ -187,6 +257,15 @@ private class ClerkReply {
   private val second = mutableMapOf<String, String?>()
 
   fun active(sid: String? = last) = if (sid == null) sessions.firstOrNull() else sessions.firstOrNull { sid == it.sessionId }
+
+  fun restoreFactors(strategies: List<String>, emailId: String?) {
+    val target = when (status) {
+      "needs_first_factor" -> first
+      "needs_second_factor", "needs_client_trust" -> second
+      else -> return
+    }
+    for (strategy in strategies) target[strategy.required()] = emailId.takeIf { strategy == "email_code" }
+  }
 
   fun factors() = when (status) {
     "needs_first_factor" -> first

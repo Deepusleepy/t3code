@@ -23,7 +23,7 @@ interface AdminConnection {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-internal fun T3Core.adminHosts(): Flow<List<AdminHost>> {
+fun T3Core.adminHosts(): Flow<List<AdminHost>> {
   val registry = runtime as Registry
   val hosts = environments.flatMapLatest { environments ->
     val engines = registry.engines.associateBy { it.owner.env }
@@ -32,15 +32,7 @@ internal fun T3Core.adminHosts(): Flow<List<AdminHost>> {
       val port = registry.port(env.id) ?: return@mapNotNull null
       port.sessions.map { session ->
         val connected = session != null && !session.ended.isCompleted && env.link == LinkStatus.Online
-        AdminHost(engine.owner, env.label,
-          if (connected) LiveAdmin(engine, port, checkNotNull(session)) else null,
-          engine.permissions.allows("providers:manage"),
-          engine.grantLease.isCurrent && engine.permissions.allows("orchestration:read"),
-          canOperate = engine.permissions.allows("orchestration:operate"),
-          canWriteSettings = engine.permissions.allows("settings:write"),
-          canReadPeers = engine.permissions.allows("access:read"),
-          canWritePeers = engine.permissions.allows("access:write"),
-          canGrantFullAccess = engine.permissions.allows("source-control:write") && engine.permissions.allows("settings:write"))
+        adminHost(engine, port, session?.takeIf { connected }, env.label)
       }
     }
     if (sources.isEmpty()) flowOf(emptyList()) else combine(sources) { it.toList() }
@@ -48,7 +40,18 @@ internal fun T3Core.adminHosts(): Flow<List<AdminHost>> {
   return hosts.distinctUntilChanged()
 }
 
-fun T3Core.adminStore(scope: CoroutineScope) = AdminStore(scope, adminHosts())
+internal fun adminHost(engine: EnvironmentEngine, port: HostPort, session: SessionPort?, label: String) =
+  AdminHost(engine.owner, label,
+    session?.let { LiveAdmin(engine, port, it) },
+    engine.permissions.allows("providers:manage"),
+    engine.grantLease.isCurrent && engine.permissions.allows("orchestration:read"),
+    canOperate = engine.permissions.allows("orchestration:operate"),
+    canWriteSettings = engine.permissions.allows("settings:write"),
+    canReadPeers = engine.permissions.allows("access:read"),
+    canWritePeers = engine.permissions.allows("access:write"),
+    canGrantFullAccess = engine.permissions.allows("source-control:write") && engine.permissions.allows("settings:write"))
+
+fun T3Core.adminStore(scope: CoroutineScope) = AdminStore(scope, adminHosts()).also { it.seed(runtime as Registry) }
 
 internal fun T3Core.adminHost(environment: EnvironmentId) =
   adminHosts().map { hosts -> hosts.find { it.owner.env == environment } }.distinctUntilChanged()

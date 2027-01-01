@@ -28,7 +28,7 @@ internal class AppearancePrefs(context: Context, scope: CoroutineScope, firstFra
         font = FontChoice.entries.firstOrNull { it.name == saved["font"] } ?: FontChoice.DMSans,
         textSize = TextSize.entries.firstOrNull { it.name == saved["size"] } ?: TextSize.Default,
         liquidGlass = saved.defaultOn("liquidGlass"),
-        labs = FastLabsState(saved.defaultOn("inbox"), saved.defaultOn("quickCompose")),
+        labs = FastLabsState(saved.defaultOn("inbox")),
       ).also { if (context is FastApp) LocalDiagnostics.preferencesLoaded() }
     },
     write = {
@@ -38,7 +38,6 @@ internal class AppearancePrefs(context: Context, scope: CoroutineScope, firstFra
       putString("size", it.textSize.name)
       putBoolean("liquidGlass", it.liquidGlass)
       putBoolean("inbox", it.labs.inboxEnabled)
-      putBoolean("quickCompose", it.labs.quickComposeEnabled)
     },
   ) {
   val personalization by lazy { PersonalizationPrefs(context, scope, firstFrame) }

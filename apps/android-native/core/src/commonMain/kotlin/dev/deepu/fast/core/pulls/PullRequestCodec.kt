@@ -88,16 +88,18 @@ private fun JsonReader.label(): PullRequestLabel {
 private fun JsonReader.provider(): PullRequestProvider {
   var host: String? = null
   var configured = false
+  var detail: String? = null
   var projects = emptySet<ProjectId>()
   fields {
     when (it) {
       "host" -> host = id()
       "configured" -> configured = readBoolean()
+      "detail" -> detail = readStringOrNull()
       "projectIds" -> if (!readNull()) projects = items(4096) { ProjectId(id()) }.toSet()
       else -> skipValue()
     }
   }
-  return PullRequestProvider(host ?: fail("missing host"), configured, projects)
+  return PullRequestProvider(host ?: fail("missing host"), configured, projects, detail)
 }
 
 private fun JsonReader.projectError(): PullRequestError {
@@ -227,8 +229,8 @@ private fun JsonReader.entry(env: EnvironmentId, target: PullRequestRef? = null,
   var author: PullRequestActor? = null
   var requested = false
   var created = Timestamp.None
-  var additions = 0
-  var deletions = 0
+  var additions: Int? = null
+  var deletions: Int? = null
   var mergeability: String? = null
   var rebase: Boolean? = null
   var labels = emptyList<PullRequestLabel>()
@@ -286,7 +288,8 @@ private fun JsonReader.entry(env: EnvironmentId, target: PullRequestRef? = null,
   return PullRequestEntry(
     ref, summary.title ?: fail("missing title"), summary.status(this), summary.updated, url ?: fail("missing url"),
     summary.head ?: fail("missing head"), summary.base ?: fail("missing base"), author, viewer, requested, provider, projectTitle,
-    created, additions, deletions, summary.decision, summary.rollup, mergeability, rebase, labels, visibility,
+    created, additions ?: 0, deletions ?: 0, summary.decision, summary.rollup, mergeability, rebase, labels, visibility,
+    statsLoaded = additions != null && deletions != null && (details != null || additions != 0 || deletions != 0),
   )
 }
 
@@ -546,4 +549,37 @@ object PullRequestCodec {
       ThreadPullRequestLink(thread, key, source ?: fail("missing source"), url ?: fail("missing url"), linked, target, snapshot)
     }
   }
+}
+
+internal data class PullStat(val additions: Int, val deletions: Int)
+
+internal fun PullRequestCodec.stats(text: String, refs: List<PullRequestRef>): Map<PullRequestRef, PullStat> = decodePulls(text) {
+  val result = mutableMapOf<PullRequestRef, PullStat>()
+  fields { field ->
+    if (field != "stats") skipValue() else items(MAX_ROWS) {
+      var project: ProjectId? = null
+      var host: String? = null
+      var repository: String? = null
+      var number: Int? = null
+      var additions: Int? = null
+      var deletions: Int? = null
+      fields {
+        when (it) {
+          "projectId" -> project = ProjectId(id())
+          "host" -> host = optionalId()
+          "repository" -> repository = id()
+          "number" -> number = positive()
+          "additions" -> additions = readIndex()
+          "deletions" -> deletions = readIndex()
+          else -> skipValue()
+        }
+      }
+      val match = refs.singleOrNull { ref ->
+        ref.projectId == project && ref.key.number == number && ref.key.repository.equals(repository, true) &&
+          (host == null || ref.key.host.equals(host, true))
+      }
+      if (match != null) result[match] = PullStat(additions ?: fail("missing additions"), deletions ?: fail("missing deletions"))
+    }
+  }
+  result
 }

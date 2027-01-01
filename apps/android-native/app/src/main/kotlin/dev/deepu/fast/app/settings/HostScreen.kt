@@ -111,19 +111,29 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     LinkedComputers(store) { peers = false }
     return
   }
-  val resources by produceState(emptyList<String>(), core, environment, model.link) {
-    value = emptyList()
-    if (model.link == LinkStatus.Online) {
+  val initial = remember(core, environment, model.link, facts?.confirmedSession) {
+    val tools = core.tools(environment)
+    try {
+      tools.cachedResources()?.let(DetailsWords::load).orEmpty()
+    } finally {
+      tools.close()
+    }
+  }
+  val resources by androidx.compose.runtime.key(core, environment, model.link, facts?.confirmedSession) {
+    produceState(initial) {
+      if (model.link != LinkStatus.Online) return@produceState
       val tools = core.tools(environment)
       try {
-        value = (tools.resources() as? ToolResult.Ok)?.value?.let(DetailsWords::load).orEmpty()
+        (tools.resources() as? ToolResult.Ok)?.value?.let { value = DetailsWords.load(it) }
       } finally {
         tools.close()
       }
     }
   }
   val source = promptSource ?: remember(core, environment) { core.promptSuggestions(scope, environment) }
-  val setting by source.setting.collectAsStateWithLifecycle(PromptSuggestionsState.Loading)
+  val liveSetting by source.setting.collectAsStateWithLifecycle(PromptSuggestionsState.Loading)
+  val setting = if (liveSetting == PromptSuggestionsState.Loading && promptSource == null)
+    facts?.promptSuggestionsEnabled?.let { PromptSuggestionsState.ReadOnly(it) } ?: liveSetting else liveSetting
   var removing by rememberSaveable(environment) { mutableStateOf(false) }
   var adding by rememberSaveable(environment) { mutableStateOf(false) }
   var address by remember(environment) { mutableStateOf<String?>(null) }

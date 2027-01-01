@@ -55,11 +55,13 @@ class IssuesStore(
   private val transport: IssuesTransport,
   private val decode: CoroutineDispatcher = Dispatchers.Default,
 ) {
-  private val model = MutableStateFlow(IssuesState())
+  private val registry = (transport as? LiveIssues)?.registry
+  private val initial = registry?.snapshots().orEmpty().filter { it.issues.value != null }
+  private val model = MutableStateFlow(IssuesState(sources = initial.mapNotNull { it.issues.value }, hostsLoaded = initial.isNotEmpty()))
   private val freshness = RefreshWindow<EnvironmentId>()
   val state = model.asStateFlow()
   val projects = transport.projects
-  private var hosts = emptyMap<EnvironmentId, IssuesHost>()
+  private var hosts = initial.associate { it.owner.env to IssuesHost(it.owner, online = false, canWrite = false) }
   private val lists = mutableMapOf<EnvironmentId, Job>()
   private val sections = mutableMapOf<IssueSection, Job>()
   private var observer: Job? = null
@@ -172,6 +174,7 @@ class IssuesStore(
   }
 
   private fun purge(env: EnvironmentId) {
+    hosts[env]?.let { registry?.snapshots(it.owner)?.issues?.value = null }
     freshness.invalidate(env)
     stopList(env)
     if (state.value.selected?.ref?.environment == env) dismiss()
@@ -198,7 +201,9 @@ class IssuesStore(
         if (!transport.current(host.owner)) return@launch purge(env)
         if (page.errors.isEmpty()) freshness.loaded(env)
         val others = state.value.sources.filterNot { it.environment == env }
-        model.value = state.value.copy(sources = (others + IssueSource(env, page)).sortedBy { it.environment.value })
+        val source = IssueSource(env, page)
+        if (state.value.filter.listing() == IssueFilter().listing()) registry?.snapshots(host.owner)?.issues?.value = source
+        model.value = state.value.copy(sources = (others + source).sortedBy { it.environment.value })
       } catch (error: Exception) {
         val problem = error.problem()
         ensureActive()

@@ -47,13 +47,17 @@ interface ProjectAdminClient {
 
 internal class AdminFailure(val reason: String) : Exception(reason)
 
-private class LiveAdminClient(private val registry: Registry) : ProjectAdminClient {
+internal class LiveAdminClient(val registry: Registry) : ProjectAdminClient {
   private fun engine(owner: Owner) = registry.engines.find {
     it.owner == owner && it.grantLease.isCurrent && it.permissions.allows("orchestration:read")
   }
 
-  override val machines = combine(registry.environments, registry.facts) { hosts, facts ->
-    hosts.mapNotNull { host ->
+  override val machines = combine(registry.environments, registry.facts) { hosts, facts -> machines(hosts, facts) }.distinctUntilChanged()
+
+  fun machines(
+    hosts: List<dev.deepu.fast.core.runtime.EnvironmentModel> = registry.environments.value,
+    facts: Map<dev.deepu.fast.core.EnvironmentId, dev.deepu.fast.core.facts.HostFacts> = registry.facts.value,
+  ) = hosts.mapNotNull { host ->
       if (host.link == LinkStatus.NeedsPairing) return@mapNotNull null
       val owner = registry.engines.find { it.owner.env == host.id }?.owner ?: return@mapNotNull null
       val grant = engine(owner)?.permissions ?: return@mapNotNull null
@@ -71,7 +75,6 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
           ?: live?.scratchRoot?.takeIf { it.isNotBlank() } ?: live?.projects?.firstOrNull()?.workspaceRoot,
       )
     }
-  }.distinctUntilChanged()
 
   override fun cached(machine: AdminMachine) = buildList {
     engine(machine.owner)?.shell?.value?.state?.projects?.forEach {

@@ -173,6 +173,7 @@ data class HostUsage(
   val status: UsageStatus,
   val snapshot: UsageSnapshot? = null,
   val refreshing: Boolean = false,
+  val loadingHistory: Boolean = false,
 )
 
 data class CreditSource(val environment: EnvironmentId, val account: UsageAccount)

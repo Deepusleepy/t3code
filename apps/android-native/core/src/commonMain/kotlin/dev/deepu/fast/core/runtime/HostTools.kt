@@ -35,6 +35,13 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal class SavedResources(val identity: SessionIdentity, val value: HostResources) {
+  private val saved = TimeSource.Monotonic.markNow()
+  val fresh get() = saved.elapsedNow() < 30.seconds
+}
+
+internal class SavedDetails(val identity: SessionIdentity, val revision: Seq, val value: ThreadDetails)
+
 internal class UsageRead(val identity: SessionIdentity, val range: UsageRange, val snapshot: UsageSnapshot) {
   private val loaded = TimeSource.Monotonic.markNow()
   val fresh get() = loaded.elapsedNow() < 30.seconds && snapshot.status() == UsageStatus.Online
@@ -276,46 +283,40 @@ class HostTools internal constructor(
     if (!allowed()) return@bound ToolResult.Stale
     if (cached != null) progress?.send(cached, true)
     val prior = (previous ?: cached?.summary)?.takeIf { it.range == range && !it.filtered }
-    coroutineScope {
-      val history = async {
-        try {
-          val payload = buildMap {
-            put("sinceDay", range.sinceDay)
-            put("untilDay", range.untilDay)
-            put("timeZone", range.timeZone)
-            put("resolution", "day")
-            prior?.revision?.let { put("ifRevision", it) }
-          }
-          val rpc = Rpc<String, String>("server.getUsageSummary", { json, out -> out.append(json) }, JsonReader::readRaw)
-          lane.callOn(live, rpc.raw(), JsonWriter.encodeStringMap(payload), allowed).result { UsageCodec.summary(it, prior) }
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (_: Exception) {
-          ToolResult.Malformed
-        }
+    val raw = lane.callOn(live, PlainRpcs.getConfig.raw(), Unit, allowed)
+    val config = raw.result(UsageCodec::quotas)
+    if (!allowed()) return@bound ToolResult.Stale
+    if (config !is ToolResult.Ok) {
+      if (config is ToolResult.Denied) {
+        owner.usage.value = null
+        engine.cache.save(engine.owner, SnapshotKind.Usage, null)
       }
-      val config = lane.callOn(live, PlainRpcs.getConfig.raw(), Unit, allowed).result(UsageCodec::quotas)
-      if (config !is ToolResult.Ok) {
-        history.cancel()
-        if (config is ToolResult.Denied) {
-          owner.usage.value = null
-          engine.cache.save(engine.owner, SnapshotKind.Usage, null)
-        }
-        return@coroutineScope config
-      }
-      val limits = config.value
-      if (allowed()) progress?.send(limits.copy(summary = prior), false)
-      val snapshot = when (val result = history.await()) {
-        is ToolResult.Ok -> limits.copy(summary = result.value)
-        ToolResult.Unsupported -> limits
-        ToolResult.Denied -> limits.copy(historyFailed = true)
-        else -> limits.copy(summary = prior, historyFailed = true)
-      }
-      if (!allowed()) return@coroutineScope ToolResult.Stale
-      owner.usage.value = UsageRead(identity, range, snapshot)
-      engine.cache.save(engine.owner, SnapshotKind.Usage, UsageCache.encode(snapshot))
-      ToolResult.Ok(snapshot, identity)
+      return@bound config
     }
+    val snapshot = config.value.copy(summary = prior)
+    owner.usage.value = UsageRead(identity, range, snapshot)
+    engine.cache.save(engine.owner, SnapshotKind.Usage, UsageCache.encode(snapshot))
+    if (raw is Outcome.Ok) scope.launch(decode) {
+      val cache = owner.snapshots.value?.takeIf { it.session === live } ?: return@launch
+      val admin = dev.deepu.fast.core.admin.adminHost(engine, lane, live, owner.nickname.value ?: owner.label)
+      val page = dev.deepu.fast.core.admin.AdminPage.Both
+      val row = runCatching { dev.deepu.fast.core.admin.AdminCodec.config(admin, raw.value, page) }.getOrNull()
+      if (row != null && admin.canRead) cache.admin.update { it + (page to row) }
+    }
+    ToolResult.Ok(snapshot, identity)
+  }
+
+  internal suspend fun history(range: UsageRange, previous: UsageSummary?): ToolResult<UsageSummary> = bound(READ) { lane, live, allowed ->
+    val prior = previous?.takeIf { it.range == range && !it.filtered }
+    val payload = buildMap {
+      put("sinceDay", range.sinceDay)
+      put("untilDay", range.untilDay)
+      put("timeZone", range.timeZone)
+      put("resolution", "day")
+      prior?.revision?.let { put("ifRevision", it) }
+    }
+    val rpc = Rpc<String, String>("server.getUsageSummary", { json, out -> out.append(json) }, JsonReader::readRaw)
+    lane.callOn(live, rpc.raw(), JsonWriter.encodeStringMap(payload), allowed).result { UsageCodec.summary(it, prior) }
   }
 
   suspend fun config(): ToolResult<DemandConfig> = bound(READ) { lane, live, allowed ->
@@ -408,15 +409,38 @@ class HostTools internal constructor(
       lane.commandOn(live, PlainRpcs.setThreadRuntime, command, false) { allowed() && beforeSend() }.result { Seq(it.sequence) }
     }
 
-  suspend fun resources(): ToolResult<HostResources> = read(PlainRpcs.hostResources, Unit) { it.resources() }
+  fun cachedResources(): HostResources? = host?.resources?.value?.takeIf {
+    it.identity === identity && valid() && host.engine?.permissions?.allows(READ) == true
+  }?.value
 
-  suspend fun details(thread: ThreadId): ToolResult<ThreadDetails> {
+  suspend fun resources(refresh: Boolean = false): ToolResult<HostResources> {
+    val saved = host?.resources?.value
+    if (!refresh && saved != null && saved.fresh && saved.value === cachedResources()) return ToolResult.Ok(saved.value, saved.identity)
+    val result = read(PlainRpcs.hostResources, Unit) { it.resources() }
+    if (result is ToolResult.Ok) host?.resources?.value = SavedResources(result.session, result.value)
+    if (result == ToolResult.Denied || result == ToolResult.Unsupported) host?.resources?.compareAndSet(saved, null)
+    return result
+  }
+
+  suspend fun details(thread: ThreadId, refresh: Boolean = false): ToolResult<ThreadDetails> {
     val before = confirmedThread(thread)
+    val cached = host?.details?.value?.get(thread)
+    if (!refresh && before != null && cached != null && cached.identity === identity && valid() && host.engine?.permissions?.allows(READ) == true &&
+      cached.revision == before.detailsRevision && cached.value.activeProviderThreadId == before.meta.activeProviderThreadId)
+      return ToolResult.Ok(cached.value, cached.identity)
     val query = ProjectionQuery(thread, listOf(ProjectionField.ProviderThreads, ProjectionField.Plans))
     return read(PlainRpcs.threadProjection, query, matches = {
       val now = confirmedThread(thread)
       before != null && now != null && before.detailsRevision == now.detailsRevision && before.meta.activeProviderThreadId == now.meta.activeProviderThreadId
-    }) { it.details(thread) }
+    }) { it.details(thread) }.also { result ->
+      if (result == ToolResult.Denied || result == ToolResult.Unsupported) host?.details?.update {
+        if (it[thread] === cached) it - thread else it
+      }
+      if (result is ToolResult.Ok && before != null) host?.details?.update { previous ->
+        val kept = if (previous.size >= 24) previous - previous.keys.first() else previous
+        kept + (thread to SavedDetails(result.session, before.detailsRevision, result.value))
+      }
+    }
   }
 
   suspend fun checkpoints(workspace: Workspace): ToolResult<ThreadCheckpoints> {

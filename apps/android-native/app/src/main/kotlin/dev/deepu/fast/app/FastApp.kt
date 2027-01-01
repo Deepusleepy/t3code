@@ -1,6 +1,9 @@
 package dev.deepu.fast.app
 
 import dev.deepu.fast.core.runtime.connectPackageName
+import dev.deepu.fast.core.usage.usageMonitor
+import dev.deepu.fast.core.runtime.warmHostSnapshots
+import dev.deepu.fast.app.usage.usageRange
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.clearConnectSelections
 import dev.deepu.fast.core.runtime.connectSelections
@@ -19,7 +22,6 @@ import dev.deepu.fast.app.images.Pictures
 import dev.deepu.fast.app.nav.AppShortcuts
 import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.notify.AttentionNotifier
-import dev.deepu.fast.app.notify.NotificationPrefs
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.diagnostics.LocalDiagnostics
 import dev.deepu.fast.app.theme.DevicePreferences
@@ -41,7 +43,7 @@ import kotlinx.coroutines.withContext
 
 class FastApp : Application() {
   private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + reportFailure)
-  internal val notifications = MutableStateFlow<NotificationPrefs?>(null)
+  internal val notifications get() = DevicePreferences.get(this).notifications
   internal val speech by lazy { dev.deepu.fast.app.speech.SpeechPrefs(this, io) }
   internal val homePrefs by lazy { HomePrefs() }
   internal val activeThread = MutableStateFlow<ThreadRef?>(null)
@@ -72,7 +74,7 @@ class FastApp : Application() {
     private set
 
   val pairings: Pairings by lazy(LazyThreadSafetyMode.NONE) {
-    Pairings(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+    Pairings(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + reportFailure))
   }
 
   val shares: Shares by lazy(LazyThreadSafetyMode.NONE) {
@@ -126,10 +128,11 @@ class FastApp : Application() {
     io.launch { homePrefs.observe(this@FastApp) }
     io.launch {
       firstFrame.await()
+      core.usageMonitor(usageRange())
+      core.warmHostSnapshots()
       AppShortcuts.start(this@FastApp)
-      val prefs = NotificationPrefs(applicationContext)
-      notifications.value = prefs
       WidgetSnapshotStore.observeIfPinned(this@FastApp)
+      val prefs = notifications.first { it != null } ?: return@launch
       AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.mode)
     }
     if (BuildConfig.DEFAULT_CLIENT == "real") {

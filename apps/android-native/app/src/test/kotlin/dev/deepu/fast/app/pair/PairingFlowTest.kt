@@ -448,6 +448,7 @@ class PairingFlowTest {
   }
 
   private fun pasteAndPair(to: FakeWorld = world) {
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().size == 1 }
     compose.onNode(hasContentDescription("Address")).performScrollTo().performTextInput(to.pairingLink)
     compose.onNode(hasContentDescription("Address")).assertTextEquals(to.origin)
     compose.onNode(hasContentDescription("Code")).assertTextEquals("•".repeat(FakeWorld.CODE.length))

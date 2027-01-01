@@ -198,7 +198,7 @@ class ThreadListPresenterTest {
   }
 
   @Test
-  fun delegatedWireReferenceHidesTheChildOnlyWhileItsParentIsPresent() {
+  fun delegatedWireReferenceKeepsTheChildOutOfChatsAfterArchival() {
     val state = fromWire { id, thread ->
       if (id != "t2") thread else JsonObject(thread + ("delegatedFrom" to JsonObject(mapOf(
         "threadId" to JsonPrimitive("t1"), "environmentId" to JsonPrimitive(env.value), "title" to JsonPrimitive("Parent"),
@@ -210,7 +210,7 @@ class ThreadListPresenterTest {
     val presenter = presenter()
     assertFalse(presenter.present(state, emptyList(), now).any { it.ref.threadId.value == "t2" })
     val archived = state.with("t1") { it.copy(archivedAt = Timestamp(now)) }
-    assertEquals(RowStatus.Approval, presenter.present(archived, emptyList(), now).row("t2").status)
+    assertFalse(presenter.present(archived, emptyList(), now).any { it.ref.threadId.value == "t2" })
     assertFalse(presenter.present(state, emptyList(), now).any { it.ref.threadId.value == "t2" })
   }
 

@@ -41,7 +41,7 @@ internal class IssueFailure(val problem: IssueProblem) : Exception()
 fun T3Core.issuesTransport(): IssuesTransport = LiveIssues(runtime as Registry)
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private class LiveIssues(private val registry: Registry) : IssuesTransport {
+internal class LiveIssues(val registry: Registry) : IssuesTransport {
   private fun engine(owner: Owner) = registry.engines.firstOrNull { it.owner == owner && it.grantLease.isCurrent }
 
   override val hosts = registry.environments.flatMapLatest { environments ->

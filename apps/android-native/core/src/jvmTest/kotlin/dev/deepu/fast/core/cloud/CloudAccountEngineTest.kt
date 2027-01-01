@@ -165,6 +165,32 @@ private fun HttpRequest.verifyProof(expectedHash: String? = null): String {
 }
 
 class ClerkClientTest {
+  @Test fun processDeathRestoresOnlyThePendingFactorUntilExpiry() = runTest {
+    val f = Fixture()
+    val client = ok("""{"response":{"id":"client","sessions":[]}}""", "native")
+    f.enqueue(client, ok(started), ok(started), client, ok(started), ok(complete))
+    f.engine.begin("test@example.org")
+    f.engine.prepareEmail()
+    val fresh = f.engine()
+    assertNull(fresh.restore())
+    assertEquals("test@example.org", fresh.pendingSignIn?.email)
+    assertTrue(fresh.pendingSignIn!!.prepared)
+    fresh.prepareEmail()
+    assertEquals("email_id", f.calls.last().params()["email_address_id"])
+    assertEquals(CloudAccount("user", "sid"), fresh.verify("email_code", "123456"))
+    assertNull(f.vault.read(CredentialRef("connect.clerk.pending")))
+    assertEquals("native", f.vault.read(nativeRef))
+    val next = f.engine()
+    f.enqueue(client, ok(started), client)
+    next.begin("test@example.org")
+    f.now += 600_000
+    val expired = f.engine()
+    assertNull(expired.restore())
+    assertNull(expired.pendingSignIn)
+    assertNull(f.vault.read(nativeRef))
+    assertNull(f.vault.read(CredentialRef("connect.clerk.pending")))
+  }
+
   @Test fun expiredNativeClientStartsFreshAndUsesTheInstalledPackage() = runTest {
     val f = Fixture()
     f.vault.write(nativeRef, "expired")
@@ -628,7 +654,7 @@ class CloudAccountEngineTest {
     val failure = assertFailsWith<CloudFailure> { f.engine.prepareEmail() }
     assertEquals("rate_limited", failure.code)
     assertEquals("15", failure.retryAfter)
-    assertEquals("after", f.vault.secrets.values.single())
+    assertEquals("after", f.vault.read(nativeRef))
     assertEquals(3, f.calls.size)
   }
 

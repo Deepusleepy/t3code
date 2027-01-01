@@ -2705,6 +2705,14 @@ internal data class HostSettings(
   val defaultThreadEnvMode: String? = null,
   val newWorktreesStartFromOrigin: Boolean? = null,
   val projectSettingsOverrides: Map<String, ProjectOverrides> = emptyMap(),
+  val threadGroupsEnabled: Boolean? = null,
+  val deleteOldToolCalls: Boolean? = null,
+  val backgroundCompactionEnabled: Boolean? = null,
+  val promptSuggestionsEnabled: Boolean? = null,
+  val sidebarAutoSettleOnMerge: Boolean? = null,
+  val sidebarAutoSettleKeepPullRequests: Boolean? = null,
+  val sidebarAutoSettleAfterDays: String? = null,
+  val fallbackModelSelection: ModelPick? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -2715,6 +2723,14 @@ internal data class HostSettings(
     if (defaultThreadEnvMode != null) { out.key("defaultThreadEnvMode"); JsonWriter.quote(out, defaultThreadEnvMode) }
     if (newWorktreesStartFromOrigin != null) { out.key("newWorktreesStartFromOrigin"); out.append(newWorktreesStartFromOrigin) }
     if (projectSettingsOverrides.isNotEmpty()) { out.key("projectSettingsOverrides"); out.writeMap(projectSettingsOverrides) { it.write(out) } }
+    if (threadGroupsEnabled != null) { out.key("threadGroupsEnabled"); out.append(threadGroupsEnabled) }
+    if (deleteOldToolCalls != null) { out.key("deleteOldToolCalls"); out.append(deleteOldToolCalls) }
+    if (backgroundCompactionEnabled != null) { out.key("backgroundCompactionEnabled"); out.append(backgroundCompactionEnabled) }
+    if (promptSuggestionsEnabled != null) { out.key("promptSuggestionsEnabled"); out.append(promptSuggestionsEnabled) }
+    if (sidebarAutoSettleOnMerge != null) { out.key("sidebarAutoSettleOnMerge"); out.append(sidebarAutoSettleOnMerge) }
+    if (sidebarAutoSettleKeepPullRequests != null) { out.key("sidebarAutoSettleKeepPullRequests"); out.append(sidebarAutoSettleKeepPullRequests) }
+    if (sidebarAutoSettleAfterDays != null) { out.key("sidebarAutoSettleAfterDays"); out.append(sidebarAutoSettleAfterDays) }
+    if (fallbackModelSelection != null) { out.key("fallbackModelSelection"); fallbackModelSelection.write(out) }
     out.append('}')
   }
 
@@ -2727,6 +2743,14 @@ internal data class HostSettings(
       var defaultThreadEnvMode: String? = null
       var newWorktreesStartFromOrigin: Boolean? = null
       var projectSettingsOverrides: Map<String, ProjectOverrides> = emptyMap()
+      var threadGroupsEnabled: Boolean? = null
+      var deleteOldToolCalls: Boolean? = null
+      var backgroundCompactionEnabled: Boolean? = null
+      var promptSuggestionsEnabled: Boolean? = null
+      var sidebarAutoSettleOnMerge: Boolean? = null
+      var sidebarAutoSettleKeepPullRequests: Boolean? = null
+      var sidebarAutoSettleAfterDays: String? = null
+      var fallbackModelSelection: ModelPick? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> projectSettingsFolded = if (r.readNull()) null else r.readBoolean()
@@ -2736,6 +2760,14 @@ internal data class HostSettings(
           4 -> defaultThreadEnvMode = if (r.readNull()) null else r.readString()
           5 -> newWorktreesStartFromOrigin = if (r.readNull()) null else r.readBoolean()
           6 -> projectSettingsOverrides = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectOverrides.read(r)) else r.skipValue() }
+          7 -> threadGroupsEnabled = if (r.readNull()) null else r.readBoolean()
+          8 -> deleteOldToolCalls = if (r.readNull()) null else r.readBoolean()
+          9 -> backgroundCompactionEnabled = if (r.readNull()) null else r.readBoolean()
+          10 -> promptSuggestionsEnabled = if (r.readNull()) null else r.readBoolean()
+          11 -> sidebarAutoSettleOnMerge = if (r.readNull()) null else r.readBoolean()
+          12 -> sidebarAutoSettleKeepPullRequests = if (r.readNull()) null else r.readBoolean()
+          13 -> sidebarAutoSettleAfterDays = r.readRaw()
+          14 -> fallbackModelSelection = if (r.readNull()) null else ModelPick.read(r)
           else -> r.skipValue()
         }
       }
@@ -2747,6 +2779,14 @@ internal data class HostSettings(
         defaultThreadEnvMode = defaultThreadEnvMode,
         newWorktreesStartFromOrigin = newWorktreesStartFromOrigin,
         projectSettingsOverrides = projectSettingsOverrides,
+        threadGroupsEnabled = threadGroupsEnabled,
+        deleteOldToolCalls = deleteOldToolCalls,
+        backgroundCompactionEnabled = backgroundCompactionEnabled,
+        promptSuggestionsEnabled = promptSuggestionsEnabled,
+        sidebarAutoSettleOnMerge = sidebarAutoSettleOnMerge,
+        sidebarAutoSettleKeepPullRequests = sidebarAutoSettleKeepPullRequests,
+        sidebarAutoSettleAfterDays = sidebarAutoSettleAfterDays,
+        fallbackModelSelection = fallbackModelSelection,
       )
     }
   }
@@ -2760,6 +2800,14 @@ internal data class HostSettings(
       key("defaultThreadEnvMode")
       key("newWorktreesStartFromOrigin")
       key("projectSettingsOverrides")
+      key("threadGroupsEnabled")
+      key("deleteOldToolCalls")
+      key("backgroundCompactionEnabled")
+      key("promptSuggestionsEnabled")
+      key("sidebarAutoSettleOnMerge")
+      key("sidebarAutoSettleKeepPullRequests")
+      key("sidebarAutoSettleAfterDays")
+      key("fallbackModelSelection")
     }
   }
 }

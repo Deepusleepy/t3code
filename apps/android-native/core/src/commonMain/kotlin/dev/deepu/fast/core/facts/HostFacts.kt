@@ -3,6 +3,11 @@ package dev.deepu.fast.core.facts
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.engine.ProviderCheckStamp
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.projects.WorkspaceDefaults
+import dev.deepu.fast.core.projects.PermissionMode
+import dev.deepu.fast.core.projects.WorkspaceMode
+import dev.deepu.fast.core.lane.wire.ModelPick
+import dev.deepu.fast.core.lane.wire.HostSettings
 import dev.deepu.fast.core.domain.ModelOption
 import dev.deepu.fast.core.domain.ModelSelection
 import dev.deepu.fast.core.domain.decodeOptions
@@ -43,6 +48,11 @@ data class HostFacts(
   val projectSettingsFolded: Boolean = false,
   val favorites: List<ModelFavorite>? = null,
   val providerChecks: Map<String, ProviderCheckStamp> = emptyMap(),
+  val threadGroupsEnabled: Boolean? = null,
+  val deleteOldToolCalls: Boolean? = null,
+  val backgroundCompactionEnabled: Boolean? = null,
+  val promptSuggestionsEnabled: Boolean? = null,
+  val workspaceDefaults: WorkspaceDefaults? = null,
 )
 
 /**
@@ -167,7 +177,29 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
     live = live,
     confirmedSession = session,
     projectSettingsFolded = settings.projectSettingsFolded == true,
+    threadGroupsEnabled = settings.threadGroupsEnabled,
+    deleteOldToolCalls = settings.deleteOldToolCalls,
+    backgroundCompactionEnabled = settings.backgroundCompactionEnabled?.takeIf {
+      providers.any { it.enabled && it.driver in setOf("codex", "claudeAgent", "claude", "pi", "opencode") }
+    },
+    promptSuggestionsEnabled = settings.promptSuggestionsEnabled,
+    workspaceDefaults = settings.workspaceDefaults(),
     favorites = settings.favorites?.let(::readFavorites),
+  )
+}
+
+private fun HostSettings.workspaceDefaults(): WorkspaceDefaults? {
+  fun ModelPick.selection() = ModelSelection(instanceId ?: provider, model, decodeOptions(options))
+  val days = when (sidebarAutoSettleAfterDays) {
+    "null" -> null
+    null -> 7
+    else -> sidebarAutoSettleAfterDays.toIntOrNull()?.takeIf { it in 1..90 } ?: return null
+  }
+  return WorkspaceDefaults(
+    defaultModelSelection?.selection(), fallbackModelSelection?.selection(),
+    defaultThreadEnvMode?.let { mode -> WorkspaceMode.entries.find { it.wire == mode } ?: return null },
+    defaultRuntimeMode?.let { mode -> PermissionMode.entries.find { it.wire == mode.wire } ?: return null } ?: PermissionMode.Full,
+    sidebarAutoSettleOnMerge ?: true, days, sidebarAutoSettleKeepPullRequests ?: false,
   )
 }
 

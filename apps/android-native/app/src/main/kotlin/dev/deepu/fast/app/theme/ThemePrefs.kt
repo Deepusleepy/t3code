@@ -1,6 +1,9 @@
 package dev.deepu.fast.app.theme
 
 import android.app.UiModeManager
+import dev.deepu.fast.app.notify.NotificationPrefs
+import dev.deepu.fast.app.reportFailure
+import kotlinx.coroutines.CancellationException
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
@@ -18,6 +21,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private inline fun <T> preferenceOrNull(read: () -> T): T? = try {
+  read()
+} catch (cancelled: CancellationException) {
+  throw cancelled
+} catch (failure: Exception) {
+  android.util.Log.w("Preferences", "Device preferences unavailable", failure)
+  null
+}
+
 internal open class DevicePrefs<T>(
   context: Context,
   file: String,
@@ -30,13 +42,15 @@ internal open class DevicePrefs<T>(
   private val io = Dispatchers.IO.limitedParallelism(1)
   private val current = MutableStateFlow(default)
   private var pending: MutableList<(T) -> T>? = mutableListOf()
-  private lateinit var storage: SharedPreferences
+  private var storage: SharedPreferences? = null
   val state = current.asStateFlow()
 
   val restoration = scope.launch(io) {
     firstFrame?.await()
-    storage = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
-    val saved = read(storage.all)
+    val saved = preferenceOrNull {
+      val prefs = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
+      read(prefs.all).also { storage = prefs }
+    } ?: default
     synchronized(this@DevicePrefs) {
       val changes = checkNotNull(pending)
       pending = null
@@ -55,7 +69,7 @@ internal open class DevicePrefs<T>(
   private fun save() {
     val value = current.value
     scope.launch(io) {
-      if (value == current.value) storage.edit().apply { write(value) }.commit()
+      if (value == current.value) preferenceOrNull { storage?.edit()?.apply { write(value) }?.commit() }
     }
   }
 }
@@ -63,22 +77,26 @@ internal open class DevicePrefs<T>(
 internal fun Map<String, *>.defaultOn(key: String) = !containsKey(key) || this[key] == true
 
 internal class DevicePreferences private constructor(private val app: Context) {
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + reportFailure)
   private val firstFrame = (app as? FastApp)?.firstFrame
+  val notifications = MutableStateFlow<NotificationPrefs?>(null)
   val tabs by lazy { TabLayoutPrefs() }
   val appearance = AppearancePrefs(app, scope, firstFrame)
   val experiments by lazy { ExperimentalPrefs(app, scope, firstFrame) }
 
   init {
+    scope.launch { notifications.value = preferenceOrNull { NotificationPrefs(app) } }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) scope.launch {
       appearance.restoration.join()
-      val manager = app.getSystemService(UiModeManager::class.java) ?: return@launch
+      val manager = preferenceOrNull { app.getSystemService(UiModeManager::class.java) } ?: return@launch
       appearance.state.map { it.mode }.distinctUntilChanged().collect { mode ->
-        manager.setApplicationNightMode(when (mode) {
-          ThemeMode.Dark -> UiModeManager.MODE_NIGHT_YES
-          ThemeMode.Light -> UiModeManager.MODE_NIGHT_NO
-          ThemeMode.System -> UiModeManager.MODE_NIGHT_AUTO
-        })
+        preferenceOrNull {
+          manager.setApplicationNightMode(when (mode) {
+            ThemeMode.Dark -> UiModeManager.MODE_NIGHT_YES
+            ThemeMode.Light -> UiModeManager.MODE_NIGHT_NO
+            ThemeMode.System -> UiModeManager.MODE_NIGHT_AUTO
+          })
+        }
       }
     }
   }

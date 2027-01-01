@@ -99,7 +99,7 @@ fun UsageScreen(
       }
     }
   }
-  UsageContent(hosts, hostLabels, modifier, bottom, busy = busy, result = result,
+  UsageContent(hosts, hostLabels, modifier, bottom, monitor = monitor, busy = busy, result = result,
     onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, limitsList = limitsList, submit = ::submit)
 }
 
@@ -110,6 +110,7 @@ internal fun UsageContent(
   modifier: Modifier = Modifier,
   bottom: Dp = 0.dp,
   initial: Metric = Metric.Limits,
+  monitor: UsageMonitor? = null,
   busy: Boolean = false,
   result: String? = null,
   actions: Set<EnvironmentId> = emptySet(),
@@ -135,8 +136,19 @@ internal fun UsageContent(
   }
   val filter = hostLabels.keys.find { it.value == selected }
   val hosts = remember(allHosts, filter) { allHosts.filter { filter == null || it.environment == filter } }
-  val usage = remember(hosts, days) { usageForDays(hosts, days) }
-  val refreshing = hosts.any { it.refreshing }
+  val limits = metric == Metric.Limits
+  val usage = remember(hosts, days, limits) {
+    if (limits) UsageAggregator.aggregate(hosts.map { host ->
+      val snapshot = host.snapshot
+      if (snapshot?.summary == null) host else host.copy(snapshot = snapshot.copy(summary = null))
+    }) else usageForDays(hosts.map { it.forHistory() }, days)
+  }
+  LaunchedEffect(monitor, metric, lifecycle) {
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      monitor?.setHistoryVisible(metric != Metric.Limits)
+    }
+  }
+  val refreshing = hosts.any { if (metric == Metric.Limits) it.refreshing else it.loadingHistory }
   val notices = remember(hosts, hostLabels) {
     hosts.mapNotNull { host ->
       val id = host.environment
@@ -161,7 +173,6 @@ internal fun UsageContent(
   val canvas = FastSurface.Usage.canvas(theme.colors.isDark)
   val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
   val boundary = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + FastGeometry.rootHeader
-  val limits = metric == Metric.Limits
   val controls = boundary + if (limits) 48.dp else 96.dp
   Box(modifier.fillMaxSize().background(canvas)) {
     CompositionLocalProvider(LocalWorkspaces provides workspaces) {

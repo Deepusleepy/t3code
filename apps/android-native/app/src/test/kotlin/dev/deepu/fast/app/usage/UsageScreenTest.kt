@@ -65,7 +65,7 @@ class UsageScreenTest {
   }
 
   @Test
-  fun visibleUsageKeepsFetchingThroughPauseAndStopsOnStopHideOrRemoval() {
+  fun limitsSurvivePauseTabChangesAndScreenRemoval() {
     rig.pair()
     val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
     owner.lifecycle.currentState = Lifecycle.State.STARTED
@@ -108,22 +108,22 @@ class UsageScreenTest {
       owner.lifecycle.currentState = Lifecycle.State.CREATED
     }
     compose.runOnIdle {
-      assertEquals(1, cancelled)
+      assertEquals(0, cancelled)
       owner.lifecycle.currentState = Lifecycle.State.STARTED
     }
     compose.runOnIdle {
-      assertEquals(3, requests)
+      assertEquals(2, requests)
       shown.value = false
     }
     compose.runOnIdle {
-      assertEquals(2, cancelled)
+      assertEquals(0, cancelled)
       shown.value = true
     }
     compose.runOnIdle {
-      assertEquals(4, requests)
+      assertEquals(2, requests)
       mounted.value = false
     }
-    compose.runOnIdle { assertEquals(3, cancelled) }
+    compose.runOnIdle { assertEquals(0, cancelled) }
   }
 
   @Test
@@ -410,7 +410,7 @@ class UsageScreenTest {
     show(listOf(laptop, desktop)) {
       if (it == laptop) snapshot(summary = summary) else snapshot(account)
     }
-    compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertDoesNotExist()
     compose.onNodeWithText("Usage access · Codex").assertIsDisplayed()
     compose.onNodeWithText("$0.00 estimated cost").assertDoesNotExist()
     compose.onNodeWithText("18.75% left").assertIsDisplayed()

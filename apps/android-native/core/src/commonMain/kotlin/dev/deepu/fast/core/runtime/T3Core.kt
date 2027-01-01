@@ -348,7 +348,7 @@ fun T3Core(platform: CorePlatform): T3Core = Registry(platform)
 
 
 
-suspend fun T3Core.connectSelections() = (runtime as Registry).withUser { it.connectSelections() }
+suspend fun T3Core.connectSelections() = (runtime as Registry).selections()
 
 suspend fun T3Core.removeConnectSelections(stale: Map<String, Long>) = (runtime as Registry).withUser { it.removeConnectSelections(stale) }
 

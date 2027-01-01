@@ -194,6 +194,21 @@ class ConnectScreenTest {
     assertTrue(!controller.restored)
   }
 
+  @Test fun recreatedClientResumesTheMaskedCodeFieldWithoutSendingAnotherCode() {
+    runBlocking(Dispatchers.IO) {
+      val prior = newEngine()
+      prior.begin("alex@example.org")
+      prior.prepareEmail()
+    }
+    compose.setContent { FastThemeProvider(false) { ConnectScreen(controller) {} } }
+    await("Email code")
+    assertEquals("alex@example.org", controller.login?.email)
+    assertEquals(1, http.calls.count { "prepare_first" in it.url })
+    assertEquals(0, compose.activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    submit("Email code", "001234")
+    await("Desktop")
+  }
+
   @Test fun signedOutRestoreIsLocalAndResendRequiresATap() {
     show()
     assertTrue(http.calls.isEmpty())

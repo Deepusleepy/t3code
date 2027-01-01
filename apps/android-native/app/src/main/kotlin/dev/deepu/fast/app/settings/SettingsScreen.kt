@@ -81,7 +81,7 @@ internal fun SettingsScreen(
   onReset: suspend () -> Unit = core::reset,
 ) {
   val preferences = DevicePreferences.get(LocalContext.current).appearance
-  val notifications = notificationPrefs ?: if (loadingPreferences) null else loadPreferences(::NotificationPrefs)
+  val notifications = notificationPrefs ?: DevicePreferences.get(LocalContext.current).notifications.collectAsStateWithLifecycle().value
   val appearance = preferences.state.collectAsStateWithLifecycle().value
   var page by (tabPage ?: rememberSaveable {
     mutableStateOf<Setting?>(when (initialPage) {
@@ -101,7 +101,7 @@ internal fun SettingsScreen(
   val current = page
   if (current == null) {
     index.SaveableStateProvider("index") {
-      SettingsIndex(tabs.layout, appearance.mode.label, environments.size, notifications != null, onBack,
+      SettingsIndex(tabs.layout, appearance.mode.label, environments.size, true, onBack,
         (LocalContext.current.applicationContext as? FastApp)?.connect?.signedInAs != null,
         pushed = tabPage == null) { row ->
         when (row) {
@@ -228,14 +228,6 @@ private fun Widgets() {
       FastButton("Add widget", ButtonTone.Primary, { manager.requestPinAppWidget(provider, null, null) })
     } else Txt("Touch and hold your Home Screen, then choose Widgets → Fast.", Fast.type.footnote, Fast.colors.foregroundMuted)
   }
-}
-
-@Composable
-private fun <T : Any> loadPreferences(create: (Context) -> T): T? {
-  val app = LocalContext.current.applicationContext
-  return produceState<T?>(null, app) {
-    value = withContext(Dispatchers.IO) { create(app) }
-  }.value
 }
 
 private enum class NotificationAccess { Allowed, Requestable, Blocked }

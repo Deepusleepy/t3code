@@ -257,7 +257,7 @@ class HomeGroupingTest {
     app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().isEmpty() }
     compose.onNodeWithText("Waiting on you").assertDoesNotExist()
     compose.onNodeWithContentDescription("Chats").assertIsSelected()
-    app.waitFor("Recent")
+    compose.onNodeWithText("Recent").assertDoesNotExist()
     compose.onNodeWithText("Needs you").assertDoesNotExist()
     assertEquals(1, app.core.threads.value.badge)
   }
@@ -387,7 +387,7 @@ class HomeGroupingTest {
     app.show(core = core)
     app.waitFor("Release")
     compose.onNodeWithText("Needs you").assertDoesNotExist()
-    for (title in listOf("Pinned", "Recent", "In progress")) compose.onNodeWithText(title).assertExists()
+    for (title in listOf("Pinned", "In progress")) compose.onNodeWithText(title).assertExists()
     compose.onAllNodesWithText("Fix scroll jump").assertCountEquals(1)
     compose.onNodeWithText("Release").performClick()
     compose.onNodeWithText("Retry failed sends").assertDoesNotExist()

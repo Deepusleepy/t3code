@@ -95,6 +95,9 @@ internal class ConnectController(
 
   private var startup: Startup? = null
   private var clearSelections: suspend () -> Unit = {}
+  var resumedChallenge by mutableStateOf(false)
+    private set
+  private var expiry: Job? = null
   private var work: Job? = null
   private var statuses = emptyMap<EnvironmentId, Job>()
   private var limit: Job? = null
@@ -203,6 +206,10 @@ internal class ConnectController(
         throw failure
       }
       if (account == null) {
+        engine.pendingSignIn?.let { pending ->
+          advance(pending.challenge, Login(pending.email), pending.prepared)
+          resumedChallenge = true
+        }
         finishStartup()
         restored = true
       } else {
@@ -213,12 +220,16 @@ internal class ConnectController(
 
   fun editEmail() {
     if (busy || signingOut) return
+    if (engine.pendingSignIn != null) dismissLogin()
+    resumedChallenge = false
     login = Login()
     message = null
   }
 
   fun dismissLogin() {
     if (login == null) return
+    expiry?.cancel()
+    resumedChallenge = false
     login = null
     message = null
     dismissing = true
@@ -277,12 +288,21 @@ internal class ConnectController(
         val choices = Factor.entries.filter { it.strategy in result.strategies }
         val selected = if (prepared && Factor.Email in choices) Factor.Email else choices.firstOrNull { it != Factor.Email }
         login = Login(form.email, choices, selected, if (prepared) form.deliveries + 1 else 0)
+        expiry?.cancel()
+        engine.pendingSignIn?.let { pending ->
+          expiry = scope.launch {
+            delay(pending.timestamp + 600_000L - nowMs())
+            if (engine.pendingSignIn == pending && !pending.live(nowMs())) dismissLogin()
+          }
+        }
         if (choices.isEmpty()) message = ConnectWords.unsupported
       }
     }
   }
 
   private suspend fun signedIn(account: CloudAccount, email: String? = null) {
+    expiry?.cancel()
+    resumedChallenge = false
     login = null
     signedInAs = display.email(account) ?: email ?: account.userId
     restored = true

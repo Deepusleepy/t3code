@@ -69,7 +69,7 @@ class UsageMonitorTest {
     assertEquals(snapshot, monitor.hosts.value.single().snapshot)
   }
 
-  @Test fun leavingBackgroundingForgettingAndClosingCancelOnlyDemandedWork() = runTest {
+  @Test fun leavingKeepsLimitsButBackgroundingForgettingAndClosingCancelWork() = runTest {
     val live = mutableSetOf<EnvironmentId>()
     val monitor = UsageMonitor(this) { env, _ ->
       live.add(env)
@@ -85,7 +85,7 @@ class UsageMonitorTest {
     assertEquals(setOf(mac, msi), live)
     monitor.setVisible(false)
     runCurrent()
-    assertTrue(live.isEmpty())
+    assertEquals(setOf(mac, msi), live)
     monitor.setVisible(true)
     runCurrent()
     monitor.setForeground(false)
