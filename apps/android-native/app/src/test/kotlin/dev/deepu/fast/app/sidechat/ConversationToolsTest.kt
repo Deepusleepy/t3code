@@ -279,15 +279,15 @@ class ConversationToolsTest {
           { sent.add(it); sent.size == 2 }, { fail() }, { ref, question -> started = ref to question })
       }
     }
-    compose.onNodeWithContentDescription("Side question").performTextInput("Why?")
-    compose.onNodeWithText("Start side chat").performClick()
+    compose.onNodeWithContentDescription("Side question").assertIsFocused().performTextInput("Why?")
+    compose.onNodeWithContentDescription("Start side chat").performClick()
     compose.onNodeWithText("Couldn’t confirm the fork. Try again.").assertExists()
     assertNull(started)
     compose.runOnIdle { available = false }
-    compose.onNodeWithText("Start side chat").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Start side chat").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Side question").assertTextEquals("Why?")
     compose.runOnIdle { available = true }
-    compose.onNodeWithText("Start side chat").performClick()
+    compose.onNodeWithContentDescription("Start side chat").performClick()
     compose.waitForIdle()
     assertSame(sent.first(), sent.last())
     assertEquals(ThreadRef(parent.environmentId, sent.first().target) to "Why?", started)
@@ -367,9 +367,9 @@ class ConversationToolsTest {
         else ForkThreadSheet(ForkPoint.Reply(run), reply.text, {}) { chosen = it }
       }
     }
-    compose.onNodeWithText("Start side chat").assertIsNotEnabled()
-    compose.onNodeWithContentDescription("Side question").performTextInput("Why?")
-    compose.onNodeWithText("Start side chat").performClick()
+    compose.onNodeWithContentDescription("Start side chat").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Side question").assertIsFocused().performTextInput("Why?")
+    compose.onNodeWithContentDescription("Start side chat").performClick()
     compose.onNode(hasText("Fork thread") and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
     assertEquals("Why?", question)
     assertEquals(ForkPoint.Reply(run), chosen)
@@ -457,7 +457,7 @@ class ConversationToolsTest {
           "fork" -> "Fork thread"
           else -> "Resume at reset"
         }
-        compose.onNode(hasText(label) and hasClickAction()).assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        compose.onNode((if (name == "side") hasContentDescription(label) else hasText(label)) and hasClickAction()).assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         if (name == "secret") {
           compose.onNodeWithContentDescription("Access token").performSemanticsAction(SemanticsActions.SetText) {
             it(AnnotatedString("example"))

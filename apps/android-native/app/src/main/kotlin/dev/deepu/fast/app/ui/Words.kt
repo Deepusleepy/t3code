@@ -163,12 +163,12 @@ object Words {
 
   private fun oneDecimal(tenths: Long): String = if (tenths % 10 == 0L) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}"
 
-  fun runFold(row: RunFoldRow, nowEpochMs: Long): String {
+  fun runFold(row: RunFoldRow): String {
     val start = row.startedAtEpochMs
-    val end = if (row.kind == FoldKind.Working) nowEpochMs else row.endedAtEpochMs
+    val end = row.endedAtEpochMs
     val duration = if (start != null && end != null) duration(end - start) else null
     return when (row.kind) {
-      FoldKind.Working -> if (duration != null) "Working for $duration" else "Working"
+      FoldKind.Working -> "Activity"
       FoldKind.Worked -> if (duration != null) "Worked for $duration" else "Worked"
       FoldKind.Stopped -> if (duration != null) "You stopped after $duration" else "You stopped this response"
       FoldKind.Continued -> if (duration != null) "Continued for $duration" else "Continued"

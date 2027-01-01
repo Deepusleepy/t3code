@@ -2,6 +2,8 @@ package dev.deepu.fast.app.ui
 
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -31,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +66,12 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 
+private val chromeEnter = CubicBezierEasing(.2f, .8f, .2f, 1f)
+private val chromeExit = CubicBezierEasing(.3f, 0f, .8f, .15f)
+
+internal fun <T> chromeTween(ms: Int, exiting: Boolean = false) =
+  tween<T>(ms, easing = if (exiting) chromeExit else chromeEnter)
+
 private class MenuPosition : PopupPositionProvider {
   var pivot by mutableStateOf(TransformOrigin.Center)
 
@@ -83,6 +92,7 @@ fun FastMenu(
   expanded: Boolean,
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
+  fixedWidth: Dp? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   if (!expanded) return
@@ -110,7 +120,7 @@ fun FastMenu(
             scaleY = scaleX
             transformOrigin = position.pivot
           }.glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(shape)
-            .widthIn(min = 192.dp, max = 320.dp).width(IntrinsicSize.Max)
+            .then(if (fixedWidth == null) Modifier.widthIn(min = 192.dp, max = 320.dp).width(IntrinsicSize.Max) else Modifier.width(fixedWidth))
             .verticalScroll(rememberScrollState()).padding(6.dp),
           content = content,
         )
@@ -181,21 +191,34 @@ internal fun AnchoredMenu(
   width: Dp,
   triggerEnd: Dp,
   onDismiss: () -> Unit,
+  anchorBottom: Dp? = null,
+  open: Boolean = true,
+  onClosed: () -> Unit = {},
   content: @Composable ColumnScope.() -> Unit,
 ) {
   BackHandler(onBack = onDismiss)
+  val thread = anchorBottom != null
+  val inset = if (thread) 12.dp else 16.dp
+  val radius = if (thread) 28.dp else G.menuOuter
+  val closed by rememberUpdatedState(onClosed)
   Box(Modifier.fillMaxSize().modalBarrier(onDismiss).navigationBarsPadding().imePadding()
-    .padding(top = appBarTop() + 58.dp, end = 16.dp, start = 16.dp, bottom = 12.dp)) {
+    .padding(top = anchorBottom?.plus(6.dp) ?: (appBarTop() + 58.dp), end = inset, start = inset, bottom = 12.dp)) {
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.LIST)) }
+    LaunchedEffect(open) {
+      if (!thread) progress.animateTo(1f, FastMotion.spec(FastMotion.LIST))
+      else {
+        progress.animateTo(if (open) 1f else 0f, chromeTween(if (open) 150 else 110, exiting = !open))
+        if (!open) closed()
+      }
+    }
     Column(
       Modifier.align(Alignment.TopEnd).width(width).graphicsLayer {
         transformOrigin = TransformOrigin(1f - (triggerEnd.toPx() / size.width).coerceIn(0f, 1f), 0f)
-        scaleX = 0.95f + 0.05f * progress.value
+        scaleX = if (thread) .96f + .04f * progress.value else .95f + .05f * progress.value
         scaleY = scaleX
         alpha = progress.value.coerceIn(0f, 1f)
-        translationY = -7.dp.toPx() * (1f - progress.value)
-      }.glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(PanelShape(G.menuOuter))
+        translationY = -(if (thread) 4.dp else 7.dp).toPx() * (1f - progress.value)
+      }.glassSurface(GlassStyle.Panel, radius).clipMenu(PanelShape(radius))
         .semantics { dialog(); dismiss { onDismiss(); true } }
         .modalBarrier().verticalScroll(rememberScrollState()).padding(6.dp),
       content = content,

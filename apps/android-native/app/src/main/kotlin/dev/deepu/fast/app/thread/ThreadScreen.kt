@@ -12,7 +12,14 @@ import dev.deepu.fast.core.present.AssistantMessageRow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.graphics.graphicsLayer
-import dev.deepu.fast.app.design.FastMotion
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.ui.platform.LocalDensity
+import dev.deepu.fast.app.ui.chromeTween
+import dev.deepu.fast.app.ui.AnchoredMenu
+import dev.deepu.fast.app.ui.copyToClipboard
+import dev.deepu.fast.app.actions.ThreadChoicesMenu
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.ui.Format
@@ -27,7 +34,6 @@ import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.PanelShape
-import dev.deepu.fast.app.glass.HeaderGuard
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.glass.glassSurface
 import androidx.compose.foundation.background
@@ -131,7 +137,7 @@ import dev.deepu.fast.app.ui.QueueActions
 import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.QueuedRewrite
 import dev.deepu.fast.app.ui.RecoveryLine
-import dev.deepu.fast.app.ui.RunCapsule
+import dev.deepu.fast.app.ui.BackgroundWork
 import dev.deepu.fast.app.ui.RunningSheet
 import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.StopNote
@@ -241,14 +247,27 @@ fun ThreadScreen(
   var menu by remember(handle) { mutableStateOf<MenuStep?>(null) }
   var details by key(route.id, route.ref) { rememberSaveable { mutableStateOf(false) } }
   val panel = remember(route.id, route.ref) { Animatable(if (details) 1f else 0f) }
-  val mounted by remember(panel) { derivedStateOf { panel.value > 0f } }
-  LaunchedEffect(panel, details) {
-    val target = if (details) 1f else 0f
-    val remaining = kotlin.math.abs(target - panel.value)
-    if (remaining > 0f) panel.animateTo(target, FastMotion.spec(FastMotion.menu(details, remaining), exiting = !details))
+  val anchors = remember(handle) { HeaderAnchors() }
+  val focusManager = LocalFocusManager.current
+  var drag by remember(panel) { mutableStateOf<Float?>(null) }
+  val progress = remember(panel) { { drag ?: panel.value } }
+  val mounted by remember(panel) { derivedStateOf { drag != null || panel.value > 0f } }
+  val distance = with(LocalDensity.current) { 128.dp.toPx() }
+  val pull = Modifier.draggable(
+    rememberDraggableState { delta -> drag = (progress() + delta / distance).coerceIn(0f, 1f) },
+    Orientation.Vertical, enabled = menu == null,
+    onDragStarted = { focusManager.clearFocus(); drag = panel.value },
+    onDragStopped = { velocity ->
+      val fraction = progress()
+      panel.snapTo(fraction)
+      details = if (kotlin.math.abs(velocity) > distance * 3) velocity > 0 else fraction >= .5f
+      drag = null
+    },
+  )
+  LaunchedEffect(panel, details, drag != null) {
+    if (drag == null) panel.animateTo(if (details) 1f else 0f, chromeTween(if (details) 185 else 150, exiting = !details))
   }
   val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
-  val focusManager = LocalFocusManager.current
   var fork by remember(handle) { mutableStateOf<Pair<ForkPoint.Reply, String>?>(null) }
   fun closeDetails() {
     details = false
@@ -258,6 +277,11 @@ fun ThreadScreen(
     closeDetails()
     focusManager.clearFocus()
     onPush { Route.Usage(it, route.ref.environmentId, returnToThread = true) }
+  }
+  val menuStop = { snapshot: ThreadModel ->
+    snapshot.stop?.takeIf {
+      snapshot.status == ThreadStatus.Current && !it.leftBehind && !it.isUnderWay && control.composerStop != it.run
+    }
   }
   var showsRunning by remember(handle) { mutableStateOf(false) }
   var tool by remember(handle) { mutableStateOf<ThreadTool?>(null) }
@@ -330,21 +354,23 @@ fun ThreadScreen(
   CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId, LocalFileLinks provides files.openLink) {
     ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
       ThreadChrome(
-        detailsProgress = { panel.value },
+        detailsProgress = progress,
         top = {
           val header = model.header
           val request = model.requests.firstOrNull { it.answerable }
           val subtitle = statusWords(model.status, model.rows.isNotEmpty()) ?: when {
             header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header.forDisplay(), null)
-            header.family.parent != null -> header.family.parent?.let(Words::parentOf)
             request is ApprovalCard -> "Approval needed"
             request is QuestionCard && request.prompts.any { it.requirement == dev.deepu.fast.core.present.Requirement.Required } -> "Question"
-            model.stop != null -> "Working"
+            model.stop?.isUnderWay == true -> "Stopping"
+            model.stop?.leftBehind == false -> "Working"
+            header.family.parent != null -> header.family.parent?.let(Words::parentOf)
             else -> null
           }
-          ThreadHeaderBar(header.title, subtitle, { panel.value }, details, onBack,
-            onDetails = { focusManager.clearFocus(); details = !details },
-            onActions = { menu = MenuStep.Choose },
+          ThreadHeaderBar(header.title, subtitle, progress, details, if (mounted || menu != null) ::closeDetails else onBack,
+            onDetails = { focusManager.clearFocus(); menu = null; details = !details },
+            onActions = { details = false; menu = if (menu == null) MenuStep.Choose else null },
+            anchors = anchors, pull = pull,
             startedAt = model.stop?.startedAtEpochMs?.takeIf { subtitle == "Working" },
           )
           ConversationBar(core, route.ref, model, live, onSide, tool, { tool = it }, onOpenThread, onSideChat)
@@ -385,8 +411,7 @@ fun ThreadScreen(
           val feed by handle.modelSlice { a, b ->
             a.rows === b.rows && a.older == b.older && a.status == b.status && a.header.isLoaded == b.header.isLoaded
           }
-          val edge = Modifier.threadScrollFade(top, bottom)
-          Backdrop(LocalGlassBackdrop.current, modifier = edge) {
+          Backdrop(LocalGlassBackdrop.current) {
             if (feed.rows.isEmpty()) ThreadEmpty(feed.status, feed.header.isLoaded, Modifier.align(Alignment.Center).padding(top = top, bottom = bottom))
             val visible = location?.frozen ?: feed
             Transcript(
@@ -397,8 +422,46 @@ fun ThreadScreen(
               lastMessage = ChatOption.LastMessage in personalization.chat,
             )
           }
-          HeaderGuard(theme.colors.screen, top, thread = true, expanded = details)
           if (location != null) LocationNotice(location, feed.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
+        },
+        panels = {
+          if (details || mounted || menu != null) {
+            val toolsModel by handle.modelSlice { a, b ->
+              a.header == b.header && a.confirmedSession === b.confirmedSession && a.status == b.status &&
+                a.requests == b.requests && a.stop == b.stop && a.running == b.running
+            }
+            ThreadTools(
+              core, route.ref, toolsModel, menu, details, progress, anchors, pull,
+              onStop = menuStop(toolsModel)?.let { stop -> { handle.act(ThreadAction.Stop(stop)) } },
+              sideChats = { ConversationLinks(core, route.ref, toolsModel.header, onSide, onOpenThread) },
+              onFiles = {
+                closeDetails()
+                val header = toolsModel.header
+                if (header.projectRoot != null || header.worktreePath != null || header.workspace != ThreadWorkspace.Checkout) {
+                  files.browse()
+                } else {
+                  val tools = core.tools(route.ref.environmentId)
+                  val workspace = try {
+                    tools.takeIf { it.identity === toolsModel.confirmedSession }?.workspace(route.ref.threadId)
+                  } finally {
+                    tools.close()
+                  }
+                  if (workspace != null) onPush { id -> Route.Files(id, workspace, header.project, header.branch) }
+                  else files.browse()
+                }
+              },
+              onTerminal = { workspace -> closeDetails(); onPush { id -> Route.Terminal(id, workspace, toolsModel.header.worktreePath) } },
+              onChanges = { workspace -> closeDetails(); onPush { id -> Route.Changes(id, workspace) } },
+              onTool = { closeDetails(); tool = it },
+              onAgents = { closeDetails(); showsRunning = true },
+              onHost = { closeDetails(); onPush { Route.Host(it, env) } },
+              onModel = { closeDetails(); control.open = true },
+              onUsage = usage,
+              onMenu = { details = false; menu = it },
+              onLeave = onLeave,
+              onClose = ::closeDetails,
+            )
+          }
         },
         reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
         overlays = { bottom ->
@@ -412,7 +475,7 @@ fun ThreadScreen(
         if (showsRunning) {
           val work by handle.modelSlice { a, b -> a.stop == b.stop && a.running == b.running && a.status == b.status }
           RunningSheet(
-            work.stop?.takeIf { work.status == ThreadStatus.Current }, work.running,
+            menuStop(work), work.running,
             threadOf = { work -> work.thread?.let { ThreadRef(route.ref.environmentId, it) } },
             warm = warm,
             onOpenThread = { ref ->
@@ -452,42 +515,6 @@ fun ThreadScreen(
           }
           else -> Unit
         }
-        if (details || mounted || menu != null) {
-          val toolsModel by handle.modelSlice { a, b ->
-            a.header == b.header && a.confirmedSession === b.confirmedSession && a.status == b.status &&
-              a.requests == b.requests && a.stop == b.stop && a.running == b.running
-          }
-          ThreadTools(
-            core, route.ref, toolsModel, menu, details, { panel.value },
-            sideChats = { ConversationLinks(core, route.ref, toolsModel.header, onSide, onOpenThread) },
-            onFiles = {
-              closeDetails()
-              val header = toolsModel.header
-              if (header.projectRoot != null || header.worktreePath != null || header.workspace != ThreadWorkspace.Checkout) {
-                files.browse()
-              } else {
-                val tools = core.tools(route.ref.environmentId)
-                val workspace = try {
-                  tools.takeIf { it.identity === toolsModel.confirmedSession }?.workspace(route.ref.threadId)
-                } finally {
-                  tools.close()
-                }
-                if (workspace != null) onPush { id -> Route.Files(id, workspace, header.project, header.branch) }
-                else files.browse()
-              }
-            },
-            onTerminal = { workspace -> closeDetails(); onPush { id -> Route.Terminal(id, workspace, toolsModel.header.worktreePath) } },
-            onChanges = { workspace -> closeDetails(); onPush { id -> Route.Changes(id, workspace) } },
-            onTool = { closeDetails(); tool = it },
-            onAgents = { closeDetails(); showsRunning = true },
-            onHost = { closeDetails(); onPush { Route.Host(it, env) } },
-            onModel = { closeDetails(); control.open = true },
-            onUsage = usage,
-            onMenu = { details = false; menu = it },
-            onLeave = onLeave,
-            onClose = ::closeDetails,
-          )
-        }
         if (visible && location == null && reading == null && !details && !mounted && menu == null &&
           !showsRunning && tool == null && fork == null && !control.open) {
           PresentedMark(handle, fronts)
@@ -505,6 +532,9 @@ private fun ThreadTools(
   menu: MenuStep?,
   detailsOpen: Boolean,
   progress: () -> Float,
+  anchors: HeaderAnchors,
+  pull: Modifier,
+  onStop: (() -> Unit)?,
   sideChats: @Composable () -> Unit,
   onFiles: () -> Unit,
   onTerminal: (Workspace) -> Unit,
@@ -529,6 +559,7 @@ private fun ThreadTools(
   if (menu == null) {
     ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose, onTerminal,
       open = detailsOpen, progress = progress, sideChats = sideChats,
+      anchorBottom = anchors.title, pull = pull, canStop = onStop != null,
       onGroup = { onTool(ThreadTool.Group) },
       onHandoff = { onTool(ThreadTool.Handoff) },
       onShare = { onTool(ThreadTool.Share) },
@@ -558,19 +589,33 @@ private fun ThreadTools(
   val workspace = tools?.workspace(ref.threadId)?.takeUnless {
     header.workspace == ThreadWorkspace.WorktreeComing || header.workspace == ThreadWorkspace.WorktreeMissing
   }
-  RowMenu(
-    header.title, header.title, choices, ::perform, onClose,
-    first = menu,
-    onGroup = { onTool(ThreadTool.Group) },
-    onHandoff = { onTool(ThreadTool.Handoff) },
-    changes = !inside,
-    onFiles = { onClose(); onFiles() },
-    changesAvailable = workspace != null,
-    onChanges = {
-      onClose()
-      if (workspace != null && tools.workspace(ref.threadId) == workspace) onChanges(workspace)
-    },
-  )
+  val context = LocalContext.current
+  var finish by remember { mutableStateOf<(() -> Unit)?>(null) }
+  fun afterClose(action: () -> Unit) {
+    if (finish == null) finish = action
+  }
+  if (menu == MenuStep.Choose) {
+    AnchoredMenu(276.dp, 20.dp, { afterClose(onClose) }, anchorBottom = anchors.actions,
+      open = finish == null, onClosed = { finish?.invoke() }) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Txt(header.title, Fast.type.bodyMedium, Fast.colors.foreground, Modifier.weight(1f).padding(start = 8.dp), maxLines = 2)
+        IconButton(Glyphs.Copy, "Copy title", { afterClose { copyToClipboard(context, header.title); onClose() } })
+      }
+      if (onStop != null) {
+        dev.deepu.fast.app.ui.FastMenuItem("Stop", leading = { Icon(Glyphs.Stop, Fast.colors.dangerForeground, 18.dp) }) {
+          afterClose { onStop(); onClose() }
+        }
+      }
+      ThreadChoicesMenu(choices, { afterClose { perform(it) } }, { afterClose { onMenu(it) } }, ::afterClose,
+        changes = !inside, onGroup = { onTool(ThreadTool.Group) }, onHandoff = { onTool(ThreadTool.Handoff) },
+        onFiles = onFiles, changesAvailable = workspace != null,
+        onChanges = {
+          if (workspace != null && tools.workspace(ref.threadId) == workspace) onChanges(workspace) else onClose()
+        })
+    }
+    return
+  }
+  RowMenu(header.title, header.title, choices, ::perform, onClose, first = menu, changes = !inside)
 }
 
 @Composable
@@ -718,7 +763,7 @@ private fun BottomPanels(
       Modifier.padding(horizontal = theme.space.gutter).padding(top = theme.space.panelGap),
     )
     val boxWidth = Modifier.align(Alignment.CenterHorizontally).widthIn(max = theme.size.readableMaxWidth + theme.space.composerBandH * 2).fillMaxWidth().padding(horizontal = theme.space.composerBandH)
-    Box(boxWidth) { RunCapsule(stop, running, waitsForUser = card?.answerable == true, onStop = { handle.act(ThreadAction.Stop(it)) }, onOpen = onShowRunning, Modifier.padding(top = theme.space.composerBandTop)) }
+    Box(boxWidth) { BackgroundWork(stop?.takeIf { it.leftBehind }, running, onStop = { handle.act(ThreadAction.Stop(it)) }, onOpen = onShowRunning, Modifier.padding(top = theme.space.composerBandTop)) }
     StopNote(stop, forceStop, boxWidth.padding(top = theme.space.composerBandTop).padding(start = theme.space.unit * 3))
     val editing by remember(handle) { handle.editing.map { it?.withoutWords() }.distinctUntilChanged() }.collectAsStateWithLifecycle(handle.editing.value?.withoutWords())
     val focus = remember { FocusRequester() }

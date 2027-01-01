@@ -90,34 +90,8 @@ fun RowMenu(
       }
       when (step) {
         MenuStep.Choose ->
-          Column {
-            if (onSelect != null) MenuButton(Glyphs.CheckCircle, "Select threads") { sheet.finish(onSelect) }
-            if (onGroup != null) MenuButton(Glyphs.Folder, "Thread group") { sheet.finish(onGroup) }
-            if (onHandoff != null) MenuButton(Glyphs.Link, "Hand off to another computer") { sheet.finish(onHandoff) }
-            if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = { sheet.finish(onFiles) })
-            if (onChanges != null) MenuButton(Glyphs.Changes, "Changes", enabled = changesAvailable, onClick = { sheet.finish(onChanges) })
-            if (choices != null) {
-              if (choices.pin == ThreadCommand.Pin) MenuButton(Glyphs.Pin, "Pin") { pick(ThreadCommand.Pin) } else MenuButton(Glyphs.Pin, "Unpin") { pick(ThreadCommand.Unpin) }
-              if (choices.snooze) MenuButton(Glyphs.Clock, "Snooze…", ActionWords.block(choices.snoozeBlock), enabled = choices.snoozeBlock == null) { moveTo(MenuStep.Snooze) }
-              val leadAsks = choices.leadBlock == null && choices.leadStakes.isNotEmpty()
-              MenuButton(leadGlyph(choices.lead), leadLabel(choices.lead) + if (leadAsks) "…" else "", ActionWords.block(choices.leadBlock), enabled = choices.leadBlock == null) {
-                if (leadAsks) moveTo(MenuStep.ConfirmLead) else pick(choices.lead)
-              }
-            }
-            if (archived) MenuButton(Glyphs.ArrowBackUp, "Restore to the list") { pick(ThreadCommand.Unarchive) }
-            if (choices != null) {
-              val asks = choices.archiveBlock == null && choices.archiveStakes.isNotEmpty()
-              MenuButton(Glyphs.Archive, if (asks) "Archive…" else "Archive", ActionWords.block(choices.archiveBlock), enabled = choices.archiveBlock == null) {
-                if (asks) moveTo(MenuStep.ConfirmArchive) else pick(ThreadCommand.Archive)
-              }
-            }
-            if (changes) MenuButton(Glyphs.Pencil, "Rename") { moveTo(MenuStep.Rename) }
-            if (choices != null) {
-              choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { pick(command) } }
-              if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { pick(ThreadCommand.MarkUnread) }
-            }
-            if (changes) MenuButton(Glyphs.Trash, "Delete…", danger = true) { moveTo(MenuStep.ConfirmDelete) }
-          }
+          ThreadChoicesMenu(choices, ::pick, ::moveTo, sheet::finish, archived, changes, onFiles, onChanges,
+            changesAvailable, onGroup, onHandoff, onSelect)
         MenuStep.Snooze -> {
           if (choices?.snoozeHides == true) Txt("What it asks of you stays out of sight until then.", theme.type.footnote, colors.foregroundMuted)
           val times = remember { SnoozeTimes(System.currentTimeMillis(), DateFormat.is24HourFormat(context)) }
@@ -156,6 +130,51 @@ fun RowMenu(
         MenuStep.ConfirmDelete -> Confirm(ActionWords.deleting(choices?.deleteStakes.orEmpty()), "Delete", ButtonTone.Danger, sheet::dismiss) { pick(ThreadCommand.Delete) }
       }
     }
+  }
+}
+
+@Composable
+internal fun ThreadChoicesMenu(
+  choices: ThreadChoices?,
+  pick: (ThreadCommand) -> Unit,
+  moveTo: (MenuStep) -> Unit,
+  finish: (() -> Unit) -> Unit,
+  archived: Boolean = false,
+  changes: Boolean = true,
+  onFiles: (() -> Unit)? = null,
+  onChanges: (() -> Unit)? = null,
+  changesAvailable: Boolean = true,
+  onGroup: (() -> Unit)? = null,
+  onHandoff: (() -> Unit)? = null,
+  onSelect: (() -> Unit)? = null,
+) {
+  Column {
+    if (onSelect != null) MenuButton(Glyphs.CheckCircle, "Select threads") { finish(onSelect) }
+    if (onGroup != null) MenuButton(Glyphs.Folder, "Thread group") { finish(onGroup) }
+    if (onHandoff != null) MenuButton(Glyphs.Link, "Hand off to another computer") { finish(onHandoff) }
+    if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = { finish(onFiles) })
+    if (onChanges != null) MenuButton(Glyphs.Changes, "Changes", enabled = changesAvailable, onClick = { finish(onChanges) })
+    if (choices != null) {
+      if (choices.pin == ThreadCommand.Pin) MenuButton(Glyphs.Pin, "Pin") { pick(ThreadCommand.Pin) } else MenuButton(Glyphs.Pin, "Unpin") { pick(ThreadCommand.Unpin) }
+      if (choices.snooze) MenuButton(Glyphs.Clock, "Snooze…", ActionWords.block(choices.snoozeBlock), enabled = choices.snoozeBlock == null) { moveTo(MenuStep.Snooze) }
+      val leadAsks = choices.leadBlock == null && choices.leadStakes.isNotEmpty()
+      MenuButton(leadGlyph(choices.lead), leadLabel(choices.lead) + if (leadAsks) "…" else "", ActionWords.block(choices.leadBlock), enabled = choices.leadBlock == null) {
+        if (leadAsks) moveTo(MenuStep.ConfirmLead) else pick(choices.lead)
+      }
+    }
+    if (archived) MenuButton(Glyphs.ArrowBackUp, "Restore to the list") { pick(ThreadCommand.Unarchive) }
+    if (choices != null) {
+      val asks = choices.archiveBlock == null && choices.archiveStakes.isNotEmpty()
+      MenuButton(Glyphs.Archive, if (asks) "Archive…" else "Archive", ActionWords.block(choices.archiveBlock), enabled = choices.archiveBlock == null) {
+        if (asks) moveTo(MenuStep.ConfirmArchive) else pick(ThreadCommand.Archive)
+      }
+    }
+    if (changes) MenuButton(Glyphs.Pencil, "Rename") { moveTo(MenuStep.Rename) }
+    if (choices != null) {
+      choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { pick(command) } }
+      if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { pick(ThreadCommand.MarkUnread) }
+    }
+    if (changes) MenuButton(Glyphs.Trash, "Delete…", danger = true) { moveTo(MenuStep.ConfirmDelete) }
   }
 }
 

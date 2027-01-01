@@ -232,12 +232,56 @@ private class SheetMotion(
 }
 
 @Composable
+internal fun rememberQuickSheet(content: @Composable ColumnScope.(() -> Unit) -> Unit): () -> Unit {
+  val host = LocalSheetHost.current
+  val locals by rememberUpdatedState(currentCompositionLocalContext)
+  val body by rememberUpdatedState(content)
+  var visible by remember(host) { mutableStateOf(false) }
+  val dismiss = { visible = false }
+  if (host == null || host.view !== LocalView.current) {
+    FastSheet(visible, dismiss, radius = 24.dp) { body(dismiss) }
+    return { visible = true }
+  }
+  val entry = remember(host) {
+    lateinit var render: @Composable (Boolean) -> Unit
+    render = { active ->
+      val backdrop = LocalGlassBackdrop.current
+      CompositionLocalProvider(locals) {
+        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+          BackHandler(enabled = active && visible, onBack = dismiss)
+          SheetSurface(visible, dismiss, Modifier, false, 24.dp, active, { host.entries.remove(render) }) {
+            body(dismiss)
+          }
+        }
+      }
+    }
+    render
+  }
+  DisposableEffect(host) { onDispose { host.entries.remove(entry) } }
+  return {
+    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+      visible = true
+      if (entry !in host.entries) host.entries.add(entry)
+    }
+  }
+}
+
+@Composable
 fun FastSheet(
   visible: Boolean,
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
   secure: Boolean = false,
+  radius: androidx.compose.ui.unit.Dp = 28.dp,
   content: @Composable ColumnScope.() -> Unit,
+) {
+  SheetSurface(visible, onDismissRequest, modifier, secure, radius, null, content = content)
+}
+
+@Composable
+private fun SheetSurface(
+  visible: Boolean, onDismissRequest: () -> Unit, modifier: Modifier, secure: Boolean,
+  radius: androidx.compose.ui.unit.Dp, hosted: Boolean?, onHidden: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit,
 ) {
   var mounted by remember { mutableStateOf(false) }
   if (!visible && !mounted) return
@@ -259,14 +303,17 @@ fun FastSheet(
       motion.drag = 0f
       offset.animateTo(target, FastMotion.spec(FastMotion.NAV), initialVelocity = velocity)
     }
-    if (!visible) mounted = false
+    if (!visible) {
+      mounted = false
+      onHidden()
+    }
   }
-  HostedOverlay(visible, onDismissRequest, secure) { active ->
+  val surface: @Composable (Boolean) -> Unit = { active ->
     val focus = remember { FocusRequester() }
     val input = LocalInputModeManager.current
     LaunchedEffect(active) { if (active && input.inputMode == InputMode.Keyboard) focus.requestFocus() }
     val colors = Fast.colors
-    val shape = PanelShape(28.dp, sheet = true)
+    val shape = PanelShape(radius, sheet = true)
     Box(
       Modifier.fillMaxSize().semantics { if (active) dialog() }
         .onPreviewKeyEvent {
@@ -289,7 +336,7 @@ fun FastSheet(
         modifier.statusBarsPadding().widthIn(max = 640.dp).fillMaxWidth()
           .onSizeChanged { motion.height = it.height }
           .graphicsLayer { translationY = (offset.value + motion.drag).coerceIn(0f, 1f) * size.height }
-          .glassSurface(GlassStyle.Panel, 28.dp, colors.sheet, sheet = true).clip(shape)
+          .glassSurface(GlassStyle.Panel, radius, colors.sheet, sheet = true).clip(shape)
           .focusRequester(focus).focusable(active)
           .semantics {
             isTraversalGroup = true
@@ -346,4 +393,5 @@ fun FastSheet(
       }
     }
   }
+  if (hosted == null) HostedOverlay(visible, onDismissRequest, secure, surface) else surface(hosted)
 }
