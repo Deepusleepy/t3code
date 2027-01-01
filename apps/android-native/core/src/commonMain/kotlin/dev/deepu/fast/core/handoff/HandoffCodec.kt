@@ -18,14 +18,17 @@ internal object HandoffCodec {
   val adopt = Rpc("threadHandoff.adopt", ::writeThread) { reader -> reader.fields { reader.skipValue() } }
 
   val options = Rpc("threadHandoff.options", ::writeThread) { reader ->
+    var scratch = false
     var options: List<HandoffOption>? = null
     reader.fields {
       when (it) {
+        "scratch" -> scratch = reader.readBoolean()
         "options" -> options = reader.list { option() }
         else -> reader.skipValue()
       }
     }
-    options ?: reader.fail("Missing options")
+    val targets = options ?: reader.fail("Missing options")
+    if (scratch) targets.map { it.copy(scratch = true) } else targets
   }
 
   val start = Rpc<StartMove, Transfer>("threadHandoff.start", { move, out ->

@@ -237,10 +237,18 @@ class IssuesScreenTest {
     assertFalse("body" in payload)
   }
 
-  @Test fun descriptionDraftFollowsTheServerTitleAfterBackgroundRefresh() {
+  @Test fun descriptionDraftFollowsTheServerTitleAfterBackgroundRefresh() = saveDescriptionAfterRename(false)
+
+  @Test fun trailingTitleSpaceDoesNotOverwriteARemoteRename() = saveDescriptionAfterRename(true)
+
+  private fun saveDescriptionAfterRename(addSpace: Boolean) {
     show()
     openDetail()
     click("Edit issue")
+    if (addSpace) {
+      button("Title").performTextReplacement("$title ")
+      compose.onNodeWithText("Save changes").assertIsNotEnabled()
+    }
     button("Description").performTextReplacement("")
     button("Description").assert(hasText(""))
     compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)

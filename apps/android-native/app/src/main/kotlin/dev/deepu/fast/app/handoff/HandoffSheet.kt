@@ -174,7 +174,10 @@ private fun Picker(
         Choice(host.label, host.unavailable, host == chosen, enabled = host.unavailable == null) { target = host }
       }
     }
-    if (chosen != null) {
+    if (chosen?.scratch == true) {
+      Txt("No project", type.bodyMedium, colors.foreground)
+      Action("Move thread", { move(chosen.environmentId, null) })
+    } else if (chosen != null) {
       chosen.reason?.let { Txt(it, type.footnote, colors.foregroundMuted) }
       GroupedCard(header = if (selected != null && selected.id == chosen.suggested) "Matched folder" else "Destination folder") {
         Row(

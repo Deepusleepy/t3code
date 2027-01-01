@@ -133,6 +133,16 @@ class HandoffSheetTest {
     }
   }
 
+  @Test fun scratchMoveNeedsConfirmationWithoutAFolderPicker() {
+    state.value = HandoffState.Choosing(listOf(desktop.copy(folders = emptyList(), suggested = null, scratch = true)))
+    show()
+    compose.onNodeWithText("No project").assertIsDisplayed()
+    action("Choose a folder").assertDoesNotExist()
+    assertNull(move)
+    action("Move thread").performClick()
+    assertEquals(desktop.environmentId to null, move)
+  }
+
   @Test fun manualFolderIsScopedToTheChosenComputerAndMovingNeedsExplicitConfirmation() {
     show()
     action("Studio").assertIsNotEnabled()

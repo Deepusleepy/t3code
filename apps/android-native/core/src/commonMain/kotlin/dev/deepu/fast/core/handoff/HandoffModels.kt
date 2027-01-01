@@ -17,6 +17,7 @@ data class HandoffTarget(
   val suggested: ProjectId?,
   val unavailable: String? = null,
   val reason: String? = null,
+  val scratch: Boolean = false,
 )
 
 sealed interface HandoffState {
@@ -48,6 +49,7 @@ internal data class HandoffOption(
   val reason: String?,
   val selectionRequired: Boolean,
   val choices: List<HandoffFolder>,
+  val scratch: Boolean = false,
 )
 
 internal data class StartMove(val threadId: ThreadId, val environmentId: EnvironmentId, val projectId: ProjectId?, val requestId: String?)
@@ -65,6 +67,10 @@ internal fun HandoffOption.target(
   fun unavailable(message: String) = HandoffTarget(environmentId, label, emptyList(), null, message)
   if (environmentId == source.ref.environmentId) return unavailable("This is the current computer.")
   if (reason != null && !selectionRequired) return unavailable(reason)
+
+  if (scratch && projectId == null && reason == null && !selectionRequired && choices.isEmpty()) {
+    return HandoffTarget(environmentId, label, emptyList(), null, scratch = true)
+  }
 
   val folders = choices.associateByTo(linkedMapOf()) { it.id }
   val checkouts = mutableMapOf<ProjectId, ProjectCheckout>()

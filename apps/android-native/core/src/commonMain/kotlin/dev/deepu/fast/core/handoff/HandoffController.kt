@@ -67,12 +67,13 @@ class HandoffController internal constructor(private val scope: CoroutineScope, 
     val shown = current.value as? HandoffState.Choosing ?: return
     val target = shown.targets.singleOrNull { it.environmentId == environmentId } ?: return
     if (environmentId == host.ref.environmentId || target.unavailable != null) return
-    val folder = target.folders.singleOrNull { it.id == projectId } ?: return
+    val folder = target.folders.singleOrNull { it.id == projectId }
+    if (folder == null && !(target.scratch && projectId == null)) return
     val starting = HandoffState.Starting(target.label)
     if (!current.compareAndSet(shown, starting)) return
     scope.launch {
       fun eligible() = host.requestId() == shown.checkedItemId && host.blocked(shown.requestId != null) == null &&
-        host.available(target, folder)
+        (folder == null || host.available(target, folder))
       val result = if (!eligible()) {
         HandoffState.Failed(host.blocked(shown.requestId != null) ?: "The request or destination changed. Refresh and try again.")
       } else {

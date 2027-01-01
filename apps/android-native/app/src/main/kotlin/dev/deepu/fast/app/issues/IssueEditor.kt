@@ -49,13 +49,17 @@ internal fun IssueEditor(editor: Editor, view: IssueView, detail: IssueDetail, s
         Editor.Edit, Editor.Comment -> {
           val edit = editor == Editor.Edit
           val allowed = view.allows(if (edit) "edit" else "comment") && (edit || detail.commentAudiences == audiences)
-          val title = titleEdited ?: detail.entry.title
+          var titleSpacing by remember(detail.entry.title) { mutableStateOf<String?>(null) }
+          val title = titleEdited ?: titleSpacing ?: detail.entry.title
           val body = if (publicReply) publicBody else descriptionEdited ?: if (edit) detail.body else ""
           Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val field = Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)
             if (edit) {
               IssueField(title, "Title", field) { value ->
-                if (!saving && value.length <= ISSUE_TITLE_LIMIT) titleEdited = value.takeUnless { it == detail.entry.title }
+                if (!saving && value.length <= ISSUE_TITLE_LIMIT) {
+                  titleEdited = value.takeUnless { it.trim() == detail.entry.title.trim() }
+                  titleSpacing = value.takeIf { titleEdited == null }
+                }
               }
             } else if (audiences) {
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -70,7 +74,7 @@ internal fun IssueEditor(editor: Editor, view: IssueView, detail: IssueDetail, s
               }
             }
           }
-          val changed = if (edit) title.isNotBlank() && (title.trim() != detail.entry.title || body != detail.body) else body.isNotBlank()
+          val changed = if (edit) title.isNotBlank() && (title.trim() != detail.entry.title.trim() || body != detail.body) else body.isNotBlank()
           FastButton(if (edit) "Save changes" else "Post comment", ButtonTone.Primary, {
             store.submit(if (edit) IssueChange.Edit(titleEdited, descriptionEdited) else IssueChange.Comment(body, publicReply))
           }, Modifier.fillMaxWidth(), changed && allowed && !view.busy && !view.unconfirmed)

@@ -1,45 +1,20 @@
 package dev.deepu.fast.core.handoff
 
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
-import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.newthread.checkout
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 fun T3Core.handoff(scope: CoroutineScope, ref: ThreadRef) = HandoffController(scope, LiveHandoff(runtime as? Registry, ref))
-
-suspend fun T3Core.scratchHandoffGzip(id: EnvironmentId): Boolean {
-  val registry = runtime as? Registry ?: return false
-  val session = registry.port(id)?.sessions?.value ?: return false
-  val (origin, http) = registry.activeHttp(id, session) ?: return false
-  return try {
-    val reply = http.execute(HttpRequest("GET", "${origin.value}/.well-known/t3/environment", maxResponseBytes = 64 * 1024L))
-    reply.code == 200 && withContext(Dispatchers.Default) {
-      EnvironmentDescriptor.decodeJson(reply.body).supportsScratchGzip(id)
-    }
-  } catch (cancelled: CancellationException) {
-    throw cancelled
-  } catch (_: Exception) {
-    false
-  }
-}
-
-internal fun EnvironmentDescriptor.supportsScratchGzip(id: EnvironmentId) =
-  environmentId == id.value && capability("scratchHandoffGzip")
 
 private class LiveHandoff(private val core: Registry?, override val ref: ThreadRef) : HandoffHost {
   private val source = ref.environmentId

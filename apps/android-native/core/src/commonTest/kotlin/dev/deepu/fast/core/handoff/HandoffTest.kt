@@ -4,7 +4,6 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.Timestamp
@@ -163,10 +162,10 @@ class HandoffTest {
     assertTrue(host.requests.none { it.first == "threadHandoff.start" })
   }
 
-  @Test fun missingProjectAndUnknownFlagsCannotAuthorizeAProjectlessMove() = runTest {
+  @Test fun missingScratchFlagCannotAuthorizeAProjectlessMove() = runTest {
     val host = Host().apply {
       online = false
-      offer = """{"options":[{"environmentId":"target","projectId":null,"label":"Office","reason":null}],"scratch":true}"""
+      offer = """{"options":[{"environmentId":"target","projectId":null,"label":"Office","reason":null}]}"""
     }
     val controller = HandoffController(this, host)
     testScheduler.runCurrent()
@@ -188,12 +187,19 @@ class HandoffTest {
     assertTrue(host.requests.none { it.first == "threadHandoff.start" })
   }
 
-  @Test fun scratchCompressionOnlyAppliesToTheAdvertisingDestination() {
-    val descriptor = EnvironmentDescriptor.decodeJson(
-      """{"environmentId":"target","label":"Office","capabilities":{"scratchHandoffGzip":true}}""")
-    assertTrue(descriptor.supportsScratchGzip(there))
-    assertFalse(descriptor.supportsScratchGzip(here.environmentId))
-    assertFalse(descriptor.copy(capabilities = emptyMap()).supportsScratchGzip(there))
+  @Test fun scratchMoveSkipsProjectSelectionAndOmitsTheProjectId() = runTest {
+    val host = Host().apply {
+      offer = """{"options":[{"environmentId":"target","projectId":null,"label":"Office","reason":null}],"scratch":true}"""
+    }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    val target = assertIs<HandoffState.Choosing>(controller.state.value).targets.single()
+    assertTrue(target.scratch)
+    assertTrue(target.folders.isEmpty())
+    controller.move(there, web)
+    controller.move(there, null)
+    testScheduler.runCurrent()
+    assertEquals("""{"threadId":"chat","environmentId":"target"}""", host.requests.single { it.first == "threadHandoff.start" }.second)
   }
 
   @Test fun successfulDepartureAdoptsTheImportedThread() = runTest {
@@ -434,7 +440,7 @@ class HandoffTest {
     assertEquals(1, host.requests.count { it.first == "threadHandoff.start" })
   }
 
-  @Test fun peerProjectSurvivesAnUnknownScratchFieldAndInvalidTransfersNeverBecomeSuccess() = runTest {
+  @Test fun peerProjectSurvivesAConflictingScratchFieldAndInvalidTransfersNeverBecomeSuccess() = runTest {
     val host = Host().apply {
       online = false
       offer = """{"scratch":true,"options":[{"environmentId":"target","projectId":"web","reason":null,"label":"Office"}]}"""
