@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -70,6 +72,7 @@ import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.findIn
 import dev.deepu.fast.core.files.quoteOf
 import dev.deepu.fast.core.runtime.T3Core
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -106,7 +109,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
   val workspace = route.workspace
   val files = rememberFiles(core, workspace)
   var asked by remember { mutableIntStateOf(0) }
-  val view by remember(files, asked) { files.open(route.path) }.collectAsState(NOT_YET)
+  val view by remember(files, route.path, asked) { files.preview(route.path) }.collectAsState(NOT_YET)
   val content = view.content
   val text = (content as? FileContent.Text)?.takeIf { it.source.text.isNotEmpty() }
   val context = LocalContext.current
@@ -117,6 +120,13 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
   var line by rememberSaveable { mutableIntStateOf(route.line ?: NOWHERE) }
   var lineEnd by rememberSaveable { mutableIntStateOf(route.endLine ?: NOWHERE) }
   val name = route.path.substringAfterLast('/')
+  val actions = rememberFileActions(name) {
+    File(when (content) {
+      is FileContent.Picture -> content.file
+      is FileContent.Document -> content.file
+      else -> checkNotNull(files.original(route.path))
+    })
+  }
   val layout = tools.of(text)
   val share: (String) -> Unit = { shared -> scope.launch(Dispatchers.Main.immediate) { shareText(context, shared, name) } }
   if (text == null) LaunchedEffect(tools) { tools.stopFinding() }
@@ -134,6 +144,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
             is FileContent.Text ->
               if (content.source.text.isEmpty()) Notice("This file is empty.")
               else TextFile(content, view.reading, route.path, tools, line, lineEnd, onArrived = { line = NOWHERE }, Modifier.fillMaxSize())
+            is FileContent.Document -> RichPreview(File(content.file), name)
             is FileContent.Picture -> PictureFile(content, name, Modifier.fillMaxSize())
             null -> {
               val problem = view.problem
@@ -155,7 +166,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
         },
         onRead = { asked++ },
         onCopy = { copyToClipboard(context, it) },
-        onShare = share,
+        actions = actions.takeIf { content != null && content !is FileContent.Document },
         onClose = { isMenuOpen = false },
       )
     }
@@ -343,7 +354,7 @@ private fun PictureFile(content: FileContent.Picture, name: String, modifier: Mo
 }
 
 @Composable
-private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Unit, onRead: () -> Unit, onCopy: (String) -> Unit, onShare: (String) -> Unit, onClose: () -> Unit) {
+private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Unit, onRead: () -> Unit, onCopy: (String) -> Unit, actions: FileActions?, onClose: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   var isChoosingLine by remember { mutableStateOf(false) }
@@ -357,6 +368,7 @@ private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Uni
         .background(colors.card, theme.radius.cardShape)
         .border(theme.size.hairline, colors.border, theme.radius.cardShape)
         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+        .verticalScroll(rememberScrollState())
         .padding(theme.space.cardPad),
       verticalArrangement = Arrangement.spacedBy(theme.space.unit),
     ) {
@@ -379,7 +391,11 @@ private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Uni
       item("Copy path") { onCopy(path) }
       if (text != null) {
         item("Copy file") { onCopy(text.source.text) }
-        item("Share file") { onShare(text.source.text) }
+      }
+      if (actions != null) {
+        item("Open externally", actions.open)
+        item("Share file", actions.share)
+        item("Save a copy", actions.save)
       }
       item("Load again", onRead)
     }

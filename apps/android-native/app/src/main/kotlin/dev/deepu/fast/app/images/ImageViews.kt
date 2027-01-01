@@ -52,6 +52,8 @@ import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.isDocument
+import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.present.AttachmentChip
 import kotlin.math.max
 
@@ -108,7 +110,8 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
     for (image in images) {
       key(image.id) {
         Box {
-          ImageThumb("local/${image.id}", TRAY_CELL, image.name, onTap = { viewing = image.id }) { image.thumbPath }
+          if (image.isDocument) DocumentChip(image.id, image.name, image.mimeType, image.sizeBytes, Modifier.padding(end = theme.space.unit * 4)) { image.path }
+          else ImageThumb("local/${image.id}", TRAY_CELL, image.name, onTap = { viewing = image.id }) { image.thumbPath }
           RemoveImage(image.name, Modifier.align(Alignment.TopEnd)) { onRemove(image.id) }
         }
       }
@@ -129,8 +132,8 @@ fun QueuedImageTray(messageId: String, chips: List<AttachmentChip>, onRemove: (S
     for (chip in chips) {
       key(chip.id) {
         Box {
-          if (chip.isImage) QueuedThumb(messageId, chip, TRAY_CELL)
-          else Box(Modifier.size(TRAY_CELL).clip(Fast.radius.bubbleShape).background(Fast.colors.subtle).padding(Fast.space.unit * 2), contentAlignment = Alignment.BottomStart) { Txt(chip.name, Fast.type.label, Fast.colors.foreground, maxLines = 3) }
+          if (chip.isPicture) QueuedThumb(messageId, chip, TRAY_CELL)
+          else AttachmentChip(messageId, chip, Modifier.padding(end = Fast.space.unit * 4))
           RemoveImage(chip.name, Modifier.align(Alignment.TopEnd)) { onRemove(chip.id) }
         }
       }
@@ -193,7 +196,10 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
   }
 }
 
-private fun AttachmentChip.refIn(messageId: String) = ImageRef(messageId, id, name, mimeType, sizeBytes, sentAs)
+private val AttachmentChip.isPicture: Boolean
+  get() = isImage && (!ImageRules.isLocal(id) || mimeType in ImageRules.MIME_TYPES)
+
+internal fun AttachmentChip.refIn(messageId: String) = ImageRef(messageId, id, name, mimeType, sizeBytes, sentAs)
 
 /** Where this picture sits in its message: as sent while that is sure, so it keeps its cell and viewer when the host gives it another id. */
 private val AttachmentChip.place: String

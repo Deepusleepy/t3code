@@ -39,6 +39,11 @@ import dev.deepu.fast.app.startInFront
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.LightTheme
 import dev.deepu.fast.app.ui.MarkdownBlocks
+import dev.deepu.fast.core.attach.DocumentSource
+import dev.deepu.fast.core.attach.PreparedImage
+import dev.deepu.fast.core.attach.attachmentLimits
+import dev.deepu.fast.core.files.FileContent
+import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.fakehost.FakeFiles
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
@@ -61,6 +66,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
@@ -92,6 +99,58 @@ class FilesFlowTest {
   fun close() {
     scope.cancel()
     socketThread.cancel()
+  }
+
+  @Test
+  fun downloadsBinaryDataAndOpensACsvFromTheWorkspace() {
+    val bytes = byteArrayOf(1, 0, 3, 5)
+    world.files.write("$ROOT/unknown.bin", bytes)
+    world.files.write("$ROOT/menu.csv", "Item,Price\nTea,2")
+    core = pairedCore()
+    val files = core.files(workspace())
+    try {
+      val binary = runBlocking { withTimeout(WAIT_MS) { files.preview("unknown.bin").first { !it.reading } } }
+      assertTrue(File((binary.content as FileContent.Document).file).readBytes().contentEquals(bytes))
+    } finally {
+      files.close()
+    }
+    show("menu.csv", 1)
+    waitFor("Tea")
+    waitFor("Open externally")
+  }
+
+  @Test
+  fun sendsADocumentAsAFileThroughTheDraftAndOutbox() {
+    core = pairedCore()
+    val config = world.config()
+    val env = config.getValue("environment").jsonObject
+    val capabilities = env.getValue("capabilities").jsonObject
+    val files = JsonObject(mapOf("maxUploadBytes" to JsonPrimitive(1024)))
+    val updated = JsonObject(env + ("capabilities" to JsonObject(capabilities + ("fileAttachments" to files))))
+    host.onCall("server.getConfig") { Reply.Success(JsonObject(config + ("environment" to updated))) }
+    val ref = core.threads.value.rows.first().ref
+    val thread = core.thread(ref)
+    try {
+      runBlocking {
+        withTimeout(WAIT_MS) {
+          val limits = core.attachmentLimits(ref.environmentId)
+          assertEquals(1024L, limits.fileBytes)
+          val path = File(compose.activity.cacheDir, "data").apply { writeText("a,b") }.path
+          val source = DocumentSource(limits) { PreparedImage(path, path, "data.csv", "text/csv", 3, 0, 0) }
+          assertEquals(1, thread.attach(listOf(source)).await().added)
+          val held = thread.images.first { it.images.isNotEmpty() }
+          val model = thread.model.first { it.composer.offer != SendOffer.Unavailable }
+          checkNotNull(thread.send("Read this", model.composer, held.images))
+        }
+      }
+      val dispatch = "orchestration.dispatchCommand"
+      compose.waitUntil(WAIT_MS) { host.requestsFor(dispatch).any { it.payload.containsKey("attachments") } }
+      val sent = host.requestsFor(dispatch).first { it.payload.containsKey("attachments") }.payload
+      assertEquals(JsonPrimitive("file"), sent.getValue("attachments").jsonArray.single().jsonObject["type"])
+      assertEquals(JsonPrimitive("file"), host.requestsFor("attachments.createUploadUrl").single().payload["type"])
+    } finally {
+      thread.close()
+    }
   }
 
   @Test

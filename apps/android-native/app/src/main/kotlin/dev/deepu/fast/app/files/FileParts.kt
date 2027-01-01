@@ -78,7 +78,7 @@ internal fun FileProblem.words(folder: Boolean = false): String =
     FileProblem.Forbidden -> "The host is not allowed to read this file."
     FileProblem.Binary -> "This file holds binary data, so there is no text to show."
     FileProblem.NotAFile -> "This is a folder, not a file."
-    FileProblem.Unshowable -> "This image cannot be shown here."
+    FileProblem.Unshowable -> "This file is unavailable or exceeds the preview size limit."
     FileProblem.Failed -> if (folder) "The host could not read this folder." else "The host could not read this file."
   }
 

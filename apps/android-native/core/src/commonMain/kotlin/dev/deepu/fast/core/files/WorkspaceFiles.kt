@@ -29,6 +29,10 @@ interface WorkspaceFiles {
   /** [path], first as it was last seen and then as the host has it now. An absolute path may lead outside the workspace. */
   fun open(path: String): Flow<FileView>
 
+  suspend fun original(path: String): String? = null
+
+  fun preview(path: String): Flow<FileView> = open(path)
+
   /** A finger rests on [path]: its read starts now, and [open] takes it over. */
   fun warm(path: String)
 
@@ -65,6 +69,8 @@ sealed interface FileContent {
 
   /** [byteLength] is the whole file's size. [partial] is true when [source] is only its beginning. */
   class Text(val source: SourceText, val byteLength: Long, val partial: Boolean, override val outside: Boolean, internal val revision: String? = null) : FileContent
+
+  class Document(val file: String, override val outside: Boolean) : FileContent
 
   /** An image, downloaded to [file] on this device. */
   class Picture(val file: String, override val outside: Boolean) : FileContent
