@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.FontChoice
@@ -82,6 +84,35 @@ class FoundationKitTest {
     val toggle = compose.onNodeWithTag("toggle")
     toggle.assertIsOff().performClick().assertIsOn()
     toggle.performClick().assertIsOn()
+  }
+
+  @Test
+  fun closedPagesDiscardStateOnlyAfterLeavingComposition() {
+    val home = Route.Home("home")
+    val routes = mutableStateOf<List<Route>>(listOf(home))
+    val mounted = mutableSetOf<String>()
+    val discarded = mutableListOf<String>()
+    compose.setContent {
+      ScreenStack(routes.value, {}, showHome = true, covered = true, onDiscard = { id ->
+        assertFalse(id in mounted)
+        discarded.add(id)
+      }) { route, _ ->
+        DisposableEffect(route.id) {
+          mounted.add(route.id)
+          onDispose { mounted.remove(route.id) }
+        }
+      }
+    }
+    compose.runOnIdle { routes.value = listOf(home, Route.Archived("archive")) }
+    compose.runOnIdle { routes.value = routes.value + Route.Licenses("licenses") }
+    compose.runOnIdle {
+      assertTrue(discarded.isEmpty())
+      routes.value = listOf(home)
+    }
+    compose.runOnIdle {
+      assertEquals(listOf("archive", "licenses"), discarded)
+      assertEquals(setOf("home"), mounted)
+    }
   }
 
   private var dismissals = 0

@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.pulls
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.runtime.RefreshWindow
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.lane.HostPort
@@ -38,6 +39,7 @@ data class PullRequestView(
   val inlineComments: List<InlineComment> = emptyList(),
   val draftTarget: PullTarget? = null,
 ) {
+  val outdatedInlineComments get() = inlineComments.filter { it.anchor.target != target }
   val needsRefresh get() = writeError == PullRequestProblem.Unconfirmed || writeError == PullRequestProblem.Failed ||
     writeError == PullRequestProblem.Malformed || writeError == PullRequestProblem.Stale
   val target: PullTarget? get() {
@@ -182,6 +184,8 @@ class PullRequestsStore internal constructor(
   private val decode: CoroutineDispatcher,
 ) {
   private val model = MutableStateFlow(PullRequestsState())
+  private val freshness = RefreshWindow<EnvironmentId>()
+  private val details = RefreshWindow<PullRequestRef>()
   val state = model.asStateFlow()
   private var hosts = emptyMap<EnvironmentId, PullsHost>()
   private val lists = mutableMapOf<EnvironmentId, Job>()
@@ -198,6 +202,7 @@ class PullRequestsStore internal constructor(
         val now = hosts[env]
         if (now?.owner != host.owner) purge(env)
         else if (host.online && !now.online) {
+          freshness.invalidate(env)
           cancelList(env)
           val view = state.value.selected
           if (view?.ref?.environment == env) {
@@ -229,8 +234,10 @@ class PullRequestsStore internal constructor(
   fun open() {
     if (opened || closed) return
     opened = true
-    for (host in hosts.values) if (host.online) load(host)
-    state.value.selected?.takeUnless { it.writing }?.let { loadDetail(it.ref) }
+    for (host in hosts.values) if (host.online && !freshness.fresh(host.owner.env)) load(host)
+    state.value.selected?.takeUnless { it.writing }?.let {
+      if (!details.fresh(it.ref) || it.needsRefresh || it.problems.isNotEmpty()) loadDetail(it.ref)
+    }
   }
 
   fun search(next: PullSearch) {
@@ -240,6 +247,7 @@ class PullRequestsStore internal constructor(
       current.filters != next.filters && current.filters.parameters() != next.filters.parameters()
     model.value = state.value.copy(search = next)
     if (reload) {
+      freshness.clear()
       model.value = state.value.copy(sources = emptyList(), problems = emptyMap())
       for (host in hosts.values) if (host.online) load(host)
     }
@@ -268,7 +276,8 @@ class PullRequestsStore internal constructor(
     lists.clear()
     stopReads()
     val view = state.value.selected
-    model.value = state.value.copy(loading = emptySet(), selected = view?.copy(loading = emptySet(), diff = null))
+    if (view?.loading?.isNotEmpty() == true) details.invalidate(view.ref)
+    model.value = state.value.copy(loading = emptySet(), selected = view?.copy(loading = emptySet()))
   }
 
   fun close() {
@@ -277,6 +286,7 @@ class PullRequestsStore internal constructor(
     dismiss()
     exit()
     hosts = emptyMap()
+    freshness.clear()
     model.value = PullRequestsState()
   }
 
@@ -290,6 +300,7 @@ class PullRequestsStore internal constructor(
   }
 
   private fun purge(env: EnvironmentId) {
+    freshness.invalidate(env)
     cancelList(env)
     if (state.value.selected?.ref?.environment == env) dismiss()
     model.value = state.value.copy(sources = state.value.sources.filterNot { it.environment == env }, problems = state.value.problems - env)
@@ -313,6 +324,7 @@ class PullRequestsStore internal constructor(
 
   private fun load(host: PullsHost, refresh: Boolean = false, previous: PullRequestList? = null) {
     val env = host.owner.env
+    freshness.invalidate(env)
     lists.remove(env)?.cancel()
     val search = state.value.search
     val filters = search.filters.parameters()
@@ -340,6 +352,7 @@ class PullRequestsStore internal constructor(
           old != null && fresh.page.errors.isNotEmpty() -> fresh.page.retainFailed(old.page)
           else -> fresh.page
         }
+        if (page.errors.isEmpty()) freshness.loaded(env)
         val others = state.value.sources.filterNot { it.environment == env }
         model.value = state.value.copy(sources = (others + fresh.copy(page = page)).sortedBy { it.environment.value })
       } catch (failure: Exception) {
@@ -360,6 +373,7 @@ class PullRequestsStore internal constructor(
   }
 
   fun dismiss() {
+    details.clear()
     stopReads()
     writing?.cancel()
     writing = null
@@ -382,7 +396,7 @@ class PullRequestsStore internal constructor(
     if (detail == null && updated.target == null || detail?.headSha == next.headSha && target == updated.target) return updated
     val reset = setOf(PullRequestSection.Files, PullRequestSection.Viewed)
     reset.forEach { sections.remove(it)?.cancel() }
-    return updated.copy(diff = null, viewed = null, inlineComments = emptyList(), loading = loading - reset, problems = problems - reset)
+    return updated.copy(diff = null, viewed = null, loading = loading - reset, problems = problems - reset)
   }
 
   private fun PullRequestView.withActivity(next: PullRequestActivity, refreshed: Boolean = false): PullRequestView {
@@ -479,11 +493,19 @@ class PullRequestsStore internal constructor(
 
   fun inline(anchor: InlineAnchor, body: String?) {
     val view = state.value.selected ?: return
-    if (!opened || view.writing || !view.canAnnotate || view.target != anchor.target || view.draft != null) return
+    if (!opened || view.writing || view.draft != null) return
+    if (body == null && view.target != anchor.target) {
+      model.value = state.value.copy(selected = view.copy(inlineComments = view.inlineComments.filterNot { it.anchor == anchor }))
+      return
+    }
+    if (!view.canAnnotate || view.target != anchor.target) return
     if (body != null && (body.isBlank() || body.length > 65536)) return
     val patch = view.diff?.files?.find { it.info.path == anchor.path }?.patch ?: return
     if (patch.previous != anchor.oldPath || patch.hunks.none { h -> h.lines.any { it.old == anchor.oldLine && it.new == anchor.newLine } }) return
-    val remaining = view.inlineComments.filterNot { it.anchor == anchor }
+    val remaining = view.inlineComments.filterNot {
+      it.anchor == anchor || it.anchor.target != anchor.target && it.anchor.path == anchor.path &&
+        it.anchor.side == anchor.side && it.anchor.line == anchor.line
+    }
     if (body != null && remaining.size >= MAX_INLINE_COMMENTS) return
     val comments = if (body == null) remaining else remaining + InlineComment(anchor, body)
     model.value = state.value.copy(selected = view.copy(inlineComments = comments))
@@ -515,6 +537,7 @@ class PullRequestsStore internal constructor(
     val host = hosts[ref.environment] ?: return
     val target = view.target ?: return
     if (!opened || view.ref != ref || view.writing || !host.online || !host.canWrite || !client.current(host.owner)) return
+    if (action is PullWrite.Review && view.outdatedInlineComments.isNotEmpty()) return
     if (view.needsRefresh || !action.validBody(body) || !action.allowed(view)) return
     if (view.draft != null && view.draft != action) return
     if (view.draftStatus == DraftStatus.AlreadyPosted && view.draft == null && action.message) return
@@ -552,6 +575,8 @@ class PullRequestsStore internal constructor(
           writing = false, draft = null, draftTarget = null, body = "", sent = current.sent + 1,
           inlineComments = if (action is PullWrite.Review) emptyList() else current.inlineComments,
         ))
+        freshness.invalidate(ref.environment)
+        details.invalidate(ref)
         if (opened) {
           loadDetail(ref)
           load(host)
@@ -622,6 +647,7 @@ class PullRequestsStore internal constructor(
       model.value = state.value.copy(selected = selected.copy(problems = selected.problems + (section to PullRequestProblem.Offline)))
       return
     }
+    if (section == PullRequestSection.Detail) details.invalidate(selected.ref)
     sections.remove(section)?.cancel()
     model.value = state.value.copy(selected = selected.copy(loading = selected.loading + section, problems = selected.problems - section))
     sections[section] = scope.launch {
@@ -629,6 +655,7 @@ class PullRequestsStore internal constructor(
         val answer = withContext(decode) { fetch(host.owner) }
         ensureActive()
         if (!client.current(host.owner)) return@launch purge(host.owner.env)
+        if (section == PullRequestSection.Detail) details.loaded(selected.ref)
         model.value = state.value.copy(selected = state.value.selected?.apply(answer))
       } catch (failure: Exception) {
         val problem = failure.problem()

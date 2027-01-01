@@ -62,6 +62,7 @@ class ConnectShellTest {
       socket
     }
     assertEquals(430L, testScheduler.currentTime)
+    assertEquals(fresh.payload, socket.payload)
     assertTrue(session === socket)
   }
 
@@ -84,6 +85,7 @@ class ConnectShellTest {
       socket
     }
     assertEquals(1400L, testScheduler.currentTime)
+    assertEquals(fresh.payload, socket.payload)
     assertTrue(stopped.isCompleted)
     assertTrue(session === socket)
     session.subscribe(fresh.tag, fresh.payload, socket)

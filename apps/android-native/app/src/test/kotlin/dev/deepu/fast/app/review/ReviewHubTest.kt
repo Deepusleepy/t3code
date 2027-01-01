@@ -7,6 +7,10 @@ import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.core.pulls.PullsSort
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.pulls.ChecksState
+import org.json.JSONObject
 import dev.deepu.fast.core.fakehost.HostStream
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.issues.IssueCategory
@@ -29,6 +33,30 @@ class ReviewHubTest {
   private val compose = createAndroidComposeRule<ComponentActivity>()
   private val rig = AppRig(compose)
   @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
+
+  @Test fun relinkingAndWatchingKeepTheThreadAndPullIdentity() {
+    val ref = ThreadRef(EnvironmentId("studio"), ThreadId("conversation"))
+    val records = """[{"host":"github.com","repository":"garden/mobile","number":42,"url":"mobile/pull/42",
+      "source":"manual","endedWatch":{"startedAt":"2026-02-01T10:00:00Z"}}]"""
+    val row = linkedPulls(ref, records).single().copy(checks = ChecksState.Pending)
+    fun command(action: LinkAction) = JSONObject(linkCommand(ref, row, action).payload)
+    val watch = command(LinkAction.Watch)
+    assertTrue(watch.getBoolean("watching"))
+    assertTrue(watch.getBoolean("checksPending"))
+    assertEquals("2026-02-01T10:00:00Z", watch.getString("expectedEndedWatch"))
+    val stop = JSONObject(linkCommand(ref, row.copy(watching = true), LinkAction.Watch).payload)
+    assertFalse(stop.getBoolean("watching"))
+    assertFalse(stop.has("expectedEndedWatch"))
+    val unlink = command(LinkAction.Unlink)
+    val link = command(LinkAction.Link)
+    assertEquals("thread.pull-request.unlink", unlink.getString("type"))
+    assertEquals("thread.pull-request.link", link.getString("type"))
+    assertEquals("conversation", link.getString("threadId"))
+    assertEquals("garden/mobile", link.getString("repository"))
+    assertEquals(42, link.getInt("number"))
+    assertEquals(row.url, link.getString("url"))
+    assertNotEquals(link.getString("commandId"), unlink.getString("commandId"))
+  }
 
   @Test fun independentQueriesScopesFiltersAndScrollSurviveRoundTrip() {
     val state = ReviewState(ReviewPeer.Pulls)
@@ -101,23 +129,31 @@ class ReviewHubTest {
     compose.onNodeWithText("Pull requests").performClick()
     compose.onNodeWithText("Issues").performClick()
     rig.waitFor("Regression 1")
+    compose.onNodeWithText("Views").performClick()
     compose.onNodeWithText("＋ Save view").performClick()
     compose.onNodeWithContentDescription("View name").performTextInput("Regressions")
     compose.onNodeWithText("Save").performClick()
     rig.waitFor("Regressions")
+    compose.onNodeWithText("Done").performClick()
     compose.onNodeWithContentDescription("Search issues").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("regression")
     compose.onNodeWithContentDescription("Done searching").performClick()
     compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Regression 1"))).performScrollToIndex(10)
     val issue = compose.onNodeWithText("Regression 11")
     val top = issue.getUnclippedBoundsInRoot().top
-    issue.performClick()
-    rig.waitFor("Reproduction steps")
-    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Investigate regression"))
-    compose.onNodeWithText("Investigate regression").performClick()
+    issue.assertIsDisplayed().assertIsEnabled().performClick()
+    try {
+      rig.waitFor("Reproduction steps")
+      val details = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Reproduction steps")))
+      rig.waitFor { runCatching { details.performScrollToKey("chat:${thread.threadId.value}") }.isSuccess }
+      compose.onNodeWithText("Investigate regression").assertIsDisplayed().performClick()
+    } catch (failure: Throwable) {
+      throw AssertionError(compose.onRoot().printToString(), failure)
+    }
     rig.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
     compose.onNodeWithContentDescription("Back").performClick()
-    compose.onNodeWithContentDescription("Refresh issue").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
+    compose.onNodeWithText("Refresh issue").assertIsDisplayed().performClick()
     compose.onNodeWithContentDescription("Back").performClick()
     compose.onNodeWithText("Issues").assertIsDisplayed()
     compose.onNodeWithText("regression").assertIsDisplayed()
@@ -160,5 +196,11 @@ class ReviewHubTest {
     compose.onNodeWithText("regression").assertIsDisplayed()
     switch("Issues", "Workflows")
     compose.onNodeWithText("Running").assertIsSelected()
+    compose.onNodeWithContentDescription("Chats").performClick()
+    rig.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("PRs").performClick()
+    compose.onNodeWithText("Running").assertIsSelected()
+    switch("Workflows", "Issues")
+    compose.onNodeWithText("regression").assertIsDisplayed()
   }
 }

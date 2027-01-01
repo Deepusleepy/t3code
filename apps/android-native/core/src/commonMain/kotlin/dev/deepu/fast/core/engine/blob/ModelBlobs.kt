@@ -35,6 +35,7 @@ import dev.deepu.fast.core.persist.BlobReader
  */
 object ModelBlobs {
   const val FORMAT = 19
+  internal const val SHELL_FORMAT = 20
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
@@ -62,13 +63,13 @@ object ModelBlobs {
   val shell: BlobCodec<ShellState> =
     object : BlobCodec<ShellState> {
       override fun encode(value: ShellState): Blob {
-        val out = Out(SHELL_BYTES_PER_THREAD * (value.threads.size + 1))
+        val out = Out(SHELL_BYTES_PER_THREAD * (value.threads.size + 1), SHELL_FORMAT)
         ShellBlob.write(out, value)
         return out.finish()
       }
 
       override fun decode(blob: Blob): ShellState {
-        val input = In(BlobReader(blob, FORMAT))
+        val input = In(BlobReader(blob, SHELL_FORMAT, FORMAT))
         return ShellBlob.read(input).also { input.r.end() }
       }
     }
@@ -221,6 +222,8 @@ internal object ShellBlob {
     out.bool(thread.latestUserAuthoredMessageAt != null)
     thread.latestUserAuthoredMessageAt?.let(out::time)
     out.opt(thread.pullRequests)
+    out.opt(thread.issues)
+    out.int(thread.runningSubagentCount)
     out.opt(thread.limitRecovery)
     out.list(thread.backgroundTasks) { task ->
       out.str(task.id)
@@ -296,6 +299,8 @@ internal object ShellBlob {
       latestUserMessageAt = input.time(),
       latestUserAuthoredMessageAt = if (input.bool()) input.time() else null,
       pullRequests = input.opt(),
+      issues = if (input.r.version >= ModelBlobs.SHELL_FORMAT) input.opt() else null,
+      runningSubagentCount = if (input.r.version >= ModelBlobs.SHELL_FORMAT) input.int() else 0,
       limitRecovery = input.opt(),
       backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool(), input.time(), input.optId()) },
       backgroundTaskNeedsUser = input.bool(),

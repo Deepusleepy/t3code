@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.R
-import dev.deepu.fast.app.settings.AppearanceState
 import dev.deepu.fast.core.markdown.CodeToken
 
 @Immutable
@@ -91,16 +90,16 @@ data class FastColors(
   val selection: Color,
 ) {
   val switchThumb = Color.White
-  val switchTrackOff = if (isDark) Color(0xFF828289) else Color(0xFF78787F)
-  val switchTrackOn = if (isDark) Color(0xFF209B53) else Color(0xFF188649)
+  val switchTrackOff = if (isDark) Color(0xFF3A3A3D) else Color(0xFFD8D8DC)
+  val switchTrackOn = Color(0xFF30B85F)
   val sendDisabledFill = foreground.copy(alpha = 0.12f)
   val sendDisabledIcon = foreground.copy(alpha = 0.38f)
   val failedIcon = dangerForeground.copy(alpha = 0.4f)
   val header = if (isDark) card else groupedCard
   val sheet = card
-  val choice = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.064f)
+  val choice = if (isDark) Color(0x17FFFFFF) else Color(0x10000000)
   val selectedRow = choice.compositeOver(card)
-  val scrim = if (isDark) Color(0x7A000000) else Color(0x38000000)
+  val scrim = if (isDark) Color(0x7A000000) else Color.Black.copy(alpha = .28f)
   val pressedOverlay = FastPress.Row.overlay(isDark)
   val codeBlockBg = mdCodeBg
   val inlineCodeBg = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000)
@@ -748,6 +747,7 @@ val DarkTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
   FastTheme(makeColors(dark = true), ::makeDarkSyntax, sharedType, space, radius, sizes, motion)
 }
 
+internal val LocalFastPalette = staticCompositionLocalOf { ThemePalette.Default }
 val LocalFastTheme = staticCompositionLocalOf { LightTheme }
 
 object Fast {
@@ -800,7 +800,7 @@ fun FastThemeProvider(
       space, radius, sizes, motion,
     )
   }
-  CompositionLocalProvider(LocalFastTheme provides theme, LocalIndication provides FastPress.Row) {
+  CompositionLocalProvider(LocalFastTheme provides theme, LocalFastPalette provides palette, LocalIndication provides FastPress.Row) {
     content()
   }
 }

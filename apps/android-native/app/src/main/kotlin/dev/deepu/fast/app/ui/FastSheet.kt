@@ -6,7 +6,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -133,7 +133,7 @@ private fun SheetWindow(visible: Boolean, dismiss: () -> Unit, content: @Composa
     val source = LocalGlassBackdrop.current
     CompositionLocalProvider(locals) {
       CompositionLocalProvider(LocalGlassBackdrop provides source) {
-        BackHandler(enabled = top) { if (visible) dismiss() }
+        BackHandler(enabled = top && visible, onBack = dismiss)
         content(top)
       }
     }
@@ -214,7 +214,7 @@ fun FastSheet(
     } else {
       offset.snapTo((offset.value + motion.drag).coerceIn(0f, 1f))
       motion.drag = 0f
-      offset.animateTo(target, tween(if (visible) 220 else 160))
+      offset.animateTo(target, FastMotion.spec(if (visible) FastMotion.LIST else FastMotion.CONTROL, exiting = !visible))
     }
     if (!visible) mounted = false
   }

@@ -3,6 +3,10 @@ package dev.deepu.fast.app.ui
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.glassSurface
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +27,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.MotionDurationScale
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -80,15 +91,47 @@ fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boo
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
     ) {
-      Dot(if (waitsForUser) colors.statusAmber else colors.statusSky, theme.space.unit * 2)
-      Lead(stop, waitsForUser)
-      val what = Words.running(shown)
+      if (shown.isNotEmpty() || !waitsForUser) WorkingSpinner()
+      else Dot(colors.statusAmber, theme.space.unit * 2)
+      val what = remember(shown) {
+        val agents = shown.count { it.kind == RunningKind.Subagent }
+        val job = shown.singleOrNull { it.kind != RunningKind.Subagent }
+        if (agents > 0 && !job?.label.isNullOrBlank()) {
+          "${job?.label} · ${Words.runningKind(RunningKind.Subagent, agents)}"
+        } else Words.running(shown)
+      }
+      if (!waitsForUser || what == null || stop?.isUnderWay == true) Lead(stop, waitsForUser)
       if (what != null) {
         Txt(what, theme.type.label, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
         Icon(Glyphs.ChevronUp, colors.iconMuted, theme.size.iconSmall)
       }
     }
     if (stop != null) key(stop.run, stop.leftBehind) { StopButton(stop, onStop) }
+  }
+}
+
+@Composable
+internal fun WorkingSpinner() {
+  val color = Fast.colors.glassMuted
+  val phase = remember { mutableIntStateOf(0) }
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  LaunchedEffect(lifecycle) {
+    if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      while (true) {
+        delay(100)
+        phase.intValue = (phase.intValue + 1) % 10
+      }
+    }
+  }
+  Canvas(Modifier.size(16.dp)) {
+    val radius = size.minDimension / 2f
+    repeat(10) { index ->
+      rotate((index + phase.intValue) * 36f) {
+        drawLine(color.copy(alpha = .19f + .09f * index), Offset(radius, radius * .12f),
+          Offset(radius, radius * .48f), radius * .21f, StrokeCap.Round)
+      }
+    }
   }
 }
 

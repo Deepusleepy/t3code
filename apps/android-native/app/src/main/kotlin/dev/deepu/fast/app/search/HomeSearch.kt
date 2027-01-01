@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.search
 
 import dev.deepu.fast.app.ui.floatingControl
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -33,14 +35,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.selected
-import dev.deepu.fast.app.home.HomePrefs
+import dev.deepu.fast.app.home.ComputerIcon
 import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.core.present.HomeOrganization
 import dev.deepu.fast.core.present.LogicalProjectScope
 import dev.deepu.fast.core.present.ProjectGroupingMode
 import dev.deepu.fast.core.present.ProjectRef
-import dev.deepu.fast.core.present.withGroupingMode
 import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -154,7 +154,9 @@ fun ActiveFilters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeO
 
 @Composable
 private fun Pill(label: String, clear: () -> Unit) {
-  Pressable(clear, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).floatingControl(), label = "Remove $label filter") {
+  Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).floatingControl()
+    .fastClickable(FastPressFeedback.Outline, onClick = clear).semantics { contentDescription = "Remove $label filter" },
+    contentAlignment = Alignment.Center) {
     Row(Modifier.padding(horizontal = Fast.space.cardPad), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit)) {
       Txt(label, Fast.type.labelMedium, Fast.colors.secondaryForeground, maxLines = 1)
       Icon(Glyphs.Close, Fast.colors.icon, Fast.size.iconTiny)
@@ -173,7 +175,7 @@ internal fun LogicalProjectScope.displayName(mode: ProjectGroupingMode): String 
 }
 
 @Composable
-internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeOrganization, prefs: HomePrefs) {
+internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeOrganization, folders: Boolean, changeMode: (ProjectGroupingMode) -> Unit, toggleFolders: () -> Unit) {
   val deadline = home.nextReturnAtMs
   if (deadline != null) LaunchedEffect(deadline) {
     while (true) {
@@ -184,86 +186,43 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
     search.homeScope?.invalidate()
   }
   val enabled = remember(hosts, home.visibility.disabledEnvironmentIds) { hosts.filter { home.visibility.includes(it.id) } }
-  FastSheet(search.filters, { search.filters = false }) {
-    val folders = prefs.options.foldersMode
-    Row(Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter), verticalAlignment = Alignment.CenterVertically) {
-      Txt("Filter chats", Fast.type.bodyMedium, Fast.colors.foreground, Modifier.weight(1f))
-      Pressable({ search.reset(); search.filters = false }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-        Txt("Reset", Fast.type.labelMedium, Fast.colors.primaryText)
+  if (!search.filters) return
+  val close = { search.filters = false }
+  AnchoredMenu(252.dp, 74.dp, close) {
+    MenuHeading("Computer")
+    FastMenuItem("All computers", search.computer == null, leading = { ComputerIcon("") }) { search.computer = null }
+    for (host in enabled) key(host.id) {
+      FastMenuItem(host.label, search.computer == host.id, leading = { ComputerIcon(host.label) }) {
+        search.computer = host.id
       }
     }
-    LazyColumn(Modifier.weight(1f, fill = false).padding(horizontal = Fast.space.gutter)) {
-      item(key = "computer-header", contentType = "computer-header") {
-        Row(Modifier.fillMaxWidth().clip(Fast.radius.buttonShape).background(Fast.colors.groupedCard)) {
-          Option("Flat", !folders, Modifier.weight(1f)) { prefs.folders(false) }
-          Option("Folders", folders, Modifier.weight(1f)) { prefs.folders(true) }
-        }
-        DividerHeader("Computer")
-        Option("All computers", search.computer == null) { search.computer = null }
+    MenuHeading("Group projects by", divider = true)
+    FastMenuItem("Repository", home.mode == ProjectGroupingMode.Repository) { changeMode(ProjectGroupingMode.Repository) }
+    FastMenuItem("Subfolder", home.mode == ProjectGroupingMode.RepositoryPath) { changeMode(ProjectGroupingMode.RepositoryPath) }
+    FastMenuItem("Checkout", home.mode == ProjectGroupingMode.Separate) { changeMode(ProjectGroupingMode.Separate) }
+    MenuHeading("Project", divider = true)
+    FastMenuItem("All projects", search.projectKey == null, leading = { Icon(Glyphs.Folder, Fast.colors.glassMuted, 19.dp) }) {
+      search.projectKey = null
+      close()
+    }
+    for (project in home.picker) key(project.key) {
+      val computers = project.members.map { it.environmentId }.distinct()
+      val single = computers.singleOrNull()
+      val label = enabled.firstOrNull { it.id == single }?.label
+      val title = project.displayName(home.mode)
+      val name = when {
+        computers.size > 1 -> "$title · ${computers.size} computers"
+        search.computer == null && label != null -> "$title · $label"
+        else -> title
       }
-      items(enabled, key = { "host:${it.id.value}" }, contentType = { "host" }) { host ->
-        Option(host.label, search.computer == host.id) { search.computer = host.id }
-      }
-      item(key = "project-header", contentType = "project-header") {
-        DividerHeader("Group projects by")
-        Row(Modifier.fillMaxWidth().clip(Fast.radius.buttonShape).background(Fast.colors.groupedCard)) {
-          for (mode in ProjectGroupingMode.entries) {
-            val label = when (mode) {
-              ProjectGroupingMode.Repository -> "Repository"
-              ProjectGroupingMode.RepositoryPath -> "Subfolder"
-              ProjectGroupingMode.Separate -> "Checkout"
-            }
-            val checked = home.mode == mode
-            Box(
-              Modifier.weight(1f).clip(Fast.radius.buttonShape)
-                .background(if (checked) Fast.colors.primary else Fast.colors.groupedCard)
-                .semantics { selected = checked }.tap {
-                  if (!checked) {
-                    search.projectKey = null
-                    prefs.collapsed(prefs.options.collapsedFolderKeys.withGroupingMode(mode))
-                  }
-                }.heightIn(min = 48.dp),
-              contentAlignment = Alignment.Center,
-            ) {
-              Txt(label, Fast.type.labelMedium, if (checked) Fast.colors.primaryForeground else Fast.colors.foreground, maxLines = 1)
-            }
-          }
-        }
-        DividerHeader("Project")
-        Option("All projects", search.projectKey == null) { search.projectKey = null }
-      }
-      items(home.picker, key = { "project:${it.key}" }, contentType = { "project" }) { project ->
-        val computers = project.members.map { it.environmentId }.distinct()
-        val single = computers.singleOrNull()
-        val label = enabled.firstOrNull { it.id == single }?.label
-        val title = project.displayName(home.mode)
-        val name = when {
-          computers.size > 1 -> "$title · ${computers.size} computers"
-          search.computer == null && label != null -> "$title · $label"
-          else -> title
-        }
-        Option(name, home.selectedScope?.key == project.key, project = project.title) {
-          if (enabled.size == 1 && project.representative.canonicalKey == null) search.computer = single
-          search.projectKey = project.key
-          search.filters = false
-        }
+      FastMenuItem(name, home.selectedScope?.key == project.key, leading = { ProjectChip(project.title, size = 19.dp) }) {
+        if (enabled.size == 1 && project.representative.canonicalKey == null) search.computer = single
+        search.projectKey = project.key
+        close()
       }
     }
-    FastButton("Done", ButtonTone.Primary, { search.filters = false }, Modifier.fillMaxWidth().padding(Fast.space.gutter))
-  }
-}
-
-@Composable
-private fun Option(name: String, checked: Boolean, modifier: Modifier = Modifier, project: String? = null, select: () -> Unit) {
-  Row(
-    modifier.fillMaxWidth().clip(Fast.radius.buttonShape).semantics { selected = checked }.tap(onClick = select)
-      .heightIn(min = 48.dp).padding(horizontal = 12.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    if (project != null) ProjectChip(project)
-    Txt(name, Fast.type.body, Fast.colors.foreground, Modifier.weight(1f), maxLines = 2)
-    if (checked) Icon(Glyphs.Check, Fast.colors.primaryText, Fast.size.iconStatus)
+    MenuToggle("Folders", folders, onClick = toggleFolders)
+    FastMenuItem("Done", onClick = close)
   }
 }
 

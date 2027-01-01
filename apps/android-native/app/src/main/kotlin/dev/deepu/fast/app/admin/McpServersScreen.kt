@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.admin
 
+import dev.deepu.fast.app.settings.SettingDivider
+import dev.deepu.fast.app.settings.SettingsGroupCard
+import dev.deepu.fast.app.settings.SettingRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -28,15 +31,15 @@ fun McpServersScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (
   var editor by remember { mutableStateOf<Editor?>(null) }
   AdminList("MCP servers", rows, store, modifier, onBack) { visible ->
     items(visible, key = { "host:" + it.host.owner.env.value }, contentType = { "host" }) { row ->
-      GroupedCard {
-        GroupedRow(row.host.label, trailing = {
+      SettingsGroupCard {
+        SettingRow(row.host.label, trailing = {
           if (row.host.canManage) FastButton("Add server", ButtonTone.Primary, { editor = Editor(row) }, enabled = row.writable)
         })
         if (row.servers.isEmpty() && !row.busy && row.problem == null) {
           Txt("No servers configured in T3.", Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(16.dp))
         }
         for (server in row.servers) {
-          GroupedDivider()
+          SettingDivider()
           Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Txt(server.name, Fast.type.bodyMedium, Fast.colors.foreground, Modifier.weight(1f))
@@ -56,8 +59,8 @@ fun McpServersScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (
           }
         }
         for (agent in row.agents) {
-          GroupedDivider()
-          GroupedRow(agent.name, subtitle = agent.source + " · " + when {
+          SettingDivider()
+          SettingRow(agent.name, subtitle = agent.source + " · " + when {
             agent.legacySse -> "Legacy SSE is unsupported"
             else -> agent.summary ?: "Managed by agent"
           })
@@ -122,7 +125,7 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
       AdminInput("Server URL", url, secret = true) { url = it }
     }
     variables.forEachIndexed { index, variable ->
-      GroupedDivider()
+      SettingDivider()
       if (variable.redacted) {
         Txt(variable.name + " · Saved privately", Fast.type.footnoteMedium, Fast.colors.foreground)
       } else {

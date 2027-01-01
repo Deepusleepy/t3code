@@ -16,6 +16,20 @@ import kotlinx.coroutines.test.runTest
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineReconnectTest {
+  @Test
+  fun aSlowDialAlwaysRestsAfterFailure() {
+    var now = 0L
+    val bounds = EngineBounds().apply { jitter = { it * 4 / 5 } }
+    val pace = RetryPace(bounds, { now }, { false })
+    repeat(60) {
+      pace.dialled()
+      now += 10_000
+      pace.failed(hostAnswered = false)
+      assertTrue(pace.waitMs(true) >= 1_000)
+      now += pace.waitMs(true)
+    }
+  }
+
   private val lifecycle = Trace("lifecycle")
 
   private suspend fun TestScope.opened(): Triple<EngineRig, HostThread, ThreadLease> {

@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.usage
 
+import dev.deepu.fast.app.settings.SettingRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -11,9 +12,9 @@ import dev.deepu.fast.core.usage.*
 
 @Composable
 internal fun AccessCard(request: UsageAccessRequest, computer: String, enabled: Boolean, send: (UsageAction) -> Unit) {
-  GroupedCard {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Txt("Usage access · ${providerName(request.driver)}", Fast.type.bodyMedium, Fast.colors.foreground)
+  UsageCard {
+    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Txt("Usage access · ${usageProvider(request.driver)}", Fast.type.bodyMedium, Fast.colors.foreground)
       Txt("Allow $computer to read this provider’s sign-in and local session usage for limits and costs?",
         Fast.type.footnote, Fast.colors.foregroundMuted)
       if (enabled) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -28,22 +29,22 @@ internal fun AccessCard(request: UsageAccessRequest, computer: String, enabled: 
 @Composable
 internal fun CreditOptions(credits: ResetCredits, source: CreditSource?, title: String, submit: (EnvironmentId, UsageAction) -> Unit) {
   var confirming by remember(source, credits) { mutableStateOf<UsageAction.Redeem?>(null) }
-  GroupedRow("Reset credits", value = "${credits.availableCount} available")
+  SettingRow("Reset credits", value = "${credits.availableCount} available")
   if (source == null || credits.availableCount == 0L) return
   val account = source.account
   if (credits.options.isEmpty()) {
     if (account.sourceId == null || credits.nextCreditId != null) {
-      GroupedRow("Use reset credit", subtitle = credits.nextExpiresAt.takeIf { it.isPresent }?.let { "Expires ${it.localTime()}" },
+      SettingRow("Use reset credit", subtitle = credits.nextExpiresAt.takeIf { it.isPresent }?.let { "Expires ${it.localTime()}" },
         onClick = { confirming = UsageAction.Redeem(account, credits.nextCreditId) })
     }
   } else {
     credits.options.filter { it.availableCount > 0 }.forEach { option ->
-      GroupedRow(option.label.usageLabel() ?: "Reset credit", subtitle = option.description.usageLabel(), value = option.availableCount.toString(),
+      SettingRow(option.label.displayLabel() ?: "Reset credit", subtitle = option.description.displayLabel(), value = option.availableCount.toString(),
         onClick = { confirming = UsageAction.Redeem(account, option.creditId) })
     }
   }
   confirming?.let { action ->
-    val label = credits.options.find { it.creditId == action.creditId }?.label?.usageLabel() ?: "reset credit"
+    val label = credits.options.find { it.creditId == action.creditId }?.label?.displayLabel() ?: "reset credit"
     Txt("Use one $label for $title?",
       Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.padding(horizontal = 16.dp))
     Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

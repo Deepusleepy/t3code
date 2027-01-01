@@ -13,7 +13,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
-import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -135,12 +134,12 @@ class PairingFlowTest {
     pairNow()
     show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Computers") }
+    compose.waitUntil(WAIT_MS) { shows("Environments") }
 
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = THREAD) }
-    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() && !shows("Computers") }
+    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() && !shows("Environments") }
     back()
-    compose.waitUntil(WAIT_MS) { shows("Computers") }
+    compose.waitUntil(WAIT_MS) { shows("Environments") }
   }
 
   @Test
@@ -148,14 +147,14 @@ class PairingFlowTest {
     pairNow()
     show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Computers") }
+    compose.waitUntil(WAIT_MS) { shows("Environments") }
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
     compose.waitUntil(WAIT_MS) { shows("Host not paired") }
     tap("Pair a host")
     pasteAndPair(awayWorld)
     compose.waitUntil(WAIT_MS) { AWAY_THREAD in opened && !showsForm() }
     back()
-    compose.waitUntil(WAIT_MS) { shows("Computers") && !shows("Host not paired") }
+    compose.waitUntil(WAIT_MS) { shows("Environments") && !shows("Host not paired") }
   }
 
   @Test
@@ -213,7 +212,8 @@ class PairingFlowTest {
       refused.await()
       throw java.io.IOException("exchange refused")
     }
-    compose.onNode(hasContentDescription("Pair a host")).performClick()
+    compose.onNode(hasContentDescription("Groups and actions")).performClick()
+    tap("Pair a host")
     pasteAndPair()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
     back()
@@ -240,7 +240,8 @@ class PairingFlowTest {
       refused.await()
       throw java.io.IOException("exchange refused")
     }
-    compose.onNode(hasContentDescription("Pair a host")).performClick()
+    compose.onNode(hasContentDescription("Groups and actions")).performClick()
+    tap("Pair a host")
     pasteAndPair()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
     back()
@@ -278,14 +279,16 @@ class PairingFlowTest {
     show()
     assertTrue(shows("Connect a computer"))
     assertTrue(shows("1. Turn on Network access"))
-    assertTrue(shows("Settings → Sharing & access", substring = true))
+    assertTrue(shows("Settings → Sharing & access", substring = true))
     assertTrue(shows("2. Create a pairing link"))
-    assertTrue(shows("Authorized clients → Create link", substring = true))
+    assertTrue(shows("Authorized clients → Create link", substring = true))
     assertTrue(shows("3. Connect this phone"))
-    assertTrue(shows("Tap “Type it instead” and paste", substring = true))
-    tap("Type it instead")
-    compose.onNode(hasContentDescription("Address")).assertIsFocused()
-    assertTrue(shows("t3 up --lan, then t3 pair", substring = true))
+    assertFalse(shows("Enter pairing link"))
+    assertTrue(showsForm())
+    assertFalse(shows("t3 up --lan"))
+    compose.onNode(hasText("Pair from a terminal")).performScrollTo().performClick()
+    assertTrue(shows("t3 up --lan"))
+    assertTrue(shows("t3 pair"))
     assertTrue(shows("t3 pair --tailscale", substring = true))
     assertTrue(shows("Sign in with T3 Connect"))
     assertTrue(exchanges.isEmpty())
@@ -321,7 +324,7 @@ class PairingFlowTest {
     show()
     assertTrue(shows("Scan QR code"))
     assertFalse(compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty())
-    tap("Type it instead")
+    tap("Enter pairing link")
     pasteAndPair()
     compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
   }

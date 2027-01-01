@@ -222,6 +222,11 @@ class GlassTest {
     }
   }
 
+  @Composable
+  private fun GlassControl() {
+    Box(Modifier.size(64.dp).glassSurface(GlassStyle.Control, 32.dp, Color.Blue))
+  }
+
   @Test
   fun offAndFrostedSkipAllocationAndDowngradingReleasesTheBackdrop() {
     val layers = LayerCounts()
@@ -239,7 +244,7 @@ class GlassTest {
         }) {
           backdrop = checkNotNull(LocalGlassBackdrop.current)
           SideEffect { compositions++ }
-          Box(Modifier.size(64.dp).glassSurface(GlassStyle.Control, 32.dp, Color.Blue))
+          GlassControl()
         }
       }
     }

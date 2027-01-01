@@ -19,6 +19,7 @@ internal class ClerkClient(
   private val vault: SecretVault,
   private val nowMs: () -> Long,
   private val appVersion: String,
+  private val packageName: String = "dev.deepu.fast",
 ) {
   private val lock = Mutex()
   private val ref = CredentialRef("connect.clerk")
@@ -27,36 +28,49 @@ internal class ClerkClient(
   private var cached: String? = null
   private var expires = 0L
   private var hydrated = false
-  var account: CloudAccount? = null
+  @kotlin.concurrent.Volatile var account: CloudAccount? = null
     private set
 
   suspend fun restore() = lock.withLock {
     if (hydrated) return@withLock account
     if (vault.read(ref) == null) return@withLock null
-    try {
-      hydrate()
-    } catch (failure: CloudFailure) {
-      if (failure.status != 401 && failure.status != 403) throw failure
-    }
-    if (account == null) {
-      clientId = null
-      hydrated = false
-      vault.delete(ref)
-    }
+    if (hydrate() && account == null) clear()
     account
   }
 
-  private suspend fun hydrate() {
-    val client = call("")
+  private suspend fun clear() = withContext(NonCancellable) {
+    account = null
+    cached = null
+    expires = 0L
+    attempt = null
+    clientId = null
+    hydrated = false
+    vault.delete(ref)
+  }
+
+  private suspend fun hydrate(expected: CloudAccount? = null): Boolean {
+    val client = try {
+      call("")
+    } catch (failure: CloudFailure) {
+      if (failure.status != 401 && failure.status != 403 &&
+        !(failure.status == 400 && failure.code in setOf("client_not_found", "authorization_invalid"))) throw failure
+      clear()
+      return false
+    }
     check(client.hasSessions) { "Missing Clerk session list" }
-    val restored = client.active()
+    val restored = if (expected == null) client.active() else client.active(expected.sessionId)
+    if (expected != null && restored != expected) {
+      clear()
+      return false
+    }
     check(restored == null || vault.read(ref) != null) { "Missing native Clerk authorization" }
     account = restored
     hydrated = true
+    return true
   }
 
   suspend fun begin(email: String) = lock.withLock {
-    if (!hydrated) hydrate()
+    if (!hydrated && !hydrate()) check(hydrate()) { "Unable to start a Clerk client" }
     account ?: run {
       attempt = null
       advance(call("/sign_ins", form("identifier" to email.trim())))
@@ -87,30 +101,40 @@ internal class ClerkClient(
     return active
   }
 
-  suspend fun jwt(expected: CloudAccount, template: Boolean = true): String = lock.withLock {
+  suspend fun invalidateJwt(token: String) = lock.withLock {
+    if (cached == token) {
+      cached = null
+      expires = 0L
+    }
+  }
+
+  suspend fun jwt(expected: CloudAccount, template: Boolean = true): String = token(expected, template).first
+
+  suspend fun token(expected: CloudAccount, template: Boolean = true): Pair<String, Boolean> = lock.withLock {
     check(account == expected)
-    if (template && expires > nowMs() + 5000) cached?.let { return it }
+    if (template && expires > nowMs() + 5000) cached?.let { return it to true }
     val suffix = if (template) "/$RELAY_TEMPLATE" else ""
-    val jwt = call("/sessions/${segment(expected.sessionId)}/tokens$suffix", "").jwt.required()
+    val path = "/sessions/${segment(expected.sessionId)}/tokens$suffix"
+    val jwt = try {
+      call(path, "").jwt.required()
+    } catch (failure: CloudFailure) {
+      if (failure.status != 401 && failure.status != 404 || !hydrate(expected)) throw failure
+      call(path, "").jwt.required()
+    }
     val expiry = validateClaims(jwt, expected, template)
     check(expiry > nowMs())
     if (template) {
       cached = jwt
       expires = expiry
     }
-    jwt
+    jwt to false
   }
 
   suspend fun detach(): HttpRequest? = lock.withLock {
     val session = account
     val token = vault.read(ref)
     val remove = if (session != null && token != null) request("/sessions/${segment(session.sessionId)}/remove", "", token) else null
-    account = null
-    cached = null
-    attempt = null
-    clientId = null
-    hydrated = false
-    vault.delete(ref)
+    clear()
     remove
   }
 
@@ -119,7 +143,7 @@ internal class ClerkClient(
     buildList {
       add("Clerk-API-Version" to "2026-11-18")
       add("X-Mobile" to "1")
-      add("X-Package-Name" to "dev.deepu.fast")
+      add("X-Package-Name" to packageName)
       add("X-App-Version" to appVersion)
       token?.let { add("Authorization" to it) }
       clientId?.let { add("X-Clerk-Client-Id" to it) }
@@ -162,7 +186,7 @@ private class ClerkReply {
   private val first = mutableMapOf<String, String?>()
   private val second = mutableMapOf<String, String?>()
 
-  fun active(sid: String? = last) = sessions.singleOrNull { sid == null || sid == it.sessionId }
+  fun active(sid: String? = last) = if (sid == null) sessions.firstOrNull() else sessions.firstOrNull { sid == it.sessionId }
 
   fun factors() = when (status) {
     "needs_first_factor" -> first

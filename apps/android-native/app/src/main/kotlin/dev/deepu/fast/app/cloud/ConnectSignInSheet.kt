@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.cloud
 
+import dev.deepu.fast.app.projects.*
+import dev.deepu.fast.app.pair.HiddenFromRecents
 import android.util.Patterns
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,15 +39,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.FastSheet
-import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Txt
 
 @Composable
 internal fun ConnectSignInSheet(controller: ConnectController) {
   val active = controller.login
   FastSheet(active != null, controller::dismissLogin) {
+    HiddenFromRecents()
     var lastForm by remember { mutableStateOf(active) }
     if (active != null) SideEffect { lastForm = active }
     val form = active ?: lastForm ?: return@FastSheet
@@ -57,14 +58,13 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
     ) {
       Txt("Sign in to T3 Connect", Fast.type.titleBold, Fast.colors.foreground)
       if (form.email.isNotEmpty()) {
-        Txt(when {
-          factor != Factor.Email -> form.email
-          form.deliveries > 1 -> "New code sent to ${form.email}"
-          else -> "Code sent to ${form.email}"
-        },
-          Fast.type.footnote, Fast.colors.foregroundMuted)
+        AccountEmail(form.email, when {
+          factor != Factor.Email -> ""
+          form.deliveries > 1 -> "New code sent to "
+          else -> "Code sent to "
+        })
       }
-      if (controller.busy) SteppedShimmer("Please wait…", Fast.type.footnote)
+      if (controller.busy) Txt("Please wait…", Fast.type.footnote, Fast.colors.foregroundMuted)
       if (form.email.isEmpty() || factor != null) {
         key(form) { LoginField(factor, controller) }
       } else {
@@ -73,7 +73,7 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
       for (choice in form.choices) {
         if (choice != factor || choice == Factor.Email) {
           val resend = choice == Factor.Email && form.deliveries > 0
-          FastButton(
+          PillButton(
             if (resend) "Resend code" else choice.action,
             if (factor == null) ButtonTone.Primary else ButtonTone.Secondary,
             { controller.select(choice) }, Modifier.fillMaxWidth(), enabled,
@@ -81,9 +81,9 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
         }
       }
       if (form.email.isNotEmpty()) {
-        FastButton("Change email", ButtonTone.Secondary, controller::editEmail, Modifier.fillMaxWidth(), active != null && !controller.busy)
+        PillButton("Change email", ButtonTone.Secondary, controller::editEmail, Modifier.fillMaxWidth(), active != null && !controller.busy)
       }
-      FastButton("Cancel", ButtonTone.Secondary, controller::dismissLogin, Modifier.fillMaxWidth(), active != null)
+      PillButton("Cancel", ButtonTone.Secondary, controller::dismissLogin, Modifier.fillMaxWidth(), active != null)
     }
   }
 }
@@ -127,12 +127,12 @@ private fun LoginField(factor: Factor?, controller: ConnectController) {
     cursorBrush = SolidColor(colors.primary),
     keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = ImeAction.Done, autoCorrectEnabled = false),
     keyboardActions = KeyboardActions(onDone = { submit() }),
-    visualTransformation = if (factor == Factor.Password || factor == Factor.Backup) PasswordVisualTransformation() else VisualTransformation.None,
+    visualTransformation = if (factor != null) PasswordVisualTransformation() else VisualTransformation.None,
     decorationBox = { field -> Box(Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) { field() } },
   )
   LaunchedEffect(focus) { focus.requestFocus() }
   if (controller.login != null) (validation ?: controller.error)?.let { InlineError(it) }
-  FastButton(if (factor == null) "Continue" else "Verify", ButtonTone.Primary, ::submit, Modifier.fillMaxWidth(), enabled)
+  PillButton(if (factor == null) "Continue" else "Verify", ButtonTone.Primary, ::submit, Modifier.fillMaxWidth(), enabled)
 }
 
 @Composable

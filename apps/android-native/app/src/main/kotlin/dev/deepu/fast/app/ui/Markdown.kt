@@ -21,6 +21,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -193,41 +196,34 @@ fun highlighted(code: String, spans: List<CodeSpan>, syntax: SyntaxColors): Anno
 @Composable
 private fun CodeBlock(block: MdCode, palette: MdPalette, sideways: ScrollState) {
   val theme = Fast.theme
-  val shape = theme.radius.codeShape
-  Column(
-    Modifier
-      .fillMaxWidth()
-      .background(palette.codeBg, shape)
-      .border(theme.size.hairline, palette.codeHeaderRule, shape)
-  ) {
+  Column(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth().background(palette.codeBg, theme.radius.codeShape)) {
+      CodeText(block, palette, Modifier.padding(horizontal = 14.dp, vertical = 12.dp), sideways)
+    }
     CodeHeader(block, palette)
-    CodeText(block, palette, Modifier.padding(theme.space.codePad), sideways)
   }
 }
 
 @Composable
 private fun CodeHeader(block: MdCode, palette: MdPalette) {
-  val theme = Fast.theme
-  val type = theme.type
-  Row(
-    Modifier
-      .fillMaxWidth()
-      .heightIn(min = theme.size.codeHeaderHeight)
-      .drawBehind {
-        drawRect(palette.codeHeaderRule, Offset(0f, size.height - 1f), Size(size.width, 1f))
-      }
-      .padding(start = theme.space.codePad),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Box(Modifier.weight(1f)) {
-      Txt(
-        languageLabel(block.language), type.captionMedium, palette.codeText,
-        Modifier.background(theme.colors.inlineCodeBg, theme.radius.smallShape)
-          .padding(horizontal = theme.space.unit * 2, vertical = theme.space.unit),
-        maxLines = 1,
-      )
-    }
+  Row(Modifier.fillMaxWidth().heightIn(min = Fast.size.codeHeaderHeight), verticalAlignment = Alignment.CenterVertically) {
+    Txt(languageLabel(block.language), Fast.type.caption, palette.codeLabel, Modifier.weight(1f), maxLines = 1)
     CopyButton(block.code, "Copy code")
+    TranscriptOverflow("Code actions", block.code, "code.txt")
+  }
+}
+
+@Composable
+internal fun TranscriptOverflow(label: String, text: String, filename: String) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var open by remember(text) { mutableStateOf(false) }
+  Box {
+    IconButton(Glyphs.Dots, label, { open = true }, tint = Fast.colors.iconMuted, iconSize = 20.dp)
+    FastMenu(open, { open = false }) {
+      FastMenuItem("Copy") { open = false; copyToClipboard(context, text) }
+      FastMenuItem("Share") { open = false; scope.launch { shareText(context, text, filename) } }
+    }
   }
 }
 
@@ -257,7 +253,7 @@ internal fun CopyButton(text: String, label: String, sensitive: Boolean = false)
         Icon(Glyphs.Check, theme.colors.primaryText, theme.size.iconCode)
         Txt("Copied", theme.type.captionMedium, theme.colors.primaryText, maxLines = 1)
       }
-    } else Icon(Glyphs.Copy, theme.colors.iconMuted, theme.size.iconCode)
+    } else Icon(Glyphs.Copy, theme.colors.iconMuted, 20.dp)
   }
 }
 
@@ -310,11 +306,12 @@ private fun Modifier.sharesWidth(cut: CutBlock): Modifier =
 
 /** One piece of a long reply. A code block's pieces read as one block whose header copies all of it. */
 @Composable
-fun MarkdownPiece(blocks: List<MdBlock>, piece: ReplyPiece, palette: MdPalette, cutOf: (block: Int) -> CutBlock, unfinishedLine: Boolean = false) {
-  val part = remember(blocks, piece) { piece.slice(blocks) }
-  val cut = if (part is MdCode || part is MdTable) cutOf(piece.block) else null
-  if (cut != null && piece.kind == PieceKind.Code) CodePiece(blocks[piece.block] as MdCode, part as MdCode, piece, palette, cut)
-  else if (cut != null && piece.kind == PieceKind.Table) TablePiece(blocks[piece.block] as MdTable, part as MdTable, piece, palette, cut, unfinishedLine)
+fun MarkdownPiece(
+  block: MdBlock, palette: MdPalette, cut: CutBlock?, unfinishedLine: Boolean,
+  piece: ReplyPiece? = null, part: MdBlock = block,
+) {
+  if (cut != null && piece?.kind == PieceKind.Code) CodePiece(block as MdCode, part as MdCode, piece, palette, cut)
+  else if (cut != null && piece?.kind == PieceKind.Table) TablePiece(block as MdTable, part as MdTable, piece, palette, cut, unfinishedLine)
   else MarkdownBlock(part, palette, cut, unfinishedLine)
 }
 
@@ -323,7 +320,7 @@ private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: M
   val theme = Fast.theme
   val measurer = rememberTextMeasurer(cacheSize = 0)
   val density = LocalDensity.current
-  val pad = theme.space.codePad
+  val pad = 14.dp
   cut.measureOnce(whole) {
     val longest = whole.code.lineSequence().maxBy { line -> line.sumOf { if (it < FIRST_WIDE) 1 else 2 } }.take(ReplyPieces.CODE_CHARS)
     cut.widen(measurer.measure(longest, theme.type.code, softWrap = false, maxLines = 1).size.width + with(density) { pad.roundToPx() } * 2)
@@ -336,20 +333,19 @@ private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: M
       .fillMaxWidth()
       .cutAway(above, below)
       .background(palette.codeBg, shape)
-      .border(theme.size.hairline, palette.codeHeaderRule, shape)
       .padding(top = above, bottom = below)
   ) {
-    if (piece.part == 0) CodeHeader(whole, palette)
     CodeText(
       part,
       palette,
-      Modifier.sharesWidth(cut).padding(start = pad, end = pad, top = if (piece.part == 0) pad else 0.dp, bottom = if (piece.ends) pad else 0.dp),
+      Modifier.sharesWidth(cut).padding(start = pad, end = pad, top = if (piece.part == 0) 12.dp else 0.dp, bottom = if (piece.ends) 12.dp else 0.dp),
       cut.sideways,
     )
     if (piece.hidden > 0) {
       Txt("${"%,d".format(piece.hidden)} more characters on this line. Copy has them all.", theme.type.label, palette.codeLabel, Modifier.padding(start = pad, end = pad, bottom = pad))
     }
   }
+  if (piece.ends) CodeHeader(whole, palette)
 }
 
 /** Where characters as wide as two begin. */
@@ -382,7 +378,7 @@ private fun MdListView(block: MdList, palette: MdPalette, unfinishedLine: Boolea
           marker,
           type.body,
           if (item.checked == true) palette.link else palette.body,
-          Modifier.widthIn(min = Fast.size.listMarkerMinWidth).padding(end = space.listMarkerGap),
+          Modifier.widthIn(min = if (type.body == type.assistant) 20.dp else Fast.size.listMarkerMinWidth).padding(end = space.listMarkerGap),
           maxLines = 1,
         )
         MarkdownBlocks(item.blocks, palette, Modifier.weight(1f), unfinishedLine && index == block.items.lastIndex)

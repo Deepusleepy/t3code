@@ -339,6 +339,15 @@ class TerminalScreenTest {
     assertEquals("term-2", rig.host.requestsFor("terminal.write").single().payload.string("terminalId"))
   }
 
+  @Test fun reconnectBeforeFirstSnapshotCanStillLaunchTheMissingShell() {
+    show(states = listOf("hold", "running"), defaultMissing = true)
+    compose.onNodeWithContentDescription("Reconnect").performClick()
+    rig.waitFor("Connected")
+    assertEquals(2, streams.size)
+    assertEquals("/workspace", streams.last().request.payload.string("cwd"))
+    assertEquals("term-1", streams.last().request.payload.string("terminalId"))
+  }
+
   @Test fun reconnectAfterSnapshotCannotRecreateARemotelyClosedShell() {
     show(states = listOf("starting", "running"))
     rig.waitFor("Starting")
@@ -355,6 +364,7 @@ class TerminalScreenTest {
     rig.waitFor(TerminalWords.Jump)
     compose.onNodeWithText(TerminalWords.Jump).performClick()
     rig.waitFor { !rig.shows(TerminalWords.Jump) }
+    compose.onNodeWithContentDescription("Switch terminal").performClick()
     compose.onNodeWithText("Clear").performClick()
     rig.waitFor { rig.host.requestsFor("terminal.clear").size == 1 }
     compose.onNodeWithContentDescription("Back").performClick()
@@ -451,7 +461,7 @@ class TerminalScreenTest {
     assertEquals("/workspace", streams.last().request.payload.string("cwd"))
     assertEquals(1, rig.host.requestsFor("subscribeTerminalMetadata").size)
     assertTrue(rig.host.requestsFor("terminal.close").isEmpty())
-    compose.onNodeWithContentDescription("Terminal actions").performClick()
+    compose.onNodeWithContentDescription("Switch terminal").performClick()
     compose.onNodeWithText("Close terminal").performClick()
     compose.waitForIdle()
     rig.waitFor { !visible.value }
@@ -464,7 +474,7 @@ class TerminalScreenTest {
     compose.onNodeWithTag("terminal-input").assertDoesNotExist()
     compose.onNodeWithContentDescription("Reconnect").performClick()
     rig.waitFor("Exited")
-    assertFalse("cwd" in streams.last().request.payload)
+    assertEquals("/workspace", streams.last().request.payload.string("cwd"))
     assertFalse("restartIfNotRunning" in streams.last().request.payload)
     compose.onNodeWithContentDescription("Restart").performClick()
     rig.waitFor("Error")

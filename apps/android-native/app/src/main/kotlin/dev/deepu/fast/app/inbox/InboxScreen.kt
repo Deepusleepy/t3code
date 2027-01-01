@@ -14,8 +14,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.dock.tabContent
 import dev.deepu.fast.app.home.SectionHeading
 import dev.deepu.fast.app.home.groupRow
@@ -51,6 +52,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+internal val inboxFolder = Glyph(
+  "M2.1 16.35V7.5q0 -3.1 3.1 -3.1h3.17c1.05 0 1.42 .12 2.16 .94l.77 .86c.48 .52 .93 .66 1.7 .66h5.8q3.1 0 3.1 3.1v6.39q0 3.15 -3.1 3.15H5.2q-3.1 0 -3.1 -3.15z M2.1 9.56h19.8",
+)
+internal val inboxPeople = Glyph(
+  "M5.8 8a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0 -6.4 0 M3 19.5c.5 -3.2 3 -5 6 -5c3 0 5.5 1.8 6 5 M15.5 5.2a3.2 3.2 0 0 1 0 6 M17 14.7c2.2 .5 3.6 2.2 4 4.8",
+)
+internal val inboxRetry = Glyph("M20 12a8 8 0 1 1 -2.35 -5.66L20 8.7 M20 3.5v5.2h-5.2")
+internal val inboxTextInset = 46.dp
 
 internal data class Selected(
   val parent: ThreadRef,
@@ -177,9 +187,9 @@ internal fun InboxScreen(
     }
     fun requests(title: String, requests: List<InboxRequest>) {
       if (requests.isEmpty()) return
-      item(title, "heading") { SectionHeading(title, requests.size) }
+      item(title, "heading") { SectionHeading(title, requests.size, first = notice == null && requests === items.waiting) }
       itemsIndexed(requests, key = { _, request -> request.key }, contentType = { _, _ -> "request" }) { index, request ->
-        Column(Modifier.groupRow(index == 0, index == requests.lastIndex)) {
+        Column(Modifier.groupRow(index == 0, index == requests.lastIndex, inboxTextInset)) {
           WaitingRequest(core, request, selected, active, open) {
             resultKey = null
             selection = it
@@ -192,17 +202,17 @@ internal fun InboxScreen(
       item(title, "heading") {
         SectionHeading(title, rows.size) {
           if (finished) Pressable({ batch.markSeen(core, rows, currentVisibility) }, Modifier.heightIn(min = 48.dp), enabled = !batch.sending) {
-            Txt(if (batch.sending) "Marking seen…" else "Mark all seen", Fast.type.footnoteMedium.copy(fontSize = 15.sp), Fast.colors.primaryText)
+            Txt(if (batch.sending) "Marking seen…" else "Mark all seen", Fast.type.inboxAction, Fast.colors.primaryText)
           }
         }
       }
       itemsIndexed(rows, key = { _, row -> row.resultKey() }, contentType = { _, _ -> "result" }) { index, row ->
         val key = row.resultKey()
         val expanded = key == resultKey
-        Column(Modifier.groupRow(index == 0, index == rows.lastIndex)) {
+        Column(Modifier.groupRow(index == 0, index == rows.lastIndex, inboxTextInset)) {
           val result = row.attention as Attention.Result
-          val summary = row.errorText?.takeIf { result.failed } ?: row.projectTitle
-          InboxTitle(row.displayTitle(), summary, result.at.epochMs, expanded, if (finished) Glyphs.Check else Glyphs.Refresh) {
+          val summary = row.errorText?.takeIf { result.failed && it.isNotBlank() } ?: row.projectTitle
+          InboxTitle(row.displayTitle(), summary, result.at.epochMs, expanded, if (finished) Glyphs.Check else inboxRetry) {
             selection = null
             resultKey = if (expanded) null else key
           }
@@ -224,9 +234,9 @@ internal fun InboxScreen(
     results("Finished", items.finished, true)
     if (batch.failed > 0) item("batch-error", "notice") { Txt("Couldn’t confirm ${batch.failed}. Check your connections and try again.", Fast.type.label, Fast.colors.dangerForeground) }
     if (entries.isNotEmpty()) {
-      item("pulls", "heading") { SectionHeading("Pull requests", entries.size) }
+      item("pulls", "heading") { SectionHeading("Actionable PRs", entries.size) }
       itemsIndexed(entries, key = { _, pair -> "pr:${pair.first.key}" }, contentType = { _, _ -> "pull" }) { index, (entry, reason) ->
-        Box(Modifier.groupRow(index == 0, index == entries.lastIndex)) {
+        Box(Modifier.groupRow(index == 0, index == entries.lastIndex, inboxTextInset)) {
           InboxTitle(entry.title, "#${entry.key.number} · $reason · ${entry.key.repository}", entry.updatedAt.epochMs, null, Glyphs.PullRequest) {
             pulls.select(entry.ref)
           }
@@ -239,27 +249,35 @@ internal fun InboxScreen(
 private fun ThreadListRow.resultKey() = "result:${ref.inboxKey()}"
 
 @Composable
-private fun InboxTitle(title: String, summary: String?, at: Long, expanded: Boolean?, glyph: Glyph, click: () -> Unit) {
-  Row(Modifier.fillMaxWidth().tap(onClick = click).semantics {
+internal fun InboxTitle(title: String, summary: String?, at: Long, expanded: Boolean?, glyph: Glyph, click: () -> Unit) {
+  Row(Modifier.fillMaxWidth().fastClickable(FastPressFeedback.Row, onClick = click).semantics {
     if (expanded != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
-  }.heightIn(min = 66.dp).padding(horizontal = 14.dp, vertical = 11.dp),
-    Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-    Icon(glyph, Fast.colors.iconMuted, 20.dp)
-    Column(Modifier.weight(1f)) {
-      Txt(title, Fast.type.bodyMedium.copy(fontSize = 16.sp, lineHeight = 22.sp), Fast.colors.foreground, maxLines = 2)
-      if (!summary.isNullOrBlank() && summary != title) Txt(summary, Fast.type.label.copy(fontSize = 14.sp, lineHeight = 20.sp), Fast.colors.foregroundMuted, maxLines = if (expanded == true) Int.MAX_VALUE else 1)
+  }.heightIn(min = 54.dp).padding(horizontal = 14.dp, vertical = 11.dp),
+    Arrangement.spacedBy(12.dp), Alignment.Top) {
+    Box(Modifier.size(20.dp, 23.dp), contentAlignment = Alignment.Center) {
+      if (glyph == Glyphs.ComposeFrame) {
+        Icon(glyph, Fast.colors.iconMuted, 20.dp, strokeWidth = 1.65f)
+        Icon(Glyphs.ComposePencil, Fast.colors.iconMuted, 20.dp)
+      } else Icon(glyph, Fast.colors.iconMuted, 20.dp, strokeWidth = 1.8f)
     }
-    if (at > 0) Txt(Format.relative(at, LocalTicker.current.coarse.value), Fast.type.labelTnum.copy(fontSize = 14.sp), Fast.colors.foregroundMuted)
-    Icon(when (expanded) { true -> Glyphs.ChevronUp; false -> Glyphs.ChevronDown; null -> Glyphs.ChevronRight }, Fast.colors.iconMuted, 14.dp)
+    Column(Modifier.weight(1f)) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Txt(title, Fast.type.inboxTitle, Fast.colors.foreground, Modifier.weight(1f), maxLines = 2)
+        if (at > 0) Txt(Format.relative(at, LocalTicker.current.coarse.value), Fast.type.inboxMeta.copy(fontFeatureSettings = "tnum"), Fast.colors.foregroundMuted)
+        Icon(when (expanded) { true -> Glyphs.ChevronUp; false -> Glyphs.ChevronDown; null -> Glyphs.ChevronRight }, Fast.colors.iconMuted, 19.dp, strokeWidth = 2.4f)
+      }
+      if (!summary.isNullOrBlank() && summary != title) Txt(summary, Fast.type.inboxMeta, Fast.colors.foregroundMuted, maxLines = if (expanded == true) Int.MAX_VALUE else 1)
+    }
   }
 }
 
 @Composable
 private fun RowScope.Action(text: String, primary: Boolean, enabled: Boolean = true, click: () -> Unit) {
   val colors = Fast.colors
-  Pressable(click, Modifier.weight(1f).clip(CircleShape).background(if (primary) colors.foreground else colors.cardAlt)
-    .heightIn(min = 48.dp).padding(8.dp), enabled = enabled) {
-    Txt(text, Fast.type.footnoteMedium.copy(fontSize = 15.sp), if (primary) colors.screen else colors.foreground)
+  Box(Modifier.weight(1f).clip(CircleShape).background(if (primary && enabled) colors.foreground else colors.cardAlt)
+    .fastClickable(if (primary) FastPressFeedback.Strong else FastPressFeedback.Outline, enabled, click)
+    .heightIn(min = 48.dp).padding(8.dp), contentAlignment = Alignment.Center) {
+    Txt(text, Fast.type.inboxAction, if (!enabled) colors.foregroundMuted else if (primary) colors.screen else colors.foreground)
   }
 }
 
@@ -297,15 +315,26 @@ internal fun WaitingRequest(
     else -> "Approval"
   }
   val who = signal.childTitle?.let { "$it · " }.orEmpty()
-  InboxTitle(who + label, row.displayTitle(), signal.at.epochMs, if (cardId == null) null else expanded,
-    if (signal.request?.kind == RequestKind.UserInput) Glyphs.HelpCircle else Glyphs.Shield) {
+  val glyph = when {
+    signal.guestCount > 0 -> inboxPeople
+    signal.request?.userOnly == true && cardId == null -> Glyphs.Link
+    else -> when (signal.request?.kind) {
+      RequestKind.FileChange -> Glyphs.ComposeFrame
+      RequestKind.FileRead -> inboxFolder
+      RequestKind.Command -> Glyphs.Terminal
+      RequestKind.UserInput -> Glyphs.Message
+      RequestKind.AuthRefresh -> Glyphs.Link
+      else -> Glyphs.Shield
+    }
+  }
+  InboxTitle(row.displayTitle(), who + label, signal.at.epochMs, if (cardId == null) null else expanded, glyph) {
     if (cardId == null) open(signal.owner) else select(if (expanded) null else Selected(row.ref, signal.owner, cardId))
   }
   if (expanded && active) key(selected.parent, selected.owner, selected.originId) {
     Column(Modifier.padding(horizontal = 14.dp)) {
       RequestDetails(core, selected, signal.childTitle, select)
       Pressable({ open(signal.owner) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Txt("Open thread", Fast.type.footnoteMedium.copy(fontSize = 15.sp), Fast.colors.primaryText)
+        Txt("Open thread", Fast.type.inboxAction, Fast.colors.primaryText)
       }
     }
   }
@@ -320,7 +349,7 @@ private class Detail(val handle: ThreadHandle) : RememberObserver {
 @Composable
 private fun RequestDetails(core: T3Core, target: Selected, childTitle: String?, select: (Selected?) -> Unit) {
   val handle = remember(core, target.owner) { Detail(core.thread(target.owner)) }.handle
-  val model by handle.model.collectAsState()
+  val model by handle.model.collectAsStateWithLifecycle()
   val cards = model.requests
   val shown = cards.firstOrNull { it.request == target.displayedId }
   if (model.status == ThreadStatus.Current && (shown == null || cards.none { it.request == target.originId })) {

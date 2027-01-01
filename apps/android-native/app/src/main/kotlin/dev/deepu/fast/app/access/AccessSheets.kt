@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.access
 
+import dev.deepu.fast.app.projects.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -24,12 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.FastSwitch
-import dev.deepu.fast.app.ui.GroupedCard
-import dev.deepu.fast.app.ui.GroupedDivider
-import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -69,7 +66,7 @@ internal fun Note(text: String, error: Boolean = false) {
 
 @Composable
 internal fun Action(label: String, tone: ButtonTone = ButtonTone.Secondary, enabled: Boolean = true, click: () -> Unit) {
-  FastButton(label, tone, click, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled)
+  PillButton(label, tone, click, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled)
 }
 
 @Composable
@@ -147,10 +144,10 @@ internal fun PairingSheet(
         Preset.Custom -> custom
       }
       Note("One device can use this link. Choose what it can do on this machine.")
-      GroupedCard {
+      SectionCard {
         Preset.entries.forEach { option ->
-          if (option != Preset.Full) GroupedDivider()
-          GroupedRow(
+          if (option != Preset.Full) SectionDivider()
+          SectionRow(
             option.label,
             subtitle = when (option) {
               Preset.Full -> "All available standard permissions"
@@ -164,10 +161,10 @@ internal fun PairingSheet(
         }
       }
       if (preset == Preset.Custom) {
-        GroupedCard(header = "Grant permissions") {
+        SectionCard(header = "Grant permissions") {
           grant.delegatable.forEachIndexed { index, scope ->
-            if (index > 0) GroupedDivider()
-            GroupedRow(scope.title, subtitle = scope.wire, trailing = {
+            if (index > 0) SectionDivider()
+            SectionRow(scope.title, subtitle = scope.wire, trailing = {
               FastSwitch(scope in custom, { custom = custom.toggle(scope).intersect(grant.delegatable) }, Modifier.semantics { contentDescription = scope.title })
             })
           }

@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.theme
 
 import dev.deepu.fast.app.FastAppTheme
+import dev.deepu.fast.app.design.FastDesign
+import dev.deepu.fast.app.design.FastSurface
 import dev.deepu.fast.app.glass.GlassEnvironment
 import dev.deepu.fast.app.glass.GlassTier
 import dev.deepu.fast.app.glass.LocalGlass
@@ -18,8 +20,6 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
-import dev.deepu.fast.app.settings.AppearanceState
-import dev.deepu.fast.app.settings.TextSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
@@ -58,8 +58,16 @@ class AppearanceThemeTest {
   fun appearanceOverridesTheSystemAndScalesBodyHeadingsAndCodeTogether() {
     val appearance = mutableStateOf(AppearanceState())
     lateinit var theme: FastTheme
+    lateinit var surface: FastTheme
+    lateinit var title: androidx.compose.ui.text.TextStyle
     compose.setContent {
-      FastThemeProvider(dark = true, appearance = appearance.value) { theme = Fast.theme }
+      FastThemeProvider(dark = true, appearance = appearance.value) {
+        theme = Fast.theme
+        FastDesign.Theme(FastSurface.Chats, Fast.colors.isDark) {
+          surface = Fast.theme
+          title = FastDesign.threadTitle
+        }
+      }
     }
     compose.runOnIdle {
       assertSame(DarkTheme, theme)
@@ -71,6 +79,11 @@ class AppearanceThemeTest {
       assertEquals(LightTheme.colors.withPalette(ThemePalette.Ocean, compose.activity), theme.colors)
       assertEquals(FontFamily.SansSerif, theme.type.body.fontFamily)
       assertEquals(18.sp, theme.type.body.fontSize)
+      assertSame(theme.type, surface.type)
+      assertEquals(theme.colors.primary, surface.colors.primary)
+      assertEquals(theme.colors.screen, surface.colors.screen)
+      assertEquals(18.sp, title.fontSize)
+      assertEquals(FontFamily.SansSerif, title.fontFamily)
       assertEquals(23.2f.sp * 1.125f, theme.type.body.lineHeight)
       assertEquals(21.sp * 1.125f, theme.type.headings.first().fontSize)
       assertEquals(18.sp * 0.875f, theme.type.code.fontSize)

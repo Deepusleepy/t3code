@@ -23,6 +23,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -45,30 +49,36 @@ internal fun ColumnScope.PinnedRequest(
 ) {
   var collapsed by rememberSaveable { mutableStateOf(false) }
   val title = when (card) {
-    is ApprovalCard -> if (card.pushHooks != null) Words.PUSH_HOOKS_QUESTION else Words.requestType(card.type)
+    is ApprovalCard -> when {
+      card.pushHooks != null -> Words.PUSH_HOOKS_QUESTION
+      card.type == RequestType.Command -> "Run this command?"
+      else -> Words.requestType(card.type)
+    }
     is QuestionCard -> if (card.prompts.all { it.requirement == Requirement.Optional }) "Optional question" else "Question"
     is WaitingCard -> "Waiting for details"
   }
-  Column(Modifier.weight(1f, fill = false).fillMaxWidth().glassSurface(GlassStyle.Panel, 24.dp).clip(PanelShape(24.dp)).padding(horizontal = 10.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Txt(title, Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.weight(1f).padding(start = 4.dp), maxLines = 1)
-      if (requests.size > 1) {
-        val at = requests.indexOf(card)
-        IconButton(Glyphs.ChevronLeft, "Previous request", { requests.getOrNull(at - 1)?.let(onSelect) }, enabled = at > 0, iconSize = 16.dp)
-        Txt("${at + 1} of ${requests.size}", Fast.type.caption, Fast.colors.foregroundMuted)
-        IconButton(Glyphs.ChevronRight, "Next request", { requests.getOrNull(at + 1)?.let(onSelect) }, enabled = at < requests.lastIndex, iconSize = 16.dp)
-      }
-      IconButton(if (collapsed) Glyphs.ChevronUp else Glyphs.ChevronDown,
-        if (collapsed) "Expand request" else "Collapse request", { collapsed = !collapsed }, iconSize = 18.dp)
-    }
-    if (!collapsed) key(card.key) {
+  Column(Modifier.weight(1f, false).fillMaxWidth().glassSurface(GlassStyle.Panel, 24.dp)
+    .clip(PanelShape(24.dp)).padding(horizontal = 8.dp)) {
+    val at = requests.indexOfFirst { it.request == card.request }
+    key(card.key) {
       states.SaveableStateProvider(card.key) {
-        if (owner != null) Txt(owner, Fast.type.caption, Fast.colors.foregroundMuted)
-        when (card) {
-          is ApprovalCard -> ApprovalBody(card, status, composer.redirects.any { it.key == card.key },
-            { choice, feedback -> handle.act(ThreadAction.Respond(choice, feedback)) }, handle::retry, handle::discard)
-          is QuestionCard -> Questions(card, status, handle)
-          is WaitingCard -> WaitingCardView(card, null, handle::retry, handle::discard)
+        val step = rememberSaveable { mutableIntStateOf(0) }
+        val heading = if (card is QuestionCard && card.prompts.size > 1) {
+          val optional = card.prompts.getOrNull(step.intValue)?.requirement == Requirement.Optional
+          val label = if (optional) "Optional question" else "Question"
+          if (requests.size > 1) label else "$label ${step.intValue + 1} of ${card.prompts.size}"
+        } else title
+        RequestHeader(heading, at, requests.size, collapsed, { collapsed = !collapsed },
+          { index -> requests.getOrNull(index)?.let(onSelect) }, card is ApprovalCard && card.type == RequestType.Command)
+        val body = rememberSaveableStateHolder()
+        if (!collapsed) body.SaveableStateProvider("answer") {
+          if (owner != null) Txt(owner, Fast.type.caption, Fast.colors.foregroundMuted)
+          when (card) {
+            is ApprovalCard -> ApprovalBody(card, status, composer.redirects.any { it.key == card.key },
+              { choice, feedback -> handle.act(ThreadAction.Respond(choice, feedback)) }, handle::retry, handle::discard)
+            is QuestionCard -> Questions(card, status, handle, step)
+            is WaitingCard -> WaitingCardView(card, null, handle::retry, handle::discard)
+          }
         }
       }
     }
@@ -86,22 +96,22 @@ internal fun ColumnScope.ApprovalBody(
 ) {
   val colors = Fast.colors
   val decline = card.choices.firstOrNull { it.kind == ChoiceKind.Decline }
-  val scopes = card.choices.filter { it.kind == ChoiceKind.AllowForSession || it.kind == ChoiceKind.AllowAlways }
+  val scopes = remember(card) { card.choices.filter { it.kind == ChoiceKind.AllowForSession || it.kind == ChoiceKind.AllowAlways } }
   val inlineFeedback = card.takesFeedback && decline != null && !redirects
   val feedback = rememberSaveable(redirects, saver = TextFieldState.Saver) { TextFieldState() }
   var writing by rememberSaveable(redirects) { mutableStateOf(false) }
-  Column(Modifier.weight(1f, false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp),
+  Column(Modifier.weight(1f, false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp)) {
     card.appName?.let { Txt(it, Fast.type.caption, colors.foregroundMuted) }
     card.title?.takeUnless { it == Words.requestType(card.type) }?.let { Txt(it, Fast.type.bodyMedium, colors.foreground) }
     card.pushHooks?.let { hooks ->
       for ((label, code) in Words.pushHookRows(hooks)) {
         Txt(label, Fast.type.caption, colors.foregroundMuted)
-        Txt(code, Fast.type.footnoteMono, colors.foreground)
+        ApprovalEvidence(code, false)
       }
     }
-    card.prompt?.takeUnless { it == card.title }?.let { Txt(it, Fast.type.footnoteMono, colors.foreground) }
-    card.reason?.let { Txt(it, Fast.type.footnote, colors.foregroundMuted) }
+    card.reason?.takeUnless { it == card.title || it == card.prompt }?.let { Txt(it, Fast.type.body, colors.glassMuted) }
+    card.prompt?.takeUnless { it == card.title }?.let { ApprovalEvidence(it, card.type == RequestType.FileChange) }
     card.fullAccessOverride?.let { Txt(Words.fullAccessOverride(it), Fast.type.label, colors.warningForeground) }
     for (choice in card.choices) choice.warning?.let {
       Txt("${choice.label ?: Words.choice(choice.kind)} · $it", Fast.type.label, colors.warningForeground)
@@ -117,18 +127,17 @@ internal fun ColumnScope.ApprovalBody(
   }
   if (!card.answerable) return
   var expanded by remember { mutableStateOf(false) }
-  Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-    for (choice in card.choices.sortedBy { it.kind == ChoiceKind.AllowOnce }) {
-      if (choice in scopes) continue
-      val allow = choice.kind == ChoiceKind.AllowOnce
+  val allow = card.choices.firstOrNull { it.kind == ChoiceKind.AllowOnce }
+  RequestActions {
+    for (choice in card.choices) {
+      if (choice in scopes || choice == allow) continue
       val withFeedback = inlineFeedback && writing && choice == decline
-      FastButton(if (allow) "Allow once" else choice.label ?: Words.choice(choice.kind),
-        if (allow) ButtonTone.Primary else ButtonTone.Secondary,
-        { respond(choice, if (withFeedback) feedback.text.toString().trim() else null) },
-        Modifier.weight(1f), enabled = !withFeedback || feedback.text.isNotBlank())
+      RequestButton(choice.label ?: Words.choice(choice.kind), false, !withFeedback || remember(feedback) { derivedStateOf { feedback.text.isNotBlank() } }.value) {
+        respond(choice, if (withFeedback) feedback.text.toString().trim() else null)
+      }
     }
-    if (scopes.isNotEmpty()) Box {
-      IconButton(Glyphs.ChevronDown, "More approval scopes", { expanded = true })
+    Spacer(Modifier.weight(1f))
+    ApprovalConfirm(allow != null, scopes.isNotEmpty(), { if (allow != null) respond(allow, null) }, { expanded = true }) {
       FastMenu(expanded, { expanded = false }) {
         for (choice in scopes) FastMenuItem(choice.label ?: Words.choice(choice.kind)) {
           expanded = false
@@ -140,29 +149,24 @@ internal fun ColumnScope.ApprovalBody(
 }
 
 @Composable
-private fun ColumnScope.Questions(card: QuestionCard, status: ThreadStatus, handle: ThreadHandle) {
+private fun ColumnScope.Questions(card: QuestionCard, status: ThreadStatus, handle: ThreadHandle, stepState: MutableIntState) {
   val selections = rememberSelections(card.key)
   val custom = rememberCustomAnswers(card.key) {
     card.prompts.filter { it.allowsCustom }.associate { it.id to TextFieldState((it.initial as? AnswerValue.Single)?.value.orEmpty()) }
   }
   val customOpen = rememberSelections(card.key)
-  var step by rememberSaveable { mutableIntStateOf(0) }
+  var step by stepState
   val prompt = card.prompts.getOrNull(step) ?: return
   val id = prompt.id
   fun other(p: QuestionPrompt) = customOpen[p.id]?.isNotEmpty() ?: (p.initial is AnswerValue.Single || p.choices.isEmpty())
   fun draft(p: QuestionPrompt) = if (other(p)) QuestionDraft(custom = custom[p.id]?.text?.toString())
     else QuestionDraft(selected = selections[p.id].orEmpty())
-  val current = draft(prompt)
+  val current = if (other(prompt)) QuestionDraft() else QuestionDraft(selected = selections[id].orEmpty())
   val colors = Fast.colors
   key(id) {
-    Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      if (card.prompts.size > 1) {
-        val optional = if (prompt.requirement == Requirement.Optional) " · Optional" else ""
-        Txt("Question ${step + 1} of ${card.prompts.size}$optional", Fast.type.caption, colors.foregroundMuted)
-      }
+    Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp)) {
       prompt.header?.let { Txt(it, Fast.type.footnoteMedium, colors.foregroundMuted) }
-      Txt(prompt.prompt, Fast.type.body, colors.foreground)
+      Txt(prompt.prompt, Fast.type.bodyMedium.copy(fontSize = 18.sp), colors.foreground, Modifier.padding(bottom = 6.dp))
       if (prompt.multiple) {
         val limit = prompt.maxSelections
         Txt(when {
@@ -172,7 +176,8 @@ private fun ColumnScope.Questions(card: QuestionCard, status: ThreadStatus, hand
           else -> "Select all that apply"
         }, Fast.type.caption, colors.foregroundMuted)
       }
-      for (choice in prompt.choices) {
+      for ((index, choice) in prompt.choices.withIndex()) {
+        if (index > 0) RequestDivider()
         val checked = QuestionAnswers.isSelected(prompt, current, choice.value)
         val enabled = card.answerable && (checked || !prompt.multiple || current.selected.size < (prompt.maxSelections ?: Int.MAX_VALUE))
         AnswerOption(choice.label, choice.description, prompt.multiple, checked, enabled) {
@@ -182,7 +187,8 @@ private fun ColumnScope.Questions(card: QuestionCard, status: ThreadStatus, hand
       }
       val field = custom[id]
       if (field != null && !(prompt.multiple && prompt.requirement == Requirement.Required && prompt.minSelections > 0)) {
-        if (prompt.choices.isNotEmpty()) AnswerOption("Other answer", null, prompt.multiple, other(prompt), card.answerable) {
+        if (prompt.choices.isNotEmpty()) RequestDivider()
+        if (prompt.choices.isNotEmpty()) AnswerOption("Other answer", if (other(prompt)) null else "Write your own answer", prompt.multiple, other(prompt), card.answerable) {
           customOpen[id] = if (other(prompt)) emptyList() else listOf(id)
         }
         if (other(prompt) && card.answerable) AnswerField(field, "Type your answer")
@@ -192,16 +198,42 @@ private fun ColumnScope.Questions(card: QuestionCard, status: ThreadStatus, hand
     }
   }
   if (!card.answerable) return
-  Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-    if (step > 0) FastButton("Back", ButtonTone.Secondary, { step-- }, Modifier.weight(1f))
-    else if (card.dismissible) FastButton("Dismiss", ButtonTone.Secondary, { handle.act(ThreadAction.Dismiss(card)) }, Modifier.weight(1f))
+  RequestActions {
+    if (step > 0) RequestButton("Back", false) { step-- }
+    else if (card.dismissible) RequestButton("Dismiss", false) { handle.act(ThreadAction.Dismiss(card)) }
+    Spacer(Modifier.weight(1f))
     if (step < card.prompts.lastIndex) {
-      FastButton("Next", ButtonTone.Primary, { step++ }, Modifier.weight(1f),
-        enabled = prompt.requirement == Requirement.Optional || QuestionAnswers.resolve(prompt, current) != null)
+      QuestionOverflow(card.prompts.map { it.prompt }, step) { step = it }
+      RequestButton("Next", true, prompt.requirement == Requirement.Optional || remember(prompt, custom, selections, customOpen) {
+        derivedStateOf { QuestionAnswers.resolve(prompt, draft(prompt)) != null }
+      }.value) { step++ }
     } else {
-      val answers = QuestionAnswers.build(card.prompts, card.prompts.associate { it.id to draft(it) })
-      FastButton("Submit answers", ButtonTone.Primary, { if (answers != null) handle.act(ThreadAction.Answer(card, answers)) },
-        Modifier.weight(1f), enabled = answers != null)
+      fun answers() = QuestionAnswers.build(card.prompts, card.prompts.associate { it.id to draft(it) })
+      val enabled by remember(card.prompts, custom, selections, customOpen) {
+        derivedStateOf {
+          answers() != null && (card.prompts.any { it.requirement != Requirement.Optional } ||
+            card.prompts.any { draft(it).let { d -> d.selected.isNotEmpty() || !d.custom.isNullOrBlank() } })
+        }
+      }
+      RequestButton(if (card.prompts.size == 1) "Send answer" else "Submit answers", true, enabled) {
+        answers()?.let { handle.act(ThreadAction.Answer(card, it)) }
+      }
+    }
+  }
+}
+
+@Composable
+internal fun QuestionOverflow(prompts: List<String>, step: Int, select: (Int) -> Unit) {
+  var open by remember { mutableStateOf(false) }
+  Box {
+    IconButton(Glyphs.Dots, "Go to question", { open = true }, Modifier.size(44.dp), tint = Fast.colors.glassMuted)
+    FastMenu(open, { open = false }) {
+      prompts.forEachIndexed { index, text ->
+        FastMenuItem("${index + 1}. $text", selected = index == step) {
+          open = false
+          select(index)
+        }
+      }
     }
   }
 }
@@ -211,17 +243,17 @@ internal fun AnswerOption(label: String, description: String?, multiple: Boolean
   val colors = Fast.colors
   val indicator = if (multiple) RoundedCornerShape(5.dp) else CircleShape
   Row(Modifier.fillMaxWidth().clip(Fast.radius.fieldShape)
-    .then(if (checked) Modifier.background(colors.selectedRow) else Modifier)
-    .selectable(checked, interactionSource = null, indication = FastPress, enabled = enabled,
+    .then(if (checked) Modifier.background(colors.choice) else Modifier)
+    .selectable(checked, interactionSource = null, indication = FastPressFeedback.Row, enabled = enabled,
       role = if (multiple) Role.Checkbox else Role.RadioButton, onClick = select)
-    .heightIn(min = Fast.size.touch).padding(8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-    Box(Modifier.size(18.dp).border(1.dp, colors.iconMuted, indicator), contentAlignment = Alignment.Center) {
+    .heightIn(min = if (description == null) 48.dp else 64.dp).padding(8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    Box(Modifier.size(21.dp).border(1.4.dp, if (colors.isDark && !checked) colors.foreground.copy(alpha = .34f) else colors.iconMuted, indicator), contentAlignment = Alignment.Center) {
       if (checked && multiple) Icon(Glyphs.Check, colors.foreground, 14.dp)
       else if (checked) Spacer(Modifier.size(10.dp).background(colors.foreground, CircleShape))
     }
     Column {
-      Txt(label, Fast.type.footnoteMedium, colors.foreground)
-      description?.let { Txt(it, Fast.type.caption, colors.foregroundMuted) }
+      Txt(label, Fast.type.body, colors.foreground)
+      description?.let { Txt(it, Fast.type.meta.copy(fontSize = 14.sp), colors.glassMuted) }
     }
   }
 }
@@ -231,4 +263,64 @@ private fun AnswerField(field: TextFieldState, label: String) {
   BasicTextField(state = field, textStyle = Fast.theme.composerTextStyle, cursorBrush = Fast.theme.cursorBrush,
     modifier = Modifier.fillMaxWidth().background(Fast.colors.subtle, Fast.radius.fieldShape).padding(12.dp)
       .semantics { contentDescription = label })
+}
+
+@Composable
+internal fun RequestHeader(title: String, at: Int, count: Int, collapsed: Boolean, collapse: () -> Unit, select: (Int) -> Unit, strong: Boolean) {
+  val colors = Fast.colors
+  Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
+    Txt(title, if (strong) Fast.type.bodyMedium else Fast.type.meta.copy(fontSize = 14.sp), if (strong) colors.foreground else colors.glassMuted,
+      Modifier.weight(1f).padding(start = 10.dp), maxLines = 2)
+    if (count > 1) {
+      IconButton(Glyphs.ChevronLeft, "Previous request", { select(at - 1) }, Modifier.size(44.dp), enabled = at > 0, iconSize = 20.dp)
+      Txt("${at + 1} of $count", Fast.type.caption, colors.foreground)
+      IconButton(Glyphs.ChevronRight, "Next request", { select(at + 1) }, Modifier.size(44.dp), enabled = at < count - 1, iconSize = 20.dp)
+    }
+    IconButton(if (collapsed) Glyphs.ChevronUp else Glyphs.ChevronDown,
+      if (collapsed) "Expand request" else "Collapse request", collapse, Modifier.size(44.dp), tint = colors.foregroundMuted, iconSize = 21.dp)
+  }
+}
+
+@Composable
+internal fun RequestDivider() {
+  Spacer(Modifier.fillMaxWidth().height(Fast.size.hairline).background(Fast.colors.separator))
+}
+
+@Composable
+internal fun RequestActions(content: @Composable RowScope.() -> Unit) {
+  val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 420
+  Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 10.dp, top = if (compact) 2.dp else 12.dp, bottom = if (compact) 2.dp else 14.dp),
+    verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+@Composable
+internal fun RequestButton(label: String, primary: Boolean, enabled: Boolean = true, click: () -> Unit) {
+  val colors = Fast.colors
+  val fill = if (enabled) colors.foreground else colors.foreground.copy(alpha = if (colors.isDark) .10f else .065f)
+  val ink = if (!enabled) colors.foregroundMuted else if (primary) colors.screen else colors.foreground
+  Box(Modifier.heightIn(min = 44.dp).clip(CircleShape)
+    .then(if (primary) Modifier.background(fill).widthIn(min = 78.dp) else Modifier)
+    .fastClickable(if (primary) FastPressFeedback.Strong else FastPressFeedback.Row, enabled, click)
+    .padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+    Txt(label, (if (primary) Fast.type.bodyMedium else Fast.type.body).copy(fontSize = 16.sp), ink, maxLines = 2)
+  }
+}
+
+@Composable
+internal fun ApprovalConfirm(once: Boolean, scopes: Boolean, approve: () -> Unit, expand: () -> Unit, menu: @Composable () -> Unit = {}) {
+  val colors = Fast.colors
+  Row(Modifier.clip(CircleShape).background(colors.foreground), verticalAlignment = Alignment.CenterVertically) {
+    if (once) Box(Modifier.heightIn(min = 44.dp).fastClickable(FastPressFeedback.Strong, onClick = approve)
+      .padding(horizontal = 18.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+      Txt("Allow once", Fast.type.bodyMedium, colors.screen)
+    }
+    if (scopes) {
+      if (once) Spacer(Modifier.size(1.dp, 24.dp).background(colors.screen.copy(alpha = .42f)))
+      Box(Modifier.size(44.dp).semantics { contentDescription = "More approval scopes" }
+        .fastClickable(FastPressFeedback.Strong, onClick = expand), contentAlignment = Alignment.Center) {
+        Icon(Glyphs.ChevronDown, colors.screen, 20.dp)
+        menu()
+      }
+    }
+  }
 }

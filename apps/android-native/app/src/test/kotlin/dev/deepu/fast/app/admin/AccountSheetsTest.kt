@@ -150,7 +150,7 @@ class AccountSheetsTest {
     compose.onNodeWithContentDescription("Config folder").performScrollTo().performTextInput("~/.second")
     compose.onNodeWithText("Add").performScrollTo().performClick()
     compose.onNodeWithText("Sign out").performScrollTo().performClick()
-    compose.onNodeWithText("Sign out sam@example.org?").assertExists()
+    compose.onNodeWithText("Sign out s***@example.org?").assertExists()
     assertTrue("provider.auth.logout" !in methods)
     compose.onNodeWithText("Sign out").performClick()
     compose.runOnIdle {

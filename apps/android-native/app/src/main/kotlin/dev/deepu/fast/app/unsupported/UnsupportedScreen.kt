@@ -12,14 +12,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.settings.SettingsHeader
+import dev.deepu.fast.app.settings.settingsCanvas
 import dev.deepu.fast.app.ui.EmptyState
 
 @Composable
 fun UnsupportedScreen(title: String, onBack: () -> Unit) {
   val theme = Fast.theme
-  Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-    AppBar(title = title, subtitle = null, onBack = onBack)
+  Column(Modifier.fillMaxSize().background(settingsCanvas)) {
+    SettingsHeader(title = title, subtitle = null, onBack = onBack)
     Box(
       Modifier
         .weight(1f)

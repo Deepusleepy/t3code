@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.home
 
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.present.AssistantMessageRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import dev.deepu.fast.app.ui.copyToClipboard
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
@@ -61,9 +66,38 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** What swiping a row does: left gives its lead action, right opens the snooze times. The choices are the ones the first finger found when it took the row, until the list goes on. */
-class RowSwipes(private val core: T3Core, private val shown: ShownThreads, private val onMenu: (ThreadRef, ThreadChoices, MenuStep) -> Unit) {
+class RowSwipes(
+  private val core: T3Core,
+  private val shown: ShownThreads,
+  private val first: String = "Settle",
+  private val second: String = "Snooze",
+  private val onMenu: (ThreadRef, ThreadChoices, MenuStep) -> Unit,
+) {
+  fun action(pull: Float) = if (pull < 0f) first else second
+
   fun choices(row: ThreadListRow): ThreadChoices? = if (row.onHost && shown.isCurrent(row)) core.choices(row.ref) else null
+
+  suspend fun transcript(ref: ThreadRef, title: String): String {
+    val handle = core.thread(ref)
+    val rows = try {
+      withTimeoutOrNull(5_000) { handle.model.first { it.header.isLoaded } }?.rows ?: handle.model.value.rows
+    } finally {
+      handle.close()
+    }
+    return withContext(Dispatchers.Default) {
+      buildString {
+        append(title)
+        for (message in rows) {
+          when (message) {
+            is UserMessageRow -> append("\n\nUser: ").append(message.text)
+            is AssistantMessageRow -> append("\n\nAssistant: ").append(message.text)
+            else -> continue
+          }
+          if (length > 400_000) break
+        }
+      }
+    }
+  }
 
   fun hold(holder: RowHolder) = shown.hold(holder)
 
@@ -238,9 +272,17 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
 
   private fun reach(): Float = with(requireDensity()) { maxOf(96.dp.toPx(), width * 0.4f) }
 
-  private fun blocked(pull: Float): Boolean = choices.let { it != null && if (pull < 0f) it.leadBlock != null else it.snoozeBlock != null }
+  private fun blocked(pull: Float) = when (swipes.action(pull)) {
+    "Settle" -> choices?.leadBlock != null
+    "Snooze" -> choices?.snoozeBlock != null
+    else -> false
+  }
 
-  private fun allows(pull: Float): Boolean = pull <= 0f || choices?.snooze == true
+  private fun allows(pull: Float) = when (swipes.action(pull)) {
+    "Snooze" -> choices?.snooze == true
+    "Mark unread" -> choices?.markUnread == true
+    else -> true
+  }
 
   private fun follow(pull: Float) {
     offset = if (!allows(pull) || blocked(pull)) pull * RESISTED else pull
@@ -260,12 +302,23 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
     val flung = velocity * pull > 0f && abs(velocity) > FLINGS * currentValueOf(LocalViewConfiguration).minimumFlingVelocity && abs(pull) > reach() * FLUNG_REACH
     val known = choices
     if (known == null || !allows(pull) || !(armed || flung)) return springBack()
-    val step = if (pull > 0f) MenuStep.Snooze else if (known.leadStakes.isNotEmpty()) MenuStep.ConfirmLead else null
+    val action = swipes.action(pull)
+    when (action) {
+      "Pin" -> swipes.perform(row, known.pin, known)
+      "Mark unread" -> swipes.perform(row, ThreadCommand.MarkUnread, known)
+      "Copy thread" -> {
+        val context = currentValueOf(LocalView).context
+        val ref = row.ref
+        coroutineScope.launch { copyToClipboard(context, swipes.transcript(ref, known.title), sensitive = true) }
+      }
+    }
+    if (action != "Settle" && action != "Snooze") return springBack()
+    val step = if (action == "Snooze") MenuStep.Snooze else if (known.leadStakes.isNotEmpty()) MenuStep.ConfirmLead else null
     if (step != null && !blocked(pull)) {
       springBack()
       return swipes.ask(row, known, step)
     }
-    if (swipes.perform(row, if (pull > 0f) ThreadCommand.Snooze(0) else known.lead, known)) leave(velocity) else springBack()
+    if (swipes.perform(row, if (action == "Snooze") ThreadCommand.Snooze(0) else known.lead, known)) leave(velocity) else springBack()
   }
 
   private fun springBack() {
@@ -280,9 +333,9 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
   private fun leave(velocity: Float) {
     leaving = true
     val from = offset
-    val to = -width.toFloat()
+    val to = if (from > 0f) width.toFloat() else -width.toFloat()
     val speed = maxOf(abs(velocity), with(requireDensity()) { 2400.dp.toPx() })
-    val flight = ((from - to) / speed * 1000f).roundToInt().coerceIn(120, 260)
+    val flight = (abs(from - to) / speed * 1000f).roundToInt().coerceIn(120, 260)
     settling = coroutineScope.launch {
       Animatable(from).animateTo(to, tween(flight, easing = LinearOutSlowInEasing)) { offset = value }
       Animatable(0f).animateTo(1f, tween(CLOSE_MS, easing = CLOSE)) { closed = value }
@@ -316,13 +369,20 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
     val shown = icon * if (armed) 1f else 0.8f
     if (wide < icon + gap || high < icon) return
     translate(left + (wide - shown) / 2, inset + (high - shown) / 2) {
-      drawGlyph(if (at < 0f) leadGlyph(known.lead) else Glyphs.Clock, if (blocked(at)) colors.foregroundMuted else colors.screen, shown)
+      val glyph = when (swipes.action(at)) {
+        "Pin" -> Glyphs.Pin
+        "Mark unread" -> Glyphs.Mail
+        "Copy thread" -> Glyphs.Copy
+        "Snooze" -> Glyphs.Clock
+        else -> leadGlyph(known.lead)
+      }
+      drawGlyph(glyph, if (blocked(at)) colors.foregroundMuted else colors.screen, shown)
     }
   }
 
   private fun fill(lead: ThreadCommand, at: Float, colors: FastColors) =
     when {
-      at > 0f -> colors.statusIndigo
+      swipes.action(at) != "Settle" -> colors.statusIndigo
       lead == ThreadCommand.Settle -> colors.statusDone
       else -> colors.statusSky
     }

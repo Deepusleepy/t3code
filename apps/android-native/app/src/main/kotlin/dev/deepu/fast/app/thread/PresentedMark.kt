@@ -1,8 +1,10 @@
 package dev.deepu.fast.app.thread
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.IntState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -16,6 +18,11 @@ import dev.deepu.fast.app.rememberPerfMarksThread
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.ThreadHandle
+
+@Composable
+internal fun PresentedMark(handle: ThreadHandle, fronts: IntState) {
+  key(handle) { PresentedMark(handle, handle.model.collectAsStateWithLifecycle().value, fronts) }
+}
 
 /**
  * Reports [model] as presented in the frame that draws it, and again after each return to the

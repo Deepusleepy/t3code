@@ -276,6 +276,11 @@ internal class ConnectController(
 
   fun refresh() = run { load() }
 
+  fun expireApprovals() {
+    val now = nowMs()
+    requests = requests?.filterNot { it.status == "approved" && it.expiresAtMs <= now }
+  }
+
   private suspend fun load() {
     stopStatuses()
     try {
@@ -342,13 +347,17 @@ internal class ConnectController(
         }
         if (startup === task && remaining.isEmpty()) finishStartup()
       }
+      if (!limited) {
+        val listed = withContext(Dispatchers.IO) { engine.requests() }
+        val now = nowMs()
+        requests = listed.filter { it.expiresAtMs > now && (it.status == "pending" || it.status == "approved") }
+      }
     } catch (failure: CancellationException) {
       throw failure
     } catch (failure: Exception) {
       machines = machines?.map { it.checkExpiry() }
       report(failure)
     }
-    if (!limited) requests = withContext(Dispatchers.IO) { engine.requests() }.filter { it.status == "pending" }
   }
 
   private suspend fun stopStatuses() {
@@ -436,9 +445,9 @@ internal class ConnectController(
   }
 
   fun decide(request: HostRequest, approve: Boolean) = run {
-    if (requests?.contains(request) != true) return@run
-    withContext(Dispatchers.IO) { if (approve) engine.approve(request) else engine.reject(request) }
-    requests = requests?.minus(request)
+    if (request.status != "pending" || request.expiresAtMs <= nowMs() || requests?.contains(request) != true) return@run
+    val result = withContext(Dispatchers.IO) { if (approve) engine.approve(request) else engine.reject(request) }
+    requests = requests?.mapNotNull { if (it !== request) it else result.takeIf { it.status == "approved" } }
     if (approve) load()
   }
 

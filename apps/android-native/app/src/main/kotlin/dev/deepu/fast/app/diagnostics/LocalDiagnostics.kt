@@ -12,7 +12,7 @@ import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.MainActivity
 import dev.deepu.fast.app.projects.ActionSheet
 import dev.deepu.fast.app.projects.SheetButton
-import dev.deepu.fast.app.settings.AppearanceState
+import dev.deepu.fast.app.theme.AppearanceState
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.ButtonTone

@@ -1,6 +1,7 @@
 package dev.deepu.fast.app.issues
 
 import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.review.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
@@ -42,8 +43,11 @@ fun IssueDetailScreen(
     }
   }
   Column(Modifier.fillMaxSize()) {
-    AppBar(detail?.entry?.displayKey ?: view.ref.key, computer, store::dismiss) {
-      IconButton(Glyphs.Refresh, "Refresh issue", store::refreshDetail, enabled = !view.busy)
+    ToolHeader(detail?.entry?.displayKey ?: view.ref.key, detail?.entry?.ref?.scope?.scope ?: computer, store::dismiss) {
+      DetailMore("Refresh issue", !view.busy, store::refreshDetail) { close ->
+        action(Editor.Edit, "edit")?.let { edit -> FastMenuItem("Edit issue") { close(); edit() } }
+        if (!computer.isNullOrBlank()) Txt(computer, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(12.dp))
+      }
     }
     val timeline = remember(detail) { detail?.timeline.orEmpty() }
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(Fast.space.gutter),

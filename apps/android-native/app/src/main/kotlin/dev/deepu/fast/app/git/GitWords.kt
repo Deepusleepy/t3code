@@ -18,7 +18,6 @@ internal object GitWords {
   const val confirm = "Confirm push"
   const val cancel = "Cancel"
   const val message = "Commit message"
-  const val commitScope = "Includes all changed and untracked files."
   const val invalidMessage = "Use up to 10,000 characters."
   const val quickCommit = "Quick commit"
   const val branches = "Branches"

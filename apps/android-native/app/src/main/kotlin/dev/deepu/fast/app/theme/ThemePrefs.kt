@@ -1,8 +1,9 @@
 package dev.deepu.fast.app.theme
 
-import dev.deepu.fast.app.settings.AppearancePrefs
+import android.app.UiModeManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import androidx.compose.runtime.compositionLocalOf
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.labs.ExperimentalPrefs
@@ -12,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal open class DevicePrefs<T>(
@@ -29,17 +32,15 @@ internal open class DevicePrefs<T>(
   private lateinit var storage: SharedPreferences
   val state = current.asStateFlow()
 
-  init {
-    scope.launch(io) {
-      firstFrame?.await()
-      storage = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
-      val saved = read(storage.all)
-      synchronized(this@DevicePrefs) {
-        val changes = checkNotNull(pending)
-        pending = null
-        current.value = changes.fold(saved) { value, change -> change(value) }
-        if (changes.isNotEmpty()) save()
-      }
+  val restoration = scope.launch(io) {
+    firstFrame?.await()
+    storage = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
+    val saved = read(storage.all)
+    synchronized(this@DevicePrefs) {
+      val changes = checkNotNull(pending)
+      pending = null
+      current.value = changes.fold(saved) { value, change -> change(value) }
+      if (changes.isNotEmpty()) save()
     }
   }
 
@@ -65,6 +66,20 @@ internal class DevicePreferences private constructor(private val app: Context) {
   private val firstFrame = (app as? FastApp)?.firstFrame
   val appearance = AppearancePrefs(app, scope, firstFrame)
   val experiments by lazy { ExperimentalPrefs(app, scope, firstFrame) }
+
+  init {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) scope.launch {
+      appearance.restoration.join()
+      val manager = app.getSystemService(UiModeManager::class.java) ?: return@launch
+      appearance.state.map { it.mode }.distinctUntilChanged().collect { mode ->
+        manager.setApplicationNightMode(when (mode) {
+          ThemeMode.Dark -> UiModeManager.MODE_NIGHT_YES
+          ThemeMode.Light -> UiModeManager.MODE_NIGHT_NO
+          ThemeMode.System -> UiModeManager.MODE_NIGHT_AUTO
+        })
+      }
+    }
+  }
 
   companion object {
     @Volatile private var instance: DevicePreferences? = null

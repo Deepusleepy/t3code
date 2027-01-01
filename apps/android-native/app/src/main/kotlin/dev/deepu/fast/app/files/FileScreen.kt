@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.files
 
+import dev.deepu.fast.app.thread.LocalDraftTargets
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,7 +56,8 @@ import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
-import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.review.ToolHeader
+import dev.deepu.fast.app.review.ToolButton
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.copyToClipboard
@@ -136,14 +138,14 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
   if (text == null) LaunchedEffect(tools) { tools.stopFinding() }
   Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-      AppBar(title = name, subtitle = remember(route) { listOfNotNull(route.project, route.path.substringBeforeLast('/', "").ifEmpty { null }).joinToString(" · ") }, onBack = onBack) {
-        if (text != null) IconButton(Glyphs.Search, "Find", onClick = {
+      ToolHeader(title = name, actionCount = if (text == null) 1 else 2, subtitle = remember(route) { listOfNotNull(route.project, route.path.substringBeforeLast('/', "").ifEmpty { null }).joinToString(" · ") }, onBack = onBack) {
+        if (text != null) ToolButton(Glyphs.Search, "Find", onClick = {
           if (tools.isFinding) tools.stopFinding() else {
             raw = true
             tools.isFinding = true
           }
         })
-        IconButton(FileGlyphs.More, "More", onClick = { isMenuOpen = true })
+        ToolButton(FileGlyphs.More, "More", onClick = { isMenuOpen = true })
       }
       if (text != null && delimiter != null) {
         TableModeBar(table) {
@@ -182,7 +184,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
         },
         onRead = { asked++ },
         onCopy = { copyToClipboard(context, it) },
-        actions = actions.takeIf { content != null && content !is FileContent.Document },
+        actions = actions.takeIf { content != null && content !is FileContent.Document && content.complete },
         onClose = { isMenuOpen = false },
       )
     }
@@ -344,6 +346,7 @@ private fun stand(layout: SourceLayout, match: Int) {
 /** Copy and Share take exactly what is highlighted. Quote takes whole lines, so over part of a line it names them itself. */
 @Composable
 private fun SelectionBar(core: T3Core, workspace: Workspace, path: String, marks: Marks, onShare: (String) -> Unit) {
+  val targets = LocalDraftTargets.current
   val selected = marks.selected ?: return
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -368,7 +371,7 @@ private fun SelectionBar(core: T3Core, workspace: Workspace, path: String, marks
         if (folder != null && folder.root != workspace.root) return@launch tell(context, "Not quoted. This thread works in another folder now.")
         val named = if (folder?.isConfirmed == true) path else FileLinks.absolute(workspace.root, path)
         val quote = quoteOf(named, marks.source, lines.first, lines.last) ?: return@launch tell(context, "That is too long for one message. Select fewer lines.")
-        if (!core.addToDraft(workspace.ref, quote)) return@launch tell(context, "This host is no longer paired.")
+        if (!(targets?.append(core, workspace.ref, quote) ?: core.addToDraft(workspace.ref, quote))) return@launch tell(context, "This host is no longer paired.")
         tell(context, "Quoted in your message")
         clear()
       }
@@ -438,7 +441,7 @@ private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Uni
         item(if (wrapsLines) "Stop wrapping long lines" else "Wrap long lines") { wrapsLines = !wrapsLines }
       }
       item("Copy path") { onCopy(path) }
-      if (text != null) {
+      if (text != null && text.complete) {
         item("Copy file") { onCopy(text.source.text) }
       }
       if (actions != null) {

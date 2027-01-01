@@ -112,9 +112,8 @@ class Pictures internal constructor(
     if (uris.isNotEmpty()) report(into(sources(uris)))
   }
 
-  internal suspend fun sharedSources(uris: List<Uri>): List<ImageSource> {
+  internal suspend fun sharedSources(uris: List<Uri>, limits: AttachmentLimits = AttachmentLimits(true, AttachmentLimits.MAX_FILE_BYTES)): List<ImageSource> {
     firstFrame?.await()
-    val limits = AttachmentLimits(true, AttachmentLimits.MAX_FILE_BYTES)
     return withContext(Dispatchers.IO) {
       uris.map { uri ->
         if (runCatching { context.contentResolver.getType(uri) }.getOrNull()?.startsWith("image/") == true) photoSource(uri)

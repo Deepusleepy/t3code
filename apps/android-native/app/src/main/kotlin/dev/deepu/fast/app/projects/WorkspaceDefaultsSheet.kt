@@ -43,15 +43,15 @@ fun WorkspaceDefaultsSheet(
   if (selected != null) {
     ActionSheet(selected.title, { choice = null }) {
       when (selected) {
-        Choice.Workspace -> GroupedCard {
-          if (project == null) GroupedRow("Automatic", onClick = { draft = draft.copy(workspace = null); choice = null })
+        Choice.Workspace -> SectionCard {
+          if (project == null) SectionRow("Automatic", onClick = { draft = draft.copy(workspace = null); choice = null })
           for (mode in WorkspaceMode.entries) {
-            GroupedRow(mode.name, onClick = { draft = draft.copy(workspace = mode); choice = null })
+            SectionRow(mode.name, onClick = { draft = draft.copy(workspace = mode); choice = null })
           }
         }
-        Choice.Permission -> GroupedCard {
+        Choice.Permission -> SectionCard {
           for (mode in PermissionMode.entries) {
-            GroupedRow(mode.label, onClick = { draft = draft.copy(permission = mode); choice = null })
+            SectionRow(mode.label, onClick = { draft = draft.copy(permission = mode); choice = null })
           }
         }
         Choice.Model, Choice.Fallback -> {
@@ -69,28 +69,28 @@ fun WorkspaceDefaultsSheet(
   ActionSheet("Workspace defaults", onDismiss) {
     BackHandler(onBack = onBack)
     Txt(label, Fast.type.footnote, Fast.colors.foregroundMuted)
-    GroupedCard {
-      GroupedRow("Default model", subtitle = draft.model.description(), onClick = { choice = Choice.Model })
-      GroupedDivider()
+    SectionCard {
+      SectionRow("Default model", subtitle = draft.model.description(), onClick = { choice = Choice.Model })
+      SectionDivider()
       if (project == null) {
-        GroupedRow("Fallback model", subtitle = draft.fallback.description(), onClick = { choice = Choice.Fallback })
+        SectionRow("Fallback model", subtitle = draft.fallback.description(), onClick = { choice = Choice.Fallback })
       } else {
-        GroupedRow("Fallback model", subtitle = "From machine · " + initial.fallback.description())
+        SectionRow("Fallback model", subtitle = "From machine · " + initial.fallback.description())
       }
-      GroupedDivider()
-      GroupedRow("Workspace", value = draft.workspace?.name ?: "Automatic", onClick = { choice = Choice.Workspace })
-      GroupedDivider()
-      GroupedRow("Permissions", subtitle = draft.permission.label, onClick = { choice = Choice.Permission })
+      SectionDivider()
+      SectionRow("Workspace", value = draft.workspace?.name ?: "Automatic", onClick = { choice = Choice.Workspace })
+      SectionDivider()
+      SectionRow("Permissions", subtitle = draft.permission.label, onClick = { choice = Choice.Permission })
     }
     Txt("Auto-settle conversations", Fast.type.bodyBold, Fast.colors.foreground)
     val enabled = draft.inactiveDays != null
     val validDays = days.toIntOrNull()?.takeIf { it in 1..90 }
-    GroupedCard {
+    SectionCard {
       Toggle("After a merge", draft.settleMerged) { draft = draft.copy(settleMerged = it) }
-      GroupedDivider()
+      SectionDivider()
       Toggle("After inactivity", enabled) { draft = draft.copy(inactiveDays = if (it) validDays ?: 7 else null) }
       if (enabled) {
-        GroupedDivider()
+        SectionDivider()
         Toggle("Keep open pull requests", draft.keepPullRequests) { draft = draft.copy(keepPullRequests = it) }
       }
     }
@@ -112,7 +112,7 @@ fun WorkspaceDefaultsSheet(
 
 @Composable
 private fun Toggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-  GroupedRow(label, trailing = { FastSwitch(checked, change, Modifier.semantics { contentDescription = label }) })
+  SectionRow(label, trailing = { FastSwitch(checked, change, Modifier.semantics { contentDescription = label }) })
 }
 
 @Composable
@@ -123,14 +123,14 @@ private fun ModelChoices(models: List<ModelSelection>, current: ModelSelection?,
   TextEntry("Model ID", name) { name = it }
   SheetButton("Use model", { select(ModelSelection(provider.trim(), name.trim())) },
     enabled = validModel(provider.trim(), name))
-  GroupedCard {
-    GroupedRow("None", onClick = { select(null) })
+  SectionCard {
+    SectionRow("None", onClick = { select(null) })
     models.asSequence().filter {
       (name == current?.model || it.model.contains(name, true)) &&
         (provider == current?.instanceId || it.instanceId.orEmpty().contains(provider, true))
     }.take(12).toList().forEach { model ->
-      GroupedDivider()
-      GroupedRow(model.model, subtitle = model.instanceId, onClick = { select(model) })
+      SectionDivider()
+      SectionRow(model.model, subtitle = model.instanceId, onClick = { select(model) })
     }
   }
 }

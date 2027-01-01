@@ -20,7 +20,6 @@ enum class DemandLevel {
    */
   Awaited,
 
-  /** Read quietly so its stored copy is current before the user opens it. Leaves as soon as it caught up, so it never counts against the others. */
   Ahead,
 }
 

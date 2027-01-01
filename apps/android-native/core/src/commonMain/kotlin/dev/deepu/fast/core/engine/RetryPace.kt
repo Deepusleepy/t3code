@@ -75,8 +75,10 @@ internal class RetryPace(private val bounds: EngineBounds, private val nowMs: ()
       isHostsWait -> untilMs(failedAtMs + bounds.backoffMs(refusals))
       failures == 0 -> 0
       !inFront -> untilMs(failedAtMs + bounds.backoffMs(failures))
-      failures == 1 -> untilMs(dialledAtMs + bounds.connectBaseMs)
-      else -> untilMs(dialledAtMs + everyMs())
+      else -> {
+        val interval = if (failures == 1) bounds.connectBaseMs else everyMs()
+        untilMs(maxOf(dialledAtMs + interval, failedAtMs + MIN_REST_MS))
+      }
     }
 
   private fun untilMs(atMs: Long): Long = (atMs - nowMs()).coerceAtLeast(0)
@@ -84,14 +86,15 @@ internal class RetryPace(private val bounds: EngineBounds, private val nowMs: ()
   private fun everyMs(): Long {
     val steps = if (metered()) METERED else UNMETERED
     val downMs = nowMs() - (downSinceMs ?: nowMs())
-    return when {
+    return bounds.jitter(when {
       downMs < steps.quickForMs -> bounds.retryMs
       downMs < steps.steadyForMs -> STEADY_MS
       else -> steps.lateMs
-    }
+    })
   }
 
   private companion object {
+    const val MIN_REST_MS = 1_000L
     const val STEADY_MS = 5_000L
     val UNMETERED = Steps(quickForMs = 60_000, steadyForMs = 600_000, lateMs = 15_000)
     val METERED = Steps(quickForMs = 15_000, steadyForMs = 300_000, lateMs = 30_000)

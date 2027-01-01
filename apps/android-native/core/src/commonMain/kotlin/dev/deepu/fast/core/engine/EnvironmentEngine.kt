@@ -215,7 +215,7 @@ private constructor(
       }
       val outbox =
         try {
-          Outbox.open(grant, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate, readAtOpen = config.operationsReadAtOpen, uploader = config.uploader)
+          Outbox.openTimed(grant, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.elapsedMs, config.onError, gate, readAtOpen = config.operationsReadAtOpen, uploader = config.uploader)
         } catch (failure: Throwable) {
           job.cancel()
           throw failure
@@ -853,7 +853,7 @@ private constructor(
 
   private fun isFirstServed(): Boolean = shellOwner.servedOn == epoch && residents.values.none { goesFirst(it) && it.owner.servedOn != epoch }
 
-  private fun held(): List<Resident> = residents.values.mapNotNull { entry -> level(entry)?.takeIf { it != DemandLevel.Ahead }?.let { Resident(entry.owner.thread, it, entry.idleSinceMs, entry.bytes) } }
+  private fun held(): List<Resident> = residents.values.mapNotNull { entry -> level(entry)?.let { Resident(entry.owner.thread, it, entry.idleSinceMs, entry.bytes) } }
 
   private fun level(entry: Entry): DemandLevel? =
     when {
@@ -1030,7 +1030,7 @@ private constructor(
 
     private fun isResident(thread: ThreadId): Boolean = threads.load()?.containsKey(thread) != false
 
-    override fun begin(thread: ThreadId): Boolean = !isResident(thread) && ownerOf(thread)?.let(::admitIfNew) == true
+    override fun begin(thread: ThreadId): Boolean = !isResident(thread) && config.residents.hasRoom() && ownerOf(thread)?.let(::admitIfNew) == true
 
     override fun admitted(thread: ThreadId) {
       reconcile(trim = false)

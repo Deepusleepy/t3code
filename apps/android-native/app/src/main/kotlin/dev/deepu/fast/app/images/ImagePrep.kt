@@ -31,6 +31,7 @@ class ImagePrep(
   private val dir: File,
   private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
   private val longEdge: Int = LONG_EDGE,
+  private val resize: () -> Boolean = { true },
 ) {
   sealed interface Result {
     class Ready(val image: PreparedImage) : Result
@@ -73,7 +74,12 @@ class ImagePrep(
     }
 
   private fun still(uri: Uri, out: File, thumb: File): PreparedImage? {
-    val bitmap = decode(ImageDecoder.createSource(resolver, uri), longEdge)
+    val edge = if (resize()) longEdge else Int.MAX_VALUE
+    val bitmap = decode(ImageDecoder.createSource(resolver, uri), edge) { size ->
+      if (edge == Int.MAX_VALUE && size.width.toLong() * size.height > Runtime.getRuntime().maxMemory() / 8) {
+        throw IOException("Image exceeds available memory")
+      }
+    }
     try {
       val alpha = bitmap.hasAlpha()
       var format = if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
@@ -141,7 +147,7 @@ class ImagePrep(
   }
 
   companion object {
-    const val LONG_EDGE = 2048
+    const val LONG_EDGE = 2000
     const val THUMB_EDGE = 320
     private const val QUALITY = 88
     private const val THUMB_QUALITY = 80

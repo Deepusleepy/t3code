@@ -11,6 +11,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -157,12 +159,12 @@ private fun PaletteRow(entry: PaletteEntry, first: Boolean, onSelect: (PaletteEn
   val colors = Fast.colors
   Row(
     Modifier.fillMaxWidth().clip(Fast.radius.fieldShape)
-      .then(if (first) Modifier.background(colors.secondary) else Modifier)
+      .then(if (first) Modifier.background(colors.choice) else Modifier)
       .semantics {
         role = Role.Button
         selected = first
       }
-      .tap { onSelect(entry) }.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+      .fastClickable(FastPressFeedback.Outline) { onSelect(entry) }.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {

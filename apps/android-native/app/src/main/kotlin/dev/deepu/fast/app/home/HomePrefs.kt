@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.JsonReader
 import android.util.JsonToken
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.present.HomeOptions
@@ -21,7 +22,6 @@ internal suspend fun <T> observePreferences(
   read: (Map<String, *>) -> T,
   publish: (SharedPreferences, T) -> Unit,
 ) {
-  (context.applicationContext as? dev.deepu.fast.app.FastApp)?.firstFrame?.await()
   val changes = Channel<Unit>(Channel.CONFLATED)
   val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
     invalidate(key)
@@ -67,9 +67,26 @@ private fun Map<String, *>.keysFor(name: String): Set<String>? {
 private data class HomeSettings(
   val options: HomeOptions,
   val valid: Boolean,
+  val rows: RowPreferences,
+)
+
+internal data class RowPreferences(
+  val working: Boolean = true,
+  val computer: Boolean = true,
+  val provider: Boolean = true,
+  val order: List<String> = emptyList(),
 )
 
 internal class HomePrefs {
+  var rows by mutableStateOf(RowPreferences())
+    private set
+
+  fun update(next: RowPreferences) {
+    rows = next
+    store?.edit()?.putBoolean("working", next.working)?.putBoolean("computer", next.computer)
+      ?.putBoolean("provider", next.provider)?.putString("rowOrder", JSONArray(next.order).toString())?.apply()
+  }
+
   private var store by mutableStateOf<SharedPreferences?>(null)
   val loaded get() = store != null
   var visibilityKnown by mutableStateOf(false)
@@ -93,18 +110,28 @@ internal class HomePrefs {
       showAllFolderKeys = data.keysFor("expanded").orEmpty(),
       toggledGroupKeys = data.keysFor("groups").orEmpty(),
     )
-    HomeSettings(options, hidden != null)
-  }) { prefs, (next, valid) ->
-    store = prefs
-    options = next
-    visibilityKnown = valid
+    HomeSettings(options, hidden != null, RowPreferences(
+      data["working"] != false, data["computer"] != false, data["provider"] != false,
+      data.keysFor("rowOrder").orEmpty().toList(),
+    ))
+  }) { prefs, (next, valid, rowOptions) ->
+    Snapshot.withMutableSnapshot {
+      rows = rowOptions
+      store = prefs
+      options = next
+      visibilityKnown = valid
+    }
   }
 
   fun displayOptions(hosts: List<EnvironmentModel>) =
     if (visibilityKnown) options else options.copy(disabledEnvironmentIds = disabled(hosts))
 
   fun disabled(hosts: List<EnvironmentModel>) =
-    if (visibilityKnown) options.disabledEnvironmentIds else hosts.mapTo(mutableSetOf()) { it.id.value }
+    when {
+      !loaded -> emptySet()
+      visibilityKnown -> options.disabledEnvironmentIds
+      else -> hosts.mapTo(mutableSetOf()) { it.id.value }
+    }
 
   fun allows(id: EnvironmentId?) = visibilityKnown && id != null && id.value !in options.disabledEnvironmentIds
 

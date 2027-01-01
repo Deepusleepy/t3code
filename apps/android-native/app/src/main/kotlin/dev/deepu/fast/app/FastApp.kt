@@ -1,5 +1,9 @@
 package dev.deepu.fast.app
 
+import dev.deepu.fast.core.runtime.connectPackageName
+import kotlinx.coroutines.cancelAndJoin
+import dev.deepu.fast.app.home.HomePrefs
+import dev.deepu.fast.app.theme.ChatOption
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
@@ -34,6 +38,7 @@ class FastApp : Application() {
   private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + reportFailure)
   internal val notifications = MutableStateFlow<NotificationPrefs?>(null)
   internal val speech by lazy { dev.deepu.fast.app.speech.SpeechPrefs(this, io) }
+  internal val homePrefs by lazy { HomePrefs() }
   internal val activeThread = MutableStateFlow<ThreadRef?>(null)
   internal val transport by lazy { LazyTransport() }
   private var controller: ConnectController? = null
@@ -43,8 +48,14 @@ class FastApp : Application() {
 
   internal suspend fun resetLocalData() = withContext(NonCancellable) {
     controller?.close()
+    shares.reset()
     core.reset()
-    withContext(Dispatchers.IO) { AppShortcuts.clear(this@FastApp) }
+    widgetObserver?.cancelAndJoin()
+    withContext(Dispatchers.IO) {
+      WidgetSnapshotStore.clearSnapshot(this@FastApp)
+      WidgetSnapshotStore.observeIfPinned(this@FastApp)
+      AppShortcuts.clear(this@FastApp)
+    }
     controller = null
   }
 
@@ -79,7 +90,9 @@ class FastApp : Application() {
   @Volatile private var network: NetworkMonitor? = null
 
   val pictures by lazy {
-    Pictures(core, this, firstFrame, { ImagePrep(contentResolver, imageDir(this)) }) {
+    Pictures(core, this, firstFrame, { ImagePrep(contentResolver, imageDir(this), resize = {
+      ChatOption.Resize in DevicePreferences.get(this).appearance.personalization.state.value.chat
+    }) }) {
       val memoryClass = getSystemService(ActivityManager::class.java)?.memoryClass ?: DEFAULT_MEMORY_CLASS_MB
       (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES)
     }
@@ -91,6 +104,7 @@ class FastApp : Application() {
     super.onCreate()
     DevicePreferences.get(this)
     val core = CoreFactory.create(this)
+    core.connectPackageName(packageName)
     this.core = core
     activities = StartedActivities { event ->
       PerfMarks.lifecycle(event)
@@ -101,6 +115,10 @@ class FastApp : Application() {
       }
     }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
+    io.launch {
+      firstFrame.await()
+      homePrefs.observe(this@FastApp)
+    }
     io.launch {
       firstFrame.await()
       AppShortcuts.start(this@FastApp)

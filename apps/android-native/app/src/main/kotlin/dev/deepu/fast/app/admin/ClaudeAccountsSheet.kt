@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.admin
 
+import dev.deepu.fast.app.settings.SettingsGroupCard
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -14,14 +15,14 @@ fun ClaudeAccountsSheet(row: AdminRow, store: AdminStore, onDismiss: () -> Unit)
   var adding by remember(row.host) { mutableStateOf(false) }
   val confirmation = logout?.let { account -> row.claudeAccounts.find { it == account } }
   if (confirmation != null) {
-    ConfirmChange("Sign out", confirmation.email ?: confirmation.name, row.host.label,
+    ConfirmChange("Sign out", (confirmation.email ?: confirmation.name).maskEmails(), row.host.label.maskEmails(),
       "This stops sessions using this Claude login. Your thread history stays available.",
       { logout = null }) { store.logoutClaudeAccount(row, confirmation) }
     return
   }
   val enabled = row.writable && row.setup == null
   AdminSheet("Claude accounts", onDismiss) {
-    Txt("On " + row.host.label + " · Switching sets the default for new threads. Project defaults still apply.",
+    Txt("On " + row.host.label.maskEmails() + " · Switching sets the default for new threads. Project defaults still apply.",
       Fast.type.footnote, Fast.colors.foregroundMuted)
     when {
       row.busy -> Txt("Working…", Fast.type.footnote, Fast.colors.foregroundMuted)
@@ -40,10 +41,10 @@ fun ClaudeAccountsSheet(row: AdminRow, store: AdminStore, onDismiss: () -> Unit)
         account.auth == "unauthenticated" -> "Signed out"
         else -> "Sign-in unknown"
       }
-      GroupedCard {
+      SettingsGroupCard {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Txt(if (account.isDefault && account.name == account.id) "Claude" else account.name, Fast.type.bodyBold, Fast.colors.foreground)
-          Txt(listOfNotNull(account.email ?: account.accountLabel, status).joinToString(" · "), Fast.type.footnote, Fast.colors.foregroundMuted)
+          Txt(if (account.isDefault && account.name == account.id) "Claude" else account.name.maskEmails(), Fast.type.bodyBold, Fast.colors.foreground)
+          AccountIdentity(listOfNotNull(account.email ?: account.accountLabel, status).joinToString(" · "))
           if (current) Txt("Default · " + row.claude.defaultModel.orEmpty(), Fast.type.footnoteMedium, Fast.colors.primaryText)
           if (!current && model != null) Txt("New threads will use $model.", Fast.type.footnote, Fast.colors.foregroundMuted)
           FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

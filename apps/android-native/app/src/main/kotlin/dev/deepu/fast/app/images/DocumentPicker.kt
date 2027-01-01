@@ -102,6 +102,7 @@ fun rememberDocumentPicker(
   room: Int,
   limits: AttachmentLimits?,
   onResult: () -> Unit = {},
+  onConsumed: () -> Unit = {},
   onPicked: (List<ImageSource>) -> Deferred<Intake>,
 ): (() -> Unit)? {
   val context = LocalContext.current.applicationContext
@@ -122,6 +123,7 @@ fun rememberDocumentPicker(
       onPicked(result.take(available).map { documentSource(context, it, limits) })
     }
     pending = null
+    onConsumed()
   }
   if (room <= 0 || limits?.fileBytes == null || pending != null) return null
   return {

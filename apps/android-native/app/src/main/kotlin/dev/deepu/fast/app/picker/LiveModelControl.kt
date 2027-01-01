@@ -1,6 +1,12 @@
 package dev.deepu.fast.app.picker
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalFocusManager
+import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -97,7 +103,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
       val providers = catalog.providersIn(workspace.second)
       val next = nextFavorite(providers, catalog.favoriteRows(), pick, running, step)
       if (next == null) {
-        Toast.makeText(context, "Star another available model to switch", Toast.LENGTH_SHORT).show()
+        withContext(Dispatchers.Main.immediate) { Toast.makeText(context, "Star another available model to switch", Toast.LENGTH_SHORT).show() }
         return@LaunchedEffect
       }
       val limits = when (val reply = tools.runtimeLimits(next.instanceId, workspace.first.root)) {
@@ -108,21 +114,24 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
       if (tools.projectWorkspace(ref.threadId) != workspace) return@LaunchedEffect
       val issue = if (settings.runtime !in runtimeChoices(providers.provider(next), catalog.maxRuntime, limits)) PickerWords.CHECK
       else PickerWords.issue(core.switchModel(tools, handle, workspace.first.root, settings, settings.copy(model = next)))
-      if (issue != null) Toast.makeText(context, issue, Toast.LENGTH_SHORT).show()
+      if (issue != null) withContext(Dispatchers.Main.immediate) { Toast.makeText(context, issue, Toast.LENGTH_SHORT).show() }
     } finally {
       tools.close()
       control.swipe = 0
     }
   }
+  val focus = LocalFocusManager.current
   Pressable(
-    { control.open = true },
+    { focus.clearFocus(); control.open = true },
     Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape),
     enabled = !blocked && step == 0,
     label = if (blocked) PickerWords.WAITING else modes.label(label),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.animateContentSize(FastMotion.spec(FastMotion.CONTROL))
+      .then(if (control.open) Modifier.background(theme.colors.choice, CircleShape).padding(horizontal = 8.dp) else Modifier)
+      .heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
       ModelMark(driver, modes)
-      if (control.open) Txt(label, theme.type.labelMedium, theme.colors.foreground, maxLines = 1)
+      if (control.open) Txt(label, theme.type.footnoteMedium, theme.colors.foreground, Modifier.widthIn(max = 112.dp), maxLines = 1)
     }
   }
   if (control.open) {

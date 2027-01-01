@@ -13,12 +13,6 @@ import dev.deepu.fast.core.present.ThreadListPresenter
 import dev.deepu.fast.core.present.over
 import kotlinx.coroutines.Job
 
-/**
- * Gives every active thread a stored copy and keeps it as new as the list, so a tap on any of them
- * paints what the host has. It works through one queue, a few threads at a time, over the socket that
- * is already open, only while everything on screen is current, and hangs up as soon as a thread
- * caught up.
- */
 internal class ReadAhead(private val lane: AheadLane, private val positions: ListPositions, private val port: Port) {
   interface Port {
     val list: ShellView

@@ -17,15 +17,20 @@ private const val CLUSTER = 256
 private val ROW_HEIGHT = 19.sp
 
 /** Draws source straight onto the canvas, one call a colored run, at places the cell grid already knows. No text layout is made. */
-internal class SourcePainter(theme: FastTheme, density: Density) {
+internal class SourcePainter(theme: FastTheme, density: Density, diff: Boolean = false) {
   private val paint =
     Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
       typeface = Typeface.MONOSPACE
-      textSize = with(density) { theme.type.captionMono.fontSize.toPx() }
+      textSize = with(density) { if (diff) 14.sp.toPx() else theme.type.captionMono.fontSize.toPx() }
     }
   private val plain = theme.colors.foreground.toArgb()
   private val muted = theme.colors.foregroundTertiary.toArgb()
-  private val tokens = IntArray(CodeToken.entries.size) { theme.syntax.of(CodeToken.entries[it]).toArgb() }
+  private val tokens = IntArray(CodeToken.entries.size) {
+    val token = CodeToken.entries[it]
+    if (diff && token == CodeToken.Keyword) {
+      if (theme.colors.isDark) 0xFFC9A0FF.toInt() else 0xFF7435AB.toInt()
+    } else theme.syntax.of(token).toArgb()
+  }
   private val buffer = CharArray(CLUSTER)
 
   /** One character's width, in pixels. */

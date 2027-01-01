@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.images
 
+import org.robolectric.annotation.GraphicsMode
 import android.Manifest
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
@@ -70,6 +71,7 @@ class AttachmentPickerTest {
   @get:Rule val rig = AppRig(compose)
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun threadAndNewDraftOfferTheHostsAttachmentChoices() {
     val ref = rig.pair("Fix scroll jump")
     val config = rig.world.config().toString().replace(""""attachmentUploads":true""", """"attachmentUploads":true,"fileAttachments":{"maxUploadBytes":1048576}""")
@@ -89,6 +91,7 @@ class AttachmentPickerTest {
     compose.onNodeWithText("Photos").assertExists()
     compose.onNodeWithText("Cancel").performClick()
     launches.value = LaunchRequest(2, newChat = true)
+    compose.onNodeWithContentDescription("Add or change options").performClick()
     rig.waitFor("Attach")
     compose.onNodeWithText("Attach").performClick()
     rig.waitFor("Files")
@@ -245,6 +248,7 @@ class AttachmentPickerTest {
   }
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun pickerControlsAreDisabledAtCapacityAndWithoutFileSupport() {
     var closed = false
     var picked = false

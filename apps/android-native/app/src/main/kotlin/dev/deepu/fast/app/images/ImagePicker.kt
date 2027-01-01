@@ -16,7 +16,10 @@ import androidx.compose.runtime.rememberUpdatedState
  * [onPicked]. Null when there is no room. Register it where it stays composed while the picker is open, so the answer is not lost.
  */
 @Composable
-fun rememberImagePicker(room: Int, onPicked: (List<Uri>) -> Unit): (() -> Unit)? {
+fun rememberImagePicker(room: Int, onPicked: (List<Uri>) -> Unit): (() -> Unit)? = rememberImagePicker(room, false, onPicked)
+
+@Composable
+internal fun rememberImagePicker(room: Int, video: Boolean, onPicked: (List<Uri>) -> Unit): (() -> Unit)? {
   val picked = rememberUpdatedState(onPicked)
   val one = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? -> if (uri != null) picked.value(listOf(uri)) }
   val maximum = remember {
@@ -27,7 +30,7 @@ fun rememberImagePicker(room: Int, onPicked: (List<Uri>) -> Unit): (() -> Unit)?
   val many = rememberLauncherForActivityResult(remember(room) { ActivityResultContracts.PickMultipleVisualMedia(room.coerceIn(2, maximum)) }) { uris: List<Uri> ->
     if (uris.isNotEmpty()) picked.value(uris)
   }
-  val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+  val request = remember(video) { PickVisualMediaRequest(if (video) ActivityResultContracts.PickVisualMedia.ImageAndVideo else ActivityResultContracts.PickVisualMedia.ImageOnly) }
   return when {
     room <= 0 -> null
     room == 1 -> { { one.launch(request) } }

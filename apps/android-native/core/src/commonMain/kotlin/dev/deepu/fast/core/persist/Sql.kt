@@ -35,7 +35,7 @@ interface BlobCodec<T> {
   fun decode(blob: Blob): T
 }
 
-internal class Sql(private val connection: SQLiteConnection) {
+internal class Sql(private val connection: SQLiteConnection) : AutoCloseable {
   private val statements = HashMap<String, SQLiteStatement>()
   private var depth = 0
 
@@ -119,7 +119,7 @@ internal class Sql(private val connection: SQLiteConnection) {
     }
   }
 
-  fun close() {
+  override fun close() {
     for (statement in statements.values) statement.close()
     statements.clear()
     connection.close()

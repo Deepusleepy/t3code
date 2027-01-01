@@ -108,7 +108,7 @@ class HomeGroupingTest {
   @After fun close() = hosts.close()
 
   @Test
-  fun aHiddenComputerNeverShowsCachedChatsOrRequestsWhilePreferencesLoad() {
+  fun cachedChatsRenderImmediatelyAndHiddenComputersAreFilteredBeforeInboxCountsAppear() {
     val ref = app.pair("Fix scroll jump")
     app.world.askOne(ref.threadId.value, "choice", "Choose a branch")
     app.waitForCore { app.core.threads.value.badge == 1 }
@@ -129,17 +129,15 @@ class HomeGroupingTest {
         )
       }
     }
-    fun assertPrivate() {
-      compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
-      compose.onNodeWithContentDescription("Inbox, 1 waiting").assertDoesNotExist()
-      compose.onNodeWithText("Loading threads").assertDoesNotExist()
-    }
     assertFalse(prefs.loaded)
     compose.onNodeWithContentDescription("New thread").assertIsDisplayed()
-    assertPrivate()
+    compose.onNodeWithText("Fix scroll jump").assertIsDisplayed()
+    compose.onNodeWithText("Loading chats…").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Inbox, 1 waiting").assertDoesNotExist()
     load.complete(Unit)
     app.waitFor("All computers are hidden")
-    assertPrivate()
+    compose.onNodeWithText("Fix scroll jump").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Inbox, 1 waiting").assertDoesNotExist()
     compose.runOnUiThread { store.edit().remove("hidden").apply() }
     app.waitFor("Fix scroll jump")
     compose.onNodeWithContentDescription("Inbox, 1 waiting").assertExists()

@@ -457,13 +457,12 @@ class LiveModelControlTest {
     val folder = System.getenv("PICKER_SHOTS")
     org.junit.Assume.assumeNotNull(folder)
     val look = if (dark) "dark" else "light"
-    fun shot(name: String, sheet: Boolean = false) {
+    fun shot(name: String) {
       compose.runOnIdle {
         val window = compose.activity.window.decorView
         val bitmap = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         window.draw(canvas)
-        if (sheet) ShadowDialog.getLatestDialog().window!!.decorView.draw(canvas)
         File(folder, "$name-$look.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
       }
     }
@@ -481,6 +480,6 @@ class LiveModelControlTest {
     shot("expanded")
     modelControl().performClick()
     rig.waitFor("Effort")
-    shot("picker", true)
+    shot("picker")
   }
 }

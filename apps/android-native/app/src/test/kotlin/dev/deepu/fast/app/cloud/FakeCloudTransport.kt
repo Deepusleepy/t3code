@@ -31,6 +31,7 @@ internal class FakeCloudTransport : CloudHttp {
   var revoked = false
   var online = true
   var hostRequest = false
+  var approved = false
   var discoveryFails = false
   var restoreFails = false
   var intercept: suspend (String) -> CloudResponse? = { null }
@@ -74,9 +75,10 @@ internal class FakeCloudTransport : CloudHttp {
       }
       url.endsWith("/environments") -> if (discoveryFails) fail(503, "unavailable")
         else ok("""{"environments":[$record,$record,$manual]}""")
-      url.endsWith("/host-requests") -> ok("""{"requests":[${if (hostRequest) request("pending") else ""}]}""")
+      url.endsWith("/host-requests") -> ok("""{"requests":[${if (hostRequest) request("pending") else if (approved) request("approved") else ""}]}""")
       url.endsWith("/approve") || url.endsWith("/reject") -> {
         hostRequest = false
+        approved = url.endsWith("/approve")
         ok(request(if (url.endsWith("/approve")) "approved" else "rejected"))
       }
       url.endsWith("/dpop-token") -> ok(token)

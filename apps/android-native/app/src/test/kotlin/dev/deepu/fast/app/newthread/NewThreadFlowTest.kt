@@ -62,6 +62,7 @@ import org.robolectric.annotation.Config
 
 /** New threads as a person makes them: from Home, from another app, in the background and after something went wrong. */
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34])
 class NewThreadFlowTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -105,7 +106,7 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput("Keep me")
     compose.onNode(hasContentDescription("Open the whole page")).performClick()
-    await(hasText("Plan first"))
+    await(hasText("What should we build"))
     compose.onNode(FIELD).assertIsFocused().assert(hasText("Keep me"))
     compose.onNode(hasContentDescription("Back")).performClick()
     await(hasText("Keep me"))
@@ -113,14 +114,14 @@ class NewThreadFlowTest {
     compose.onNode(hasText("Keep me")).performClick()
     await(FIELD)
     compose.onNode(FIELD).assert(hasText("Keep me"))
-    await(hasText("Plan first"))
+    await(hasText("What should we build"))
   }
 
   @Test
   fun swipingUpOnNewThreadOpensTheWholePageDirectly() {
     show()
     compose.onNode(NEW_THREAD).performTouchInput { swipeUp(startY = bottom, endY = -height.toFloat(), durationMillis = 180) }
-    await(hasText("Plan first"))
+    await(hasText("What should we build"))
     compose.onNode(hasContentDescription("Open the whole page")).assertDoesNotExist()
   }
 
@@ -133,8 +134,8 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performClick()
     await(hasText("Add project"))
     compose.onNode(hasText("Add project")).performClick()
-    await(hasText("Folder"))
-    compose.onNode(hasText("Clone")).assertExists()
+    await(hasText("Local folder"))
+    compose.onNode(hasText("Clone URL")).assertExists()
   }
 
   @Test
@@ -143,7 +144,7 @@ class NewThreadFlowTest {
     show()
     await(NEW_THREAD and SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
     compose.onNode(NEW_THREAD).performClick()
-    await(hasText("Plan first"))
+    await(hasText("What should we build"))
     compose.onNode(hasContentDescription("Open the whole page")).assertDoesNotExist()
   }
 
@@ -151,7 +152,7 @@ class NewThreadFlowTest {
   fun holdingTheComposeButtonOpensTheWholePage() {
     show()
     compose.onNode(NEW_THREAD).performTouchInput { longClick() }
-    await(hasText("Plan first"))
+    await(hasText("What should we build"))
     compose.onNode(FIELD).assertExists()
   }
 
@@ -262,13 +263,12 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput("Pull")
     compose.onNode(hasContentDescription("Close and keep the draft")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 600f) }
-    await(hasText("Plan first"))
+    await(hasText("What should we build"))
     await(hasContentDescription("Back"))
     compose.onNode(FIELD).assert(hasText("Pull"))
   }
 
   @Test
-  @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
   fun emptyFavoritesKeepTheSheetSizeAndTheChosenEffortReachesLaunch() {
     world.codexCapabilities = Json.parseToJsonElement("""{"optionProfileId":"shared"}""") as JsonObject
     world.modelCapabilityProfiles = Json.parseToJsonElement("""{"shared":[{"id":"reasoningEffort","type":"select","label":"Effort","options":[{"id":"low","label":"Low","isDefault":true},{"id":"high","label":"High"}]}]}""") as JsonObject
@@ -300,7 +300,6 @@ class NewThreadFlowTest {
   }
 
   @Test
-  @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
   fun theSheetSaysWhatStartWillDoAndAccessPickedOnThePageSurvivesARebuiltScreen() {
     val restore = show()
     compose.onNode(NEW_THREAD).performClick()
@@ -404,6 +403,8 @@ class NewThreadFlowTest {
     show()
     compose.onNode(NEW_THREAD).performTouchInput { longClick() }
     compose.onNode(FIELD).performTextInput("Start here")
+    await(hasText("Current checkout"))
+    compose.onNode(hasText("Current checkout")).performClick()
     await(hasText("New worktree"))
     compose.onNode(hasText("New worktree")).performSemanticsAction(SemanticsActions.OnClick)
     await(hasText("main · default"))
@@ -460,7 +461,7 @@ class NewThreadFlowTest {
     val PROJECTS = listOf("/work/project-app", "/work/project-site")
     val NEW_THREAD = hasContentDescription("New thread")
     val FIELD = hasSetTextAction()
-    val START = hasText("Start") and isEnabled()
+    val START = hasContentDescription("Start") and isEnabled()
     const val WAIT_MS = 15_000L
   }
 }

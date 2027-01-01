@@ -1,7 +1,14 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.theme.Personalization
+import dev.deepu.fast.app.theme.ChatOption
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.theme.DevicePreferences
+import dev.deepu.fast.core.present.FollowUp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -28,6 +35,13 @@ private val workspaceModes = listOf(null, WorkspaceMode.Local, WorkspaceMode.Wor
 
 @Composable
 internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, back: () -> Unit) {
+  if (page == Setting.Chat) {
+    val prefs = DevicePreferences.get(LocalContext.current).appearance.personalization
+    val options by prefs.state.collectAsStateWithLifecycle()
+    val delivery by core.followUp.collectAsStateWithLifecycle()
+    SettingsPage(page.title, null, back) { chatOptions(options, prefs::update, delivery, core::followUp) }
+    return
+  }
   val scope = rememberCoroutineScope()
   val store = remember(core) { core.projectAdmin(scope) }
   val computers = store.visit(AdminPage.Projects).hosts
@@ -64,21 +78,21 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
         if (initial != null && machine.online) {
           var draft by remember(initial) { mutableStateOf(initial) }
           val editable = computer.editable
-          if (page == Setting.Threads) {
+          if (page != Setting.Worktrees) {
             SettingsCard(header = "Settle threads automatically") {
               SwitchRow("After a merge", draft.settleMerged, editable) { draft = draft.copy(settleMerged = it) }
-              GroupedDivider()
-              var days by remember(initial) { mutableIntStateOf(initial.inactiveDays ?: 7) }
+              SettingDivider()
+              var days by remember(initial) { mutableIntStateOf(initial.inactiveDays ?: 14) }
               SwitchRow("After inactivity", draft.inactiveDays != null, editable) {
                 draft = draft.copy(inactiveDays = if (it) days else null)
               }
               if (draft.inactiveDays != null) {
-                GroupedDivider()
+                SettingDivider()
                 DayStepper(days, editable) {
                   days = it
                   draft = draft.copy(inactiveDays = it)
                 }
-                GroupedDivider()
+                SettingDivider()
                 SwitchRow("Keep open pull requests", draft.keepPullRequests, editable) { draft = draft.copy(keepPullRequests = it) }
               }
             }
@@ -90,7 +104,7 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
                 WorkspaceMode.Worktree -> "New worktree"
               }
               if (editable) ChoiceRows(workspaceModes, draft.workspace, ::label) { draft = draft.copy(workspace = it) }
-              else GroupedRow(label(draft.workspace))
+              else SettingRow(label(draft.workspace))
             }
           }
           if (machine.settingsWrite) SheetButton(
@@ -118,7 +132,7 @@ internal fun DayStepper(days: Int, enabled: Boolean, change: (Int) -> Unit) {
     Row(Modifier.background(Fast.colors.secondary, CircleShape), verticalAlignment = Alignment.CenterVertically) {
       IconButton(Minus, "Decrease inactive days", { change(days - 1) }, enabled = enabled && days > 1)
       Pressable({ editing = true }, Modifier.sizeIn(minWidth = 76.dp, minHeight = 48.dp).clip(CircleShape), enabled, label = "Edit inactive days, $days") {
-        Txt(if (days == 1) "1 day" else "$days days", Fast.type.bodyMedium, Fast.colors.foreground)
+        Txt(days.toString(), Fast.type.bodyMedium, Fast.colors.foreground)
       }
       IconButton(Glyphs.Plus, "Increase inactive days", { change(days + 1) }, enabled = enabled && days < 90)
     }
@@ -129,5 +143,40 @@ internal fun DayStepper(days: Int, enabled: Boolean, change: (Int) -> Unit) {
     Field(input, "1–90", label = "Number of days", keyboard = KeyboardOptions(keyboardType = KeyboardType.Number))
     Txt("Enter a number from 1 to 90.", Fast.type.footnote, Fast.colors.foregroundMuted)
     SheetButton("Set days", { if (value != null) change(value); editing = false }, enabled = value != null)
+  }
+}
+
+internal fun LazyListScope.chatOptions(
+  state: Personalization,
+  update: ((Personalization) -> Personalization) -> Unit,
+  delivery: FollowUp,
+  changeDelivery: (FollowUp) -> Unit,
+) {
+  val inset = Modifier.padding(horizontal = 16.dp).padding(bottom = 20.dp)
+  item("delivery", "choice") {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    SettingsCard(inset, "While the agent is running", "Hold Send to choose how to deliver one follow-up.") {
+      SettingRow("Your messages", value = delivery.name, onClick = { choosing = true })
+    }
+    if (choosing) ActionSheet("Your messages", { choosing = false }) {
+      SettingsGroupCard {
+        ChoiceRows(FollowUp.entries, delivery, label = { it.name }, detail = {
+          when (it) {
+            FollowUp.Steer -> "Send now to guide the current turn."
+            FollowUp.Queue -> "Send when the current turn ends."
+          }
+        }) {
+          changeDelivery(it)
+          choosing = false
+        }
+      }
+    }
+  }
+  for (option in ChatOption.entries) item(option, "toggle") {
+    SettingsCard(inset, option.group) {
+      SwitchRow(option.label, option in state.chat, subtitle = option.detail) { enabled ->
+        update { it.copy(chat = if (enabled) it.chat + option else it.chat - option) }
+      }
+    }
   }
 }

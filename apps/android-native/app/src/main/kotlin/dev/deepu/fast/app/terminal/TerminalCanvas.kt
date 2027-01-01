@@ -189,7 +189,7 @@ internal fun TerminalCanvas(
   scrollTo: suspend (Int) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val colors = Fast.colors
+  val colors = dev.deepu.fast.app.theme.DarkTheme.colors
   val density = LocalDensity.current
   val fontSize = with(density) { 13.sp.toPx() }
   val painter = remember(fontSize, colors) { TerminalPainter(fontSize, colors) }

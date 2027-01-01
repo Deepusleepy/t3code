@@ -3,7 +3,10 @@ package dev.deepu.fast.app.git
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import dev.deepu.fast.app.review.*
+import dev.deepu.fast.app.design.FastPressFeedback as Press
+import dev.deepu.fast.app.design.fastClickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -31,10 +34,10 @@ fun GitSheet(store: GitStore, visible: Boolean, onDismissRequest: () -> Unit) {
   LaunchedEffect(store, visible, lifecycle) {
     if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.observe() }
   }
-  FastSheet(visible, onDismissRequest) {
+  WorkspaceSheet(store, visible, onDismissRequest) { commit, close ->
     key(store) {
       val state by store.state.collectAsState()
-      GitContent(state, store::refresh, store::search, store::more, store::submit, onDismissRequest, store::editDraft, store::dismissLink)
+      GitContent(state, store::refresh, store::search, store::more, store::submit, close, store::editDraft, store::dismissLink, commit)
     }
   }
 }
@@ -60,6 +63,7 @@ private fun GitContent(
   dismiss: () -> Unit,
   editDraft: (GitStatus, (GitDraft) -> GitDraft) -> Unit,
   dismissLink: ((CreatedWorktree) -> Unit)?,
+  commit: Boolean = false,
 ) {
   val status = state.status
   val branch = status?.branch
@@ -70,8 +74,8 @@ private fun GitContent(
   val message = draft.message
   val excluded = draft.excluded
   val files = status?.files.orEmpty()
-  val paths = remember(files, excluded) { draft.paths(files) }
-  val selectedCount = paths?.size ?: files.size
+  val paths = remember(files, excluded) { files.filterNotTo(linkedSetOf()) { it in excluded } }
+  val selectedCount = paths.size
   var pending by remember(status) { mutableStateOf<GitAction?>(null) }
   val ready = state.ready && pending == null
   val switch = ready && state.canSwitch
@@ -86,14 +90,11 @@ private fun GitContent(
     if (status?.guarded == true || action is GitAction.Commit && action.message == null) pending = action else submit(action, branch)
   }
   Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(horizontal = 16.dp).semantics { paneTitle = GitWords.title }) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Txt(GitWords.title, Fast.type.title, colors.foreground, Modifier.weight(1f).semantics { heading() })
-      Pressable(refresh, Modifier.size(48.dp).clip(CircleShape), enabled = state.busy == null && !state.refreshing, label = GitWords.refresh) {
-        Icon(Glyphs.Refresh, colors.foreground, 20.dp)
-      }
-      Pressable(dismiss, Modifier.size(48.dp).clip(CircleShape), label = GitWords.close) {
-        Icon(Glyphs.Close, colors.foreground, 20.dp)
-      }
+    val summary = status?.let { listOfNotNull(it.changedFiles?.let { count -> "$count changed" },
+      if (it.behind > 0) GitWords.behind(it.behind) else null).joinToString(" · ") }
+    ToolHeader(branch ?: GitWords.title, summary, null, actionCount = 2, inset = false) {
+      ToolButton(Glyphs.Refresh, GitWords.refresh, refresh, state.busy == null && !state.refreshing)
+      ToolButton(Glyphs.Close, GitWords.close, dismiss)
     }
     Column {
       val action = pending
@@ -156,7 +157,12 @@ private fun GitContent(
       Notice(GitWords.noRepo, false)
       return@Column
     }
-    LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+    val list = androidx.compose.foundation.lazy.rememberLazyListState(
+      initialFirstVisibleItemIndex = if (commit && state.canWrite && status.dirty && branch != null) {
+        if (files.isEmpty()) 1 else 2 + files.size
+      } else 0,
+    )
+    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
       item("status", contentType = "status") {
         GroupedCard {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -189,10 +195,11 @@ private fun GitContent(
             }
           }
         }
-        items(files, key = { "file:$it" }, contentType = { "file" }) { path ->
+        itemsIndexed(files, key = { _, path -> "file:$path" }, contentType = { _, _ -> "file" }) { index, path ->
           val included = path !in excluded
           Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(included, interactionSource = null, indication = FastPress, enabled = ready, role = Role.Checkbox) { checked ->
+            .groupRow(index == 0, index == files.lastIndex, 12.dp)
+            .toggleable(included, interactionSource = null, indication = Press.Row, enabled = ready, role = Role.Checkbox) { checked ->
               editDraft(status) { it.copy(excluded = if (checked) it.excluded - path else it.excluded + path) }
             }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt(path, Fast.type.footnote, colors.foreground, Modifier.weight(1f))
@@ -207,7 +214,6 @@ private fun GitContent(
           val scope = when {
             files.isEmpty() -> "Refresh to review your file selection before committing."
             invalid -> GitWords.invalidMessage
-            paths == null -> GitWords.commitScope
             else -> "Stages only selected files when you commit."
           }
           Txt(scope, Fast.type.footnote,
@@ -250,7 +256,7 @@ private fun GitContent(
         }
       }
       if (!creating || !state.canSwitch) {
-        items(state.branches, key = { "${it.remote}:${it.name}" }, contentType = { "branch" }) { ref ->
+        itemsIndexed(state.branches, key = { _, ref -> "${ref.remote}:${ref.name}" }, contentType = { _, _ -> "branch" }) { index, ref ->
           val active = !ref.remote && ref.name == branch
           val occupied = !active && ref.worktree != null
           val label = when {
@@ -261,7 +267,7 @@ private fun GitContent(
           }
           val enabled = switch && !active && !occupied && !ref.current && !state.searching && state.branchError == null
           Pressable({ submit(GitAction.Checkout(ref), branch) },
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(Fast.radius.smallShape).semantics { selected = active },
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).groupRow(index == 0, index == state.branches.lastIndex, 12.dp).semantics { selected = active },
             enabled = enabled, fadeWhenDisabled = false) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
               Column(Modifier.weight(1f)) {
@@ -304,7 +310,9 @@ private fun Field(label: String, value: String, enabled: Boolean, multiline: Boo
 
 @Composable
 private fun Action(label: String, enabled: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
-  Pressable(click, modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(Fast.radius.smallShape), enabled, fadeWhenDisabled = false) {
+  val colors = Fast.colors
+  Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 4.dp)
+    .clip(CircleShape).background(colors.foreground.copy(alpha = .055f)).fastClickable(Press.Circle, enabled, click), contentAlignment = Alignment.Center) {
     Txt(label, Fast.type.bodyMedium.copy(textAlign = TextAlign.Center), if (enabled) Fast.colors.primaryText else Fast.colors.foregroundMuted, Modifier.padding(8.dp))
   }
 }

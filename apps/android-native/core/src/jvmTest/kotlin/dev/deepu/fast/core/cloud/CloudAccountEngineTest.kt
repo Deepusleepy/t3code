@@ -6,6 +6,8 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.ProofKeyLost
+import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.auth.unpadded
@@ -162,6 +164,43 @@ private fun HttpRequest.verifyProof(expectedHash: String? = null): String {
 }
 
 class ClerkClientTest {
+  @Test fun expiredNativeClientStartsFreshAndUsesTheInstalledPackage() = runTest {
+    val f = Fixture()
+    f.vault.write(nativeRef, "expired")
+    f.enqueue(error(400, """{"errors":[{"code":"client_not_found"}]}"""), ok("""{"sessions":[]}""", "new"), ok(started))
+    val clerk = ClerkClient(f, f.vault, { f.now }, "test", "dev.deepu.fast.beta")
+    assertIs<Challenge>(clerk.begin("me@example.org"))
+    assertNull(f.calls[1].header("Authorization"))
+    assertEquals("new", f.calls.last().header("Authorization"))
+    assertTrue(f.calls.all { it.header("X-Package-Name") == "dev.deepu.fast.beta" })
+  }
+
+  @Test fun missingLastSessionKeepsTheFirstActiveLoginAndRechecksTokenRefusals() = runTest {
+    val f = Fixture()
+    f.vault.write(nativeRef, "device")
+    val sessions = """{"sessions":[{"id":"sid","status":"active","user":{"id":"user"}},{"id":"two","status":"active","user":{"id":"other"}}]}"""
+    f.enqueue(ok(sessions), error(401), ok(sessions), ok(mint()))
+    val clerk = ClerkClient(f, f.vault, { f.now }, "test")
+    val account = assertIs<CloudAccount>(clerk.restore())
+    assertEquals(CloudAccount("user", "sid"), account)
+    assertEquals(jwt(), clerk.jwt(account))
+    clerk.invalidateJwt(jwt())
+    f.enqueue(error(404), ok("""{"sessions":[]}"""))
+    assertFailsWith<CloudFailure> { clerk.jwt(account) }
+    assertNull(clerk.account)
+    assertNull(f.vault.read(nativeRef))
+  }
+
+  @Test fun rejectedCachedJwtIsReplacedOnceForDiscoveryAndProofExchange() = runTest {
+    val f = Fixture()
+    f.discover()
+    f.enqueue(error(401), ok(mint()), ok(list), error(401), ok(mint()), ok(token), ok(online))
+    assertEquals(mac, f.engine.discover().single().id)
+    assertTrue(f.engine.status(mac).online)
+    assertEquals(3, f.calls.count { it.url.contains("/tokens/") })
+    assertEquals(2, f.calls.filter { it.url.endsWith("dpop-token") }.map { it.verifyProof() }.distinct().size)
+  }
+
   @Test fun acceptsNativeAndWrappedTokensForDiscoveryAndRenewal() = runTest {
     val relay = jwt()
     val plain = jwt(""""sid":"sid"""")
@@ -179,6 +218,45 @@ class ClerkClientTest {
 }
 
 class CloudAccountEngineTest {
+  @Test fun lostProofKeyIsDeletedAndRecreatedForTheSameAccount() = runTest {
+    val f = Fixture()
+    var deleted: String? = null
+    val keys = object : ProofKeys by f.keys {
+      override suspend fun load(alias: String): Nothing = throw ProofKeyLost()
+      override suspend fun delete(alias: String) { deleted = alias }
+    }
+    val engine = CloudAccountEngine(f, f.vault, keys, { f.now }, { "nonce" }, "test")
+    f.vault.write(nativeRef, "stored")
+    f.enqueue(ok(restored))
+    assertEquals(CloudAccount("user", "sid"), engine.restore())
+    assertTrue(f.keys.load(checkNotNull(deleted)) != null)
+  }
+
+  @Test fun aTunnelAttachedAfterDirectSignOutCanConnectUntilDetached() = runTest {
+    val rig = CoreRig(this)
+    rig.http = HttpTransport { request ->
+      if (request.url.endsWith("/oauth/token") && rig.host.connections.isNotEmpty())
+        HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""")
+      else rig.host.execute(request)
+    }
+    val core = rig.start()
+    val id = rig.pair()
+    rig.pass()
+    rig.wallAheadMs += 3_600_000
+    core.network(NetworkEvent.Available)
+    rig.pass()
+    assertEquals(LinkStatus.NeedsPairing, core.environments.value.single().link)
+    val f = Fixture()
+    core.attachConnect(f.engine, f.approved(id))
+    rig.pass()
+    assertEquals(LinkStatus.Online, core.environments.value.single().link)
+    assertTrue(rig.host.connections.single { it.open }.url.startsWith("wss://mac.example/"))
+    core.applyConnectPlan(ConnectPlanner::signOut)
+    rig.pass()
+    assertEquals(LinkStatus.NeedsPairing, core.environments.value.single().link)
+    rig.assertQuiet()
+  }
+
   @Test fun queuedRewriteSurvivesSignOutBeforeDebounce() = queuedRewrite(restart = false)
 
   @Test fun queuedRewriteSurvivesStartupParking() = queuedRewrite(restart = true)
@@ -720,7 +798,7 @@ class CloudAccountEngineTest {
   }
 
   @Test fun staleClerkSessionIsDiscardedOnlyOnDefinitiveAnswers() = runTest {
-    for (reply in listOf(error(401), error(403), ok("""{"response":{"sessions":[]}}""", "anonymous"))) {
+    for (reply in listOf(error(401), error(403), error(400, """{"errors":[{"code":"authorization_invalid"}]}"""), ok("""{"response":{"sessions":[]}}""", "anonymous"))) {
       val f = Fixture()
       f.vault.write(nativeRef, "old")
       f.enqueue(error(503), reply)

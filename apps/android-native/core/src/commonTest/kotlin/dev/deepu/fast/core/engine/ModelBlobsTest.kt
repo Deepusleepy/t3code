@@ -235,6 +235,8 @@ class ModelBlobsTest {
         latestUserAuthoredMessageAt = at(23),
         limitRecovery = """{"status":"waiting"}""",
         pullRequests = """[{"number":1}]""",
+        issues = """[{"key":"ABC-123"}]""",
+        runningSubagentCount = 2,
         itemCount = 41,
         createdAt = at(9),
         updatedAt = at(10),
@@ -266,7 +268,7 @@ class ModelBlobsTest {
       listOf(
         "ShellState" to 5,
         "Project" to 9,
-        "ThreadSummary" to 58,
+        "ThreadSummary" to 60,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },

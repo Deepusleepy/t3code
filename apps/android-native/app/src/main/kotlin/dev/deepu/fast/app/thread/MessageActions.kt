@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.onLongClick
@@ -33,9 +34,8 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 
 internal fun FastTheme.replyTheme(): FastTheme {
-  val scale = type.body.fontSize.value / 16f
   val reply = with(type) {
-    FastType(sans, mono, micro, caption, label, footnote, body.copy(fontSize = 16.5.sp * scale, lineHeight = 24.25.sp * scale),
+    FastType(sans, mono, micro, caption, label, footnote, assistant,
       headline, title, secondaryHeader, section, chatRow, meta, assistant, inboxTitle, inboxAction, inboxMeta,
       codeScale, headingSizes, headingLineHeightScale, eyebrowTracking, regular, medium, semibold, bold)
   }
@@ -88,6 +88,8 @@ internal fun MessageActions(
   showTime: Boolean,
   keepTimes: Boolean,
   toggleTimes: () -> Unit,
+  distance: () -> Float,
+  showActions: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val user = row as? UserMessageRow
@@ -95,14 +97,30 @@ internal fun MessageActions(
   var open by remember(row.key) { mutableStateOf(false) }
   var citing by remember(row.key) { mutableStateOf(false) }
   Column(Modifier.fillMaxWidth().pointerInput(row.key) {
-    detectTapGestures(onLongPress = { open = true })
+    detectTapGestures(onLongPress = { open = true }, onTap = { open = true })
   }.semantics { onLongClick("Message actions") { open = true; true } }) {
-    content()
     val time = user?.sentAtEpochMs ?: fold?.endedAtEpochMs
-    if (showTime && time != null && time > 0) {
-      val clock = LocalIs24Hour.current
-      Txt(remember(time, clock) { Format.messageTime(time, System.currentTimeMillis(), clock) },
-        Fast.type.caption, Fast.colors.foregroundMuted, Modifier.align(if (user == null) Alignment.Start else Alignment.End))
+    val clock = LocalIs24Hour.current
+    val label = if (showTime && time != null && time > 0) remember(time, clock) {
+      Format.messageTime(time, System.currentTimeMillis(), clock)
+    } else null
+    Box(Modifier.fillMaxWidth()) {
+      Box(Modifier.fillMaxWidth().graphicsLayer {
+        val shift = if (label == null || keepTimes) 0f else distance().coerceIn(0f, 92.dp.toPx())
+        translationX = if (user == null) shift else -minOf(shift, size.width * .16f)
+      }) { content() }
+      if (!keepTimes && label != null) {
+        Txt(label, Fast.type.caption, Fast.colors.foregroundMuted,
+          Modifier.align(if (user == null) Alignment.CenterStart else Alignment.CenterEnd)
+            .then(if (user == null) Modifier.widthIn(max = 84.dp) else Modifier.fillMaxWidth(.15f))
+            .graphicsLayer { alpha = (distance() / 64.dp.toPx()).coerceIn(0f, 1f) })
+      }
+    }
+    if (keepTimes && label != null) Txt(label, Fast.type.caption, Fast.colors.foregroundMuted,
+      Modifier.align(if (user == null) Alignment.Start else Alignment.End))
+    if (showActions) {
+      IconButton(Glyphs.Dots, "Message actions", { open = true },
+        Modifier.align(if (user == null) Alignment.Start else Alignment.End).size(40.dp))
     }
     if (open || citing) {
       val context = LocalContext.current
@@ -129,6 +147,9 @@ internal fun MessageActions(
             }
           }
         }
+        val retry = (user?.delivery as? Delivery.Pending)?.operation?.takeIf { it.canRetry }
+        if (retry != null) FastMenuItem("Retry") { open = false; actions.onRetry(retry) }
+        actions.onSide?.let { side -> FastMenuItem("Side chat") { open = false; side() } }
         if (reply != null && !reply.streaming) {
           val point = fold?.runId?.let(ForkPoint::Reply)
           if (point != null && actions.fork != null) FastMenuItem("Fork from reply") {
@@ -218,9 +239,9 @@ internal fun SentBubble(row: UserMessageRow, expanded: Boolean, actions: Transcr
         }
       }
     }
-    Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth(.85f), horizontalAlignment = Alignment.End) {
+    Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth(.84f), horizontalAlignment = Alignment.End) {
       Column(Modifier.background(colors.userBubble, RoundedCornerShape(18.dp))
-        .padding(horizontal = 12.dp, vertical = 8.dp)) {
+        .padding(horizontal = 15.dp, vertical = 10.dp)) {
         val collapsible = row.text.length > COLLAPSIBLE_USER_CHARS
         if (collapsible && !expanded) {
           val preview = remember(row.text, markdown) {

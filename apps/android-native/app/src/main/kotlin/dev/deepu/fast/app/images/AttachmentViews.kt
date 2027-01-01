@@ -45,14 +45,19 @@ import java.io.File
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 
+internal class AttachmentPicker(val open: (() -> Unit)?, private val busy: () -> Boolean) {
+  val preparing get() = busy()
+}
+
 @Composable
-fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int, attach: (List<ImageSource>) -> Deferred<Intake>): (() -> Unit)? {
+internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int, attach: (List<ImageSource>) -> Deferred<Intake>): AttachmentPicker {
   val context = LocalContext.current
   val pictures = LocalPictures.current
   val scope = rememberCoroutineScope()
   var open by remember(environment) { mutableStateOf(false) }
   var limits by remember(environment) { mutableStateOf<AttachmentLimits?>(null) }
   var restoring by rememberSaveable(environment) { mutableStateOf(false) }
+  var pending by remember { mutableIntStateOf(0) }
   var checking by remember(environment) { mutableStateOf(false) }
   fun refreshResult() {
     limits = null
@@ -62,34 +67,49 @@ fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int
     if (open || restoring) {
       checking = true
       limits = core.attachmentLimits(environment, waitForConnection = restoring)
-      restoring = false
       checking = false
     }
   }
   fun take(sources: List<ImageSource>): Deferred<Intake> {
     val intake = attach(sources)
+    pending++
     scope.launch {
-      val result = intake.await()
-      if (result.unusable + result.noRoom + result.notKept > 0) tell(context, "Some attachments could not be read, were too large or no longer fit.")
+      try {
+        val result = intake.await()
+        if (result.unusable + result.noRoom + result.notKept > 0) tell(context, "Some attachments could not be read, were too large or no longer fit.")
+      } finally {
+        pending--
+      }
     }
     return intake
   }
-  val photos = rememberImagePicker(if (limits?.images == true && pictures != null) room else 0) { uris ->
-    if (pictures != null) take(pictures.sources(uris))
+  val photos = rememberImagePicker(if (limits?.images == true && pictures != null) room else 0, video = limits?.fileBytes != null) { uris ->
+    val policy = limits
+    if (pictures != null && policy != null) {
+      pending++
+      scope.launch {
+        try {
+          take(pictures.sharedSources(uris, policy))
+        } finally {
+          pending--
+        }
+      }
+    }
   }
-  val camera = rememberCameraCapture(room, limits, ::refreshResult, ::take)
-  val files = rememberDocumentPicker(room, limits, ::refreshResult, ::take)
+  val camera = rememberCameraCapture(room, limits, ::refreshResult, { restoring = false }, ::take)
+  val files = rememberDocumentPicker(room, limits, ::refreshResult, { restoring = false }, ::take)
   if (open) AttachmentActionSheet(photos, camera, files, onClose = { open = false }, checking = checking)
-  return if (room <= 0 || restoring) null else ({
+  val launch: (() -> Unit)? = if (room <= 0 || restoring || pending > 0) null else ({
     checking = true
     open = true
   })
+  return AttachmentPicker(launch) { restoring || pending > 0 }
 }
 
 @Composable
 fun AttachmentActionSheet(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit, checking: Boolean = false) {
-  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-    Sheet(onClose) {
+  dev.deepu.fast.app.ui.FastSheet(true, onClose) {
+    Column(Modifier.padding(horizontal = Fast.space.gutter)) {
       @Composable
       fun option(label: String, action: (() -> Unit)?) {
         if (action == null) return

@@ -2,18 +2,23 @@ package dev.deepu.fast.app
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.core.os.BundleCompat
+import androidx.core.view.WindowCompat
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.app.nav.DeepLinkParser
 import dev.deepu.fast.app.images.LocalPictures
@@ -111,14 +116,35 @@ internal fun FastApp.ProvidePictures(content: @Composable () -> Unit) {
   CompositionLocalProvider(LocalPictures provides pictures, content = content)
 }
 
+internal fun ComponentActivity.systemBars(dark: Boolean) {
+  val bars = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+  enableEdgeToEdge(bars, bars)
+  val controller = WindowCompat.getInsetsController(window, window.decorView)
+  controller.isAppearanceLightStatusBars = !dark
+  controller.isAppearanceLightNavigationBars = !dark
+}
+
 class MainActivity : ComponentActivity() {
   private val launches = MutableStateFlow(LaunchRequest(0))
   private lateinit var shareWindow: ShareWindow
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    updateBars()
     super.onCreate(savedInstanceState)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener { splash -> splash.remove() }
+    var contentReady = false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val content = findViewById<View>(android.R.id.content)
+      content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+          if (!contentReady) return false
+          content.viewTreeObserver.removeOnPreDrawListener(this)
+          return true
+        }
+      })
+      splashScreen.setOnExitAnimationListener { splash ->
+        splash.animate().alpha(0f).setDuration(120L).withEndAction { splash.remove() }.start()
+      }
+    }
     val app = application as FastApp
     shareWindow = ShareWindow(savedInstanceState?.getString(STATE_WINDOW) ?: UUID.randomUUID().toString())
     if (savedInstanceState == null) {
@@ -132,6 +158,7 @@ class MainActivity : ComponentActivity() {
         FastAppRoot(
           app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow,
           systemDark = isSystemInDarkTheme(),
+          onFirstUiReady = { contentReady = true },
         )
       }
     }
@@ -144,7 +171,13 @@ class MainActivity : ComponentActivity() {
     if (appearance.mode == ThemeMode.System && appearance.palette == ThemePalette.Default) {
       window.setBackgroundDrawableResource(R.color.window_background)
     }
-    enableEdgeToEdge()
+    updateBars()
+  }
+
+  private fun updateBars() {
+    val mode = DevicePreferences.get(this).appearance.state.value.mode
+    systemBars(mode == ThemeMode.Dark || mode == ThemeMode.System &&
+      resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
   }
 
   private fun take(request: LaunchRequest) {

@@ -31,12 +31,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import dev.deepu.fast.app.home.rememberHomePrefs
-import dev.deepu.fast.app.ui.GroupedCard
-import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.app.ui.FastSwitch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.settings.SettingsHeader
+import dev.deepu.fast.app.settings.settingsCanvas
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
@@ -87,8 +86,8 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   }
   val model = environments.firstOrNull { it.id == environment }
   if (model == null) {
-    Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-      AppBar(title = "Computer", subtitle = null, onBack = onBack)
+    Column(Modifier.fillMaxSize().background(settingsCanvas)) {
+      SettingsHeader(title = "Computer", subtitle = null, onBack = onBack)
       Box(Modifier.weight(1f).fillMaxWidth()) {
         if (forgetting) {
           EmptyState("Removing computer", "Deleting what it left on this phone.", Modifier.align(Alignment.Center))
@@ -118,8 +117,8 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     item(key = "name", contentType = "name") { NameBlock(core, model) }
     item(key = "home", contentType = "home") {
       val enabled = prefs.allows(environment)
-      GroupedCard(footer = HostWords.HIDDEN) {
-        GroupedRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = {
+      SettingsGroupCard(footer = HostWords.HIDDEN) {
+        SettingRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = {
           FastSwitch(enabled, { prefs.enable(environment, it, environments) }, Modifier.semantics { contentDescription = HostWords.HOME }, enabled = prefs.loaded)
         })
       }
@@ -127,10 +126,10 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     item(key = "prompts", contentType = "prompts") {
       val source = promptSource ?: remember(core, environment) { core.promptSuggestions(scope, environment) }
       val setting by source.setting.collectAsStateWithLifecycle(PromptSuggestionsState.Loading)
-      GroupedCard { PromptSuggestionsSettingRow(setting, { enabled -> scope.launch { source.update(enabled) } }) }
+      SettingsGroupCard { PromptSuggestionsSettingRow(setting, { enabled -> scope.launch { source.update(enabled) } }) }
     }
     item(key = "peers") {
-      GroupedCard { GroupedRow("Linked computers", onClick = { peers = true }) }
+      SettingsGroupCard { SettingRow("Linked computers", onClick = { peers = true }) }
     }
     section("Addresses")
     if (handle == null || host == null) {

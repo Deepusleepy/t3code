@@ -40,7 +40,7 @@ class OutboxUploadTest {
   private suspend fun TestScope.rig(uploader: Uploader, storage: Storage? = null, files: TempStorage = TempStorage()): Rig {
     val opened = storage ?: files.open(backgroundScope, StandardTestDispatcher(testScheduler))
     val gen = opened.user.registration(env)?.owner?.gen ?: opened.pair("e1").owner.gen
-    val outbox = Outbox.open(opened.hold(Owner(env, gen)), opened.user, backgroundScope, { testScheduler.currentTime }, {}, { _, _ -> GateAnswer.Go }, uploader = uploader)
+    val outbox = Outbox.openTimed(opened.hold(Owner(env, gen)), opened.user, backgroundScope, { 123L }, { testScheduler.currentTime }, {}, { _, _ -> GateAnswer.Go }, uploader = uploader)
     val sent = ArrayList<String>()
     outbox.connect(
       { payload ->
@@ -165,6 +165,22 @@ class OutboxUploadTest {
     assertEquals(listOf(listOf(image.id), listOf("local-b")), asked)
     assertEquals(true, stopped)
     assertEquals(listOf("elsewhere"), texts(rig.sent))
+  }
+
+  @Test
+  fun repeatedUploadFailuresStopUntilManualRetryAndKeepTheQueueInOrder() = runTest {
+    var tries = 0
+    val rig = rig({ _, _ -> if (++tries <= 6) UploadOutcome.Later else UploadOutcome.Uploaded(mapOf(image.id to uploaded)) })
+    val first = rig.message("photo", 1, listOf(image))
+    val second = rig.message("after", 2)
+    rig.outbox.awaitStatus(first, ReceiptStatus.NotSent)
+    testScheduler.advanceTimeBy(120_000)
+    assertEquals(6, tries)
+    assertEquals(WaitReason.UploadFailed, rig.outbox.receipts.value.getValue(second).waitingOn)
+    assertEquals(emptyList(), rig.sent)
+    rig.outbox.retry(first, t1, 1).await()
+    rig.outbox.awaitStatus(second, ReceiptStatus.Accepted)
+    assertEquals(listOf("photo", "after"), texts(rig.sent))
   }
 
   @Test

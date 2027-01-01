@@ -84,6 +84,8 @@ data class ThreadSummary(
   val departedTo: ThreadReference? = null,
   val latestUserAuthoredMessageAt: Timestamp? = null,
   val pullRequests: String? = null,
+  val issues: String? = null,
+  val runningSubagentCount: Int = 0,
   val limitRecovery: String? = null,
 ) {
   companion object {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
@@ -232,4 +233,29 @@ private fun TextLines.window(from: Int, to: Int, colors: FastColors): AnnotatedS
     colors.of(tone(index))?.let { out.addStyle(SpanStyle(color = it), start, out.length) }
   }
   return out.toAnnotatedString()
+}
+
+@Composable
+internal fun ApprovalEvidence(text: String, edit: Boolean) {
+  val colors = Fast.colors
+  val code = Fast.type.footnoteMono.copy(fontSize = 14.sp, lineHeight = 21.sp)
+  val evidence = androidx.compose.runtime.remember(text, edit, colors) {
+    androidx.compose.ui.text.buildAnnotatedString {
+      append(text)
+      if (edit) {
+        var start = 0
+        while (start < text.length) {
+          val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+          val tint = when (text[start]) {
+            '+' -> colors.statusDone
+            '-' -> colors.dangerForeground
+            else -> null
+          }
+          if (tint != null) addStyle(androidx.compose.ui.text.SpanStyle(color = tint), start, end)
+          start = end + 1
+        }
+      }
+    }
+  }
+  androidx.compose.foundation.text.BasicText(evidence, style = code.copy(color = colors.foreground))
 }

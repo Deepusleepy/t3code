@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -18,6 +19,9 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.cloud.CloudAccountEngine
+import dev.deepu.fast.core.cloud.CloudAccount
+import dev.deepu.fast.core.cloud.CLERK_ORIGIN
+import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.cloud.CloudDial
 import dev.deepu.fast.core.cloud.CloudFailure
 import dev.deepu.fast.core.cloud.CloudResponse
@@ -120,7 +124,18 @@ class ConnectScreenTest {
   private fun submit(field: String, value: String) {
     val input = compose.onNodeWithContentDescription(field)
     input.performTextReplacement(value)
+    if (field != "Email address") {
+      input.assert(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Password))
+    }
     input.performImeAction()
+  }
+
+  @Test fun nestedClientSuppliesThePrimaryEmail() {
+    val user = """{"id":"user","primary_email_address_id":"e","email_addresses":[{"id":"e","email_address":"alex@example.org"}]}"""
+    val body = """{"response":{"client":{"sessions":[{"id":"sid","status":"active","user":$user}]}}}"""
+    val nested = ConnectDisplayHttp { CloudResponse(HttpResponse(200, body)) }
+    runBlocking { nested.execute(HttpRequest("GET", "$CLERK_ORIGIN/v1/client")) }
+    assertEquals("alex@example.org", nested.email(CloudAccount("user", "sid")))
   }
 
   @Test fun firstComputerCompletesOnceOnlyAfterApprovalAndAttachment() {
@@ -194,13 +209,19 @@ class ConnectScreenTest {
     submit("Email code", "123")
     await("Enter the six-digit code.")
     tap("Resend code")
-    await("New code sent to alex@example.org")
+    await("New code sent to a***@example.org")
     assertEquals(2, http.calls.count { it.body == "strategy=email_code&email_address_id=e" })
     submit("Email code", "000000")
     await("Incorrect code. Try again.")
     submit("Email code", "001234")
     await("Desktop")
+    compose.onNodeWithText("a***@example.org").assertIsDisplayed()
+    compose.onNodeWithText("alex@example.org", substring = true).assertDoesNotExist()
+    compose.onNodeWithContentDescription("Show email").performClick()
     compose.onNodeWithText("alex@example.org").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Hide email").performClick()
+    compose.onNodeWithText("a***@example.org").assertIsDisplayed()
+    compose.onNodeWithText("alex@example.org", substring = true).assertDoesNotExist()
   }
 
   @Test fun passwordThenAuthenticator() = passwordChallenge(backup = false)
@@ -258,9 +279,11 @@ class ConnectScreenTest {
     http.revoked = true
     show(signedIn = true, dark = true)
     await("Offline")
+    val requestsBefore = http.calls.count { it.url.endsWith("/host-requests") }
     http.discoveryFails = true
     compose.onNodeWithContentDescription("Refresh").performClick()
     await("T3 Connect couldn’t complete the request. Try again.")
+    assertEquals(requestsBefore, http.calls.count { it.url.endsWith("/host-requests") })
     tap("Reconnect")
     await("Revoked")
     assertTrue(connected.isEmpty())
@@ -272,6 +295,7 @@ class ConnectScreenTest {
     show(signedIn = true, dark = true)
     await("EPYM-174E")
     compose.onNodeWithText("Reported host name: Linux").assertIsDisplayed()
+    compose.onNodeWithText("linux").assertDoesNotExist()
     compose.onNodeWithContentDescription("Approve Linux · EPYM-174E").assertIsDisplayed()
     compose.onNodeWithContentDescription("Reject Linux · EPYM-174E").assertIsDisplayed()
     tap("Approve")
@@ -279,6 +303,12 @@ class ConnectScreenTest {
     assertEquals("""{"hostKeyThumbprint":"$fingerprint"}""", http.calls.single { it.url.endsWith("/approve") }.body)
     assertEquals(2, http.calls.count { it.url.endsWith("/environments") })
     compose.onNodeWithText("EPYM-174E").assertDoesNotExist()
+    compose.onNodeWithText("Approve").assertDoesNotExist()
+    compose.onNodeWithText("Approved. Waiting for the computer to finish linking.").assertIsDisplayed()
+    http.approved = false
+    compose.onNodeWithContentDescription("Refresh").performClick()
+    await("Desktop")
+    compose.onNodeWithText("Reported host name: Linux").assertDoesNotExist()
   }
 
   @Test fun rejectionUsesTheDisplayedRequest() {
@@ -297,7 +327,7 @@ class ConnectScreenTest {
     assertEquals(null, cleanup)
     http.restoreFails = false
     tap("Try again")
-    await("alex@example.org")
+    await("a***@example.org")
     tap("Connect")
     await("Connected")
     assertTrue(engine.isCurrent(connected.single()))

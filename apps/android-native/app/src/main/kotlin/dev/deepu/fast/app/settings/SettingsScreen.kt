@@ -1,11 +1,9 @@
 package dev.deepu.fast.app.settings
 
-import dev.deepu.fast.app.theme.DevicePreferences
-import dev.deepu.fast.app.nav.AdminPage
-import dev.deepu.fast.app.nav.RootTab
-import dev.deepu.fast.app.nav.Route
-import dev.deepu.fast.app.palette.TabLayout
-import dev.deepu.fast.app.speech.SpeechPreferences
+import dev.deepu.fast.app.ui.TerceBrand
+import dev.deepu.fast.app.theme.TextSize
+import dev.deepu.fast.app.palette.TabLayoutPrefs
+import dev.deepu.fast.app.palette.rememberTabLayoutPrefs
 import android.Manifest
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
@@ -23,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +29,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,25 +37,26 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.BuildConfig
+import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.actions.ArchivedScreen
+import dev.deepu.fast.app.diagnostics.DiagnosticActions
+import dev.deepu.fast.app.home.rememberHomePrefs
+import dev.deepu.fast.app.nav.AdminPage
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.notify.NotificationMode
 import dev.deepu.fast.app.notify.NotificationPrefs
+import dev.deepu.fast.app.palette.TabLayout
+import dev.deepu.fast.app.speech.SpeechPreferences
+import dev.deepu.fast.app.theme.DevicePreferences
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
-import dev.deepu.fast.app.ui.GroupedCard
-import dev.deepu.fast.app.ui.GroupedDivider
-import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.app.ui.Txt
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import dev.deepu.fast.app.actions.ArchivedScreen
-import dev.deepu.fast.app.home.rememberHomePrefs
-import dev.deepu.fast.app.projects.ActionSheet
-import dev.deepu.fast.app.diagnostics.DiagnosticActions
-import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.present.FollowUp
+import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -73,22 +74,23 @@ internal fun SettingsScreen(
   loadingPreferences: Boolean = false,
   onConnect: (() -> Unit)? = null,
   initialPage: Route.SettingsPage = Route.SettingsPage.Index,
+  tabPage: MutableState<Setting?>? = null,
   onCustomize: (() -> Unit)? = null,
   onAdmin: ((AdminPage) -> Unit)? = null,
   onTab: ((RootTab) -> Unit)? = null,
-  layout: TabLayout = TabLayout.Default,
+  tabs: TabLayoutPrefs = rememberTabLayoutPrefs(),
   onReset: suspend () -> Unit = core::reset,
 ) {
   val preferences = DevicePreferences.get(LocalContext.current).appearance
   val notifications = notificationPrefs ?: if (loadingPreferences) null else loadPreferences(::NotificationPrefs)
   val appearance = preferences.state.collectAsStateWithLifecycle().value
-  var page by rememberSaveable {
-    mutableStateOf(when (initialPage) {
+  var page by (tabPage ?: rememberSaveable {
+    mutableStateOf<Setting?>(when (initialPage) {
       Route.SettingsPage.Index -> null
       Route.SettingsPage.Appearance -> Setting.Appearance
       Route.SettingsPage.Computers -> Setting.Computers
     })
-  }
+  })
   val environments by core.environments.collectAsStateWithLifecycle()
   val index = rememberSaveableStateHolder()
   val back = { page = null }
@@ -98,11 +100,12 @@ internal fun SettingsScreen(
   val current = page
   if (current == null) {
     index.SaveableStateProvider("index") {
-      SettingsIndex(layout, appearance.mode.label, environments.size, notifications != null, onBack) { row ->
+      SettingsIndex(tabs.layout, appearance.mode.label, environments.size, notifications != null, onBack,
+        (LocalContext.current.applicationContext as? FastApp)?.connect?.signedInAs != null,
+        pushed = tabPage == null) { row ->
         when (row) {
           Setting.Labs -> onLabs
           Setting.Account -> onConnect
-          Setting.Navigation -> onCustomize
           Setting.Access -> admin(AdminPage.Access)
           Setting.Providers -> admin(AdminPage.Providers)
           Setting.Projects -> admin(AdminPage.Projects)
@@ -124,45 +127,45 @@ internal fun SettingsScreen(
   when (current) {
     Setting.Appearance -> AppearanceScreen(appearance, preferences::update, back)
     Setting.Archive -> ArchivedScreen(core, back)
-    Setting.Threads, Setting.Worktrees -> ComputerDefaults(core, current, onPair, back)
+    Setting.Navigation -> NavigationSettings(tabs, preferences.personalization, back, onCustomize)
+    Setting.Rows -> {
+      val home = rememberHomePrefs()
+      val prefs = preferences.personalization
+      val state by prefs.state.collectAsStateWithLifecycle()
+      ThreadRows(state, prefs::update, home.options.foldersMode, home.loaded, home::folders, back)
+    }
+    Setting.Chat, Setting.Threads, Setting.Worktrees -> ComputerDefaults(core, current, onPair, back)
     else -> SettingsPage(current.title, null, back) {
       item(key = current, contentType = "page") {
         val inset = Modifier.padding(Fast.space.gutter)
         when (current) {
           Setting.Computers -> Computers(core, environments, onOpenHost, onPair)
           Setting.Notifications -> if (notifications != null) NotificationSettings(notifications)
-          Setting.Chat -> ChatPreferences(core)
           Setting.Voice -> SpeechPreferences(core)
-          Setting.General -> AndroidPreferences("Language", Settings.ACTION_LOCALE_SETTINGS, "Fast is available in English.")
+          Setting.General -> AndroidPreferences("Language", Settings.ACTION_LOCALE_SETTINGS, "Terce Code is available in English.")
           Setting.Keyboard -> AndroidPreferences("Manage keyboards", Settings.ACTION_INPUT_METHOD_SETTINGS, "Choose which keyboards you can use on this phone.")
           Setting.Widgets -> Widgets()
-          Setting.Rows -> {
-            val home = rememberHomePrefs()
-            SettingsCard(inset, header = "Thread list") {
-              SwitchRow("Group by folder", home.options.foldersMode, home.loaded, change = home::folders)
-            }
-          }
-          Setting.Source -> GroupedCard(inset) {
-            GroupedRow("Source control", onClick = admin(AdminPage.SourceControl))
-            GroupedDivider()
-            GroupedRow("Pull requests", onClick = tab(RootTab.Pulls))
-            GroupedDivider()
-            GroupedRow("Issues", onClick = tab(RootTab.Issues))
-            GroupedDivider()
-            GroupedRow("Workflow runs", onClick = admin(AdminPage.Workflows))
+          Setting.Source -> SettingsGroupCard(inset) {
+            SettingRow("Source control", onClick = admin(AdminPage.SourceControl))
+            SettingDivider()
+            SettingRow("Pull requests", onClick = tab(RootTab.Pulls))
+            SettingDivider()
+            SettingRow("Issues", onClick = tab(RootTab.Issues))
+            SettingDivider()
+            SettingRow("Workflow runs", onClick = admin(AdminPage.Workflows))
           }
           Setting.Diffs -> {
-            SettingsCard(inset, header = "Text size", footer = "This changes text size throughout Fast.") {
+            SettingsCard(inset, header = "Text size", footer = "This changes text size throughout Terce Code.") {
               ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) { size ->
                 preferences.update { it.copy(textSize = size) }
               }
             }
           }
           Setting.About -> {
-            SettingsCard(inset, header = "Fast") {
-              GroupedRow("Version", value = appVersion())
-              GroupedDivider()
-              GroupedRow("Open source licenses", onClick = onLicenses)
+            SettingsGroupCard(inset) {
+              TerceBrand(appVersion(), Modifier.padding(14.dp))
+              SettingDivider()
+              SettingRow("Open source licenses", onClick = onLicenses)
             }
             DiagnosticActions(core)
           }
@@ -179,58 +182,30 @@ internal fun SettingsScreen(
 
 @Composable
 private fun Computers(core: T3Core, computers: List<EnvironmentModel>, open: (EnvironmentId) -> Unit, pair: () -> Unit) {
-  GroupedCard(Modifier.padding(Fast.space.gutter)) {
+  SettingsGroupCard(Modifier.padding(Fast.space.gutter)) {
     if (computers.isEmpty()) {
-      GroupedRow("No computers yet", subtitle = "Connect a computer running T3 Code to see its threads here.")
-      GroupedDivider()
+      SettingRow("No computers yet", subtitle = "Connect a computer running T3 Code to see its threads here.")
+      SettingDivider()
     }
     for (computer in computers) key(computer.id) {
       val host = core.host(computer.id)?.model?.collectAsStateWithLifecycle()?.value
-      GroupedRow(
+      SettingRow(
         computer.label,
         subtitle = HostWords.summary(computer, host),
         leading = { ToneDot(HostWords.status(computer, host).tone) },
         onClick = { open(computer.id) },
       )
-      GroupedDivider()
+      SettingDivider()
     }
-    GroupedRow("Connect a computer", leading = { Icon(Glyphs.Plus, Fast.colors.primaryText, Fast.size.icon) }, onClick = pair)
-  }
-}
-
-private val FollowUp.label get() = when (this) {
-  FollowUp.Steer -> "Steer"
-  FollowUp.Queue -> "Queue"
-}
-
-@Composable
-private fun ChatPreferences(core: T3Core) {
-  val selected by core.followUp.collectAsStateWithLifecycle()
-  var choosing by rememberSaveable { mutableStateOf(false) }
-  val title = "While agent works"
-  GroupedCard(Modifier.padding(Fast.space.gutter), footer = "Hold Send to choose for just one message.") {
-    GroupedRow(title, value = selected.label, onClick = { choosing = true })
-  }
-  if (choosing) ActionSheet(title, { choosing = false }) {
-    GroupedCard {
-      ChoiceRows(FollowUp.entries, selected, label = { it.label }, detail = {
-        when (it) {
-          FollowUp.Steer -> "Send now to guide the current turn."
-          FollowUp.Queue -> "Send when the current turn ends."
-        }
-      }) {
-        core.followUp(it)
-        choosing = false
-      }
-    }
+    SettingRow("Connect a computer", leading = { Icon(Glyphs.Plus, Fast.colors.primaryText, Fast.size.icon) }, onClick = pair)
   }
 }
 
 @Composable
 private fun AndroidPreferences(title: String, action: String, footer: String) {
   val context = LocalContext.current
-  GroupedCard(Modifier.padding(Fast.space.gutter), footer = footer) {
-    GroupedRow(title, subtitle = "Open Android settings", onClick = {
+  SettingsGroupCard(Modifier.padding(Fast.space.gutter), footer = footer) {
+    SettingRow(title, subtitle = "Open Android settings", onClick = {
       try {
         context.startActivity(Intent(action))
       } catch (_: ActivityNotFoundException) {

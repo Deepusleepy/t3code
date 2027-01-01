@@ -1,7 +1,7 @@
 package dev.deepu.fast.app.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,14 +22,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.theme.SwitchTrack
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -44,14 +42,14 @@ fun GroupedCard(
   val colors = Fast.colors
   Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
     if (header != null) Txt(header, Fast.type.footnoteMedium, colors.foregroundMuted, Modifier.padding(horizontal = 16.dp))
-    Column(Modifier.fillMaxWidth().clip(Fast.radius.cardShape).background(colors.groupedCard), content = content)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.card), content = content)
     if (footer != null) Txt(footer, Fast.type.caption, colors.foregroundMuted, Modifier.padding(horizontal = 16.dp))
   }
 }
 
 @Composable
 fun GroupedDivider() {
-  Spacer(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Fast.colors.border))
+  Spacer(Modifier.padding(start = 16.dp).fillMaxWidth().height(with(LocalDensity.current) { 1f.toDp() }).background(Fast.colors.separator))
 }
 
 @Composable
@@ -84,26 +82,21 @@ fun GroupedRow(
 }
 
 @Composable
-fun FastSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-  val colors = Fast.colors
-  val layoutDirection = LocalLayoutDirection.current
-  val fraction = animateFloatAsState(if (checked) 1f else 0f, tween(180), label = "Switch")
+fun FastSwitch(
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  compact: Boolean = false,
+) {
   val disabledAlpha = Fast.motion.disabledAlpha
   val presses = remember { MutableInteractionSource() }
   Box(
-    modifier.size(52.dp, 48.dp)
+    modifier.size(48.dp)
       .graphicsLayer { alpha = if (enabled) 1f else disabledAlpha }
       .toggleable(checked, interactionSource = presses, indication = null, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
     contentAlignment = Alignment.Center,
   ) {
-    Box(
-      Modifier.size(52.dp, 30.dp).clip(CircleShape).indication(presses, FastPress).drawBehind {
-        drawRect(lerp(colors.iconMuted, colors.primary, fraction.value))
-      }.padding(3.dp),
-    ) {
-      Spacer(Modifier.size(24.dp).graphicsLayer {
-        translationX = 22.dp.toPx() * fraction.value * if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
-      }.clip(CircleShape).drawBehind { drawRect(lerp(colors.card, colors.primaryForeground, fraction.value)) })
-    }
+    SwitchTrack(checked, compact, Modifier.clip(CircleShape).indication(presses, FastPressFeedback.Outline))
   }
 }

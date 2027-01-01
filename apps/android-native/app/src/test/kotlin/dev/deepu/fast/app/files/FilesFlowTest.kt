@@ -136,6 +136,20 @@ class FilesFlowTest {
   }
 
   @Test
+  fun truncatedTextKeepsPathAndLineActionsWithoutExportingThePreviewAsAFile() {
+    world.files.write("$ROOT/partial.txt", "a line of text\n".repeat(610_000))
+    core = pairedCore()
+    show("partial.txt")
+    waitFor("Only the first", substring = true)
+    compose.onNode(hasContentDescription("More")).performClick()
+    waitFor("Copy path")
+    waitFor("Go to line")
+    for (action in listOf("Copy file", "Share file", "Save a copy", "Open externally")) {
+      compose.onNode(hasText(action)).assertDoesNotExist()
+    }
+  }
+
+  @Test
   fun sharingATableUsesTheDisplayedRevisionWithoutAskingTheHostAgain() {
     Robolectric.setupContentProvider(FileProvider::class.java)
     val displayed = "Item\tPrice\r\n\"Thé\"\t2\r\n"
@@ -215,6 +229,7 @@ class FilesFlowTest {
   @Test
   fun aSearchedFileCanBeSearchedInsideCopiedByWordAndLeftOneStepAtATime() {
     openFiles()
+    compose.onNode(hasContentDescription("Search files")).performClick()
     compose.onNode(hasSetTextAction()).performTextInput("schema")
     waitFor("schema.ts")
     tap("schema.ts")
@@ -284,7 +299,7 @@ class FilesFlowTest {
     openFile("package.json")
     page("\"demo\"").performTouchInput { tapRow(1) }
     waitFor("Line 2")
-    world.move(core.threads.value.rows.first().ref.threadId.value, worktree)
+    world.move(launches.value.thread!!.threadId.value, worktree)
     val moved = "This thread works in another folder now. Open its files"
     waitFor(moved)
     tap("Quote")
@@ -498,11 +513,10 @@ class FilesFlowTest {
   /** Until the host said where the thread works, Files only says so. */
   private fun browse() {
     waitFor("Thread actions", description = true)
-    compose.waitUntil(WAIT_MS) {
-      compose.onNode(hasContentDescription("Thread actions")).performClick()
-      tap("Files")
-      compose.onAllNodes(hasContentDescription("Refresh")).fetchSemanticsNodes().isNotEmpty()
-    }
+    runBlocking { withTimeout(WAIT_MS) { core.folderOf(launches.value.thread!!).first { it?.isConfirmed == true } } }
+    compose.onNode(hasContentDescription("Thread actions")).performClick()
+    tap("Files")
+    waitFor("Refresh", description = true)
     waitFor("src")
   }
 

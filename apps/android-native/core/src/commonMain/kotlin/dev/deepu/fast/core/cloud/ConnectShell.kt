@@ -43,10 +43,7 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
     }
     val preload = async {
       val ask = request.await()
-      if (ask.payload != fresh) {
-        socket.await()(ask)
-        return@async null
-      }
+      if (ask.payload != fresh) return@async null
       try {
         withTimeoutOrNull(20_000) { load { response.complete(Unit) }?.let(::snapshot) }
       } catch (cancelled: CancellationException) {
@@ -63,6 +60,7 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
           if (withTimeoutOrNull(30) { response.await() } != null) preload.join() else null
         }
         if (completed == null) preload.cancel()
+        if (request.isCompleted && (preload.isCancelled || preload.await() == null)) send(request.await())
       }
     }
     try {

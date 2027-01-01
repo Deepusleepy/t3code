@@ -15,6 +15,12 @@ internal data class TabLayout private constructor(val order: List<TabDestination
   val visible = order.filterNot { it in hidden }
   val moreDestinations = order.filter { it in hidden }
 
+  fun arrange(tabs: List<TabDestination>, shown: List<TabDestination>): TabLayout {
+    val remaining = order.filterNot { it in tabs }
+    val hidden = (hidden - tabs.toSet()) + (tabs - shown.toSet()) + TabDestination.Schedules
+    return TabLayout(tabs + remaining, hidden)
+  }
+
   fun available(inboxEnabled: Boolean) =
     if (inboxEnabled) this else TabLayout(order - TabDestination.Inbox, hidden - TabDestination.Inbox)
 

@@ -17,6 +17,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.app.settings.SettingsHeader
+import dev.deepu.fast.app.settings.settingsCanvas
+import dev.deepu.fast.app.settings.GlassAction
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.admin.*
 
@@ -42,9 +47,9 @@ internal fun AdminList(
   val filter = selected?.takeIf { owner -> rows.any { it.host.owner == owner } }
   val visible = rows.filter { filter == null || it.host.owner == filter }
   val gutter = Fast.space.gutter
-  Column(modifier.fillMaxSize().background(Fast.colors.screen)) {
-    AppBar(title, null, onBack) {
-      FastButton("Refresh", ButtonTone.Secondary, store::refresh, enabled = rows.any { !it.busy && it.setup == null })
+  Column(modifier.fillMaxSize().background(settingsCanvas)) {
+    SettingsHeader(title, null, onBack) {
+      GlassAction(Glyphs.Refresh, "Refresh", store::refresh, enabled = rows.any { !it.busy && it.setup == null })
     }
     LazyColumn(
       Modifier.fillMaxSize().navigationBarsPadding(),
@@ -89,7 +94,7 @@ internal fun AdminChoices(labels: List<String>, selected: Int, choose: (Int) -> 
       Box(
         Modifier.heightIn(min = 48.dp).clip(Fast.radius.buttonShape)
           .background(if (active) Fast.colors.foreground else Fast.colors.groupedCard)
-          .selectable(active, role = Role.RadioButton) { choose(index) }.padding(horizontal = 16.dp),
+          .selectable(active, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton) { choose(index) }.padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
       ) {
         Txt(label, Fast.type.footnoteMedium, if (active) Fast.colors.screen else Fast.colors.foreground)

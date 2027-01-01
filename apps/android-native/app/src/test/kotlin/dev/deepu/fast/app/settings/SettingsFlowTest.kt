@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.theme.AppearancePrefs
+import dev.deepu.fast.app.theme.AppearanceState
+import dev.deepu.fast.app.theme.TextSize
 import dev.deepu.fast.app.theme.DevicePreferences
 import android.Manifest
 import android.app.NotificationManager
@@ -19,8 +22,7 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.ActivityOptionsCompat
-import dev.deepu.fast.app.theme.DarkTheme
-import dev.deepu.fast.app.theme.LightTheme
+import dev.deepu.fast.app.design.FastSurface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -101,7 +103,7 @@ class SettingsFlowTest {
     val controller = checkNotNull(compose.activity.window.insetsController)
     val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
     fun assertLightStatusBar(expected: Boolean) = compose.runOnIdle {
-      val screen = if (expected) LightTheme.colors.screen else DarkTheme.colors.screen
+      val screen = FastSurface.Chats.canvas(!expected)
       assertEquals(screen.toArgb(), (compose.activity.window.decorView.background as ColorDrawable).color)
       assertEquals(expected, controller.systemBarsAppearance and light != 0)
       assertEquals(expected, controller.systemBarsAppearance and WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS != 0)
@@ -119,7 +121,8 @@ class SettingsFlowTest {
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
     row("Appearance").assertTextContains("Light")
     assertLightStatusBar(true)
-    compose.onNode(hasContentDescription("Back")).performClick()
+    compose.onNode(hasContentDescription("Settings sections")).performClick()
+    compose.onNode(hasText("Back")).performClick()
     compose.onNode(hasContentDescription("Settings")).assertExists()
     assertLightStatusBar(true)
     compose.onNode(hasContentDescription("Usage")).performClick()
@@ -181,15 +184,16 @@ class SettingsFlowTest {
     app.show()
     compose.onNode(hasContentDescription("Settings")).performClick()
     app.waitFor("System")
-    compose.onNode(hasText("Computers")).assertExists()
+    compose.onNode(hasText("Environments")).assertExists()
     row("Appearance").assertHeightIsAtLeast(48.dp).performClick()
     compose.onNode(hasText("System")).assertIsSelected()
     row("Dark").performClick().assertIsSelected()
+    row("T3 Chat").assertExists()
     row("Material You").assertExists()
-    row("Violet").performClick().assertIsSelected()
+    row("Iris").performClick().assertIsSelected()
     row("System Sans").performClick().assertIsSelected()
     row("Large").performClick().assertIsSelected()
-    val preview = compose.onNode(hasText("Ready for review")).assertIsDisplayed().fetchSemanticsNode()
+    val preview = row("Ready for review").assertIsDisplayed().fetchSemanticsNode()
     val layouts = mutableListOf<TextLayoutResult>()
     preview.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
     val style = layouts.single().layoutInput.style
@@ -197,7 +201,7 @@ class SettingsFlowTest {
     assertEquals(18.sp, style.fontSize)
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
     row("Appearance").assertTextContains("Dark").performClick()
-    row("Violet").assertIsSelected()
+    row("Iris").assertIsSelected()
     compose.onNode(hasContentDescription("Back")).performClick()
     row("About").performClick()
     row("Open source licenses").performClick()
@@ -267,7 +271,7 @@ class SettingsFlowTest {
     row("Open Android settings").assertHeightIsAtLeast(48.dp)
     compose.onNode(hasContentDescription("Back")).performClick()
     row("Appearance").performClick()
-    row("Ocean Blue").assertExists()
+    row("Ocean").assertExists()
     compose.onNode(hasText("Material You")).assertDoesNotExist()
   }
 
@@ -304,7 +308,7 @@ class SettingsFlowTest {
     app.show()
     app.waitFor { app.shows(FakeWorld.LABEL, substring = true) }
     compose.onNode(hasContentDescription("Settings")).performClick()
-    row("Computers").performClick()
+    row("Environments").performClick()
     app.waitFor { app.shows("Connected", substring = true) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     compose.onAllNodes(hasSetTextAction())[0].performTextInput("Desk")
@@ -314,7 +318,8 @@ class SettingsFlowTest {
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
     app.waitFor("Connect a computer")
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
-    compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
+    compose.onNodeWithContentDescription("Settings sections").performClick()
+    compose.onNodeWithText("Back").performClick()
     app.waitFor { app.shows("Desk", substring = true) && !app.shows(FakeWorld.LABEL, substring = true) }
   }
 
@@ -323,7 +328,7 @@ class SettingsFlowTest {
     app.pair()
     app.show()
     compose.onNodeWithContentDescription("Settings").performClick()
-    row("Computers").performClick()
+    row("Environments").performClick()
     app.waitFor(FakeWorld.LABEL)
     compose.onNodeWithText(FakeWorld.LABEL).performClick()
     row("Linked computers").performClick()
@@ -338,7 +343,7 @@ class SettingsFlowTest {
     app.pair()
     app.show()
     compose.onNode(hasContentDescription("Settings")).performClick()
-    row("Computers").performClick()
+    row("Environments").performClick()
     app.waitFor(FakeWorld.LABEL)
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this computer"))
@@ -366,7 +371,7 @@ class SettingsFlowTest {
       }
     app.show(core = core)
     compose.onNode(hasContentDescription("Settings")).performClick()
-    row("Computers").performClick()
+    row("Environments").performClick()
     app.waitFor(FakeWorld.LABEL)
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     val forget = {
@@ -444,14 +449,14 @@ class SettingsFlowTest {
     compose.setContent { SettingsScreen(app.core, {}, {}, {}, {}) }
     row("Chat").performClick()
     val before = app.core.followUp.value
-    row("While agent works").performClick()
+    row("Your messages").performClick()
     assertEquals(before, app.core.followUp.value)
     compose.onNodeWithText("Send now to guide the current turn.").assertExists()
     compose.onNodeWithText("Send when the current turn ends.").assertExists()
     val queue = before == FollowUp.Steer
     compose.onNodeWithText(if (queue) "Queue" else "Steer").performClick()
     app.waitFor { app.core.followUp.value == if (queue) FollowUp.Queue else FollowUp.Steer }
-    row("While agent works").assertTextContains(if (queue) "Queue" else "Steer")
+    row("Your messages").assertTextContains(if (queue) "Queue" else "Steer")
   }
 
   @Test
@@ -461,16 +466,16 @@ class SettingsFlowTest {
     compose.setContent { DayStepper(days.intValue, true) { days.intValue = it } }
     compose.onNodeWithContentDescription("Decrease inactive days").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Increase inactive days").performClick()
-    compose.onNodeWithText("2 days").performClick()
+    compose.onNodeWithText("2").performClick()
     for (invalid in listOf("0", "91", "")) {
       compose.onNodeWithContentDescription("Number of days").performTextReplacement(invalid)
       compose.onNodeWithText("Set days").assertIsNotEnabled()
     }
     compose.onNodeWithContentDescription("Number of days").performTextReplacement("90")
     compose.onNodeWithText("Set days").performClick()
-    compose.onNodeWithText("90 days").assertExists()
+    compose.onNodeWithText("90").assertExists()
     compose.onNodeWithContentDescription("Increase inactive days").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Decrease inactive days").performClick()
-    compose.onNodeWithText("89 days").assertExists()
+    compose.onNodeWithText("89").assertExists()
   }
 }

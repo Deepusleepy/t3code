@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +16,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.theme.Fast
 import java.text.Normalizer
+
+private val chipShape = RoundedCornerShape(25)
 
 private val hues = intArrayOf(
   0x6B7280, 0xEF4444, 0xF97316, 0xF59E0B, 0xEAB308, 0x84CC16,
@@ -48,14 +49,17 @@ fun ProjectChip(title: String, modifier: Modifier = Modifier, size: Dp = 20.dp) 
   val dark = Fast.colors.isDark
   val ink = remember(color, dark) { projectMonogramInk(color, dark) }
   val initial = remember(title) {
-    val name = title.trim().ifEmpty { "Project" }
-    name.substring(0, name.offsetByCodePoints(0, 1)).uppercase()
+    title.trim().split('-', '_', ' ', '.', '/').asSequence().filter { it.isNotBlank() }.take(2)
+      .joinToString("") { it.substring(0, it.offsetByCodePoints(0, 1)) }.uppercase().ifEmpty { "?" }
   }
-  val shape = RoundedCornerShape(25)
+  val base = Fast.type.microBadge
+  val style = remember(base, size, initial.length) {
+    base.copy(fontSize = (size.value * if (initial.length > 1) 0.45f else 0.58f).sp, lineHeight = (size.value * 0.7f).sp)
+  }
   Box(
-    modifier.size(size).background(color.copy(alpha = 0.15f), shape).border(1.dp, color.copy(alpha = 0.36f), shape),
+    modifier.size(size).background(color.copy(alpha = 0.15f), chipShape),
     contentAlignment = Alignment.Center,
   ) {
-    Txt(initial, Fast.type.microBadge.copy(fontSize = (size.value * 0.58f).sp, lineHeight = (size.value * 0.7f).sp), ink, maxLines = 1)
+    Txt(initial, style, ink, maxLines = 1)
   }
 }

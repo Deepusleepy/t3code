@@ -162,6 +162,18 @@ class KeystoreSealerTest {
   }
 
   @Test
+  fun wrappedInvalidationRegeneratesOnceOnSealAndRequiresRecoveryOnOpen() {
+    val sealer = KeystoreSealer(keys)
+    val plain = "value".encodeToByteArray()
+    keys.failure = java.security.InvalidKeyException("lost", KeyPermanentlyInvalidatedException())
+    val sealed = sealer.seal(plain)
+    assertEquals(1, keys.created)
+    assertFailsWith<UnusableSecrets> { sealer.open(sealed) }
+    keys.failure = null
+    assertTrue(plain.contentEquals(sealer.open(sealed)))
+  }
+
+  @Test
   fun aKeyThatRejectsTheSealIsPermanent() = runTest {
     vault().write(ref, "secret")
     keys.discard()

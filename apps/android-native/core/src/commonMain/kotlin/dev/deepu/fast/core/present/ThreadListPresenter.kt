@@ -13,6 +13,33 @@ import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.present.derive.msOrNull
+import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.WireFault
+
+internal fun linkedSummary(raw: String, pulls: Boolean): String? = try {
+  val reader = JsonReader(raw)
+  val labels = buildList {
+    reader.beginArray()
+    while (reader.nextElement()) {
+      var label: String? = null
+      var dismissed = false
+      reader.beginObject()
+      while (true) {
+        when (reader.nextKeyString() ?: break) {
+          "source" -> dismissed = reader.readStringOrNull() == "stack-dismissed"
+          "number" -> if (pulls) label = "#${reader.readLong()}" else reader.skipValue()
+          "key" -> if (!pulls) label = reader.readStringOrNull() else reader.skipValue()
+          else -> reader.skipValue()
+        }
+      }
+      if (!label.isNullOrBlank() && (!pulls || !dismissed)) add(label)
+    }
+  }
+  reader.expectEnd()
+  labels.joinToString().ifBlank { null }
+} catch (_: WireFault) {
+  null
+}
 
 internal val ThreadSummary.effectiveRequest get() = pendingRequest?.takeUnless { it.kind == RequestKind.AuthRefresh }
 
@@ -112,6 +139,11 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
       section = section,
       sortKey = sortKey,
       title = thread.title,
+      branch = thread.branch,
+      worktreePath = thread.worktreePath,
+      pullRequests = thread.pullRequests,
+      issues = thread.issues,
+      runningSubagentCount = thread.runningSubagentCount,
       projectId = thread.projectId,
       projectTitle = projectTitle,
       environmentLabel = environmentLabel,

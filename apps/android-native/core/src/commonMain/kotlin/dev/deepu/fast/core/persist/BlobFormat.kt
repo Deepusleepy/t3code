@@ -146,14 +146,16 @@ class BlobWriter(private val format: Int, capacity: Int = 256) {
 }
 
 /** Reads a [BlobWriter] blob. Every malformed input ends in [BlobFormatException], never an out-of-bounds read or an oversized allocation. */
-class BlobReader(blob: Blob, format: Int) {
+class BlobReader(blob: Blob, format: Int, previous: Int = format) {
+  val version: Int
   private val buffer = blob.shared()
   private var position = 0
 
   init {
     if (buffer.isEmpty() || (buffer[position++].toInt() and 0xFF) != BlobWriter.MAGIC) throw BlobFormatException("not a cache blob")
     val found = long()
-    if (found != format.toLong()) throw BlobFormatException("blob format $found, expected $format")
+    if (found != format.toLong() && found != previous.toLong()) throw BlobFormatException("blob format $found, expected $format")
+    version = found.toInt()
   }
 
   fun bool(): Boolean =

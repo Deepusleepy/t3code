@@ -52,6 +52,8 @@ import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.peers.peerLinksStore
 import dev.deepu.fast.core.evidence.TextLines
 import dev.deepu.fast.core.markdown.InlineParser
+import dev.deepu.fast.core.markdown.MdCode
+import dev.deepu.fast.core.markdown.MdTable
 import dev.deepu.fast.core.markdown.MarkdownParser
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
@@ -177,7 +179,6 @@ fun UserBubble(
           )
         }
       }
-      val is24Hour = LocalIs24Hour.current
       val delivery = row.delivery
       Row(
         Modifier.padding(top = space.unit, end = space.unit / 2),
@@ -187,12 +188,6 @@ fun UserBubble(
         when (delivery) {
           Delivery.Sent, is Delivery.UnreadSteer -> {
             if (delivery is Delivery.UnreadSteer && !delivery.continuesLabel) Txt("Unread", type.labelMedium, colors.primaryText, maxLines = 1)
-            val time = remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
-            Txt(time, type.labelMedium, colors.foregroundMuted, maxLines = 1)
-            if (row.text.isNotBlank()) {
-              val context = LocalContext.current
-              SmallIcon(Glyphs.Copy, "Copy message") { copyToClipboard(context, row.text) }
-            }
           }
           Delivery.Failed -> Txt("Failed", type.labelMedium, colors.dangerForeground, maxLines = 1)
           is Delivery.Pending -> PendingLine(delivery, row.text, onRetry, onDiscard)
@@ -241,8 +236,7 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
   Column(
     Modifier
       .fillMaxWidth()
-      .padding(horizontal = theme.space.assistantPadH)
-      .padding(bottom = if (finished) theme.space.assistantGapFinal else theme.space.assistantGap)
+      .padding(bottom = if (finished) theme.space.assistantGapFinal else 8.dp)
   ) {
     val blocks = row.blocks
     if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedTableRow())
@@ -258,17 +252,20 @@ fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, 
   Column(
     Modifier
       .fillMaxWidth()
-      .padding(horizontal = theme.space.assistantPadH)
       .padding(
         top = if (first) 0.dp else if (piece.part == 0) theme.space.blockGap else if (piece.kind == PieceKind.List) theme.space.unit else 0.dp,
-        bottom = if (!last) 0.dp else if (finished) theme.space.assistantGapFinal else theme.space.assistantGap,
+        bottom = if (!last) 0.dp else if (finished) theme.space.assistantGapFinal else 8.dp,
       )
   ) {
     val blocks = row.blocks
     if (blocks == null || piece.kind == PieceKind.Text) {
       Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body, theme.colors.foreground)
     } else {
-      MarkdownPiece(blocks, piece, theme.assistantMd, cutOf, unfinishedLine = last && row.streaming && row.text.hasUnfinishedTableRow())
+      val block = blocks[piece.block]
+      val cut = if (block is MdCode || block is MdTable) cutOf(piece.block) else null
+      val split = piece.takeUnless { it.kind == PieceKind.Block }
+      val part = if (split == null) block else remember(block, split) { split.slice(blocks) }
+      MarkdownPiece(block, theme.assistantMd, cut, last && row.streaming && row.text.hasUnfinishedTableRow(), split, part)
     }
     if (finished) ReplyActions(row, actions)
   }
@@ -290,7 +287,7 @@ private fun ReplyActions(row: AssistantMessageRow, actions: TranscriptActions) {
 @Composable
 private fun SmallIcon(glyph: Glyph, label: String, onClick: () -> Unit) {
   val theme = Fast.theme
-  IconButton(glyph, label, onClick, Modifier.height(theme.size.codeHeaderHeight), theme.colors.iconMuted, iconSize = theme.size.iconSmall)
+  IconButton(glyph, label, onClick, Modifier.height(theme.size.codeHeaderHeight), theme.colors.iconMuted, iconSize = if (glyph == Glyphs.Copy) 20.dp else theme.size.iconSmall)
 }
 
 @Composable
@@ -328,10 +325,12 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
   }
 }
 
+internal val DocumentGlyph = Glyph("M5 4a2 2 0 0 1 2 -2h7l5 5v13a2 2 0 0 1 -2 2H7a2 2 0 0 1 -2 -2Z M14 2v6h5 M9 12h6 M9 16h5")
+
 fun WorkKind.glyph(): Glyph =
   when (this) {
     WorkKind.Command -> Glyphs.Terminal
-    WorkKind.Edit -> Glyphs.Pencil
+    WorkKind.Edit -> DocumentGlyph
     WorkKind.Read -> Glyphs.Eye
     WorkKind.Search -> Glyphs.Search
     WorkKind.Web -> Glyphs.Globe
@@ -375,6 +374,7 @@ private fun WorkLine(
       else Txt(label, labelStyle, if (failed) colors.statusRose else colors.foreground, maxLines = if (chevron == true) 3 else 1)
     }
     if (failed) Icon(Glyphs.Close, colors.failedIcon, theme.size.iconTiny)
+    if (glyph == DocumentGlyph) TranscriptOverflow("Changed file actions", label, "changes.txt")
     if (chevron != null) Icon(if (chevron) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
   }
 }
