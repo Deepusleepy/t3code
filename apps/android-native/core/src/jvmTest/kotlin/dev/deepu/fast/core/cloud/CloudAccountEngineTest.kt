@@ -161,6 +161,23 @@ private fun HttpRequest.verifyProof(expectedHash: String? = null): String {
   return payload.getValue("jti").jsonPrimitive.content
 }
 
+class ClerkClientTest {
+  @Test fun acceptsNativeAndWrappedTokensForDiscoveryAndRenewal() = runTest {
+    val relay = jwt()
+    val plain = jwt(""""sid":"sid"""")
+    for (wrapped in listOf(false, true)) {
+      fun response(value: String) = if (wrapped) mint(value) else """{"object":"token","jwt":"$value"}"""
+      val fixture = Fixture()
+      fixture.vault.write(nativeRef, "device")
+      fixture.enqueue(ok(session), ok(response(relay)), ok(response(plain)))
+      val clerk = ClerkClient(fixture, fixture.vault, { fixture.now }, "test")
+      val account = assertIs<CloudAccount>(clerk.restore())
+      assertEquals(relay, clerk.jwt(account))
+      assertEquals(plain, clerk.jwt(account, template = false))
+    }
+  }
+}
+
 class CloudAccountEngineTest {
   @Test fun queuedRewriteSurvivesSignOutBeforeDebounce() = queuedRewrite(restart = false)
 
@@ -435,7 +452,7 @@ class CloudAccountEngineTest {
       val engine = f.engine(OkHttpCloudTransport(client))
       val machines = """{"environments":[$record,${record.replace("mac", "msi")},${record.replace("mac", "cloud")},$record]}"""
       f.enqueue(ok("""{"response":{"id":"client","sessions":[]}}""", "opaque"), ok(started, "rotated"),
-        ok(started), ok(complete), ok(mint()), ok(machines), ok(token), ok(online),
+        ok(started), ok(complete), ok("""{"object":"token","jwt":"${jwt()}"}"""), ok(machines), ok(token), ok(online),
         error(401, invalid), ok(token.replace("relay-token", "fresh")), ok(grant), ok(descriptor),
         error(403, """{"code":"connect_approval_pending"}"""), ok(descriptor), ok(access))
       assertTrue("password" in assertIs<Challenge>(engine.begin("me+work@example.org")).strategies)
@@ -502,7 +519,7 @@ class CloudAccountEngineTest {
     val f = Fixture()
     val second = """{"response":{"status":"needs_second_factor","id":"sign","supported_second_factors":[{"strategy":"totp"}]}}"""
     f.enqueue(ok("""{"response":{"id":"client","sessions":[]}}""", "native"), ok(started),
-      ok(second), ok(complete, "new"), ok(restored), ok(mint()), ok(list))
+      ok(second), ok("""{"response":{"status":"complete","created_session_id":"sid","client":$session}}""", "new"), ok(restored), ok(mint()), ok(list))
     f.engine.begin("test@example.org")
     val challenge = assertIs<Challenge>(f.engine.verify("password", "a&b +="))
     assertEquals(setOf("totp"), challenge.strategies)

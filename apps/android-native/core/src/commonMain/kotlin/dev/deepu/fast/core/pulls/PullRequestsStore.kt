@@ -3,6 +3,7 @@ package dev.deepu.fast.core.pulls
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -112,6 +113,9 @@ private fun Outcome.Refused.pullProblem(): PullRequestProblem {
   }
 }
 
+internal suspend fun HostPort.pullSession(write: Boolean) =
+  (if (write) sessions.value else session()) ?: throw PullFailure(PullRequestProblem.Offline)
+
 internal class LivePulls(private val registry: Registry) : PullsClient {
   private fun engine(owner: Owner) = registry.engines.firstOrNull { it.owner == owner && it.grantLease.isCurrent }
 
@@ -144,8 +148,7 @@ internal class LivePulls(private val registry: Registry) : PullsClient {
   override suspend fun request(owner: Owner, tag: String, payload: String): String {
     val port = registry.port(owner.env) ?: throw PullFailure(PullRequestProblem.Offline)
     val write = tag in writeMethods
-    val session = if (write) port.sessions.value ?: throw PullFailure(PullRequestProblem.Offline)
-      else port.sessions.filterNotNull().first { !it.ended.isCompleted }
+    val session = port.pullSession(write)
     val context = currentCoroutineContext()
     val rpc = Rpc<String, String>(tag, { json, out -> out.append(json) }) { reader ->
       if (reader.limit - reader.pos > MAX_REPLY) reader.fail("pull request response too large")
@@ -232,8 +235,9 @@ class PullRequestsStore internal constructor(
 
   fun search(next: PullSearch) {
     if (!opened || next.filters.label.length > 200) return
-    val current = state.value.search.filters
-    val reload = current != next.filters && current.parameters() != next.filters.parameters()
+    val current = state.value.search
+    val reload = current.status.wire != next.status.wire ||
+      current.filters != next.filters && current.filters.parameters() != next.filters.parameters()
     model.value = state.value.copy(search = next)
     if (reload) {
       model.value = state.value.copy(sources = emptyList(), problems = emptyMap())
@@ -310,7 +314,8 @@ class PullRequestsStore internal constructor(
   private fun load(host: PullsHost, refresh: Boolean = false, previous: PullRequestList? = null) {
     val env = host.owner.env
     lists.remove(env)?.cancel()
-    val filters = state.value.search.filters.parameters()
+    val search = state.value.search
+    val filters = search.filters.parameters()
     model.value = state.value.copy(loading = state.value.loading + env, problems = state.value.problems - env)
     lists[env] = scope.launch {
       try {
@@ -321,7 +326,7 @@ class PullRequestsStore internal constructor(
             else -> minOf(MAX_ROWS, previous.limit + PAGE_SIZE)
           }
           val cursors = previous?.takeIf { it.nextCursors.isNotEmpty() }?.let { ",\"cursors\":" + JsonWriter.encodeStringMap(it.nextCursors) }.orEmpty()
-          val payload = "{\"state\":\"all\",\"limit\":$limit$filters$cursors}"
+          val payload = "{\"state\":\"${search.status.wire}\",\"limit\":$limit$filters$cursors}"
           val result = client.request(host.owner, "pullRequests.list", payload)
           PullRequestSource(env, PullRequestCodec.list(env, result).copy(limit = limit), true, client.projects(host.owner))
         }

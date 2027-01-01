@@ -70,7 +70,7 @@ internal class FakeCloudTransport : CloudHttp {
       url.endsWith("/tokens/t3-relay") -> {
         val claims = """{"iss":"$CLERK_ORIGIN","sub":"user","exp":${now / 1000 + 3600},"aud":"t3-code-relay"}"""
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(claims.toByteArray())
-        ok("""{"response":{"jwt":"h.$payload.s"}}""")
+        ok("""{"object":"token","jwt":"h.$payload.s"}""")
       }
       url.endsWith("/environments") -> if (discoveryFails) fail(503, "unavailable")
         else ok("""{"environments":[$record,$record,$manual]}""")

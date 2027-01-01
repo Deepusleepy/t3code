@@ -76,11 +76,11 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
   item("chart", "chart") { Chart(usage, metric, days) }
   val excluded = usage.hosts.filter { it.excludedFrom(usage.range) }
   if (excluded.isNotEmpty()) item("excluded", "notice") {
-    val computers = excluded.joinToString(", ") { labels[it.environment] ?: it.environment.value }
+    val computers = excluded.joinToString(", ") { labels.computer(it.environment) }
     Txt("$computers · Totals incomplete. Refresh to match date ranges.", Fast.type.footnote, Fast.colors.warningForeground, Modifier.announceUsage())
   }
   usage.hosts.forEach { host ->
-    val notice = host.notice(labels[host.environment] ?: host.environment.value)
+    val notice = host.notice(labels.computer(host.environment))
     if (notice != null) item("notice:${host.environment.value}", "notice") { Txt(notice, Fast.type.footnote, Fast.colors.warningForeground, Modifier.announceUsage()) }
   }
   if (usage.byProvider.isEmpty()) return
@@ -95,7 +95,7 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
   item("models", "heading") { Txt("By model", Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(start = 16.dp)) }
   items(usage.byModel.entries.toList(), key = { listOf(it.key.provider, it.key.model) }, contentType = { "model" }) { (model, totals) ->
     GroupedCard {
-      GroupedRow(model.model, subtitle = providerName(model.provider), value = totals.amount(metric))
+      GroupedRow(model.model.usageLabel() ?: "Model", subtitle = providerName(model.provider), value = totals.amount(metric))
       GroupedDivider()
       Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val counts = totals.tokens

@@ -11,11 +11,17 @@ import dev.deepu.fast.core.domain.Timestamp
 /** The thread list across every paired host, sorted by section and then by sort key. Two models are equal when they are the same revision. */
 class ThreadListModel internal constructor(
   val revision: Long,
-  private val sections: List<List<ThreadListRow>>,
-  val shelf: SettledShelf,
-  val attention: List<ThreadListRow> = emptyList(),
+  internal val allSections: List<List<ThreadListRow>>,
+  internal val allShelf: SettledShelf,
+  internal val allAttention: List<ThreadListRow> = emptyList(),
   internal val departures: Map<EnvironmentId, Set<String>> = emptyMap(),
+  internal val underParent: Map<ThreadRef, EnvironmentId> = emptyMap(),
 ) {
+  private val sections = if (underParent.isEmpty()) allSections else allSections.map { rows -> rows.filterNot { it.ref in underParent } }
+  val attention = if (underParent.isEmpty()) allAttention else allAttention.filterNot { it.ref in underParent }
+  val shelf = if (underParent.isEmpty()) allShelf else allShelf.visible(
+    ThreadVisibility(hiddenCopies = underParent.keys), sections[ThreadListSection.Settled.ordinal].size,
+  )
   val waiting = attention.takeWhile { it.attention is Attention.Waiting }
   val badge = waiting.count { (it.attention as Attention.Waiting).signals.first().blocking }
 
@@ -28,13 +34,20 @@ class ThreadListModel internal constructor(
 
   fun rowOf(ref: ThreadRef): ThreadListRow? = sections.firstNotNullOfOrNull { rows -> rows.firstOrNull { it.ref == ref } }
 
+  fun rowOf(ref: ThreadRef, visibility: ThreadVisibility): ThreadListRow? {
+    if (!visibility.includes(ref) || underParent[ref]?.let(visibility::includes) == true) return null
+    return allSections.firstNotNullOfOrNull { rows -> rows.firstOrNull { it.ref == ref } }
+  }
+
   fun visible(visibility: ThreadVisibility): ThreadListModel {
     if (visibility.unrestricted) return this
-    val kept = sections.map { rows -> rows.filter { visibility.includes(it.ref) } }
+    val hidden = underParent.filterValues { visibility.includes(it) }.keys
+    val visible = if (hidden.isEmpty()) visibility else visibility.copy(hiddenCopies = visibility.hiddenCopies + hidden)
+    val kept = allSections.map { rows -> rows.filter { visible.includes(it.ref) } }
     val settled = kept[ThreadListSection.Settled.ordinal]
     return ThreadListModel(
-      Revisions.next(), kept, shelf.visible(visibility, settled.size),
-      attention.filter { visibility.includes(it.ref) }, departures,
+      Revisions.next(), kept, allShelf.visible(visible, settled.size),
+      allAttention.filter { visible.includes(it.ref) }, departures,
     )
   }
 

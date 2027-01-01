@@ -559,7 +559,7 @@ class ShellStreamCodec {
     var group: ThreadGroup? = null
     var lastVisitedAt: Timestamp = Timestamp.None
     var deletedAt: Timestamp = Timestamp.None
-    var delegatedFrom: Boolean = false
+    var delegatedFrom: ThreadReference? = null
     var model: String? = null
     var options: List<ModelOption>? = null
     var backgroundTasks: List<BackgroundTask> = emptyList()
@@ -619,7 +619,7 @@ class ShellStreamCodec {
       group = null
       lastVisitedAt = Timestamp.None
       deletedAt = Timestamp.None
-      delegatedFrom = false
+      delegatedFrom = null
       model = null
       options = null
       backgroundTasks = emptyList()
@@ -833,7 +833,7 @@ class ShellStreamCodec {
         ShellThreadKeys.creationSource -> row.createdByProvider = WireTokens.byProvider.readFrom(r)
         ShellThreadKeys.activityRunStatus -> row.activityLive = WireTokens.liveActivity.readOrNull(r) == true
         ShellThreadKeys.deletedAt -> row.deletedAt = r.readTimestamp()
-        else -> row.delegatedFrom = if (r.readNull()) false else { r.skipValue(); true }
+        ShellThreadKeys.delegatedFrom -> row.delegatedFrom = records.reference(internedOrNull)
       }
     }
     return row

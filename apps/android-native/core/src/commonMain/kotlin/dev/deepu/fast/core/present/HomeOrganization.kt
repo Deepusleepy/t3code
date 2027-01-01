@@ -12,7 +12,7 @@ private const val STALE_RETURN_MS = 60_000L
 private data class WorkingReturn(val deadline: Long, val observedAt: Long?, val orderKey: String?)
 
 private fun ThreadListRow.workingReturn(previous: ThreadListRow?, pending: WorkingReturn?, nowMs: Long): WorkingReturn? {
-  if (section != ThreadListSection.Active || failed || status != RowStatus.Idle && status != RowStatus.Done) return null
+  if (section != ThreadListSection.Active || attention is Attention.Waiting || failed || status != RowStatus.Idle && status != RowStatus.Done) return null
   if (pending != null) return pending.takeIf { it.orderKey == activeOrderKey }
   if (previous == null || previous.activeOrderKey != activeOrderKey) return null
   val completed = completedAtEpochMs?.takeUnless { it == previous.completedAtEpochMs }
@@ -26,7 +26,7 @@ private fun now() = Clock.System.now().toEpochMilliseconds()
 internal fun ThreadListRow.folderSendTimeMs(times: Map<ThreadRef, Long>): Long =
   times[ref]?.takeIf { it > Timestamp.MALFORMED } ?: humanSendAtEpochMs ?: updatedAtEpochMs
 
-enum class HomeSection { NotConfirmed, Pinned, NeedsYou, Active, Working, Snoozed, Settled }
+enum class HomeSection { NotConfirmed, Pinned, Active, Working, Snoozed, Settled }
 
 sealed interface HomeBlock {
   val key: String
@@ -113,11 +113,9 @@ class HomeOrganization private constructor(
     val buckets = List(HomeSection.entries.size) { ArrayList<ThreadListRow>() }
     val working = previous?.visibleList?.section(ThreadListSection.Working).orEmpty()
     val previousWork = if (working.isEmpty()) emptyMap() else working.associateBy { it.ref }
-    for (row in visibleList.waiting) if (includes(row)) buckets[HomeSection.NeedsYou.ordinal].add(row)
     for (row in visibleList.rows) {
       if (!includes(row)) continue
       named.register(row)
-      if (row.attention is Attention.Waiting) continue
       val section = when (row.section) {
         ThreadListSection.Unsent -> HomeSection.NotConfirmed
         ThreadListSection.Pinned -> HomeSection.Pinned
@@ -153,7 +151,7 @@ class HomeOrganization private constructor(
       val rows = buckets[section.ordinal]
       when {
         section == HomeSection.Active && options.foldersMode -> folders(rows)
-        section == HomeSection.NotConfirmed || section == HomeSection.NeedsYou || section == HomeSection.Working -> rows.map(::ThreadBlock)
+        section == HomeSection.NotConfirmed || section == HomeSection.Working -> rows.map(::ThreadBlock)
         else -> named.blocks(section, rows)
       }
     }

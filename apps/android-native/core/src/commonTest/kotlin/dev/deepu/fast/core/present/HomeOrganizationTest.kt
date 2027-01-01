@@ -57,8 +57,8 @@ class HomeOrganizationTest {
     assertEquals(listOf("org/app", "other/app"), home.picker.map { it.key })
     assertEquals(90L, home.picker.first().latestActivityMs)
     assertEquals(setOf(mac.ref, msi.ref), home.selectedScope?.members)
-    assertEquals(listOf(ThreadBlock(done)), home.section(HomeSection.Active))
-    assertEquals(listOf(ThreadBlock(waiting)), home.section(HomeSection.NeedsYou))
+    assertEquals(listOf(ThreadBlock(done), ThreadBlock(waiting)), home.section(HomeSection.Active))
+    assertEquals(listOf(waiting), home.visibleList.waiting)
     assertFalse(home.includes(other))
     assertEquals(3, home.next(options = HomeOptions(mode = ProjectGroupingMode.Separate)).picker.size)
     val single = home.next(options = options.copy(environmentId = msi.ref.environmentId))
@@ -219,8 +219,9 @@ class HomeOrganizationTest {
     val ask = pin.copy(attention = Attention.Waiting(listOf(WaitingSignal(pin.ref, null, Timestamp(90)))))
     val running = row(msi, "running", ThreadListSection.Working)
     val home = HomeOrganization(list(ask, running), projects, mapOf(pin.ref to release, running.ref to release))
-    assertEquals(listOf(ThreadBlock(ask)), home.section(HomeSection.NeedsYou))
-    assertEquals(listOf(running), home.group(HomeSection.Pinned).members)
+    assertEquals(listOf(ask, running), home.group(HomeSection.Pinned).members)
+    assertEquals(listOf(home.group(HomeSection.Pinned)), HomeSection.entries.flatMap(home::section))
+    assertEquals(listOf(ask), home.visibleList.waiting)
   }
 
   @Test
@@ -389,7 +390,7 @@ class HomeOrganizationTest {
     assertEquals(listOf(shown), inbox.attention)
     assertEquals(listOf(shown), inbox.waiting)
     assertEquals(1, inbox.badge)
-    assertEquals(listOf(ThreadBlock(shown)), home.section(HomeSection.NeedsYou))
+    assertEquals(listOf(ThreadBlock(shown)), home.section(HomeSection.Active))
     assertEquals(listOf(shown), inbox.searchableRows)
     assertEquals(2, inbox.shelf.total)
     assertEquals(0, inbox.shelf.remaining(msi.ref.environmentId, null))

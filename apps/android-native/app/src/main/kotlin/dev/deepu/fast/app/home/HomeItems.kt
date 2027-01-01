@@ -76,7 +76,6 @@ internal fun homeItems(
     val loaded = blocks.sumOf { it.count }
     when (section) {
       HomeSection.NotConfirmed -> add(HomeItem.Divider("Not confirmed", loaded))
-      HomeSection.NeedsYou -> add(HomeItem.Divider("Needs you", loaded))
       HomeSection.Pinned -> add(HomeItem.Divider("Pinned", loaded))
       HomeSection.Active -> Unit
       HomeSection.Working, HomeSection.Snoozed, HomeSection.Settled -> {
@@ -118,6 +117,6 @@ internal fun homeItems(
 }
 
 private val sectionOrder = listOf(
-  HomeSection.NotConfirmed, HomeSection.Pinned, HomeSection.NeedsYou, HomeSection.Working,
+  HomeSection.NotConfirmed, HomeSection.Pinned, HomeSection.Working,
   HomeSection.Active, HomeSection.Snoozed, HomeSection.Settled,
 )

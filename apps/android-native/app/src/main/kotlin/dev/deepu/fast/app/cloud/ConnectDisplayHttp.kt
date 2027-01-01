@@ -36,7 +36,7 @@ internal class ConnectDisplayHttp(private val transport: CloudHttp) : CloudHttp 
       }
     } else if (path == "$CLERK_ORIGIN/v1/client" || path.startsWith("$CLERK_ORIGIN/v1/client/sign_ins")) {
       val root = response.body.json()
-      val client = root?.optJSONObject("client") ?: root?.optJSONObject("response")
+      val client = root?.optJSONObject("client") ?: root?.optJSONObject("response") ?: root
       val sessions = client?.optJSONArray("sessions") ?: return@also
       emails = buildMap {
         sessions.objects { session ->

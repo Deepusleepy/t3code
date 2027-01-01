@@ -3,9 +3,9 @@ package dev.deepu.fast.core.pulls
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.wire.JsonWriter.quote
 
-enum class PullStatus(val state: PullsFilter, val exact: PullRequestState? = null) {
-  All(PullsFilter.All), Open(PullsFilter.Open), NeedsReview(PullsFilter.NeedsReview),
-  Merged(PullsFilter.MergedOrClosed, PullRequestState.Merged), Closed(PullsFilter.MergedOrClosed, PullRequestState.Closed),
+enum class PullStatus(internal val wire: String, val state: PullsFilter, val exact: PullRequestState? = null) {
+  All("all", PullsFilter.All), Open("open", PullsFilter.Open), NeedsReview("open", PullsFilter.NeedsReview),
+  Merged("merged", PullsFilter.MergedOrClosed, PullRequestState.Merged), Closed("closed", PullsFilter.MergedOrClosed, PullRequestState.Closed),
 }
 
 enum class PullInvolvement(val wire: String) { All("all"), Author("authored"), Reviewer("reviewing") }

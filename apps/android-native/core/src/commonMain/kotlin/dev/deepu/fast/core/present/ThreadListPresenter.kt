@@ -55,9 +55,9 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
     val snoozedUntil = thread.snoozedUntil.msOrNull()
     val snoozed = isSnoozed(thread, nowMs, ask)
     val ref = ThreadRef(environment, thread.id)
-    val attention = if (snoozed) null else waiting(ref, thread, children) ?: resultOf(thread)
     val settledAt = thread.settledAt.msOrNull()
     val settled = isSettled(thread)
+    val attention = if (snoozed || settled) null else waiting(ref, thread, children) ?: resultOf(thread)
     val working = status == RowStatus.Working || status == RowStatus.Preparing || status == RowStatus.Waiting
     val section =
       when {
@@ -94,7 +94,8 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
         }
         ThreadListSection.Unsent -> sortKey(createdAt, thread.id.value)
       }
-    val unread = attention is Attention.Result || status == RowStatus.Done || status == RowStatus.Woke || (status == RowStatus.Failed && unseenFailure(thread))
+    val unread = !settled && (attention is Attention.Result || status == RowStatus.Done || status == RowStatus.Woke ||
+      status == RowStatus.Failed && unseenFailure(thread))
     return ThreadListRow(
       ref = ref,
       attention = attention,
@@ -149,7 +150,10 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
   }
 
   companion object {
-    fun resultOf(thread: ThreadSummary): Attention.Result? {
+    fun resultOf(thread: ThreadSummary): Attention.Result? =
+      if (isSettled(thread)) null else unseenResult(thread)
+
+    fun unseenResult(thread: ThreadSummary): Attention.Result? {
       val run = thread.status
       if (run != RunStatus.Completed && run != RunStatus.Failed && run != RunStatus.Idle) return null
       val failed = !thread.latestRunQuiet && (run == RunStatus.Failed || thread.latestRunPermissionDenied == true)
@@ -199,7 +203,7 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
       when (thread.settledOverride) {
         SettledOverride.Settled -> true
         SettledOverride.Active -> false
-        else -> thread.settledAt.msOrNull() != null
+        SettledOverride.Unknown, null -> thread.settledAt.isPresent
       }
 
     private fun pendingQuestionAt(thread: ThreadSummary): Long? {

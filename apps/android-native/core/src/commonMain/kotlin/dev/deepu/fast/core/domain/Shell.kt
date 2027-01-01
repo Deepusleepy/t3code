@@ -72,7 +72,7 @@ data class ThreadSummary(
   val group: ThreadGroup?,
   val lastVisitedAt: Timestamp,
   val deletedAt: Timestamp,
-  val delegatedFrom: Boolean = false,
+  val delegatedFrom: ThreadReference? = null,
   /** A subagent the provider itself started; it asks on its parent, never on its own. */
   val createdByProvider: Boolean = false,
   val selectionInstanceId: String? = null,
@@ -124,7 +124,7 @@ fun isOlderSettledThread(thread: ThreadSummary, before: Timestamp): Boolean =
     thread.archivedAt.epochMs == Timestamp.ABSENT &&
     thread.deletedAt.epochMs == Timestamp.ABSENT &&
     thread.lineage.listed &&
-    !thread.delegatedFrom &&
+    thread.delegatedFrom == null &&
     thread.settledOverride == SettledOverride.Settled &&
     thread.settledAt.isPresent &&
     thread.settledAt.epochMs < before.epochMs

@@ -282,7 +282,7 @@ internal fun PullsScreen(
             }
           }
         }
-        if (loading) item(contentType = "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
+        if (loading && matches.isEmpty()) item(contentType = "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
         val complete = sources.isNotEmpty() && sources.all { source ->
           source.online && !source.stale && source.page.errors.isEmpty() && source.page.providers.all { it.configured } &&
             !source.page.truncated && !source.page.hasMore

@@ -297,7 +297,7 @@ private fun isAtWork(row: ThreadSummary): Boolean = row.status.let { it == RunSt
 
 internal fun canBeUnread(row: ThreadSummary): Boolean =
   row.latestRunCompletedAt.isPresent && row.status != RunStatus.Interrupted && row.status != RunStatus.Cancelled && row.status != RunStatus.RolledBack && !row.latestRunQuiet && !isAtWork(row) &&
-    ThreadListPresenter.resultOf(row) == null
+    ThreadListPresenter.unseenResult(row) == null
 
 /** The key that sorts above [first], as every T3 client makes it, or null when [first] cannot be read. */
 internal fun keyAbove(first: String?): String? {

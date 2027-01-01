@@ -150,7 +150,7 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
 
     private fun asker(thread: ThreadSummary): Asker? {
       val kind = childKind(thread) ?: return null
-      if (!isPresent(thread)) return null
+      if (!isPresent(thread) || ThreadListPresenter.isSettled(thread)) return null
       val request = (if (kind == ChildKind.Subagent) subagentRequest(thread) else sideChatRequest(thread)) ?: return null
       return Asker(thread, kind, request)
     }

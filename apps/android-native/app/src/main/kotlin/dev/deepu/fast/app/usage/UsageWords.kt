@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.usage
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.usage.UsageAccount
 import dev.deepu.fast.core.usage.HostUsage
 import dev.deepu.fast.core.usage.ProviderLimits
 import dev.deepu.fast.core.usage.UsageStatus
@@ -9,12 +11,27 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
+private val uuid = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+internal fun String.usageLabel() = takeUnless { it.isBlank() || '@' in it || uuid.containsMatchIn(it) }
+
+internal fun Map<EnvironmentId, String>.computer(id: EnvironmentId) = (get(id) ?: id.value).usageLabel() ?: "Computer"
+
+internal fun UsageAccount.cardTitle(number: Int?): String {
+  val name = when (displayName?.lowercase()) {
+    "personal" -> "Personal"
+    "work" -> "Work"
+    else -> number?.let { "Account $it" }
+  }
+  return listOfNotNull(providerName(driver), name, plan?.usageLabel()).joinToString(" · ")
+}
+
 internal fun providerName(driver: String) = when (driver) {
   "claudeAgent" -> "Claude"
   "opencode" -> "OpenCode"
   "githubCopilot" -> "GitHub Copilot"
   "http" -> "Quota"
-  else -> driver.replaceFirstChar { it.uppercase() }
+  else -> driver.usageLabel()?.replaceFirstChar { it.uppercase() } ?: "Provider"
 }
 
 internal val ProviderLimits.probeFailed get() = unavailable == "probeFailed"

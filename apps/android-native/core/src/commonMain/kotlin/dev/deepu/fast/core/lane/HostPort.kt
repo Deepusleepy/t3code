@@ -79,7 +79,7 @@ internal class HostPort(
     return sessions.first { it != null && it !== after && !it.ended.isCompleted }!!
   }
 
-  private suspend fun session(after: SessionPort? = null): SessionPort? {
+  suspend fun session(after: SessionPort? = null): SessionPort? {
     fun usable(session: SessionPort?) = session?.takeUnless { it === after || it.ended.isCompleted }
     usable(sessions.value)?.let { return it }
     hurry()

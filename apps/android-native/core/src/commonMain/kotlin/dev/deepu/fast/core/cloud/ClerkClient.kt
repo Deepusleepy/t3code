@@ -133,15 +133,17 @@ internal class ClerkClient(
       withContext(NonCancellable) { vault.write(ref, it) }
     }
     val reader = JsonReader(response.checked().body)
-    val reply = ClerkReply()
+    val root = ClerkReply()
+    var wrapped: ClerkReply? = null
     reader.fields {
       when (it) {
-        "response" -> reply.read(this)
-        "client" -> if (!readNull()) reply.client = ClerkReply().also { it.read(this) }
-        else -> skipValue()
+        "response" -> if (!readNull()) wrapped = ClerkReply().also { it.read(this, wrapped = true) }
+        "client" -> if (!readNull()) root.client = ClerkReply().also { it.read(this) }
+        else -> root.readField(this, it)
       }
     }
     reader.expectEnd()
+    val reply = wrapped?.also { if (root.client != null) it.client = root.client } ?: root
     if (path.isEmpty()) clientId = reply.id else reply.client?.id?.let { clientId = it }
     return reply
   }
@@ -173,15 +175,21 @@ private class ClerkReply {
     return "/sign_ins/${segment(id.required())}/${action}_${phase}_factor"
   }
 
-  fun read(r: JsonReader) = r.fields {
-    when (it) {
+  fun read(r: JsonReader, wrapped: Boolean = false): Unit = r.fields { field ->
+    if (wrapped && field == "client") {
+      if (!readNull()) client = ClerkReply().also { it.read(this) }
+    } else readField(this, field)
+  }
+
+  fun readField(r: JsonReader, field: String): Unit = with(r) {
+    when (field) {
       "id" -> id = readStringOrNull()
       "jwt" -> jwt = readString()
       "status" -> status = readString()
       "created_session_id" -> sessionId = readStringOrNull()
       "last_active_session_id" -> last = readStringOrNull()
       "supported_first_factors", "supported_second_factors" -> {
-        val target = if (it == "supported_first_factors") first else second
+        val target = if (field == "supported_first_factors") first else second
         if (!readNull()) elements {
           var strategy: String? = null
           var emailId: String? = null
