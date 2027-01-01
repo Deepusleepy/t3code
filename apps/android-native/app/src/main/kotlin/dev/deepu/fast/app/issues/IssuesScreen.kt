@@ -29,7 +29,12 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.app.review.ReviewState
-import dev.deepu.fast.app.review.ReviewHeader
+import dev.deepu.fast.app.review.*
+import androidx.compose.ui.platform.LocalContext
+import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.pulls.PullsTab
+import dev.deepu.fast.app.schedules.WorkflowList
+import dev.deepu.fast.core.schedules.workflowRuns
 import androidx.compose.ui.platform.LocalUriHandler
 import dev.deepu.fast.app.views.SavedViewsBar
 import dev.deepu.fast.core.EnvironmentId
@@ -97,7 +102,22 @@ fun IssuesScreen(
       destination.consume()
     }
   }
-  IssueList(null, store, computers, onOpenThread, modifier, onOpenPull)
+  val core = (LocalContext.current.applicationContext as? FastApp)?.core
+  val hub = remember(store) { ReviewState(ReviewPeer.Issues) }
+  LaunchedEffect(issue) { if (issue != null) hub.peer = ReviewPeer.Issues }
+  when {
+    core == null || hub.peer == ReviewPeer.Issues -> IssueList(if (core == null) null else hub, store, computers, onOpenThread, modifier, onOpenPull)
+    hub.peer == ReviewPeer.Pulls -> Box(modifier) { PullsTab(core, computers, hub, onOpenThread) }
+    else -> {
+      val scope = rememberCoroutineScope()
+      val workflows = remember(core) { core.workflowRuns(scope) }
+      LifecycleStartEffect(workflows) {
+        workflows.open()
+        onStopOrDispose { workflows.exit() }
+      }
+      ReviewSurface(ReviewPeer.Workflows, modifier) { WorkflowList(workflows, hub) }
+    }
+  }
 }
 
 @Composable
@@ -114,7 +134,7 @@ internal fun IssueList(
   val list = hub?.current?.scroll ?: rememberLazyListState()
   val labels = remember(computers) { computers.associate { it.id to it.label } }
   val view = state.selected
-  Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
+  ReviewSurface(ReviewPeer.Issues, modifier) {
     if (view != null) {
       key(view.ref, store.selection()?.first) {
         val uri = LocalUriHandler.current
@@ -122,7 +142,7 @@ internal fun IssueList(
           if (pull.url.startsWith("https://")) runCatching { uri.openUri(pull.url) }
         }, onOpenThread)
       }
-      return@Column
+      return@ReviewSurface
     }
     key(store) {
       val active = filter.copy(computer = filter.computer?.takeIf { it in labels })
@@ -134,11 +154,14 @@ internal fun IssueList(
         store.filter(next)
         list.requestScrollToItem(0)
       }
-      IssueFilters(active, state, computers, store, hub, ::choose)
-      SavedViewsBar(active, ::choose)
+      val review = hub ?: remember(store) { ReviewState(ReviewPeer.Issues) }
+      ReviewPage(review, store::refresh, switch = hub != null, query = filter.search,
+        onQuery = { choose(filter.copy(search = it)) }, filters = {
+          IssueFilters(active, state, store, computers, ::choose)
+        }) {
       LazyColumn(
-        Modifier.fillMaxSize(), state = if (rows.isEmpty() && (!state.hostsLoaded || loading)) rememberLazyListState() else list, contentPadding = PaddingValues(Fast.space.gutter),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize(), state = if (rows.isEmpty() && (!state.hostsLoaded || loading)) rememberLazyListState() else list,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
       ) {
         hosts.forEach { host ->
           val problem = state.problems[host.id]?.words() ?: when (host.link) {
@@ -172,15 +195,9 @@ internal fun IssueList(
             else -> EmptyState("No issues", "Refresh to check for new issues.")
           }
         }
-        items(rows, key = { it.entry.ref.identity.toString() }, contentType = { "issue" }) { row ->
-          val host = row.sources.map { labels[it.environment] ?: it.environment.value }.distinct().joinToString(" · ")
-          GroupedCard {
-            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).tap(row.online) { store.select(row.entry.ref) }.padding(14.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              IssueHeader(row.entry)
-              val meta = listOfNotNull(host, row.entry.author?.let { "@${it.login}" }, if (row.stale) "Out of date" else null)
-              Txt(meta.joinToString(" · "), Fast.type.label, Fast.colors.foregroundMuted)
-            }
+        itemsIndexed(rows, key = { _, row -> row.entry.ref.identity.toString() }, contentType = { _, _ -> "issue" }) { index, row ->
+          Box(Modifier.groupRow(index == 0, index == rows.lastIndex)) {
+            IssueRowContent(row.entry, row.stale, row.online) { store.select(row.entry.ref) }
           }
         }
         sources.forEach { source ->
@@ -193,34 +210,18 @@ internal fun IssueList(
           }
         }
       }
+      }
     }
   }
 }
 
 @Composable
 private fun IssueFilters(
-  filter: IssueFilter, state: IssuesState, computers: List<EnvironmentModel>, store: IssuesStore,
-  hub: ReviewState?,
+  filter: IssueFilter, state: IssuesState, store: IssuesStore, computers: List<EnvironmentModel>,
   choose: (IssueFilter) -> Unit,
 ) {
   var projects by remember { mutableStateOf(false) }
   var filters by remember { mutableStateOf(false) }
-  var people by remember { mutableStateOf(false) }
-  val computer = computers.find { it.id == filter.computer }?.label ?: "All computers"
-  if (hub != null) {
-    ReviewHeader(hub, store::refresh, query = filter.search, onQuery = { choose(filter.copy(search = it)) })
-  } else {
-    AppBar("Issues", computer, null) {
-      IconButton(Glyphs.Filters, "Filter by project or computer", { projects = true })
-      IconButton(Glyphs.Refresh, "Refresh issues", store::refresh)
-    }
-    Row(Modifier.padding(horizontal = Fast.space.gutter, vertical = 6.dp).background(Fast.colors.groupedCard, Fast.radius.fieldShape),
-      verticalAlignment = Alignment.CenterVertically) {
-      Icon(Glyphs.Search, Fast.colors.iconMuted, Fast.size.iconSmall, Modifier.padding(start = 12.dp))
-      IssueField(filter.search, "Search issues", Modifier.weight(1f)) { choose(filter.copy(search = it.take(200))) }
-      if (filter.search.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", { choose(filter.copy(search = "")) })
-    }
-  }
   val pages = remember(state.sources, filter.computer) {
     state.sources.filter { filter.computer == null || it.environment == filter.computer }.map { it.page }
   }
@@ -240,36 +241,30 @@ private fun IssueFilters(
     names.mapValues { (id, title) -> if (counts[title] == 1) title else "$title · ${id.value}" }
   }
   val selection = filter.projectId?.let { titles[it] ?: it.value } ?: filter.project?.let { "${it.host}/${it.scope}" }
-  selection?.let { title ->
-    Row(Modifier.padding(horizontal = Fast.space.gutter), verticalAlignment = Alignment.CenterVertically) {
-      ProjectChip(title.substringAfterLast('/'))
-      Txt(title, Fast.type.labelMedium, Fast.colors.foreground, Modifier.weight(1f).padding(start = 8.dp))
-      IconButton(Glyphs.Close, "Clear project filter", { choose(filter.copy(project = null, projectId = null)) })
+  val count = filter.labels.size + listOfNotNull(filter.assignee, selection, filter.computer).size +
+    (if (filter.sort != IssueSort.Updated) 1 else 0) + (if (filter.involvement != Involvement.All) 1 else 0)
+  FilterBar(views = { SavedViewsBar(filter, choose) }) {
+    ReviewMenu(filter.category?.name ?: "All") { close ->
+      (IssueCategory.entries + null).forEach { category ->
+        FastMenuItem(category?.name ?: "All", category == filter.category) {
+          choose(filter.copy(category = category))
+          close()
+        }
+      }
     }
-  }
-  Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter),
-    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-    if (hub != null) IconButton(Glyphs.Filters, "Filter by project or computer", { projects = true })
-    (IssueCategory.entries + null).forEach { category ->
-      Choice(category?.name ?: "All", filter.category == category) { choose(filter.copy(category = category)) }
-    }
-    val count = filter.labels.size + (if (filter.assignee != null) 1 else 0) + (if (filter.sort != IssueSort.Updated) 1 else 0)
-    Choice(if (count == 0) "Filters" else "Filters · $count", count > 0) { filters = true }
-    val active = state.involvement != Involvement.All
-    Choice(if (active) state.involvement.title else "Involvement", active) { people = true }
+    FilterPill(if (count == 0) "Filters" else "Filters · $count", count > 0) { filters = true }
   }
   if (filters) IssueFiltersSheet(filter, pages, {
     filters = false
     choose(it)
-  }, { filters = false })
-  FastSheet(people, { people = false }) {
-    Involvement.entries.forEach { value ->
-      FastMenuItem(if (value == Involvement.All) "Anyone" else value.title, value == state.involvement) {
-        people = false
-        choose(filter.copy(involvement = value))
-      }
+  }, { filters = false }, {
+    GroupedRow(selection ?: "Projects and computers", Modifier.semantics { contentDescription = "Filter by project or computer" },
+      subtitle = computers.find { it.id == filter.computer }?.label, onClick = { filters = false; projects = true })
+    if (selection != null) FastMenuItem("Clear project filter") {
+      choose(filter.copy(project = null, projectId = null))
+      filters = false
     }
-  }
+  })
   FastSheet(projects, { projects = false }) {
     val choices = remember(titles) { titles.entries.sortedBy { it.value.lowercase() } }
     val scopes = remember(pages) {

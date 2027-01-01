@@ -51,7 +51,13 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.review.*
+import dev.deepu.fast.app.glass.*
+import dev.deepu.fast.app.ui.GroupedCard
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.draw.clip
 import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.app.ui.IconButton
@@ -115,7 +121,7 @@ internal fun TerminalDestination(core: T3Core, route: Route.Terminal, pop: () ->
   val mode = access ?: previous.takeIf { reconnecting }
   if (mode == null) {
     Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-      AppBar(TerminalWords.Title, TerminalWords.Unavailable, pop)
+      ToolHeader(TerminalWords.Title, TerminalWords.Unavailable, pop)
     }
   } else {
     key(route) {
@@ -147,7 +153,7 @@ fun TerminalScreen(
   }
   if (host == null) {
     Column(modifier.fillMaxSize().background(Fast.colors.screen)) {
-      AppBar(TerminalWords.Title, TerminalWords.Unavailable, onBack)
+      ToolHeader(TerminalWords.Title, TerminalWords.Unavailable, onBack)
     }
     return
   }
@@ -238,6 +244,7 @@ private fun TerminalView(
   val status = summary?.status
   val writable = session != null && canOperate && connected && summary?.key == key && status == TerminalStatus.Running
   val restart = canOperate && (status == TerminalStatus.Exited || status == TerminalStatus.Error || status == TerminalStatus.Closed)
+  val reconnectLabel = if (restart) TerminalWords.Restart else TerminalWords.Reconnect
   val state = if (reconnecting) TerminalWords.Reconnecting else TerminalWords.status(status, connected, error)
   val scope = rememberCoroutineScope()
   var failure by remember { mutableStateOf<String?>(null) }
@@ -270,39 +277,18 @@ private fun TerminalView(
   }
 
   Column(modifier.fillMaxSize().background(colors.screen).navigationBarsPadding().imePadding()) {
-    Row(
-      Modifier.fillMaxWidth().background(colors.header).statusBarsPadding().heightIn(min = 60.dp).padding(horizontal = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      IconButton(Glyphs.ArrowLeft, TerminalWords.Back, onBack)
-      Pressable({ sheet = true }, Modifier.weight(1f).heightIn(min = 48.dp),
-        enabled = !reconnecting, fadeWhenDisabled = false, label = TerminalWords.Pick) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Txt(summary?.label?.takeIf { it.isNotBlank() } ?: TerminalWords.Title, Fast.type.bodyBold, colors.headerForeground, Modifier.weight(1f, false), maxLines = 1)
-            Icon(Glyphs.ChevronDown, colors.iconMuted, 16.dp, Modifier.padding(start = 4.dp))
-          }
-          val tint = when (state) {
-            TerminalWords.Connected -> colors.statusEmerald
-            TerminalWords.Error -> errorInk
-            TerminalWords.Reconnecting, TerminalWords.Starting -> colors.warningForeground
-            else -> colors.foregroundMuted
-          }
-          val ink = colors.terminalInk(tint)
-          Txt(state, Fast.type.captionMedium, ink,
-            Modifier.background(tint.copy(alpha = .12f), CircleShape).padding(horizontal = 8.dp, vertical = 1.dp)
-              .semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 1)
+    ToolHeader(TerminalWords.Title, null, onBack, actionCount = 2, secondary = {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        summary?.label?.takeIf { it.isNotBlank() }?.let {
+          Txt(it, Fast.type.caption, colors.foregroundMuted, Modifier.weight(1f, false), maxLines = 1)
         }
+        Txt(state, Fast.type.captionMedium, if (error != null) errorInk else colors.foregroundMuted,
+          Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 1)
       }
-      if (writable) {
-        Pressable({ scope.launch { request { session.clear() } } }, Modifier.heightIn(min = 48.dp)) {
-          Txt(TerminalWords.Clear, Fast.type.footnoteMedium, colors.primaryText, Modifier.padding(horizontal = 10.dp))
-        }
-      } else if (!reconnecting) {
-        IconButton(Glyphs.Refresh, if (restart) TerminalWords.Restart else TerminalWords.Reconnect, { onReconnect(restart) })
-      }
-      if (onNew != null) IconButton(Glyphs.Plus, TerminalWords.New, onNew)
-      IconButton(Glyphs.Dots, TerminalWords.Actions, { sheet = true }, enabled = !reconnecting)
+    }) {
+      ToolButton(Glyphs.Terminal, TerminalWords.Pick, { sheet = true }, !reconnecting)
+      if (!writable && !reconnecting && canOperate) ToolButton(Glyphs.Refresh, reconnectLabel, { onReconnect(restart) })
+      else if (onNew != null) ToolButton(Glyphs.Plus, TerminalWords.New, onNew)
     }
     val notice = failure ?: error ?: if (!canOperate) TerminalWords.ReadOnly else null
     if (notice != null) {
@@ -312,7 +298,7 @@ private fun TerminalView(
     TerminalCanvas(
       frame, cursor, onViewport,
       scrollTo = { session?.scrollTo(it) },
-      modifier = Modifier.fillMaxWidth().weight(1f).then(
+      modifier = Modifier.fillMaxWidth().weight(1f).background(Color(0xff0a0a0a)).then(
         if (!writable) Modifier else Modifier.clickable(interactionSource = null, indication = null, onClickLabel = TerminalWords.Input) {
           focus.requestFocus()
           keyboard?.show()
@@ -320,47 +306,77 @@ private fun TerminalView(
       ),
     )
     if (writable) {
-      Box(Modifier.fillMaxWidth().background(colors.header)) {
+      ToolBand(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)) { band ->
+        Box(Modifier.fillMaxWidth().then(band).glassSurface(GlassStyle.Control, 28.dp, colors.control, stretch = true).clip(CircleShape)) {
         TerminalKeys(focus, write = { scope.launch { request { session.write(it) } } }, paste = { scope.launch { request { session.paste(it) } } })
+        }
       }
     } else if (canOperate && (summary == null || status == TerminalStatus.Starting) && error == null) {
-      Spacer(Modifier.height(56.dp))
+      Spacer(Modifier.height(60.dp))
     }
   }
 
   FastSheet(sheet, { sheet = false }) {
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
-      GroupedRow(if (restart) TerminalWords.Restart else TerminalWords.Reconnect, leading = { Icon(Glyphs.Refresh, colors.icon, 20.dp) },
-        onClick = {
-          sheet = false
-          onReconnect(restart)
-        })
-      if (session != null && canOperate && connected) {
-        GroupedRow(TerminalWords.Close, leading = { Icon(Glyphs.Close, colors.statusRose, 20.dp) }, onClick = {
-          sheet = false
-          scope.launch {
-            request {
-              session.close()
-              onBack()
-            }
-          }
-        })
-      }
-      if (listFailed) Txt(TerminalWords.ListFailed, Fast.type.footnote, errorInk, Modifier.padding(16.dp))
-      for (item in choices) {
+    ToolHeader(TerminalWords.Title, null, null, inset = false) {
+      ToolButton(Glyphs.Close, "Dismiss sessions", { sheet = false })
+    }
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(15.dp)) {
+      item("sessions", "heading") { SessionHeading("Sessions", choices.size) }
+      if (listFailed) item("error", "error") { Txt(TerminalWords.ListFailed, Fast.type.footnote, errorInk, Modifier.padding(16.dp)) }
+      itemsIndexed(choices, key = { _, item -> "session:${item.key.terminalId}" }, contentType = { _, _ -> "session" }) { index, item ->
         val current = item.key == key
-        GroupedRow(
-          item.label.ifBlank { TerminalWords.Title },
-          modifier = Modifier.semantics { selected = current },
-          subtitle = item.cwd,
-          value = item.pid?.toString() ?: TerminalWords.status(item.status, true, null),
-          leading = { Icon(if (current) Glyphs.Check else Glyphs.Terminal, if (current) colors.primaryText else colors.icon, 20.dp) },
-          onClick = {
+        Box(Modifier.groupRow(index == 0, index == choices.lastIndex && onNew == null)) {
+          SessionRow(item.label.ifBlank { TerminalWords.Title }, TerminalWords.status(item.status, true, null), current) {
             sheet = false
             if (!current) onSelect(item.key)
-          },
-        )
+          }
+        }
+      }
+      if (onNew != null) item("new", "action") {
+        GroupedRow(TerminalWords.New, Modifier.groupRow(choices.isEmpty(), true), leading = { Icon(Glyphs.Plus, colors.primaryText, 22.dp) },
+          onClick = { sheet = false; onNew() })
+      }
+      item("actions", "actions") {
+        SessionHeading(TerminalWords.Actions)
+        GroupedCard {
+          if (writable) GroupedRow(TerminalWords.Clear, onClick = {
+            sheet = false
+            scope.launch { request { session.clear() } }
+          })
+          GroupedRow(reconnectLabel, leading = { Icon(Glyphs.Refresh, colors.icon, 20.dp) }, onClick = {
+            sheet = false
+            onReconnect(restart)
+          })
+          if (session != null && canOperate && connected) {
+            GroupedRow(TerminalWords.Close, leading = { Icon(Glyphs.Close, colors.statusRose, 20.dp) }, onClick = {
+              sheet = false
+              scope.launch {
+                request {
+                  session.close()
+                  onBack()
+                }
+              }
+            })
+          }
+        }
       }
     }
   }
+}
+
+@Composable
+internal fun SessionHeading(label: String, count: Int? = null) {
+  Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp)) {
+    Txt(label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.weight(1f))
+    if (count != null) Txt(count.toString(), Fast.type.labelTnum, Fast.colors.foregroundMuted)
+  }
+}
+
+@Composable
+internal fun SessionRow(name: String, detail: String, current: Boolean, click: () -> Unit) {
+  val colors = Fast.colors
+  GroupedRow(name, Modifier.padding(4.dp).heightIn(min = 64.dp).clip(Fast.radius.fieldShape)
+    .then(if (current) Modifier.background(colors.choice) else Modifier).semantics { selected = current },
+    subtitle = detail, leading = { Icon(Glyphs.Terminal, colors.iconMuted, 21.dp) }, onClick = click,
+    trailing = { Icon(if (current) Glyphs.Check else Glyphs.ChevronRight, colors.icon, 18.dp) })
 }

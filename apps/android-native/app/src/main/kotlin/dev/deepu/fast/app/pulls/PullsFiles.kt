@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.pulls
 
+import dev.deepu.fast.app.review.ChangeCounts
+import dev.deepu.fast.app.changes.HunkHeader
+import dev.deepu.fast.app.design.FastPressFeedback as Press
+import dev.deepu.fast.app.design.fastClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -118,14 +122,14 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
       { go() }, Modifier.padding(horizontal = Fast.space.gutter), !loading)
   }
   LazyColumn(state = list, contentPadding = PaddingValues(vertical = 12.dp)) {
-    if (diff.truncated) item("truncated") { Banner("Some changes are missing from this diff.", inset) }
-    if (entries.isEmpty() && !diff.truncated) item("empty") { EmptyState("No files", "No changes in this comparison.") }
+    if (diff.truncated) item("truncated", contentType = "truncated") { Banner("Some changes are missing from this diff.", inset) }
+    if (entries.isEmpty() && !diff.truncated) item("empty", contentType = "empty") { EmptyState("No files", "No changes in this comparison.") }
     entries.forEachIndexed { index, entry ->
       val file = entry.file
       val path = file.info.path
       val patch = file.patch
-      stickyHeader("file-$index") {
-        Row(Modifier.fillMaxWidth().background(Fast.colors.groupedCard).tap { entry.folded = !entry.folded }
+      stickyHeader("file-$index", contentType = "file") {
+        Row(Modifier.fillMaxWidth().background(Fast.colors.groupedCard).fastClickable(Press.Row) { entry.folded = !entry.folded }
           .semantics {
             stateDescription = if (entry.folded) "Collapsed" else "Expanded"
             onClick(label = if (entry.folded) "Expand file" else "Fold file", action = null)
@@ -133,7 +137,7 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
           .heightIn(min = Fast.size.touch).padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
           Icon(if (entry.folded) Glyphs.ChevronRight else Glyphs.ChevronDown, Fast.colors.iconMuted, Fast.size.iconSmall)
           Txt(file.label(), Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.weight(1f))
-          Txt("+${file.info.additions} −${file.info.deletions}", Fast.type.labelTnum, Fast.colors.foregroundMuted)
+          ChangeCounts(file.info.additions, file.info.deletions)
           if (tracking && target != null && viewed != null) {
             val marked = path in viewed
             Pressable({ store.write(view.ref, PullWrite.Viewed(target, path, !marked)) },
@@ -147,15 +151,15 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
         }
       }
       if (entry.folded) return@forEachIndexed
-      if (path in diff.withheldPaths) item("withheld-$index") {
+      if (path in diff.withheldPaths) item("withheld-$index", contentType = "withheld") {
         Txt("File withheld", Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(12.dp))
         if (diff.withheldFilesReadable && pages.current.path != path) {
           FastButton("Load file", ButtonTone.Secondary, { go(FilePages.Slice(path = path)) }, inset.semantics { contentDescription = "Load file $path" }, !loading)
         }
-      } else if (patch == null || patch.omission != null) item("omitted-$index") {
+      } else if (patch == null || patch.omission != null) item("omitted-$index", contentType = "omitted") {
         Txt((patch?.omission ?: Omission.Missing).words(), Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(12.dp))
       } else patch.hunks.forEachIndexed { h, hunk ->
-        item("hunk-$index-$h") { Txt(hunk.header, Fast.type.captionMono, Fast.colors.foregroundMuted, Modifier.padding(12.dp)) }
+        item("hunk-$index-$h", contentType = "hunk") { HunkHeader(hunk.header) }
         items(hunk.lines.size, key = { "line-$index-$h-$it" }, contentType = { "line" }) { row ->
           val line = hunk.lines[row]
           CodeLine(painter, entry, patch, hunk, line, selected) { side, number ->
@@ -187,7 +191,7 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
       }
     }
     diff.nextCursor?.takeIf { it != pages.current.cursor }?.let { cursor ->
-      item("next") {
+      item("next", contentType = "next") {
         FastButton("Next files", ButtonTone.Secondary, { go(FilePages.Slice(cursor)) },
           Modifier.fillMaxWidth().padding(Fast.space.gutter), !loading)
       }

@@ -3,6 +3,21 @@ package dev.deepu.fast.app.review
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.unit.Dp
+import dev.deepu.fast.app.design.FastDesign
+import dev.deepu.fast.app.design.FastGeometry as G
+import dev.deepu.fast.app.design.FastMotion
+import dev.deepu.fast.app.design.FastSurface
+import dev.deepu.fast.app.design.FastPressFeedback as Press
+import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.app.glass.*
+import dev.deepu.fast.app.theme.FastTheme
+import dev.deepu.fast.app.theme.LocalFastTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
@@ -94,66 +109,154 @@ fun ReviewHub(
     when (state.peer) {
       ReviewPeer.Pulls -> PullsTab(core, computers, state, openThread, onStartAgent)
       ReviewPeer.Issues -> IssueList(state, issues, computers, openThread)
-      ReviewPeer.Workflows -> WorkflowList(workflows, state)
+      ReviewPeer.Workflows -> ReviewSurface(ReviewPeer.Workflows) { WorkflowList(workflows, state) }
     }
   }
 }
 
 @Composable
-internal fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolean = true, back: (() -> Unit)? = null,
+internal fun ReviewSurface(peer: ReviewPeer, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+  val base = Fast.theme
+  val theme = remember(base, peer) {
+    val surface = when (peer) {
+      ReviewPeer.Pulls -> FastSurface.Pulls
+      ReviewPeer.Issues -> FastSurface.Issues
+      ReviewPeer.Workflows -> FastSurface.Workflows
+    }
+    val colors = base.colors.copy(screen = surface.canvas(base.colors.isDark), groupedCard = base.colors.card)
+    FastTheme(colors, { base.syntax }, base.type, base.space, base.radius, base.size, base.motion)
+  }
+  CompositionLocalProvider(LocalFastTheme provides theme) {
+    Column(modifier.fillMaxSize().background(theme.colors.screen).imePadding(), content = content)
+  }
+}
+
+@Composable
+internal fun ReviewPage(
+  state: ReviewState, refresh: () -> Unit, switch: Boolean = true,
   query: String = state.current.query, onQuery: (String) -> Unit = { state.current.query = it },
+  filters: @Composable () -> Unit, content: @Composable (Dp) -> Unit,
+) {
+  val peer = state.peer
+  val list = state.current
+  val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+  val boundary = top + G.rootHeader + if (peer == ReviewPeer.Workflows) 46.dp else 50.dp
+  var choosing by remember(peer) { mutableStateOf(false) }
+  val progress by animateFloatAsState(if (choosing) 1f else 0f, FastMotion.spec(if (choosing) FastMotion.LIST else FastMotion.CONTROL), label = "Review menu")
+  val source = rememberGlassBackdrop()
+  val pulls = peer == ReviewPeer.Pulls
+  Box(Modifier.fillMaxSize()) {
+    val edge = if (pulls) Modifier.scrollEdgeMask(boundary, 0.dp, 0.dp) else Modifier.padding(top = boundary)
+    Backdrop(source, modifier = edge, background = Fast.colors.screen) {
+      content(if (pulls) boundary else 0.dp)
+    }
+    CompositionLocalProvider(LocalGlassBackdrop provides source) {
+      if (pulls) HeaderGuard(Fast.colors.screen, top + G.rootHeader, thread = false)
+      Column(Modifier.padding(top = top)) {
+        ReviewHeader(state, refresh, switch, query, onQuery, choosing) { choosing = true }
+        filters()
+      }
+      if (choosing || progress > 0f) {
+        BackHandler { choosing = false }
+        Box(Modifier.fillMaxSize().modalBarrier { choosing = false }) {
+          Column(Modifier.padding(start = 16.dp, top = top + G.rootHeader).width(232.dp)
+            .graphicsLayer {
+              transformOrigin = TransformOrigin(0.15f, 0f)
+              scaleX = .95f + .05f * progress
+              scaleY = scaleX
+              translationY = (-7).dp.toPx() * (1f - progress)
+              alpha = progress
+            }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(PanelShape(G.menuOuter)).padding(10.dp)) {
+            ReviewPeer.entries.forEach { option ->
+              val current = option == peer
+              Row(Modifier.fillMaxWidth().height(48.dp).clip(PanelShape(G.menuInner))
+                .then(if (current) Modifier.background(Fast.colors.choice) else Modifier)
+                .semantics { selected = current }.fastClickable(Press.Row) {
+                  choosing = false
+                  state.peer = option
+                }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Txt(option.title, Fast.type.bodyMedium, Fast.colors.foreground, Modifier.weight(1f))
+                if (current) Icon(Glyphs.Check, Fast.colors.foreground, 18.dp)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolean, query: String,
+  onQuery: (String) -> Unit, choosing: Boolean, choose: () -> Unit,
 ) {
   val peer = state.peer
   val list = state.current
   val label = "Search ${peer.title.lowercase()}"
-  var choosing by remember(peer) { mutableStateOf(false) }
-  Row(Modifier.fillMaxWidth().padding(top = appBarTop(), start = 16.dp, end = 8.dp).heightIn(min = 60.dp),
-    verticalAlignment = Alignment.CenterVertically) {
+  val clear = { list.update { onQuery("") } }
+  Row(Modifier.fillMaxWidth().padding(horizontal = G.headerInset).height(G.rootHeader),
+    Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically) {
     if (list.searching) {
       val focus = remember { FocusRequester() }
       BackHandler { list.searching = false }
       BasicTextField(query, { list.update { onQuery(it.take(if (peer == ReviewPeer.Pulls) 2048 else 200)) } },
-        Modifier.weight(1f).background(Fast.colors.groupedCard, CircleShape).padding(12.dp)
-          .focusRequester(focus).semantics { contentDescription = label },
+        Modifier.weight(1f).height(44.dp).glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control, stretch = true)
+          .padding(horizontal = 14.dp).focusRequester(focus).semantics { contentDescription = label },
         singleLine = true, textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
         cursorBrush = SolidColor(Fast.colors.primaryText), decorationBox = { input ->
-          Box {
+          Box(contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted, maxLines = 1)
             input()
           }
         })
       LaunchedEffect(focus) { focus.requestFocus() }
-      if (query.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", { list.update { onQuery("") } })
-      IconButton(Glyphs.Check, "Done searching", { list.searching = false })
+      if (query.isNotEmpty()) ToolButton(Glyphs.Close, "Clear search", clear)
+      ToolButton(Glyphs.Check, "Done searching", { list.searching = false })
     } else {
-      if (back != null) IconButton(Glyphs.ArrowLeft, "Back", back)
-      Box(Modifier.weight(1f)) {
-        Row(if (switch) Modifier.heightIn(min = 48.dp).semantics {
-          role = Role.Button
-          stateDescription = if (choosing) "Expanded" else "Collapsed"
-        }.tap { choosing = true } else Modifier,
+      Column(Modifier.weight(1f)) {
+        Row(if (switch) Modifier.heightIn(min = if (query.isBlank()) 48.dp else 30.dp).clip(CircleShape)
+          .semantics { stateDescription = if (choosing) "Expanded" else "Collapsed" }.fastClickable(Press.Row, onClick = choose) else Modifier,
           verticalAlignment = Alignment.CenterVertically) {
-          Txt(peer.title, Fast.type.titleBold.copy(fontSize = 24.sp, lineHeight = 27.sp), Fast.colors.foreground,
-            Modifier.weight(1f, fill = false), maxLines = 1)
-          if (switch) Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 16.dp, Modifier.padding(start = 6.dp))
+          Txt(peer.title, FastDesign.rootTitle, Fast.colors.foreground, Modifier.weight(1f, false), maxLines = 1)
+          if (switch) Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 18.dp, Modifier.padding(start = 4.dp))
         }
-        FastMenu(choosing, { choosing = false }) {
-          ReviewPeer.entries.forEach { option ->
-            FastMenuItem(option.title, option == peer) {
-              choosing = false
-              state.peer = option
-            }
-          }
+        if (query.isNotBlank()) Txt(query, Fast.type.caption, Fast.colors.foregroundMuted, maxLines = 1)
+      }
+      GlassBlurBand(GlassStyle.Control) { band ->
+        Row(band, Arrangement.spacedBy(G.headerGap)) {
+          ToolButton(Glyphs.Refresh, "Refresh ${peer.title.lowercase()}", refresh)
+          ToolButton(Glyphs.Search, label, { list.searching = true })
         }
       }
-      IconButton(Glyphs.Refresh, "Refresh ${peer.title.lowercase()}", refresh)
-      IconButton(Glyphs.Search, label, { list.searching = true })
     }
   }
-  if (query.isNotBlank() && !list.searching) {
-    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-      Txt(query, Fast.type.footnote, Fast.colors.foreground, Modifier.weight(1f), maxLines = 1)
-      IconButton(Glyphs.Close, "Clear search", { list.update { onQuery("") } })
+}
+
+@Composable
+internal fun FilterBar(views: @Composable () -> Unit, content: @Composable RowScope.() -> Unit) {
+  var showing by remember { mutableStateOf(false) }
+  val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+  GlassBlurBand(GlassStyle.Control) { band ->
+    Row(Modifier.fillMaxWidth().height(50.dp).then(band).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+      Arrangement.spacedBy(G.headerGap)) {
+      FilterPill("Views") { showing = true }
+      content()
+    }
+  }
+  FastSheet(showing, { showing = false }) {
+    Txt("Views", Fast.type.headlineBold, Fast.colors.foreground, Modifier.padding(horizontal = 16.dp))
+    saved.SaveableStateProvider("views") { views() }
+    FastMenuItem("Done") { showing = false }
+  }
+}
+
+@Composable
+internal fun FilterPill(label: String, active: Boolean = false, click: () -> Unit) {
+  Box(Modifier.height(48.dp).widthIn(min = 60.dp).semantics(mergeDescendants = true) { selected = active }.fastClickable(Press.Circle, onClick = click).padding(top = 2.dp, bottom = 8.dp)
+    .glassSurface(GlassStyle.Control, G.filterHeight / 2, Fast.colors.control).clip(CircleShape)) {
+    Row(Modifier.height(G.filterHeight).padding(start = 14.dp, end = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+      Txt(label, Fast.type.footnoteMedium.copy(fontSize = 14.sp), if (active) Fast.colors.focus else Fast.colors.glassMuted, maxLines = 1)
+      Icon(Glyphs.ChevronDown, Fast.colors.glassMuted, 16.dp)
     }
   }
 }
@@ -162,13 +265,7 @@ internal fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boole
 internal fun ReviewMenu(label: String, choices: @Composable ColumnScope.(() -> Unit) -> Unit) {
   var expanded by remember { mutableStateOf(false) }
   Box {
-    Pressable({ expanded = true }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)) {
-      Row(Modifier.background(Fast.colors.groupedCard, CircleShape).heightIn(min = 38.dp).padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground, maxLines = 1)
-        Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 14.dp, Modifier.padding(start = 4.dp))
-      }
-    }
+    FilterPill(label) { expanded = true }
     FastMenu(expanded, { expanded = false }) { choices { expanded = false } }
   }
 }

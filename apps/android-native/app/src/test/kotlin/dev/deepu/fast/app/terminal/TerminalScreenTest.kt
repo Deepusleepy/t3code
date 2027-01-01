@@ -355,6 +355,7 @@ class TerminalScreenTest {
     rig.waitFor(TerminalWords.Jump)
     compose.onNodeWithText(TerminalWords.Jump).performClick()
     rig.waitFor { !rig.shows(TerminalWords.Jump) }
+    compose.onNodeWithContentDescription("Switch terminal").performClick()
     compose.onNodeWithText("Clear").performClick()
     rig.waitFor { rig.host.requestsFor("terminal.clear").size == 1 }
     compose.onNodeWithContentDescription("Back").performClick()
@@ -451,7 +452,7 @@ class TerminalScreenTest {
     assertEquals("/workspace", streams.last().request.payload.string("cwd"))
     assertEquals(1, rig.host.requestsFor("subscribeTerminalMetadata").size)
     assertTrue(rig.host.requestsFor("terminal.close").isEmpty())
-    compose.onNodeWithContentDescription("Terminal actions").performClick()
+    compose.onNodeWithContentDescription("Switch terminal").performClick()
     compose.onNodeWithText("Close terminal").performClick()
     compose.waitForIdle()
     rig.waitFor { !visible.value }

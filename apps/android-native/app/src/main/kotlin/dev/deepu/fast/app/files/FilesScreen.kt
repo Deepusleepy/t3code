@@ -57,7 +57,20 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.AppBar
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.review.*
+import dev.deepu.fast.app.design.FastMotion
+import dev.deepu.fast.app.design.FastPressFeedback as Press
+import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WARM_AFTER_MS
@@ -71,7 +84,8 @@ import dev.deepu.fast.core.files.treeRows
 import dev.deepu.fast.core.files.unreadProblem
 import dev.deepu.fast.core.runtime.T3Core
 
-private val INDENT = 16.dp
+private val INDENT = 18.dp
+private val KotlinFile = Glyph("M3 3h18l-9 9 9 9H3z", filled = true)
 
 /** One workspace's files as a tree, and by name once something is typed. */
 @Composable
@@ -84,21 +98,27 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
     open.value.forEach(files::read)
   }
   LaunchedEffect(files) { refresh() }
+  var searching by rememberSaveable { mutableStateOf(false) }
+  val tree = rememberLazyListState()
+  val results = rememberLazyListState()
+  fun cancel() {
+    searching = false
+    query.clearText()
+  }
+  BackHandler(searching) { cancel() }
   Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    AppBar(title = "Files", subtitle = remember(route) { listOfNotNull(route.project, route.branch).joinToString(" · ") }, onBack = onBack) {
-      IconButton(Glyphs.Refresh, "Refresh", onClick = refresh)
-    }
-    Column(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen).imePadding()) {
-      LineField(query, "Search files", Modifier.padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2), Glyphs.Search)
+    FilesHeader(remember(route) { listOfNotNull(route.project, route.branch).joinToString(" · ") },
+      query, searching, { searching = true }, ::cancel, refresh, onBack)
+    Column(Modifier.weight(1f).fillMaxWidth().imePadding()) {
       val found by remember(files) { files.search(snapshotFlow { query.text.toString() }) }.collectAsState(SearchModel.EMPTY)
       Box(Modifier.weight(1f).fillMaxWidth()) {
         if (query.text.isBlank()) {
-          Tree(files, open.value, onToggle = open::toggle, onOpen)
+          Tree(files, tree, open.value, onToggle = open::toggle, onOpen)
         } else {
-          Found(files, found, onOpen) { folder ->
+          Found(files, results, found, onOpen) { folder ->
             open.value += generateSequence(folder) { it.substringBeforeLast('/', "").ifEmpty { null } }
             refresh()
-            query.clearText()
+            cancel()
           }
         }
       }
@@ -108,13 +128,35 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
 }
 
 @Composable
-private fun Tree(files: WorkspaceFiles, open: Set<String>, onToggle: (String) -> Unit, onOpen: (String) -> Unit) {
+internal fun FilesHeader(subtitle: String, query: TextFieldState, searching: Boolean, search: () -> Unit,
+  cancel: () -> Unit, refresh: () -> Unit, back: () -> Unit,
+) {
+  val reveal by animateFloatAsState(if (searching) 1f else 0f, FastMotion.spec(FastMotion.CONTROL), label = "File search")
+  if (!searching && reveal == 0f) {
+    ToolHeader("Files", subtitle, back, actionCount = 2) {
+      ToolButton(Glyphs.Refresh, "Refresh", refresh)
+      ToolButton(Glyphs.Search, "Search files", search)
+    }
+  } else {
+    ToolBand(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 12.dp)) { band ->
+      Row(Modifier.fillMaxSize().then(band), Arrangement.spacedBy(8.dp, Alignment.End), Alignment.CenterVertically) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+          LineField(query, "Search files", Modifier.fillMaxWidth(.18f + .82f * reveal), Glyphs.Search, takesFocus = searching, glass = true)
+        }
+        ToolButton(Glyphs.Close, "Cancel search", cancel)
+      }
+    }
+  }
+}
+
+@Composable
+private fun Tree(files: WorkspaceFiles, list: LazyListState, open: Set<String>, onToggle: (String) -> Unit, onOpen: (String) -> Unit) {
   val folders by files.folders.collectAsState()
   val rows = remember(folders, open) { treeRows(folders, open) }
   val unread = remember(folders, open) { unreadProblem(folders, open) }
   Column(Modifier.fillMaxSize()) {
     if (unread != null) TopNote("${unread.words(folder = true)} These are the files as they were last seen.")
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), rememberLazyListState(), contentPadding = listPadding()) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, contentPadding = listPadding()) {
       items(rows.size, key = { rows[it].key }, contentType = { rows[it] is TreeRow.Entry }) { index ->
         when (val row = rows[index]) {
           is TreeRow.Note -> TreeNote(row) { files.read(row.folder) }
@@ -124,6 +166,7 @@ private fun Tree(files: WorkspaceFiles, open: Set<String>, onToggle: (String) ->
             EntryRow(
               row.entry,
               depth = row.depth,
+              first = index == 0, last = index == rows.lastIndex,
               isOpen = row.isOpen,
               onRest = {
                 if (!row.entry.isFolder) files.warm(path)
@@ -166,18 +209,18 @@ private fun TreeNote(row: TreeRow.Note, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun Found(files: WorkspaceFiles, found: SearchModel, onOpen: (String) -> Unit, onOpenFolder: (String) -> Unit) {
+private fun Found(files: WorkspaceFiles, list: LazyListState, found: SearchModel, onOpen: (String) -> Unit, onOpenFolder: (String) -> Unit) {
   val problem = found.problem
   if (found.entries.isEmpty()) {
     if (problem != null) Notice(problem.words(folder = true)) else if (!found.searching) Notice("No file has a name like that.")
     return
   }
-  LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
-    items(found.entries.size, key = { found.entries[it].path }) { index ->
+  LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = listPadding()) {
+    items(found.entries.size, key = { found.entries[it].path }, contentType = { "result" }) { index ->
       val entry = found.entries[index]
       EntryRow(
         entry,
-        depth = null,
+        depth = null, first = index == 0, last = index == found.entries.lastIndex,
         isOpen = false,
         onRest = { if (!entry.isFolder) files.warm(entry.path) },
         onCancel = { if (!entry.isFolder) files.cool(entry.path) },
@@ -185,14 +228,14 @@ private fun Found(files: WorkspaceFiles, found: SearchModel, onOpen: (String) ->
       )
     }
     if (found.truncated && !found.searching) {
-      item(key = "/more") { Txt("Only the closest ${found.entries.size} are here. Type more to narrow it.", Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(Fast.space.gutter)) }
+      item(key = "/more", contentType = "more") { Txt("Only the closest ${found.entries.size} are here. Type more to narrow it.", Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(Fast.space.gutter)) }
     }
   }
 }
 
 /** One file or folder. With no [depth] it stands outside a tree and names the folder it is in. */
 @Composable
-private fun EntryRow(entry: FileEntry, depth: Int?, isOpen: Boolean, onRest: () -> Unit, onCancel: () -> Unit, onTap: () -> Unit) {
+internal fun EntryRow(entry: FileEntry, depth: Int?, first: Boolean, last: Boolean, isOpen: Boolean, onRest: () -> Unit, onCancel: () -> Unit, onTap: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val rested by rememberUpdatedState(onRest)
@@ -200,20 +243,26 @@ private fun EntryRow(entry: FileEntry, depth: Int?, isOpen: Boolean, onRest: () 
   Row(
     Modifier
       .fillMaxWidth()
+      .groupRow(first, last, 46.dp + INDENT * (depth ?: 0))
       .pointerInput(entry.path) { awaitEachGesture { awaitRest({ rested() }, { cancelled() }) } }
-      .tap(onClick = onTap)
+      .fastClickable(Press.Row, onClick = onTap)
       .semantics { if (entry.isFolder) contentDescription = if (isOpen) "${entry.name}, open folder" else "${entry.name}, folder" }
-      .heightIn(min = theme.size.touch)
-      .padding(start = theme.space.gutter + INDENT * (depth ?: 0), end = theme.space.gutter),
+      .heightIn(min = 46.dp)
+      .padding(start = 6.dp + INDENT * (depth ?: 0).coerceAtMost(7), end = theme.space.gutter),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     if (depth != null) {
-      if (entry.isFolder) Icon(if (isOpen) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall) else Spacer(Modifier.width(theme.size.iconSmall))
+      if (entry.isFolder) Icon(if (isOpen) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, 14.dp) else Spacer(Modifier.width(14.dp))
     }
-    Icon(if (entry.isFolder) Glyphs.Folder else FileGlyphs.File, if (entry.isFolder) colors.primaryText else colors.iconMuted, theme.size.iconSmall)
+    val glyph = when {
+      entry.isFolder -> Glyphs.Folder
+      entry.name.endsWith(".kt") -> KotlinFile
+      else -> FileGlyphs.File
+    }
+    Icon(glyph, colors.iconMuted, 17.dp)
     Column(Modifier.weight(1f)) {
-      Txt(entry.name, theme.type.body, if (entry.ignored) colors.foregroundTertiary else colors.foreground, maxLines = 1)
+      Txt(entry.name, theme.type.body.copy(fontSize = 15.sp), if (entry.ignored) colors.foregroundTertiary else colors.foreground, maxLines = 1)
       if (depth == null && '/' in entry.path) Txt(entry.path.substringBeforeLast('/'), theme.type.label, colors.foregroundMuted, maxLines = 1)
     }
   }
@@ -241,7 +290,7 @@ private suspend fun AwaitPointerEventScope.awaitTap(down: PointerInputChange, wi
 }
 
 @Composable
-private fun listPadding(): PaddingValues = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + Fast.space.gutter)
+private fun listPadding(): PaddingValues = PaddingValues(start = 10.dp, end = 10.dp, top = 14.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + Fast.space.gutter)
 
 /** A one-line field with room for [trailing] at its end, or a way to clear it. */
 @Composable
@@ -254,6 +303,7 @@ internal fun LineField(
   action: ImeAction = ImeAction.Search,
   takesFocus: Boolean = false,
   onDone: (() -> Unit)? = null,
+  glass: Boolean = false,
   trailing: (@Composable () -> Unit)? = null,
 ) {
   val theme = Fast.theme
@@ -266,7 +316,7 @@ internal fun LineField(
       .fillMaxWidth()
       .background(colors.composerSurface, theme.radius.fieldShape)
       .border(theme.size.hairline, colors.composerBorder, theme.radius.fieldShape)
-      .heightIn(min = theme.size.touch)
+      .heightIn(min = 46.dp)
       .padding(start = theme.space.unit * 3),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),

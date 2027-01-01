@@ -20,7 +20,7 @@ internal val Involvement.title get() = if (this == Involvement.Authored) "Create
 private enum class Picker { Labels, Assignee }
 
 @Composable
-internal fun IssueFiltersSheet(filter: IssueFilter, pages: List<IssuePage>, apply: (IssueFilter) -> Unit, close: () -> Unit) {
+internal fun IssueFiltersSheet(filter: IssueFilter, pages: List<IssuePage>, apply: (IssueFilter) -> Unit, close: () -> Unit, scope: @Composable () -> Unit = {}) {
   var draft by remember { mutableStateOf(filter) }
   var picker by remember { mutableStateOf<Picker?>(null) }
   fun cancel() {
@@ -38,6 +38,7 @@ internal fun IssueFiltersSheet(filter: IssueFilter, pages: List<IssuePage>, appl
         FilterPicker(field, draft, pages, { draft = it }, { picker = null })
       } else {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+          scope()
           Txt("Involvement", Fast.type.footnoteMedium, Fast.colors.foregroundMuted)
           Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Involvement.entries.forEach { value ->

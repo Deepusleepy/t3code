@@ -27,7 +27,10 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.changes.*
-import dev.deepu.fast.core.files.SourceColors
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.design.FastPressFeedback as Press
+import dev.deepu.fast.app.design.fastClickable
 import kotlinx.coroutines.launch
 
 internal class Selection(val entry: Entry, val patch: Patch, val hunk: Hunk, val side: Side, val lines: Selected.Lines) {
@@ -55,21 +58,22 @@ internal fun CodeLine(painter: SourcePainter, entry: Entry, patch: Patch, hunk: 
   val selected = chosen?.side == side && number in chosen.range
   val fill = when {
     selected -> colors.selection
-    line.old == null -> colors.statusEmerald.copy(alpha = 0.14f)
-    line.new == null -> colors.statusRose.copy(alpha = 0.14f)
+    line.old == null -> colors.statusEmerald.copy(alpha = 0.09f)
+    line.new == null -> colors.statusRose.copy(alpha = 0.09f)
     else -> Color.Transparent
   }
   val density = LocalDensity.current
   val sign = if (line.old == null) "+" else if (line.new == null) "−" else " "
-  Row(Modifier.fillMaxWidth().background(fill).heightIn(min = Fast.size.touch * 0.75f), verticalAlignment = Alignment.CenterVertically) {
+  Row(Modifier.fillMaxWidth().background(fill).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
     for (column in Side.entries) {
       val at = line.number(column)
-      val modifier = if (at == null) Modifier else Modifier.tap { choose(column, at) }.semantics { contentDescription = "$column line $at" }
-      Box(modifier.widthIn(min = Fast.size.touch).heightIn(min = Fast.size.touch * 0.75f), contentAlignment = Alignment.Center) {
-        Txt(at?.toString().orEmpty(), Fast.type.labelTnum, colors.foregroundMuted)
+      if (at == null) continue
+      val modifier = Modifier.fastClickable(Press.Row) { choose(column, at) }.semantics { contentDescription = "$column line $at" }
+      Box(modifier.widthIn(min = if (line.old != null && line.new != null) 25.dp else 40.dp).heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+        Txt(at.toString(), Fast.type.captionMono.copy(letterSpacing = 0.sp), colors.foregroundMuted)
       }
     }
-    Txt(sign, Fast.type.captionMono, colors.foregroundMuted, Modifier.padding(end = Fast.space.unit))
+    Txt(sign, Fast.type.captionMono.copy(letterSpacing = 0.sp), if (line.old == null) colors.statusDone else colors.statusRose, Modifier.padding(end = Fast.space.unit))
     var width by remember { mutableIntStateOf(0) }
     val scroll = rememberScrollableState { delta ->
       val before = entry.offset
@@ -77,8 +81,8 @@ internal fun CodeLine(painter: SourcePainter, entry: Entry, patch: Patch, hunk: 
       before - entry.offset
     }
     Box(
-      Modifier.weight(1f).height(maxOf(Fast.size.touch * 0.75f, with(density) { painter.rowHeight.toDp() })).clipToBounds()
-        .onSizeChanged { width = it.width }.scrollable(scroll, Orientation.Horizontal).tap { choose(side, number) }
+      Modifier.weight(1f).height(maxOf(44.dp, with(density) { painter.rowHeight.toDp() })).clipToBounds()
+        .onSizeChanged { width = it.width }.scrollable(scroll, Orientation.Horizontal).fastClickable(Press.Row) { choose(side, number) }
         .semantics { contentDescription = "$side $number $sign ${patch.source.lines(line.index, line.index)}" }
         .drawBehind {
           val offset = entry.offset
@@ -87,7 +91,7 @@ internal fun CodeLine(painter: SourcePainter, entry: Entry, patch: Patch, hunk: 
             canvas.save()
             canvas.translate(-offset, 0f)
             painter.row(canvas, patch.rows, line.index, (size.height - painter.rowHeight) / 2, (offset / painter.cell).toInt(),
-              ((offset + size.width) / painter.cell).toInt() + 1, SourceColors.NONE)
+              ((offset + size.width) / painter.cell).toInt() + 1, entry.colors)
             canvas.restore()
           }
         },

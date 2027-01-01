@@ -215,6 +215,7 @@ class FilesFlowTest {
   @Test
   fun aSearchedFileCanBeSearchedInsideCopiedByWordAndLeftOneStepAtATime() {
     openFiles()
+    compose.onNode(hasContentDescription("Search files")).performClick()
     compose.onNode(hasSetTextAction()).performTextInput("schema")
     waitFor("schema.ts")
     tap("schema.ts")

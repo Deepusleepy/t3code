@@ -122,7 +122,7 @@ class ScheduleScreensTest {
       val store = remember { WorkflowRunsStore(scope, source, Dispatchers.Main.immediate) }
       FastThemeProvider(dark.value) { WorkflowRunsScreen(store) }
     }
-    compose.onNodeWithText("Needs you").assertIsSelected()
+    compose.onNode(hasText("Needs you") and isSelectable()).assertIsSelected()
     compose.onNodeWithText("Check the build").assertDoesNotExist()
     compose.onNodeWithContentDescription("Filter workflows").performClick()
     compose.onNodeWithText("All kinds · 2").assertIsDisplayed()
@@ -130,7 +130,7 @@ class ScheduleScreensTest {
     compose.onNodeWithText("Review release notes").assertDoesNotExist()
     compose.onNodeWithContentDescription("Filter workflows, 1 active").performClick()
     click("Reset filters")
-    click("Running")
+    compose.onNode(hasText("Running") and isSelectable()).performClick()
     compose.onNodeWithText("Check the build").assertIsDisplayed()
     compose.onNodeWithText("Sort new issues").assertDoesNotExist()
     click("All")

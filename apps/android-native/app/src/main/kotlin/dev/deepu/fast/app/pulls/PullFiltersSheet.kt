@@ -16,7 +16,7 @@ import dev.deepu.fast.core.pulls.*
 import org.json.JSONObject
 
 @Composable
-internal fun PullFiltersSheet(search: PullSearch, close: () -> Unit, apply: (PullFilters) -> Unit) {
+internal fun PullFiltersSheet(search: PullSearch, close: () -> Unit, scopes: @Composable () -> Unit = {}, apply: (PullFilters) -> Unit) {
   var filters by remember { mutableStateOf(search.filters) }
   val uri = LocalUriHandler.current
   var failed by remember { mutableStateOf(false) }
@@ -47,6 +47,7 @@ internal fun PullFiltersSheet(search: PullSearch, close: () -> Unit, apply: (Pul
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
       Txt("Filter pull requests", Fast.type.titleBold, Fast.colors.foreground)
+      scopes()
       Heading("Involvement")
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PullInvolvement.entries.forEach { option ->
