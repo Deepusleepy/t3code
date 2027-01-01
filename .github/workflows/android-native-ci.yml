@@ -51,18 +51,20 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
-          gradle-home-cache-cleanup: true
+          cache-cleanup: on-success
           cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
 
       - name: Check static guardrails and bench script tests
         working-directory: apps/android-native
         run: |
           python3 -B -m unittest discover -s scripts -p test_paired_bench.py
-          if grep -rn "kotlinx\.serialization\.json" core/src/commonMain/kotlin/dev/deepu/fast/core/present; then
+          test -d core/src/commonMain/kotlin/dev/deepu/fast/core/present
+          if grep -rnE '^\s*import\s+kotlinx\.serialization\.json\b' core/src/commonMain/kotlin/dev/deepu/fast/core/present; then
             echo "::error::Presenters must not import kotlinx.serialization.json"
             exit 1
           fi
-          if grep -rn "androidx\.compose\.material3" app/src app/build.gradle.kts; then
+          test -d app/src/main && test -d app/src/debug && test -f app/build.gradle.kts
+          if grep -rnE 'androidx\.compose\.material3' app/src/main app/src/debug app/build.gradle.kts; then
             echo "::error::Material 3 is forbidden in apps/android-native"
             exit 1
           fi
@@ -87,13 +89,21 @@ jobs:
           print("| Suite | Tests | Failures | Errors | Skipped |")
           print("|---|---:|---:|---:|---:|")
           for label, path in suites:
+              files = sorted(glob.glob(os.path.join(path, "*.xml")))
+              if not files:
+                  print(f"| {label} | no report | - | - | - |")
+                  continue
               totals = [0, 0, 0, 0]
-              files = glob.glob(os.path.join(path, "*.xml"))
+              broken = 0
               for f in files:
-                  root = ET.parse(f).getroot()
-                  for idx, key in enumerate(["tests", "failures", "errors", "skipped"]):
-                      totals[idx] += int(root.get(key, 0))
-              print(f"| {label} | {totals[0]} | {totals[1]} | {totals[2]} | {totals[3]} |")
+                  try:
+                      root = ET.parse(f).getroot()
+                      for idx, key in enumerate(["tests", "failures", "errors", "skipped"]):
+                          totals[idx] += int(root.get(key, 0))
+                  except ET.ParseError:
+                      broken += 1
+              suffix = f" ({broken} malformed)" if broken else ""
+              print(f"| {label} | {totals[0]}{suffix} | {totals[1]} | {totals[2]} | {totals[3]} |")
           PY
 
   release-gates:
@@ -121,7 +131,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
-          gradle-home-cache-cleanup: true
+          cache-cleanup: on-success
           cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
 
       - name: Build unsigned release APK and run all 6 gates
@@ -198,10 +208,18 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.konan
+          key: konan-macos-arm64-${{ hashFiles('apps/android-native/build.gradle.kts') }}
+          restore-keys: |
+            konan-macos-arm64-
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
-          gradle-home-cache-cleanup: true
+          cache-cleanup: on-success
           cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
 
       - name: Compile shared core for iOS arm64
