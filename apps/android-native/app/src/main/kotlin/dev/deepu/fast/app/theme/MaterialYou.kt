@@ -10,9 +10,9 @@ import androidx.compose.ui.graphics.luminance
 
 enum class ThemeMode { System, Light, Dark }
 enum class ThemePalette(val label: String) {
-  Default("Default"),
+  Default("T3 Code"),
   MaterialYou("Material You"),
-  Neutral("Neutral"),
+  Neutral("T3 Chat"),
   Ocean("Ocean Blue"),
   Grove("Emerald"),
   Ember("Amber"),
@@ -24,7 +24,16 @@ internal fun FastColors.withPalette(palette: ThemePalette, context: Context): Fa
   val accent = when (palette) {
     ThemePalette.Default -> return this
     ThemePalette.MaterialYou -> return materialYou(context::getColor)
-    ThemePalette.Neutral -> if (isDark) Color(0xFFD4D4D8) else Color(0xFF3F3F46)
+    ThemePalette.Neutral -> {
+      val canvas = if (isDark) Color(0xFF211522) else Color(0xFFFBF3FA)
+      val panel = if (isDark) Color(0xFF302030) else Color(0xFFFFFBFE)
+      val rose = if (isDark) Color(0xFFFF90C9) else Color(0xFFB7377A)
+      return copy(
+        screen = canvas, groupedBackground = canvas, composerPanel = canvas,
+        card = panel, groupedCard = panel, composerSurface = panel, control = panel,
+        foregroundTertiary = foregroundMuted,
+      ).accented(rose, if (isDark) canvas else Color.White)
+    }
     ThemePalette.Grove -> if (isDark) Color(0xFF68DCAB) else Color(0xFF006B49)
     ThemePalette.Ocean -> if (isDark) Color(0xFF72D4EF) else Color(0xFF00647E)
     ThemePalette.Ember -> if (isDark) Color(0xFFFFC45B) else Color(0xFF8F5000)

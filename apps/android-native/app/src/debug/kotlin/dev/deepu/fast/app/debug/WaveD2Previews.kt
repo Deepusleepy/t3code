@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.debug
 
+import dev.deepu.fast.app.theme.AppearanceState
+import dev.deepu.fast.app.theme.Personalization
+import dev.deepu.fast.app.theme.NavigationOrder
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment

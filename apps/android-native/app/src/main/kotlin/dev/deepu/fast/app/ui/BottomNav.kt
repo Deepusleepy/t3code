@@ -175,9 +175,7 @@ internal fun FloatingDock(
           val inbox = remember(badge) { NavTab("Inbox", Glyphs.Inbox, badge, FilledInbox) { currentSelect(RootTab.Inbox) } }
           DockTab(inbox, tab == RootTab.Inbox, Modifier.size(circle).floatingControl())
         }
-        val selected = if (tab == RootTab.Inbox) -1 else if (tabs.size > destinations.size && tab != RootTab.Chats) {
-          if (tab == RootTab.Settings) tabs.lastIndex else 1
-        } else destinations.indexOfFirst { it.id == tab.key }
+        val selected = if (tab == RootTab.Settings) tabs.lastIndex else destinations.indexOfFirst { it.id == tab.key }
         BottomNav(tabs, selected, G.capsulePadding, Modifier.weight(1f), height)
         NewThreadButton(quickComposeEnabled, newThread, circle)
       }

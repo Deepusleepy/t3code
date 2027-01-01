@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.cloud
 
+import dev.deepu.fast.app.ui.TerceBrand
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.deepu.fast.app.ui.IconButton
@@ -114,6 +115,7 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
           PillButton(ConnectWords.retry, ButtonTone.Secondary, controller::restore, Modifier.fillMaxWidth(), enabled)
         }
         account == null -> {
+          TerceBrand()
           Txt("Sign in to find your computers and approve new hosts. Direct pairings work independently.",
             Fast.type.body, Fast.colors.foregroundMuted)
           PillButton("Sign in", ButtonTone.Primary, controller::editEmail, Modifier.fillMaxWidth(), enabled)

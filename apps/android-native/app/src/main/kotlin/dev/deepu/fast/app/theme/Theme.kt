@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.R
-import dev.deepu.fast.app.settings.AppearanceState
 import dev.deepu.fast.core.markdown.CodeToken
 
 @Immutable

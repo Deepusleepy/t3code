@@ -4,7 +4,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import dev.deepu.fast.app.settings.ChatOption
+import dev.deepu.fast.app.theme.ChatOption
 import dev.deepu.fast.app.theme.DevicePreferences
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalView
@@ -65,7 +65,6 @@ import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
@@ -204,7 +203,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 private fun ThreadHandle.modelSlice(same: (ThreadModel, ThreadModel) -> Boolean) = key(this) {
-  remember(this, same) { model.distinctUntilChanged(same) }.collectAsState(model.value)
+  remember(this, same) { model.distinctUntilChanged(same) }.collectAsStateWithLifecycle(model.value)
 }
 
 @Composable
@@ -222,6 +221,7 @@ fun ThreadScreen(
   onAnchorConsumed: () -> Unit = {},
   onClear: (() -> Unit)? = null,
   promptSource: PromptSuggestionSource? = null,
+  visible: Boolean = true,
   onSideChat: (ThreadRef, String) -> Unit = { ref, question -> core.addToDraft(ref, question); onOpenThread(ref) },
 ) {
   val open = remember(route.id, route.ref) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
@@ -267,7 +267,7 @@ fun ThreadScreen(
   val live = remember(core, handle, model.confirmedSession) { model.confirmedSession?.let { core.conversation(route.ref, it) } }
   val env = route.ref.environmentId
   val facts by remember(core, env) { core.facts.map { it[env] }.distinctUntilChanged() }
-    .collectAsState(core.facts.value[env])
+    .collectAsStateWithLifecycle(core.facts.value[env])
   val supported = facts?.confirmedSession === model.confirmedSession && facts?.abilities?.sideChats == true
   val onSide: (() -> Unit)? = if (model.header.canStartSideChat(live != null, supported)) ({ tool = ThreadTool.Side }) else null
   val speaker = reader(core, route.ref, model.confirmedSession)
@@ -412,7 +412,6 @@ fun ThreadScreen(
         },
       ) {
         fork?.let { ReplyFork(route.ref, it, live, { fork = null }, onOpenThread) }
-        if (location == null) PresentedMark(handle, fronts)
         if (showsRunning) {
           val work by handle.modelSlice { a, b -> a.stop == b.stop && a.running == b.running && a.status == b.status }
           RunningSheet(
@@ -491,9 +490,13 @@ fun ThreadScreen(
             onClose = { details = false; menu = null },
           )
         }
+        if (visible && location == null && reading == null && !details && !mounted && menu == null &&
+          !showsUsage && !showsRunning && tool == null && fork == null && !control.open) {
+          PresentedMark(handle, fronts)
+        }
         if (showsUsage) {
           BackHandler { showsUsage = false }
-          val computers by core.environments.collectAsState()
+          val computers by core.environments.collectAsStateWithLifecycle()
           Column(Modifier.fillMaxSize().background(theme.colors.screen).modalBarrier().navigationBarsPadding()) {
             UsageTab(core, computers.filter { it.id == env }, Modifier.weight(1f))
             FastButton("Back to thread", ButtonTone.Secondary, { showsUsage = false }, Modifier.fillMaxWidth().padding(12.dp))
@@ -618,9 +621,9 @@ private fun authorLine(core: T3Core, here: EnvironmentId, author: MessageAuthor)
     is MessageAuthor.Agent -> {
       val environment = author.environment ?: here
       val ref = author.thread?.let { ThreadRef(environment, it) }
-      val listed by remember(core, ref) { core.threads.map { ref?.let(core::threadTitle) }.distinctUntilChanged() }.collectAsState(ref?.let(core::threadTitle))
+      val listed by remember(core, ref) { core.threads.map { ref?.let(core::threadTitle) }.distinctUntilChanged() }.collectAsStateWithLifecycle(ref?.let(core::threadTitle))
       val paired by remember(core, environment) { core.environments.map { all -> all.any { it.id == environment } }.distinctUntilChanged() }
-        .collectAsState(core.environments.value.any { it.id == environment })
+        .collectAsStateWithLifecycle(core.environments.value.any { it.id == environment })
       AuthorLine(Words.agent(listed?.ifBlank { null } ?: author.title), ref.takeIf { paired })
     }
   }
@@ -712,7 +715,7 @@ private fun BottomPanels(
   val cardStates = rememberPendingCardStates(requests, card, status == ThreadStatus.Current)
   val asking = family.asking
   val inline = rememberInlineApproval(core, handle.ref, asking, wanted = card == null)
-  val answered by core.childAnswers.collectAsState()
+  val answered by core.childAnswers.collectAsStateWithLifecycle()
   val outcomes = answered.filter { it.parent == handle.ref && it.needsSaying && it.operation.id != inline?.card?.operation?.id }
   val maxPanel = (LocalConfiguration.current.screenHeightDp * if (card is QuestionCard) theme.size.questionPanelMaxHeightFraction else theme.size.panelMaxHeightFraction).dp
   Column(
@@ -727,11 +730,11 @@ private fun BottomPanels(
     val boxWidth = Modifier.align(Alignment.CenterHorizontally).widthIn(max = theme.size.readableMaxWidth + theme.space.composerBandH * 2).fillMaxWidth().padding(horizontal = theme.space.composerBandH)
     Box(boxWidth) { RunCapsule(stop, running, waitsForUser = card?.answerable == true, onStop = { handle.act(ThreadAction.Stop(it)) }, onOpen = onShowRunning, Modifier.padding(top = theme.space.composerBandTop)) }
     StopNote(stop, forceStop, boxWidth.padding(top = theme.space.composerBandTop).padding(start = theme.space.unit * 3))
-    val editing by remember(handle) { handle.editing.map { it?.withoutWords() }.distinctUntilChanged() }.collectAsState(handle.editing.value?.withoutWords())
+    val editing by remember(handle) { handle.editing.map { it?.withoutWords() }.distinctUntilChanged() }.collectAsStateWithLifecycle(handle.editing.value?.withoutWords())
     val focus = remember { FocusRequester() }
     var focusNow by remember { mutableStateOf<RunId?>(null) }
     val queued = queue.messages.isNotEmpty() || queue.resume != null
-    val returned by handle.returnedAnswers.collectAsState()
+    val returned by handle.returnedAnswers.collectAsStateWithLifecycle()
     var submitted by remember(handle) { mutableStateOf<OperationId?>(null) }
     LaunchedEffect(submitted, returned) {
       val id = submitted ?: return@LaunchedEffect
@@ -839,9 +842,9 @@ private fun BottomPanels(
         }
       }
     }
-    val images by handle.images.collectAsState()
+    val images by handle.images.collectAsStateWithLifecycle()
     val pick = rememberAttachmentPicker(core, handle.ref.environmentId, images.room, handle::attach)
-    val followUp by core.followUp.collectAsState()
+    val followUp by core.followUp.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var redirecting by remember(handle) { mutableStateOf(false) }
     val approval = card as? ApprovalCard
@@ -865,7 +868,7 @@ private fun BottomPanels(
       composer = composer,
       offer = composer.offerFor(followUp),
       suggestions = suggestions.takeIf { status == ThreadStatus.Current && card == null && stop == null && !queued },
-      draftEmpty = { field.text.isEmpty() && handle.images.value == HeldImages.NONE && handle.editing.value == null },
+      draftEmpty = { !pick.preparing && field.text.isEmpty() && handle.images.value == HeldImages.NONE && handle.editing.value == null },
       sendSuggestion = { text ->
         val sent = handle.send(text, composer, offer = SendOffer.Send, keepsDraft = true)
         if (sent != null) transcript.followNextAppend()
@@ -874,7 +877,8 @@ private fun BottomPanels(
       redirecting = redirecting,
       approvalKey = approval?.key,
       feedback = composer.offer == SendOffer.Redirect && approval?.takesFeedback == true,
-      onSend = { offer ->
+      onSend = send@{ offer ->
+        if (pick.preparing || handle.images.value.preparing > 0 || handle.images.value.images != images.images) return@send
         val text = field.text.toString()
         val question = composer.answers
         if (offer == SendOffer.Answer && question != null) {
@@ -912,8 +916,8 @@ private fun BottomPanels(
       },
       modelName = modelName,
       liveModel = control,
-      images = images,
-      onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
+      images = if (pick.preparing && images.preparing == 0) images.copy(preparing = 1) else images,
+      onAttach = pick.open.takeIf { attachments && composer.offer != SendOffer.Unavailable },
       onRemoveImage = handle::detach,
       onRetryImages = handle::retryImages,
       takesImages = attachments,
@@ -1028,7 +1032,7 @@ private fun rememberApprovingChild(asking: List<AskingChild>): AskingChild? {
 @Composable
 private fun childApproval(core: T3Core, parent: ThreadRef, child: AskingChild): InlineApproval? {
   val requests = remember(core) { LeasedRequests(core.childRequests(parent, child)) }.requests ?: return null
-  val model by remember(requests) { requests.model.distinctUntilChanged { a, b -> a.requests === b.requests && a.status == b.status } }.collectAsState(requests.model.value)
+  val model by remember(requests) { requests.model.distinctUntilChanged { a, b -> a.requests === b.requests && a.status == b.status } }.collectAsStateWithLifecycle(requests.model.value)
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val card = model.requests.filterIsInstance<ApprovalCard>().shown(selected?.let(::RuntimeRequestId)) as ApprovalCard?
   SideEffect { if (card != null && card.answerable) selected = card.request.value }

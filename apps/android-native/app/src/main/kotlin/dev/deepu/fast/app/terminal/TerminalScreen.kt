@@ -22,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -244,7 +243,7 @@ private fun TerminalView(
   onSelect: (TerminalKey) -> Unit,
   onReconnect: (Boolean) -> Unit,
 ) {
-  val frame = session?.state?.collectAsState()
+  val frame = session?.state?.collectAsStateWithLifecycle()
   val summary by remember(frame) { derivedStateOf { frame?.value?.summary } }
   val connected by remember(frame) { derivedStateOf { frame?.value?.connected == true } }
   val error by remember(frame) { derivedStateOf { frame?.value?.error } }

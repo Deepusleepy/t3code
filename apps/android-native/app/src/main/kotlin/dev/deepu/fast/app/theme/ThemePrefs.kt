@@ -7,7 +7,6 @@ import android.os.Build
 import androidx.compose.runtime.compositionLocalOf
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.labs.ExperimentalPrefs
-import dev.deepu.fast.app.settings.AppearancePrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers

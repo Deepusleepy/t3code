@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.pair
 
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import dev.deepu.fast.app.ui.TerceBrand
 import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.compose.ui.platform.LocalView
@@ -80,7 +83,7 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
     return
   }
   val theme = Fast.theme
-  SettingsPage(if (onConnect == null) "Pair a host" else "Connect a computer", onBack) {
+  SettingsPage(if (onConnect == null) "Pair a host" else null, onBack) {
     Box(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       contentAlignment = Alignment.TopCenter,
@@ -89,6 +92,10 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
         Modifier.verticalScroll(rememberScrollState()).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
       ) {
+        if (onConnect != null) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          TerceBrand()
+          Txt("Connect a computer", theme.type.headlineBold, theme.colors.foreground, Modifier.semantics { heading() })
+        }
         Form(pairings, environments, routesOf, scans)
         if (pairings.attempt == null && pairings.confirmation == null) {
           val manual = scans && pairings.source == null && !pairings.typing && !pairings.unreachable && pairings.error == null

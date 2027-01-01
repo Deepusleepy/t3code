@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.files
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
@@ -52,7 +56,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private sealed interface Preview {
-  class Page(val bitmap: Bitmap, val count: Int) : Preview
   class Table(val table: DelimitedTable) : Preview
   class Raw(val content: FileContent.Text) : Preview
   class Zip(val archive: Archive) : Preview
@@ -72,18 +75,76 @@ internal fun readRawPreview(file: File): FileContent.Text = RandomAccessFile(fil
   FileContent.Text(SourceText(chars.toString().removePrefix("\uFEFF")), length, partial, outside = false)
 }
 
-private fun renderPage(file: File, number: Int): Preview.Page {
-  ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-    PdfRenderer(descriptor).use { renderer ->
-      renderer.openPage(number).use { page ->
-        require(page.width > 0 && page.height > 0)
-        val scale = 1600.0 / maxOf(page.width, page.height)
-        val width = (page.width * scale).toInt().coerceIn(1, 1600)
-        val height = (page.height * scale).toInt().coerceIn(1, 1600)
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(Color.WHITE)
-        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-        return Preview.Page(bitmap, renderer.pageCount)
+private class PdfPage(val bitmap: Bitmap, val count: Int)
+
+private fun openPdf(file: File): PdfRenderer {
+  val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+  return try {
+    PdfRenderer(descriptor)
+  } catch (failure: Throwable) {
+    descriptor.close()
+    throw failure
+  }
+}
+
+private fun PdfRenderer.renderPage(number: Int): PdfPage = openPage(number).use { page ->
+  require(page.width > 0 && page.height > 0)
+  val scale = 1600.0 / maxOf(page.width, page.height)
+  val width = (page.width * scale).toInt().coerceIn(1, 1600)
+  val height = (page.height * scale).toInt().coerceIn(1, 1600)
+  val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+  try {
+    bitmap.eraseColor(Color.WHITE)
+    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+    PdfPage(bitmap, pageCount)
+  } catch (failure: Throwable) {
+    bitmap.recycle()
+    throw failure
+  }
+}
+
+@Composable
+private fun PdfPreview(file: File, number: Int, change: (Int) -> Unit) = key(file) {
+  val renderer = remember { lazy { openPdf(file) } }
+  val scope = rememberCoroutineScope()
+  DisposableEffect(Unit) {
+    onDispose {
+      scope.coroutineContext.job.invokeOnCompletion {
+        if (renderer.isInitialized()) renderer.value.close()
+      }
+    }
+  }
+  var shown by remember(number) { mutableStateOf<PdfPage?>(null) }
+  var failed by remember(number) { mutableStateOf(false) }
+  DisposableEffect(number) {
+    val render = scope.launch {
+      var pending: PdfPage? = null
+      try {
+        withContext(Dispatchers.IO) { pending = renderer.value.renderPage(number) }
+        shown = pending
+        pending = null
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        failed = true
+      } finally {
+        pending?.bitmap?.recycle()
+      }
+    }
+    onDispose {
+      render.cancel()
+      shown?.bitmap?.recycle()
+    }
+  }
+  when (val preview = shown) {
+    null -> Notice(if (failed) "Preview unavailable. Open this file in another app or save a copy." else "Loading…")
+    else -> Column(Modifier.fillMaxSize()) {
+      val bitmap = remember(preview.bitmap) { preview.bitmap.asImageBitmap() }
+      Image(bitmap, "Page ${number + 1}", Modifier.weight(1f).fillMaxWidth())
+      Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+        Action("Previous", number > 0) { change(number - 1) }
+        Txt("${number + 1} / ${preview.count}", Fast.type.labelTnum, Fast.colors.foreground)
+        Action("Next", number + 1 < preview.count) { change(number + 1) }
       }
     }
   }
@@ -105,14 +166,13 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
     var raw by rememberSaveable(file, name, mime) { mutableStateOf(false) }
     if (delimiter != null) TableModeBar(!raw) { raw = !raw }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-      key(file, name, page, mime, raw) {
+      if (pdf) PdfPreview(file, page) { page = it } else key(file, name, mime, raw) {
         var shown by remember { mutableStateOf<Preview?>(null) }
         LaunchedEffect(Unit) {
           withFrameNanos { }
           try {
             shown = withContext(Dispatchers.IO) {
               when {
-                pdf -> renderPage(file, page)
                 zip -> Preview.Zip(readArchive(file))
                 raw -> Preview.Raw(readRawPreview(file))
                 delimiter != null -> Preview.Table(file.bufferedReader().use { readDelimited(delimiter, it::read) })
@@ -132,15 +192,6 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
           is Preview.Raw -> Column(Modifier.fillMaxSize()) { RawDocument(preview.content, name) }
           is Preview.Table -> TablePreview(preview.table)
           is Preview.Zip -> ArchivePreview(preview.archive)
-          is Preview.Page -> Column(Modifier.fillMaxSize()) {
-            val bitmap = remember(preview.bitmap) { preview.bitmap.asImageBitmap() }
-            Image(bitmap, "Page ${page + 1}", Modifier.weight(1f).fillMaxWidth())
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-              Action("Previous", page > 0) { page-- }
-              Txt("${page + 1} / ${preview.count}", Fast.type.labelTnum, Fast.colors.foreground)
-              Action("Next", page + 1 < preview.count) { page++ }
-            }
-          }
         }
       }
     }

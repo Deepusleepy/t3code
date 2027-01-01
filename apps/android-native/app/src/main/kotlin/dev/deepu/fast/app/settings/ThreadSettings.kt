@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.theme.Personalization
+import dev.deepu.fast.app.theme.ChatOption
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope

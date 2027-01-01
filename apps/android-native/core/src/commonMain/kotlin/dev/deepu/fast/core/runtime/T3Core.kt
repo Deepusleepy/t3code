@@ -166,6 +166,8 @@ interface T3Core {
    */
   fun thread(ref: ThreadRef): ThreadHandle
 
+  fun threadConfirmed(ref: ThreadRef): Flow<Boolean>
+
   /** Answers given on a parent's screen, each until it is settled or the user dismisses it. They outlive the screen, the card and the child. */
   val childAnswers: StateFlow<List<ChildAnswer>>
 

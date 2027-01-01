@@ -307,6 +307,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
     else -> if (images.any { it.isDocument && it.sizeBytes > max }) "This host accepts files up to ${byteWords(max)}. Remove larger files or pick another host." else null
   }
   val pick = model.host?.let { rememberAttachmentPicker(core, it, room, handle::attach) }
+  val preparing = pick?.preparing == true || model.preparing > 0
   val shape = theme.radius.fieldShape
   val holds by remember(field, images) { derivedStateOf { field.text.isNotBlank() || images.isNotEmpty() } }
   var givingUp by remember(model.phase) { mutableStateOf(false) }
@@ -361,16 +362,19 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
       else -> null
     }
     DraftCapsule(field, focus, enabled, full, driver, modes, label, onPicker, { options = true }, dictate,
-      action, enabled && fileProblem == null && (model.canQueue || model.blockers.all {
+      action, enabled && !preparing && fileProblem == null && (model.canQueue || model.blockers.all {
         it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading
       })) {
-      if (model.canQueue) enqueue() else handle.start(model, field.text.toString())
+      val latest = handle.model.value
+      if (pick?.preparing != true && latest.preparing == 0 && latest.images == images) {
+        if (model.canQueue) enqueue() else handle.start(model, field.text.toString())
+      }
     }
     if (options) FastSheet(true, { options = false }) {
       Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        if (pick != null) SectionRow("Attach", leading = { Icon(Glyphs.Plus, colors.foreground, 19.dp) }, onClick = {
+        if (pick?.open != null) SectionRow("Attach", leading = { Icon(Glyphs.Plus, colors.foreground, 19.dp) }, onClick = {
           options = false
-          pick()
+          pick.open()
         })
         SectionRow("Model and access", value = PickerWords.access(model.runtime), onClick = { options = false; onPicker() })
         if (model.canPlan || model.plan) SectionRow("Plan first", value = if (model.plan) "On" else "Off", onClick = {

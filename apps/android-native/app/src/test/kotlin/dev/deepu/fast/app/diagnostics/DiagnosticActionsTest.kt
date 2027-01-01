@@ -6,7 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.AppRig
-import dev.deepu.fast.app.settings.AppearanceState
+import dev.deepu.fast.app.theme.AppearanceState
 import dev.deepu.fast.app.settings.SettingsScreen
 import dev.deepu.fast.app.theme.ThemeMode
 import dev.deepu.fast.core.fakehost.FakeWorld

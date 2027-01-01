@@ -131,7 +131,7 @@ private fun MenuOption(
   val type = Fast.type
   val style = type.inboxAction.copy(lineHeight = type.meta.lineHeight, fontWeight = if (highlight) type.medium else type.regular)
   Row(
-    Modifier.fillMaxWidth().heightIn(min = G.toolRowHeight).clipMenu(optionShape)
+    Modifier.fillMaxWidth().heightIn(min = Fast.size.touch).clipMenu(optionShape)
       .then(if (highlight) Modifier.background(colors.choice) else Modifier)
       .then(if (enabled) Modifier else Modifier.alpha(Fast.motion.disabledAlpha))
       .semantics { selected = checked }

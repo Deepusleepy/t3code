@@ -295,6 +295,9 @@ class PullsScreenTest {
     }
     rig.waitFor("Loading overview…")
     compose.onNodeWithContentDescription("Back").performClick()
+    rig.waitFor("Improve search results")
+    assertEquals(1, rig.host.requestsFor(list).size)
+    refresh()
     rig.waitFor("New on return")
     assertEquals(2, rig.host.requestsFor(list).size)
   }

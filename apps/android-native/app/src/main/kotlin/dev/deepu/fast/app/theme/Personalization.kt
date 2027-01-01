@@ -1,10 +1,8 @@
-package dev.deepu.fast.app.settings
+package dev.deepu.fast.app.theme
 
 import android.content.Context
 import dev.deepu.fast.app.palette.TabDestination
 import dev.deepu.fast.app.palette.TabLayout
-import dev.deepu.fast.app.theme.DevicePrefs
-import dev.deepu.fast.app.theme.defaultOn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 

@@ -57,7 +57,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -268,7 +267,7 @@ internal fun HomeScreen(
     }
   }
   val drafts = core.unsent.valueWhile(shown)
-  val personalization by DevicePreferences.get(LocalContext.current).appearance.personalization.state.collectAsStateWithLifecycle()
+  val personalization = if (prefs.loaded) DevicePreferences.get(LocalContext.current).appearance.personalization.state.collectAsStateWithLifecycle().value else null
   val preparing = queue.preparing.toMap()
   val notStarted = remember(drafts, preparing, computer, options.disabledEnvironmentIds, search.projectKey, queue.loaded) {
     if (search.projectKey != null || !queue.loaded) return@remember emptyList()
@@ -278,8 +277,10 @@ internal fun HomeScreen(
   var menu by remember { mutableStateOf<OpenMenu?>(null) }
   if (!shown) menu = null
   val openMenu: (ThreadRef) -> Unit = remember(core) { { ref -> menu = OpenMenu(ref, core.choices(ref), MenuStep.Choose) } }
-  val swipes = remember(core, shownThreads, personalization.fullSwipe, personalization.secondSwipe) {
-    RowSwipes(core, shownThreads, personalization.fullSwipe, personalization.secondSwipe) { ref, choices, step -> menu = OpenMenu(ref, choices, step) }
+  val firstSwipe = personalization?.fullSwipe ?: "Settle"
+  val secondSwipe = personalization?.secondSwipe ?: "Snooze"
+  val swipes = remember(core, shownThreads, firstSwipe, secondSwipe) {
+    RowSwipes(core, shownThreads, firstSwipe, secondSwipe) { ref, choices, step -> menu = OpenMenu(ref, choices, step) }
   }
   val act: (ThreadRef, ThreadCommand) -> Boolean =
     remember(core) {
@@ -604,7 +605,7 @@ internal fun HomeScreen(
 @Composable
 internal fun <T> StateFlow<T>.valueWhile(shown: Boolean): T {
   val seen = remember(this) { Seen(value) }
-  if (shown) seen.value = collectAsState().value
+  if (shown) seen.value = collectAsStateWithLifecycle().value
   return seen.value
 }
 

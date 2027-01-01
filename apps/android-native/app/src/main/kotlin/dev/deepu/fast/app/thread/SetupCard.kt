@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -84,7 +83,7 @@ private fun Retry(core: T3Core, ref: ThreadRef, setup: SetupModel) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val actions by core.actions.collectAsState()
+  val actions by core.actions.collectAsStateWithLifecycle()
   val asked = actions.retrySetup(ref, setup.run)
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
     Txt(asked?.let(ActionWords::line) ?: "Your message is kept. Retry sets up the workspace again and starts it.", type.label, colors.foregroundMuted, Modifier.weight(1f), maxLines = 3)

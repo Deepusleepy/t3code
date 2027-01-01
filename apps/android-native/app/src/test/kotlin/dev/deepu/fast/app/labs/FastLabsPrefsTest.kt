@@ -1,6 +1,6 @@
 package dev.deepu.fast.app.labs
 
-import dev.deepu.fast.app.settings.AppearancePrefs
+import dev.deepu.fast.app.theme.AppearancePrefs
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences

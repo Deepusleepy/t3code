@@ -55,6 +55,7 @@ fun rememberCameraCapture(
   room: Int,
   limits: AttachmentLimits?,
   onResult: () -> Unit = {},
+  onConsumed: () -> Unit = {},
   onPicked: (List<ImageSource>) -> Deferred<Intake>,
 ): (() -> Unit)? {
   val app = LocalContext.current.applicationContext as Application
@@ -76,6 +77,7 @@ fun rememberCameraCapture(
     val file = pending?.let(::File) ?: return@LaunchedEffect
     captured = false
     pending = null
+    onConsumed()
     try {
       if (room > 0 && limits.images) {
         val intake = onPicked(listOf(ImageSource {

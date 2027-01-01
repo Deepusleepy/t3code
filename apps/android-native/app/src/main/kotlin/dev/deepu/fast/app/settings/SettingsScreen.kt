@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.ui.TerceBrand
+import dev.deepu.fast.app.theme.TextSize
 import dev.deepu.fast.app.palette.TabLayoutPrefs
 import dev.deepu.fast.app.palette.rememberTabLayoutPrefs
 import android.Manifest
@@ -139,7 +141,7 @@ internal fun SettingsScreen(
           Setting.Computers -> Computers(core, environments, onOpenHost, onPair)
           Setting.Notifications -> if (notifications != null) NotificationSettings(notifications)
           Setting.Voice -> SpeechPreferences(core)
-          Setting.General -> AndroidPreferences("Language", Settings.ACTION_LOCALE_SETTINGS, "Fast is available in English.")
+          Setting.General -> AndroidPreferences("Language", Settings.ACTION_LOCALE_SETTINGS, "Terce Code is available in English.")
           Setting.Keyboard -> AndroidPreferences("Manage keyboards", Settings.ACTION_INPUT_METHOD_SETTINGS, "Choose which keyboards you can use on this phone.")
           Setting.Widgets -> Widgets()
           Setting.Source -> SettingsGroupCard(inset) {
@@ -152,15 +154,15 @@ internal fun SettingsScreen(
             SettingRow("Workflow runs", onClick = admin(AdminPage.Workflows))
           }
           Setting.Diffs -> {
-            SettingsCard(inset, header = "Text size", footer = "This changes text size throughout Fast.") {
+            SettingsCard(inset, header = "Text size", footer = "This changes text size throughout Terce Code.") {
               ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) { size ->
                 preferences.update { it.copy(textSize = size) }
               }
             }
           }
           Setting.About -> {
-            SettingsCard(inset, header = "Fast") {
-              SettingRow("Version", value = appVersion())
+            SettingsGroupCard(inset) {
+              TerceBrand(appVersion(), Modifier.padding(14.dp))
               SettingDivider()
               SettingRow("Open source licenses", onClick = onLicenses)
             }

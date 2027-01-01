@@ -1,5 +1,6 @@
 package dev.deepu.fast.app
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.ThemePalette
 import dev.deepu.fast.app.thread.DraftTargets
 import dev.deepu.fast.app.thread.LocalDraftTargets
@@ -61,7 +62,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
@@ -131,7 +131,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -140,27 +141,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @Composable
 internal fun olderThreadConfirmed(core: T3Core, workspace: Workspace): Boolean {
-  val confirmed by produceState(false, core, workspace) {
-    val shell = core.shell(workspace.environment) ?: return@produceState
-    shell.map { view ->
+  val confirmation = remember(core, workspace) {
+    core.shell(workspace.environment)?.map { view ->
       val state = view.state
       view.confirmedSession != null && state?.olderSettled != null && workspace.thread.value !in state.threads
-    }.distinctUntilChanged().collectLatest { older ->
-      if (!older) {
-        value = false
-        return@collectLatest
-      }
-      val handle = core.thread(ThreadRef(workspace.environment, workspace.thread))
-      try {
-        handle.model.collect { value = it.confirmedSession != null }
-      } finally {
-        handle.close()
-      }
+    }?.distinctUntilChanged()?.flatMapLatest { older ->
+      if (older) core.threadConfirmed(ThreadRef(workspace.environment, workspace.thread)) else flowOf(false)
     }
   }
-  return confirmed
+  return confirmation?.collectAsStateWithLifecycle(false)?.value == true
 }
 
 @Composable
@@ -457,8 +449,8 @@ private fun RootContent(
   }
   val onTop = (stack.top as? Route.NewThread)?.draft
   SideEffect { window.writing = onTop }
-  val stuck by shares.isStuck.collectAsState(false)
-  val arrived by shares.arrived.collectAsState()
+  val stuck by shares.isStuck.collectAsStateWithLifecycle(false)
+  val arrived by shares.arrived.collectAsStateWithLifecycle()
   arrived?.takeIf { it.window == window.id }?.let { arrival ->
     LaunchedEffect(arrival) {
       if (arrival.seq != 0L && arrival.seq < latestDestination) {
@@ -561,7 +553,7 @@ private fun RootContent(
       onAdmin = ::admin,
       onTab = ::showTab,
       tabs = tabs,
-      notificationPrefs = app?.notifications?.collectAsState()?.value,
+      notificationPrefs = app?.notifications?.collectAsStateWithLifecycle()?.value,
       loadingPreferences = app != null,
       onReset = reset,
       onConnect = { stack.push { Route.Connect(it) } },
@@ -635,6 +627,7 @@ private fun RootContent(
                   warm,
                   route,
                   fronts,
+                  visible = active && !paletteOpen && !editingTabs && !sheetOpen(),
                   autoSend = pendingSend?.takeIf { it.thread == route.ref }?.text,
                   onAnchorConsumed = { if (stack.top == route) stack.change(route.copy(anchor = null)) },
                   onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
@@ -665,7 +658,7 @@ private fun RootContent(
               else -> PageBackdrop {
                 when (route) {
                   is Route.Pair ->
-                    PairScreen(pairings, core.environments.collectAsState().value, routesOf = { core.host(it)?.model?.value }, onBack = if (stack.routes.size > 1) pop else null, onConnect = { stack.push { Route.Connect(it) } })
+                    PairScreen(pairings, core.environments.collectAsStateWithLifecycle().value, routesOf = { core.host(it)?.model?.value }, onBack = if (stack.routes.size > 1) pop else null, onConnect = { stack.push { Route.Connect(it) } })
                   is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
                   is Route.HostNotPaired -> HostNotPairedScreen(onPair = { openPairing("", route.thread) }, onBack = pop)
                   is Route.Archived -> ArchivedScreen(core, onBack = pop)
@@ -673,7 +666,7 @@ private fun RootContent(
                   is Route.Terminal -> TerminalDestination(core, route, pop)
                   is Route.Admin -> AdminDestination(core, route.page, pop)
                   is Route.Labs -> {
-                    val machines by remember(core) { core.adminMachines() }.collectAsState(emptyList())
+                    val machines by remember(core) { core.adminMachines() }.collectAsStateWithLifecycle(emptyList())
                     LabsScreen(machines.map { LabsHost(it, emptyMap()) }, pop)
                   }
                   is Route.Settings -> SettingsPage(route.page, pop)

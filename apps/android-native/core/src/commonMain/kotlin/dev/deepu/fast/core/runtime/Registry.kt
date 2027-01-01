@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.runtime
 
+import kotlinx.coroutines.flow.flow
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadRef
@@ -417,6 +418,19 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       }
     }
   }
+
+  override fun threadConfirmed(ref: ThreadRef): Flow<Boolean> = flow {
+    val lease = hosts.value.byEnv[ref.environmentId]?.engine?.open(ref.threadId)
+    if (lease == null) {
+      emit(false)
+      return@flow
+    }
+    try {
+      lease.model.collect { emit(it.confirmedSession != null) }
+    } finally {
+      lease.release()
+    }
+  }.distinctUntilChanged()
 
   override fun thread(ref: ThreadRef): ThreadHandle {
     if (startups.value !is Startup.Ready) return ended(ref, ThreadStatus.Unpaired)

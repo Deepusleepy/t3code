@@ -7,7 +7,6 @@ import android.net.NetworkCapabilities
 import dev.deepu.fast.core.runtime.NetworkEvent
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.clearConnectSelections
-import dev.deepu.fast.core.runtime.connectPackageName
 import dev.deepu.fast.core.runtime.connectSelections
 import dev.deepu.fast.core.runtime.removeConnectSelections
 import kotlinx.coroutines.CoroutineScope
@@ -134,7 +133,6 @@ internal class NetworkMonitor(
     fun install(context: Context, onEvent: (NetworkEvent) -> Unit, onMetered: (Boolean) -> Unit): NetworkMonitor? {
       val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
       val app = context.applicationContext as? FastApp
-      app?.core?.connectPackageName(context.packageName)
       return NetworkMonitor(manager, onEvent, onMetered, app) { cellular = it }.also(NetworkMonitor::start)
     }
   }

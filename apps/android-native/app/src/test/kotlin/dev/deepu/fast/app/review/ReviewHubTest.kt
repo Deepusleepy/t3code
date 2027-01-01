@@ -141,13 +141,15 @@ class ReviewHubTest {
     compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Regression 1"))).performScrollToIndex(10)
     val issue = compose.onNodeWithText("Regression 11")
     val top = issue.getUnclippedBoundsInRoot().top
-    issue.assertIsDisplayed().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-    rig.waitFor("Reproduction steps")
-    val details = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Reproduction steps")))
-    rig.waitFor {
-      runCatching { details.performScrollToNode(hasText("Investigate regression")) }.isSuccess
+    issue.assertIsDisplayed().assertIsEnabled().performClick()
+    try {
+      rig.waitFor("Reproduction steps")
+      val details = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Reproduction steps")))
+      rig.waitFor { runCatching { details.performScrollToKey("chat:${thread.threadId.value}") }.isSuccess }
+      compose.onNodeWithText("Investigate regression").assertIsDisplayed().performClick()
+    } catch (failure: Throwable) {
+      throw AssertionError(compose.onRoot().printToString(), failure)
     }
-    compose.onNodeWithText("Investigate regression").performClick()
     rig.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
     compose.onNodeWithContentDescription("Back").performClick()
     compose.onNodeWithContentDescription("More").performClick()

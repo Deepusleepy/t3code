@@ -46,8 +46,8 @@ object FastDesign {
 
   private fun FastColors.forSurface(surface: FastSurface, dark: Boolean, palette: ThemePalette) = copy(
     screen = if (palette == ThemePalette.Default) surface.canvas(dark) else screen,
-    foregroundTertiary = if (dark) Color(0xFF8C8C93) else Color(0xFF75757A),
-    statusDone = if (dark) Color(0xFF49CE79) else Color(0xFF168243),
+    foregroundTertiary = if (palette == ThemePalette.Neutral) foregroundMuted else if (dark) Color(0xFF8C8C93) else Color(0xFF75757A),
+    statusDone = if (palette == ThemePalette.Neutral) statusDone else if (dark) Color(0xFF49CE79) else Color(0xFF168243),
   )
 
   @Composable

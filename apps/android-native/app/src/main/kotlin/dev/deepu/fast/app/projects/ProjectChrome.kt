@@ -72,7 +72,7 @@ internal fun PageHeader(
 
 @Composable
 internal fun SettingsPage(
-  title: String, back: (() -> Unit)?, surface: FastSurface = FastSurface.Settings,
+  title: String?, back: (() -> Unit)?, surface: FastSurface = FastSurface.Settings,
   actions: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit,
 ) {
   FastDesign.Theme(surface, Fast.colors.isDark) {
@@ -80,10 +80,10 @@ internal fun SettingsPage(
     Box(Modifier.fillMaxSize().background(Fast.colors.screen)
       .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
       Backdrop(source, background = Fast.colors.screen) {
-        Column(Modifier.fillMaxSize().padding(top = FastGeometry.threadHeader), horizontalAlignment = Alignment.CenterHorizontally, content = content)
+        Column(Modifier.fillMaxSize().padding(top = if (title == null && back == null) 0.dp else FastGeometry.threadHeader), horizontalAlignment = Alignment.CenterHorizontally, content = content)
       }
       CompositionLocalProvider(LocalGlassBackdrop provides source) {
-        PageHeader(title, back, actions = actions)
+        if (title != null || back != null) PageHeader(title.orEmpty(), back, actions = actions)
       }
     }
   }

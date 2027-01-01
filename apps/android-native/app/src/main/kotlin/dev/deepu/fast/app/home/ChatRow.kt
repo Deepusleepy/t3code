@@ -1,10 +1,8 @@
 package dev.deepu.fast.app.home
 
-import dev.deepu.fast.app.settings.Personalization
-import dev.deepu.fast.app.settings.RowField
-import dev.deepu.fast.app.settings.defaultLines
-import dev.deepu.fast.app.review.linkedPulls
-import org.json.JSONArray
+import dev.deepu.fast.app.theme.Personalization
+import dev.deepu.fast.app.theme.RowField
+import dev.deepu.fast.app.theme.defaultLines
 import androidx.compose.foundation.background
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -97,13 +95,13 @@ internal fun ChatRow(
   compact: Boolean,
   showComputer: Boolean,
   showProvider: Boolean,
-  personalization: Personalization,
+  personalization: Personalization?,
 ) {
   countComposition("ThreadRow")
   val presses = remember { MutableInteractionSource() }
   ChatRowContent(row, modifier.groupRow(first, last, if (compact) 14.dp else 46.dp)
     .indication(presses, FastPressFeedback.Row).openGesture(row.ref, warm, open, menu, presses),
-    artwork, compact, showComputer && personalization.multiple, showProvider, personalization)
+    artwork, compact, showComputer && personalization?.multiple != false, showProvider, personalization)
 }
 
 @Composable
@@ -123,21 +121,9 @@ internal fun ChatRowContent(
   val instance = row.providerInstanceId
   val driver = if (instance == null) null else LocalDrivers.current[row.ref.environmentId]?.get(instance)
     ?: remember(instance) { instance.substringBefore(':') }
-  val pull = remember(row.ref, row.pullRequests) {
-    row.pullRequests?.let { raw ->
-      runCatching { linkedPulls(row.ref, raw).joinToString { "#${it.key.number}" }.ifBlank { null } }.getOrNull()
-    }
-  }
+  val pull = row.pullSummary
   if (personalization != null && personalization.lines != defaultLines) {
-    val issues = remember(row.issues) {
-      row.issues?.let { raw ->
-        runCatching {
-          val array = JSONArray(raw)
-          (0 until array.length()).mapNotNull { array.optJSONObject(it)?.optString("key")?.takeIf(String::isNotBlank) }
-            .joinToString().ifBlank { null }
-        }.getOrNull()
-      }
-    }
+    val issues = row.issueSummary
     val branch = remember(row.branch, row.worktreePath) {
       listOfNotNull(row.branch, row.worktreePath?.substringAfterLast('/')).distinct().joinToString(" · ").ifBlank { null }
     }

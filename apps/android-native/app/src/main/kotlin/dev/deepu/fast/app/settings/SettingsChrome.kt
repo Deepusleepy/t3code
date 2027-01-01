@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.theme.LocalFastPalette
+import dev.deepu.fast.app.theme.ThemePalette
 import dev.deepu.fast.app.ui.PageBar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -26,7 +28,7 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.Txt
 
-internal val settingsCanvas @Composable get() = FastSurface.Settings.canvas(Fast.colors.isDark)
+internal val settingsCanvas @Composable get() = if (LocalFastPalette.current == ThemePalette.Neutral) Fast.colors.screen else FastSurface.Settings.canvas(Fast.colors.isDark)
 
 @Composable
 internal fun SettingsChrome(root: Boolean = false, content: @Composable BoxScope.() -> Unit) {

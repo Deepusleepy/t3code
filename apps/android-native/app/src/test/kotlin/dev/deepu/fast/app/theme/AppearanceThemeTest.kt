@@ -20,8 +20,6 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
-import dev.deepu.fast.app.settings.AppearanceState
-import dev.deepu.fast.app.settings.TextSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame

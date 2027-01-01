@@ -207,6 +207,9 @@ internal fun SettingsIndex(
           }
         }
       }
+      if (!searching) item(key = "version") {
+        TerceBrand(appVersion(), Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+      }
     }
   }
 }

@@ -1,14 +1,9 @@
-package dev.deepu.fast.app.settings
+package dev.deepu.fast.app.theme
 
 import android.content.Context
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.diagnostics.LocalDiagnostics
-import dev.deepu.fast.app.theme.FontChoice
-import dev.deepu.fast.app.theme.ThemeMode
-import dev.deepu.fast.app.theme.ThemePalette
 import dev.deepu.fast.app.labs.FastLabsState
-import dev.deepu.fast.app.theme.DevicePrefs
-import dev.deepu.fast.app.theme.defaultOn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 

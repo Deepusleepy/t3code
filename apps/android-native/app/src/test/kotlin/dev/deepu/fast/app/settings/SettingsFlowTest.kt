@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.theme.AppearancePrefs
+import dev.deepu.fast.app.theme.AppearanceState
+import dev.deepu.fast.app.theme.TextSize
 import dev.deepu.fast.app.theme.DevicePreferences
 import android.Manifest
 import android.app.NotificationManager

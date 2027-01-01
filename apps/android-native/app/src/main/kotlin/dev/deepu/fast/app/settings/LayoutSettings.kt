@@ -1,5 +1,11 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.theme.Personalization
+import dev.deepu.fast.app.theme.PersonalizationPrefs
+import dev.deepu.fast.app.theme.RowField
+import dev.deepu.fast.app.theme.defaultLines
+import dev.deepu.fast.app.theme.editableTabs
+import dev.deepu.fast.app.theme.NavigationOrder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable

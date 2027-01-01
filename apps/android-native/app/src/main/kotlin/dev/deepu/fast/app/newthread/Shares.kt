@@ -9,6 +9,9 @@ import dev.deepu.fast.core.newthread.Shared
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,7 +63,7 @@ data class Arrival(val draft: String, val window: String, val seq: Long = 0)
  */
 class Shares(private val core: T3Core, private val pictures: () -> Pictures?, private val scope: CoroutineScope) {
   private val offered = HashSet<String>()
-  private val underWay = LinkedHashMap<String, Share>()
+  private val underWay = LinkedHashMap<Share, Job>()
   private val storing = Mutex()
   private val arrivals = MutableStateFlow<Arrival?>(null)
   private val stuck = MutableStateFlow<Set<String>>(emptySet())
@@ -74,16 +77,26 @@ class Shares(private val core: T3Core, private val pictures: () -> Pictures?, pr
 
   /** Shares not wholly on this device's storage yet, for the system to hand back if it ends the app now. */
   val unstored: List<Share>
-    get() = underWay.values.toList()
+    get() = underWay.keys.toList()
 
   fun offer(share: Share) {
     if (!offered.add(share.id)) return
-    underWay[share.id] = share
-    scope.launch {
+    val job = scope.launch(start = CoroutineStart.LAZY) {
       keep(share)
-      underWay -= share.id
+      underWay -= share
       stuck.update { it - share.id }
     }
+    underWay[share] = job
+    job.start()
+  }
+
+  internal suspend fun reset() {
+    val jobs = underWay.values.toList()
+    underWay.clear()
+    jobs.forEach { it.cancel() }
+    jobs.joinAll()
+    arrivals.value = null
+    stuck.value = emptySet()
   }
 
   fun tryAgain() {

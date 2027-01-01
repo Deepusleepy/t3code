@@ -349,7 +349,7 @@ private class Detail(val handle: ThreadHandle) : RememberObserver {
 @Composable
 private fun RequestDetails(core: T3Core, target: Selected, childTitle: String?, select: (Selected?) -> Unit) {
   val handle = remember(core, target.owner) { Detail(core.thread(target.owner)) }.handle
-  val model by handle.model.collectAsState()
+  val model by handle.model.collectAsStateWithLifecycle()
   val cards = model.requests
   val shown = cards.firstOrNull { it.request == target.displayedId }
   if (model.status == ThreadStatus.Current && (shown == null || cards.none { it.request == target.originId })) {

@@ -333,9 +333,9 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
   private fun leave(velocity: Float) {
     leaving = true
     val from = offset
-    val to = -width.toFloat()
+    val to = if (from > 0f) width.toFloat() else -width.toFloat()
     val speed = maxOf(abs(velocity), with(requireDensity()) { 2400.dp.toPx() })
-    val flight = ((from - to) / speed * 1000f).roundToInt().coerceIn(120, 260)
+    val flight = (abs(from - to) / speed * 1000f).roundToInt().coerceIn(120, 260)
     settling = coroutineScope.launch {
       Animatable(from).animateTo(to, tween(flight, easing = LinearOutSlowInEasing)) { offset = value }
       Animatable(0f).animateTo(1f, tween(CLOSE_MS, easing = CLOSE)) { closed = value }
