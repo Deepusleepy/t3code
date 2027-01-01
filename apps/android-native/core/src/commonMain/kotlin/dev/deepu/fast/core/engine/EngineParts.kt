@@ -10,11 +10,13 @@ import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.runtime.Front
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 
-/** Where the engine runs. [owners] is the bounded pool every stream owner shares; [decode] takes decoding, encoding and store reads. */
-class EngineDispatchers(val engine: CoroutineDispatcher, val owners: CoroutineDispatcher, val decode: CoroutineDispatcher)
+class EngineDispatchers(val engine: CoroutineDispatcher, val owners: CoroutineDispatcher, val decode: CoroutineDispatcher) {
+  internal var encode: CoroutineDispatcher = decode
+}
 
 data class EngineBounds(
   /** Threads kept in memory. Threads on screen are admitted past it; recently viewed ones leave first. */
@@ -62,7 +64,12 @@ data class EngineBounds(
   /** The quiet stretch after the last keystroke before a draft is written. */
   val draftSaveMs: Long = 400,
 ) {
-  internal fun backoffMs(times: Int): Long = minOf(connectBaseMs shl minOf(times - 1, 16), connectMaxMs)
+  internal var jitter: (Long) -> Long = { interval ->
+    val spread = interval / 5
+    interval + Random.nextLong(-spread, spread + 1)
+  }
+
+  internal fun backoffMs(times: Int): Long = jitter(minOf(connectBaseMs shl minOf(times - 1, 16), connectMaxMs)).coerceAtMost(connectMaxMs)
 }
 
 enum class ViewSource {
@@ -165,6 +172,7 @@ internal class EngineParts(
   val scrollActive: () -> Boolean = { false },
   val toEngine: (EngineMessage) -> Unit,
 ) {
+  val encodeScope = CoroutineScope(scope.coroutineContext + dispatchers.encode)
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)
   val visitMarks = VisitMarks()
 }

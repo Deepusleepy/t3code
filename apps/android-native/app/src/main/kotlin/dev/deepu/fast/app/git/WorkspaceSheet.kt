@@ -20,6 +20,8 @@ import dev.deepu.fast.app.review.*
 import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.changes.ChangeScope
+import dev.deepu.fast.core.changes.Changes
+import dev.deepu.fast.core.changes.Read
 import dev.deepu.fast.core.domain.*
 import dev.deepu.fast.core.git.*
 import dev.deepu.fast.core.present.RunningKind
@@ -54,8 +56,18 @@ internal fun WorkspaceSheet(store: GitStore, visible: Boolean, dismiss: () -> Un
   val close = if (page == GitPage.Menu) dismiss else back
   BackHandler(onBack = close)
   when (page) {
-    GitPage.Menu -> FastSheet(true, dismiss) {
-      GitMenu(state.status, links?.size, state.canWrite, workspace != null, thread != null, dismiss) { page = it }
+    GitPage.Menu -> WorkspaceToolSheet(true, dismiss, terminal = false) {
+      val counts by produceState<Pair<Int, Int>?>(null, workspace, identity, state.status) {
+        value = null
+        val tools = context.tools ?: return@produceState
+        if (workspace == null || state.status?.dirty != true) return@produceState
+        val result = Changes(tools, workspace).open(ChangeScope.Uncommitted)
+        if (result is Read.Ready && !result.value.truncated) {
+          val files = result.value.repositories.flatMap { it.files }
+          if (files.isNotEmpty()) value = files.sumOf { it.info.additions } to files.sumOf { it.info.deletions }
+        }
+      }
+      GitMenu(state.status, links?.size, state.canWrite, workspace != null, thread != null, dismiss, counts) { page = it }
     }
     GitPage.Overview, GitPage.Commit -> FastSheet(true, back) { overview(page == GitPage.Commit, back) }
     else -> Box(Modifier.fillMaxSize().background(Fast.colors.screen).modalBarrier()) {
@@ -104,29 +116,32 @@ internal fun WorkspaceSheet(store: GitStore, visible: Boolean, dismiss: () -> Un
   }
 }
 
+private val commitIcon = Glyph("M2 12h5 M17 12h5 M7 12a5 5 0 1 0 10 0a5 5 0 1 0 -10 0")
+
 @Composable
 internal fun GitMenu(status: GitStatus?, linked: Int?, writable: Boolean, changes: Boolean, agents: Boolean,
-  close: () -> Unit, go: (GitPage) -> Unit,
+  close: () -> Unit, counts: Pair<Int, Int>? = null, go: (GitPage) -> Unit,
 ) {
   val subtitle = status?.let { listOfNotNull(it.changedFiles?.let { n -> "$n changed" },
     if (it.behind > 0) GitWords.behind(it.behind) else null, if (it.ahead > 0) GitWords.ahead(it.ahead) else null).joinToString(" · ") }
   Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
     ToolHeader(status?.branch ?: "Git", subtitle, null, inset = false) { ToolButton(Glyphs.Close, GitWords.close, close) }
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(18.dp))
     if (linked != null) MenuRow("Pull requests", Glyphs.PullRequest, linked.toString()) { go(GitPage.Pulls) }
-    if (writable && status?.dirty == true && status.branch != null) MenuRow("Commit", Glyphs.Changes) { go(GitPage.Commit) }
-    if (changes) MenuRow("Review changes", Glyphs.Changes) { go(GitPage.Changes) }
+    if (writable && status?.dirty == true && status.branch != null) MenuRow("Commit", commitIcon) { go(GitPage.Commit) }
+    if (changes) MenuRow("Review changes", Glyphs.Changes, counts = counts) { go(GitPage.Changes) }
     if (agents) MenuRow("Agents", Glyphs.Robot) { go(GitPage.Agents) }
     MenuRow("Git overview", Glyphs.Dots, last = true) { go(GitPage.Overview) }
   }
 }
 
 @Composable
-private fun MenuRow(label: String, glyph: Glyph, value: String? = null, last: Boolean = false, click: () -> Unit) {
-  Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).fastClickable(Press.Row, onClick = click).padding(horizontal = 16.dp),
+private fun MenuRow(label: String, glyph: Glyph, value: String? = null, last: Boolean = false, counts: Pair<Int, Int>? = null, click: () -> Unit) {
+  Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).fastClickable(Press.Row, onClick = click).padding(horizontal = 16.dp),
     Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
     Icon(glyph, Fast.colors.iconMuted, 19.dp)
     Txt(label, Fast.type.body, Fast.colors.foreground, Modifier.weight(1f))
+    if (counts != null) ChangeCounts(counts.first, counts.second)
     if (value != null) Txt(value, Fast.type.footnote, Fast.colors.foregroundMuted)
     Icon(Glyphs.ChevronRight, Fast.colors.iconMuted, 16.dp)
   }

@@ -57,19 +57,18 @@ internal class Drafts(
     }
   }
 
-  /** A new bind of [ref]'s slot, which replaces every earlier one, or null when the host has no directory. */
-  fun bind(ref: ThreadRef): DraftSlot.Bind? {
+  fun bind(ref: ThreadRef, observing: Boolean = false): DraftSlot.Bind? {
     while (true) {
       val current = directories.load()
       val directory = current[ref.environmentId] ?: return null
       val held = directory[ref.threadId]
       if (held != null) {
-        held.tryBind()?.let { return it }
+        held.tryBind(observing)?.let { return it }
         directories.compareAndSet(current, current + (ref.environmentId to directory - ref.threadId))
         continue
       }
       val slot = DraftSlot(ref, this)
-      if (directories.compareAndSet(current, current + (ref.environmentId to directory + (ref.threadId to slot)))) slot.tryBind()?.let { return it }
+      if (directories.compareAndSet(current, current + (ref.environmentId to directory + (ref.threadId to slot)))) slot.tryBind(observing)?.let { return it }
     }
   }
 
@@ -223,14 +222,23 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     drafts.removeIdle(this)
   }
 
-  fun tryBind(): Bind? {
-    val bound =
-      change {
-        val local = it.local + 1
-        val pieces = if (it.text.isBlank()) it.pieces else it.pieces + Piece(it.text)
-        it.copy(local = local, owner = local, handles = it.handles + 1, text = "", pieces = pieces, load = it.load.wanted())
-      } ?: return null
-    return Bind(this, bound.owner)
+  fun tryBind(observing: Boolean = false): Bind? {
+    val bound = change {
+      val next = it.copy(local = it.local + 1, handles = it.handles + 1, load = it.load.wanted())
+      if (observing) next else next.forEditor(next.local)
+    } ?: return null
+    return Bind(this, bound.local)
+  }
+
+  private fun State.forEditor(id: Long) = copy(
+    owner = id,
+    text = "",
+    pieces = if (text.isBlank()) pieces else pieces + Piece(text),
+  )
+
+  fun activate(id: Long): Long {
+    change { if (it.owner >= id) null else it.forEditor(id) }
+    return id
   }
 
   fun unbind() {

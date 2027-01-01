@@ -106,8 +106,8 @@ internal fun SectionCard(
 @Composable
 internal fun SectionDivider(inset: Dp = 14.dp) {
   val color = Fast.colors.separator
-  Spacer(Modifier.fillMaxWidth().drawBehind {
-    drawLine(color, Offset(inset.toPx(), 0f), Offset(size.width, 0f), 1f)
+  Spacer(Modifier.fillMaxWidth().height(Fast.size.hairline).drawBehind {
+    drawLine(color, Offset(inset.toPx(), size.height / 2), Offset(size.width, size.height / 2), size.height)
   })
 }
 

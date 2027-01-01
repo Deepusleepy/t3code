@@ -8,6 +8,7 @@ import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.ShownCard
+import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.derive.RequestCards
 
@@ -49,7 +50,12 @@ internal object Operations {
   private fun message(receipt: Receipt, status: ReceiptStatus): OperationModel {
     fun of(phase: OperationPhase, retry: Boolean, discard: Boolean, hostMessage: String? = null) = model(receipt, ActionKind.Send, phase, retry, discard, hostMessage)
     return when (status) {
-      ReceiptStatus.Saved -> if (receipt.waitingOn == null) of(OperationPhase.Sending, retry = false, discard = true) else of(OperationPhase.Waiting, retry = true, discard = true)
+      ReceiptStatus.Saved -> when (receipt.waitingOn) {
+        null -> of(OperationPhase.Sending, retry = false, discard = true)
+        WaitReason.UploadFailed -> of(OperationPhase.Waiting, retry = false, discard = true).copy(waitingOn = null)
+        WaitReason.Uploading -> of(OperationPhase.Waiting, retry = false, discard = true)
+        else -> of(OperationPhase.Waiting, retry = true, discard = true)
+      }
       ReceiptStatus.Uncertain -> of(OperationPhase.Resending, retry = true, discard = true)
       ReceiptStatus.Sending -> of(OperationPhase.Sending, retry = false, discard = false)
       ReceiptStatus.Accepted, ReceiptStatus.Echoed -> of(OperationPhase.Sent, retry = false, discard = false)

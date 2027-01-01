@@ -1,6 +1,12 @@
 package dev.deepu.fast.app.projects
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -50,7 +56,43 @@ private val gitlab = Glyph("M0 13L4 1H5L8 9H16L19 1H20L24 13L12 23Z", true)
 private val facets = Glyph("M0 13L12 20L24 13L12 23Z", true)
 private val bucket = Glyph("M0 2H24L20 23H4Z M8 9L9 16H15L16 9Z", true)
 private val cafe = Glyph("M2 2H22V22H2Z", true)
-private val azure = Glyph("M0 9L9 3V7L17 4V0L24 6V19L16 24V20L9 19L5 14L18 16V6L5 9V16H0Z", true)
+private val forgeTrunk = Glyph("M64 174V76a50 50 0 0 1 50 -50h20")
+private val forgeBranch = Glyph("M64 174v-30a50 50 0 0 1 50 -50h20")
+
+@Composable
+private fun ForgejoMark() {
+  val orange = Color(0xFFFF6600)
+  val red = Color(0xFFD40000)
+  Canvas(Modifier.size(19.dp)) {
+    scale(size.width / 212f, pivot = Offset.Zero) {
+      drawPath(forgeTrunk.path, orange, style = Stroke(25f))
+      drawPath(forgeBranch.path, red, style = Stroke(25f))
+      drawCircle(orange, 18f, Offset(148f, 26f), style = Stroke(15f))
+      drawCircle(red, 18f, Offset(148f, 94f), style = Stroke(15f))
+      drawCircle(red, 18f, Offset(64f, 186f), style = Stroke(15f))
+    }
+  }
+}
+
+private val azureLeft by lazy { PathParser().parsePathString("M116 73Q102 87 102 96V312Q102 346 72 344L30 341Q0 338 0 309V203Q0 189 11 178Z").toPath() }
+private val azureBottom by lazy { PathParser().parsePathString("M501 366L373 473Q362 482 347 480L235 463V491C235 512 209 520 196 503L111 382C100 367 111 347 130 348L478 373Q491 374 501 366Z").toPath() }
+private val azureRight by lazy { PathParser().parsePathString("M512 171V341Q512 356 501 366L373 473Q384 463 384 448V175Q384 146 414 143L480 139Q512 139 512 171Z").toPath() }
+private val azureTop by lazy { PathParser().parsePathString("M384 126Q384 145 363 147L31 171Q19 172 11 178L116 73Q124 66 134 64L235 49V21C235 2 257 -7 271 6L378 110Q384 116 384 126Z").toPath() }
+
+@Composable
+private fun AzureMark() {
+  val blue = Color(0xFF367AF2)
+  val navy = Color(0xFF163697)
+  val cyan = Color(0xFF26CFE8)
+  Canvas(Modifier.size(19.dp)) {
+    scale(size.width / 512f, pivot = Offset.Zero) {
+      drawPath(azureLeft, Brush.verticalGradient(listOf(navy, blue), 157f, 413f))
+      drawPath(azureBottom, Brush.linearGradient(listOf(navy, blue), Offset(390f, 456f), Offset(107f, 320f)))
+      drawPath(azureRight, Brush.verticalGradient(listOf(cyan, blue, Color(0xFF2052CB)), 110f, 460f))
+      drawPath(azureTop, Brush.linearGradient(listOf(blue, Color(0xFF0FAFFF), cyan), Offset(99f, 235f), Offset(353f, 15f)))
+    }
+  }
+}
 
 @Composable
 private fun SourceIcon(source: ProjectSource) {
@@ -66,8 +108,8 @@ private fun SourceIcon(source: ProjectSource) {
     }
     ProjectSource.Bitbucket, ProjectSource.DataCenter -> Icon(bucket, Color(0xFF2684FF), 19.dp)
     ProjectSource.GitCafe -> Icon(cafe, Color(0xFFA78BFA), 19.dp)
-    ProjectSource.Forgejo -> Icon(BranchIcon, Color(0xFFFF6600), 19.dp)
-    ProjectSource.Azure -> Icon(azure, Color(0xFF2684FF), 19.dp)
+    ProjectSource.Forgejo -> ForgejoMark()
+    ProjectSource.Azure -> AzureMark()
     else -> Icon(BranchIcon, muted, 19.dp)
   }
 }
@@ -78,8 +120,8 @@ internal fun ProjectSources(
   select: (AdminMachine) -> Unit, open: (ProjectSource) -> Unit,
 ) {
   SettingsPage("Add project", close, FastSurface.Chats) {
-    Column(Modifier.widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().navigationBarsPadding()
-      .verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 40.dp),
+    Column(Modifier.widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().verticalScroll(rememberScrollState())
+      .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 64.dp),
       verticalArrangement = Arrangement.spacedBy(18.dp)) {
       SectionCard(header = "Environments") {
         if (hosts.isEmpty()) SectionRow("Waiting for computer…")

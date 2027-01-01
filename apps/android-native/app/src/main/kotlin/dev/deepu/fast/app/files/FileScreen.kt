@@ -184,7 +184,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
         },
         onRead = { asked++ },
         onCopy = { copyToClipboard(context, it) },
-        actions = actions.takeIf { content != null && content !is FileContent.Document },
+        actions = actions.takeIf { content != null && content !is FileContent.Document && content.complete },
         onClose = { isMenuOpen = false },
       )
     }
@@ -441,7 +441,7 @@ private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Uni
         item(if (wrapsLines) "Stop wrapping long lines" else "Wrap long lines") { wrapsLines = !wrapsLines }
       }
       item("Copy path") { onCopy(path) }
-      if (text != null) {
+      if (text != null && text.complete) {
         item("Copy file") { onCopy(text.source.text) }
       }
       if (actions != null) {

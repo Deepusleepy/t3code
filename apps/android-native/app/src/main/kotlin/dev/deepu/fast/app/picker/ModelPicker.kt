@@ -20,7 +20,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import dev.deepu.fast.app.glass.PanelShape
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.drawBehind
+import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -55,7 +61,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private val OptionShape = RoundedCornerShape(19.dp)
+internal val OptionShape = PanelShape(19.dp)
 
 internal fun ModelFacts.shortName(provider: ProviderFacts): String {
   val name = (shortLabel ?: label).substringAfterLast('/')
@@ -96,7 +102,7 @@ internal fun ModelPicker(
   var refresh by remember { mutableIntStateOf(0) }
   var closing by remember { mutableStateOf(false) }
   val finish by rememberUpdatedState(onClose)
-  key(environment, project, root, session, refresh) {
+  val (dismiss, body) = key(environment, project, root, session, refresh) {
     var applying by remember { mutableStateOf(false) }
     var closeAfterSave by remember { mutableStateOf(false) }
     val tools = remember { core.tools(environment) }
@@ -182,7 +188,7 @@ internal fun ModelPicker(
       live -> PickerWords.NEXT_TURN
       else -> null
     }
-    PickerWindow(closing, close, finish) {
+    close to @Composable {
       PickerBody(
         providers, remember(catalog) { catalog?.favoriteRows().orEmpty() }, target,
         modes, message, ready, confirmed = base, running = running, queued = queued,
@@ -215,6 +221,7 @@ internal fun ModelPicker(
       )
     }
   }
+  PickerWindow(closing, dismiss, finish, body)
 }
 
 @Composable
@@ -278,7 +285,7 @@ internal fun PickerBody(
     else -> null
   }
   BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 559.dp)
-    .glassSurface(GlassStyle.Panel, G.pickerRadius).clip(RoundedCornerShape(G.pickerRadius))
+    .glassSurface(GlassStyle.Panel, G.pickerRadius).clip(PanelShape(G.pickerRadius))
     .modalBarrier().padding(G.pickerPadding).semantics { paneTitle = PickerWords.MODEL }) {
     val compact = maxHeight < 370.dp
     val permissions = remember(pick?.instanceId, pick?.model, modes) { PermissionMenuState() }
@@ -303,7 +310,7 @@ internal fun PickerBody(
         BasicTextField(
           query, { query = it; searching = true }, singleLine = true, textStyle = Fast.theme.composerTextStyle,
           cursorBrush = Fast.theme.cursorBrush,
-          modifier = (if (searching) Modifier.weight(1f).background(colors.choice, OptionShape) else Modifier.width(42.dp))
+          modifier = (if (searching) Modifier.weight(1f).clip(OptionShape).background(colors.choice) else Modifier.width(42.dp))
             .height(44.dp).focusRequester(input).onFocusChanged { if (it.isFocused) searching = true }
             .semantics { contentDescription = PickerWords.SEARCH },
           decorationBox = { inner ->
@@ -365,15 +372,29 @@ internal fun PickerBody(
 }
 
 @Composable
+internal fun Modifier.pickerChoice(chosen: Boolean, enabled: Boolean, pick: () -> Unit): Modifier {
+  val base = clip(OptionShape).semantics { selected = chosen }
+  if (!chosen) return base.fastClickable(FastPressFeedback.Row, enabled, pick)
+  val colors = Fast.colors
+  val input = remember { MutableInteractionSource() }
+  val pressed by input.collectIsPressedAsState()
+  val focused by input.collectIsFocusedAsState()
+  val active = enabled && (pressed || focused)
+  val depth = animateFloatAsState(if (active) 1f else 0f, FastMotion.spec(if (active) 52 else 134), label = "Selection")
+  return base.drawBehind {
+    drawRect(colors.choice.copy(alpha = colors.choice.alpha + depth.value * if (colors.isDark) .09f else .07f))
+  }.clickable(input, null, enabled, role = Role.Button, onClick = pick)
+}
+
+@Composable
 private fun ModelRow(
   model: RowModel, chosen: Boolean, favorite: Boolean, pending: Boolean, enabled: Boolean,
   canStar: Boolean, star: () -> Unit, pick: () -> Unit,
 ) {
   val colors = Fast.colors
-  Row(Modifier.fillMaxWidth().clip(OptionShape).background(if (chosen) colors.choice else Color.Transparent),
+  Row(Modifier.fillMaxWidth().pickerChoice(chosen, enabled, pick),
     verticalAlignment = Alignment.CenterVertically) {
-    Row(Modifier.weight(1f).heightIn(min = G.pickerRowHeight).semantics { selected = chosen }
-      .fastClickable(FastPressFeedback.Row, enabled, pick).padding(start = 11.dp),
+    Row(Modifier.weight(1f).heightIn(min = G.pickerRowHeight).padding(start = 11.dp),
       Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
       ProviderMark(model.provider.driver, size = 20.dp)
       Row(Modifier.weight(1f), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
@@ -385,7 +406,7 @@ private fun ModelRow(
       if (pending) Txt(PickerWords.PENDING, Fast.type.caption, colors.glassMuted)
       else if (chosen) Icon(Glyphs.Check, colors.foreground, 20.dp)
     }
-    Box(Modifier.size(46.dp).clip(CircleShape)
+    Box(Modifier.size(44.dp).clip(CircleShape)
       .semantics { contentDescription = PickerWords.star(model.name, favorite); selected = favorite }
       .fastClickable(FastPressFeedback.Circle, canStar, star), contentAlignment = Alignment.Center) {
       Icon(if (favorite) FilledStar else Star, colors.glassMuted, 19.dp)
@@ -435,7 +456,7 @@ internal fun ProviderOption(option: OptionDescriptor, options: List<ModelOption>
   val value = options.lastOrNull { it.id == option.id }?.value ?: option.currentValue
   when (option.type) {
     OptionType.Boolean -> GroupedRow(option.label, trailing = {
-      FastSwitch((value as? OptionValue.Flag)?.enabled == true, { onChange(OptionValue.Flag(it)) },
+      PickerSwitch((value as? OptionValue.Flag)?.enabled == true, { onChange(OptionValue.Flag(it)) },
         Modifier.semantics { contentDescription = option.label }, enabled = ready)
     })
     OptionType.Select -> {
@@ -453,8 +474,8 @@ internal fun ProviderOption(option: OptionDescriptor, options: List<ModelOption>
           }
         }
         if (option.id == "serviceTier" && fast != null && standard != null) {
-          Icon(Bolt, Fast.colors.warningForeground, 16.dp)
-          FastSwitch(id == fast.id, { onChange(OptionValue.Text(if (it) fast.id else standard.id)) },
+          Icon(Bolt, if (id == fast.id) Fast.colors.warningForeground else Fast.colors.foreground, 16.dp)
+          PickerSwitch(id == fast.id, { onChange(OptionValue.Text(if (it) fast.id else standard.id)) },
             Modifier.semantics { contentDescription = fast.label }, enabled = ready)
         }
       }

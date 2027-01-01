@@ -194,5 +194,11 @@ class ReviewHubTest {
     compose.onNodeWithText("regression").assertIsDisplayed()
     switch("Issues", "Workflows")
     compose.onNodeWithText("Running").assertIsSelected()
+    compose.onNodeWithContentDescription("Chats").performClick()
+    rig.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("PRs").performClick()
+    compose.onNodeWithText("Running").assertIsSelected()
+    switch("Workflows", "Issues")
+    compose.onNodeWithText("regression").assertIsDisplayed()
   }
 }

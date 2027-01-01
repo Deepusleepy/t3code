@@ -53,17 +53,19 @@ class UserStoreTest {
     user.selectConnect(original, "connect.old", 1)
     storage.forgetHost(env)
     assertFailsWith<GrantRevoked> { user.selectConnect(original, "connect.old", 1) }
-    assertTrue(UserStore.connectSelections(driver, temp.paths.user).isEmpty())
+    assertTrue(user.connectSelections().isEmpty())
     val replacement = storage.pair("e1").owner
     user.selectConnect(replacement, "connect.new", 2)
     assertFailsWith<GrantRevoked> { user.selectConnect(original, null, null) }
-    assertTrue(UserStore.selected(UserStore.connectSelections(driver, temp.paths.user), env, "connect.new", 2))
-    val stale = UserStore.connectSelections(driver, temp.paths.user)
+    assertTrue(UserStore.selected(user.connectSelections(), env, "connect.new", 2))
+    val stale = user.connectSelections()
     user.selectConnect(replacement, "connect.new", 3)
-    UserStore.removeConnectSelections(driver, temp.paths.user, stale)
-    assertTrue(UserStore.selected(UserStore.connectSelections(driver, temp.paths.user), env, "connect.new", 3))
-    user.selectConnect(replacement, null, null)
-    assertTrue(UserStore.connectSelections(driver, temp.paths.user).isEmpty())
+    user.removeConnectSelections(stale)
+    assertTrue(UserStore.selected(user.connectSelections(), env, "connect.new", 3))
+    user.clearConnectSelections()
+    user.dropThreadActions(emptyList())
+    user.dropThreadActions(List(1200) { "action-$it" })
+    assertTrue(user.connectSelections().isEmpty())
     storage.close()
   }
 

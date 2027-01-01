@@ -31,6 +31,7 @@ internal fun ThreadHeaderBar(
   onActions: () -> Unit,
   startedAt: Long? = null,
 ) {
+  dev.deepu.fast.app.ui.countComposition("ThreadHeaderBar")
   val colors = Fast.colors
   val muted = if (!colors.isDark && LocalGlass.current.tier.capturesBackdrop) colors.glassMuted else colors.foregroundMuted
   GlassBlurBand(GlassStyle.Control) { band ->

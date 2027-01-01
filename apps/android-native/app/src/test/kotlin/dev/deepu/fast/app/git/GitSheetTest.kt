@@ -95,7 +95,7 @@ class GitSheetTest {
     commit.assertIsEnabled().assertHeightIsAtLeast(48.dp).performScrollTo().assertIsDisplayed().performClick()
     assertTrue(actions.isEmpty())
     compose.onNodeWithText("Confirm push").performClick()
-    assertEquals(GitAction.Commit("Fix branch picker", true), actions.single().first)
+    assertEquals(GitAction.Commit("Fix branch picker", true, setOf("change")), actions.single().first)
     assertEquals("main", actions.single().second)
     compose.onNodeWithText("Push").performClick()
     compose.runOnIdle { state = ready.copy(status = status.copy(branch = "topic", isDefault = false)) }
@@ -147,7 +147,7 @@ class GitSheetTest {
     }
   }
 
-  @Test fun allFilesUseImplicitStagingForGeneratedAndManualCommits() {
+  @Test fun generatedAndManualCommitsOnlyStageTheReviewedPathsEvenAfterSelectAll() {
     val tree = status.copy(files = listOf("a", "b"), changedFiles = 2)
     val actions = mutableListOf<GitAction>()
     compose.setContent {
@@ -164,7 +164,8 @@ class GitSheetTest {
     compose.onNodeWithContentDescription("Commit message").performTextInput("Resolve merge")
     compose.onNodeWithText("Commit & Push").performScrollTo().performClick()
     compose.onNodeWithText("Confirm push").performClick()
-    assertEquals(listOf<GitAction>(GitAction.Commit(null), GitAction.Commit("Resolve merge", push = true)), actions)
+    assertEquals(listOf<GitAction>(GitAction.Commit(null, paths = setOf("a", "b")),
+      GitAction.Commit("Resolve merge", push = true, paths = setOf("a", "b"))), actions)
   }
 
   @Test fun reconnectPreservesExclusionsWithTheDraftAndBlocksAnIncompleteFileList() {

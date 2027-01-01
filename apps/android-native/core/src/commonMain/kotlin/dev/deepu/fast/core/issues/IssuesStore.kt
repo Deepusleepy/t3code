@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.issues
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.runtime.RefreshWindow
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.pulls.LinkedThread
 import dev.deepu.fast.core.pulls.PullRequestCodec
@@ -55,6 +56,7 @@ class IssuesStore(
   private val decode: CoroutineDispatcher = Dispatchers.Default,
 ) {
   private val model = MutableStateFlow(IssuesState())
+  private val freshness = RefreshWindow<EnvironmentId>()
   val state = model.asStateFlow()
   val projects = transport.projects
   private var hosts = emptyMap<EnvironmentId, IssuesHost>()
@@ -84,6 +86,7 @@ class IssuesStore(
           val host = hosts[env]
           if (host?.owner != old.owner) purge(env)
           else if (host != old) {
+            if (host != old.copy(online = true)) freshness.invalidate(env)
             if (!host.online) suspendHost(env)
             else if (state.value.selected?.ref?.environment == env) {
               pauseDetail()
@@ -93,7 +96,10 @@ class IssuesStore(
           }
         }
         hosts.forEach { (env, host) ->
-          if (host.online && host != previous[env]) load(host)
+          if (host.online && host != previous[env]) {
+            if (freshness.fresh(env)) source(env) { it.copy(online = true, stale = false) }
+            else load(host)
+          }
         }
         model.value = state.value.copy(hostsLoaded = true)
       }
@@ -127,6 +133,7 @@ class IssuesStore(
   fun exit() {
     pause()
     hosts = emptyMap()
+    freshness.clear()
     dismiss()
     model.value = IssuesState(involvement = state.value.involvement, filter = state.value.filter)
   }
@@ -143,6 +150,7 @@ class IssuesStore(
     dismiss()
     lists.values.forEach { it.cancel() }
     lists.clear()
+    freshness.clear()
     model.value = IssuesState(involvement = value.involvement, hostsLoaded = current.hostsLoaded, filter = value)
     hosts.values.filter { it.online }.forEach { load(it) }
   }
@@ -164,6 +172,7 @@ class IssuesStore(
   }
 
   private fun purge(env: EnvironmentId) {
+    freshness.invalidate(env)
     stopList(env)
     if (state.value.selected?.ref?.environment == env) dismiss()
     model.value = state.value.copy(sources = state.value.sources.filterNot { it.environment == env }, problems = state.value.problems - env)
@@ -175,6 +184,7 @@ class IssuesStore(
 
   private fun load(host: IssuesHost, refresh: Boolean = false, more: Boolean = false) {
     val env = host.owner.env
+    freshness.invalidate(env)
     stopList(env)
     val previous = state.value.sources.find { it.environment == env }?.page
     val payload = listPayload(state.value.filter, if (more) previous?.nextCursors else null, refresh)
@@ -186,6 +196,7 @@ class IssuesStore(
         }
         ensureActive()
         if (!transport.current(host.owner)) return@launch purge(env)
+        if (page.errors.isEmpty()) freshness.loaded(env)
         val others = state.value.sources.filterNot { it.environment == env }
         model.value = state.value.copy(sources = (others + IssueSource(env, page)).sortedBy { it.environment.value })
       } catch (error: Exception) {

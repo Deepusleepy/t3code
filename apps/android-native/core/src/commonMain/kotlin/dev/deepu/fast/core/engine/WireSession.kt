@@ -627,7 +627,9 @@ private constructor(
   private val router =
     object : FrameSink {
       override fun chunk(requestId: String, text: String, start: Int, end: Int) {
-        streams.load()[requestId]?.sink?.chunk(text, start, end)
+        val stream = streams.load()[requestId] ?: return
+        stream.heardAtMs = heardAtMs
+        stream.sink.chunk(text, start, end)
       }
 
       override fun exit(requestId: String, text: String, start: Int, end: Int) {

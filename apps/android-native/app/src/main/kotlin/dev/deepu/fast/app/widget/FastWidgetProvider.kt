@@ -9,6 +9,7 @@ import kotlinx.coroutines.asExecutor
 class FastWidgetProvider : AppWidgetProvider() {
   override fun onDisabled(context: Context) {
     WidgetSnapshotStore.stopObserving(context)
+    WidgetSnapshotStore.clearSnapshot(context)
   }
 
   override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {

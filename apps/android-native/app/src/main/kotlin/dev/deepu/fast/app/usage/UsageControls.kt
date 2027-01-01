@@ -2,6 +2,8 @@ package dev.deepu.fast.app.usage
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -25,7 +27,12 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.EnvironmentId
 
-internal enum class Metric { Limits, Cost, Tokens }
+internal enum class Metric { Cost, Tokens, Limits }
+
+@Composable
+internal fun UsageCard(content: @Composable ColumnScope.() -> Unit) {
+  Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Fast.colors.card), content = content)
+}
 
 private val periods = listOf(1, 7, 30, 90)
 private val selectionTween = FastMotion.spec<Float>(FastMotion.CONTROL)
@@ -72,14 +79,14 @@ internal fun UsageMetrics(metric: Metric, choose: (Metric) -> Unit) {
   val colors = Fast.colors
   Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 6.dp)
     .height(52.dp).glassSurface(GlassStyle.Control, 26.dp, if (colors.isDark) colors.control else colors.surfaceTertiary, stretch = true)
-    .padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+    .padding(4.dp), contentAlignment = Alignment.CenterStart) {
     Spacer(Modifier.fillMaxWidth(1f / 3).height(44.dp)
       .graphicsLayer { translationX = size.width * position.value * direction }
-      .dockSelection(if (colors.isDark) Color(0x20FFFFFF) else Color(0x88FFFFFF)))
+      .background(Color.White.copy(alpha = if (colors.isDark) .047f else .44f), CircleShape))
     Row(Modifier.fillMaxWidth().selectableGroup()) {
       Metric.entries.forEach { option ->
         val active = option == metric
-        Box(Modifier.weight(1f).height(48.dp).clip(CircleShape)
+        Box(Modifier.weight(1f).height(44.dp).clip(CircleShape)
           .selectable(active, interactionSource = null, indication = FastPressFeedback.Circle, role = Role.Tab) { choose(option) },
           contentAlignment = Alignment.Center) {
           Txt(option.name, if (active) Fast.type.bodyBold else Fast.type.body,

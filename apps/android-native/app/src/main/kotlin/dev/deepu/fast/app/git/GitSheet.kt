@@ -74,8 +74,8 @@ private fun GitContent(
   val message = draft.message
   val excluded = draft.excluded
   val files = status?.files.orEmpty()
-  val paths = remember(files, excluded) { draft.paths(files) }
-  val selectedCount = paths?.size ?: files.size
+  val paths = remember(files, excluded) { files.filterNotTo(linkedSetOf()) { it in excluded } }
+  val selectedCount = paths.size
   var pending by remember(status) { mutableStateOf<GitAction?>(null) }
   val ready = state.ready && pending == null
   val switch = ready && state.canSwitch
@@ -214,7 +214,6 @@ private fun GitContent(
           val scope = when {
             files.isEmpty() -> "Refresh to review your file selection before committing."
             invalid -> GitWords.invalidMessage
-            paths == null -> GitWords.commitScope
             else -> "Stages only selected files when you commit."
           }
           Txt(scope, Fast.type.footnote,

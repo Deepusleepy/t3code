@@ -345,3 +345,13 @@ class CorePlatform(
 fun T3Core(platform: CorePlatform): T3Core = Registry(platform)
 
 
+
+suspend fun T3Core.connectSelections() = (runtime as Registry).withUser { it.connectSelections() }
+
+suspend fun T3Core.removeConnectSelections(stale: Map<String, Long>) = (runtime as Registry).withUser { it.removeConnectSelections(stale) }
+
+suspend fun T3Core.clearConnectSelections() = (runtime as Registry).withUser { it.clearConnectSelections() }
+
+fun T3Core.connectPackageName(name: String) {
+  (runtime as Registry).packageName = name
+}

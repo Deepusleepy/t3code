@@ -6,7 +6,6 @@ import dev.deepu.fast.app.pair.Pairings
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -17,6 +16,7 @@ import dev.deepu.fast.app.design.FastDesign
 import dev.deepu.fast.app.design.FastSurface
 import dev.deepu.fast.app.glass.GlassBackdropHost
 import dev.deepu.fast.app.newthread.*
+import dev.deepu.fast.app.picker.DraftPickerHost
 import dev.deepu.fast.app.picker.UsageModes
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.theme.Fast
@@ -35,11 +35,14 @@ fun WaveCPreview(state: String, dark: Boolean, glass: Boolean) {
     }
   }
   var selected by remember { mutableStateOf(hosts.first()) }
+  var quick by remember(state) { mutableStateOf(state == "quick_compose") }
   var full by remember(state) { mutableStateOf(state == "06_new_thread") }
   val field = rememberTextFieldState()
   val focus = remember { FocusRequester() }
   FastDesign.Theme(if (full) FastSurface.NewThread else FastSurface.Settings, dark) {
     GlassBackdropHost(glass, Modifier.background(Fast.colors.screen), backdrop = {
+      if (state == "quick_compose" && !full) WaveAPreview("01_chats", dark, glass)
+    }, chrome = {
       when {
         state == "pair" -> {
           val app = LocalContext.current.applicationContext as FastApp
@@ -66,9 +69,8 @@ fun WaveCPreview(state: String, dark: Boolean, glass: Boolean) {
               if (field.text.isBlank()) null else "Start", true, {})
           }
           if (full) FullDraft("mobile-app", selected.label, true, true, {}, {}, composer)
-          else {
-            PreviewFeed(true, rememberLazyListState(), 60.dp, 80.dp, Modifier.fillMaxSize(), false)
-            QuickComposeSheet("mobile-app", true, {}, { full = true }, {}, composer)
+          else if (quick) DraftPickerHost(quick = true) {
+            QuickComposeSheet("mobile-app", true, {}, { full = true }, { quick = false }, composer)
           }
         }
       }

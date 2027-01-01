@@ -25,6 +25,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
@@ -56,14 +60,11 @@ internal fun FullDraft(
   open: (DraftPanel) -> Unit, composer: @Composable () -> Unit,
 ) {
   Box(Modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.safeDrawing)) {
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-      PageHeader("New thread", onBack, newThread = true) {
-        if (tools) {
-          ToolbarButton(FolderIcon, "Browse project files", { open(DraftPanel.Files) }, enabled)
-          ToolbarButton(BranchIcon, "Git controls", { open(DraftPanel.Git) }, enabled)
-        }
-      }
-      BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+    val source = rememberGlassBackdrop()
+    var composerPixels by remember { mutableIntStateOf(0) }
+    val composerHeight = with(LocalDensity.current) { composerPixels.toDp() }
+    Backdrop(source, background = Fast.colors.screen) {
+      BoxWithConstraints(Modifier.fillMaxSize().padding(top = FastGeometry.threadHeader, bottom = composerHeight).clipToBounds()) {
         val size = (maxWidth.value * .061f).coerceIn(21f, 24f)
         val style = FastDesign.threadTitle.copy(fontSize = size.sp, lineHeight = (size * 1.3f).sp,
           fontWeight = FontWeight.Medium, letterSpacing = (-.03f).em, textAlign = TextAlign.Center)
@@ -74,12 +75,14 @@ internal fun FullDraft(
           Txt("What should we build", style, colors.foreground)
           Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt("in ", style, colors.foreground)
-            Box(Modifier.weight(1f, fill = false).heightIn(min = 44.dp).clip(CircleShape)
+            Box(Modifier.weight(1f, fill = false).heightIn(min = 44.dp).clip(PanelShape(8.dp))
               .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Project) }
               .semantics { contentDescription = "Choose project" }, contentAlignment = Alignment.Center) {
-              Txt(project ?: "Choose project", style.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-.035f).em),
+              Txt(project ?: "Choose project", style.copy(fontWeight = FontWeight.Medium, letterSpacing = (-.035f).em),
                 colors.foreground, Modifier.drawBehind {
-                  drawLine(rule, Offset(0f, this.size.height), Offset(this.size.width, this.size.height), 1.dp.toPx())
+                  val line = 1.dp.roundToPx().toFloat()
+                  val y = this.size.height + 1.dp.roundToPx()
+                  drawLine(rule, Offset(0f, y), Offset(this.size.width, y), line)
                 }, maxLines = 1)
             }
             Txt("?", style, colors.foreground)
@@ -88,10 +91,10 @@ internal fun FullDraft(
           Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).semantics { contentDescription = "Choose computer" }
             .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Computer) }.padding(horizontal = 6.dp),
             Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-            Icon(computerIcon(computer.orEmpty()), colors.foregroundMuted, 15.dp)
-            Txt(computer?.let { "on $it" } ?: "Choose computer", Fast.type.body.copy(fontSize = 15.sp),
+            Icon(computerIcon(computer.orEmpty()), colors.foregroundMuted, 17.dp)
+            Txt(computer?.let { "on $it" } ?: "Choose computer", Fast.type.body.copy(fontSize = 16.sp),
               colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
-            Icon(Glyphs.ChevronRight, colors.foregroundMuted, 14.dp)
+            Icon(Glyphs.ChevronRight, colors.foregroundMuted, 16.dp)
           }
         } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
           horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -99,7 +102,16 @@ internal fun FullDraft(
           Selector(computerIcon(computer.orEmpty()), computer ?: "Choose computer", enabled) { open(DraftPanel.Computer) }
         }
       }
-      Column(Modifier.widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp)) {
+    }
+    CompositionLocalProvider(LocalGlassBackdrop provides source) {
+      PageHeader("New thread", onBack, newThread = true) {
+        if (tools) {
+          ToolbarButton(FolderIcon, "Browse project files", { open(DraftPanel.Files) }, enabled)
+          ToolbarButton(BranchIcon, "Git controls", { open(DraftPanel.Git) }, enabled)
+        }
+      }
+      Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPixels = it.height }
+        .widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp)) {
         composer()
       }
     }
@@ -132,7 +144,7 @@ internal fun resistedDrag(distance: Float, threshold: Float) =
 @Composable
 internal fun QuickComposeSheet(
   project: String, enabled: Boolean, onProject: () -> Unit, onFull: () -> Unit,
-  onBack: () -> Unit, composer: @Composable () -> Unit,
+  onBack: () -> Unit, composer: @Composable () -> Unit, exit: (() -> Unit)? = null,
 ) {
   val threshold = with(LocalDensity.current) { 76.dp.toPx() }
   var drag by remember { mutableFloatStateOf(0f) }
@@ -146,9 +158,24 @@ internal fun QuickComposeSheet(
       onFull()
     }
   }
-  FastSheet(true, onBack) {
+  var closing by remember { mutableStateOf(false) }
+  val visible = !closing && exit == null
+  var mounted by remember { mutableStateOf(false) }
+  val dismiss = { if (!expanding) closing = true }
+  LaunchedEffect(visible, mounted) {
+    if (!visible && !mounted) (exit ?: onBack)()
+  }
+  val viewport = LocalWindowInfo.current.containerSize.toSize()
+  val soften = if (Fast.colors.isDark) Modifier else Modifier.drawBehind {
+    drawRect(Color.Black.copy(alpha = .35f), Offset(-viewport.width, -viewport.height), viewport * 2f, blendMode = BlendMode.DstOut)
+  }
+  FastSheet(visible, dismiss, soften) {
+    DisposableEffect(Unit) {
+      mounted = true
+      onDispose { mounted = false }
+    }
     Layout(modifier = Modifier.fillMaxWidth(), content = {
-      Box(Modifier.fillMaxWidth().draggable(pull, Orientation.Vertical, enabled = !expanding,
+      Box(Modifier.fillMaxWidth().draggable(pull, Orientation.Vertical, enabled = visible && !expanding,
         onDragStopped = {
           if (drag >= threshold) expanding = true else {
             settle.snapTo(resistedDrag(drag, threshold))
@@ -157,14 +184,14 @@ internal fun QuickComposeSheet(
           }
         }).height(52.dp).padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          ToolbarButton(Glyphs.Close, "Close and keep the draft", onBack)
+          ToolbarButton(Glyphs.Close, "Close and keep the draft", dismiss, visible && !expanding)
           Row(Modifier.weight(1f).height(44.dp).clip(CircleShape).fastClickable(FastPressFeedback.Row, enabled, onProject),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Txt(project, FastDesign.threadTitle.copy(fontSize = 17.sp), Fast.colors.foreground,
               Modifier.weight(1f, fill = false), maxLines = 1)
             Icon(Glyphs.ChevronDown, Fast.colors.foregroundMuted, 16.dp)
           }
-          ToolbarButton(expand, "Open the whole page", { expanding = true })
+          ToolbarButton(expand, "Open the whole page", { expanding = true }, visible && !expanding)
         }
       }
       BoxWithConstraints(Modifier.fillMaxWidth()) {

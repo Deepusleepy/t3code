@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.labs
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +50,6 @@ internal data class LabsHost(val machine: AdminMachine, val settings: Map<HostEx
 
 @Composable
 internal fun LabsScreen(hosts: List<LabsHost>, onBack: () -> Unit) {
-  BackHandler(onBack = onBack)
   val prefs = DevicePreferences.get(LocalContext.current)
   val state by prefs.experiments.state.collectAsStateWithLifecycle()
   val app = LocalContext.current.applicationContext as? FastApp
@@ -66,7 +64,7 @@ internal fun LabsContent(
   hosts: List<LabsHost>, state: ExperimentalState, update: ((FastLabsState) -> FastLabsState) -> Unit,
   experiments: ((ExperimentalState) -> ExperimentalState) -> Unit, onBack: () -> Unit,
 ) {
-  val inset = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)
+  val inset = Modifier.padding(horizontal = 16.dp).padding(bottom = 20.dp)
   val online = hosts.filter { it.machine.online }
   SettingsPage("Labs", null, onBack) {
     item("fast", "fast") { Box(inset) { FastLabsSection(update) } }
@@ -87,9 +85,6 @@ internal fun LabsContent(
           Action("Hide again") { experiments { it.copy(earlyAccessUnlocked = false) } }
         }
       }
-    }
-    if (online.any { it.settings.isNotEmpty() }) item("experimental", "heading") {
-      Txt("Experimental", Fast.type.section, Fast.colors.foregroundMuted, inset.padding(horizontal = 14.dp))
     }
     if (online.isEmpty()) item("offline", "notice") {
       Txt("Connect a computer to try its experimental features.", Fast.type.footnote, Fast.colors.foregroundMuted, inset.padding(horizontal = 14.dp))

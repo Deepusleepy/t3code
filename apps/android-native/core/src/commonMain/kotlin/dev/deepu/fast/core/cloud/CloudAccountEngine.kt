@@ -5,6 +5,7 @@ import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.ORCHESTRATION_PROTOCOL
 import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.ProofKeyLost
 import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.auth.credential
 import dev.deepu.fast.core.auth.exchangeRequest
@@ -52,11 +53,15 @@ class CloudAccountEngine(
   private val nowMs: () -> Long,
   private val newId: () -> String,
   appVersion: String,
+  packageName: String,
 ) {
+  constructor(http: CloudHttp, vault: SecretVault, keys: ProofKeys, nowMs: () -> Long, newId: () -> String, appVersion: String) :
+    this(http, vault, keys, nowMs, newId, appVersion, "dev.deepu.fast")
+
   var cellular: () -> Boolean = { false }
   var shellHttp: ShellHttp? = null
 
-  private val clerk = ClerkClient(http, vault, nowMs, appVersion)
+  private val clerk = ClerkClient(http, vault, nowMs, appVersion, packageName)
   private val lifecycle = Mutex()
   private val aliasRef = CredentialRef("connect.key")
   private val active = MutableStateFlow<Session?>(null)
@@ -119,7 +124,12 @@ class CloudAccountEngine(
       deleteKey()
       vault.write(aliasRef, alias)
     }
-    val key = keys.load(alias) ?: keys.create(alias)
+    val key = try {
+      keys.load(alias)
+    } catch (_: ProofKeyLost) {
+      runCatching { keys.delete(alias) }
+      null
+    } ?: keys.create(alias)
     active.value = Session(RelayClient(http, clerk, result, keys, key, nowMs, newId), alias)
   }
 
@@ -156,7 +166,11 @@ class CloudAccountEngine(
 
   private suspend fun <T> session(block: suspend Session.() -> T): T {
     val current = checkNotNull(active.value) { "Sign in first" }
-    return current.life.bound { current.block() }
+    return try {
+      current.life.bound { current.block() }
+    } finally {
+      if (clerk.account != current.relay.account && active.compareAndSet(current, null)) current.life.cancel()
+    }
   }
 
   suspend fun discover(): List<CloudEnvironment> = session {

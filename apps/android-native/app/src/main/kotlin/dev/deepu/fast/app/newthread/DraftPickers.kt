@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 internal fun DraftPicker(
-  panel: DraftPanel, core: T3Core, model: NewThreadModel, handle: NewThreadHandle,
+  panel: DraftPanel, core: T3Core, model: NewThreadModel, hiddenHosts: Boolean, handle: NewThreadHandle,
   pickHost: (EnvironmentId) -> Unit, pickProject: (ProjectPick) -> Unit,
   show: (DraftPanel?) -> Unit,
 ) {
@@ -63,7 +63,9 @@ internal fun DraftPicker(
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Txt(title, Fast.type.headlineBold, Fast.colors.foreground, Modifier.semantics { heading() })
-      when (panel) {
+      if (hiddenHosts && (panel == DraftPanel.Project || panel == DraftPanel.Computer)) {
+        Txt(HIDDEN_COMPUTERS, Fast.type.body, Fast.colors.foregroundMuted)
+      } else when (panel) {
         DraftPanel.Project -> ProjectPicker(core, model, ::select) { show(DraftPanel.Add) }
         DraftPanel.Computer -> LazyColumn {
           items(model.hosts, key = { it.id.value }, contentType = { "computer" }) { host ->

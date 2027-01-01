@@ -118,7 +118,6 @@ import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -219,9 +218,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val ahead = AheadLane(platform.elapsedMs, platform.ahead, platform.receivedBytes)
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
-  private val inbox = AtomicReference(Inbox.empty())
-  private val lists = MutableStateFlow(inbox.load().model)
+  private var inbox = Inbox.empty()
+  private val lists = MutableStateFlow(inbox.model)
   private val listNews = Channel<Unit>(Channel.CONFLATED)
+  private val pagingRequested = AtomicBoolean(false)
   @Volatile private var settledWanted = 0
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
   private val followUps = MutableStateFlow(FollowUp.Steer)
@@ -268,13 +268,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     object : StateFlow<ThreadListModel> {
       override val value: ThreadListModel
-        get() = lookAtThreads()
+        get() {
+          listNews.trySend(Unit)
+          return lists.value
+        }
 
       override val replayCache: List<ThreadListModel>
         get() = listOf(value)
 
       override suspend fun collect(collector: FlowCollector<ThreadListModel>): Nothing {
-        lookAtThreads()
         lists.collect(collector)
       }
     }
@@ -302,37 +304,32 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private fun startObserving() {
     if (observing) return
     observing = true
-    scope.launch { lists.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { watched -> if (watched) keepThreadsCurrent() } }
+    scope.launch { lists.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { if (it) listNews.trySend(Unit) } }
+    scope.launch { keepThreadsCurrent() }
     scope.launch { hosts.flatMapLatest(::linked).collect { (generation, list) -> if (generation == hosts.value.generation) models.value = list } }
   }
 
   private suspend fun keepThreadsCurrent(): Nothing {
     while (true) {
       lookAtThreads()
-      val wakeAt = inbox.load().nextWakeAtMs
+      val wakeAt = if (lists.subscriptionCount.value > 0) inbox.nextWakeAtMs else null
       if (wakeAt == null) listNews.receive() else withTimeoutOrNull(wakeAt - platform.nowMs()) { listNews.receive() }
     }
   }
 
-  /** Brings the list up to what the hosts hold now. It runs only for someone who reads the list, on the thread that reads it. */
-  private fun lookAtThreads(): ThreadListModel {
-    while (true) {
-      val before = inbox.load()
-      val byEnv = hosts.value.byEnv
-      val hosts = byEnv.values.mapNotNull { it.engine?.hostThreads }
-      val now = before.next(hosts, platform.nowMs())
-      if (now !== before) {
-        if (!inbox.compareAndSet(before, now)) continue
-        lists.update { if (it.revision < now.model.revision) now.model else it }
-        for (host in hosts) if (host.countsUnsure) byEnv[host.env]?.engine?.recountOlderSettled()
-      }
-      for (host in now.hostsToPage(settledWanted)) host.older?.next?.let { byEnv[host.env]?.engine?.readOlderSettled(it) }
-      return now.model
-    }
+  private fun lookAtThreads() {
+    val byEnv = hosts.value.byEnv
+    val current = byEnv.values.mapNotNull { it.engine?.hostThreads }
+    inbox = inbox.next(current, platform.nowMs())
+    lists.value = inbox.model
+    if (!pagingRequested.exchange(false) && lists.subscriptionCount.value == 0) return
+    for (host in current) if (host.countsUnsure) byEnv[host.env]?.engine?.recountOlderSettled()
+    for (host in inbox.hostsToPage(settledWanted)) host.older?.next?.let { byEnv[host.env]?.engine?.readOlderSettled(it) }
   }
 
   override fun settledDemand(visibleCount: Int) {
     settledWanted = visibleCount
+    pagingRequested.store(true)
     listNews.trySend(Unit)
   }
 
@@ -427,7 +424,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val engine = host.engine ?: return ended(ref, ThreadStatus.Failed)
     val lease = engine.open(ref.threadId) ?: return ended(ref, ThreadStatus.Unpaired)
     val held = stores.load()
-    val bind = held?.drafts?.bind(ref)
+    val bind = held?.drafts?.bind(ref, observing = true)
     if (held == null || bind == null) {
       lease.release()
       return ended(ref, ThreadStatus.Unpaired)
@@ -626,6 +623,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
+    lookAtThreads()
     if (launches.isNotEmpty()) stores.load()?.launcher
     startups.value = Startup.Ready
     startObserving()
@@ -948,8 +946,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       null
     }
 
+  internal suspend fun <T> withUser(block: suspend (UserStore) -> T): T = lifecycleLock.withLock {
+    block(checkNotNull(stores.load()).storage.user)
+  }
+
+  @Volatile internal var packageName = "dev.deepu.fast"
+
   override fun cloudAccount(http: CloudHttp, appVersion: String) =
-    CloudAccountEngine(http, platform.vault, platform.proofKeys, platform.nowMs, platform.newId, appVersion)
+    CloudAccountEngine(http, platform.vault, platform.proofKeys, platform.nowMs, platform.newId, appVersion, packageName)
 
   override fun connectRoutes() = hosts.value.byEnv.values.flatMap { it.routes?.savedRoutes().orEmpty() }
 
@@ -1038,7 +1042,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private companion object {
     fun model(host: Host, link: LinkState?): EnvironmentModel {
-      val session = host.auth?.session ?: SessionModel.Renewing
+      val session = host.routes?.session ?: SessionModel.Renewing
       val routes = host.routes?.model?.value
       val status = when {
         session is SessionModel.SignedOut || link == LinkState.Unauthorized -> LinkStatus.NeedsPairing

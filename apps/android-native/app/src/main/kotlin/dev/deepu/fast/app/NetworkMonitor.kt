@@ -4,16 +4,19 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import androidx.sqlite.driver.AndroidSQLiteDriver
-import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.runtime.NetworkEvent
 import dev.deepu.fast.core.runtime.Startup
+import dev.deepu.fast.core.runtime.clearConnectSelections
+import dev.deepu.fast.core.runtime.connectPackageName
+import dev.deepu.fast.core.runtime.connectSelections
+import dev.deepu.fast.core.runtime.removeConnectSelections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 internal class NetworkMonitor(
   private val manager: ConnectivityManager,
@@ -30,8 +33,10 @@ internal class NetworkMonitor(
     private var active: Network? = null
     private var preferTunnel = false
     private var metered = false
+    private var validated = false
 
     fun sync(network: Network?, caps: NetworkCapabilities?, initial: Boolean = false, previous: Network? = null) {
+      val nextValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
       val nextMetered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
       val nextTunnel = nextMetered || caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
       val routeChanged: Boolean
@@ -44,9 +49,10 @@ internal class NetworkMonitor(
         event = when {
           initial && network != null -> null
           network == null -> NetworkEvent.Unavailable
-          active != network || routeChanged -> NetworkEvent.Available
+          active != network || routeChanged || nextValidated && !validated -> NetworkEvent.Available
           else -> null
         }
+        validated = nextValidated
         active = network
         preferTunnel = nextTunnel
         metered = nextMetered
@@ -96,12 +102,10 @@ internal class NetworkMonitor(
     if (app != null) listener.main.launch {
       app.firstFrame.await()
       app.core.startup.first { it == Startup.Ready }
-      val driver = AndroidSQLiteDriver()
-      val path = app.getDatabasePath("user.db").path
       app.connect.start(
-        clear = { UserStore.clearConnectSelections(driver, path) },
-        prune = { UserStore.removeConnectSelections(driver, path, it) },
-        read = { UserStore.connectSelections(driver, path) },
+        clear = { runBlocking { app.core.clearConnectSelections() } },
+        prune = { stale -> runBlocking { app.core.removeConnectSelections(stale) } },
+        read = { runBlocking { app.core.connectSelections() } },
       )
     }
   }
@@ -130,6 +134,7 @@ internal class NetworkMonitor(
     fun install(context: Context, onEvent: (NetworkEvent) -> Unit, onMetered: (Boolean) -> Unit): NetworkMonitor? {
       val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
       val app = context.applicationContext as? FastApp
+      app?.core?.connectPackageName(context.packageName)
       return NetworkMonitor(manager, onEvent, onMetered, app) { cellular = it }.also(NetworkMonitor::start)
     }
   }

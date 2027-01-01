@@ -33,46 +33,23 @@ private val PullAction.title get() = when (this) {
   PullAction.Revert -> "Create revert PR"
 }
 
-private val PullMethod.title get() = if (this == PullMethod.FastForward) "Fast-forward" else name
+internal val PullMethod.title get() = if (this == PullMethod.FastForward) "Fast-forward" else name
+
+internal enum class Management { Menu, Labels, Merge }
 
 @Composable
-internal fun PullActions(
-  store: PullRequestsStore,
-  view: PullRequestView,
-  onStartAgent: StartAgent?,
-) {
+internal fun AgentPrompt(view: PullRequestView, intent: String, onStartAgent: StartAgent, close: () -> Unit) {
   val detail = view.detail ?: return
-  val controls = view.controls
-  val target = view.target
-  val manage = controls.actions.isNotEmpty() || controls.labels || controls.reviewers
-  if (!manage && onStartAgent == null) return
-  var merge by remember(target) { mutableStateOf(false) }
-  var managing by remember(target) { mutableStateOf(false) }
-  var prompting by remember(view.ref) { mutableStateOf(false) }
-  GroupedDivider()
-  Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (PullAction.Merge in controls.actions && target != null) {
-      MergeButton(PullMethod.Squash in controls.methods(PullAction.Merge), !view.writing && !view.needsRefresh) {
-        merge = true
-        managing = true
-      }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      if (manage) FastButton("Manage PR", ButtonTone.Secondary, { managing = true },
-        Modifier.weight(1f), !view.writing && !view.needsRefresh)
-      if (onStartAgent != null) FastButton("Start agent", ButtonTone.Secondary, { prompting = true }, Modifier.weight(1f))
-    }
-  }
-  if (managing && target != null) {
-    ManagePull(store, view, target, merge) { managing = false; merge = false }
-  }
-  if (prompting && onStartAgent != null) {
+  key(view.ref, intent) {
     val entry = detail.entry
     var prompt by remember {
-      mutableStateOf(("Review ${entry.ref.key.repository} #${entry.ref.key.number} (${entry.title}).\n${entry.url}\n" +
-        "Compare ${entry.headBranch} against ${entry.baseBranch}. Flag bugs and missing tests.").take(MAX_PROMPT_LENGTH))
+      val instruction = when (intent) {
+        "Ask a question" -> "Answer my question about the changes from ${entry.baseBranch} to ${entry.headBranch}: "
+        "Explain this PR" -> "Explain what changed from ${entry.baseBranch} to ${entry.headBranch} and why."
+        else -> "Compare ${entry.headBranch} against ${entry.baseBranch}. Flag bugs and missing tests."
+      }
+      mutableStateOf(("$intent · ${entry.ref.key.repository} #${entry.ref.key.number} (${entry.title}).\n${entry.url}\n$instruction").take(MAX_PROMPT_LENGTH))
     }
-    val close = { prompting = false }
     PullSheet(close) {
       Heading("Start agent")
       PullTextField("Prompt", prompt, { prompt = it.take(MAX_PROMPT_LENGTH) })
@@ -94,9 +71,11 @@ private fun PullSheet(close: () -> Unit, content: @Composable ColumnScope.() -> 
 }
 
 @Composable
-private fun ManagePull(store: PullRequestsStore, view: PullRequestView, target: PullTarget, merge: Boolean, close: () -> Unit) {
-  var action by remember { mutableStateOf(if (merge) PullAction.Merge else null) }
-  var reviewers by remember { mutableStateOf<Boolean?>(null) }
+internal fun ManagePull(store: PullRequestsStore, view: PullRequestView, target: PullTarget, page: Management,
+  method: PullMethod?, close: () -> Unit,
+) {
+  var action by remember { mutableStateOf(if (page == Management.Merge) PullAction.Merge else null) }
+  var reviewers by remember { mutableStateOf<Boolean?>(if (page == Management.Labels) false else null) }
   var candidate by remember { mutableStateOf<PullCandidate?>(null) }
   val controls = view.controls
   val selected = action
@@ -111,7 +90,7 @@ private fun ManagePull(store: PullRequestsStore, view: PullRequestView, target: 
     when {
       selected != null -> {
         val methods = controls.methods(selected)
-        var choice by remember(selected) { mutableStateOf(methods.find { it == PullMethod.Squash } ?: methods.firstOrNull()) }
+        var choice by remember(selected) { mutableStateOf(method?.takeIf { it in methods } ?: methods.find { it == PullMethod.Squash } ?: methods.firstOrNull()) }
         val write = PullWrite.Action(target, selected, choice)
         Heading(selected.title)
         if (methods.isNotEmpty()) {

@@ -45,13 +45,13 @@ fun WaveBPreview(state: String, dark: Boolean, glass: Boolean) {
   }
   FastDesign.Theme(FastSurface.Thread, dark) {
     CompositionLocalProvider(LocalGlass provides rememberGlassEnvironment(glass)) {
-      key(state) { SampleThread(number) }
+      key(state, dark, glass) { SampleThread(number, detailsOpen = (state == "12_thread_details")) }
     }
   }
 }
 
 @Composable
-private fun SampleThread(number: Int) {
+private fun SampleThread(number: Int, detailsOpen: Boolean) {
   val colors = Fast.colors
   val title = when (number) {
     9, 13 -> "Resume interrupted uploads"
@@ -67,13 +67,14 @@ private fun SampleThread(number: Int) {
     else -> null
   }
   val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-  var details by remember { mutableStateOf(number == 12) }
+  var details by remember { mutableStateOf(detailsOpen) }
   ThreadChrome(
+    detailsProgress = { if (details) 1f else 0f },
     top = { ThreadHeaderBar(title, status, { if (details) 1f else 0f }, details, {}, { details = !details }, {}) },
     bottom = {
       Column(Modifier.navigationBarsPadding().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
         if (number == 14) Row(Modifier.height(44.dp).padding(start = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-          Icon(Glyphs.Working, colors.glassMuted, 15.dp)
+          WorkingSpinner()
           Txt("Tests · 3 subagents", Fast.type.meta, colors.glassMuted)
           Icon(Glyphs.ChevronUp, colors.glassMuted, 14.dp)
         }
@@ -83,7 +84,7 @@ private fun SampleThread(number: Int) {
       }
     },
     content = { top, bottom ->
-      Backdrop(LocalGlassBackdrop.current, Modifier.scrollEdgeMask(top, nav + 8.dp, nav)) {
+      Backdrop(LocalGlassBackdrop.current, Modifier.threadScrollFade(top, nav)) {
         SampleFeed(number, PaddingValues(start = 18.dp, end = 18.dp, top = top + 12.dp, bottom = bottom + 8.dp))
       }
       HeaderGuard(colors.screen, top, true, details)
@@ -91,7 +92,7 @@ private fun SampleThread(number: Int) {
     dialogs = {
       if (details) SampleDetails { details = false }
       if (number == 13) {
-        Spacer(Modifier.fillMaxSize().padding(bottom = nav + 68.dp).background(colors.scrim.copy(alpha = if (colors.isDark) .28f else .15f)))
+        Spacer(Modifier.fillMaxSize().pickerShade(nav + 68.dp))
         Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 12.dp)
           .padding(bottom = 68.dp).statusBarsPadding()) { SamplePicker() }
       }
@@ -141,16 +142,18 @@ private fun SampleFeed(number: Int, insets: PaddingValues) {
             prose("I moved it to disk and made uploads resumable:\n\n- **Write-ahead file:** each item is saved before it starts uploading.\n- **Resume on launch:** unfinished items restart from the last confirmed chunk.\n- **No duplicates:** the server dedupes by upload id.")
             Row(Modifier.padding(bottom = 8.dp).background(colors.secondary, RoundedCornerShape(12.dp)).height(44.dp)
               .padding(horizontal = 11.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-              Icon(Glyphs.Changes, colors.foreground, 16.dp)
+              Icon(DocumentGlyph, colors.foreground, 18.dp)
               Txt("SyncQueue.kt", Fast.type.footnoteMono, colors.foreground)
             }
             prose("~~~kotlin\nval pending = queue.load()\npending.forEach {\n    upload.resume(it.id, it.offset)\n}\n~~~\n\nI killed the app 20 times mid-upload. Every file arrived once.")
-            if (number == 8 || number == 12) Row(Modifier.height(48.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-              Icon(Glyphs.Changes, colors.iconMuted, 14.dp)
+            if (number == 8 || number == 12) Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+              Icon(DocumentGlyph, colors.iconMuted, 17.dp)
               Txt("4 files changed", Fast.type.meta, colors.foregroundMuted)
               Txt("+42", Fast.type.meta, colors.statusDone)
               Txt("−9", Fast.type.meta, colors.dangerForeground)
               Icon(Glyphs.ChevronRight, colors.iconMuted, 16.dp)
+              Spacer(Modifier.weight(1f))
+              TranscriptOverflow("Changed file actions", "4 files changed  +42  −9", "changes.txt")
             }
             bubble("Nice. Add a test for it and open a PR.")
             if (number == 8 || number == 12) Row(Modifier.fillMaxWidth().height(56.dp)
@@ -178,33 +181,41 @@ private fun SampleRequest(number: Int) {
     11 -> "Question 1 of 2"
     else -> "Test worker restarts"
   }
-  var answer by remember { mutableIntStateOf(-1) }
+  var step by remember { mutableIntStateOf(0) }
+  val prompts = listOf("Which row layout should I build first?", "Which row layout should I build next?")
+  val answers = remember { mutableStateListOf(-1, -1) }
+  val answer = answers[step]
   var collapsed by remember { mutableStateOf(false) }
   Column(Modifier.fillMaxWidth().heightIn(max = 390.dp).glassSurface(GlassStyle.Panel, 24.dp).padding(horizontal = 8.dp)) {
-    RequestHeader(title, 0, if (background) 2 else if (approval) 3 else 1, collapsed, { collapsed = !collapsed }, {}, number == 9)
+    RequestHeader(if (number == 11) "Question ${step + 1} of 2" else title, 0, if (background) 2 else if (approval) 3 else 1, collapsed, { collapsed = !collapsed }, {}, number == 9)
     if (!collapsed) {
       Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp)) {
         if (approval) {
           if (background) Txt("Read outside the workspace?", Fast.type.bodyMedium.copy(fontSize = 18.sp), colors.foreground)
           Txt(if (background) "Check how Tokio stops an in-progress write." else "Check that uploads resume after the app closes.",
-            Fast.type.footnote, colors.glassMuted, Modifier.padding(vertical = 7.dp))
+            Fast.type.body, colors.glassMuted, Modifier.padding(vertical = 7.dp))
           ApprovalEvidence(if (background) "~/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.42.0/src/runtime/task/harness.rs"
             else "./gradlew :app:testDebugUnitTest --tests SyncQueueTest", false)
         } else {
-          Txt(if (optional) "Cap retries at 30 or 60 seconds?" else "Which row layout should I build first?",
+          Txt(if (optional) "Cap retries at 30 or 60 seconds?" else prompts[step],
             Fast.type.bodyMedium.copy(fontSize = 18.sp), colors.foreground, Modifier.padding(bottom = 6.dp))
-          AnswerOption(if (optional) "30 seconds" else "Compact", if (optional) "Gives up sooner, fewer stuck jobs" else "Two lines per thread, about 12 on screen", false, answer == 0, true) { answer = 0 }
+          AnswerOption(if (optional) "30 seconds" else "Compact", if (optional) "Gives up sooner, fewer stuck jobs" else "Two lines per thread, about 12 on screen", false, answer == 0, true) { answers[step] = 0 }
           RequestDivider()
-          AnswerOption(if (optional) "60 seconds" else "Comfortable", if (optional) "Gentler on the payment provider" else "Adds the last message, about 8 on screen", false, answer == 1, true) { answer = 1 }
+          AnswerOption(if (optional) "60 seconds" else "Comfortable", if (optional) "Gentler on the payment provider" else "Adds the last message, about 8 on screen", false, answer == 1, true) { answers[step] = 1 }
           RequestDivider()
-          AnswerOption("Other", "Write your own answer", false, answer == 2, true) { answer = 2 }
+          AnswerOption("Other", "Write your own answer", false, answer == 2, true) { answers[step] = 2 }
         }
       }
       RequestActions {
         if (optional || approval) RequestButton(if (approval) "Decline" else "Dismiss", false) {}
         Spacer(Modifier.weight(1f))
         if (approval) ApprovalConfirm(true, true, {}, {})
-        else RequestButton(if (optional) "Send answer" else "Next", true, answer >= 0) {}
+        else {
+          if (!optional) QuestionOverflow(prompts, step) { step = it }
+          RequestButton(if (optional || step == 1) "Send answer" else "Next", true, answer >= 0) {
+            if (!optional && step == 0) step++
+          }
+        }
       }
     }
   }
@@ -239,7 +250,13 @@ private fun SampleComposer(number: Int) {
 @Composable
 private fun SampleDetails(close: () -> Unit) {
   DetailsFrame({ 1f }, close, {
-    Row { FooterCell("Snooze") {}; FooterCell("Settle") {}; FooterCell("Unpin") {} }
+    Row {
+      FooterCell("Snooze") {}
+      FooterDivider()
+      FooterCell("Settle") {}
+      FooterDivider()
+      FooterCell("Unpin") {}
+    }
   }) {
     DetailsLead("The recovery test failed on #1586", "mobile-app", "sync/tests")
     SectionRule()
@@ -250,8 +267,8 @@ private fun SampleDetails(close: () -> Unit) {
     SectionRule()
     DetailRow(Glyphs.Terminal, "Terminal", "1 running")
     DetailRow(Glyphs.Globe, "Browser", "2 tabs")
-    DetailRow(Glyphs.Tool, "Devices", "2 online")
-    DetailRow(Glyphs.Groups, "Agents", "1 finished")
+    DetailRow(PhoneGlyph, "Devices", "2 online")
+    DetailRow(PeopleGlyph, "Agents", "1 finished")
     SectionRule()
     DetailRow(ComputerGlyph, "MacBook Pro", "12% CPU")
     DetailRow(Glyphs.Sparkle, "Opus 5.5", "47% context", driver = "claude")

@@ -72,6 +72,7 @@ internal fun ConversationBar(
   open: (ThreadRef) -> Unit,
   start: (ThreadRef, String) -> Unit,
 ) {
+  dev.deepu.fast.app.ui.countComposition("ConversationBar")
   ConversationBarContent(
     core, ref, model.header.family.parent?.takeIf { it.kind == ChildKind.SideChat }?.ref ?: ref,
     model.header.title, model.pendingSecret, live, onSide, tool, choose, open, start,

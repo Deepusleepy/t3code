@@ -18,10 +18,15 @@ import dev.deepu.fast.app.glass.*
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.pulls.MergeButton
+import dev.deepu.fast.app.pulls.AgentActions
+import dev.deepu.fast.app.pulls.LabelHeading
 import dev.deepu.fast.app.pulls.PullStatusCard
 import dev.deepu.fast.app.pulls.PullSummary
 import dev.deepu.fast.app.review.*
 import dev.deepu.fast.app.terminal.SessionHeading
+import dev.deepu.fast.app.terminal.TerminalAction
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import dev.deepu.fast.app.terminal.SessionRow
 import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.*
@@ -62,7 +67,7 @@ fun WaveD1Preview(state: String, dark: Boolean, glass: Boolean) {
           "17_workspace_git", "18_workspace_terminal" -> SampleSheet(state == "17_workspace_git")
           "19_workspace_linked" -> SampleLinks()
           "20_workspace_agents" -> AgentsScreen(workspaceTitle, listOf(WorkspaceAgent("map", "Map queue writes", "claude",
-            "Sonnet 5.5", "Finished", "38s", "Found two writes that need to share a transaction.")), {})
+            "Sonnet 5.5", "Finished", "38s", "Found two writes that need to share a transaction to keep retries safe.")), {})
           "22_pull_detail" -> SampleDetail()
           else -> SampleReview(requireNotNull(peer))
         }
@@ -87,8 +92,7 @@ private fun SampleFiles() {
     LazyColumn(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp)) {
       itemsIndexed(rows, key = { _, path -> path }, contentType = { _, _ -> "entry" }) { index, path ->
         val entry = FileEntry(path.trimEnd('/'), path.endsWith('/'))
-        EntryRow(entry, entry.path.count { it == '/' }, index == 0, index == rows.lastIndex,
-          path == "app/" || path == "app/sync/", {}, {}, {})
+        EntryRow(entry, entry.path.count { it == '/' }, path == "app/" || path == "app/sync/", {}, {}, {})
       }
     }
   }
@@ -112,9 +116,12 @@ private fun SampleChanges() {
   val painter = rememberPainter()
   val patch = requireNotNull(entry.patch)
   val hunk = patch.hunks.single()
+  LaunchedEffect(patch) {
+    dev.deepu.fast.core.files.SourceColors.scan(patch.path, patch.source.text) { entry.colors = it }
+  }
   Column {
     ToolHeader("Changes", if (entry.viewed) "1 of 4 viewed" else "0 of 4 viewed", {}) { ToolButton(Glyphs.Dots, "More", {}) }
-    ToolSegments(listOf("Turn 3 ▾", "Uncommitted", "Branch"), 0, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {}
+    ToolSegments(listOf("Turn 3 ▾", "Uncommitted", "Branch"), 0, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), height = 50.dp) {}
     Row(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
       Txt("4 files", Fast.type.footnote, Fast.colors.foregroundMuted)
       ChangeCounts(42, 9)
@@ -146,26 +153,34 @@ private fun SampleSheet(git: Boolean) {
       Txt("I killed the app 20 times mid-upload. Every file arrived once.", Fast.type.body, Fast.colors.foreground)
     }
   }
-  FastSheet(true, {}) {
+  WorkspaceToolSheet(true, {}, terminal = !git) {
     if (git) {
-      GitMenu(GitStatus(true, "main", true, true, 0, 1, true, 3, 0, null), 0, true, true, false, {}) {}
+      GitMenu(GitStatus(true, "main", true, true, 0, 1, true, 3, 0, null), 0, true, true, true, {}, 42 to 9) {}
     } else {
       ToolHeader("Terminal", null, null, inset = false) { ToolButton(Glyphs.Close, "Close", {}) }
-      Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp).padding(bottom = 24.dp)) {
+      Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 15.dp).padding(bottom = 24.dp)) {
         SessionHeading("Sessions", 2)
         GroupedCard {
           SessionRow("Dev server", "Task running", false) {}
           SessionRow("Shell 2", "Ready", true) {}
-          GroupedRow("New terminal", leading = { Icon(Glyphs.Plus, Fast.colors.primaryText, 20.dp) })
+          TerminalAction("New terminal", Glyphs.Plus, Fast.colors.primaryText) {}
         }
         SessionHeading("Local servers")
         GroupedCard {
-          SessionRow("Open localhost:5173", "On this device", false) {}
+          TerminalAction("Open localhost:5173", Glyphs.Globe, Fast.colors.foreground, detail = "On this device") {}
           GroupedDivider()
-          SessionRow("Stop localhost:5173", "Dev server", false) {}
+          TerminalAction("Stop localhost:5173", Glyphs.Close, Fast.colors.dangerForeground, detail = "Dev server") {}
         }
         SessionHeading("Project scripts")
-        GroupedCard { GroupedRow("Test queue", subtitle = "./gradlew test --tests SyncQueueTest") }
+        GroupedCard {
+          Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+              Txt("Test queue", Fast.type.bodyMedium, Fast.colors.foreground)
+              Txt("./gradlew test --tests SyncQueueTest", Fast.type.footnoteMono, Fast.colors.foregroundMuted)
+            }
+            IconButton(remember { Glyph("M7 4l13 8l-13 8z", filled = true) }, "Run Test queue", {}, tint = Fast.colors.primaryText)
+          }
+        }
       }
     }
   }
@@ -205,18 +220,18 @@ private fun SampleDetail() {
   ReviewSurface(ReviewPeer.Issues) {
     ToolHeader("#1591", "acme/mobile-app", {}) { ToolButton(Glyphs.Dots, "More", {}) }
     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      item("hero", "hero") { PullSummary(entry, 14) {} }
+      item("hero", "hero") { PullSummary(entry, 14, {}) {} }
       stickyHeader("tabs", "tabs") { ToolSegments(listOf("Overview", "Artifacts", "Guide", "Activity"), 0, Modifier.fillMaxWidth()) {} }
       item("status", "status") {
-        PullStatusCard(entry, CheckSummary(7, 7, 0, 0, 0, 0, false), {}, {}) {
-          Box(Modifier.padding(12.dp)) { MergeButton(true, true) {} }
+        PullStatusCard(entry, CheckSummary(7, 7, 0, 0, 0, 0, false), {}, {}, "2 approvals · 4 comments", {}, {}) {
+          Box(Modifier.padding(15.dp)) { MergeButton(setOf(PullMethod.Squash, PullMethod.Merge, PullMethod.Rebase), true) {} }
         }
       }
       item("labels", "labels") {
-        Txt("Labels", Fast.type.headlineBold, Fast.colors.foreground, Modifier.padding(vertical = 12.dp))
+        LabelHeading {}
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
           listOf("mobile", "feature", "needs-review").forEach {
-            Dot(projectMonogramColor(it), 7.dp, Modifier.align(Alignment.CenterVertically))
+            Dot(labelColor(PullRequestLabel(it, null)), 7.dp, Modifier.align(Alignment.CenterVertically))
             Txt(it, Fast.type.footnote, Fast.colors.foregroundMuted)
           }
         }
@@ -224,11 +239,7 @@ private fun SampleDetail() {
       item("agent", "agent") {
         Column {
           Txt("Agent", Fast.type.headlineBold, Fast.colors.foreground, Modifier.padding(vertical = 12.dp))
-          GroupedCard {
-            listOf("Work on this in a thread", "Ask a question", "Explain this PR").forEach {
-              GroupedRow(it, leading = { Icon(Glyphs.Message, Fast.colors.iconMuted, 16.dp) }, onClick = {})
-            }
-          }
+          AgentActions {}
         }
       }
     }
@@ -276,8 +287,8 @@ private fun SampleReview(peer: ReviewPeer) {
             item("triage", "run") { Box(Modifier.groupRow(true, false, 0.dp)) { WorkflowRow("Issue triage", "Needs you", "Plan thread grouping", "Which grouping options should ship?", "4m", "mobile-app #1562") {} } }
             item("recovery", "run") { Box(Modifier.groupRow(false, true, 0.dp)) { WorkflowRow("Upload recovery", "Needs you", "Verify interrupted uploads", "Which file size should we test?", "20m", "ingest #1571") {} } }
             item("host2", "heading") { HostLabel("Studio PC") }
-            item("release", "run") { Box(Modifier.groupRow(true, false, 0.dp)) { WorkflowRow("Release check", "Needs you", "Review the weekly usage chart", "Accept the new chart baseline?", "12m", "web-dashboard #1579") {} } }
-            item("retry", "run") { Box(Modifier.groupRow(false, true, 0.dp)) { WorkflowRow("Retry audit", "Paused", "Confirm webhook backoff", "3 of 41 tests failed in RetryPolicyTest.", "1h", "billing-api #1550") {} } }
+            item("release", "run") { Box(Modifier.groupRow(true, false, 0.dp)) { WorkflowRow("Release check", "Needs you", "Review the weekly usage chart", "Accept the new chart baseline?", "12m", "web-dashboard #1579", pull = true) {} } }
+            item("retry", "run") { Box(Modifier.groupRow(false, true, 0.dp)) { WorkflowRow("Retry audit", "Paused", "Confirm webhook backoff", "3 of 41 tests failed in RetryPolicyTest.", "1h", "billing-api #1550", pull = true) {} } }
           }
         }
       }

@@ -175,6 +175,11 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     handle.pickProject(pick)
     requireProject(false)
   }
+  val full = route.full || !LocalFastLabs.current.quickComposeEnabled
+  var quickExit by remember(handle) { mutableStateOf<(() -> Unit)?>(null) }
+  fun leave(action: () -> Unit) {
+    if (full) action() else if (quickExit == null) quickExit = action
+  }
   val enqueue: () -> Unit = {
     val text = field.text.toString()
     handle.edit(text)
@@ -184,10 +189,10 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     if (now.canQueue && prefs.allows(now.host) && signature != null && signature == model.launchSignature(text, scratchRoot)) {
       if (now.settledWorkspace == null) handle.pickWorkspace(WorkspaceMode.Local)
       queue.enqueue(handle.draft, signature)
-      onBack()
+      leave(onBack)
     }
   }
-  val currentBack by rememberUpdatedState(onBack)
+  val currentBack by rememberUpdatedState { leave(onBack) }
   LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
   LaunchedEffect(handle) {
     var locked = handle.model.value.locked
@@ -201,7 +206,6 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     handle.model.first { it.phase.holdsDraft || it.elsewhere }
     currentBack()
   }
-  val full = route.full || !LocalFastLabs.current.quickComposeEnabled
   LaunchedEffect(full) { if (full && !route.full) onFull() }
   val beganQuick = remember(route.id) { !full }
   val focus = remember { FocusRequester() }
@@ -210,9 +214,9 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
-  DraftPickerHost {
+  DraftPickerHost(quick = !full) {
     FastDesign.Theme(FastSurface.NewThread, Fast.colors.isDark) {
-      NewThreadContent(core, model, field, handle, full, beganQuick, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) {
+      NewThreadContent(core, model, loaded && live.hosts.isNotEmpty() && model.hosts.isEmpty(), field, handle, full, beganQuick, focus, onTryShareAgain, onFull, { leave(onDiscard) }, onBack, quickExit, pickHost, pickProject, enqueue) {
         if (model.project != null) choosing = true
       }
     }
@@ -235,6 +239,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
 private fun NewThreadContent(
   core: T3Core,
   model: NewThreadModel,
+  hiddenHosts: Boolean,
   field: TextFieldState,
   handle: NewThreadHandle,
   full: Boolean,
@@ -244,6 +249,7 @@ private fun NewThreadContent(
   onFull: () -> Unit,
   onDiscard: () -> Unit,
   onBack: () -> Unit,
+  quickExit: (() -> Unit)?,
   pickHost: (EnvironmentId) -> Unit,
   pickProject: (ProjectPick) -> Unit,
   enqueue: () -> Unit,
@@ -277,17 +283,17 @@ private fun NewThreadContent(
         null -> "Checkout"
       }, model.branchLabel, enabled, show)
     }
-    NewThreadComposer(core, model, field, handle, full, enabled, focus, onTryShareAgain,
+    NewThreadComposer(core, model, hiddenHosts, field, handle, full, enabled, focus, onTryShareAgain,
       { if (project == null) show(DraftPanel.Project) else onPicker() }, onDiscard, enqueue)
   }
   if (full) FullDraft(project?.title, computer, project?.path != null && !project.isScratch, enabled, onBack, show, composer)
-  else QuickComposeSheet(project?.title ?: "Choose project", enabled, { show(DraftPanel.Project) }, onFull, onBack, composer)
+  else QuickComposeSheet(project?.title ?: "Choose project", enabled, { show(DraftPanel.Project) }, onFull, onBack, composer, quickExit)
   val active = panel
-  if (enabled && active != null) key(active) { DraftPicker(active, core, model, handle, pickHost, pickProject, show) }
+  if (enabled && active != null) key(active) { DraftPicker(active, core, model, hiddenHosts, handle, pickHost, pickProject, show) }
 }
 
 @Composable
-private fun NewThreadComposer(core: T3Core, model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
+private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: Boolean, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val images = model.images
@@ -308,7 +314,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, field: TextFi
     Modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
-    (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model))?.takeIf { full || it.failed || holds }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
+    (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model, hiddenHosts))?.takeIf { full || it.failed || holds || hiddenHosts }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
     if (model.unsaved) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
         Txt("This phone could not save this draft. It is gone if the app closes.", theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
@@ -406,18 +412,20 @@ private fun TextButton(label: String, onClick: () -> Unit) {
 
 private val GIVING_UP = Note("The thread may already be running. If you edit this, Start makes another one.", failed = true)
 
+internal const val HIDDEN_COMPUTERS = "Your computers are hidden from Chats. Show a computer in Settings to start a thread."
+
 internal const val SHARE_STUCK = "This phone could not save all you shared. Free up space."
 
 internal data class Note(val text: String, val failed: Boolean)
 
-internal fun noteOf(model: NewThreadModel): Note? {
+internal fun noteOf(model: NewThreadModel, hiddenHosts: Boolean = false): Note? {
   val failure =
     when (val phase = model.phase) {
       is LaunchPhase.Failed -> phase
       LaunchPhase.Starting, is LaunchPhase.Started -> return null
       LaunchPhase.Editing -> null
     }
-  val blocker = blockerText(model)
+  val blocker = if (hiddenHosts) HIDDEN_COMPUTERS else blockerText(model)
   return when {
     failure != null && (model.locked || blocker == null) -> Note(failureText(failure), failed = true)
     blocker != null -> Note(blocker, failed = false)

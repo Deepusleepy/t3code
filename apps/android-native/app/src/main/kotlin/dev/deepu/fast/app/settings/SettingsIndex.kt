@@ -30,10 +30,12 @@ import dev.deepu.fast.app.ui.*
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
+private val sections = Glyph("M4 6h1 M9 6h11 M4 12h1 M9 12h11 M4 18h1 M9 18h11")
+
 internal enum class Setting(val title: String, val icon: Glyph, val keywords: String = "") {
-  Account("T3 Account", Glyphs.Person, "sign in T3 Connect"),
+  Account("T3 Account", Glyph("M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M9 10a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M6 18a7 5 0 0 1 12 0"), "sign in T3 Connect"),
   Computers("Environments", Glyph("M3 4h18v13H3z M12 17v3 M8 20h8"), "computers connect pair address rename forget"),
-  Access("Sharing & access", Glyphs.Shield, "permissions clients devices"),
+  Access("Sharing & access", Glyph("M3 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M15 5a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M15 19a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M9 10.5l6 -4 M9 13.5l6 4"), "permissions clients devices"),
   Notifications("Notifications", Glyph("M4 17h16l-2 -4V9a6 6 0 0 0 -12 0v4z M10 20h4"), "alerts permission needs attention"),
   General("General", Glyphs.Settings, "language"),
   Appearance("Appearance", Glyph("M9 10V5a3 3 0 0 1 6 0v5h3a2 2 0 0 1 2 2v3H4v-3a2 2 0 0 1 2-2z M5 15v6h14v-6 M9 21v-3 M15 21v-3"), "system light dark themes liquid glass accent font text size"),
@@ -124,6 +126,7 @@ internal fun SettingsIndex(
   notificationsReady: Boolean,
   onBack: () -> Unit,
   connected: Boolean = false,
+  pushed: Boolean = false,
   action: (Setting) -> (() -> Unit)?,
 ) {
   val field = rememberTextFieldState()
@@ -147,13 +150,14 @@ internal fun SettingsIndex(
           GlassAction(Glyphs.Close, "Cancel search", close)
           LaunchedEffect(Unit) { focus.requestFocus() }
         } else {
+          if (pushed) GlassAction(Glyphs.ChevronLeft, "Back", onBack)
           Txt("Settings", FastDesign.rootTitle, Fast.colors.foreground,
             Modifier.weight(1f).padding(start = 6.dp).semantics { heading() }, maxLines = 1)
           GlassBlurBand(GlassStyle.Control) { band ->
-            Row(band, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(band, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               Box {
                 var menu by remember { mutableStateOf(false) }
-                GlassAction(Glyphs.Filters, "Settings sections", { menu = true })
+                GlassAction(sections, "Settings sections", { menu = true })
                 FastMenu(menu, { menu = false }) {
                   groups.forEachIndexed { index, group ->
                     FastMenuItem(group.id.title ?: group.id.name) {
@@ -161,7 +165,7 @@ internal fun SettingsIndex(
                       scope.launch { list.scrollToItem(index) }
                     }
                   }
-                  FastMenuItem("Back") { menu = false; onBack() }
+                  if (!pushed) FastMenuItem("Back") { menu = false; onBack() }
                 }
               }
               GlassAction(Glyphs.Search, "Search settings", { searching = true })

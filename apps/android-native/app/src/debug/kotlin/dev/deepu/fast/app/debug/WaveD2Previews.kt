@@ -153,6 +153,7 @@ private fun sampleHosts(): List<HostUsage> {
         quota("Weekly", 66 + index * 6, 6240L + index * 3240, 10080)))
       if (index == 0) add(account("claude", "claudeAgent", "Personal",
         quota("5 hours", 73, 220, 300), quota("Weekly", 89, 1296, 10080), quota("Weekly · Sonnet only", 84, 1296, 10080)))
+      if (index == 1) add(account("grok", "grok", "Personal", quota("Monthly", 78, 25920, 43200)))
     }
     HostUsage(id, UsageStatus.Online, UsageSnapshot(accounts, UsageSummary(6, Timestamp(now),
       UsageRange(end.minusDays(29).toString(), end.toString(), "UTC"), buckets, sources)))

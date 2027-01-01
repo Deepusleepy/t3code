@@ -5,7 +5,10 @@ import dev.deepu.fast.app.nav.DeepLink
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.saveable.mapSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlin.math.abs
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.Dp
@@ -70,13 +73,48 @@ internal class ReviewList {
 
 internal class ReviewState(initial: ReviewPeer) {
   var peer by mutableStateOf(initial)
-  private val lists = ReviewPeer.entries.associateWith { ReviewList() }
+  val lists = ReviewPeer.entries.associateWith { ReviewList() }
   val current get() = lists.getValue(peer)
   var sort by mutableStateOf(PullsSort.Updated)
   var issues by mutableStateOf(IssueFilter())
   var status by mutableStateOf<RunFilter?>(null)
   var kind by mutableStateOf<String?>(null)
 }
+
+private val reviewSaver = mapSaver(
+  save = { state: ReviewState ->
+    buildMap {
+      put("peer", state.peer)
+      put("sort", state.sort)
+      put("status", state.status)
+      put("kind", state.kind)
+      for ((peer, list) in state.lists) {
+        put("$peer.query", list.query)
+        put("$peer.searching", list.searching)
+        put("$peer.computer", list.computer?.value)
+        put("$peer.index", list.scroll.firstVisibleItemIndex)
+        put("$peer.offset", list.scroll.firstVisibleItemScrollOffset)
+      }
+    }
+  },
+  restore = { saved ->
+    ReviewState(saved["peer"] as ReviewPeer).apply {
+      sort = saved["sort"] as PullsSort
+      status = saved["status"] as RunFilter?
+      kind = saved["kind"] as String?
+      for ((peer, list) in lists) {
+        list.query = saved["$peer.query"] as String
+        list.searching = saved["$peer.searching"] as Boolean
+        list.computer = (saved["$peer.computer"] as String?)?.let(::EnvironmentId)
+        list.scroll.requestScrollToItem(saved["$peer.index"] as Int, saved["$peer.offset"] as Int)
+      }
+    }
+  },
+)
+
+@Composable
+internal fun rememberReviewState(key: Any, initial: ReviewPeer) =
+  rememberSaveable(key, initial, saver = reviewSaver) { ReviewState(initial) }
 
 @Composable
 fun ReviewHub(
@@ -88,7 +126,7 @@ fun ReviewHub(
   onStartAgent: StartAgent? = null,
   openThread: (ThreadRef) -> Unit,
 ) {
-  val state = remember(core, initial) { ReviewState(initial) }
+  val state = rememberReviewState(core, initial)
   val scope = rememberCoroutineScope()
   val issues = rememberIssuesStore(core)
   if (!shown) return
@@ -142,7 +180,14 @@ internal fun ReviewPage(
   val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
   val boundary = top + G.rootHeader + if (peer == ReviewPeer.Workflows) 46.dp else 50.dp
   var choosing by remember(peer) { mutableStateOf(false) }
-  val progress = animateFloatAsState(if (choosing) 1f else 0f, FastMotion.spec(if (choosing) FastMotion.LIST else FastMotion.CONTROL), label = "Review menu")
+  var pending by remember(peer) { mutableStateOf<ReviewPeer?>(null) }
+  val progress = remember(peer) { Animatable(0f) }
+  LaunchedEffect(choosing, pending) {
+    val target = if (choosing) 1f else 0f
+    val duration = FastMotion.menu(choosing, abs(target - progress.value))
+    progress.animateTo(target, FastMotion.spec(duration, exiting = !choosing))
+    if (!choosing) pending?.let { state.peer = it; pending = null }
+  }
   val mounted by remember(progress) { derivedStateOf { progress.value > 0f } }
   val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
   val pulls = peer == ReviewPeer.Pulls
@@ -158,12 +203,12 @@ internal fun ReviewPage(
         filters()
       }
       if (choosing || mounted) {
-        BackHandler { choosing = false }
+        BackHandler(enabled = choosing) { choosing = false }
         Box(Modifier.fillMaxSize().modalBarrier { choosing = false }) {
           Column(Modifier.padding(start = 16.dp, top = top + G.rootHeader).width(232.dp)
             .graphicsLayer {
               val progress = progress.value
-              transformOrigin = TransformOrigin(0.15f, 0f)
+              transformOrigin = TransformOrigin(.5f, 0f)
               scaleX = .95f + .05f * progress
               scaleY = scaleX
               translationY = (-7).dp.toPx() * (1f - progress)
@@ -173,9 +218,9 @@ internal fun ReviewPage(
               val current = option == peer
               Row(Modifier.fillMaxWidth().height(48.dp).clip(PanelShape(G.menuInner))
                 .then(if (current) Modifier.background(Fast.colors.choice) else Modifier)
-                .semantics { selected = current }.fastClickable(Press.Row) {
+                .semantics { selected = current }.fastClickable(Press.Row, choosing) {
                   choosing = false
-                  state.peer = option
+                  pending = option.takeUnless { current }
                 }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt(option.title, Fast.type.bodyMedium, Fast.colors.foreground, Modifier.weight(1f))
                 if (current) Icon(Glyphs.Check, Fast.colors.foreground, 18.dp)

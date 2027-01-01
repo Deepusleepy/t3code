@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.usage
 
-import dev.deepu.fast.app.settings.SettingsGroupCard
 import dev.deepu.fast.app.settings.SettingRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -13,8 +12,8 @@ import dev.deepu.fast.core.usage.*
 
 @Composable
 internal fun AccessCard(request: UsageAccessRequest, computer: String, enabled: Boolean, send: (UsageAction) -> Unit) {
-  SettingsGroupCard {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  UsageCard {
+    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Txt("Usage access · ${usageProvider(request.driver)}", Fast.type.bodyMedium, Fast.colors.foreground)
       Txt("Allow $computer to read this provider’s sign-in and local session usage for limits and costs?",
         Fast.type.footnote, Fast.colors.foregroundMuted)

@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.access
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,7 +49,6 @@ fun AccessAdminScreen(
     store.open()
     onDispose { store.exit() }
   }
-  BackHandler(onBack = onBack)
   SettingsPage("Sharing & access", onBack, actions = {
       ToolbarButton(Glyphs.Refresh, "Refresh", { store.refresh() })
   }) {

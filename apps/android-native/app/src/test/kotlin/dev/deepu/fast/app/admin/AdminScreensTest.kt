@@ -128,7 +128,12 @@ class AdminScreensTest {
 
   @Test fun providerAccountSharesItsHeadingButInstallationAndAuthenticationStayOnTheirHost() {
     show(true)
+    compose.onNodeWithText("sam@example.org").assertDoesNotExist()
+    compose.onNodeWithText("s***@example.org").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Show email").performClick()
     compose.onNodeWithText("sam@example.org").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Hide email").performClick()
+    compose.onNodeWithText("sam@example.org").assertDoesNotExist()
     renderBoth("providers")
     compose.onNodeWithText("Install").performClick()
     compose.onNodeWithText("Downloaded 50%").assertIsDisplayed()

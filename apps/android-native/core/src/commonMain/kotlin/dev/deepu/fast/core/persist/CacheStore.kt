@@ -230,6 +230,7 @@ private constructor(
             sql.queryOne("PRAGMA busy_timeout=5000") {}
             check(sql.queryOne("PRAGMA user_version") { it.getLong(0) } == SCHEMA.toLong())
             check(sql.queryOne(SCHEMA_OBJECTS) { it.getLong(0) } == create.size.toLong())
+            sql.queryOne("PRAGMA journal_mode=WAL") {}
             sql.script("PRAGMA query_only=1")
             sql.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
           }

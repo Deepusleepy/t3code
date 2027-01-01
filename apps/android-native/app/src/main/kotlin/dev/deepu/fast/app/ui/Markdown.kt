@@ -21,6 +21,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -206,6 +209,21 @@ private fun CodeHeader(block: MdCode, palette: MdPalette) {
   Row(Modifier.fillMaxWidth().heightIn(min = Fast.size.codeHeaderHeight), verticalAlignment = Alignment.CenterVertically) {
     Txt(languageLabel(block.language), Fast.type.caption, palette.codeLabel, Modifier.weight(1f), maxLines = 1)
     CopyButton(block.code, "Copy code")
+    TranscriptOverflow("Code actions", block.code, "code.txt")
+  }
+}
+
+@Composable
+internal fun TranscriptOverflow(label: String, text: String, filename: String) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var open by remember(text) { mutableStateOf(false) }
+  Box {
+    IconButton(Glyphs.Dots, label, { open = true }, tint = Fast.colors.iconMuted, iconSize = 20.dp)
+    FastMenu(open, { open = false }) {
+      FastMenuItem("Copy") { open = false; copyToClipboard(context, text) }
+      FastMenuItem("Share") { open = false; scope.launch { shareText(context, text, filename) } }
+    }
   }
 }
 
@@ -235,7 +253,7 @@ internal fun CopyButton(text: String, label: String, sensitive: Boolean = false)
         Icon(Glyphs.Check, theme.colors.primaryText, theme.size.iconCode)
         Txt("Copied", theme.type.captionMedium, theme.colors.primaryText, maxLines = 1)
       }
-    } else Icon(Glyphs.Copy, theme.colors.iconMuted, theme.size.iconCode)
+    } else Icon(Glyphs.Copy, theme.colors.iconMuted, 20.dp)
   }
 }
 
@@ -288,11 +306,12 @@ private fun Modifier.sharesWidth(cut: CutBlock): Modifier =
 
 /** One piece of a long reply. A code block's pieces read as one block whose header copies all of it. */
 @Composable
-fun MarkdownPiece(blocks: List<MdBlock>, piece: ReplyPiece, palette: MdPalette, cutOf: (block: Int) -> CutBlock, unfinishedLine: Boolean = false) {
-  val part = remember(blocks, piece) { piece.slice(blocks) }
-  val cut = if (part is MdCode || part is MdTable) cutOf(piece.block) else null
-  if (cut != null && piece.kind == PieceKind.Code) CodePiece(blocks[piece.block] as MdCode, part as MdCode, piece, palette, cut)
-  else if (cut != null && piece.kind == PieceKind.Table) TablePiece(blocks[piece.block] as MdTable, part as MdTable, piece, palette, cut, unfinishedLine)
+fun MarkdownPiece(
+  block: MdBlock, palette: MdPalette, cut: CutBlock?, unfinishedLine: Boolean,
+  piece: ReplyPiece? = null, part: MdBlock = block,
+) {
+  if (cut != null && piece?.kind == PieceKind.Code) CodePiece(block as MdCode, part as MdCode, piece, palette, cut)
+  else if (cut != null && piece?.kind == PieceKind.Table) TablePiece(block as MdTable, part as MdTable, piece, palette, cut, unfinishedLine)
   else MarkdownBlock(part, palette, cut, unfinishedLine)
 }
 
@@ -359,7 +378,7 @@ private fun MdListView(block: MdList, palette: MdPalette, unfinishedLine: Boolea
           marker,
           type.body,
           if (item.checked == true) palette.link else palette.body,
-          Modifier.widthIn(min = Fast.size.listMarkerMinWidth).padding(end = space.listMarkerGap),
+          Modifier.widthIn(min = if (type.body == type.assistant) 20.dp else Fast.size.listMarkerMinWidth).padding(end = space.listMarkerGap),
           maxLines = 1,
         )
         MarkdownBlocks(item.blocks, palette, Modifier.weight(1f), unfinishedLine && index == block.items.lastIndex)

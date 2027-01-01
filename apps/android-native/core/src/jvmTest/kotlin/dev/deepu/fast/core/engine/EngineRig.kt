@@ -479,7 +479,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,
-          bounds = bounds,
+          bounds = bounds.apply { jitter = { it } },
           limits = limits,
         )
       )

@@ -34,9 +34,8 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 
 internal fun FastTheme.replyTheme(): FastTheme {
-  val scale = type.body.fontSize.value / 16f
   val reply = with(type) {
-    FastType(sans, mono, micro, caption, label, footnote, body.copy(fontSize = 16.5.sp * scale, lineHeight = 24.25.sp * scale),
+    FastType(sans, mono, micro, caption, label, footnote, assistant,
       headline, title, secondaryHeader, section, chatRow, meta, assistant, inboxTitle, inboxAction, inboxMeta,
       codeScale, headingSizes, headingLineHeightScale, eyebrowTracking, regular, medium, semibold, bold)
   }

@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.nav.hasUnsafeCharacters
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListModel
@@ -12,7 +13,11 @@ import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.runtime.Startup
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,7 +45,18 @@ internal object WidgetSnapshotStore {
   suspend fun observe(app: FastApp) {
     app.core.startup.first { it is Startup.Ready }
     app.firstFrame.await()
-    app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
+    app.core.threads.map(::summary).distinctUntilChanged().conflate().collect { latest ->
+      publishIfPinned(app) { latest.snapshot() }
+      delay(500)
+    }
+  }
+
+  @Synchronized
+  fun clearSnapshot(context: Context) {
+    preferences(context).edit().remove("snapshot").apply()
+    val manager = AppWidgetManager.getInstance(context)
+    val ids = manager.ids(context)
+    if (ids.isNotEmpty()) manager.updateAppWidget(ids, WidgetRenderer.render(context, JSONObject()))
   }
 
   @Synchronized
@@ -55,7 +71,11 @@ internal object WidgetSnapshotStore {
     if (publish(context, summary)) manager.updateAppWidget(ids, WidgetRenderer.render(context, summary))
   }
 
-  private fun snapshot(list: ThreadListModel) = snapshot(
+  private data class WidgetRow(val ref: ThreadRef, val title: String?, val subtitle: String, val waiting: Boolean)
+
+  private data class WidgetSummary(val badge: Int, val activeCount: Int, val top3: List<WidgetRow>)
+
+  private fun summary(list: ThreadListModel) = summary(
     list.badge,
     list.waiting,
     list.section(ThreadListSection.Working),
@@ -70,11 +90,19 @@ internal object WidgetSnapshotStore {
     pinned: List<ThreadListRow>,
     active: List<ThreadListRow>,
     updatedAtEpochMs: Long = System.currentTimeMillis(),
-  ): JSONObject {
-    val threads = JSONArray()
+  ): JSONObject = summary(badge, waiting, working, pinned, active).snapshot(updatedAtEpochMs)
+
+  private fun summary(
+    badge: Int,
+    waiting: List<ThreadListRow>,
+    working: List<ThreadListRow>,
+    pinned: List<ThreadListRow>,
+    active: List<ThreadListRow>,
+  ): WidgetSummary {
+    val threads = ArrayList<WidgetRow>(3)
     fun append(rows: List<ThreadListRow>, needsYou: Boolean) {
       for (row in rows) {
-        if (threads.length() == 3) return
+        if (threads.size == 3) return
         if (!row.onHost || (!needsYou && row.attention is Attention.Waiting)) continue
         val env = row.ref.environmentId.value
         val id = row.ref.threadId.value
@@ -85,18 +113,25 @@ internal object WidgetSnapshotStore {
           row.status == RowStatus.Preparing -> "Preparing"
           else -> "Active"
         }
-        threads.put(
-          JSONObject().put("envId", env).put("threadId", id)
-            .put("title", displayTitle(row.title))
-            .put("subtitle", subtitle).put("waiting", needsYou)
-        )
+        threads.add(WidgetRow(row.ref, row.title?.take(MAX_TITLE), subtitle, needsYou))
       }
     }
     append(waiting, true)
     append(working, false)
     append(pinned, false)
     append(active, false)
-    return JSONObject().put("needsAttentionCount", badge).put("activeCount", working.size + pinned.size + active.size).put("threads", threads)
+    return WidgetSummary(badge, working.size + pinned.size + active.size, threads)
+  }
+
+  private fun WidgetSummary.snapshot(updatedAtEpochMs: Long = System.currentTimeMillis()): JSONObject {
+    val threads = JSONArray()
+    for (row in top3) {
+      threads.put(
+        JSONObject().put("envId", row.ref.environmentId.value).put("threadId", row.ref.threadId.value)
+          .put("title", displayTitle(row.title)).put("subtitle", row.subtitle).put("waiting", row.waiting)
+      )
+    }
+    return JSONObject().put("needsAttentionCount", badge).put("activeCount", activeCount).put("threads", threads)
       .put(UPDATED, updatedAtEpochMs)
   }
 
@@ -158,7 +193,7 @@ internal object WidgetSnapshotStore {
     app?.observeWidgets(installed.isNotEmpty())
     if (installed.isEmpty() || ids.isEmpty()) return
     val summary = if (app != null && app.core.startup.value is Startup.Ready) {
-      snapshot(app.core.threads.value).also { publish(context, it) }
+      summary(app.core.threads.value).snapshot().also { publish(context, it) }
     } else read(context)
     manager.updateAppWidget(installed, WidgetRenderer.render(context, summary))
   }

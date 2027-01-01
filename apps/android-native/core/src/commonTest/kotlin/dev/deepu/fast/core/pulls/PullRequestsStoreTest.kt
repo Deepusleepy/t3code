@@ -89,6 +89,10 @@ class PullRequestsStoreTest {
     client.list = { _, _ -> next.await() }
     store.open()
     runCurrent()
+    assertTrue(store.state.value.loading.isEmpty())
+    assertEquals(cached, store.state.value.rows().single())
+    store.refresh()
+    runCurrent()
     assertEquals(setOf(mac), store.state.value.loading)
     assertEquals(cached, store.state.value.rows().single())
     next.complete(page())
@@ -1200,7 +1204,9 @@ class PullRequestsStoreTest {
     runCurrent()
     val refreshed = store.state.value.selected!!
     assertNull(refreshed.viewed)
-    assertTrue(refreshed.inlineComments.isEmpty())
+    assertEquals("edited", refreshed.outdatedInlineComments.single().body)
+    store.inline(anchor, null)
+    assertTrue(store.state.value.selected!!.inlineComments.isEmpty())
     assertFalse(PullWrite.Viewed(pinned, "a", false).allowed(refreshed))
   }
 

@@ -22,6 +22,11 @@ internal class Residents(private val bounds: EngineBounds, private val reconcile
   val bytes: Long
     get() = usage.load().values.sumOf { it.bytes }
 
+  fun hasRoom(): Boolean {
+    val held = usage.load().values
+    return held.sumOf { it.count } < bounds.maxResident && held.sumOf { it.bytes } < bounds.maxModelBytes
+  }
+
   fun report(engine: Owner, usage: Usage): Verdict {
     while (true) {
       val current = this.usage.load()

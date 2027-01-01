@@ -39,14 +39,14 @@ internal object AndroidKeyStore {
 }
 
 /** Whether a key that failed is lost for good. Any other failure may pass. Android drops the cause when it reports a key as invalidated. */
-internal fun Exception.meansKeyLost(): Boolean {
+internal fun Exception.meansKeyLost(androidLookup: Boolean = false): Boolean {
   for (cause in generateSequence<Throwable>(this) { it.cause }) {
     if (cause is KeyPermanentlyInvalidatedException) return true
     if (Build.VERSION.SDK_INT >= 33 && cause is KeyStoreException) {
       return cause.numericErrorCode == KeyStoreException.ERROR_KEY_CORRUPTED || cause.numericErrorCode == KeyStoreException.ERROR_KEY_DOES_NOT_EXIST
     }
   }
-  return this is UnrecoverableKeyException && cause == null
+  return androidLookup && this is UnrecoverableKeyException && cause == null
 }
 
 /** The key that seals one file. [existing] is null only when the key is gone; any failure to reach it throws. */
@@ -62,8 +62,8 @@ class AndroidKeystoreKeys(private val alias: String) : SealingKeys {
   override fun existing(): SecretKey? =
     try {
       store().getKey(alias, null) as? SecretKey
-    } catch (failure: UnrecoverableKeyException) {
-      if (failure.meansKeyLost()) null else throw failure
+    } catch (failure: Exception) {
+      if (failure.meansKeyLost(androidLookup = true)) null else throw failure
     }
 
   override fun create(): SecretKey {
@@ -95,9 +95,17 @@ class AndroidKeystoreKeys(private val alias: String) : SealingKeys {
  * their tag. Every other failure of the key provider is transient and is thrown as it came.
  */
 class KeystoreSealer(private val keys: SealingKeys) : SecretSealer {
-  override fun seal(plain: ByteArray): ByteArray {
+  override fun seal(plain: ByteArray): ByteArray = try {
+    seal(plain, keys.existing() ?: keys.create())
+  } catch (failure: Exception) {
+    if (!failure.meansKeyLost()) throw failure
+    keys.discard()
+    seal(plain, keys.create())
+  }
+
+  private fun seal(plain: ByteArray, key: SecretKey): ByteArray {
     val cipher = Cipher.getInstance(TRANSFORMATION)
-    cipher.init(Cipher.ENCRYPT_MODE, keys.existing() ?: keys.create())
+    cipher.init(Cipher.ENCRYPT_MODE, key)
     return cipher.iv + cipher.doFinal(plain)
   }
 
@@ -108,10 +116,9 @@ class KeystoreSealer(private val keys: SealingKeys) : SecretSealer {
       val cipher = Cipher.getInstance(TRANSFORMATION)
       cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
       cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
-    } catch (invalidated: KeyPermanentlyInvalidatedException) {
-      throw UnusableSecrets(invalidated)
-    } catch (rejected: AEADBadTagException) {
-      throw UnusableSecrets(rejected)
+    } catch (failure: Exception) {
+      if (failure is AEADBadTagException || failure.meansKeyLost()) throw UnusableSecrets(failure)
+      throw failure
     }
   }
 

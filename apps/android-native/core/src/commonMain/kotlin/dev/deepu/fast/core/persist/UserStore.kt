@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.persist
 
-import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import dev.deepu.fast.core.EnvironmentId
@@ -267,38 +266,33 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     private fun resumePrefix(env: EnvironmentId) = "resume:${env.value.length}:${env.value}:"
     internal fun resumeKey(env: EnvironmentId, marker: String) = resumePrefix(env) + marker
 
-    private fun <T> selections(driver: SQLiteDriver, path: String, block: (SQLiteConnection) -> T): T =
-      driver.open(path).use { db ->
-        db.prepare("PRAGMA busy_timeout=2000").use { it.step() }
-        block(db)
+    private fun <T> selections(driver: SQLiteDriver, path: String, block: Sql.() -> T): T =
+      Sql(driver.open(path)).use { db ->
+        db.queryOne("PRAGMA busy_timeout=2000") {}
+        db.queryOne("PRAGMA journal_mode=WAL") {}
+        db.block()
       }
 
-    fun clearConnectSelections(driver: SQLiteDriver, path: String) {
-      selections(driver, path) { db ->
-        db.prepare("DELETE FROM meta WHERE key GLOB 'resume:*'").use { it.step() }
-      }
-    }
+    fun clearConnectSelections(driver: SQLiteDriver, path: String) = selections(driver, path) { clearSelections() }
 
     fun removeConnectSelections(driver: SQLiteDriver, path: String, stale: Map<String, Long>) {
+      if (stale.isNotEmpty()) selections(driver, path) { removeSelections(stale) }
+    }
+
+    fun connectSelections(driver: SQLiteDriver, path: String): Map<String, Long> = selections(driver, path) { readSelections() }
+
+    private fun Sql.clearSelections() = exec("DELETE FROM meta WHERE key GLOB 'resume:*'")
+
+    private fun Sql.removeSelections(stale: Map<String, Long>) {
       if (stale.isEmpty()) return
-      selections(driver, path) { db ->
-        db.prepare("DELETE FROM meta WHERE key GLOB 'resume:*' AND key = ? AND value = ?").use { delete ->
-          for ((key, value) in stale) {
-            delete.bindText(1, key)
-            delete.bindLong(2, value)
-            delete.step()
-            delete.reset()
-          }
-        }
+      transaction {
+        for ((key, value) in stale) exec("DELETE FROM meta WHERE key GLOB 'resume:*' AND key = ? AND value = ?", key, value)
       }
     }
 
-    fun connectSelections(driver: SQLiteDriver, path: String): Map<String, Long> =
-      selections(driver, path) { db ->
-        db.prepare("SELECT key, value FROM meta WHERE key GLOB 'resume:*'").use { rows ->
-          buildMap { while (rows.step()) put(rows.getText(0), rows.getLong(1)) }
-        }
-      }
+    private fun Sql.readSelections() = query("SELECT key, value FROM meta WHERE key GLOB 'resume:*'") {
+      it.getText(0) to it.getLong(1)
+    }.toMap()
 
     internal fun selected(selections: Map<String, Long>, env: EnvironmentId, marker: String, linkedAt: Long) =
       selections[resumeKey(env, marker)]?.let { it == 0L || it == linkedAt } == true
@@ -375,6 +369,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private val registered = AtomicReference<List<Registration>?>(null)
 
   private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
+
+  suspend fun connectSelections() = onStore { readSelections() }
+
+  suspend fun removeConnectSelections(stale: Map<String, Long>) = onStore { removeSelections(stale) }
+
+  suspend fun clearConnectSelections() = onStore { clearSelections() }
 
   private suspend fun <T> changingRegistrations(block: Sql.() -> T): T {
     registered.store(null)
@@ -471,7 +471,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       if (queues) exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO NOTHING", QUEUES_FOLLOW_UPS) else exec("DELETE FROM meta WHERE key = ?", QUEUES_FOLLOW_UPS)
     }
 
-  internal suspend fun dropThreadActions(ids: List<String>) = onStore { exec("DELETE FROM kept_actions WHERE id IN (${ids.joinToString { "?" }})", *ids.toTypedArray()) }
+  internal suspend fun dropThreadActions(ids: List<String>) = onStore {
+    if (ids.isNotEmpty()) transaction { for (id in ids) exec("DELETE FROM kept_actions WHERE id = ?", id) }
+  }
 
 
   /** Stores [draft], and in the same commit that the text of each of [shares] is in it. */

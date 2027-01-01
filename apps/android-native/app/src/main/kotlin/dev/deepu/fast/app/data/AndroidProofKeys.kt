@@ -33,8 +33,8 @@ internal class AndroidProofKeys : JcaProofKeys() {
   }
 
   override suspend fun load(alias: String): ProofKey? = withContext(Dispatchers.IO) {
-    val key = withProofKey { store.getKey(PREFIX + alias, null) } as? PrivateKey ?: return@withContext null
-    val certificate = store.getCertificate(PREFIX + alias) ?: throw IOException("The key store did not answer for a key it holds")
+    val key = withProofKey(androidLookup = true) { store.getKey(PREFIX + alias, null) } as? PrivateKey ?: return@withContext null
+    val certificate = withProofKey { store.getCertificate(PREFIX + alias) } ?: throw IOException("The key store did not answer for a key it holds")
     signingKey(KeyPair(certificate.publicKey, key))
   }
 
@@ -56,10 +56,10 @@ internal class AndroidProofKeys : JcaProofKeys() {
     }
   }
 
-  private inline fun <T> withProofKey(block: () -> T): T = try {
+  private inline fun <T> withProofKey(androidLookup: Boolean = false, block: () -> T): T = try {
     block()
   } catch (failure: Exception) {
-    throw if (failure.meansKeyLost()) ProofKeyLost() else failure
+    throw if (failure.meansKeyLost(androidLookup)) ProofKeyLost() else failure
   }
 
   private companion object {

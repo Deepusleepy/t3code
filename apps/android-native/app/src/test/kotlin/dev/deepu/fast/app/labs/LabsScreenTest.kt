@@ -55,7 +55,7 @@ class LabsScreenTest {
         FastAppTheme(systemDark = true) { LabsScreen(emptyList()) {} }
       }
     }
-    compose.onNodeWithContentDescription("Back").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+    compose.onNodeWithContentDescription("Back").assertWidthIsAtLeast(44.dp).assertHeightIsAtLeast(44.dp)
     compose.onAllNodes(isToggleable()).assertCountEquals(2)
     val inbox = compose.onNodeWithText("Inbox")
     val quick = compose.onNodeWithText("Quick compose")

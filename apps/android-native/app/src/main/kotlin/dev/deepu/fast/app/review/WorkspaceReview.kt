@@ -12,6 +12,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
@@ -161,13 +163,13 @@ internal fun LinkedList(title: String, rows: List<LinkedPull>, back: () -> Unit,
             .fastClickable(Press.Row) { if (row.url.startsWith("https://")) runCatching { uri.openUri(row.url) } }
             .padding(start = 14.dp, top = 14.dp, bottom = 14.dp), Arrangement.spacedBy(10.dp)) {
             Icon(Glyphs.PullRequest, when (state) {
-              PullRequestState.Merged -> colors.statusIndigo
+              PullRequestState.Merged -> if (colors.isDark) Color(0xFFBD94FF) else Color(0xFF8250DF)
               PullRequestState.Open -> colors.statusDone
               PullRequestState.Closed -> colors.statusRose
               else -> colors.iconMuted
             }, 20.dp)
             Column(Modifier.weight(1f), Arrangement.spacedBy(5.dp)) {
-              Txt(row.title, Fast.type.chatRow, colors.foreground)
+              Txt(row.title, Fast.type.body.copy(fontSize = 16.sp, lineHeight = 22.sp), colors.foreground)
               val status = when (row.checks) {
                 ChecksState.Passing -> "Checks passed"
                 ChecksState.Failing -> "Checks failed"
@@ -175,13 +177,13 @@ internal fun LinkedList(title: String, rows: List<LinkedPull>, back: () -> Unit,
                 null -> null
               }
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Txt("${row.key.repository.substringAfterLast('/')} #${row.key.number}", Fast.type.footnote, colors.foregroundMuted, maxLines = 1)
+                Txt("${row.key.repository.substringAfterLast('/')} #${row.key.number}", Fast.type.footnote.copy(fontSize = 14.sp), colors.foregroundMuted, maxLines = 1)
                 if (row.watching) Icon(Glyphs.Eye, colors.iconMuted, 14.dp)
-                if (status != null) Txt("· $status", Fast.type.footnote, colors.foregroundMuted)
+                if (status != null) Txt("· $status", Fast.type.footnote.copy(fontSize = 14.sp), colors.foregroundMuted)
               }
             }
             Box {
-              IconButton(Glyphs.Dots, "Pull request actions", { more = true })
+              IconButton(Glyphs.Dots, "Pull request actions", { more = true }, tint = colors.iconMuted)
               FastMenu(more, { more = false }) {
                 FastMenuItem("Open in browser") { more = false; if (row.url.startsWith("https://")) runCatching { uri.openUri(row.url) } }
                 if (change != null) {
@@ -233,7 +235,7 @@ internal fun AgentsScreen(title: String, agents: List<WorkspaceAgent>, back: () 
             Column(Modifier.weight(1f), Arrangement.spacedBy(5.dp)) {
               Txt(agent.title, Fast.type.chatRow, Fast.colors.foreground)
               Txt(listOfNotNull(agent.model ?: agent.driver, agent.elapsed).joinToString(" · "), Fast.type.footnote, Fast.colors.foregroundMuted)
-              agent.result?.let { Txt(it, Fast.type.footnote, Fast.colors.foreground, maxLines = if (expanded) Int.MAX_VALUE else 2) }
+              agent.result?.let { Txt(it, Fast.type.footnote.copy(fontSize = 14.sp, lineHeight = 20.sp), Fast.colors.foreground, maxLines = if (expanded) Int.MAX_VALUE else 2) }
               if (agent.status == "Running" && agent.target != null && live != null) {
                 FastButton("Stop", ButtonTone.Danger, { confirm = agent.target }, enabled = !stopping)
               }

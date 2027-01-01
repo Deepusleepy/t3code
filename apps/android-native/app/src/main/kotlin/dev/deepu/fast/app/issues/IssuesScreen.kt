@@ -11,7 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,17 +52,38 @@ fun rememberIssuesStore(core: T3Core): IssuesStore {
   val scope = rememberCoroutineScope()
   fun create() = IssuesStore(scope, core.issuesTransport())
   val saver = remember(core, scope) {
-    listSaver<IssuesStore, Any?>(
-      save = { store ->
-        store.selection()?.let { (owner, ref) ->
-          listOf(owner.env.value, owner.gen, ref.projectId.value, ref.scope.tracker, ref.scope.host, ref.scope.scope, ref.key, ref.instance)
-        }.orEmpty()
+    mapSaver(
+      save = { store: IssuesStore ->
+        val filter = store.state.value.filter
+        buildMap {
+          put("category", filter.category)
+          put("search", filter.search)
+          put("computer", filter.computer?.value)
+          put("project", filter.projectId?.value)
+          put("labels", ArrayList(filter.labels))
+          put("assignee", filter.assignee)
+          put("involvement", filter.involvement)
+          put("sort", filter.sort)
+          filter.project?.let { put("scope", arrayOf(it.tracker, it.host, it.scope)) }
+          store.selection()?.let { (owner, ref) ->
+            put("selection", arrayListOf(owner.env.value, owner.gen, ref.projectId.value, ref.scope.tracker,
+              ref.scope.host, ref.scope.scope, ref.key, ref.instance))
+          }
+        }
       },
-      restore = { values ->
-        val owner = Owner(EnvironmentId(values[0] as String), values[1] as Long)
-        val tracker = IssueScope(values[3] as String, values[4] as String, values[5] as String)
-        val ref = IssueRef(owner.env, ProjectId(values[2] as String), tracker, values[6] as String, values[7] as String?)
-        create().apply { restoreSelection(owner, ref) }
+      restore = { saved ->
+        create().apply {
+          val scope = (saved["scope"] as? Array<*>)?.let { IssueScope(it[0] as String, it[1] as String, it[2] as String) }
+          filter(IssueFilter(saved["category"] as IssueCategory?, scope, saved["search"] as String,
+            (saved["computer"] as String?)?.let(::EnvironmentId), (saved["project"] as String?)?.let(::ProjectId),
+            (saved["labels"] as List<*>).filterIsInstance<String>().toSet(), saved["assignee"] as String?,
+            saved["involvement"] as Involvement, saved["sort"] as IssueSort))
+          (saved["selection"] as? List<*>)?.let { values ->
+            val owner = Owner(EnvironmentId(values[0] as String), values[1] as Long)
+            val tracker = IssueScope(values[3] as String, values[4] as String, values[5] as String)
+            restoreSelection(owner, IssueRef(owner.env, ProjectId(values[2] as String), tracker, values[6] as String, values[7] as String?))
+          }
+        }
       },
     )
   }
@@ -80,7 +101,7 @@ fun IssuesScreen(
 ) {
   DisposableEffect(store) { onDispose { store.exit() } }
   val core = (LocalContext.current.applicationContext as? FastApp)?.core
-  val hub = remember(store) { ReviewState(ReviewPeer.Issues) }
+  val hub = rememberReviewState(store, ReviewPeer.Issues)
   if (core == null || hub.peer == ReviewPeer.Issues) LifecycleStartEffect(store) {
     store.open()
     onStopOrDispose { store.pause() }
@@ -176,7 +197,7 @@ internal fun IssueList(
           if (problem != null) item("host:${host.id.value}", "notice") { Notice("${host.label} · $problem") }
         }
         sources.forEach { source ->
-          val host = labels[source.environment] ?: source.environment.value
+          val host = labels[source.environment] ?: "Computer"
           val id = source.environment.value
           itemsIndexed(source.page.errors, key = { index, error -> "error:$id:${error.projectId.value}:$index" }, contentType = { _, _ -> "notice" }) { _, error ->
             Notice("$host · ${error.projectTitle} · ${error.message}")
@@ -203,7 +224,7 @@ internal fun IssueList(
           }
         }
         sources.forEach { source ->
-          val host = labels[source.environment] ?: source.environment.value
+          val host = labels[source.environment] ?: "Computer"
           if (source.online && !source.stale && source.page.hasMore) item("more:${source.environment.value}", "more") {
             FastButton(if (sources.size == 1) "Load more" else "Load more · $host", ButtonTone.Secondary,
               { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)

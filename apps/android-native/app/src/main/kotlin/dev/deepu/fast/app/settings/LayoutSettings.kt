@@ -36,10 +36,11 @@ private val eyeOff = Glyph("M3 3l18 18 M9 5a12 12 0 0 1 13 7l-3 4 M14 19A12 12 0
 internal fun NavigationSettings(native: TabLayoutPrefs, prefs: PersonalizationPrefs, back: () -> Unit, customize: (() -> Unit)?) {
   val state by prefs.state.collectAsStateWithLifecycle()
   val layout = native.layout
-  val saved = state.tabs?.takeIf { it.shown == layout.visible.filter { tab -> tab in editableTabs } }
+  val saved = state.tabs?.takeIf { it.order == layout.order.filter { tab -> tab in editableTabs } &&
+    it.shown == layout.visible.filter { tab -> tab in editableTabs } }
   NavigationTabs(saved ?: NavigationOrder.from(layout), back, customize, inlinePreview = false) { next ->
-    prefs.update { it.copy(tabs = next) }
     native.arrange(next.order, next.shown)
+    prefs.update { it.copy(tabs = next) }
   }
 }
 
@@ -61,7 +62,7 @@ internal fun NavigationTabs(order: NavigationOrder, back: () -> Unit, customize:
               tab == TabDestination.Pulls && TabDestination.Issues in order.shown -> "In Issues"
               else -> "In Settings"
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 10.dp),
               horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
               Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Txt(label, Fast.type.body, if (hidden) Fast.colors.foregroundMuted else Fast.colors.foreground)
@@ -129,9 +130,9 @@ internal fun ThreadRows(
       var reverse by remember { mutableStateOf(false) }
       SettingsCard(inset, "Preview") {
         PairChoice("One environment", "Multiple environments", state.multiple) { selected -> update { it.copy(multiple = selected) } }
-        for (alternate in listOf(reverse, !reverse)) {
+        for (sample in if (reverse) listOf(2, 0, 1) else listOf(0, 1, 2)) {
           SettingDivider()
-          RowExample(state, alternate)
+          RowExample(state, sample)
         }
         SettingDivider()
         TextAction("Randomize") { reverse = !reverse }
@@ -158,9 +159,11 @@ internal fun ThreadRows(
                     }
                   }
                   Box {
-                    Txt(field.label, Fast.type.footnoteMedium, Fast.colors.foreground,
-                      Modifier.clip(CircleShape).background(Fast.colors.cardAlt).fastClickable(FastPressFeedback.Row) { open = true }
-                        .padding(horizontal = 12.dp, vertical = 10.dp))
+                    Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(Fast.colors.cardAlt)
+                      .fastClickable(FastPressFeedback.Row) { open = true }.padding(horizontal = 12.dp),
+                      contentAlignment = Alignment.Center) {
+                      Txt(field.label, Fast.type.footnoteMedium, Fast.colors.foreground)
+                    }
                     FastMenu(open, { open = false }) {
                       FastMenuItem("Move left", enabled = index > 0) { move(line, index - 1) }
                       FastMenuItem("Move right", enabled = index < fields.lastIndex) { move(line, index + 1) }
@@ -229,7 +232,13 @@ private fun PairChoice(first: String, second: String, selected: Boolean, change:
 }
 
 @Composable
-private fun RowExample(state: Personalization, alternate: Boolean) {
+private fun RowExample(state: Personalization, sample: Int) {
+  val alternate = sample == 1
+  val title = when (sample) {
+    0 -> "Fix scroll position"
+    1 -> "Review the new layout"
+    else -> "Resume interrupted uploads after reconnecting to the workspace"
+  }
   Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
     state.lines.take(3).forEach { line ->
       val visible = line.filter { it != RowField.Environment || state.multiple }
@@ -239,14 +248,14 @@ private fun RowExample(state: Personalization, alternate: Boolean) {
           visible.forEach { field ->
             when (field) {
               RowField.ProjectIcon -> Icon(Glyphs.Folder, Fast.colors.primaryText, 18.dp)
-              RowField.Title -> Txt(if (alternate) "Review the new layout" else "Fix scroll position", Fast.type.bodyMedium,
+              RowField.Title -> Txt(title, Fast.type.bodyMedium,
                 Fast.colors.foreground, Modifier.weight(1f), maxLines = 2)
               RowField.Spacer -> Spacer(Modifier.weight(1f))
               RowField.Agent -> ProviderMark(if (alternate) "claudeAgent" else "codex", size = 16.dp)
               else -> Txt(when (field) {
-                RowField.Time -> if (alternate) "8m" else "2m"
+                RowField.Time -> when (sample) { 0 -> "2m"; 1 -> "Working"; else -> "1h" }
                 RowField.Environment -> if (alternate) "Studio PC" else "MacBook Pro"
-                RowField.Project -> "Website"
+                RowField.Project -> if (sample == 2) "Mobile" else "Website"
                 RowField.Branch -> "main"
                 RowField.Subagents -> "2 agents"
                 RowField.Issues -> "#42"

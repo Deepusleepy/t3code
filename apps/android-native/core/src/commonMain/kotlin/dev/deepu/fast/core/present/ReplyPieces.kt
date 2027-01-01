@@ -39,7 +39,8 @@ enum class PieceKind {
  * One list item's worth of a long reply. [part] counts pieces within one block, or text pieces of an
  * unparsed reply. [ends] is true on the last piece of its block.
  */
-class ReplyPiece internal constructor(
+@ConsistentCopyVisibility
+data class ReplyPiece internal constructor(
   val kind: PieceKind,
   val block: Int,
   val part: Int,

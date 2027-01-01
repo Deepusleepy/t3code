@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.usage
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.runtime.RefreshWindow
 import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.engine.SessionIdentity
 import kotlinx.coroutines.CancellationException
@@ -24,6 +25,7 @@ class UsageMonitor(
   private val fetch: suspend (EnvironmentId, UsageSummary?) -> ToolResult<UsageSnapshot>,
 ) {
   private val lock = Mutex()
+  private val freshness = RefreshWindow<EnvironmentId>()
   private val sessions = mutableMapOf<EnvironmentId, SessionIdentity?>()
   private val jobs = mutableMapOf<EnvironmentId, Job>()
   private val rows = mutableMapOf<EnvironmentId, HostUsage>()
@@ -39,6 +41,7 @@ class UsageMonitor(
     for ((env, session) in current) {
       if (sessions.containsKey(env) && sessions[env] === session) continue
       stop(env)
+      freshness.invalidate(env)
       sessions[env] = session
       val status = if (session == null) UsageStatus.Disconnected else UsageStatus.Stale
       rows[env] = HostUsage(env, status, rows[env]?.snapshot)
@@ -78,13 +81,15 @@ class UsageMonitor(
 
   private fun updateDemand() {
     for (env in sessions.keys) {
-      if (visible && foreground) start(env) else stop(env)
+      if (!visible || !foreground) stop(env)
+      else if (!freshness.fresh(env)) start(env)
     }
     publish()
   }
 
   private fun remove(env: EnvironmentId) {
     stop(env)
+    freshness.invalidate(env)
     sessions.remove(env)
     rows.remove(env)
   }
@@ -101,6 +106,7 @@ class UsageMonitor(
   private fun start(env: EnvironmentId) {
     val session = sessions[env] ?: return
     if (env in jobs || !scope.isActive) return
+    freshness.invalidate(env)
     val previous = rows.getValue(env)
     jobs[env] = scope.launch(start = CoroutineStart.ATOMIC) {
       val request = coroutineContext.job
@@ -124,7 +130,10 @@ class UsageMonitor(
           lock.withLock {
             if (jobs[env] === request) {
               jobs.remove(env)
-              if (request.isActive) rows[env] = next
+              if (request.isActive) {
+                rows[env] = next
+                if (next.status == UsageStatus.Online) freshness.loaded(env)
+              }
               publish()
             }
           }

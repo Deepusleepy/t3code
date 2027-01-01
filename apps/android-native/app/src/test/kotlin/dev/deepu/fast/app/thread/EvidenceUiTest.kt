@@ -235,7 +235,7 @@ class EvidenceUiTest {
     val last = ReplyPieces.of(TextChunks.of(text), blocks)!!.last()
     val cut = CutBlock()
     var streaming by mutableStateOf(true)
-    compose.setContent { FastThemeProvider { MarkdownPiece(blocks, last, Fast.theme.assistantMd, { cut }, unfinishedLine = streaming) } }
+    compose.setContent { FastThemeProvider { MarkdownPiece(blocks[last.block], Fast.theme.assistantMd, cut, streaming, last, last.slice(blocks)) } }
     compose.onNode(hasText("row")).assertExists()
     compose.onNode(hasText("Partial")).assertDoesNotExist()
     streaming = false
