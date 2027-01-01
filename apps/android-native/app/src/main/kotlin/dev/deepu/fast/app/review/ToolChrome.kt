@@ -1,9 +1,10 @@
 package dev.deepu.fast.app.review
 
 import dev.deepu.fast.app.ui.PageBar
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import dev.deepu.fast.app.design.selectionTrack
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -14,12 +15,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import dev.deepu.fast.app.design.FastGeometry as G
-import dev.deepu.fast.app.design.FastMotion
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.glass.*
@@ -54,7 +53,7 @@ internal fun ToolBand(modifier: Modifier, content: @Composable (Modifier) -> Uni
 @Composable
 internal fun ToolHeader(
   title: String, subtitle: String?, onBack: (() -> Unit)?, actionCount: Int = 1,
-  inset: Boolean = true, secondary: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
+  inset: Boolean = true, overlay: Boolean = false, groupedActions: Boolean = false, secondary: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
 ) {
   val top = if (inset) WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() else 0.dp
   val header: @Composable () -> Unit = {
@@ -67,11 +66,15 @@ internal fun ToolHeader(
           if (secondary != null) secondary() else if (!subtitle.isNullOrBlank()) Txt(subtitle, Fast.type.footnote.copy(fontSize = 13.sp, lineHeight = 18.sp),
             Fast.colors.foregroundMuted, maxLines = 1)
         }
-        Row(Modifier.align(Alignment.CenterEnd), Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically, actions)
+        val trailing = Modifier.align(Alignment.CenterEnd)
+        if (groupedActions) Row(trailing.size(96.dp, 44.dp)
+          .glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control, stretch = true).clip(CircleShape),
+          verticalAlignment = Alignment.CenterVertically, content = actions)
+        else Row(trailing, Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically, actions)
       }
     }
   }
-  if (inset) PageBar(top + G.threadHeader, header) else header()
+  if (inset) PageBar(top + G.threadHeader, overlay, header) else header()
 }
 
 @Composable
@@ -88,20 +91,34 @@ internal fun DetailMore(refreshLabel: String, enabled: Boolean, refresh: () -> U
 }
 
 @Composable
-internal fun ToolSegments(labels: List<String>, index: Int, modifier: Modifier = Modifier, height: Dp = 44.dp, select: (Int) -> Unit) {
+internal fun ToolSegments(labels: List<String>, index: Int, modifier: Modifier = Modifier, height: Dp = 38.dp, select: (Int) -> Unit) {
   val colors = Fast.colors
-  val offset = animateFloatAsState(index.toFloat(), FastMotion.spec(FastMotion.CONTROL), label = "Selection")
-  ToolBand(modifier.height(height)) { band ->
-    Box(Modifier.fillMaxSize().then(band).glassSurface(GlassStyle.Control, height / 2, if (colors.isDark) colors.control else colors.surfaceTertiary, stretch = true).padding(3.dp)) {
-      Spacer(Modifier.fillMaxHeight().fillMaxWidth(1f / labels.size).graphicsLayer { translationX = size.width * offset.value }
-        .background(if (colors.isDark) Color.White.copy(alpha = .15f) else Color.White, CircleShape)
-        .border(1.dp, colors.separator, CircleShape))
-      Row(Modifier.fillMaxSize()) {
-        labels.forEachIndexed { i, label ->
-          Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).semantics { selected = i == index }
-            .fastClickable(Press.Circle) { select(i) }, contentAlignment = Alignment.Center) {
-            Txt(label, Fast.type.footnoteMedium.copy(fontSize = 14.sp), if (i == index) colors.foreground else colors.foregroundMuted, maxLines = 1)
-          }
+  val track = height.coerceIn(38.dp, 40.dp)
+  GlassSegments(labels, index, modifier, track, Modifier.glassSurface(GlassStyle.Control, track / 2,
+    if (colors.isDark) colors.control else colors.surfaceTertiary, stretch = true), select = select)
+}
+
+@Composable
+internal fun GlassSegments(
+  labels: List<String>, index: Int, modifier: Modifier, height: Dp, surface: Modifier,
+  descriptions: List<String>? = null, select: (Int) -> Unit,
+) {
+  val colors = Fast.colors
+  Box(modifier.height(48.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().height(height).then(surface)) {
+      Spacer(Modifier.selectionTrack(index, labels.size, 3.dp)
+        .glassSurface(GlassStyle.Thumb, height / 2 - 3.dp, if (colors.isDark) Color(0xFF49494B) else Color.White))
+    }
+    Row(Modifier.fillMaxSize().padding(horizontal = 3.dp).selectableGroup()) {
+      labels.forEachIndexed { i, label ->
+        val active = i == index
+        Box(Modifier.weight(1f).fillMaxHeight()
+          .selectable(active, interactionSource = null, indication = Press.Selection,
+            role = if (descriptions == null) Role.Tab else Role.RadioButton) { select(i) }
+          .semantics { if (descriptions != null) contentDescription = descriptions[i] }, contentAlignment = Alignment.Center) {
+          Txt(label, Fast.type.footnoteMedium.copy(fontSize = if (height < 38.dp) 13.sp else 14.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+            if (active) colors.foreground else colors.glassMuted, maxLines = 1)
         }
       }
     }

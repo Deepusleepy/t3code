@@ -1,6 +1,10 @@
 package dev.deepu.fast.app.files
 
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.PaddingValues
+import dev.deepu.fast.app.ui.PageOverlay
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.job
@@ -151,7 +155,7 @@ private fun PdfPreview(file: File, number: Int, change: (Int) -> Unit) = key(fil
 }
 
 @Composable
-fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: String = mimeOfFile(name)) {
+fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: String = mimeOfFile(name), top: Dp = 0.dp) {
   val actions = rememberFileActions(name, FileContent.Document(file.path, outside = false), mime)
   var page by rememberSaveable(file) { mutableIntStateOf(0) }
   Column(modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.navigationBars)) {
@@ -164,9 +168,12 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
       else -> null
     }
     var raw by rememberSaveable(file, name, mime) { mutableStateOf(false) }
-    if (delimiter != null) TableModeBar(!raw) { raw = !raw }
+    val inset = if (delimiter == null) top else top + 48.dp
+    if (delimiter != null) PageOverlay {
+      Box(Modifier.padding(top = top)) { TableModeBar(!raw) { raw = !raw } }
+    }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-      if (pdf) PdfPreview(file, page) { page = it } else key(file, name, mime, raw) {
+      if (pdf) Box(Modifier.padding(top = top)) { PdfPreview(file, page) { page = it } } else key(file, name, mime, raw) {
         var shown by remember { mutableStateOf<Preview?>(null) }
         LaunchedEffect(Unit) {
           withFrameNanos { }
@@ -189,9 +196,9 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
           null -> Notice("Loading…")
           Preview.Failed -> Notice("Preview unavailable. Open this file in another app or save a copy.")
           Preview.External -> Notice("Open this file in another app or save a copy.")
-          is Preview.Raw -> Column(Modifier.fillMaxSize()) { RawDocument(preview.content, name) }
-          is Preview.Table -> TablePreview(preview.table)
-          is Preview.Zip -> ArchivePreview(preview.archive)
+          is Preview.Raw -> Column(Modifier.fillMaxSize()) { RawDocument(preview.content, name, inset) }
+          is Preview.Table -> TablePreview(preview.table, inset)
+          is Preview.Zip -> ArchivePreview(preview.archive, inset)
         }
       }
     }
@@ -211,16 +218,16 @@ private fun Action(label: String, enabled: Boolean = true, onClick: () -> Unit) 
 }
 
 @Composable
-internal fun TablePreview(table: DelimitedTable) {
+internal fun TablePreview(table: DelimitedTable, top: Dp = 0.dp) {
   val rows = table.rows
   if (rows.isEmpty()) return Notice(if (table.truncated) "Table exceeds the preview limit." else "This file is empty.")
   val columns = remember(table) { rows.maxOf { it.size } }
   Column(Modifier.fillMaxSize()) {
-    TopNote("${rows.size} rows · $columns columns" + if (table.truncated) " · Preview truncated" else "")
     val even = Modifier.background(Fast.colors.subtle)
     val odd = Modifier.background(Fast.colors.screen)
     val cell = Modifier.width(Fast.space.unit * 38).padding(Fast.space.unit * 2)
-    LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+    LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()), contentPadding = PaddingValues(top = top)) {
+      item { TopNote("${rows.size} rows · $columns columns" + if (table.truncated) " · Preview truncated" else "") }
       items(rows.size, key = { it }, contentType = { if (it == 0) "header" else "row" }) { index ->
         Row(if (index % 2 == 0) even else odd) {
           repeat(columns) { column ->
@@ -239,14 +246,14 @@ internal fun TablePreview(table: DelimitedTable) {
 }
 
 @Composable
-private fun ArchivePreview(archive: Archive) {
+private fun ArchivePreview(archive: Archive, top: Dp) {
   if (archive.entries.isEmpty() && !archive.truncated) return Notice("This archive is empty.")
   Column(Modifier.fillMaxSize()) {
-    TopNote("${archive.entries.size} entries" + if (archive.truncated) " · Preview truncated at the entry or size limit" else "")
     val row = Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2)
     val badge = Modifier.background(Fast.colors.subtle, Fast.radius.codeShape).padding(Fast.space.unit)
     val spacing = Arrangement.spacedBy(Fast.space.unit * 2)
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = top)) {
+      item { TopNote("${archive.entries.size} entries" + if (archive.truncated) " · Preview truncated at the entry or size limit" else "") }
       itemsIndexed(archive.entries, key = { index, _ -> index }, contentType = { _, entry -> entry.folder }) { _, entry ->
         Row(
           row,

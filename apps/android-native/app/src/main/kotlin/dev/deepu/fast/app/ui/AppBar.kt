@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import dev.deepu.fast.app.design.FastGeometry
@@ -18,6 +19,7 @@ import dev.deepu.fast.app.theme.Icon
 @Composable
 internal fun appBarTop() = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues().calculateTopPadding()
 
+internal val LocalDockPadding = compositionLocalOf { 0.dp }
 internal val LocalBarButtons = compositionLocalOf { false }
 
 private class BarHost(val view: android.view.View) {
@@ -92,16 +94,17 @@ fun AppBar(
       }
     }
   }
-  PageBar(top + height, bar)
+  PageBar(top + height, bar = bar)
 }
 
 @Composable
-internal fun PageBar(height: androidx.compose.ui.unit.Dp, bar: @Composable () -> Unit) {
+internal fun PageBar(height: Dp, overlay: Boolean = false, bar: @Composable () -> Unit): Dp {
   val host = LocalBarHost.current
   if (host == null || host.view !== LocalView.current || LocalGlassBackdrop.current != null) {
     bar()
+    return 0.dp
   } else {
-    Spacer(Modifier.fillMaxWidth().height(height))
+    if (!overlay) Spacer(Modifier.fillMaxWidth().height(height))
     val locals = currentCompositionLocalContext
     val current by rememberUpdatedState(bar)
     val context by rememberUpdatedState(locals)
@@ -115,7 +118,13 @@ internal fun PageBar(height: androidx.compose.ui.unit.Dp, bar: @Composable () ->
       host.bars.add(render)
       onDispose { host.bars.remove(render) }
     }
+    return if (overlay) height else 0.dp
   }
+}
+
+@Composable
+internal fun PageOverlay(content: @Composable () -> Unit) {
+  PageBar(0.dp, overlay = true, bar = content)
 }
 
 @Composable

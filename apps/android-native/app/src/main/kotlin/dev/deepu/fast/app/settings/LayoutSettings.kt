@@ -212,7 +212,7 @@ private fun PairChoice(first: String, second: String, selected: Boolean, change:
       val active = selected == (index == 1)
       Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
         .background(if (active) Fast.colors.surfaceTertiary else Fast.colors.cardAlt)
-        .selectable(active, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton) { change(index == 1) }
+        .selectable(active, interactionSource = null, indication = FastPressFeedback.Selection, role = Role.RadioButton) { change(index == 1) }
         .padding(6.dp), contentAlignment = Alignment.Center) {
         Txt(label, Fast.type.labelMedium, Fast.colors.foreground)
       }

@@ -105,7 +105,7 @@ private fun RowScope.ChoiceTile(label: String, checked: Boolean, choose: () -> U
   val shape = RoundedCornerShape(16.dp)
   Column(Modifier.weight(1f).clip(shape).background(if (checked) colors.surfaceTertiary else colors.cardAlt)
     .then(if (checked) Modifier.border(1.5.dp, colors.foreground, shape) else Modifier)
-    .selectable(checked, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton, onClick = choose)
+    .selectable(checked, interactionSource = null, indication = FastPressFeedback.Selection, role = Role.RadioButton, onClick = choose)
     .padding(horizontal = 6.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(5.dp)) {
     sample()

@@ -1,9 +1,13 @@
 package dev.deepu.fast.app.changes
 
 import dev.deepu.fast.app.settings.DetailSheet
+import dev.deepu.fast.app.search.GlassSearchBar
+import dev.deepu.fast.app.search.searchProgress
+import dev.deepu.fast.app.design.FastGeometry
 import dev.deepu.fast.app.thread.LocalDraftTargets
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.*
@@ -43,17 +47,31 @@ fun ChangesScreen(core: T3Core, workspace: Workspace, initialScope: ChangeScope,
     val retry = { refresh += 1 }
     Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding().imePadding()) {
       var progress by remember(scope, refresh) { mutableStateOf<String?>(null) }
-      ToolHeader("Changes", progress ?: visible.host, onBack) {
-        ToolButton(Glyphs.Refresh, "Refresh changes", retry)
+      var searching by remember { mutableStateOf(false) }
+      var query by remember { mutableStateOf("") }
+      val reveal = searchProgress(searching) { query = "" }
+      PageOverlay {
+        if (searching || reveal.value > 0f) {
+          Box(Modifier.fillMaxWidth().padding(top = appBarTop()).height(FastGeometry.threadHeader)
+            .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            GlassSearchBar(query, { query = it }, "Search changes", searching, reveal, { searching = false })
+          }
+        } else {
+          ToolHeader("Changes", progress ?: visible.host, onBack, actionCount = 2, groupedActions = true) {
+            IconButton(Glyphs.Refresh, "Refresh changes", retry, Modifier.weight(1f))
+            IconButton(Glyphs.Search, "Search changes", { searching = true }, Modifier.weight(1f))
+          }
+        }
       }
+      val notice = Modifier.padding(top = appBarTop() + FastGeometry.threadHeader)
       val usable = tools != null && tools.workspace(workspace.thread) == workspace
       key(tools, usable, scope, refresh) {
         var trimmed by remember { mutableStateOf(false) }
         if (usable) OnMemoryPressure { trimmed = true }
         val changes = remember { if (tools != null && usable) Changes(tools, workspace) else null }
-        if (trimmed) Notice("Changes were cleared to free memory.", action = "Reload", onAction = retry)
-        else if (changes == null || tools == null) Notice((if (tools == null) Problem.Offline else Problem.Stale).words(), action = "Try again", onAction = retry)
-        else ScopeView(changes, scope, { scope = it }, retry, { progress = it }) { quote ->
+        if (trimmed) Notice("Changes were cleared to free memory.", notice, action = "Reload", onAction = retry)
+        else if (changes == null || tools == null) Notice((if (tools == null) Problem.Offline else Problem.Stale).words(), notice, action = "Try again", onAction = retry)
+        else ScopeView(changes, query, scope, { scope = it }, retry, { progress = it }) { quote ->
           if (tools.workspace(workspace.thread) == workspace && (targets?.append(core, workspace.ref, quote) ?: core.addToDraft(workspace.ref, quote))) {
             onQuoted()
             true
@@ -82,7 +100,7 @@ private fun OnMemoryPressure(clear: () -> Unit) {
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun ScopeView(changes: Changes, scope: ChangeScope, select: (ChangeScope) -> Unit, retry: () -> Unit, progress: (String) -> Unit, append: (String) -> Boolean) {
+private fun ScopeView(changes: Changes, query: String, scope: ChangeScope, select: (ChangeScope) -> Unit, retry: () -> Unit, progress: (String) -> Unit, append: (String) -> Boolean) {
   var turns by remember { mutableStateOf(emptyList<Turn>()) }
   var chooseTurn by remember { mutableStateOf(false) }
   val result by produceState<Read<Review>?>(null) {
@@ -100,19 +118,23 @@ private fun ScopeView(changes: Changes, scope: ChangeScope, select: (ChangeScope
     ChangeScope.Uncommitted -> 1
     ChangeScope.Branch -> 2
   }
-  ToolSegments(listOf(selected?.let { "Turn $it ▾" } ?: "Turn", "Uncommitted", "Branch"), index,
-    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), height = 50.dp) {
-    when (it) {
-      0 -> if (turns.isEmpty()) select(ChangeScope.Turn()) else chooseTurn = !chooseTurn
-      1 -> select(ChangeScope.Uncommitted)
-      2 -> select(ChangeScope.Branch)
+  val header = appBarTop() + FastGeometry.threadHeader
+  val top = header + 54.dp
+  PageOverlay {
+    ToolSegments(listOf(selected?.let { "Turn $it ▾" } ?: "Turn", "Uncommitted", "Branch"), index,
+      Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = header)) {
+      when (it) {
+        0 -> if (turns.isEmpty()) select(ChangeScope.Turn()) else chooseTurn = !chooseTurn
+        1 -> select(ChangeScope.Uncommitted)
+        2 -> select(ChangeScope.Branch)
+      }
     }
   }
   Box(Modifier.fillMaxSize()) {
     when (val read = result) {
-      null -> Notice("Loading changes…")
-      is Read.Failed -> Notice(read.problem.words(), action = "Try again", onAction = retry)
-      is Read.Ready -> ReviewList(changes, read.value, progress, append)
+      null -> Notice("Loading changes…", Modifier.padding(top = top))
+      is Read.Failed -> Notice(read.problem.words(), Modifier.padding(top = top), action = "Try again", onAction = retry)
+      is Read.Ready -> ReviewList(changes, read.value, query, top, progress, append)
     }
     if (chooseTurn) {
       Picker("Choose turn", turns.size, { "Turn ${turns[it].number}" }, { chooseTurn = false }) {
@@ -164,13 +186,20 @@ private class PatchCache {
 }
 
 @Composable
-private fun ReviewList(changes: Changes, review: Review, progress: (String) -> Unit, append: (String) -> Boolean) {
-  val entries = remember(review) { review.repositories.flatMap { repo -> repo.files.map { Entry(repo, it) } } }
+private fun ReviewList(changes: Changes, review: Review, query: String, top: Dp, progress: (String) -> Unit, append: (String) -> Boolean) {
+  val all = remember(review) { review.repositories.flatMap { repo -> repo.files.map { Entry(repo, it) } } }
+  val entries = remember(all, query) {
+    val term = query.trim()
+    if (term.isEmpty()) all else all.filter { it.file.label().contains(term, ignoreCase = true) }
+  }
   val viewed = entries.count { it.viewed }
   SideEffect { progress("$viewed of ${entries.size} viewed") }
   val added = remember(entries) { entries.sumOf { it.file.info.additions } }
   val removed = remember(entries) { entries.sumOf { it.file.info.deletions } }
-  val list = rememberLazyListState()
+  val files = rememberLazyListState()
+  val matches = rememberLazyListState()
+  val list = if (query.isBlank()) files else matches
+  LaunchedEffect(query) { if (query.isNotBlank()) matches.scrollToItem(0) }
   val cache = remember { PatchCache() }
   var jumping by remember { mutableStateOf(false) }
   var selection by remember { mutableStateOf<Selection?>(null) }
@@ -178,19 +207,21 @@ private fun ReviewList(changes: Changes, review: Review, progress: (String) -> U
   val theme = Fast.theme
   val painter = rememberPainter()
   if (entries.isEmpty()) {
-    Notice(if (review.truncated) "The host returned an incomplete comparison." else "No changes")
+    Notice(if (query.isNotBlank()) "No matching files" else if (review.truncated) "The host returned an incomplete comparison." else "No changes", Modifier.padding(top = top))
     return
   }
   Box(Modifier.fillMaxSize()) {
     Column {
-      Row(Modifier.fillMaxWidth().padding(horizontal = theme.space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Txt(if (entries.size == 1) "1 file" else "${entries.size} files", theme.type.labelMedium, theme.colors.foregroundMuted)
-        ChangeCounts(added, removed)
-        Spacer(Modifier.weight(1f))
-        Action("Jump to file") { jumping = true }
-      }
-      if (review.truncated) TopNote("Some changes are missing from this comparison.")
-      LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
+      LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(top = top)) {
+        item("summary") {
+          Row(Modifier.fillMaxWidth().padding(horizontal = theme.space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(if (entries.size == 1) "1 file" else "${entries.size} files", theme.type.labelMedium, theme.colors.foregroundMuted)
+            ChangeCounts(added, removed)
+            Spacer(Modifier.weight(1f))
+            Action("Jump to file") { jumping = true }
+          }
+          if (review.truncated) TopNote("Some changes are missing from this comparison.")
+        }
         entries.forEachIndexed { index, entry ->
           stickyHeader(key = "header$index", contentType = "file") { FileHeader(entry) }
           if (entry.folded) return@forEachIndexed
@@ -225,7 +256,7 @@ private fun ReviewList(changes: Changes, review: Review, progress: (String) -> U
     if (jumping) Picker("Jump to file", entries.size, { i -> entries[i].let { "${it.repo.name} · ${it.file.label()}" } }, { jumping = false }) { i ->
       jumping = false
       entries[i].folded = false
-      scope.launch { list.scrollToItem(entries.take(i).sumOf { it.count }) }
+      scope.launch { list.scrollToItem(1 + entries.take(i).sumOf { it.count }) }
     }
   }
 }

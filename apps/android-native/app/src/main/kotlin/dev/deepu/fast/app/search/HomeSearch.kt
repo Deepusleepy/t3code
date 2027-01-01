@@ -3,7 +3,6 @@ package dev.deepu.fast.app.search
 import dev.deepu.fast.app.ui.floatingControl
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.design.fastClickable
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -11,26 +10,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
-import dev.deepu.fast.app.ui.ValueField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
@@ -83,7 +73,6 @@ class HomeSearch(host: EnvironmentId? = null, project: String? = null) {
 
   fun close() {
     open = false
-    query = ""
   }
 }
 
@@ -101,42 +90,6 @@ fun FilterButton(search: HomeSearch) {
     IconButton(Glyphs.Filters, "Filter chats", onClick = { search.filters = true })
     if (search.computer != null || search.projectKey != null) Dot(Fast.colors.primaryText, Fast.space.unit * 2, Modifier.align(Alignment.TopEnd).padding(Fast.space.unit))
   }
-}
-
-@Composable
-fun SearchHeader(search: HomeSearch, shown: Boolean) {
-  val focus = remember { FocusRequester() }
-  val manager = LocalFocusManager.current
-  val theme = Fast.theme
-  BackHandler(enabled = shown) { search.close() }
-  Row(
-    Modifier.fillMaxWidth().padding(
-      top = maxOf(WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), theme.size.appBarMinTopPad),
-      bottom = theme.size.appBarBottomPad, start = theme.space.gutter, end = theme.space.unit,
-    ).height(theme.size.appBarHeight),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    ValueField(
-      value = search.query,
-      onValueChange = { search.results.requestScrollToItem(0); search.query = it.take(200) },
-      textStyle = theme.type.body.copy(color = theme.colors.foreground),
-      cursorBrush = SolidColor(theme.colors.primaryText),
-      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-      onKeyboardAction = { search.rememberQuery(); manager.clearFocus() },
-      modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search chats" },
-      decorator = { inner ->
-        Box(Modifier.fillMaxWidth().background(theme.colors.groupedCard, theme.radius.fieldShape).padding(theme.space.unit * 3)) {
-          if (search.query.isEmpty()) Txt("Search chats", theme.type.body, theme.colors.foregroundMuted, maxLines = 1)
-          inner()
-        }
-      },
-    )
-    FilterButton(search)
-    IconButton(Glyphs.Close, if (search.query.isEmpty()) "Close search" else "Clear search", onClick = {
-      if (search.query.isEmpty()) search.close() else { search.query = ""; focus.requestFocus() }
-    })
-  }
-  LaunchedEffect(search) { if (shown) focus.requestFocus() }
 }
 
 @Composable
@@ -271,6 +224,7 @@ fun SearchResults(
   hosts: List<EnvironmentModel>,
   home: HomeOrganization,
   onOpen: (ThreadRef, ThreadAnchor?) -> Unit,
+  top: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
   val query = search.query.trim()
   val members = home.selectedScope?.members
@@ -303,7 +257,7 @@ fun SearchResults(
   val gutter = theme.space.gutter
   LazyColumn(
     Modifier.fillMaxSize(), state = search.results,
-    contentPadding = PaddingValues(gutter, gutter, gutter, gutter + inset),
+    contentPadding = PaddingValues(gutter, top + gutter, gutter, gutter + inset),
     verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
     if (query.isEmpty()) {

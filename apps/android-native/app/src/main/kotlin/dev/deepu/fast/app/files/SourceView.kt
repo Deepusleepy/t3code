@@ -142,6 +142,8 @@ internal class SourceLayout(val marks: Marks, val rows: SourceRows, val painter:
   private val top: Int
     get() = list.firstVisibleItemIndex * PAGE_ROWS * painter.rowHeight + list.firstVisibleItemScrollOffset
 
+  private val inset get() = list.layoutInfo.beforeContentPadding
+
   val topRow: Int
     get() = (top / painter.rowHeight).coerceIn(0, rows.count - 1)
 
@@ -159,7 +161,7 @@ internal class SourceLayout(val marks: Marks, val rows: SourceRows, val painter:
     return (next - sideways).also { sideways = next }
   }
 
-  fun rowAt(y: Float): Int = floor((top + y) / painter.rowHeight).toInt().coerceIn(0, rows.count - 1)
+  fun rowAt(y: Float): Int = floor((top + y - inset) / painter.rowHeight).toInt().coerceIn(0, rows.count - 1)
 
   fun lineAt(y: Float): Int = rows.line(rowAt(y))
 
@@ -173,7 +175,7 @@ internal class SourceLayout(val marks: Marks, val rows: SourceRows, val painter:
     val chosen = marks.selected as? Selected.Characters ?: return null
     fun near(row: Int, offset: Int): Boolean {
       val x = codeStart - sideways + rows.cellOf(row, offset) * painter.cell
-      val y = (row + 1) * painter.rowHeight - top + reach / 3
+      val y = (row + 1) * painter.rowHeight - top + inset + reach / 3
       return at.x in x - reach..x + reach && at.y in y - reach * 2 / 3..y + reach
     }
     return if (near(rows.rowAt(chosen.end - 1), chosen.end)) false else if (near(rows.rowAt(chosen.start), chosen.start)) true else null
@@ -206,7 +208,7 @@ internal class SourceLayout(val marks: Marks, val rows: SourceRows, val painter:
 
   /** Brings [row] a third of the way down the screen. */
   fun show(row: Int) {
-    val (page, offset) = placeOf(row, painter, height)
+    val (page, offset) = placeOf(row, painter, (height - inset).coerceAtLeast(0))
     list.requestScrollToItem(page, offset)
   }
 
@@ -214,7 +216,7 @@ internal class SourceLayout(val marks: Marks, val rows: SourceRows, val painter:
   fun reveal(start: Int, end: Int) {
     val row = rows.rowAt(start)
     val y = row * painter.rowHeight - top
-    if (y < painter.rowHeight || y > height - painter.rowHeight * 3) show(row)
+    if (y < painter.rowHeight || y > height - inset - painter.rowHeight * 3) show(row)
     val left = rows.cellOf(row, start) * painter.cell
     val right = left + (end - start) * painter.cell
     val room = width - codeStart - codePad
@@ -246,7 +248,7 @@ private class Drag(at: Offset, val extend: (Offset) -> Unit) {
 /** The file itself. Only the pages on screen exist, and moving them draws nothing again. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntRange?, bottom: Dp, onTouched: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntRange?, bottom: Dp, onTouched: () -> Unit, modifier: Modifier = Modifier, top: Dp = 0.dp) {
   val density = LocalDensity.current
   val haptics = LocalHapticFeedback.current
   val sliding = rememberScrollableState { layout.slide(-it).let { moved -> -moved } }
@@ -257,7 +259,7 @@ internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntR
       val edge = with(density) { EDGE.toPx() }
       snapshotFlow {
           val y = active.at.y
-          if (y < edge) (y - edge) / edge else if (y > layout.height - edge) (y - layout.height + edge) / edge else 0f
+          if (y < edge + list.layoutInfo.beforeContentPadding) (y - edge - list.layoutInfo.beforeContentPadding) / edge else if (y > layout.height - edge) (y - layout.height + edge) / edge else 0f
         }
         .collectLatest { push ->
           if (push == 0f) return@collectLatest
@@ -347,7 +349,7 @@ internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntR
         }
       }
   ) {
-    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = bottom)) {
+    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(top = top, bottom = bottom)) {
       items(layout.pages, key = { it }, contentType = { 0 }) { page -> SourcePage(layout, page, pointed) }
     }
   }

@@ -16,7 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
@@ -52,7 +51,7 @@ internal fun UsageTab(core: T3Core, computers: List<EnvironmentModel>, modifier:
   val state = rememberUsageState(core, computers)
   val labels = remember(computers) { computers.associate { it.id to it.label } }
   UsageScreen(state, modifier, hostLabels = labels, onBack = onBack, initialHost = initialHost,
-    bottom = if (onBack == null) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+    bottom = if (onBack == null) LocalDockPadding.current else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
 }
 
 @Composable
@@ -161,14 +160,14 @@ internal fun UsageContent(
   val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
   val boundary = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + FastGeometry.rootHeader
   val limits = metric == Metric.Limits
-  val controls = boundary + if (limits) 58.dp else 114.dp
+  val controls = boundary + if (limits) 48.dp else 96.dp
   Box(modifier.fillMaxSize().background(canvas)) {
     CompositionLocalProvider(LocalWorkspaces provides workspaces) {
       Backdrop(source, background = canvas) {
         LazyColumn(
-          Modifier.fillMaxSize().padding(top = controls).clipToBounds(),
+          Modifier.fillMaxSize(),
           state = if (limits) limitsList else historyList,
-          contentPadding = PaddingValues(gutter, if (limits) 16.dp else 9.dp, gutter, bottom + gutter),
+          contentPadding = PaddingValues(gutter, controls + if (limits) 16.dp else 9.dp, gutter, bottom + gutter),
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
           val cached = hosts.any { it.snapshot != null }
@@ -229,7 +228,6 @@ internal fun UsageContent(
       }
     }
     CompositionLocalProvider(LocalGlassBackdrop provides source) {
-      HeaderGuard(canvas, boundary, thread = false, usage = true)
       Column(Modifier.statusBarsPadding()) {
         UsageHeader(hostLabels, filter, { selected = it?.value }, busy, refreshing, refresh, onBack)
         UsageMetrics(metric) { metric = it }
