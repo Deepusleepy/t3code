@@ -128,6 +128,7 @@ val verifyReleaseStartDex =
     val bench = benchBuild
     onlyIf("The limit is for shipping builds") { !bench }
     maxBytes.set(2_100_000)
+    maxTotalDexBytes.set(7_200_000)
     reportFile.set(layout.buildDirectory.file("intermediates/start_dex_verify/release.txt"))
   }
 
@@ -169,6 +170,9 @@ val pruneReleaseBaselineProfile =
 
 androidComponents {
   onVariants(selector().withBuildType("release")) { variant ->
+    variant.packaging.dex.useLegacyPackaging.set(true)
+    variant.androidResources.noCompress.add("classes.dex")
+
     verifyReleaseHasNoPerfMarks.configure {
       mapping.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE))
     }
@@ -183,7 +187,7 @@ androidComponents {
           throw GradleException("Expected one release APK in $directory, found ${apks.size}: ${apks.joinToString { it.name }}")
         }
         val size = apks.single().length()
-        val limit = 6_800_000L
+        val limit = 5_000_000L
         logger.lifecycle("Release APK: $size bytes")
         if (size > limit) throw GradleException("The release APK is $size bytes, over the limit of $limit.")
       }
