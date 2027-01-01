@@ -34,7 +34,7 @@ fun GitSheet(store: GitStore, visible: Boolean, onDismissRequest: () -> Unit) {
   FastSheet(visible, onDismissRequest) {
     key(store) {
       val state by store.state.collectAsState()
-      GitContent(state, store::refresh, store::search, store::more, store::submit, onDismissRequest, store::editDraft)
+      GitContent(state, store::refresh, store::search, store::more, store::submit, onDismissRequest, store::editDraft, store::dismissLink)
     }
   }
 }
@@ -48,6 +48,18 @@ internal fun GitContent(
   submit: (GitAction, String?) -> Unit,
   dismiss: () -> Unit,
   editDraft: (GitStatus, (GitDraft) -> GitDraft) -> Unit,
+) = GitContent(state, refresh, search, more, submit, dismiss, editDraft, null)
+
+@Composable
+private fun GitContent(
+  state: GitState,
+  refresh: () -> Unit,
+  search: (String) -> Unit,
+  more: () -> Unit,
+  submit: (GitAction, String?) -> Unit,
+  dismiss: () -> Unit,
+  editDraft: (GitStatus, (GitDraft) -> GitDraft) -> Unit,
+  dismissLink: ((CreatedWorktree) -> Unit)?,
 ) {
   val status = state.status
   val branch = status?.branch
@@ -64,8 +76,8 @@ internal fun GitContent(
   val ready = state.ready && pending == null
   val switch = ready && state.canSwitch
   val canCommit = ready && branch != null && status.dirty && status.accepts(paths) && validCommitMessage(message)
-  LaunchedEffect(state.result) {
-    if (state.result?.operation == GitOperation.Create) {
+  LaunchedEffect(state.result, state.unlinked) {
+    if (state.result?.operation == GitOperation.Create || state.result?.operation == GitOperation.CreateWorktree || state.unlinked != null) {
       creating = false
       name = ""
     }
@@ -123,6 +135,21 @@ internal fun GitContent(
       else if (result != null) Notice(result.message, false)
       if (statusError != null) Notice(statusError, true)
       else if (state.refreshing && state.busy == null) Loading(GitWords.loading)
+    }
+    val unlinked = state.unlinked
+    val blocker = state.worktreeBlocker
+    if (blocker != null && blocker != state.error && (unlinked != null || creating && state.canSwitch && branch != null)) {
+      Notice(blocker, false)
+    }
+    if (unlinked != null) {
+      GroupedCard {
+        Txt("Worktree created. Thread link unconfirmed.", Fast.type.bodyMedium, colors.foreground, Modifier.padding(12.dp).announce())
+        Txt(unlinked.path, Fast.type.footnote, colors.foreground, Modifier.padding(horizontal = 12.dp))
+        Row {
+          if (dismissLink != null) Action("Dismiss", state.busy == null, Modifier.weight(1f)) { dismissLink(unlinked) }
+          Action("Retry link", switch && blocker == null, Modifier.weight(1f)) { submit(GitAction.RetryLink, branch) }
+        }
+      }
     }
     if (status == null) return@Column
     if (!status.isRepo) {
@@ -209,7 +236,16 @@ internal fun GitContent(
           if (creating && state.canSwitch) {
             Field(GitWords.name, name, switch) { name = it }
             if (name.isNotEmpty() && !validBranchName(name)) Notice(GitWords.invalidName, true)
-            Action(GitWords.createAndSwitch, switch && validBranchName(name), Modifier.fillMaxWidth()) { submit(GitAction.Create(name), branch) }
+            val valid = switch && validBranchName(name) && name != branch
+            Action(GitWords.createAndSwitch, valid, Modifier.fillMaxWidth()) { submit(GitAction.Create(name), branch) }
+            if (branch != null && unlinked == null) {
+              GroupedDivider()
+              Txt("Start from $branch in a separate folder. Uncommitted changes stay here.",
+                Fast.type.footnote, colors.foregroundMuted, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp))
+              Action("Create worktree and link thread", valid && blocker == null, Modifier.fillMaxWidth()) {
+                submit(GitAction.CreateWorktree(name), branch)
+              }
+            }
           } else Field(GitWords.search, state.query, true, change = search)
         }
       }

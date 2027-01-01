@@ -49,6 +49,8 @@ internal object GitWords {
 
   fun progress(operation: GitOperation) = when (operation) {
     GitOperation.Checkout -> "Switching branches…"
+    GitOperation.CreateWorktree -> "Creating worktree…"
+    GitOperation.LinkWorktree -> "Linking worktree…"
     GitOperation.Create -> "Creating branch…"
     GitOperation.Commit -> "Committing…"
     GitOperation.CommitPush -> "Committing and pushing…"

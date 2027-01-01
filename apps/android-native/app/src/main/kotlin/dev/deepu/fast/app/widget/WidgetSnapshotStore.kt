@@ -3,18 +3,26 @@ package dev.deepu.fast.app.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import androidx.compose.runtime.snapshotFlow
 import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.nav.AppShortcuts
+import dev.deepu.fast.app.nav.hasUnsafeCharacters
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.runtime.Startup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal object WidgetSnapshotStore {
+  const val UPDATED = "updatedAtEpochMs"
   private const val MAX_ID = 256
   private const val MAX_TITLE = 96
   private const val MAX_JSON = 12_288
@@ -25,6 +33,7 @@ internal object WidgetSnapshotStore {
 
   @Synchronized
   fun observeIfPinned(app: FastApp) {
+    if (app.firstFrame.isCompleted) AppShortcuts.start(app)
     app.observeWidgets(AppWidgetManager.getInstance(app).ids(app).isNotEmpty())
   }
 
@@ -35,7 +44,13 @@ internal object WidgetSnapshotStore {
 
   suspend fun observe(app: FastApp) {
     app.core.startup.first { it is Startup.Ready }
-    app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
+    coroutineScope {
+      launch {
+        app.firstFrame.await()
+        snapshotFlow { app.activities.fronts.intValue }.collect { refreshIfPinned(app) }
+      }
+      app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
+    }
   }
 
   @Synchronized
@@ -64,6 +79,7 @@ internal object WidgetSnapshotStore {
     working: List<ThreadListRow>,
     pinned: List<ThreadListRow>,
     active: List<ThreadListRow>,
+    updatedAtEpochMs: Long = System.currentTimeMillis(),
   ): JSONObject {
     val threads = JSONArray()
     fun append(rows: List<ThreadListRow>, needsYou: Boolean) {
@@ -73,7 +89,6 @@ internal object WidgetSnapshotStore {
         val env = row.ref.environmentId.value
         val id = row.ref.threadId.value
         if (!validId(env) || !validId(id)) continue
-        val title = row.title.orEmpty().take(MAX_TITLE).trimEnd { it.isHighSurrogate() }
         val subtitle = when {
           needsYou -> "Waiting for you"
           row.status == RowStatus.Working -> "Working"
@@ -82,7 +97,7 @@ internal object WidgetSnapshotStore {
         }
         threads.put(
           JSONObject().put("envId", env).put("threadId", id)
-            .put("title", if (title.isBlank() || sensitive.containsMatchIn(title)) "Untitled thread" else title)
+            .put("title", displayTitle(row.title))
             .put("subtitle", subtitle).put("waiting", needsYou)
         )
       }
@@ -92,6 +107,12 @@ internal object WidgetSnapshotStore {
     append(pinned, false)
     append(active, false)
     return JSONObject().put("needsAttentionCount", badge).put("activeCount", working.size + pinned.size + active.size).put("threads", threads)
+      .put(UPDATED, updatedAtEpochMs)
+  }
+
+  internal fun displayTitle(raw: String?, limit: Int = MAX_TITLE): String {
+    val title = raw.orEmpty().take(limit).trimEnd { it.isHighSurrogate() }
+    return if (title.isBlank() || title.hasUnsafeCharacters() || sensitive.containsMatchIn(title)) "Untitled thread" else title
   }
 
   private fun validId(value: String) = value.length in 1..MAX_ID && value.isNotBlank()
@@ -99,10 +120,13 @@ internal object WidgetSnapshotStore {
   private fun preferences(context: Context) = context.getSharedPreferences("fast_widget", Context.MODE_PRIVATE)
 
   internal fun publish(context: Context, snapshot: JSONObject): Boolean {
-    val prefs = preferences(context)
-    val json = snapshot.toString()
-    if (prefs.all["snapshot"] == json) return false
-    prefs.edit().putString("snapshot", json).apply()
+    val previous = read(context)
+    val updated = previous.optLong(UPDATED)
+    if (updated > 0 && previous.put(UPDATED, snapshot.optLong(UPDATED)).toString() == snapshot.toString()) {
+      snapshot.put(UPDATED, updated)
+      return false
+    }
+    preferences(context).edit().putString("snapshot", snapshot.toString()).apply()
     return true
   }
 
@@ -111,13 +135,15 @@ internal object WidgetSnapshotStore {
     require(json.length <= MAX_JSON)
     val snapshot = JSONObject(json)
     require(snapshot.get("needsAttentionCount") as Int >= 0 && snapshot.get("activeCount") as Int >= 0)
+    val updated = snapshot.opt(UPDATED)
+    require(updated == null || updated is Long || updated is Int)
     val threads = snapshot.getJSONArray("threads")
     require(threads.length() <= 3)
     for (i in 0 until threads.length()) {
       val row = threads.getJSONObject(i)
       require(validId(row.get("envId") as String) && validId(row.get("threadId") as String))
       val title = row.get("title") as String
-      require(title.length in 1..MAX_TITLE && !sensitive.containsMatchIn(title))
+      require(title == displayTitle(title))
       require(row.get("waiting") is Boolean)
       when (row.get("subtitle")) {
         "Waiting for you", "Working", "Preparing", "Active" -> Unit
@@ -126,6 +152,14 @@ internal object WidgetSnapshotStore {
     }
     snapshot
   }.getOrElse { JSONObject() }
+
+  suspend fun refreshIfPinned(context: Context) = withContext(Dispatchers.IO) {
+    synchronized(this@WidgetSnapshotStore) {
+      val manager = AppWidgetManager.getInstance(context)
+      val ids = manager.ids(context)
+      if (ids.isNotEmpty()) manager.updateAppWidget(ids, WidgetRenderer.render(context, read(context)))
+    }
+  }
 
   @Synchronized
   fun refresh(context: Context, manager: AppWidgetManager, ids: IntArray) {

@@ -22,7 +22,7 @@ data class GitBranch(val name: String, val remote: Boolean, val current: Boolean
 
 internal data class GitPage(val refs: List<GitBranch>, val next: Int?)
 
-enum class GitOperation { Checkout, Create, Commit, CommitPush, Push, Pull, CreatePr }
+enum class GitOperation { Checkout, Create, CreateWorktree, LinkWorktree, Commit, CommitPush, Push, Pull, CreatePr }
 
 sealed interface GitAction {
   val operation: GitOperation
@@ -35,6 +35,12 @@ sealed interface GitAction {
     override val operation = GitOperation.Create
   }
 
+  data class CreateWorktree(val name: String) : GitAction {
+    override val operation = GitOperation.CreateWorktree
+  }
+
+  data object RetryLink : GitAction { override val operation = GitOperation.LinkWorktree }
+
   data class Commit(val message: String?, val push: Boolean = false, val paths: Set<String>? = null) : GitAction {
     override val operation = if (push) GitOperation.CommitPush else GitOperation.Commit
   }
@@ -43,6 +49,8 @@ sealed interface GitAction {
   data object Pull : GitAction { override val operation = GitOperation.Pull }
   data object CreatePr : GitAction { override val operation = GitOperation.CreatePr }
 }
+
+data class CreatedWorktree(val path: String, val branch: String)
 
 data class GitResult(val operation: GitOperation, val message: String, val prUrl: String? = null)
 
@@ -70,6 +78,8 @@ data class GitState(
   val progress: String? = null,
   val result: GitResult? = null,
   val error: String? = null,
+  val unlinked: CreatedWorktree? = null,
+  val worktreeBlocker: String? = null,
 ) {
   val ready get() = canWrite && status?.isRepo == true && !refreshing && statusError == null && busy == null
 }

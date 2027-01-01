@@ -14,13 +14,25 @@ import dev.deepu.fast.app.notify.NotificationIntents
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import org.json.JSONObject
+
+private val updatedFormat = DateTimeFormatter.ofPattern("MMM d · HH:mm", Locale.ENGLISH)
 
 internal object WidgetRenderer {
   const val NEW_TASK = "${LaunchRequest.SCHEME}://new-task"
   private val rows = intArrayOf(R.id.widget_row1, R.id.widget_row2, R.id.widget_row3)
   private val titles = intArrayOf(R.id.widget_title1, R.id.widget_title2, R.id.widget_title3)
   private val subtitles = intArrayOf(R.id.widget_subtitle1, R.id.widget_subtitle2, R.id.widget_subtitle3)
+
+  internal fun freshness(updated: Long): String {
+    if (updated <= 0L) return "Open to refresh"
+    val time = Instant.ofEpochMilli(updated).atZone(ZoneId.systemDefault())
+    return "Updated ${updatedFormat.format(time)}"
+  }
 
   fun render(context: Context, snapshot: JSONObject) = RemoteViews(context.packageName, R.layout.widget_fast).apply {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -29,6 +41,9 @@ internal object WidgetRenderer {
     val badge = snapshot.optInt("needsAttentionCount")
     setTextViewText(R.id.widget_badge, if (badge > 99) "99+" else badge.toString())
     setTextViewText(R.id.widget_active, "${snapshot.optInt("activeCount")} active")
+    setTextViewText(R.id.widget_freshness, freshness(snapshot.optLong(WidgetSnapshotStore.UPDATED)))
+    val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    setOnClickPendingIntent(R.id.widget_freshness, PendingIntent.getActivity(context, 1, open, PendingIntent.FLAG_IMMUTABLE))
     val newTask = Intent(Intent.ACTION_VIEW, Uri.parse(NEW_TASK), context, MainActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     setOnClickPendingIntent(R.id.widget_new_task, PendingIntent.getActivity(context, 0, newTask, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
