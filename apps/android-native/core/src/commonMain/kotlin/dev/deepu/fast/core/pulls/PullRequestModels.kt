@@ -126,6 +126,11 @@ data class PullRequestDetail(
   val reviewers: List<PullRequestActor>,
   val supportsDiff: Boolean,
   val access: ReviewAccess = ReviewAccess(),
+  val controls: PullControls = PullControls(),
+  val workspaceRoot: String? = null,
+  val headRepository: String? = null,
+  val accountId: String? = null,
+  val routingUnsupported: Boolean = false,
 ) {
   internal fun withChecks(update: PullRequestChecks): PullRequestDetail {
     val previous = checks.observedAt
@@ -205,6 +210,7 @@ data class PullRequestDiff(
   val nextCursor: String?,
   val withheldFilesReadable: Boolean,
   val withheldPaths: Set<String>,
+  val headSha: String? = null,
 )
 
 data class LinkedThread(val ref: ThreadRef, val projectId: ProjectId, val title: String, val archivedAt: Timestamp, val settled: Boolean)

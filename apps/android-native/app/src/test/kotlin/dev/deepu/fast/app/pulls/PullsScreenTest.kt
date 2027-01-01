@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.FastSheetHost
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -54,8 +55,10 @@ class PullsScreenTest {
     comments: ThreadComments? = null,
     links: List<ThreadPullRequestLink> = emptyList(),
     dark: Boolean = false,
+    agent: ((EnvironmentId, String?, String) -> Unit)? = null,
   ) {
     rig.host.latencyMs = 0
+    rig.host.onCall("pullRequests.routing") { success("""{"accountId":"account","host":"github.com","viewer":"sam"}""") }
     rig.host.onCall("pullRequests.invalidate") { success("{}") }
     rig.pair()
     val host = rig.core.environments.value.single().copy(label = "Laptop", link = LinkStatus.Online)
@@ -64,8 +67,10 @@ class PullsScreenTest {
       FastThemeProvider(dark) {
         if (!visible) return@FastThemeProvider
         store = rememberPullsStore(rig.core, diff)
-        PullsScreen(store, computers, links = links, threadTitle = { "Review search" }, comments = comments) { env, id ->
-          opened = ThreadRef(env, id)
+        FastSheetHost {
+          PullsScreen(store, computers, links = links, threadTitle = { "Review search" }, comments = comments, onStartAgent = agent) { env, id ->
+            opened = ThreadRef(env, id)
+          }
         }
       }
     }
@@ -104,7 +109,7 @@ class PullsScreenTest {
     rig.world.scopes += " source-control:write"
     details()
     rig.host.onCall("pullRequests.detail") {
-      success(entry.dropLast(1) + ""","body":"Search by repository","viewer":"sam","checks":[],
+      success(entry.dropLast(1) + ""","body":"Search by repository","viewer":"sam","headSha":"head","checks":[],
         "capabilities":{"comment":true},"viewerPermissions":{"comment":true}}""")
     }
     rig.host.onCall("pullRequests.comment") { Reply.Die("Lost response") }
@@ -204,9 +209,14 @@ class PullsScreenTest {
     click("Request changes")
     compose.onNodeWithText("Submit review").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Message").performTextInput("Please cover this case")
+    assertEquals("", compose.runOnIdle { store.state.value.selected?.body })
+    click("Approve")
+    click("Request changes")
+    compose.onNodeWithContentDescription("Message").assertTextContains("Please cover this case")
     click("Submit review")
     rig.waitFor { rig.host.requestsFor("pullRequests.submitReview").size == 1 && rig.shows("Review") }
     val review = rig.host.requestsFor("pullRequests.submitReview").single().payload
+    assertEquals("\"Please cover this case\"", review["body"].toString())
     assertEquals("\"request-changes\"", review["verdict"].toString())
     assertEquals("\"head\"", review["expectedHeadSha"].toString())
     click("Discussion")
@@ -595,5 +605,154 @@ class PullsScreenTest {
     click("Files")
     rig.waitFor("File withheld")
     compose.onNodeWithText("Load file").assertDoesNotExist()
+  }
+
+  private fun writable(head: () -> String = { "reviewed" }) {
+    rig.world.scopes += " source-control:write"
+    details()
+    rig.host.onCall("pullRequests.detail") {
+      success(entry.dropLast(1) + ""","body":"Search by repository","workspaceRoot":"/project","headSha":"${head()}","viewer":"sam","checks":[],
+        "mergeCapabilities":{"merge":true,"squash":true,"rebase":true},
+        "capabilities":{"diff":true,"viewedFiles":"host","labels":true,"reviewers":{"request":true,"listCandidates":true},"actions":["merge","close"],"mergeMethods":["merge","squash","rebase"],
+          "review":{"inlineComment":true,"verdicts":["comment","approve","request-changes"]}},
+        "viewerPermissions":{"requestReviewers":true,"labels":true,"actions":["merge","close"],"comment":true,"verdicts":["comment","approve","request-changes"]}}""")
+    }
+    rig.host.onCall("pullRequests.filesViewed") { success("""{"files":[],"truncated":false}""") }
+    for (method in listOf("runAction", "submitReview", "setFilesViewed", "setLabels", "requestReviewers")) {
+      rig.host.onCall("pullRequests.$method") { success("null") }
+    }
+  }
+
+  private fun openDiff() {
+    writable()
+    show(diff = PullRequestDiffTransport { """{"patch":"diff --git a/Search.kt b/Search.kt\n@@ -7 +7 @@\n-old\n+new\n"}""" })
+    open()
+    click("Files")
+    rig.waitFor { compose.onAllNodesWithContentDescription("New line 7").fetchSemanticsNodes().isNotEmpty() }
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun lineDraftCanBeEditedRemovedAndSentWithTheSelectedVerdict() {
+    openDiff()
+    rig.waitFor("Handle empty input")
+    val line = compose.onNodeWithContentDescription("New line 7")
+    val field = compose.onNodeWithContentDescription("Inline comment")
+    line.performClick()
+    field.performTextInput("First")
+    click("Save draft")
+    line.performClick()
+    field.assertTextContains("First").performTextReplacement("Cover empty input")
+    click("Save draft")
+    compose.onNodeWithContentDescription("Old line 7").performClick()
+    field.performTextInput("Temporary")
+    click("Save draft")
+    click("Draft · Old · Temporary")
+    click("Remove draft")
+    click("Review (1)")
+    click("Request changes")
+    compose.onNodeWithText("Submit review").performScrollTo().performClick()
+    rig.waitFor { compose.runOnIdle { store.state.value.selected?.sent == 1 } }
+    val review = rig.host.requestsFor("pullRequests.submitReview").single().payload
+    assertEquals("\"request-changes\"", review["verdict"].toString())
+    assertEquals("\"reviewed\"", review["expectedHeadSha"].toString())
+    assertEquals("\"account\"", review["expectedAccountId"].toString())
+    assertEquals(Json.parseToJsonElement("""[{"path":"Search.kt","position":{"kind":"added","newLine":7},"body":"Cover empty input"}]"""),
+      review["comments"])
+    assertTrue(store.state.value.selected!!.inlineComments.isEmpty())
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun viewedControlTogglesWithoutFoldingTheFile() {
+    openDiff()
+    for (verb in listOf("viewed", "unviewed")) {
+      val label = "Mark Search.kt $verb"
+      rig.waitFor { compose.onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty() }
+      compose.onNodeWithContentDescription(label).performClick()
+    }
+    rig.waitFor { compose.onAllNodesWithContentDescription("Mark Search.kt viewed").fetchSemanticsNodes().isNotEmpty() }
+    assertEquals(listOf(true, false).map { """[{"path":"Search.kt","viewed":$it}]""" },
+      rig.host.requestsFor("pullRequests.setFilesViewed").map { it.payload["files"].toString() })
+    compose.onNodeWithContentDescription("New line 7").assertExists()
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun mergeRequiresConfirmationAndRefusesANewHeadUntilReviewedAgain() {
+    val head = java.util.concurrent.atomic.AtomicReference("first")
+    writable { head.get() }
+    show(dark = true)
+    open()
+    fun chooseMerge() {
+      rig.waitFor("Manage PR")
+      click("Manage PR")
+      click("Merge pull request")
+      click("Rebase")
+      compose.onNodeWithText("Rebase into main. This cannot be undone.").assertExists()
+      compose.onNodeWithText("garden/mobile #12").assertExists()
+      assertTrue(rig.host.requestsFor("pullRequests.runAction").isEmpty())
+    }
+    chooseMerge()
+    click("Cancel")
+    chooseMerge()
+    head.set("second")
+    click("Confirm merge pull request")
+    rig.waitFor(PullRequestProblem.Stale.words())
+    assertTrue(rig.host.requestsFor("pullRequests.runAction").isEmpty())
+    click("Refresh")
+    rig.waitFor { compose.runOnIdle { store.state.value.selected?.detail?.headSha == "second" } }
+    chooseMerge()
+    click("Confirm merge pull request")
+    rig.waitFor { compose.runOnIdle { store.state.value.selected?.sent == 1 } }
+    val payload = rig.host.requestsFor("pullRequests.runAction").single().payload
+    assertEquals("\"second\"", payload["expectedHeadSha"].toString())
+    assertEquals("\"rebase\"", payload["mergeMethod"].toString())
+    assertEquals("\"account\"", payload["expectedAccountId"].toString())
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun agentPromptKeepsTheSelectedProjectAndAllowsEditsBeforeHandoff() {
+    writable()
+    var result: Triple<EnvironmentId, String?, String>? = null
+    show(agent = { env, path, text -> result = Triple(env, path, text) })
+    open()
+    click("Start agent")
+    val prompt = compose.onNodeWithContentDescription("Prompt")
+    for (text in listOf("garden/mobile #12", "Improve search results", "https://github.com/garden/mobile/pull/12", "search", "main")) {
+      prompt.assertTextContains(text, substring = true)
+    }
+    prompt.performTextReplacement("a".repeat(8_001))
+    prompt.assertTextEquals("a".repeat(8_000))
+    prompt.performTextReplacement("Inspect search tests")
+    assertNull(result)
+    click("Continue")
+    assertEquals(Triple(store.state.value.selected!!.ref.environment, "/project", "Inspect search tests"), result)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun labelAndReviewerSheetsConfirmTheSelectedCandidate() {
+    writable()
+    rig.host.onCall("pullRequests.labelCandidates") {
+      success("""{"candidates":[{"name":"urgent","isApplied":true}],"truncated":false}""")
+    }
+    rig.host.onCall("pullRequests.reviewerCandidates") {
+      success("""{"candidates":[{"id":"u1","login":"jo","kind":"user","isRequested":false}],"truncated":false}""")
+    }
+    show()
+    open()
+    fun change(menu: String, option: String, method: String) {
+      rig.waitFor("Manage PR")
+      click("Manage PR")
+      compose.onNodeWithText(menu).performScrollTo().performClick()
+      rig.waitFor(option)
+      click("Cancel")
+      compose.onNodeWithText(menu).performScrollTo().performClick()
+      rig.waitFor(option)
+      click(option)
+      assertTrue(rig.host.requestsFor(method).isEmpty())
+      click("Confirm")
+      rig.waitFor { compose.runOnIdle { !store.state.value.selected!!.writing } && rig.host.requestsFor(method).size == 1 }
+      assertEquals("\"account\"", rig.host.requestsFor(method).single().payload["expectedAccountId"].toString())
+    }
+    change("Edit labels", "✓ urgent", "pullRequests.setLabels")
+    change("Edit reviewers", "@jo", "pullRequests.requestReviewers")
   }
 }

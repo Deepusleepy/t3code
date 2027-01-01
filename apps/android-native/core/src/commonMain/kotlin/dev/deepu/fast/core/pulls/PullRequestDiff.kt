@@ -17,17 +17,17 @@ fun interface PullRequestDiffTransport {
   suspend fun fetch(request: PullRequestDiffRequest): String
 }
 
-data class PullRequestDiffRequest(val ref: PullRequestRef, val cursor: String? = null, val path: String? = null) {
+data class PullRequestDiffRequest(val ref: PullRequestRef, val cursor: String? = null, val path: String? = null, val accountId: String? = null) {
   fun post(origin: Origin) = HttpRequest(
     method = "POST",
     url = origin.value + "/api/pull-requests/diff",
     headers = listOf(SubscribeWire.PROTOCOL_HEADER to ORCHESTRATION_PROTOCOL.toString()),
     contentType = "application/json",
-    body = ref.payload(cursor, path),
+    body = ref.payload(cursor, path, accountId),
   )
 }
 
-internal fun PullRequestRef.payload(cursor: String? = null, path: String? = null): String = buildString {
+internal fun PullRequestRef.payload(cursor: String? = null, path: String? = null, accountId: String? = null): String = buildString {
   require(key.number > 0)
   require(cursor == null || cursor.isNotBlank() && cursor.length <= 4096)
   require(path == null || path.length in 1..4096)
@@ -38,6 +38,10 @@ internal fun PullRequestRef.payload(cursor: String? = null, path: String? = null
   append(",\"repository\":")
   JsonWriter.quote(this, key.repository)
   append(",\"number\":").append(key.number)
+  if (accountId != null) {
+    append(",\"expectedAccountId\":")
+    JsonWriter.quote(this, accountId)
+  }
   if (path != null) {
     append(",\"path\":")
     JsonWriter.quote(this, path)
@@ -64,6 +68,7 @@ private fun JsonReader.omittedFile(): DiffFile {
 }
 
 suspend fun PullRequestCodec.diff(text: String): PullRequestDiff {
+  var headSha: String? = null
   var patch: String? = null
   var truncated = false
   var cursor: String? = null
@@ -72,6 +77,7 @@ suspend fun PullRequestCodec.diff(text: String): PullRequestDiff {
   decodePulls(text) {
     fields {
       when (it) {
+        "headSha" -> headSha = id()
         "patch" -> patch = readString()
         "truncated" -> truncated = readBoolean()
         "nextCursor" -> cursor = if (readNull()) null else id()
@@ -97,5 +103,5 @@ suspend fun PullRequestCodec.diff(text: String): PullRequestDiff {
     if (!budget.takeFile()) break
     files += ChangeFile(info, Patch(info.path, null, false, emptyList(), SourceText(""), Omission.Truncated, null))
   }
-  return PullRequestDiff(files, truncated || budget.truncated || omitted.isNotEmpty(), cursor, readable, omitted.mapTo(mutableSetOf()) { it.path })
+  return PullRequestDiff(files, truncated || budget.truncated || omitted.isNotEmpty(), cursor, readable, omitted.mapTo(mutableSetOf()) { it.path }, headSha)
 }

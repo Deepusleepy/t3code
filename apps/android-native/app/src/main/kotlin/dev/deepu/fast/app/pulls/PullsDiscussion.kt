@@ -105,7 +105,7 @@ internal fun Discussion(store: PullRequestsStore, view: PullRequestView, list: L
 }
 
 @Composable
-private fun Comment(comment: PullRequestComment) {
+internal fun Comment(comment: PullRequestComment) {
   GroupedCard {
     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       val author = comment.author?.let { "@${it.login}" } ?: "Unknown author"
