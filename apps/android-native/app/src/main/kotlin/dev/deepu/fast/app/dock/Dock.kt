@@ -1,0 +1,38 @@
+package dev.deepu.fast.app.dock
+
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.palette.TabDestination
+import dev.deepu.fast.app.palette.TabLayout
+import dev.deepu.fast.app.theme.Glyph
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.ui.NavTab
+
+internal val DockHeight = 58.dp
+
+internal fun dockDestinations(layout: TabLayout, tab: RootTab): List<TabDestination> {
+  val destinations = layout.visible.filterTo(mutableListOf()) { it != TabDestination.Inbox && it != TabDestination.Settings }
+  val active = TabDestination.entries.first { it.id == tab.key }
+  if (active != TabDestination.Inbox && active !in destinations) destinations.add(active)
+  while (destinations.size > 3) {
+    destinations.removeAt(destinations.indexOfLast { !it.required && it != active })
+  }
+  return destinations + TabDestination.Settings
+}
+
+internal val FilledInbox = Glyph("M2 13l3 -9h14l3 9v5a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2z M5 12h4l2 3h2l2 -3h4l-2 -6h-10z", true)
+private val chat = Glyph("M6 3h12a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-5l-6 4v-4h-1a4 4 0 0 1 -4 -4v-7a4 4 0 0 1 4 -4z", true)
+private val pulls = Glyph("M4 8a3 3 0 1 1 3 0v8a3 3 0 1 1 -3 0z M10 6l5 -5v3.5h2a3 3 0 0 1 3 3v8.5a3 3 0 1 1 -3 0v-8.5h-2v3.5z", true)
+private val usage = Glyph("M3 13h4v8h-4z M10 3h4v18h-4z M17 8h4v13h-4z", true)
+private val issue = Glyph("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M11 6h2v8h-2z M11 16h2v2h-2z", true)
+private val clock = Glyph("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M11 6h2v5l4 3l-1 2l-5 -4z", true)
+
+internal fun TabDestination.navTab(select: (RootTab) -> Unit, settings: () -> Unit): NavTab = when (this) {
+  TabDestination.Chats -> NavTab("Chats", Glyphs.Message, selectedGlyph = chat) { select(RootTab.Chats) }
+  TabDestination.Pulls -> NavTab("PRs", Glyphs.PullRequest, selectedGlyph = pulls) { select(RootTab.Pulls) }
+  TabDestination.Usage -> NavTab("Usage", Glyphs.Usage, selectedGlyph = usage) { select(RootTab.Usage) }
+  TabDestination.Issues -> NavTab("Issues", Glyphs.AlertCircle, selectedGlyph = issue) { select(RootTab.Issues) }
+  TabDestination.Schedules -> NavTab("Schedules", Glyphs.Clock, selectedGlyph = clock) { select(RootTab.Schedules) }
+  TabDestination.Settings -> NavTab("Settings", Glyphs.Settings, onClick = settings)
+  TabDestination.Inbox -> error("Inbox is a separate control")
+}

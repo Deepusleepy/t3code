@@ -1,91 +1,41 @@
 package dev.deepu.fast.app.ui
 
-import dev.deepu.fast.app.palette.TabLayout
-import dev.deepu.fast.app.palette.TabDestination
-import dev.deepu.fast.app.nav.RootTab
-import dev.deepu.fast.app.theme.Glyphs
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.Placeable
-import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.fastMap
-import androidx.compose.ui.util.lerp
+import dev.deepu.fast.app.dock.*
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.palette.TabDestination
+import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
+import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.runtime.T3Core
-import kotlin.math.abs
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 
 @Immutable
-class NavTab(val label: String, val glyph: Glyph, val badge: Int = 0, val onClick: () -> Unit)
-
-/** Makes the bottom bar small while the list under it scrolls down and full again on the way up. Only layout and drawing read [shrunk]. */
-@Stable
-class BarShrink(private val scope: CoroutineScope, private val slopPx: Float) : NestedScrollConnection {
-  private val progress = Animatable(0f)
-  private var travel = 0f
-
-  /** 0 is the full bar and 1 the small one. */
-  val shrunk: Float
-    get() = progress.value
-
-  override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-    val moved = consumed.y
-    if (moved == 0f) return Offset.Zero
-    travel = if (moved * travel < 0f) moved else travel + moved
-    if (abs(travel) > slopPx) turn(if (travel < 0f) 1f else 0f)
-    return Offset.Zero
-  }
-
-  private fun turn(to: Float) {
-    if (progress.targetValue == to) return
-    scope.launch { progress.animateTo(to, tween(SHRINK_MS)) }
-  }
-
-  private companion object {
-    const val SHRINK_MS = 180
-  }
-}
-
-@Composable
-fun rememberBarShrink(): BarShrink {
-  val scope = rememberCoroutineScope()
-  val slop = with(LocalDensity.current) { 8.dp.toPx() }
-  return remember(scope, slop) { BarShrink(scope, slop) }
-}
+class NavTab(val label: String, val glyph: Glyph, val badge: Int = 0, val selectedGlyph: Glyph = glyph, val onClick: () -> Unit)
 
 @Composable
 internal fun ReportScroll(core: T3Core, list: LazyListState) {
@@ -98,97 +48,120 @@ internal fun ReportScroll(core: T3Core, list: LazyListState) {
   }
 }
 
-private enum class Part { Tap, Icon, Label }
-
-/** Floats over the list. Names go under the icons when all of them fit and the bar is not [shrink]ed. */
 @Composable
-fun BottomNav(tabs: List<NavTab>, selected: Int, shrink: BarShrink, modifier: Modifier = Modifier) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  val size = theme.size
-  val inset = theme.space.unit
-  Layout(
-    content = {
-      tabs.forEachIndexed { index, tab ->
-        val active = index == selected
-        val tint = if (active) colors.dockedSelected else colors.dockedUnselected
-        Box(
-          Modifier
-            .layoutId(Part.Tap)
-            .clip(CircleShape)
-            .clickable(interactionSource = null, indication = FastPress, role = Role.Tab, onClick = tab.onClick)
-            .semantics {
-              contentDescription = if (tab.badge > 0) "${tab.label}, ${tab.badge} waiting" else tab.label
-              this.selected = active
-            }
-            .then(if (active) Modifier.background(colors.dockedIndicator) else Modifier)
-        )
-        Box(Modifier.layoutId(Part.Icon)) {
-          Icon(tab.glyph, tint, size.icon)
-          if (tab.badge > 0) Txt(
-            if (tab.badge > 99) "99+" else tab.badge.toString(), theme.type.microBadge, colors.primaryForeground,
-            Modifier.align(Alignment.TopEnd).offset(x = inset, y = -inset).background(colors.primary, CircleShape).padding(horizontal = inset).clearAndSetSemantics {},
-            maxLines = 1,
-          )
+internal fun Modifier.floatingControl() = shadow(4.dp, CircleShape)
+  .background(Fast.colors.dockedBarBg, CircleShape)
+  .border(Fast.size.hairline, Fast.colors.border, CircleShape)
+  .clip(CircleShape)
+
+@Composable
+private fun DockTab(tab: NavTab, active: Boolean, modifier: Modifier) {
+  val colors = Fast.colors
+  Box(
+    modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)
+      .clickable(interactionSource = null, indication = FastPress, role = Role.Tab, onClick = tab.onClick)
+      .semantics {
+        contentDescription = if (tab.badge > 0) "${tab.label}, ${tab.badge} waiting" else tab.label
+        selected = active
+      },
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(if (active) tab.selectedGlyph else tab.glyph, if (active) colors.foreground else colors.dockedUnselected, 24.dp)
+    if (tab.badge > 0) Txt(
+      if (tab.badge > 99) "99+" else tab.badge.toString(), Fast.type.microBadge, colors.primaryForeground,
+      Modifier.offset(11.dp, (-11).dp).background(colors.primary, CircleShape).padding(horizontal = 4.dp).clearAndSetSemantics {},
+      maxLines = 1,
+    )
+  }
+}
+
+internal fun rememberBarShrink() = 4.dp
+
+@Composable
+internal fun BottomNav(tabs: List<NavTab>, selected: Int, padding: Dp, modifier: Modifier = Modifier) {
+  Box(modifier.height(DockHeight).floatingControl().padding(padding)) {
+    if (selected in tabs.indices) {
+      val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+      val position = animateFloatAsState(selected.toFloat(), tween(160), label = "Tab")
+      Box(Modifier.fillMaxHeight().fillMaxWidth(1f / tabs.size)
+        .graphicsLayer { translationX = position.value * size.width * direction }
+        .background(Fast.colors.foreground.copy(alpha = if (Fast.colors.isDark) 0.14f else 0.09f), CircleShape))
+    }
+    Row(Modifier.fillMaxSize()) {
+      tabs.forEachIndexed { index, tab -> DockTab(tab, index == selected, Modifier.weight(1f).fillMaxHeight()) }
+    }
+  }
+}
+
+@Composable
+internal fun FloatingDock(
+  layout: TabLayout,
+  tab: RootTab,
+  inboxEnabled: Boolean,
+  badge: Int,
+  quickComposeEnabled: Boolean,
+  select: (RootTab) -> Unit,
+  settings: () -> Unit,
+  newThread: (Boolean) -> Unit,
+  onReselect: () -> Unit,
+) {
+  val currentSelect by rememberUpdatedState<(RootTab) -> Unit> { target ->
+    if (target == tab) onReselect() else select(target)
+  }
+  val currentSettings by rememberUpdatedState(settings)
+  val destinations = remember(layout, tab) { dockDestinations(layout, tab) }
+  var more by remember { mutableStateOf(false) }
+  val tabs = remember(destinations) {
+    buildList {
+      for (destination in destinations) {
+        if (destination == TabDestination.Settings && destinations.size == 2) {
+          add(NavTab("More", Glyphs.Dots) { more = true })
         }
-        Txt(tab.label, theme.type.labelMedium, tint, Modifier.layoutId(Part.Label).clearAndSetSemantics {}, maxLines = 1)
-      }
-    },
-    modifier = modifier.background(colors.dockedBarBg, CircleShape).border(size.hairline, colors.border, CircleShape),
-  ) { measurables, constraints ->
-    val free = Constraints()
-    val icons = ArrayList<Placeable>(tabs.size)
-    val labels = ArrayList<Placeable>(tabs.size)
-    for (measurable in measurables) {
-      when (measurable.layoutId) {
-        Part.Icon -> icons += measurable.measure(free)
-        Part.Label -> labels += measurable.measure(free)
+        add(destination.navTab({ currentSelect(it) }, { currentSettings() }))
       }
     }
-    val pad = inset.roundToPx()
-    val room = (constraints.maxWidth - 2 * pad).coerceAtLeast(0) / tabs.size
-    val widest = labels.maxOf { it.width }
-    val named = widest + 2 * pad <= room
-    val fullTab = minOf(maxOf(size.navTab.roundToPx(), widest + 2 * pad), room)
-    val smallTab = minOf(size.navTabShrunk.roundToPx().coerceAtLeast(size.touch.roundToPx()), room)
-    val iconHeight = icons.first().height
-    val labelHeight = labels.first().height
-    val fullHeight = maxOf(size.navBar.roundToPx(), if (named) iconHeight + labelHeight + 4 * pad else 0)
-    val by = shrink.shrunk
-    val tabWidth = lerp(fullTab, smallTab, by)
-    val height = lerp(fullHeight, size.navBarShrunk.roundToPx(), by)
-    val tapInset = minOf(pad, (height - size.touch.roundToPx()) / 2)
-    val taps = measurables.filter { it.layoutId == Part.Tap }.fastMap { it.measure(Constraints.fixed(tabWidth, height - 2 * tapInset)) }
-    layout(tabWidth * tabs.size + 2 * pad, height) {
-      val nameShows = if (named) 1f - by else 0f
-      val iconTop = lerp((height - iconHeight) / 2, (height - iconHeight - labelHeight) / 2, nameShows)
-      for (index in tabs.indices) {
-        val left = pad + index * tabWidth
-        taps[index].place(left, tapInset)
-        icons[index].place(left + (tabWidth - icons[index].width) / 2, iconTop)
-        if (nameShows > 0f) labels[index].placeWithLayer(left + (tabWidth - labels[index].width) / 2, iconTop + iconHeight) { alpha = nameShows }
+  }
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val circles = if (inboxEnabled) 2 else 1
+    val compact = maxWidth < 32.dp + 48.dp * tabs.size + (DockHeight + 10.dp) * circles
+    val circle = if (compact) 48.dp else DockHeight
+    val gap = if (compact) 4.dp else 10.dp
+    Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 6.dp else 12.dp), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
+      if (inboxEnabled) {
+        val inbox = remember(badge) { NavTab("Inbox", Glyphs.Inbox, badge, FilledInbox) { currentSelect(RootTab.Inbox) } }
+        DockTab(inbox, tab == RootTab.Inbox, Modifier.size(circle).floatingControl())
+      }
+      val selected = destinations.indexOfFirst { it.id == tab.key }
+      BottomNav(tabs, selected, 4.dp, Modifier.weight(1f))
+      NewThreadButton(quickComposeEnabled, newThread, circle)
+    }
+    FastMenu(more, { more = false }) {
+      for (destination in layout.moreDestinations) {
+        if (destination == TabDestination.Inbox) continue
+        FastMenuItem(destination.name) {
+          more = false
+          currentSelect(RootTab.entries.first { it.key == destination.id })
+        }
       }
     }
   }
 }
 
 @Composable
-internal fun BottomNav(layout: TabLayout, tab: RootTab, badge: Int, shrink: BarShrink, select: (RootTab) -> Unit, settings: () -> Unit) {
-  val tabs = remember(layout, badge, select, settings) {
-    layout.visible.map { destination ->
-      val glyph = when (destination) {
-        TabDestination.Chats -> Glyphs.Message
-        TabDestination.Inbox -> Glyphs.Inbox
-        TabDestination.Pulls -> Glyphs.PullRequest
-        TabDestination.Usage -> Glyphs.Usage
-        TabDestination.Settings -> Glyphs.Settings
-        TabDestination.Issues -> Glyphs.AlertCircle
-        TabDestination.Schedules -> Glyphs.Clock
-      }
-      NavTab(destination.name, glyph, if (destination == TabDestination.Inbox) badge else 0) {
-        if (destination == TabDestination.Settings) settings() else select(RootTab.valueOf(destination.name))
-      }
-    }
-  }
-  BottomNav(tabs, layout.visible.indexOfFirst { it.id == tab.key }, shrink)
+private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
+  val circle = Modifier.size(size).floatingControl()
+  val drag = if (quick) {
+    val threshold = with(LocalDensity.current) { 28.dp.toPx() }
+    var lift by remember { mutableFloatStateOf(0f) }
+    Modifier.draggable(
+      rememberDraggableState { lift -= it }, Orientation.Vertical,
+      onDragStarted = { lift = 0f },
+      onDragStopped = { if (lift >= threshold) open(true) },
+    )
+  } else Modifier
+  Pressable(
+    onClick = { open(!quick) }, modifier = circle.then(drag), label = "New thread",
+    onLongClick = if (quick) ({ open(true) }) else null,
+    longClickLabel = if (quick) "Hold or swipe up for the full page" else null,
+  ) { Icon(Glyphs.Pencil, Fast.colors.foreground, 24.dp) }
 }

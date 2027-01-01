@@ -21,19 +21,24 @@ internal suspend fun <T> observePreferences(
   read: (Map<String, *>) -> T,
   publish: (SharedPreferences, T) -> Unit,
 ) {
-  val store = withContext(Dispatchers.IO) { context.getSharedPreferences(name, Context.MODE_PRIVATE) }
   val changes = Channel<Unit>(Channel.CONFLATED)
   val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
     invalidate(key)
     changes.trySend(Unit)
   }
-  store.registerOnSharedPreferenceChangeListener(listener)
+  val (store, initial) = withContext(Dispatchers.IO) {
+    val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    prefs.registerOnSharedPreferenceChangeListener(listener)
+    prefs to read(prefs.all)
+  }
   try {
+    var snapshot = initial
     while (true) {
-      val snapshot = withContext(Dispatchers.IO) { read(store.all) }
-      if (changes.tryReceive().isSuccess) continue
-      publish(store, snapshot)
-      changes.receive()
+      if (!changes.tryReceive().isSuccess) {
+        publish(store, snapshot)
+        changes.receive()
+      }
+      snapshot = withContext(Dispatchers.IO) { read(store.all) }
     }
   } finally {
     store.unregisterOnSharedPreferenceChangeListener(listener)
@@ -58,9 +63,20 @@ private fun Map<String, *>.keysFor(name: String): Set<String>? {
   }.getOrNull()
 }
 
+private data class HomeSettings(
+  val options: HomeOptions,
+  val valid: Boolean,
+  val inboxEnabled: Boolean,
+  val quickComposeEnabled: Boolean,
+)
+
 internal class HomePrefs {
   private var store by mutableStateOf<SharedPreferences?>(null)
   val loaded get() = store != null
+  var inboxEnabled by mutableStateOf(true)
+    private set
+  var quickComposeEnabled by mutableStateOf(true)
+    private set
   var visibilityKnown by mutableStateOf(false)
     private set
   var visibilityVersion by mutableIntStateOf(0)
@@ -75,17 +91,31 @@ internal class HomePrefs {
     }
   }, { data ->
     val hidden = data.keysFor("hidden")
-    HomeOptions(
+    val options = HomeOptions(
       disabledEnvironmentIds = hidden.orEmpty(),
       foldersMode = data["folders"] as? Boolean ?: false,
       collapsedFolderKeys = data.keysFor("collapsed").orEmpty(),
       showAllFolderKeys = data.keysFor("expanded").orEmpty(),
       toggledGroupKeys = data.keysFor("groups").orEmpty(),
-    ) to (hidden != null)
-  }) { prefs, (next, valid) ->
+    )
+    HomeSettings(options, hidden != null, data["inboxEnabled"] != false, data["quickComposeEnabled"] != false)
+  }) { prefs, (next, valid, inbox, quick) ->
+    inboxEnabled = inbox
+    quickComposeEnabled = quick
     store = prefs
     options = next
     visibilityKnown = valid
+  }
+
+  fun displayOptions(hosts: List<EnvironmentModel>) =
+    if (visibilityKnown) options else options.copy(disabledEnvironmentIds = disabled(hosts))
+
+  fun setInbox(enabled: Boolean) {
+    store?.edit()?.putBoolean("inboxEnabled", enabled)?.apply()
+  }
+
+  fun setQuickCompose(enabled: Boolean) {
+    store?.edit()?.putBoolean("quickComposeEnabled", enabled)?.apply()
   }
 
   fun disabled(hosts: List<EnvironmentModel>) =

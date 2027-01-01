@@ -213,17 +213,18 @@ class SortThreadsTest {
 
   @Test
   @Config(sdk = [34], qualifiers = "w393dp-h420dp-xhdpi")
-  fun theBarShrinksOnTheWayDownAndGrowsOnTheWayUp() {
+  fun theDockStaysFullSizeAndRetappingChatsReturnsToTheTop() {
     start()
     fun bar() = compose.onNode(hasContentDescription("Chats")).fetchSemanticsNode().boundsInRoot.height
     val full = bar()
+    val before = top(TITLE)
     val list = compose.onNode(hasScrollToIndexAction())
     list.performTouchInput { swipeUp(startY = centerY) }
     compose.waitForIdle()
-    val small = bar()
-    list.performTouchInput { swipeDown(endY = centerY) }
+    assertEquals(full, bar())
+    compose.onNode(hasContentDescription("Chats")).performClick()
     compose.waitForIdle()
-    assertTrue("$small of $full", small < full)
+    assertEquals(before, top(TITLE))
     assertEquals(full, bar())
   }
 

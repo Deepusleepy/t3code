@@ -50,6 +50,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -141,7 +143,7 @@ class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState, priv
  * from the system rebuilding the screen. [onTryShareAgain] is set while this phone could not store all of a share.
  */
 @Composable
-fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean, onTryShareAgain: (() -> Unit)?, onFull: () -> Unit, onCovered: () -> Unit, onDiscard: () -> Unit, onBack: () -> Unit) {
+fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean, onTryShareAgain: (() -> Unit)?, onFull: () -> Unit, onCovered: () -> Unit, onDiscard: () -> Unit, onBack: () -> Unit, onAddProject: ((EnvironmentId) -> Unit)? = null) {
   val open = remember(route.id) { core.newThread(route.draft).let { OpenNewThread(it, TextFieldState(it.model.value.run { joinWritten(text, it.takeArrived()) }), isLeft) } }
   val handle = open.handle
   val field = open.field
@@ -237,10 +239,12 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     handle.model.first { it.phase.holdsDraft || it.elsewhere }
     currentBack()
   }
-  val growth = remember(route.id) { Growth(route.full) }
+  val full = route.full || !prefs.quickComposeEnabled
+  LaunchedEffect(full) { if (full && !route.full) onFull() }
+  val growth = remember(route.id) { Growth(full) }
   val focus = remember { FocusRequester() }
-  LaunchedEffect(handle) { if (!route.full && !handle.model.value.locked) focus.requestFocus() }
-  if (route.full) {
+  LaunchedEffect(handle) { if (!full && !handle.model.value.locked) focus.requestFocus() }
+  if (full) {
     val currentCovered by rememberUpdatedState(onCovered)
     LaunchedEffect(growth) {
       growth.to(1f)
@@ -250,7 +254,18 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
-  NewThreadContent(core, model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) { choosing = true }
+  var adding by remember(host) { mutableStateOf(false) }
+  NewThreadContent(core, model, field, handle, full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue, {
+    if (host != null && onAddProject != null) onAddProject(host) else adding = true
+  }) { choosing = true }
+  if (adding) dev.deepu.fast.app.ui.FastSheet(true, { adding = false }) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Txt("Add project", Fast.type.titleBold, Fast.colors.foreground)
+      val computer = model.hosts.find { it.id == host }?.label ?: "your computer"
+      Txt("Open T3 Code on $computer and add a project there. It will appear here when the computer syncs.", Fast.type.body, Fast.colors.foregroundMuted)
+      FastButton("Done", ButtonTone.Secondary, { adding = false })
+    }
+  }
   if (choosing && !requireChoice && host != null && !model.locked && !model.phase.holdsDraft) {
     val project = (model.project as? ProjectPick.Existing)?.id
     ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
@@ -293,7 +308,7 @@ private class Growth(full: Boolean) {
     }
 
   private companion object {
-    const val GROW_MS = 200
+    const val GROW_MS = 245
     const val GROW_FROM = 0.15f
   }
 }
@@ -314,6 +329,7 @@ private fun NewThreadContent(
   pickHost: (EnvironmentId) -> Unit,
   pickProject: (ProjectPick) -> Unit,
   enqueue: () -> Unit,
+  addProject: () -> Unit,
   onPicker: () -> Unit,
 ) {
   val theme = Fast.theme
@@ -322,17 +338,19 @@ private fun NewThreadContent(
   Box(Modifier.fillMaxSize().then(if (full) Modifier else Modifier.background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).modalBarrier(onBack)), contentAlignment = Alignment.BottomCenter) {
     Column(
       Modifier
+        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+        .then(if (full) Modifier else Modifier.padding(12.dp).widthIn(max = theme.size.readableMaxWidth).clip(RoundedCornerShape(24.dp)))
         .then(growth.size)
         .fillMaxWidth()
         .then(if (full) Modifier else Modifier.modalBarrier().semantics { paneTitle = "New thread" })
-        .background(if (full) colors.screen else colors.composerPanel)
-        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+        .background(if (full) colors.screen else colors.composerPanel),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       if (full) AppBar(title = "New thread", subtitle = model.hosts.firstOrNull { it.id == model.host }?.label, onBack = onBack)
       else SheetTop(model, pickHost, pickProject, enabled, growth, onFull, onBack)
       if (full || growth.shows) {
         NewThreadPickers(
+          addProject = addProject,
           pickHost = pickHost,
           pickProject = pickProject,
           hosts = model.hosts,
@@ -416,7 +434,7 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
             .padding(theme.space.cardPad),
         textStyle = theme.composerTextStyle,
         cursorBrush = theme.cursorBrush,
-        lineLimits = TextFieldLineLimits.MultiLine(2, theme.size.composerMaxLines),
+        lineLimits = TextFieldLineLimits.MultiLine(if (full) 2 else 1, if (full) theme.size.composerMaxLines else 4),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         decorator = { inner ->
           Box {
@@ -568,6 +586,7 @@ private val CHIP_MAX_WIDTH = 180.dp
 
 @Composable
 private fun NewThreadPickers(
+  addProject: () -> Unit,
   pickHost: (EnvironmentId) -> Unit,
   pickProject: (ProjectPick) -> Unit,
   hosts: List<dev.deepu.fast.core.runtime.EnvironmentModel>,
@@ -593,23 +612,28 @@ private fun NewThreadPickers(
     modifier.verticalScroll(rememberScrollState()).padding(theme.space.gutter),
     verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
   ) {
-    if (hosts.size > 1 || (host == null && hosts.isNotEmpty())) {
-      Section("Host") { for (each in hosts) Choice(each.label, each.id == host, enabled) { pickHost(each.id) } }
+    if (hosts.isNotEmpty()) {
+      Section("Computer") { for (each in hosts) Choice(each.label, each.id == host, enabled) { pickHost(each.id) } }
     }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
       Txt("Project", theme.type.labelMedium, colors.foregroundMuted, maxLines = 1)
+      if (host != null && projects.none { !it.isScratch }) FastButton("Add project", ButtonTone.Secondary, addProject, enabled = enabled)
       for (each in projects) PlaceRow(each.title, each.path, each.pick == project, enabled) { pickProject(each.pick) }
     }
     if (canPlan || plan) Section("Plan first") {
       Choice("Off", !plan, enabled) { handle.pickPlan(false) }
       Choice("On", plan, enabled && canPlan) { handle.pickPlan(true) }
     }
-    if (workspaces.size > 1 || workspace !in workspaces || settledWorkspace == null) {
-      Section("Workspace") {
+    if (project != null) {
+      Section("Checkout") {
         for (mode in WorkspaceMode.entries) {
-          if (mode in workspaces || mode == workspace) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == settledWorkspace, enabled && mode in workspaces) { handle.pickWorkspace(mode) }
+          if (mode in workspaces || mode == workspace) Choice(if (mode == WorkspaceMode.Local) "Current checkout" else "New worktree", mode == settledWorkspace, enabled && mode in workspaces) { handle.pickWorkspace(mode) }
         }
       }
+    }
+    if (settledWorkspace == WorkspaceMode.Local && project != null && project != ProjectPick.Scratch) {
+      val branch = branches.firstOrNull { it.isCurrent }?.name ?: "Current branch"
+      Txt("Branch · $branch", theme.type.footnote, colors.foregroundMuted)
     }
     if (settledWorkspace == WorkspaceMode.NewWorktree && branches.isNotEmpty()) key(host, project, projects.firstOrNull { it.pick == project }?.path, branches) { BranchPicker(base, baseFromRemote, branches, hasMoreBranches, enabled, handle) }
   }
@@ -638,7 +662,7 @@ private fun BranchPicker(base: String?, fromRemote: Boolean, branches: List<Bran
   }
   val shown = (search as? BranchSearch.Found)?.branches ?: branches
   Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
-    Section("Start from") {
+    Section("Base branch") {
       for (each in shown) {
         Choice(each.name + if (each.isCurrent) " · current" else if (each.isDefault) " · default" else "", each.name == base, enabled) {
           handle.pickBase(each.name)
@@ -687,13 +711,13 @@ private fun PlaceRow(title: String, path: String?, selected: Boolean, enabled: B
       Modifier.semantics { this.selected = selected }
         .fillMaxWidth()
         .heightIn(min = theme.size.buttonMinHeight)
-        .background(if (selected) colors.primary else colors.card, shape)
-        .border(theme.size.hairline, if (selected) colors.primary else colors.border, shape)
+        .background(if (selected) colors.groupedCard else colors.card, shape)
+        .border(theme.size.hairline, if (selected) colors.iconMuted else colors.border, shape)
         .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 1.5f),
   ) {
     Column(Modifier.fillMaxWidth()) {
-      Txt(title, theme.type.footnoteMedium, if (selected) colors.primaryForeground else if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
-      path?.let { Txt(it, theme.type.label, if (selected) colors.primaryForeground else colors.foregroundTertiary, maxLines = 2) }
+      Txt(title, theme.type.footnoteMedium, if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
+      path?.let { Txt(it, theme.type.label, colors.foregroundTertiary, maxLines = 2) }
     }
   }
 }
@@ -711,11 +735,11 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: 
       Modifier.semantics { this.selected = selected }
         .widthIn(max = CHOICE_MAX_WIDTH)
         .heightIn(min = theme.size.buttonMinHeight)
-        .background(if (selected) colors.primary else colors.card, shape)
-        .border(theme.size.hairline, if (selected) colors.primary else colors.border, shape)
+        .background(if (selected) colors.groupedCard else colors.card, shape)
+        .border(theme.size.hairline, if (selected) colors.iconMuted else colors.border, shape)
         .padding(horizontal = theme.space.cardPad),
   ) {
-    Txt(label, theme.type.footnoteMedium, if (selected) colors.primaryForeground else if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
+    Txt(label, theme.type.footnoteMedium, if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
   }
 }
 
