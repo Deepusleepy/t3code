@@ -440,6 +440,21 @@ class GlassTest {
     assertEquals(0, dismissals)
   }
 
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun liftingStationaryFingerAfterPageUpRestoresTheOpenSheet() {
+    showScrollableSheet(ScrollState(0))
+    val list = compose.onNodeWithTag("list")
+    val open = list.fetchSemanticsNode().boundsInRoot.top
+    compose.onNodeWithTag("item").requestFocus()
+    list.performTouchInput { down(center) }
+    list.performKeyInput { pressKey(Key.PageUp) }
+    assertTrue(list.fetchSemanticsNode().boundsInRoot.top > open)
+    list.performTouchInput { up() }
+    assertEquals(open, list.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+    assertEquals(0, dismissals)
+  }
+
   @Test
   fun mouseWheelPastTheTopLeavesTheSheetOpenInPlace() {
     val scroll = ScrollState(0)

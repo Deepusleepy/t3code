@@ -246,8 +246,13 @@ fun FastSheet(
           .pointerInput(motion) {
             try {
               awaitPointerEventScope {
+                var dragged = false
                 while (true) {
-                  motion.pointerDown = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+                  val changes = awaitPointerEvent(PointerEventPass.Final).changes
+                  motion.pointerDown = changes.any { it.pressed }
+                  if (!motion.pointerDown && !dragged && motion.drag > 0f) motion.settle()
+                  if (!motion.pointerDown) dragged = false
+                  else if (changes.any { it.isConsumed && it.position != it.previousPosition }) dragged = true
                 }
               }
             } finally {
