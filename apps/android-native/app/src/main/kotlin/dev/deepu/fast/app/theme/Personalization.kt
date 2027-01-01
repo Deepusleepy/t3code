@@ -40,7 +40,7 @@ internal data class NavigationOrder(
   companion object {
     fun from(layout: TabLayout) = NavigationOrder(
       layout.order.filter { it in editableTabs },
-      if (layout == TabLayout.Default) emptySet() else layout.hidden.intersect(editableTabs.toSet()),
+      layout.hidden.intersect(editableTabs.toSet()),
     )
   }
 }
@@ -58,17 +58,12 @@ internal data class Personalization(
 internal class PersonalizationPrefs(context: Context, scope: CoroutineScope, firstFrame: Deferred<Unit>?) :
   DevicePrefs<Personalization>(context, "personalization", Personalization(), scope, firstFrame,
     read = { saved ->
-      val order = (saved["tabs"] as? String)?.split(',')?.mapNotNull { id -> editableTabs.find { it.id == id } }
-      val hidden = (saved["hiddenTabs"] as? Set<*>) ?: emptySet<String>()
       val lines = (saved["lines"] as? String)?.split(';')?.map { line ->
         line.split(',').mapNotNull { name -> RowField.entries.find { it.name == name } }
       }
       Personalization(
         chat = ChatOption.entries.filterTo(mutableSetOf()) {
           if (it == ChatOption.Resize) saved.defaultOn(it.name) else saved[it.name] == true
-        },
-        tabs = order?.takeIf { it.size == editableTabs.size && it.containsAll(editableTabs) }?.let {
-          NavigationOrder(it, it.filterTo(mutableSetOf()) { tab -> tab.id in hidden })
         },
         lines = lines?.takeIf { it.size == 4 && it.flatten().size == RowField.entries.size && it.flatten().containsAll(RowField.entries) } ?: defaultLines,
         sameHeight = saved.defaultOn("sameHeight"),
@@ -79,14 +74,15 @@ internal class PersonalizationPrefs(context: Context, scope: CoroutineScope, fir
     },
     write = { value ->
       ChatOption.entries.forEach { putBoolean(it.name, it in value.chat) }
-      value.tabs?.let { tabs ->
-        putString("tabs", tabs.order.joinToString(",") { it.id })
-        putStringSet("hiddenTabs", tabs.hidden.mapTo(mutableSetOf()) { it.id })
-      }
+      remove("tabs")
+      remove("hiddenTabs")
       putString("lines", value.lines.joinToString(";") { line -> line.joinToString(",") { it.name } })
       putBoolean("sameHeight", value.sameHeight)
       putBoolean("multiple", value.multiple)
       putString("fullSwipe", value.fullSwipe)
       putString("secondSwipe", value.secondSwipe)
     },
-  )
+  ) {
+  override fun update(change: (Personalization) -> Personalization) =
+    super.update { current -> change(current).copy(tabs = null) }
+}

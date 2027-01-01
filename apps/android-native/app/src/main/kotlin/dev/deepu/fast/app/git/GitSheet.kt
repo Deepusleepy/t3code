@@ -9,7 +9,7 @@ import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -89,12 +89,11 @@ private fun GitContent(
   fun confirm(action: GitAction) {
     if (status?.guarded == true || action is GitAction.Commit && action.message == null) pending = action else submit(action, branch)
   }
-  Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(horizontal = 16.dp).semantics { paneTitle = GitWords.title }) {
+  Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().navigationBarsPadding().padding(horizontal = 16.dp).semantics { paneTitle = GitWords.title }) {
     val summary = status?.let { listOfNotNull(it.changedFiles?.let { count -> "$count changed" },
       if (it.behind > 0) GitWords.behind(it.behind) else null).joinToString(" · ") }
-    ToolHeader(branch ?: GitWords.title, summary, null, actionCount = 2, inset = false) {
+    ToolHeader(branch ?: GitWords.title, summary, dismiss) {
       ToolButton(Glyphs.Refresh, GitWords.refresh, refresh, state.busy == null && !state.refreshing)
-      ToolButton(Glyphs.Close, GitWords.close, dismiss)
     }
     Column {
       val action = pending
@@ -295,11 +294,11 @@ private fun GitContent(
 @Composable
 private fun Field(label: String, value: String, enabled: Boolean, multiline: Boolean = false, change: (String) -> Unit) {
   val colors = Fast.colors
-  BasicTextField(
+  ValueField(
     value, change, Modifier.fillMaxWidth().heightIn(min = 52.dp).semantics { contentDescription = label },
-    enabled = enabled, singleLine = !multiline, maxLines = if (multiline) 5 else 1,
+    enabled = enabled, maxLines = if (multiline) 5 else 1,
     textStyle = Fast.type.body.copy(color = colors.foreground), cursorBrush = SolidColor(colors.primaryText),
-    decorationBox = { input ->
+    decorator = { input ->
       Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
         if (value.isEmpty()) Txt(label, Fast.type.body, colors.foregroundMuted)
         input()

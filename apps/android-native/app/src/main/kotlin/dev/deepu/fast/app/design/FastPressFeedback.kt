@@ -1,10 +1,13 @@
 package dev.deepu.fast.app.design
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.FocusInteraction
@@ -79,8 +82,6 @@ internal class PressInputNode : Modifier.Node(), PointerInputModifierNode, Trave
 
 internal data object PressTakeover : Interaction
 
-private val releaseEase = CubicBezierEasing(0.22f, 0.6f, 0.3f, 1f)
-
 private class PressNode(private val source: InteractionSource, private val target: FastPressFeedback) :
   Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode, PointerInputModifierNode, LayoutAwareModifierNode {
   private var opacity: Animatable<Float, AnimationVector1D>? = null
@@ -91,6 +92,11 @@ private class PressNode(private val source: InteractionSource, private val targe
   private var down = Offset.Unspecified
   private var dragged = false
   private var bounds = IntSize.Zero
+  private var splitEnd = false
+
+  override fun onPlaced(coordinates: LayoutCoordinates) {
+    if (target == FastPressFeedback.Split) splitEnd = coordinates.positionInParent().x > 0f
+  }
 
   override fun onRemeasured(size: IntSize) {
     if (bounds != IntSize.Zero && size != bounds && (press != null || (opacity?.value ?: 0f) > 0f)) cancelPress()
@@ -124,7 +130,7 @@ private class PressNode(private val source: InteractionSource, private val targe
               if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) opacity.snapTo(1f)
               else {
                 if (opacity.value < 0.45f) opacity.snapTo(0.45f)
-                opacity.animateTo(1f, tween(52, easing = LinearOutSlowInEasing))
+                opacity.animateTo(1f, FastMotion.spec(FastMotion.CONTROL), initialVelocity = 0f)
               }
             }
           }
@@ -134,10 +140,7 @@ private class PressNode(private val source: InteractionSource, private val targe
             animation?.cancel()
             animation = launch(start = CoroutineStart.UNDISPATCHED) {
               if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) opacity.snapTo(0f)
-              else {
-                opacity.snapTo(1f)
-                opacity.animateTo(0f, tween(134, easing = releaseEase))
-              }
+              else opacity.animateTo(0f, FastMotion.spec(FastMotion.CONTROL, exiting = true), initialVelocity = 0f)
             }
           }
           is PressInteraction.Cancel -> if (event.press === press) cancelPress()
@@ -186,23 +189,30 @@ private class PressNode(private val source: InteractionSource, private val targe
   }
 
   override fun ContentDrawScope.draw() {
-    drawContent()
-    val amount = opacity?.value ?: 0f
-    val alpha = if (focus != null) maxOf(0.65f, amount) else amount
-    if (alpha <= 0f) return
-    val color = target.overlay(currentValueOf(LocalFastTheme).colors.isDark)
-    when (target) {
-      FastPressFeedback.Circle -> {
-        val diameter = minOf(36.dp.toPx(), size.minDimension - 4.dp.toPx())
-        if (diameter > 0) drawCircle(color, diameter / 2, alpha = alpha)
-      }
-      FastPressFeedback.Strong, FastPressFeedback.Split, FastPressFeedback.Outline, FastPressFeedback.Dock ->
-        drawRect(color, alpha = alpha)
-      FastPressFeedback.Row -> {
-        val x = 4.dp.toPx()
-        val y = 3.dp.toPx()
-        val inner = Size(size.width - 2 * x, size.height - 2 * y)
-        if (!inner.isEmpty()) drawRoundRect(color, Offset(x, y), inner, CornerRadius(minOf(12.dp.toPx(), inner.height * 0.4f)), alpha = alpha)
+    val amount = (opacity?.value ?: 0f).coerceIn(0f, 1f)
+    val keyboard = focus != null && currentValueOf(LocalInputModeManager).inputMode == InputMode.Keyboard
+    val alpha = if (keyboard) maxOf(0.65f, amount) else amount
+    if (alpha == 0f) {
+      drawContent()
+      return
+    }
+    val scale = if (coroutineScope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f) 1f else 1f - 0.04f * amount
+    scale(scale) {
+      this@draw.drawContent()
+      val color = target.overlay(currentValueOf(LocalFastTheme).colors.isDark)
+      when (target) {
+        FastPressFeedback.Circle -> drawRoundRect(color, cornerRadius = CornerRadius(size.minDimension / 2), alpha = alpha)
+        FastPressFeedback.Split -> clipRect {
+          drawRoundRect(color, Offset(if (splitEnd) -size.width else 0f, 0f), Size(2 * size.width, size.height),
+            CornerRadius(size.height / 2), alpha = alpha)
+        }
+        FastPressFeedback.Strong, FastPressFeedback.Outline, FastPressFeedback.Dock -> drawRect(color, alpha = alpha)
+        FastPressFeedback.Row -> {
+          val x = 4.dp.toPx()
+          val y = 3.dp.toPx()
+          val inner = Size(size.width - 2 * x, size.height - 2 * y)
+          if (!inner.isEmpty()) drawRoundRect(color, Offset(x, y), inner, CornerRadius(minOf(12.dp.toPx(), inner.height * 0.4f)), alpha = alpha)
+        }
       }
     }
   }

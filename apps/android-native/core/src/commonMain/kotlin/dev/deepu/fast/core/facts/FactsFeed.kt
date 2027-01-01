@@ -42,6 +42,7 @@ internal class FactsFeed(
   private val saveFacts: suspend (facts: String, cache: String?) -> Unit,
   private val saveCache: suspend (cache: String?) -> Unit,
   private val onError: (Throwable) -> Unit,
+  private val invalidate: suspend () -> Unit,
 ) {
   private var storedRead = false
   private var stored: HostConfig? = null
@@ -60,13 +61,17 @@ internal class FactsFeed(
 
   private fun configs() = channelFlow {
     sessions.collectLatest { session ->
+      if (session == null) invalidate()
       val info = session?.let { infoOf(it) }
       if (info == null) {
         (shownConfig ?: storedConfig())?.let { show(it, null) }?.let { send(it) }
         return@collectLatest
       }
       take(info, session, info.identity)?.let { send(it) }
-      session.laterConfigs.collect { update -> take(update, session, info.identity)?.let { send(it) } }
+      session.laterConfigs.collect { update ->
+        invalidate()
+        take(update, session, info.identity)?.let { send(it) }
+      }
     }
   }
 

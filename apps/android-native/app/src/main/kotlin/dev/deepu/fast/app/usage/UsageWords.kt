@@ -55,8 +55,8 @@ internal fun HostUsage.notice(label: String): String? {
     UsageStatus.AccessDenied -> return "$label · Usage access restricted. Check permissions on this computer."
     UsageStatus.Disconnected -> "Offline"
     UsageStatus.Stale -> when {
-      snapshot != null -> "Usage may be out of date"
       refreshing -> return null
+      snapshot != null -> "Usage may be out of date"
       else -> "Couldn’t load usage"
     }
   }

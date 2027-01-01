@@ -10,6 +10,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
@@ -73,16 +74,17 @@ class UsageScreenTest {
     val first = CompletableDeferred<Unit>()
     var requests = 0
     var cancelled = 0
+    val monitor = UsageMonitor(compose.activity.lifecycleScope) { _, _ ->
+      if (++requests == 1) {
+        first.await()
+        snapshot(account)
+      } else {
+        try { awaitCancellation() } finally { cancelled++ }
+      }
+    }
     compose.setContent {
       CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-        val state = rememberUsageState(rig.core, rig.core.environments.value) { _, _, _ ->
-          if (++requests == 1) {
-            first.await()
-            snapshot(account)
-          } else {
-            try { awaitCancellation() } finally { cancelled++ }
-          }
-        }
+        val state = rememberUsageState(rig.core, rig.core.environments.value, monitor)
         if (mounted.value) FastThemeProvider { UsageScreen(state, visible = shown.value) }
       }
     }
@@ -91,7 +93,7 @@ class UsageScreenTest {
       shown.value = true
     }
     compose.onNodeWithText("Checking usage…").assertIsDisplayed()
-    compose.onNodeWithText("Refreshing…").assertIsDisplayed()
+    compose.onNodeWithText("Refreshing…").assertDoesNotExist()
     compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
     compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
     compose.runOnIdle {
@@ -122,6 +124,34 @@ class UsageScreenTest {
       mounted.value = false
     }
     compose.runOnIdle { assertEquals(3, cancelled) }
+  }
+
+  @Test
+  fun returningToUsageRestoresQuotasAndPushedBackDismissesThePage() {
+    rig.pair()
+    val shown = mutableStateOf(true)
+    var requests = 0
+    val monitor = UsageMonitor(compose.activity.lifecycleScope) { _, _ ->
+      if (++requests == 1) snapshot(account) else awaitCancellation()
+    }
+    compose.setContent {
+      if (shown.value) {
+        val state = rememberUsageState(rig.core, rig.core.environments.value, monitor)
+        FastThemeProvider { UsageScreen(state, onBack = { shown.value = false }) }
+      }
+    }
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
+    compose.onNodeWithText("Usage").assertDoesNotExist()
+    compose.runOnIdle { shown.value = true }
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+    compose.onNodeWithText("Checking usage…").assertDoesNotExist()
+    compose.runOnIdle { assertEquals(1, requests) }
+    compose.onNodeWithContentDescription("More").performClick()
+    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithText("Refreshing…").assertIsDisplayed()
+    compose.onNodeWithText("Checking usage…").assertDoesNotExist()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
   }
 
   @Test
@@ -158,12 +188,12 @@ class UsageScreenTest {
     val workspace = "adc19682-65fe-49e3-86f2-afebd5eba4e0"
     val id = "07bd9b19-5fb7-43b6-9fc6-8a48d89285e5"
     val work = account.copy(id = id, workspaceId = workspace, displayName = account.email, plan = "Team · $workspace")
+    val studio = account.copy(workspaceId = "Studio", displayName = id,
+      limits = account.limits.copy(windows = listOf(quota.copy(usedPercent = 25.0))))
     show(listOf(laptop, desktop)) { host ->
-      if (host == laptop) snapshot(work, account.copy(workspaceId = "Studio", displayName = id)) else snapshot(work)
+      if (host == laptop) snapshot(work, studio) else snapshot(work)
     }
-    compose.onNodeWithText("Codex").assertIsDisplayed()
-    compose.onNodeWithText("2 accounts").assertIsDisplayed()
-    compose.onNodeWithText("Weekly").performClick()
+    compose.onNodeWithText("Codex · 2 accounts").assertIsDisplayed()
     compose.onNodeWithText("Codex · Account 1").assertIsDisplayed()
     compose.onNodeWithText("Desktop · Laptop").assertIsDisplayed()
     compose.onNodeWithText("Codex · Account 2").assertIsDisplayed()
@@ -171,7 +201,8 @@ class UsageScreenTest {
       compose.onNode(hasText(secret, substring = true) or hasContentDescription(secret, substring = true), useUnmergedTree = true)
         .assertDoesNotExist()
     }
-    compose.onAllNodesWithText("18.75% left").assertCountEquals(3)
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+    compose.onNodeWithText("75% left").assertIsDisplayed()
   }
 
   @Test
@@ -278,12 +309,13 @@ class UsageScreenTest {
     val offline = paired.copy(id = laptop)
     val connected = mutableStateOf(false)
     var requests = 0
+    val monitor = UsageMonitor(compose.activity.lifecycleScope) { _, _ ->
+      requests++
+      ToolResult.Disconnected
+    }
     compose.setContent {
       val hosts = if (connected.value) listOf(offline, paired) else listOf(offline)
-      val state = rememberUsageState(rig.core, hosts) { _, _, _ ->
-        requests++
-        ToolResult.Disconnected
-      }
+      val state = rememberUsageState(rig.core, hosts, monitor)
       FastThemeProvider { UsageScreen(state, hostLabels = mapOf(laptop to "Laptop")) }
     }
     compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()

@@ -35,16 +35,32 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toOffset
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.FastSheetHost
+import dev.deepu.fast.app.ui.anySheetOpen
+import androidx.compose.ui.unit.toIntSize
 import kotlin.math.ceil
 
 @Stable
 class GlassBackdrop internal constructor(internal val view: View) {
   internal var recording = false
+  internal var backdropVersion = 0L
+  internal var owner: Any? = null
   internal var layer by mutableStateOf<GraphicsLayer?>(null)
   internal var origin by mutableStateOf(Offset.Zero)
 }
 
 val LocalGlassBackdrop = compositionLocalOf<GlassBackdrop?> { null }
+private val LocalWindowBackdrop = compositionLocalOf<GlassBackdrop?> { null }
+private val LocalRecording = compositionLocalOf { false }
+internal val LocalCaptureActive = compositionLocalOf { true }
+
+@Composable
+internal fun WindowGlassHost(enabled: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+  val environment = rememberGlassEnvironment(enabled)
+  val source = rememberGlassBackdrop(environment)
+  CompositionLocalProvider(LocalGlass provides environment, LocalWindowBackdrop provides source, LocalGlassBackdrop provides source) {
+    FastSheetHost(modifier) { content() }
+  }
+}
 
 @Composable
 fun GlassBackdropHost(
@@ -66,30 +82,35 @@ internal fun GlassBackdropHost(
 ) {
   val source = rememberGlassBackdrop(environment)
   CompositionLocalProvider(LocalGlass provides environment, LocalGlassBackdrop provides source) {
-    FastSheetHost(modifier) { sheetVisible ->
-      Backdrop(source, modifier = backdropModifier(), capture = sheetVisible || chrome != null, content = backdrop)
+    FastSheetHost(modifier) {
+      Backdrop(source, modifier = backdropModifier(), content = backdrop)
       if (chrome != null) Box(Modifier.fillMaxSize(), content = chrome)
     }
   }
 }
 
 @Composable
-internal fun rememberGlassBackdrop(environment: GlassEnvironment = LocalGlass.current): GlassBackdrop? {
+internal fun rememberGlassBackdrop(environment: GlassEnvironment = LocalGlass.current, isolated: Boolean = false): GlassBackdrop? {
   if (environment === GlassEnvironment.Default) return null
   val view = LocalView.current
-  return remember(view) { GlassBackdrop(view) }
+  if (!isolated) LocalWindowBackdrop.current?.takeIf { it.view === view }?.let { return it }
+  val source = remember(view) { GlassBackdrop(view) }
+  val layer = if (environment.tier.capturesBackdrop) rememberGraphicsLayer() else null
+  SideEffect { source.layer = layer }
+  return source
 }
 
 @Composable
 internal fun Backdrop(
   source: GlassBackdrop?,
   modifier: Modifier = Modifier,
-  capture: Boolean = true,
   background: Color = Color.Transparent,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  val layer = if (source != null && capture && LocalGlass.current.tier.capturesBackdrop) rememberGraphicsLayer() else null
-  if (source != null) SideEffect { source.layer = layer }
+  val window = source != null && source === LocalWindowBackdrop.current
+  val layer = if (!window || LocalCaptureActive.current && !LocalRecording.current) source?.layer else null
+  val owner = remember { Any() }
+  val frozen = anySheetOpen()
   val bounds = modifier.fillMaxSize()
   Box(
     if (layer == null || source == null) bounds else bounds
@@ -97,6 +118,8 @@ internal fun Backdrop(
       .drawWithContent {
         if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || layer.isReleased || size.minDimension < 2f) {
           drawContent()
+        } else if (window && frozen() && source.owner === owner && layer.size == size.toIntSize()) {
+          drawLayer(layer)
         } else {
           source.recording = true
           try {
@@ -107,11 +130,13 @@ internal fun Backdrop(
           } finally {
             source.recording = false
           }
+          source.owner = owner
+          source.backdropVersion++
           drawLayer(layer)
         }
       },
   ) {
-    CompositionLocalProvider(LocalGlassBackdrop provides null) { content() }
+    CompositionLocalProvider(LocalGlassBackdrop provides null, LocalRecording provides (LocalRecording.current || layer != null)) { content() }
   }
 }
 
@@ -163,12 +188,19 @@ internal fun GlassBlurBand(style: GlassStyle, content: @Composable (Modifier) ->
         val layer = band.layer
         layer.clip = true
         layer.renderEffect = style.filteredBackdrop(density * style.sampleScale, colors.isDark, tier.refractive).asComposeRenderEffect()
+        var version = -1L
+        var lastDelta = Offset.Unspecified
         onDrawWithContent {
           val backdrop = source.layer
           if (drawContext.canvas.nativeCanvas.isHardwareAccelerated && !source.recording &&
             backdrop != null && !backdrop.isReleased && backdrop.size != IntSize.Zero && !layer.isReleased
           ) {
-            with(band.sample) { capture(layer, backdrop, source.origin - band.origin, colors.screen) }
+            val delta = source.origin - band.origin
+            if (version != source.backdropVersion || delta != lastDelta) {
+              with(band.sample) { capture(layer, backdrop, delta, colors.screen) }
+              version = source.backdropVersion
+              lastDelta = delta
+            }
           }
           drawContent()
         }

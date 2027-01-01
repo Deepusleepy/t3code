@@ -451,18 +451,26 @@ fun Transcript(
     if (!canLoadOlder) return@LaunchedEffect
     snapshotFlow { currentItems.rowIndexOf(list.firstVisibleItemIndex - currentHeaderCount) < LOAD_OLDER_WITHIN_ROWS }.distinctUntilChanged().filter { it }.collect { loadOlder() }
   }
+  val dock = LocalDockHeight.current
+  val density = LocalDensity.current
+  val padding = remember(theme.space, topInset, bottomInset, dock, density) {
+    val base = PaddingValues(start = 18.dp, end = 18.dp, top = theme.space.feedTop + topInset, bottom = theme.space.feedBottom + bottomInset)
+    object : PaddingValues by base {
+      override fun calculateBottomPadding() = base.calculateBottomPadding() + with(density) { dock.intValue.toDp() }
+    }
+  }
   LazyColumn(
     state = list,
     modifier =
       modifier.horizontalSwipe(!keepTimes, rightOnly = true, drag = {
         snap?.cancel()
         distance = it.coerceAtLeast(0f)
-      }, release = {
+      }, release = { _, _ ->
         snap = scope.launch { animate(distance, 0f, animationSpec = spring(dampingRatio = .92f)) { value, _ -> distance = value } }
       }).pointerInput(handle) {
         awaitPointerEventScope { while (true) handle.held(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) }
       }.layout { measurable, constraints ->
-        val height = (constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx()).coerceAtLeast(0)
+        val height = (constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx() - dock.intValue).coerceAtLeast(0)
         if (handle.lastHeight != height) {
           if (handle.lastHeight >= 0 && handle.followsFromHere() && handle.lastIndex >= 0) {
             list.requestScrollToItem(handle.lastIndex, END_OFFSET)
@@ -472,8 +480,7 @@ fun Transcript(
         val placeable = measurable.measure(constraints)
         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
       },
-    contentPadding =
-      PaddingValues(start = 18.dp, end = 18.dp, top = theme.space.feedTop + topInset, bottom = theme.space.feedBottom + bottomInset),
+    contentPadding = padding,
   ) {
     if (older != OlderHistory.None) {
       item(key = HISTORY_KEY, contentType = TranscriptItems.TYPE_HISTORY) { HistoryHeader(if (locating) OlderHistory.Loading else older, actions.onLoadOlder) }

@@ -254,7 +254,7 @@ class LiveModelControlTest {
     compose.onNodeWithContentDescription("Codex").performClick().assertIsSelected()
     compose.onNodeWithText("Other").assertIsDisplayed().assertIsNotEnabled()
     compose.onNodeWithText(PickerWords.SAME_PROVIDER).assertIsDisplayed()
-    compose.onNodeWithText("Options · Model 0").assertIsDisplayed()
+    assertEquals(pinned, options.fetchSemanticsNode().boundsInRoot)
     compose.onNodeWithContentDescription(PickerWords.FAVORITES).performClick()
     compose.onNodeWithText("Other").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Antigravity").performClick()
@@ -290,15 +290,17 @@ class LiveModelControlTest {
     rig.waitFor("Fast")
     clickWhenEnabled("GPT-5.4")
     compose.runOnIdle { assertEquals(0, saved) }
+    clickWhenEnabled("Fast")
     compose.onNodeWithContentDescription("Fast").performClick().assertIsOn()
     rig.waitFor { selection.value.model?.options?.size == 1 }
     assertEquals(OptionValue.Flag(true), selection.value.model?.options?.single()?.value)
-    clickWhenEnabled("Service tier")
     compose.onNodeWithText("Priority").performClick()
     compose.runOnIdle {
       assertEquals(listOf(OptionValue.Flag(true), OptionValue.Text("priority")), selection.value.model?.options?.map { it.value })
     }
     val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+    compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
+    compose.onNodeWithText(PickerWords.OPTIONS).assertIsDisplayed()
     compose.mainClock.autoAdvance = false
     compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
     Snapshot.sendApplyNotifications()
@@ -361,7 +363,7 @@ class LiveModelControlTest {
     val limits = "server.getProviderRuntimeModeLimits"
 
     fun pickClaude() {
-      rig.waitFor { rig.host.requestsFor(limits).isNotEmpty() }
+      rig.waitFor { rig.host.requestsFor(limits).isNotEmpty() && compose.onAllNodes(hasContentDescription("Claude")).fetchSemanticsNodes().isNotEmpty() }
       compose.onNodeWithContentDescription("Claude").performClick()
       clickWhenEnabled("Opus")
       compose.waitForIdle()
@@ -443,7 +445,6 @@ class LiveModelControlTest {
     compose.onNodeWithText("High").performClick()
     rig.waitFor { rig.shows("High") && effort in selection.value.model?.options.orEmpty() }
     assertEquals(setOf(thinking, effort, ModelOption("serviceTier", OptionValue.Text("priority"))), selection.value.model?.options?.toSet())
-    clickWhenEnabled("Service tier")
     compose.onNodeWithText("Standard").performClick()
     compose.runOnIdle {
       assertEquals(setOf(thinking, effort, ModelOption("serviceTier", OptionValue.Text("default"))), selection.value.model?.options?.toSet())
@@ -481,5 +482,8 @@ class LiveModelControlTest {
     modelControl().performClick()
     rig.waitFor("Effort")
     shot("picker")
+    clickWhenEnabled(PickerWords.OPTIONS)
+    compose.onNodeWithText("Models").assertIsDisplayed()
+    shot("options")
   }
 }

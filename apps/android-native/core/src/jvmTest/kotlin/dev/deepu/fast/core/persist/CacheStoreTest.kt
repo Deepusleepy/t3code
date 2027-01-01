@@ -146,6 +146,31 @@ class CacheStoreTest {
   }
 
   @Test
+  fun snapshotsMigrateWithoutDiscardingThreadsAndFollowTheGrant() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 10))
+    s.storage.close()
+    withConnection(s.temp.paths.cache) {
+      it.execSQL("DROP TABLE host_snapshot")
+      it.execSQL("PRAGMA user_version=5")
+    }
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val upgraded = s.temp.open(backgroundScope, dispatcher)
+    assertEquals(10L, upgraded.cache.resumeBase(s.owner, t1)?.seq)
+    for (kind in SnapshotKind.entries) upgraded.cache.save(s.owner, kind, bytes(4))
+    upgraded.close()
+    val reopened = s.temp.open(backgroundScope, dispatcher)
+    for (kind in SnapshotKind.entries) assertEquals(bytes(4), reopened.cache.snapshot(s.owner, kind))
+    val next = reopened.pair("e1").owner
+    for (kind in SnapshotKind.entries) {
+      reopened.cache.save(s.owner, kind, bytes(7))
+      assertNull(reopened.cache.snapshot(s.owner, kind))
+      assertNull(reopened.cache.snapshot(next, kind))
+    }
+    reopened.close()
+  }
+
+  @Test
   fun anotherGrantNeverSeesTheOldGrantsCache() = runTest {
     val s = opened()
     s.cache.submit(base(s.owner, t1, revision = 1, seq = 10))

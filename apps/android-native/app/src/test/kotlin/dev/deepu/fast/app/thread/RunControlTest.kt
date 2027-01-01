@@ -289,6 +289,7 @@ class RunControlTest {
     rig.waitFor { shown(hasText("GPT-5.3") and isEnabled()) }
     compose.onNode(hasText("GPT-5.3")).performClick()
     rig.waitFor { shown(hasContentDescription("Model, GPT-5.3", ignoreCase = true)) }
+    compose.onNode(hasText(PickerWords.OPTIONS)).performClick()
     tap("Fast")
     rig.waitFor { has("Model, GPT-5.3, Fast mode, higher usage") }
     tap(PickerWords.CLOSE)

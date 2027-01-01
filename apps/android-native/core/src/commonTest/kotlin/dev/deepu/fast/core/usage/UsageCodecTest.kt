@@ -132,6 +132,19 @@ class UsageCodecTest {
     assertNull(read.buckets.single().totals.pricedCachedInputTokens)
   }
 
+  @Test fun snapshotRoundTripKeepsQuotaAttributionAndHistoryWithoutPersistingProviderConfig() {
+    val quota = UsageCodec.quotas("""{"providers":[{"driver":"codex","instanceId":"native","usageLimits":$limits}],
+      "usageLimitSources":[{"id":"hub","label":"Team","checkedAt":"2026-12-31T10:00:00Z",
+        "error":"One account unavailable","unreadProviders":["claude"],
+        "quotaAccounts":[{"id":"q","label":"Shared","providerInstanceId":"router","windows":[$window]}],
+        "accounts":[{"id":"x","driver":"codex","models":["one"],"usageLimits":$limits}]}]}""")
+    assertEquals("router", quota.accounts.last().providerInstanceId)
+    assertEquals(listOf("one"), quota.accounts[1].models)
+    assertEquals("One account unavailable", quota.sources.single().error)
+    val snapshot = quota.copy(summary = UsageCodec.summary(summary()))
+    assertEquals(snapshot, UsageCache.decode(UsageCache.encode(snapshot)))
+  }
+
   @Test fun onlyReusesMatchingConditionalReplies() {
     val prior = UsageCodec.summary(summary())
     val update = summary("").replaceFirst("{", """{"notModified":true,""")

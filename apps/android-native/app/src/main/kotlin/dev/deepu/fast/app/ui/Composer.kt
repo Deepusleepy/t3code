@@ -6,17 +6,12 @@ import dev.deepu.fast.core.prompt.PromptSuggestionStore
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.glass.glassSurface
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -43,27 +38,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import dev.deepu.fast.app.picker.LocalPickerLayer
+import dev.deepu.fast.app.picker.composerAnchor
 import dev.deepu.fast.app.design.FastGeometry
-import dev.deepu.fast.app.design.FastMotion
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -151,20 +140,18 @@ fun Composer(
   sendSuggestion: (String) -> Boolean = { false },
 ) {
   countComposition("Composer")
-  val pickerLayer = LocalPickerLayer.current
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val size = theme.size
   Box(
     modifier
-      .onSizeChanged { pickerLayer?.composerHeight = it.height }
       .fillMaxWidth()
       .padding(horizontal = theme.space.composerBandH)
       .padding(top = theme.space.composerBandTop, bottom = theme.space.composerBandBottom),
     contentAlignment = Alignment.Center,
   ) {
-    Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
+    Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth().composerAnchor()) {
       val field = composerField(text, rewrite?.text)
       val dictate = if (takesMessages && liveModel != null) compactDictation(liveModel, field) else null
       val switching = liveModel?.switching?.collectAsStateWithLifecycle(liveModel.blocked)?.value == true
@@ -227,14 +214,14 @@ fun Composer(
       }
       val placeholder = if (!colors.isDark && LocalGlass.current.tier.capturesBackdrop) colors.glassMuted else colors.placeholder
       val resting = !focused && empty && !hasImages && rewrite == null && !switching && liveModel != null && !liveModel.open
-      Layout(
+      ComposerRow(field, if (rewrite == null) hasImages else rewrite.images.isNotEmpty(),
+        separateActions = hasText && (offer == SendOffer.Redirect || offer == SendOffer.Answer),
         modifier = Modifier
           .fillMaxWidth()
           .horizontalSwipe(resting, beforeChildren = true) { if (liveModel != null && liveModel.swipe == 0) liveModel.swipe = it }
           .heightIn(min = FastGeometry.composerHeight).glassSurface(GlassStyle.Composer, FastGeometry.composerRadius).clip(ComposerShape)
-          .animateContentSize(FastMotion.spec(FastMotion.CONTROL), Alignment.BottomCenter)
           .padding(vertical = 2.dp),
-        content = {
+        content = { expanded, measured ->
           if (rewrite != null) {
             IconButton(Glyphs.Close, if (rewrite.taken) "Discard" else "Stop editing", onClick = rewrite.onClose, enabled = !rewrite.saving, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.touch))
           } else {
@@ -242,6 +229,7 @@ fun Composer(
           }
           BasicTextField(
             state = field,
+            onTextLayout = { measured(it) },
             inputTransformation = if (suggestion == null) null else promptSuggestionInput(suggestion, hasImages),
             enabled = takesMessages && rewrite?.saving != true,
             modifier = Modifier.focusRequester(focus).onFocusChanged { focused = it.isFocused }.testTag(TEXT_BOX).heightIn(min = size.touch).padding(vertical = theme.space.composerFieldPadV),
@@ -262,10 +250,10 @@ fun Composer(
             if (caption) BoxCaption(offer, modelName.takeIf { liveModel == null })
             if (liveModel != null && (rewrite == null || rewrite.onPick != null || rewrite.taken)) {
               if (stop != null && dictate != null) {
-                LiveModelControl(liveModel, switching, running = true)
+                LiveModelControl(liveModel, switching, running = true, expanded = expanded)
                 IconButton(Microphone, "Dictate", dictate, iconSize = 19.dp)
               } else LiveModelControl(liveModel, switching || rewrite?.saving == true, running = activeStop != null,
-                queued = rewrite?.model, onQueuePick = rewrite?.onPick)
+                queued = rewrite?.model, onQueuePick = rewrite?.onPick, expanded = expanded)
             }
           }
           if (stop != null) {
@@ -304,30 +292,49 @@ fun Composer(
             }
           }
         },
-      ) { (leading, input, controls, trailing), constraints ->
-        val width = constraints.maxWidth
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val left = leading.measure(loose)
-        val right = trailing.measure(loose)
-        val middle = (width - left.width - right.width).coerceAtLeast(0)
-        val chips = controls.measure(loose.copy(maxWidth = (middle - 48.dp.roundToPx()).coerceAtLeast(0)))
-        val value = field.text
-        val expand = hasText && (value.length > 100 || '\n' in value || offer == SendOffer.Redirect ||
-          offer == SendOffer.Answer || input.maxIntrinsicWidth(Constraints.Infinity) > middle - chips.width)
-        val actions = maxOf(left.height, right.height, chips.height)
-        val inset = if (expand) 16.dp.roundToPx() else 0
-        val line = if (expand) (width - 2 * inset).coerceAtLeast(0) else middle - chips.width
-        val editor = input.measure(loose.copy(minWidth = line, maxWidth = line,
-          maxHeight = if (expand) (loose.maxHeight - actions).coerceAtLeast(0) else loose.maxHeight))
-        val height = if (expand) editor.height + actions else maxOf(actions, editor.height)
-        layout(width, height) {
-          val y = height - actions
-          left.placeRelative(0, y + (actions - left.height) / 2)
-          editor.placeRelative(if (expand) inset else left.width, if (expand) 0 else (height - editor.height) / 2)
-          chips.placeRelative(if (expand) left.width else width - right.width - chips.width, y + (actions - chips.height) / 2)
-          right.placeRelative(width - right.width, y + (actions - right.height) / 2)
-        }
-      }
+      )
+    }
+  }
+}
+
+@Composable
+internal fun ComposerRow(
+  field: TextFieldState,
+  hasAttachments: Boolean,
+  modifier: Modifier,
+  separateActions: Boolean = false,
+  content: @Composable (Boolean, (() -> androidx.compose.ui.text.TextLayoutResult?) -> Unit) -> Unit,
+) {
+  var wrapped by remember(field) { mutableStateOf(false) }
+  var compactWidth by remember { mutableIntStateOf(0) }
+  val long by remember(field) { derivedStateOf { field.text.length > 100 || '\n' in field.text } }
+  val expand = hasAttachments || long || wrapped || separateActions
+  Layout(modifier = modifier, content = {
+    content(expand) { result ->
+      val layout = result() ?: return@content
+      wrapped = field.text.isNotEmpty() && (layout.lineCount > 1 ||
+        compactWidth > 0 && layout.multiParagraph.intrinsics.maxIntrinsicWidth > compactWidth)
+    }
+  }) { (leading, input, controls, trailing), constraints ->
+    val width = constraints.maxWidth
+    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+    val left = leading.measure(loose)
+    val right = trailing.measure(loose)
+    val middle = (width - left.width - right.width).coerceAtLeast(0)
+    val chips = controls.measure(loose.copy(maxWidth = if (expand) middle else (middle - 48.dp.roundToPx()).coerceAtLeast(0)))
+    if (!expand) compactWidth = middle - chips.width
+    val actions = maxOf(left.height, right.height, chips.height)
+    val inset = if (expand) 16.dp.roundToPx() else 0
+    val line = if (expand) (width - 2 * inset).coerceAtLeast(0) else middle - chips.width
+    val editor = input.measure(loose.copy(minWidth = line, maxWidth = line,
+      maxHeight = if (expand) (loose.maxHeight - actions).coerceAtLeast(0) else loose.maxHeight))
+    val height = if (expand) editor.height + actions else maxOf(actions, editor.height)
+    layout(width, height) {
+      val y = height - actions
+      left.placeRelative(0, y + (actions - left.height) / 2)
+      editor.placeRelative(if (expand) inset else left.width, if (expand) 0 else (height - editor.height) / 2)
+      chips.placeRelative(if (expand) left.width else width - right.width - chips.width, y + (actions - chips.height) / 2)
+      right.placeRelative(width - right.width, y + (actions - right.height) / 2)
     }
   }
 }
@@ -396,24 +403,21 @@ private fun SendOffer.glyph(): Glyph = if (this == SendOffer.Queue) Glyphs.Queue
 private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (SendOffer) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  BackHandler(onBack = onClose)
-  Popup(alignment = Alignment.BottomEnd, offset = IntOffset(0, -with(LocalDensity.current) { theme.size.touch.roundToPx() }), onDismissRequest = onClose, properties = PopupProperties(focusable = false)) {
-    Column(Modifier.width(IntrinsicSize.Max).background(colors.card, theme.radius.cardShape).border(theme.size.hairline, colors.border, theme.radius.cardShape).padding(vertical = theme.space.unit * 2)) {
-      for (offer in offers) {
-        Row(
-          Modifier
-            .fillMaxWidth()
-            .clickable(interactionSource = null, indication = null, role = Role.Button) { onPick(offer) }
-            .heightIn(min = theme.size.touch)
-            .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 2),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
-        ) {
-          Icon(offer.glyph(), colors.icon, theme.size.projectIcon)
-          Column {
-            Txt(Words.offer(offer), theme.type.body, colors.foreground, maxLines = 1)
-            Words.offerDetail(offer)?.let { Txt(it, theme.type.label, colors.foregroundMuted, maxLines = 1) }
-          }
+  FastMenu(true, onClose) {
+    for (offer in offers) {
+      Row(
+        Modifier
+          .fillMaxWidth()
+          .clickable(interactionSource = null, indication = null, role = Role.Button) { onPick(offer) }
+          .heightIn(min = theme.size.touch)
+          .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 2),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
+      ) {
+        Icon(offer.glyph(), colors.icon, theme.size.projectIcon)
+        Column {
+          Txt(Words.offer(offer), theme.type.body, colors.foreground, maxLines = 1)
+          Words.offerDetail(offer)?.let { Txt(it, theme.type.label, colors.foregroundMuted, maxLines = 1) }
         }
       }
     }

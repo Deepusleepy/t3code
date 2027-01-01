@@ -1,9 +1,9 @@
 package dev.deepu.fast.app.schedules
 
+import dev.deepu.fast.app.settings.PushedPage
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -96,7 +96,18 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
   val view = selected
   val page = pages[view?.owner]
   if (view != null && page != null) {
-    key(view.owner, view.id) { RunTimeline(store, page, view) }
+    val parents = remember(view.owner) { mutableStateListOf<String>() }
+    val back = {
+      if (parents.isEmpty()) store.dismiss() else store.select(view.owner, parents.removeAt(parents.lastIndex))
+    }
+    PushedPage(back) {
+      key(view.owner, view.id) {
+        RunTimeline(store, page, view, back) { child ->
+          parents.add(view.id)
+          store.select(view.owner, child)
+        }
+      }
+    }
   } else {
     ReviewPage(state, store::refresh, switch = !standalone, back = back.takeIf { standalone }, filters = {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp).height(44.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -165,8 +176,7 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
 }
 
 @Composable
-private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view: RunView) {
-  BackHandler { store.dismiss() }
+private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view: RunView, back: () -> Unit, childRun: (String) -> Unit) {
   val detail = view.detail
   val live = page.data?.runs?.find { it.id == view.id }
   val run = live ?: detail?.run
@@ -175,7 +185,7 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
   var answering by remember { mutableStateOf<Question?>(null) }
   var cancelling by remember { mutableStateOf(false) }
   val transcript by store.transcript.collectAsState()
-  ToolHeader(run?.workflow ?: "Workflow", page.host.label, store::dismiss) {
+  ToolHeader(run?.workflow ?: "Workflow", page.host.label, back) {
     ToolButton(Glyphs.Refresh, "Refresh", store::refresh)
   }
   LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -210,7 +220,7 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
       }
     }
     items(children, key = { "child/" + it.id }, contentType = { "child" }) { child ->
-      GroupedCard { GroupedRow(child.title, subtitle = child.status, onClick = { store.select(view.owner, child.id) }) }
+      GroupedCard { GroupedRow(child.title, subtitle = child.status, onClick = { childRun(child.id) }) }
     }
     if (detail != null) {
       item("steps", "heading") { Txt("Steps", Fast.type.headlineBold, Fast.colors.foreground) }
@@ -265,11 +275,8 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
     }
   }
   transcript?.let { log ->
-    FastSheet(true, store::closeTranscript) {
-      Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Txt("Step transcript", Fast.type.headlineBold, Fast.colors.foreground, Modifier.weight(1f))
-        Action("Close", onClick = store::closeTranscript)
-      }
+    PushedPage(store::closeTranscript) {
+      ToolHeader("Step transcript", null, store::closeTranscript)
       LazyColumn(reverseLayout = true, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (log.problem != null) item("error", "warning") { Warning(log.problem) }
         else if (log.lines.isEmpty()) item("empty", "empty") { Txt("No messages yet.", Fast.type.body, Fast.colors.foregroundMuted) }

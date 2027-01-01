@@ -22,7 +22,12 @@ private fun JsonReader.record() = buildMap {
 }
 
 private fun JsonReader.flags() = buildSet {
-  fields { if (readBoolean()) add(it) }
+  fields {
+    when (peek()) {
+      't'.code, 'f'.code -> if (readBoolean()) add(it)
+      else -> skipValue()
+    }
+  }
 }
 
 private fun JsonReader.person(candidate: Boolean = false): Assignee {
@@ -36,7 +41,7 @@ private fun JsonReader.person(candidate: Boolean = false): Assignee {
       "login" -> login = id()
       "name" -> name = readStringOrNull()
       "avatarUrl" -> avatar = readStringOrNull()
-      "isBot" -> bot = readBoolean()
+      "isBot" -> if (!readNull()) bot = readBoolean()
       "id" -> identifier = id()
       else -> skipValue()
     }
@@ -72,7 +77,7 @@ private fun JsonReader.state(): IssueState {
         else -> fail("invalid issue category")
       }
       "name" -> name = id()
-      "closeReason" -> reason = id()
+      "closeReason" -> if (!readNull()) reason = id()
       else -> skipValue()
     }
   }
@@ -103,7 +108,7 @@ private class Summary {
       "projectId" -> project = ProjectId(id())
       "projectTitle" -> projectTitle = id()
       "tracker" -> tracker = id()
-      "host" -> host = id()
+      "host" -> if (!readNull()) host = id()
       "scope" -> scope = id()
       "key" -> key = id()
       "displayKey" -> display = id()
@@ -187,7 +192,7 @@ private fun JsonReader.comment(): IssueComment {
       "createdAt" -> created = readTimestamp()
       "body" -> body = readString()
       "url" -> url = readStringOrNull()
-      "internal" -> internal = readBoolean()
+      "internal" -> if (!readNull()) internal = readBoolean()
       else -> skipValue()
     }
   }
@@ -234,7 +239,7 @@ private fun JsonReader.event(): IssueEvent {
       "kind" -> kind = id()
       "detail" -> detail = readStringOrNull()
       "createdAt" -> created = readTimestamp()
-      "reference" -> reference = reference().reference
+      "reference" -> if (!readNull()) reference = reference().reference
       else -> skipValue()
     }
   }
@@ -256,7 +261,7 @@ object IssueCodec {
         "nextCursors" -> cursors = record()
         "trackers" -> trackers = items(1000) { tracker() }
         "errors" -> errors = items(1000) { projectError() }
-        "scopes" -> scopes = items(4096) { summary() }
+        "scopes" -> if (!readNull()) scopes = items(4096) { summary() }
         else -> skipValue()
       }
     }
@@ -295,10 +300,10 @@ object IssueCodec {
         "viewerPermissions" -> permissions = flags()
         "states" -> states = items(512) { state() }
         "viewer" -> viewer = readStringOrNull()
-        "commentAudiences" -> audiences = readBoolean()
+        "commentAudiences" -> if (!readNull()) audiences = readBoolean()
         "comments" -> comments = items(COMMENT_LIMIT) { comment() }.distinctBy { c -> c.id }
         "commentsCursor" -> cursor = if (readNull()) null else id()
-        "commentsUnavailable" -> unavailable = readBoolean()
+        "commentsUnavailable" -> if (!readNull()) unavailable = readBoolean()
         "events" -> events = items(2048) { event() }.distinctBy { e -> e.id }
         "linkedPullRequests" -> pulls = items(512) { reference(true) }.distinctBy { pull -> pull.reference.url }
         else -> row.read(this, it)
@@ -332,7 +337,7 @@ object IssueCodec {
       when (it) {
         "labels" -> labels = items(4096) { label() }
         "assignees" -> people = items(4096) { person(true) }
-        "assigneeSearch" -> search = readBoolean()
+        "assigneeSearch" -> if (!readNull()) search = readBoolean()
         "truncated" -> truncated = readBoolean()
         else -> skipValue()
       }

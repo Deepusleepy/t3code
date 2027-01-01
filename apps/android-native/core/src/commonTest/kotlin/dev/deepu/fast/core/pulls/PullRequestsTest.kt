@@ -65,6 +65,10 @@ class PullRequestsTest {
     assertEquals(CheckSummary(3, 1, 1, 0, 0, 1, true), detail.checks.summary)
     assertEquals(ChecksState.Failing, detail.entry.checksState)
     assertNull(PullRequestCodec.checks("null"))
+    val nullable = detailJson.replace(""""diff":true""", """"diff":true,"deleteBranch":null,"labels":null,"viewedFiles":null,"updateMethods":null""")
+      .replace(""""name":"lint"""", """"name":"lint","required":null,"placeholder":null,"unreported":null""")
+      .dropLast(1) + ""","observedAt":null,"workflowApprovalsRequired":null,"autoMergeEnabled":null,"mergeCapabilities":{"fast-forward":null}}"""
+    assertEquals(detail, PullRequestCodec.detail(target, nullable))
   }
 
   @Test fun placeholdersNeverPassAndMissingRequiredRunsStayPending() {
@@ -93,7 +97,7 @@ class PullRequestsTest {
        "commentCount":18,"commentsTruncated":true,"reviewThreadsTruncated":true,
        "reviewThreads":[{"id":"t","path":" a.kt ","side":"left","line":5,"isResolved":false,"isOutdated":true,
          "comments":[{"id":"reply","body":"Hi","reviewUrl":"review"}],"commentCount":3,"nextCommentsCursor":"more"}],
-       "overviewThreads":[{"id":"o","path":null,"line":null,"side":"right","isResolved":true,"comments":[]}]}
+       "overviewThreads":[{"id":"o","path":null,"line":null,"side":"right","isResolved":true,"canResolve":null,"commentCount":null,"comments":[]}]}
     """)
     assertEquals(listOf("Pat", "Sam"), activity.approvers.map { it.login })
     assertTrue(activity.commentsTruncated && activity.reviewThreadsTruncated)

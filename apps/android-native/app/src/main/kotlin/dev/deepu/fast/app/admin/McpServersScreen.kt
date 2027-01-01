@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.admin
 
+import dev.deepu.fast.app.settings.displayPath
+import dev.deepu.fast.app.settings.EditorPage
+
 import dev.deepu.fast.app.settings.SettingDivider
 import dev.deepu.fast.app.settings.SettingsGroupCard
 import dev.deepu.fast.app.settings.SettingRow
@@ -7,7 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,8 +19,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
@@ -46,7 +47,7 @@ fun McpServersScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (
               FastSwitch(server.enabled, { store.save(row, server.copy(enabled = it), server) },
                 Modifier.semantics { contentDescription = server.name + " enabled" }, enabled = row.writable)
             }
-            Txt(server.summary, Fast.type.footnoteMono, Fast.colors.foreground)
+            Txt(server.summary.displayPath(), Fast.type.footnoteMono, Fast.colors.foreground)
             if (server.variables.isNotEmpty()) {
               val keys = server.variables.joinToString { it.name }
               Txt(if (server.type == Transport.Command) "Environment · $keys" else "Headers · $keys",
@@ -62,7 +63,7 @@ fun McpServersScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (
           SettingDivider()
           SettingRow(agent.name, subtitle = agent.source + " · " + when {
             agent.legacySse -> "Legacy SSE is unsupported"
-            else -> agent.summary ?: "Managed by agent"
+            else -> agent.summary?.displayPath() ?: "Managed by agent"
           })
         }
       }
@@ -104,7 +105,7 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
     original == null && row.servers.any { it.name == draft.name } -> "This computer already has a server with that name."
     else -> draft.validation()
   }
-  AdminSheet(if (original == null) "Add MCP server" else "Edit " + original.name, dismiss) {
+  EditorPage(if (original == null) "Add MCP server" else "Edit " + original.name, dismiss) {
     Txt(row.host.label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted)
     if (original == null) AdminInput("Server name", name) { name = it }
     AdminChoices(listOf("Command", "URL"), type.ordinal) { type = Transport.entries[it] }
@@ -141,10 +142,7 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
     }
     FastButton(if (stdio) "Add variable" else "Add header", ButtonTone.Secondary, { variables.add(McpVariable("")) })
     if (validate && issue != null) Txt(issue, Fast.type.footnote, Fast.colors.dangerForeground)
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      FastButton("Cancel", ButtonTone.Secondary, dismiss, Modifier.weight(1f))
-      FastButton("Save", ButtonTone.Primary, { if (issue == null) submit(draft) else validate = true }, Modifier.weight(1f))
-    }
+    FastButton("Save", ButtonTone.Primary, { if (issue == null) submit(draft) else validate = true }, Modifier.fillMaxWidth())
   }
 }
 
@@ -154,12 +152,12 @@ internal fun AdminInput(label: String, value: String, secret: Boolean = false, c
   val shape = Fast.radius.fieldShape
   Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
     Txt(label, Fast.type.footnoteMedium, colors.foreground)
-    BasicTextField(value, change, Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    ValueField(value, change, Modifier.fillMaxWidth().heightIn(min = 48.dp)
       .semantics { contentDescription = label }.background(colors.card, shape).border(1.dp, colors.iconMuted, shape),
-      singleLine = true, textStyle = Fast.type.body.copy(color = colors.foreground),
+      textStyle = Fast.type.body.copy(color = colors.foreground),
       cursorBrush = SolidColor(colors.primaryText),
       keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text),
-      visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-      decorationBox = { field -> Box(Modifier.padding(14.dp)) { field() } })
+      secret = secret,
+      decorator = { field -> Box(Modifier.padding(14.dp)) { field() } })
   }
 }

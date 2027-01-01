@@ -1,12 +1,14 @@
 package dev.deepu.fast.app.views
 
+import dev.deepu.fast.app.settings.DetailSheet
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -39,6 +41,8 @@ fun SavedViewsBar(currentScope: IssueFilter, onApply: (IssueFilter) -> Unit, mod
   ViewsBar(ViewScope.Issue(currentScope), modifier) { onApply((it as ViewScope.Issue).filter) }
 }
 
+internal val LocalCloseViews = compositionLocalOf<(() -> Unit)?> { null }
+
 private enum class Editor { Save, Manage, Rename, Delete }
 
 @Composable
@@ -54,60 +58,61 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
   val active = remember(views, selectedId, normalized) {
     views.find { it.id == selectedId } ?: views.find { it.scope == normalized }
   }
-  val currentManaged = remember(views, managedId) { views.find { it.id == managedId } }
+  val managed = remember(views, managedId) { views.find { it.id == managedId } }
   val modified = active != null && active.scope != normalized
   var editor by remember(issues) { mutableStateOf<Editor?>(null) }
-  var lastEditor by remember(issues) { mutableStateOf<Editor?>(null) }
-  var lastManaged by remember(issues) { mutableStateOf<SavedView?>(null) }
-  if (editor != null) SideEffect {
-    lastEditor = editor
-    lastManaged = currentManaged
-  }
-  val displayed = editor ?: lastEditor
-  val managed = if (editor == null) lastManaged else currentManaged
+  val displayed = editor
   var rejected by remember(displayed) { mutableStateOf(false) }
   fun manage(view: SavedView) {
     managedId = view.id
     editor = Editor.Manage
   }
-  if (views.isEmpty()) {
-    Row(modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter)) {
-      ViewChip("＋ Save view", false, { editor = Editor.Save })
-    }
-  } else LazyRow(
-    modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = Fast.space.gutter),
-    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-  ) {
-    item("save", "save") { ViewChip("＋ Save view", false, { editor = Editor.Save }) }
-    if (active != null) item("manage", "manage") {
-      IconButton(Glyphs.Dots, "Manage saved view", { manage(active) })
-    }
-    items(views, key = { "view:${it.id}" }, contentType = { "view" }) { view ->
-      val focused = active?.id == view.id
-      ViewChip(if (focused && modified) "${view.name} *" else view.name, focused && !modified, {
-        selectedId = view.id
-        apply(view.scope)
-      }, {
-        manage(view)
-      })
+  val chips = @Composable {
+    if (views.isEmpty()) {
+      Row(modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter)) {
+        ViewChip("＋ Save view", false, { editor = Editor.Save })
+      }
+    } else LazyRow(
+      modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = Fast.space.gutter),
+      horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+      item("save", "save") { ViewChip("＋ Save view", false, { editor = Editor.Save }) }
+      if (active != null) item("manage", "manage") {
+        IconButton(Glyphs.Dots, "Manage saved view", { manage(active) })
+      }
+      items(views, key = { "view:${it.id}" }, contentType = { "view" }) { view ->
+        val focused = active?.id == view.id
+        ViewChip(if (focused && modified) "${view.name} *" else view.name, focused && !modified, {
+          selectedId = view.id
+          apply(view.scope)
+        }, {
+          manage(view)
+        })
+      }
     }
   }
-  FastSheet(editor != null, { editor = null }) {
+  val close = LocalCloseViews.current
+  if (close == null) chips()
+  if (editor == null) {
+    if (close != null) DetailSheet("Views", close) { chips() }
+    return
+  }
+  DetailSheet("Saved view", { editor = null }) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter).padding(bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)) {
       when (displayed) {
         Editor.Save, Editor.Rename -> {
-          val existing = if (displayed == Editor.Rename) managed ?: return@FastSheet else null
+          val existing = if (displayed == Editor.Rename) managed ?: return@DetailSheet else null
           var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
           val error = store.nameError(name, current, existing?.id)
           Txt(if (existing == null) "Save current view" else "Rename view", Fast.type.bodyBold, Fast.colors.foreground)
-          BasicTextField(
+          ValueField(
             name, { name = it; rejected = false }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
               .background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(12.dp)
               .semantics { contentDescription = "View name" },
-            singleLine = true, textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
+            textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
             cursorBrush = SolidColor(Fast.colors.primaryText),
-            decorationBox = { inner ->
+            decorator = { inner ->
               Box {
                 if (name.isEmpty()) Txt("View name", Fast.type.body, Fast.colors.foregroundMuted)
                 inner()
@@ -146,7 +151,6 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
         null -> Unit
       }
       if (rejected) Txt("Shorten the filters or delete a saved view to make room.", Fast.type.footnote, Fast.colors.foreground)
-      FastButton("Cancel", ButtonTone.Secondary, { editor = null }, Modifier.fillMaxWidth())
     }
   }
 }

@@ -33,8 +33,8 @@ internal fun PageBackdrop(modifier: Modifier = Modifier, content: @Composable ()
   val inherited = LocalGlassBackdrop.current
   val source = inherited ?: rememberGlassBackdrop()
   CompositionLocalProvider(LocalGlassBackdrop provides source) {
-    FastSheetHost(modifier) { sheet ->
-      Backdrop(source, capture = inherited != null || sheet || host.bars.isNotEmpty()) {
+    Box(modifier.fillMaxSize()) {
+      Backdrop(source) {
         CompositionLocalProvider(LocalBarHost provides host, content = content)
       }
       host.bars.forEach { bar -> key(bar) { bar() } }
@@ -117,3 +117,47 @@ internal fun PageBar(height: androidx.compose.ui.unit.Dp, bar: @Composable () ->
     }
   }
 }
+
+@Composable
+internal fun PageScaffold(
+  title: String,
+  onBack: () -> Unit,
+  modifier: Modifier = Modifier,
+  subtitle: String? = null,
+  actions: @Composable RowScope.() -> Unit = {},
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  Column(modifier.fillMaxSize()) {
+    AppBar(title, subtitle, onBack, actions = actions)
+    Column(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(), content = content)
+  }
+}
+
+@Composable
+internal fun SheetScaffold(
+  title: String,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+  visible: Boolean = true,
+  closeLabel: String = "Close",
+  secure: Boolean = false,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  FastSheet(visible, onDismiss, modifier, secure) {
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Txt(title, Fast.type.headlineBold, Fast.colors.foreground, Modifier.weight(1f), maxLines = 2)
+      CompositionLocalProvider(LocalBarButtons provides true) {
+        IconButton(Glyphs.Close, closeLabel, onDismiss)
+      }
+    }
+    content()
+  }
+}
+
+@Composable
+internal fun SettingsCard(
+  modifier: Modifier = Modifier,
+  header: String? = null,
+  footer: String? = null,
+  content: @Composable ColumnScope.() -> Unit,
+) = dev.deepu.fast.app.settings.SettingsGroupCard(modifier, header, footer, content)

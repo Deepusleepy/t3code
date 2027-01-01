@@ -60,11 +60,11 @@ object Words {
           CallState.Declined -> "Declined"
           CallState.Stopped -> "Stopped"
         } + " " + (label.program ?: "command")
-      is FeedLabel.Read -> (label.path?.let { "Read $it" } ?: "Read file") + more(label.more)
+      is FeedLabel.Read -> (label.path?.let { "Read ${displayPath(it)}" } ?: "Read file") + more(label.more)
       is FeedLabel.Search -> {
         val query = label.query
         val glob = label.glob
-        val target = label.target
+        val target = label.target?.let(::displayPath)
         when {
           query != null && target != null -> "Searched $query in $target"
           glob != null && target != null -> "Searched files $glob in $target"
@@ -73,14 +73,14 @@ object Words {
           else -> "Searched in $target"
         }
       }
-      is FeedLabel.Files -> label.path + more(label.more)
+      is FeedLabel.Files -> displayPath(label.path) + more(label.more)
       is FeedLabel.FileChanged ->
         when (label.state) {
-          CallState.Running -> (if (label.created) "Creating " else "Editing ") + label.path
-          CallState.Ran -> (if (label.created) "Created " else "Edited ") + label.path
-          CallState.Failed -> (if (label.created) "Failed to create " else "Failed to edit ") + label.path
-          CallState.Declined -> "Declined · ${label.path}"
-          CallState.Stopped -> "Stopped · ${label.path}"
+          CallState.Running -> (if (label.created) "Creating " else "Editing ") + displayPath(label.path)
+          CallState.Ran -> (if (label.created) "Created " else "Edited ") + displayPath(label.path)
+          CallState.Failed -> (if (label.created) "Failed to create " else "Failed to edit ") + displayPath(label.path)
+          CallState.Declined -> "Declined · ${displayPath(label.path)}"
+          CallState.Stopped -> "Stopped · ${displayPath(label.path)}"
         }
       is FeedLabel.Described ->
         when (label.state) {
@@ -254,10 +254,15 @@ object Words {
       RuntimeMode.FullAccess, RuntimeMode.Unknown -> "Full access"
     }
 
+  private val homePrefix = Regex("""^(?:/Users/|/home/|(?i:[a-z]:[\\/]Users[\\/]))[^\\/]+(?:[\\/]+|$)""")
+
+  private fun displayPath(path: String) = path.replaceFirst(homePrefix, "").ifEmpty { "~" }
+
   /** The end of [path] that tells folders with one name apart: its last two parts. */
   fun shortPath(path: String): String {
-    val parts = path.trimEnd('/', '\\').split('/', '\\').filter { it.isNotEmpty() }
-    return if (parts.size <= 2) path else "…/" + parts.takeLast(2).joinToString("/")
+    val safe = displayPath(path)
+    val parts = safe.trimEnd('/', '\\').split('/', '\\').filter { it.isNotEmpty() }
+    return if (parts.size <= 2) safe else "…/" + parts.takeLast(2).joinToString("/")
   }
 
   /** Where a thread runs, for one line that may be cut at its end: workspace, access and Plan come before the names, which can be long. */
@@ -266,7 +271,7 @@ object Words {
 
   /** All of [place] uncut, one thing a line, with whole paths. */
   fun placeInFull(header: ThreadHeader, host: String?): String =
-    listOfNotNull(runsAs(header), host?.let { "Host: $it" }, header.projectRoot?.let { "Project: $it" }, header.worktreePath?.let { "Worktree: $it" }, header.branch?.let { "Branch: $it" }).joinToString("\n")
+    listOfNotNull(runsAs(header), host?.let { "Host: $it" }, header.projectRoot?.let { "Project: ${displayPath(it)}" }, header.worktreePath?.let { "Worktree: ${displayPath(it)}" }, header.branch?.let { "Branch: $it" }).joinToString("\n")
 
   private fun runsAs(header: ThreadHeader): String? =
     listOfNotNull(header.workspace?.let(::workspace), header.runtime?.let(::access), "Plan".takeIf { header.plan }).joinToString(" · ").ifEmpty { null }

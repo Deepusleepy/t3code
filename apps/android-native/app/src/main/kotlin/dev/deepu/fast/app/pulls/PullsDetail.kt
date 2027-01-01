@@ -1,6 +1,6 @@
 package dev.deepu.fast.app.pulls
 
-import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.settings.PushedPage
 import androidx.compose.foundation.background
 import dev.deepu.fast.app.review.*
 import kotlinx.coroutines.launch
@@ -32,7 +32,7 @@ internal fun PullsDetail(
   comments: ThreadComments?,
   onStartAgent: StartAgent? = null,
   open: (EnvironmentId, ThreadId) -> Unit,
-) {
+) = PushedPage(store::dismiss) {
   val ref = view.ref
   val detail = view.detail
   val writeError = view.writeError
@@ -60,7 +60,6 @@ internal fun PullsDetail(
     replies = Replies()
     store.refreshDetail()
   }
-  BackHandler(onBack = store::dismiss)
   val scope = rememberCoroutineScope()
   val tabsHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
   ToolHeader("#${ref.key.number}", ref.key.repository, store::dismiss) {

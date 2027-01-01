@@ -1,15 +1,14 @@
 package dev.deepu.fast.app.issues
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,7 +28,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
-import dev.deepu.fast.app.review.ReviewState
 import dev.deepu.fast.app.review.*
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.FastApp
@@ -292,7 +290,7 @@ private fun IssueFilters(
       scopeDraft = next
       update(next)
     }
-    FastSheet(projects, { projects = false }) {
+    DetailSheet("Project", { projects = false }, projects) {
       val choices = remember(titles) { titles.entries.sortedBy { it.value.lowercase() } }
       val scopes = remember(pages) {
         pages.flatMap { page ->
@@ -340,11 +338,11 @@ internal fun Choice(text: String, active: Boolean, click: () -> Unit) {
 
 @Composable
 internal fun IssueField(value: String, label: String, modifier: Modifier = Modifier, lines: Int = 1, update: (String) -> Unit) {
-  BasicTextField(
+  ValueField(
     value, update, modifier.heightIn(min = 48.dp).padding(12.dp).semantics { contentDescription = label },
-    textStyle = Fast.type.body.copy(color = Fast.colors.foreground), singleLine = lines == 1, maxLines = lines,
+    textStyle = Fast.type.body.copy(color = Fast.colors.foreground), maxLines = lines,
     cursorBrush = SolidColor(Fast.colors.primaryText),
-    decorationBox = { inner ->
+    decorator = { inner ->
       Box {
         if (value.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted)
         inner()

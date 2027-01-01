@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.cloud
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.pair.HiddenFromRecents
 import android.util.Patterns
@@ -12,8 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -34,29 +34,25 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.Txt
 
 @Composable
 internal fun ConnectSignInSheet(controller: ConnectController) {
   val active = controller.login
-  FastSheet(active != null, controller::dismissLogin) {
+  DetailSheet("Sign in to T3 Connect", controller::dismissLogin, active != null) {
     HiddenFromRecents()
     var lastForm by remember { mutableStateOf(active) }
     if (active != null) SideEffect { lastForm = active }
-    val form = active ?: lastForm ?: return@FastSheet
+    val form = active ?: lastForm ?: return@DetailSheet
     val factor = form.factor
     val enabled = controller.login != null && !controller.busy && !controller.limited
     Column(
       Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Txt("Sign in to T3 Connect", Fast.type.titleBold, Fast.colors.foreground)
       if (form.email.isNotEmpty()) {
         AccountEmail(form.email, when {
           factor != Factor.Email -> ""
@@ -83,7 +79,6 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
       if (form.email.isNotEmpty()) {
         PillButton("Change email", ButtonTone.Secondary, controller::editEmail, Modifier.fillMaxWidth(), active != null && !controller.busy)
       }
-      PillButton("Cancel", ButtonTone.Secondary, controller::dismissLogin, Modifier.fillMaxWidth(), active != null)
     }
   }
 }
@@ -117,18 +112,17 @@ private fun LoginField(factor: Factor?, controller: ConnectController) {
   val colors = Fast.colors
   val shape = Fast.radius.fieldShape
   Txt(label, Fast.type.footnoteMedium, colors.foreground)
-  BasicTextField(
+  ValueField(
     value, { value = it; validation = null },
     Modifier.fillMaxWidth().heightIn(min = Fast.size.touch).focusRequester(focus)
       .semantics { contentDescription = label }.background(colors.card, shape).border(1.dp, colors.border, shape),
     readOnly = controller.busy,
-    singleLine = true,
     textStyle = Fast.theme.composerTextStyle,
     cursorBrush = SolidColor(colors.primary),
     keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = ImeAction.Done, autoCorrectEnabled = false),
-    keyboardActions = KeyboardActions(onDone = { submit() }),
-    visualTransformation = if (factor != null) PasswordVisualTransformation() else VisualTransformation.None,
-    decorationBox = { field -> Box(Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) { field() } },
+    onKeyboardAction = { submit() },
+    secret = factor != null,
+    decorator = { field -> Box(Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) { field() } },
   )
   LaunchedEffect(focus) { focus.requestFocus() }
   if (controller.login != null) (validation ?: controller.error)?.let { InlineError(it) }

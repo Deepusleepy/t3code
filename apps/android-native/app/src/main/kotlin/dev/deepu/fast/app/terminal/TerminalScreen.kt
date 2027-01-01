@@ -3,22 +3,7 @@ package dev.deepu.fast.app.terminal
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -62,8 +47,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.draw.clip
 import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.GroupedRow
-import dev.deepu.fast.app.ui.IconButton
-import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.engine.Freshness
@@ -322,7 +305,7 @@ private fun TerminalView(
     }
   }
 
-  WorkspaceToolSheet(sheet, { sheet = false }, terminal = true) {
+  FastSheet(sheet, { sheet = false }) {
     ToolHeader(TerminalWords.Title, null, null, inset = false) {
       ToolButton(Glyphs.Close, "Dismiss sessions", { sheet = false })
     }

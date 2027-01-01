@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.usage
 
+import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.design.FastGeometry
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -45,17 +48,11 @@ import kotlinx.coroutines.withContext
 internal fun Modifier.announceUsage() = semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
-internal fun UsageTab(core: T3Core, computers: List<EnvironmentModel>, modifier: Modifier) {
-  val state = rememberUsageState(core, computers) { env, range, previous ->
-    val tools = core.tools(env)
-    try {
-      tools.usage(range, previous)
-    } finally {
-      tools.close()
-    }
-  }
+internal fun UsageTab(core: T3Core, computers: List<EnvironmentModel>, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, initialHost: EnvironmentId? = null) {
+  val state = rememberUsageState(core, computers)
   val labels = remember(computers) { computers.associate { it.id to it.label } }
-  UsageScreen(state, modifier, hostLabels = labels, bottom = 0.dp)
+  UsageScreen(state, modifier, hostLabels = labels, onBack = onBack, initialHost = initialHost,
+    bottom = if (onBack == null) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
 }
 
 @Composable
@@ -65,17 +62,22 @@ fun UsageScreen(
   visible: Boolean = true,
   hostLabels: Map<EnvironmentId, String> = LocalHostLabels.current,
   bottom: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+  onBack: (() -> Unit)? = null,
+  initialHost: EnvironmentId? = null,
 ) {
   if (!visible) return
+  if (onBack != null) BackHandler(onBack = onBack)
   val monitor = state.monitor
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  val hosts by produceState(monitor.hosts.value, lifecycle, monitor) {
-    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-      try {
-        monitor.setVisible(true)
-        monitor.hosts.collect { value = it }
-      } finally {
-        withContext(NonCancellable) { monitor.setVisible(false) }
+  val hosts by key(monitor) {
+    produceState(monitor.hosts.value, lifecycle, monitor) {
+      lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        try {
+          monitor.setVisible(true)
+          monitor.hosts.collect { value = it }
+        } finally {
+          withContext(NonCancellable) { monitor.setVisible(false) }
+        }
       }
     }
   }
@@ -97,7 +99,7 @@ fun UsageScreen(
     }
   }
   UsageContent(hosts, hostLabels, modifier, bottom, busy = busy, result = result,
-    actions = state.actions.keys, refresh = state.onRefresh, submit = ::submit)
+    onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, submit = ::submit)
 }
 
 @Composable
@@ -111,12 +113,14 @@ internal fun UsageContent(
   result: String? = null,
   actions: Set<EnvironmentId> = emptySet(),
   refresh: (() -> Unit)? = null,
+  onBack: (() -> Unit)? = null,
+  initialHost: EnvironmentId? = null,
   submit: (EnvironmentId, UsageAction) -> Unit = { _, _ -> },
 ) {
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   var metric by rememberSaveable(initial) { mutableStateOf(initial) }
   var days by rememberSaveable { mutableIntStateOf(30) }
-  var selected by rememberSaveable { mutableStateOf<String?>(null) }
+  var selected by rememberSaveable(initialHost) { mutableStateOf(initialHost?.value) }
   val limitsList = rememberLazyListState()
   val historyList = rememberLazyListState()
   val workspaces = remember(allHosts) {
@@ -155,7 +159,7 @@ internal fun UsageContent(
   val gutter = theme.space.gutter
   val canvas = FastSurface.Usage.canvas(theme.colors.isDark)
   val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
-  val boundary = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp
+  val boundary = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + FastGeometry.rootHeader
   val limits = metric == Metric.Limits
   val controls = boundary + if (limits) 58.dp else 114.dp
   Box(modifier.fillMaxSize().background(canvas)) {
@@ -167,6 +171,11 @@ internal fun UsageContent(
           contentPadding = PaddingValues(gutter, if (limits) 16.dp else 9.dp, gutter, bottom + gutter),
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+          val cached = hosts.any { it.snapshot != null }
+          if (busy || refreshing && (cached || !limits)) item("refresh") {
+            Txt(if (busy) "Updating…" else if (cached) "Refreshing…" else "Checking usage…",
+              theme.type.label, theme.colors.foregroundMuted, Modifier.announceUsage())
+          }
           if (metric != Metric.Limits) {
             history(usage, metric, days, hostLabels)
             return@LazyColumn
@@ -190,10 +199,6 @@ internal fun UsageContent(
             }
           }
           usage.accounts.groupBy { it.account.driver }.forEach { (driver, accounts) ->
-            if (accounts.canPool()) {
-              item("pool:$driver", "pool") { QuotaPool(accounts, hostLabels, clock) }
-              return@forEach
-            }
             if (accounts.size > 1) item("provider:$driver", "heading") {
               Txt("${usageProvider(driver)} · ${accounts.size} accounts", theme.type.footnoteMedium, theme.colors.foregroundMuted)
             }
@@ -207,7 +212,7 @@ internal fun UsageContent(
           if (usage.accounts.isEmpty() && hosts.none { !it.snapshot?.summary?.accessRequests.isNullOrEmpty() }) item(key = "empty", contentType = "empty") {
             when {
               hosts.isEmpty() -> EmptyState("No computers paired", "Pair a computer to see usage and quotas.", Modifier.fillMaxWidth())
-              refreshing -> UsageCard {
+              refreshing && !cached -> UsageCard {
                 Column(Modifier.padding(theme.space.cardPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                   Txt("Checking usage…", theme.type.bodyMedium, theme.colors.foregroundMuted)
                   Spacer(Modifier.fillMaxWidth().height(6.dp).background(theme.colors.border, CircleShape))
@@ -226,46 +231,11 @@ internal fun UsageContent(
     CompositionLocalProvider(LocalGlassBackdrop provides source) {
       HeaderGuard(canvas, boundary, thread = false, usage = true)
       Column(Modifier.statusBarsPadding()) {
-        UsageHeader(hostLabels, filter, { selected = it?.value }, busy, refreshing, refresh)
+        UsageHeader(hostLabels, filter, { selected = it?.value }, busy, refreshing, refresh, onBack)
         UsageMetrics(metric) { metric = it }
         if (!limits) Periods(days) {
           days = it
           historyList.requestScrollToItem(0)
-        }
-      }
-    }
-  }
-}
-
-private fun List<AccountUsage>.canPool(): Boolean {
-  if (size < 2) return false
-  val first = first().account.limits.windows
-  return first.isNotEmpty() && all { row ->
-    val limits = row.account.limits
-    !limits.restricted && !limits.probeFailed && !limits.zeroSpendCap && limits.resetCredits == null &&
-      limits.windows.map { it.kind to it.label }.toSet().size == first.size && limits.windows.size == first.size && limits.windows.all { window ->
-        !window.blocked && !window.overageAllowed && first.any { it.kind == window.kind && it.label == window.label }
-      }
-  } && first.distinctBy { it.kind to it.label }.size == first.size
-}
-
-@Composable
-private fun QuotaPool(accounts: List<AccountUsage>, labels: Map<EnvironmentId, String>, clock: State<Long>) {
-  val driver = accounts.first().account.driver
-  UsageCard {
-    QuotaHeading(driver, usageProvider(driver), "${accounts.size} accounts")
-    accounts.first().account.limits.windows.forEachIndexed { index, window ->
-      if (index > 0) SettingDivider(18.dp)
-      val members = accounts.map { row -> row.account.limits.windows.first { it.kind == window.kind && it.label == window.label } }
-      val upcoming = members.filter { it.resetsAt.epochMs > clock.value && it.usedPercent > 0 }
-      val next = upcoming.minByOrNull { it.resetsAt.epochMs } ?: window
-      val mean = next.copy(usedPercent = members.map { it.usedPercent }.average())
-      val targets = members.mapNotNull { it.evenRemaining(clock.value) }
-      QuotaRow(driver, mean, clock, targets.takeIf { it.size == members.size }?.average()) {
-        accounts.forEachIndexed { i, row ->
-          Txt(row.account.usageTitle(i + 1), Fast.type.bodyMedium, Fast.colors.foreground)
-          Txt(row.environments.joinToString(" · ") { labels.computer(it) }, Fast.type.label, Fast.colors.foregroundMuted)
-          QuotaRow(driver, members[i], clock)
         }
       }
     }
@@ -332,7 +302,6 @@ private fun QuotaCard(
 @Composable
 private fun QuotaRow(
   driver: String, window: QuotaWindow, clock: State<Long>, target: Double? = window.evenRemaining(clock.value),
-  members: (@Composable () -> Unit)? = null,
 ) {
   val colors = Fast.colors
   val type = Fast.type
@@ -365,7 +334,7 @@ private fun QuotaRow(
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
       Txt(label, type.body, colors.foreground, Modifier.weight(1f))
       Txt("$percent% left", type.bodyBold, colors.foreground)
-      Icon(if (expanded) Glyphs.ChevronUp else if (members != null) Glyphs.ChevronDown else Glyphs.ChevronRight,
+      Icon(if (expanded) Glyphs.ChevronUp else Glyphs.ChevronRight,
         colors.foregroundMuted, 14.dp)
     }
     Canvas(Modifier.fillMaxWidth().height(7.dp).semantics { contentDescription = label }.progressSemantics(fraction)) {
@@ -383,12 +352,11 @@ private fun QuotaRow(
     if (window.blocked) Txt("Limit reached", type.label, colors.dangerForeground, Modifier.announceUsage())
     val reset = window.resetCountdown(clock.value)
     if (reset != null) Row {
-      Txt(if (reset == "now") "Resets now" else if (members != null) "Next reset in $reset" else "Resets in $reset", type.labelTnum, colors.foregroundMuted, Modifier.weight(1f))
+      Txt(if (reset == "now") "Resets now" else "Resets in $reset", type.labelTnum, colors.foregroundMuted, Modifier.weight(1f))
       if (pace != null) Txt(pace, type.labelMedium, colors.foregroundMuted)
     }
     if (window.overageAllowed) Txt("Overage allowed", type.label, colors.foregroundMuted)
-    if (expanded && members != null) members()
-    else if (expanded) {
+    if (expanded) {
       val used = remember(window.usedPercent) { BigDecimal.valueOf(window.usedPercent).stripTrailingZeros().toPlainString() }
       Txt("$used% used", type.footnote, colors.foreground)
       if (targetLabel != null) Txt(targetLabel, type.label, colors.foregroundMuted)

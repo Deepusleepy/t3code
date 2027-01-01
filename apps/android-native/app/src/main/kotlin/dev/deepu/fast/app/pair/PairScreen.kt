@@ -1,7 +1,11 @@
 package dev.deepu.fast.app.pair
 
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.text.BasicSecureTextField
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.ui.autofill.FillableData
+import androidx.compose.ui.autofill.createFromText
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
 import dev.deepu.fast.app.ui.TerceBrand
 import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
@@ -133,7 +137,7 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
     BackHandler { pairings.edit() }
     Txt("Pair at the new address?", type.headlineBold, colors.foreground)
     Txt("Only send the code if you recognize this computer.", type.body, colors.foregroundMuted)
-    Txt(target.origin.value, type.body, colors.foreground)
+    SectionCard { SectionRow(target.origin.value) }
     PillButton("Confirm and pair", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.confirm(target) })
     PillButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
     return
@@ -165,18 +169,33 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
       )
     }
     Labelled("Code") {
-      Field(
-        pairings.code,
-        "Pairing code",
-        label = "Code",
+      BasicSecureTextField(
+        state = pairings.code,
         enabled = !busy,
-        keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.None, keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
-        onKeyboardAction = pairings::pair,
+        textObfuscationMode = TextObfuscationMode.Hidden,
+        modifier = Modifier.fillMaxWidth().semantics {
+          contentDescription = "Code"
+          val mask = AnnotatedString("•".repeat(pairings.code.text.length))
+          inputText = mask
+          editableText = mask
+          FillableData.createFromText(mask.text)?.let { fillableData = it }
+          getTextLayoutResult { false }
+        }.padding(12.dp),
+        textStyle = theme.composerTextStyle,
+        cursorBrush = theme.cursorBrush,
+        decorator = { inner ->
+          Box {
+            if (pairings.code.text.isEmpty()) Txt("Pairing code", type.body, colors.placeholder)
+            inner()
+          }
+        },
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+        onKeyboardAction = { pairings.pair() },
       )
     }
   }
   destination?.let { origin ->
-    Txt("The code goes to ${origin.value}", type.footnote, colors.foreground)
+    SectionCard { SectionRow("The code goes to ${origin.value}") }
     val saved = remember(origin, environments) { environments.firstOrNull { it.origin == origin.value || routesOf(it.id)?.routes.orEmpty().any { route -> route.origin == origin.value } } }
     if (saved != null) {
       val dropped = routesOf(saved.id)?.droppedByPairingAt(origin).orEmpty().joinToString(" and ") { it.origin }

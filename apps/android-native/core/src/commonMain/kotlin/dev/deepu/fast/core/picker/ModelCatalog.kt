@@ -16,8 +16,16 @@ fun ModelPick.selection() = ModelSelection(instanceId, model, options)
 
 fun HostFacts.providersIn(project: ProjectId?): List<ProviderFacts> {
   val switches = projectDefaults[project]?.providers
-  if (switches.isNullOrEmpty()) return providers
-  return providers.map { provider -> switches[provider.instanceId]?.let { provider.copy(enabled = it) } ?: provider }
+  return providers.mapNotNull { provider ->
+    provider.overridden(switches).takeIf { it.enabled }
+  }
+}
+
+private fun ProviderFacts.overridden(switches: Map<String, Boolean>?) =
+  switches?.get(instanceId)?.let { copy(enabled = it) } ?: this
+
+fun HostFacts.providerIn(project: ProjectId?, pick: ModelPick?): ProviderFacts? {
+  return providers.provider(pick)?.overridden(projectDefaults[project]?.providers)
 }
 
 internal fun HostFacts.defaultsIn(project: Project): ProjectDefaults? {

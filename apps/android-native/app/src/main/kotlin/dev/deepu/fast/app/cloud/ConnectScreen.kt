@@ -1,9 +1,7 @@
 package dev.deepu.fast.app.cloud
 
 import dev.deepu.fast.app.ui.TerceBrand
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.pair.HiddenFromRecents
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
@@ -168,14 +166,8 @@ internal fun ConnectAccount(account: String, enabled: Boolean, signOut: () -> Un
 
 @Composable
 internal fun AccountEmail(account: String, prefix: String = "") {
-  var visible by remember(account) { mutableStateOf(false) }
-  val masked = remember(account) { maskedAccount(account) }
-  SectionRow(prefix + if (visible) account else masked, leading = {
+  SectionRow(prefix + maskedAccount(account), leading = {
     Icon(Glyphs.Person, Fast.colors.foregroundMuted, 19.dp)
-  }, trailing = {
-    if (masked != "T3 account") {
-      IconButton(Glyphs.Eye, if (visible) "Hide email" else "Show email", { visible = !visible })
-    }
   })
 }
 

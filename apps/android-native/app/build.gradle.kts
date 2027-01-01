@@ -1,5 +1,6 @@
 import com.android.build.api.artifact.ScopedArtifact
 import com.android.build.api.variant.ScopedArtifacts
+import java.util.zip.ZipFile
 
 plugins {
   id("com.android.application")
@@ -55,6 +56,11 @@ android {
     unitTests.all {
       it.maxHeapSize = "2g"
       it.forkEvery = 100
+      val shots = layout.buildDirectory.dir("outputs/test-screenshots").get().asFile
+      for (key in listOf("SHOTS", "KIT_SHOTS", "PICKER_SHOTS", "PALETTE_SHOTS")) {
+        it.environment(key, providers.environmentVariable(key).getOrElse(shots.absolutePath))
+      }
+      it.doFirst { shots.mkdirs() }
     }
   }
   kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
@@ -128,6 +134,8 @@ val verifyReleaseStartDex =
     reportFile.set(layout.buildDirectory.file("intermediates/start_dex_verify/release.txt"))
   }
 
+val verifyReleaseHasNoVerificationHarness = tasks.register("verifyReleaseHasNoVerificationHarness")
+
 val verifyReleaseApkSize =
   tasks.register("verifyReleaseApkSize") {
     val bench = benchBuild
@@ -135,7 +143,7 @@ val verifyReleaseApkSize =
   }
 
 tasks.matching { it.name == "assembleRelease" }.configureEach {
-  dependsOn(verifyReleaseHasNoPerfMarks, verifyReleaseStartDex, verifyReleaseApkSize)
+  dependsOn(verifyReleaseHasNoPerfMarks, verifyReleaseStartDex, verifyReleaseApkSize, verifyReleaseHasNoVerificationHarness)
 }
 
 fun VerifyBaselineProfileTask.profileSources() =
@@ -174,6 +182,29 @@ androidComponents {
     }
     val releaseApks = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK)
     verifyReleaseStartDex.configure { apks.set(releaseApks) }
+    verifyReleaseHasNoVerificationHarness.configure {
+      val mapping = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE)
+      inputs.file(mapping)
+      inputs.dir(releaseApks)
+      doLast {
+        val namespace = "dev.deepu.fast.app.verification"
+        val leaked = mapping.get().asFile.useLines { lines -> lines.firstOrNull { namespace in it } }
+        check(leaked == null) { "Verification code reached R8: $leaked" }
+        val apks = releaseApks.get().asFile.walk().filter { it.extension == "apk" }.toList()
+        check(apks.isNotEmpty()) { "No release APK to inspect" }
+        for (apk in apks) ZipFile(apk).use { zip ->
+          val forbidden = listOf(namespace, namespace.replace('.', '/'), "sitemap", "verification_harness")
+          for (entry in zip.entries()) {
+            val name = entry.name.lowercase()
+            check(forbidden.none { it in name } && "/verification/" !in "/$name") { "Debug resource: $name" }
+            if (name.endsWith(".dex") || name == "resources.arsc") {
+              val strings = zip.getInputStream(entry).use { it.readBytes() }.toString(Charsets.ISO_8859_1).replace("\u0000", "").lowercase()
+              check(forbidden.none { it in strings }) { "Verification symbols in $name" }
+            }
+          }
+        }
+      }
+    }
     verifyReleaseApkSize.configure {
       inputs.dir(releaseApks)
       doLast {

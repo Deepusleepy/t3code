@@ -802,7 +802,7 @@ class ShellStreamCodec {
         ShellThreadKeys.latestRunId -> row.latestRunId = interned()?.let(::RunId)
         ShellThreadKeys.activeRunId -> row.activeRunId = interned()?.let(::RunId)
         ShellThreadKeys.status -> row.status = WireTokens.runStatus.readFrom(r)
-        ShellThreadKeys.blockedOnThreadWait -> row.blockedOnThreadWait = r.readBoolean()
+        ShellThreadKeys.blockedOnThreadWait -> if (!r.readNull()) row.blockedOnThreadWait = r.readBoolean()
         ShellThreadKeys.latestRunRequestedAt -> row.latestRunRequestedAt = r.readTimestamp()
         ShellThreadKeys.latestRunStartedAt -> row.latestRunStartedAt = r.readTimestamp()
         ShellThreadKeys.latestRunCompletedAt -> row.latestRunCompletedAt = r.readTimestamp()
@@ -810,12 +810,12 @@ class ShellStreamCodec {
         ShellThreadKeys.handoff -> row.departedTo = departedTo()
         ShellThreadKeys.lastResultAt -> row.lastResultAt = r.readTimestamp()
         ShellThreadKeys.latestRunPermissionDenied -> row.latestRunPermissionDenied = if (r.readNull()) null else r.readBoolean()
-        ShellThreadKeys.latestRunQuiet -> row.latestRunQuiet = r.readBoolean()
+        ShellThreadKeys.latestRunQuiet -> if (!r.readNull()) row.latestRunQuiet = r.readBoolean()
         ShellThreadKeys.activityRunStartedAt -> row.activityRunStartedAt = r.readTimestamp()
         ShellThreadKeys.lastError -> row.lastError = r.readStringOrNull()
         ShellThreadKeys.lastErrorClass -> row.lastErrorClass = records.pooledOrNull()
         ShellThreadKeys.pendingRuntimeRequest -> row.pendingRequest = pendingRequest()
-        ShellThreadKeys.pendingGuestMessageCount -> row.pendingGuestMessageCount = r.readIndex()
+        ShellThreadKeys.pendingGuestMessageCount -> if (!r.readNull()) row.pendingGuestMessageCount = r.readIndex()
         ShellThreadKeys.latestVisibleMessage -> row.preview = preview()
         ShellThreadKeys.latestUserAuthoredMessageAt -> row.latestUserAuthoredMessageAt = when {
           r.readNull() -> Timestamp.None
@@ -825,7 +825,7 @@ class ShellStreamCodec {
         ShellThreadKeys.limitRecovery -> row.limitRecovery = if (r.readNull()) null else r.readRaw()
         ShellThreadKeys.pullRequests -> row.pullRequests = if (r.isArray()) r.readRaw().takeUnless { it == "[]" } else null.also { r.skipValue() }
         ShellThreadKeys.issues -> row.issues = if (r.isArray()) r.readRaw().takeUnless { it == "[]" } else null.also { r.skipValue() }
-        ShellThreadKeys.runningSubagentCount -> row.runningSubagentCount = r.readIndex()
+        ShellThreadKeys.runningSubagentCount -> if (!r.readNull()) row.runningSubagentCount = r.readIndex()
         ShellThreadKeys.latestUserMessageAt -> row.latestUserMessageAt = r.readTimestamp()
         ShellThreadKeys.pendingBackgroundTasks -> backgroundTasks(row)
         ShellThreadKeys.itemCount -> row.itemCount = r.readIndex()

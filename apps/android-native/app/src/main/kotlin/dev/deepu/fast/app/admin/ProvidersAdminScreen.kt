@@ -6,14 +6,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.app.usage.providerName
@@ -28,12 +27,7 @@ internal fun String.maskEmails() = emailPattern.replace(this) { match ->
 @Composable
 internal fun AccountIdentity(identity: String) {
   val masked = remember(identity) { identity.maskEmails() }
-  var revealed by remember(identity) { mutableStateOf(false) }
-  Row(verticalAlignment = Alignment.CenterVertically) {
-    Txt(if (revealed) identity else masked, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.weight(1f, fill = false))
-    if (masked != identity) IconButton(Glyphs.Eye, if (revealed) "Hide email" else "Show email", { revealed = !revealed },
-      tint = if (revealed) Fast.colors.primaryText else Fast.colors.iconMuted, iconSize = 18.dp)
-  }
+  Txt(masked, Fast.type.footnote, Fast.colors.foregroundMuted)
 }
 
 private class Confirmation(val row: AdminRow, val provider: AdminProvider, val remove: Boolean)
@@ -170,7 +164,10 @@ private fun SignInSheet(row: AdminRow, auth: Setup.Auth, store: AdminStore) {
       url != null -> {
         if (code != null) {
           Txt("Enter this device code in your browser.", Fast.type.body, Fast.colors.foreground)
-          SelectionContainer { Txt(code, Fast.type.titleBold, Fast.colors.foreground) }
+          val context = LocalContext.current
+          FastButton("Copy device code", ButtonTone.Secondary, {
+            copyToClipboard(context, code, sensitive = true)
+          }, Modifier.fillMaxWidth())
         }
         Txt(publicAddress(url), Fast.type.footnote, Fast.colors.foreground)
         FastButton("Open browser", ButtonTone.Primary, {

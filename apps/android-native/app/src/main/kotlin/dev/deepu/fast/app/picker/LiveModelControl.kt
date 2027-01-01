@@ -3,10 +3,8 @@ package dev.deepu.fast.app.picker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.widget.Toast
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalFocusManager
-import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -55,11 +53,10 @@ private val usageOptionIds = setOf("serviceTier", "fastMode", "fast", "ultracode
 private data class Current(val settings: RunSettings, val session: SessionIdentity?, val root: String?)
 
 @Composable
-fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boolean = control.activeStop() != null, queued: ModelPick? = null, onQueuePick: ((ModelPick) -> Unit)? = null) {
+fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boolean = control.activeStop() != null, queued: ModelPick? = null, onQueuePick: ((ModelPick) -> Unit)? = null, expanded: Boolean = false) {
   val core = control.core
   val handle = control.handle
   val ref = handle.ref
-  val theme = Fast.theme
   val current by remember(control) {
     handle.model.distinctUntilChanged { a, b -> a.header === b.header && a.confirmedSession === b.confirmedSession }
       .map { Current(it.settings(), it.confirmedSession, it.header.worktreePath ?: it.header.projectRoot) }.distinctUntilChanged()
@@ -127,12 +124,7 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
     enabled = !blocked && step == 0,
     label = if (blocked) PickerWords.WAITING else modes.label(label),
   ) {
-    Row(Modifier.animateContentSize(FastMotion.spec(FastMotion.CONTROL))
-      .then(if (control.open) Modifier.background(theme.colors.choice, CircleShape).padding(horizontal = 8.dp) else Modifier)
-      .heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-      ModelMark(driver, modes)
-      if (control.open) Txt(label, theme.type.footnoteMedium, theme.colors.foreground, Modifier.widthIn(max = 112.dp), maxLines = 1)
-    }
+    ModelPill(driver, modes, label, expanded || control.open)
   }
   if (control.open) {
     val editingQueue = remember { onQueuePick != null }

@@ -1,10 +1,12 @@
 package dev.deepu.fast.app.pulls
 
+import dev.deepu.fast.app.settings.DetailSheet
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -42,7 +44,7 @@ internal fun ReviewButton(store: PullRequestsStore, view: PullRequestView, verdi
 
 @Composable
 internal fun PullTextField(label: String, text: String, change: (String) -> Unit, enabled: Boolean = true) {
-  BasicTextField(
+  ValueField(
     text, change, Modifier.fillMaxWidth().border(1.dp, Fast.colors.iconMuted, Fast.radius.buttonShape)
       .padding(12.dp).semantics { contentDescription = label },
     enabled = enabled, minLines = 3, maxLines = 7,
@@ -90,7 +92,7 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
     sync()
     store.compose(null)
   }
-  FastSheet(true, close) {
+  DetailSheet("Review pull request", close) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
       view.draftTarget?.let { TargetSummary(it) }
@@ -136,8 +138,7 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
         store.write(view.ref, draft, body)
       },
         enabled = allowed && !view.needsRefresh && !view.writing && draft.validBody(body))
-      SheetButton(if (view.writeError == PullRequestProblem.Unconfirmed) "View PR" else "Cancel",
-        close, ButtonTone.Secondary, !view.writing)
+      if (view.writeError == PullRequestProblem.Unconfirmed) SheetButton("View PR", close, ButtonTone.Secondary, !view.writing)
     }
   }
 }

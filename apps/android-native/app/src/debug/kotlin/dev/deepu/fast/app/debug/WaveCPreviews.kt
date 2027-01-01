@@ -74,7 +74,7 @@ fun WaveCPreview(state: String, dark: Boolean, glass: Boolean) {
               if (field.text.isBlank()) null else "Start", true, {})
           }
           if (full) FullDraft("mobile-app", selected.label, true, true, {}, {}, composer)
-          else if (quick) DraftPickerHost(quick = true) {
+          else if (quick) DraftPickerHost {
             QuickComposeSheet("mobile-app", true, {}, { full = true }, { quick = false }, composer)
           }
         }

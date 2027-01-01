@@ -32,7 +32,7 @@ fun WaveAPreview(state: String, dark: Boolean, glass: Boolean) {
     val canvas = Fast.colors.screen
     val top = appBarTop() + 60.dp
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp
-    val search = remember(state) { HomeSearch() }
+    val search = remember(state) { HomeSearch().apply { open = state == "search_ime" } }
     CompositionLocalProvider(LocalChatStyles provides remember(type) { ChatStyles(type) }) {
       ProvideTicker(60000, running = false) {
         GlassBackdropHost(rememberGlassEnvironment(glass), Modifier.fillMaxSize().background(canvas),
@@ -43,8 +43,8 @@ fun WaveAPreview(state: String, dark: Boolean, glass: Boolean) {
             }
           }) {
           HeaderGuard(canvas, top, thread = false)
-          ChatsHeader(inbox, null, search, false, {})
-          Box(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)) {
+          ChatsHeader(inbox, null, search, true, {})
+          if (!search.open) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)) {
             FloatingDock(TabLayout.Default, if (inbox) RootTab.Inbox else RootTab.Chats, true, 9, true, {}, {}, {}, {})
           }
           when (state) {

@@ -47,8 +47,7 @@ internal fun Modifier.glassShadow(shape: Shape, style: GlassStyle, dark: Boolean
   fun Modifier.drop(y: Int, blur: Int, color: Long, outline: Shape = shape) =
     dropShadow(outline, Shadow(radius = blur.dp, color = Color(color), offset = DpOffset(0.dp, y.dp)))
   return when {
-    shape is PanelShape && dark -> drop(2, 5, 0x44000000).drop(12, 32, 0x66000000, shape.ambientShape)
-    shape is PanelShape -> drop(1, 4, 0x20222942).drop(10, 32, 0x30202747, shape.ambientShape)
+    shape is PanelShape -> drop(4, 10, if (dark) 0x50000000 else 0x28202747, shape.ambientShape)
     style == GlassStyle.Thumb -> drop(2, 4, if (dark) 0x66000000 else 0x38202945)
     dark -> drop(2, 8, 0x22000000)
     else -> drop(2, 8, 0x161E2539)

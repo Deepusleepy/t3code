@@ -34,6 +34,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal fun ProofKeys.connectMarker(id: EnvironmentId, user: String) = "connect." + digest("${user.length}:$user${id.value}")
+
 sealed interface CloudDial {
   class Connected internal constructor(
     val credential: Credential,
@@ -188,7 +190,7 @@ class CloudAccountEngine(
     }
   }
 
-  internal fun marker(id: EnvironmentId, user: String) = "connect." + keys.digest("${user.length}:$user${id.value}")
+  internal fun marker(id: EnvironmentId, user: String) = keys.connectMarker(id, user)
 
   fun selected(link: CloudEnvironment, selections: Map<String, Long>): Boolean {
     val user = account?.userId ?: return false

@@ -5,10 +5,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.usage.*
@@ -19,6 +17,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private fun usageRange(): UsageRange {
+  val zone = ZoneId.systemDefault()
+  val today = LocalDate.now(zone)
+  return UsageRange(today.minusDays(89).toString(), today.toString(), zone.id)
+}
+
 class UsageState(val monitor: UsageMonitor, val onRefresh: (() -> Unit)?) {
   internal var actions: Map<EnvironmentId, suspend (UsageAction) -> String> = emptyMap()
 }
@@ -27,18 +31,9 @@ class UsageState(val monitor: UsageMonitor, val onRefresh: (() -> Unit)?) {
 fun rememberUsageState(
   core: T3Core,
   environments: List<EnvironmentModel>,
-  fetch: suspend (EnvironmentId, UsageRange, UsageSummary?) -> ToolResult<UsageSnapshot>,
+  monitor: UsageMonitor = core.usageMonitor(usageRange()),
 ): UsageState {
   val scope = rememberCoroutineScope()
-  val currentFetch = rememberUpdatedState(fetch)
-  val monitor = remember(core) {
-    UsageMonitor(scope) { environment, previous ->
-      val zone = ZoneId.systemDefault()
-      val today = LocalDate.now(zone)
-      val range = UsageRange(today.minusDays(89).toString(), today.toString(), zone.id)
-      currentFetch.value(environment, range, previous?.takeIf { it.range == range && !it.filtered })
-    }
-  }
   val sessions = environments.associate { host ->
     host.id to key(host.id) {
       core.shell(host.id)?.let { shell ->

@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.review
 
+import dev.deepu.fast.app.settings.PushedPage
+
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import androidx.activity.compose.BackHandler
@@ -25,7 +27,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -175,8 +177,17 @@ internal fun ReviewPage(
   query: String = state.current.query, onQuery: (String) -> Unit = { state.current.query = it },
   filters: @Composable () -> Unit, content: @Composable (Dp) -> Unit,
 ) {
-  val peer = state.peer
   val list = state.current
+  val page = @Composable { ReviewBody(state, refresh, switch, back, query, onQuery, filters, content) }
+  if (list.searching) PushedPage({ list.searching = false }) { page() } else page()
+}
+
+@Composable
+private fun ReviewBody(
+  state: ReviewState, refresh: () -> Unit, switch: Boolean, back: (() -> Unit)?,
+  query: String, onQuery: (String) -> Unit, filters: @Composable () -> Unit, content: @Composable (Dp) -> Unit,
+) {
+  val peer = state.peer
   val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
   val boundary = top + G.rootHeader + if (peer == ReviewPeer.Workflows) 46.dp else 50.dp
   var choosing by remember(peer) { mutableStateOf(false) }
@@ -247,11 +258,11 @@ private fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolea
     if (list.searching) {
       val focus = remember { FocusRequester() }
       BackHandler { list.searching = false }
-      BasicTextField(query, { list.update { onQuery(it.take(if (peer == ReviewPeer.Pulls) 2048 else 200)) } },
+      ValueField(query, { list.update { onQuery(it.take(if (peer == ReviewPeer.Pulls) 2048 else 200)) } },
         Modifier.weight(1f).height(44.dp).glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control, stretch = true)
           .padding(horizontal = 14.dp).focusRequester(focus).semantics { contentDescription = label },
-        singleLine = true, textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
-        cursorBrush = SolidColor(Fast.colors.primaryText), decorationBox = { input ->
+        textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
+        cursorBrush = SolidColor(Fast.colors.primaryText), decorator = { input ->
           Box(contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted, maxLines = 1)
             input()
@@ -291,10 +302,8 @@ internal fun FilterBar(views: @Composable () -> Unit, content: @Composable RowSc
       content()
     }
   }
-  FastSheet(showing, { showing = false }) {
-    Txt("Views", Fast.type.headlineBold, Fast.colors.foreground, Modifier.padding(horizontal = 16.dp))
-    saved.SaveableStateProvider("views") { views() }
-    FastMenuItem("Done") { showing = false }
+  if (showing) saved.SaveableStateProvider("views") {
+    CompositionLocalProvider(dev.deepu.fast.app.views.LocalCloseViews provides { showing = false }) { views() }
   }
 }
 

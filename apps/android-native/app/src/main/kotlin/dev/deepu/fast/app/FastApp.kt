@@ -1,6 +1,11 @@
 package dev.deepu.fast.app
 
 import dev.deepu.fast.core.runtime.connectPackageName
+import dev.deepu.fast.core.runtime.Startup
+import dev.deepu.fast.core.runtime.clearConnectSelections
+import dev.deepu.fast.core.runtime.connectSelections
+import dev.deepu.fast.core.runtime.removeConnectSelections
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.cancelAndJoin
 import dev.deepu.fast.app.home.HomePrefs
 import dev.deepu.fast.app.theme.ChatOption
@@ -109,16 +114,16 @@ class FastApp : Application() {
     activities = StartedActivities { event ->
       PerfMarks.lifecycle(event)
       core.lifecycle(event)
-      if (event == dev.deepu.fast.core.runtime.AppLifecycle.Foreground) io.launch {
-        firstFrame.await()
-        WidgetSnapshotStore.refreshIfPinned(this@FastApp)
+      if (event == dev.deepu.fast.core.runtime.AppLifecycle.Foreground) {
+        controller?.retryStartup()
+        io.launch {
+          firstFrame.await()
+          WidgetSnapshotStore.refreshIfPinned(this@FastApp)
+        }
       }
     }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
-    io.launch {
-      firstFrame.await()
-      homePrefs.observe(this@FastApp)
-    }
+    io.launch { homePrefs.observe(this@FastApp) }
     io.launch {
       firstFrame.await()
       AppShortcuts.start(this@FastApp)
@@ -128,6 +133,12 @@ class FastApp : Application() {
       AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.mode)
     }
     if (BuildConfig.DEFAULT_CLIENT == "real") {
+      io.launch {
+        core.startup.first { it == Startup.Ready }
+        withContext(Dispatchers.Main.immediate) {
+          connect.start(core::clearConnectSelections, core::removeConnectSelections, core::connectSelections)
+        }
+      }
       io.launch {
         network =
           NetworkMonitor.install(

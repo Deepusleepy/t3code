@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.admin
 
+import dev.deepu.fast.app.settings.DetailSheet
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -52,7 +54,7 @@ internal fun AdminList(
       GlassAction(Glyphs.Refresh, "Refresh", store::refresh, enabled = rows.any { !it.busy && it.setup == null })
     }
     LazyColumn(
-      Modifier.fillMaxSize().navigationBarsPadding(),
+      Modifier.fillMaxSize().imePadding().navigationBarsPadding(),
       contentPadding = PaddingValues(gutter),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -105,10 +107,9 @@ internal fun AdminChoices(labels: List<String>, selected: Int, choose: (Int) -> 
 
 @Composable
 internal fun AdminSheet(title: String, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-  FastSheet(true, dismiss) {
+  DetailSheet(title, dismiss) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Txt(title, Fast.type.titleBold, Fast.colors.foreground)
       content()
     }
   }
@@ -118,9 +119,6 @@ internal fun AdminSheet(title: String, dismiss: () -> Unit, content: @Composable
 internal fun ConfirmChange(action: String, name: String, host: String, detail: String, dismiss: () -> Unit, commit: () -> Unit) {
   AdminSheet("$action $name?", dismiss) {
     Txt("On $host. $detail", Fast.type.body, Fast.colors.foreground)
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      FastButton("Cancel", ButtonTone.Secondary, dismiss, Modifier.weight(1f))
-      FastButton(action, ButtonTone.Danger, { commit(); dismiss() }, Modifier.weight(1f))
-    }
+    FastButton(action, ButtonTone.Danger, { commit(); dismiss() }, Modifier.fillMaxWidth())
   }
 }

@@ -21,6 +21,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
@@ -82,7 +85,7 @@ internal class ConnectController(
     private set
   var limited by mutableStateOf(false)
     private set
-  private class Startup(val read: () -> Map<String, Long>, val prune: (Map<String, Long>) -> Unit) {
+  private class Startup(val read: suspend () -> Map<String, Long>, val prune: suspend (Map<String, Long>) -> Unit) {
     var remaining: Set<EnvironmentId>? = null
     var pending = false
     var timer: Job? = null
@@ -91,7 +94,7 @@ internal class ConnectController(
   }
 
   private var startup: Startup? = null
-  private var clearSelections: () -> Unit = {}
+  private var clearSelections: suspend () -> Unit = {}
   private var work: Job? = null
   private var statuses = emptyMap<EnvironmentId, Job>()
   private var limit: Job? = null
@@ -111,6 +114,15 @@ internal class ConnectController(
         working = false
         drainStartup()
       }
+    }
+  }
+
+  private fun retryAfter(failure: Exception) {
+    if (failure is CancellationException) return
+    if (failure is CloudFailure && failure.status in 400..499 && failure.status !in listOf(408, 429)) {
+      finishStartup()
+    } else {
+      startup?.pending = true
     }
   }
 
@@ -145,7 +157,7 @@ internal class ConnectController(
 
   val hasRoutes get() = savedRoutes().isNotEmpty()
 
-  fun start(clear: () -> Unit = {}, prune: (Map<String, Long>) -> Unit = {}, read: () -> Map<String, Long>) {
+  fun start(clear: suspend () -> Unit = {}, prune: suspend (Map<String, Long>) -> Unit = {}, read: suspend () -> Map<String, Long>) {
     clearSelections = clear
     finishStartup()
     startup = Startup(read, prune)
@@ -184,10 +196,13 @@ internal class ConnectController(
   fun restore() {
     if (restored) return routesChanged()
     run {
-      val account = withContext(Dispatchers.IO) { engine.restore() }
+      val account = try {
+        withContext(Dispatchers.IO) { engine.restore() }
+      } catch (failure: Exception) {
+        retryAfter(failure)
+        throw failure
+      }
       if (account == null) {
-        if (savedRoutes().any { it.membership != null }) disconnectRoutes()
-        withContext(Dispatchers.IO) { clearSelections() }
         finishStartup()
         restored = true
       } else {
@@ -321,31 +336,37 @@ internal class ConnectController(
         link.id to scope.launch { slots.withPermit { checkStatus(link.id) } }
       }
       if (task != null) {
-        val remaining = selected.mapTo(mutableSetOf()) { it.id }
-        task.remaining = remaining
-        for (link in selected) {
-          if (limited) return
-          try {
-            suspend fun stillSelected(): Boolean {
-              val selectedNow = withContext(Dispatchers.IO) { engine.selected(link, task.read()) }
-              val retained = link.id !in direct || savedRoutes().any { it.id == link.id && it.source == Provenance.Direct }
-              if (!selectedNow || !retained) remaining.remove(link.id)
-              return startup === task && link.id in remaining
+        val unresolved = coroutineScope {
+          selected.map { link ->
+            async {
+              suspend fun stillSelected(): Boolean {
+                val selectedNow = withContext(Dispatchers.IO) { engine.selected(link, task.read()) }
+                val retained = link.id !in direct || savedRoutes().any { it.id == link.id && it.source == Provenance.Direct }
+                return startup === task && selectedNow && retained
+              }
+              try {
+                if (!stillSelected()) return@async null
+                var withdrawn = false
+                attach(link.id) { dial ->
+                  val resumed = stillSelected() && engine.resume(dial, onRouteConnected)
+                  withdrawn = !resumed
+                  resumed
+                }
+                if (withdrawn || machine(link.id)?.dial != null) return@async null
+              } catch (failure: CancellationException) {
+                throw failure
+              } catch (failure: Exception) {
+                report(failure)
+                if (failure is CloudFailure && failure.status in 400..499 && failure.status !in listOf(408, 429) && !failure.endpointUnavailable) return@async null
+              }
+              link.id
             }
-            if (!stillSelected()) continue
-            attach(link.id) { dial ->
-              val resumed = stillSelected() && engine.resume(dial, onRouteConnected)
-              if (!resumed) remaining.remove(link.id)
-              resumed
-            }
-          } catch (failure: CancellationException) {
-            throw failure
-          } catch (failure: Exception) {
-            report(failure)
-          }
-          if (machine(link.id)?.dial != null) remaining.remove(link.id)
+          }.awaitAll().filterNotNull().toSet()
         }
-        if (startup === task && remaining.isEmpty()) finishStartup()
+        if (startup === task) {
+          task.remaining = unresolved
+          if (unresolved.isEmpty()) finishStartup() else task.pending = true
+        }
       }
       if (!limited) {
         val listed = withContext(Dispatchers.IO) { engine.requests() }
@@ -356,6 +377,7 @@ internal class ConnectController(
       throw failure
     } catch (failure: Exception) {
       machines = machines?.map { it.checkExpiry() }
+      retryAfter(failure)
       report(failure)
     }
   }

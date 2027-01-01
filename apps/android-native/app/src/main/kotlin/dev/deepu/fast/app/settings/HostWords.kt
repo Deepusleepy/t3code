@@ -28,8 +28,8 @@ object HostWords {
         HostStatus(if (kind == null) "Connected" else "Connected over ${kind(kind).lowercase()}", HostTone.Good)
       }
       LinkStatus.Connecting -> HostStatus("Connecting…", HostTone.Busy)
-      LinkStatus.Offline -> HostStatus("Not reachable right now. It reconnects on its own.", HostTone.Warn)
-      LinkStatus.NeedsPairing -> HostStatus("Signed out. Pair again to reconnect.", HostTone.Bad)
+      LinkStatus.Offline -> HostStatus("Offline · Reconnecting automatically", HostTone.Warn)
+      LinkStatus.NeedsPairing -> HostStatus("Pair again to reconnect", HostTone.Bad)
       LinkStatus.Failed -> HostStatus("Could not be opened on this phone", HostTone.Bad)
     }
   }
@@ -37,9 +37,7 @@ object HostWords {
   fun summary(environment: EnvironmentModel, host: HostModel?): String {
     val session = environment.session
     if (session is SessionModel.SignedOut) return signedOut(session.why)
-    val status = status(environment, host).text
-    val route = host?.activeOrigin
-    return if (route == null) status else "$status · $route"
+    return status(environment, host).text
   }
 
   fun session(session: SessionModel): String =
@@ -74,7 +72,7 @@ object HostWords {
 
   fun state(state: RouteState): String =
     when (state) {
-      RouteState.Active -> "In use"
+      RouteState.Active -> "Active"
       RouteState.Standby -> "Standby"
       RouteState.Unreachable -> "Not reachable"
       RouteState.WrongHost -> "Answers as a different computer"

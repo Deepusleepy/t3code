@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.groups
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.groups.groupAccess
@@ -10,11 +11,9 @@ import dev.deepu.fast.core.ThreadRef
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
@@ -30,7 +29,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -42,7 +40,6 @@ import dev.deepu.fast.app.settings.Field
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
-import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.GroupedCard
 import dev.deepu.fast.app.ui.GroupedDivider
 import dev.deepu.fast.app.ui.GroupedRow
@@ -186,20 +183,12 @@ private fun GroupSheet(
     scope.cancel()
     close()
   }
-  FastSheet(true, dismiss) {
+  DetailSheet(title, dismiss) {
     Column(
       Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f)) {
-          Txt(title, Fast.type.title, Fast.colors.foreground)
-          Txt(subtitle, Fast.type.footnote, Fast.colors.foregroundMuted, maxLines = 3)
-        }
-        Pressable(dismiss, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-          Txt(if (result?.inFlight == true) "Cancel" else "Close", Fast.type.footnoteBold, Fast.colors.primaryText)
-        }
-      }
+      Txt(subtitle, Fast.type.footnote, Fast.colors.foregroundMuted)
       when {
         result == null -> editor(controller)
         result.inFlight -> {

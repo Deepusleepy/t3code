@@ -65,7 +65,7 @@ private fun JsonReader.actor(): PullRequestActor {
       "login" -> login = id()
       "name" -> name = readStringOrNull()
       "avatarUrl" -> avatar = readStringOrNull()
-      "isBot" -> bot = readBoolean()
+      "isBot" -> if (!readNull()) bot = readBoolean()
       else -> skipValue()
     }
   }
@@ -93,7 +93,7 @@ private fun JsonReader.provider(): PullRequestProvider {
     when (it) {
       "host" -> host = id()
       "configured" -> configured = readBoolean()
-      "projectIds" -> projects = items(4096) { ProjectId(id()) }.toSet()
+      "projectIds" -> if (!readNull()) projects = items(4096) { ProjectId(id()) }.toSet()
       else -> skipValue()
     }
   }
@@ -140,9 +140,9 @@ private fun JsonReader.check(): PullRequestCheck {
       "attemptId" -> attempt = optionalId()
       "description" -> description = readStringOrNull()
       "url" -> url = readStringOrNull()
-      "required" -> required = readBoolean()
-      "placeholder" -> placeholder = readBoolean()
-      "unreported" -> unreported = readBoolean()
+      "required" -> if (!readNull()) required = readBoolean()
+      "placeholder" -> if (!readNull()) placeholder = readBoolean()
+      "unreported" -> if (!readNull()) unreported = readBoolean()
       else -> skipValue()
     }
   }
@@ -184,7 +184,7 @@ private class Summary {
     when (field) {
       "title" -> title = r.readString()
       "state" -> state = r.state()
-      "isDraft" -> draft = r.readBoolean()
+      "isDraft" -> if (!r.readNull()) draft = r.readBoolean()
       "headBranch" -> head = r.id()
       "baseBranch" -> base = r.id()
       "updatedAt" -> updated = r.readTimestamp()
@@ -242,28 +242,28 @@ private fun JsonReader.entry(env: EnvironmentId, target: PullRequestRef? = null,
       "projectTitle" -> projectTitle = readString()
       "provider" -> provider = id()
       "url" -> url = id()
-      "viewer" -> viewer = id()
+      "viewer" -> if (!readNull()) viewer = id()
       "author" -> author = if (readNull()) null else actor()
       "viewerReviewRequested" -> requested = readBoolean()
       "createdAt" -> created = readTimestamp()
       "additions" -> additions = readIndex()
       "deletions" -> deletions = readIndex()
       "mergeability" -> mergeability = readString()
-      "rebaseRequired" -> rebase = readBoolean()
+      "rebaseRequired" -> if (!readNull()) rebase = readBoolean()
       "labels" -> labels = items(256) { label() }
-      "visibility" -> visibility = readString()
-      "observedAt" -> if (details != null) details.observedAt = observation() else skipValue()
+      "visibility" -> if (!readNull()) visibility = readString()
+      "observedAt" -> if (details == null) skipValue() else if (!readNull()) details.observedAt = observation()
       "body" -> if (details != null) details.body = readString() else skipValue()
       "headSha" -> if (details != null) details.headSha = optionalId() else skipValue()
       "changedFiles" -> if (details != null) details.changedFiles = readIndex() else skipValue()
       "checks" -> if (details != null) details.checks = items(2048) { check() } else skipValue()
-      "workflowApprovalsRequired" -> if (details != null) details.approvals = readIndex() else skipValue()
-      "unresolvedThreadsBlockMerge" -> if (details != null) details.blocks = readBoolean() else skipValue()
+      "workflowApprovalsRequired" -> if (details == null) skipValue() else if (!readNull()) details.approvals = readIndex()
+      "unresolvedThreadsBlockMerge" -> if (details == null) skipValue() else if (!readNull()) details.blocks = readBoolean()
       "reviewers" -> if (details != null) details.reviewers = items(512) { actor() } else skipValue()
       "workspaceRoot" -> if (details != null) details.workspaceRoot = id() else skipValue()
       "headRepositoryNameWithOwner" -> if (details != null) details.headRepository = optionalId() else skipValue()
-      "autoMergeEnabled" -> if (details != null) details.controls.autoMerge = readBoolean() else skipValue()
-      "mergeCapabilities" -> if (details != null) details.controls.mergeCapabilities(this) else skipValue()
+      "autoMergeEnabled" -> if (details == null) skipValue() else if (!readNull()) details.controls.autoMerge = readBoolean()
+      "mergeCapabilities" -> if (details == null) skipValue() else if (!readNull()) details.controls.mergeCapabilities(this)
       "viewerPermissions" -> if (details != null) details.viewer = reviewAccess(details.controls) else skipValue()
       "capabilities" -> if (details != null) {
         var comment = false
@@ -314,7 +314,7 @@ private fun JsonReader.comment(thread: Boolean): PullRequestComment {
       "path" -> path = readStringOrNull()
       "reviewUrl" -> reviewUrl = readStringOrNull()
       "reviewState" -> reviewState = readStringOrNull()?.trim()?.uppercase()?.replace('-', '_')
-      "approvalConfirmed" -> confirmed = readBoolean()
+      "approvalConfirmed" -> if (!readNull()) confirmed = readBoolean()
       else -> skipValue()
     }
   }
@@ -343,10 +343,10 @@ private fun JsonReader.conversation(): PullRequestReviewThread {
         else -> fail("unknown diff side")
       }
       "isResolved" -> resolved = readBoolean()
-      "canResolve" -> canResolve = readBoolean()
+      "canResolve" -> if (!readNull()) canResolve = readBoolean()
       "isOutdated" -> outdated = readBoolean()
       "comments" -> comments = items(2048) { comment(true) }
-      "commentCount" -> count = readIndex()
+      "commentCount" -> if (!readNull()) count = readIndex()
       "nextCommentsCursor" -> next = optionalId()
       else -> skipValue()
     }
@@ -366,7 +366,7 @@ private fun JsonReader.linked(env: EnvironmentId): LinkedThread {
       "projectId" -> project = ProjectId(id())
       "title" -> title = readString()
       "archivedAt" -> archived = readTimestamp()
-      "settled" -> settled = readBoolean()
+      "settled" -> if (!readNull()) settled = readBoolean()
       else -> skipValue()
     }
   }
@@ -450,10 +450,10 @@ object PullRequestCodec {
     var observedAt: Double? = null
     fields {
       when (it) {
-        "observedAt" -> observedAt = observation()
+        "observedAt" -> if (!readNull()) observedAt = observation()
         "state" -> status = state()
         "checks" -> checks = items(2048) { check() }
-        "workflowApprovalsRequired" -> approvals = readIndex()
+        "workflowApprovalsRequired" -> if (!readNull()) approvals = readIndex()
         else -> skipValue()
       }
     }
@@ -475,8 +475,8 @@ object PullRequestCodec {
         "commentCount" -> count = readIndex()
         "commentsTruncated" -> truncated = readBoolean()
         "reviewThreads" -> review = items(2048) { conversation() }
-        "overviewThreads" -> overview = items(2048) { conversation() }
-        "reviewThreadsTruncated" -> reviewsTruncated = readBoolean()
+        "overviewThreads" -> if (!readNull()) overview = items(2048) { conversation() }
+        "reviewThreadsTruncated" -> if (!readNull()) reviewsTruncated = readBoolean()
         "currentApprovers" -> approvers = items(512) { actor() }
         "commits" -> {
           var latest = Timestamp.None

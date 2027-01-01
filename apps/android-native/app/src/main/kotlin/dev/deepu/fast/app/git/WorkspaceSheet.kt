@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.git
 
+import dev.deepu.fast.app.settings.PushedPage
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -38,7 +40,7 @@ internal fun WorkspaceSheet(store: GitStore, visible: Boolean, dismiss: () -> Un
   val active = app?.activeThread?.collectAsStateWithLifecycle()?.value
   val ref = remember(store, visible) { active }
   if (app == null || ref == null || active != ref || !visible) {
-    FastSheet(visible, dismiss) { overview(false, dismiss) }
+    if (visible) PushedPage(dismiss) { overview(false, dismiss) }
     return
   }
   val core = app.core
@@ -56,7 +58,7 @@ internal fun WorkspaceSheet(store: GitStore, visible: Boolean, dismiss: () -> Un
   val close = if (page == GitPage.Menu) dismiss else back
   BackHandler(onBack = close)
   when (page) {
-    GitPage.Menu -> WorkspaceToolSheet(true, dismiss, terminal = false) {
+    GitPage.Menu -> FastSheet(true, dismiss) {
       val counts by produceState<Pair<Int, Int>?>(null, workspace, identity, state.status) {
         value = null
         val tools = context.tools ?: return@produceState
@@ -69,7 +71,7 @@ internal fun WorkspaceSheet(store: GitStore, visible: Boolean, dismiss: () -> Un
       }
       GitMenu(state.status, links?.size, state.canWrite, workspace != null, thread != null, dismiss, counts) { page = it }
     }
-    GitPage.Overview, GitPage.Commit -> FastSheet(true, back) { overview(page == GitPage.Commit, back) }
+    GitPage.Overview, GitPage.Commit -> PushedPage(back) { overview(page == GitPage.Commit, back) }
     else -> Box(Modifier.fillMaxSize().background(Fast.colors.screen).modalBarrier()) {
       when {
         page == GitPage.Changes && workspace != null -> ChangesScreen(core, workspace, ChangeScope.Uncommitted, back, dismiss)
@@ -124,8 +126,8 @@ internal fun GitMenu(status: GitStatus?, linked: Int?, writable: Boolean, change
 ) {
   val subtitle = status?.let { listOfNotNull(it.changedFiles?.let { n -> "$n changed" },
     if (it.behind > 0) GitWords.behind(it.behind) else null, if (it.ahead > 0) GitWords.ahead(it.ahead) else null).joinToString(" · ") }
+  ToolHeader(status?.branch ?: "Git", subtitle, null, inset = false) { ToolButton(Glyphs.Close, GitWords.close, close) }
   Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
-    ToolHeader(status?.branch ?: "Git", subtitle, null, inset = false) { ToolButton(Glyphs.Close, GitWords.close, close) }
     Spacer(Modifier.height(18.dp))
     if (linked != null) MenuRow("Pull requests", Glyphs.PullRequest, linked.toString()) { go(GitPage.Pulls) }
     if (writable && status?.dirty == true && status.branch != null) MenuRow("Commit", commitIcon) { go(GitPage.Commit) }

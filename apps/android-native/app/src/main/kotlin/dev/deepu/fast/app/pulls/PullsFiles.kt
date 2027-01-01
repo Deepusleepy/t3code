@@ -1,7 +1,7 @@
 package dev.deepu.fast.app.pulls
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.review.ChangeCounts
-import dev.deepu.fast.app.changes.HunkHeader
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import androidx.compose.foundation.background
@@ -206,15 +206,13 @@ internal val InlineAnchor.label get() = "$path · $side line $line"
 @Composable
 private fun InlineEditor(anchor: InlineAnchor, previous: String?, enabled: Boolean, close: () -> Unit, save: (String?) -> Unit) {
   var body by remember(anchor) { mutableStateOf(previous.orEmpty()) }
-  FastSheet(true, close) {
+  DetailSheet(if (previous == null) "Add inline comment" else "Edit inline comment", close) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Heading(if (previous == null) "Add inline comment" else "Edit inline comment")
       Txt(anchor.label, Fast.type.footnoteMono, Fast.colors.foregroundMuted)
       PullTextField("Inline comment", body, { if (it.length <= 65536) body = it }, enabled)
       SheetButton("Save draft", { save(body); close() }, enabled = enabled && body.isNotBlank())
       if (previous != null) SheetButton("Remove draft", { save(null); close() }, ButtonTone.Danger, enabled)
-      SheetButton("Cancel", close, ButtonTone.Secondary)
     }
   }
 }

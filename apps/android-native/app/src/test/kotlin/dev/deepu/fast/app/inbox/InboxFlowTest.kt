@@ -537,6 +537,8 @@ class InboxFlowTest {
       compose.onNodeWithText("Review 12").assertDoesNotExist()
       compose.onNodeWithText("Review 13").performClick()
       app.waitFor("Changes 13")
+      back()
+      app.waitFor("Review 13")
       tap("PRs")
       app.waitFor("garden/mobile #12")
       compose.onNodeWithContentDescription("Message").assertTextContains("Please cover this case")
@@ -636,7 +638,7 @@ class InboxFlowTest {
     tap("Search chats")
     compose.onNode(hasSetTextAction()).performTextInput("scróll fix")
     app.waitFor("Fix scroll jump")
-    compose.onNodeWithContentDescription("Inbox").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Inbox").assertDoesNotExist()
     compose.onNodeWithText("Fix scroll jump").performClick()
     app.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
     tap("Back")

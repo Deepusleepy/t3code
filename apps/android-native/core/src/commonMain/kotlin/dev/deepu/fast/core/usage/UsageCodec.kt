@@ -10,18 +10,21 @@ import dev.deepu.fast.core.wire.readMembers
 object UsageCodec {
   fun limits(text: String): ProviderLimits = decode(text) { limits() }
 
-  fun accounts(text: String): List<UsageAccount> = decode(text) {
+  fun accounts(text: String): List<UsageAccount> = quotas(text).accounts
+
+  fun quotas(text: String): UsageSnapshot = decode(text) {
+    val metadata = mutableListOf<UsageLimitSource>()
     var providers: List<UsageAccount>? = null
     var sources = emptyList<UsageAccount>()
     fields {
       when (it) {
         "providers" -> providers = rows { account(unprobed) }
         "accounts" -> providers = rows { account(fromReport = true) }
-        "usageLimitSources" -> if (!readNull()) sources = rows { sourceAccounts() }.flatten()
+        "usageLimitSources" -> if (!readNull()) sources = rows { sourceAccounts(metadata) }.flatten()
         else -> skipValue()
       }
     }
-    (providers ?: fail("missing providers")) + sources
+    UsageSnapshot((providers ?: fail("missing providers")) + sources, sources = metadata)
   }
 
   fun summary(text: String, previous: UsageSummary? = null): UsageSummary = decode(text) {
@@ -187,6 +190,7 @@ private fun JsonReader.limits(): ProviderLimits {
   var needsAccess = false
   var denied = false
   var reason: String? = null
+  var message: String? = null
   var fingerprint: String? = null
   fields {
     when (it) {
@@ -197,15 +201,21 @@ private fun JsonReader.limits(): ProviderLimits {
       "credentialFingerprint" -> if (!readNull()) fingerprint = name()
       "needsUsageAccess" -> if (!readNull()) needsAccess = readBoolean()
       "usageAccessDenied" -> if (!readNull()) denied = readBoolean()
-      "unavailable" -> if (!readNull()) fields { field -> if (field == "reason") reason = name() else skipValue() }
+      "unavailable" -> if (!readNull()) fields { field ->
+        when (field) {
+          "reason" -> reason = name()
+          "message" -> message = readStringOrNull()
+          else -> skipValue()
+        }
+      }
       else -> skipValue()
     }
   }
   if (!checked.isPresent) fail("invalid quota timestamp")
   if (denied || needsAccess || reason == "unsupported") {
-    return ProviderLimits(checked, emptyList(), needsUsageAccess = needsAccess, usageAccessDenied = denied, unavailable = reason)
+    return ProviderLimits(checked, emptyList(), needsUsageAccess = needsAccess, usageAccessDenied = denied, unavailable = reason, message = message)
   }
-  return ProviderLimits(checked, windows ?: fail("missing windows"), credits, cap, unavailable = reason, credentialFingerprint = fingerprint)
+  return ProviderLimits(checked, windows ?: fail("missing windows"), credits, cap, unavailable = reason, credentialFingerprint = fingerprint, message = message)
 }
 
 private val unprobed = ProviderLimits(Timestamp.None, emptyList())
@@ -219,10 +229,18 @@ private fun JsonReader.account(defaultLimits: ProviderLimits? = null, fromReport
   var workspace: String? = null
   var plan: String? = null
   var limits = defaultLimits
+  var instance: String? = null
+  var sourceLabel: String? = null
+  var models = emptyList<String>()
   fields {
     when (it) {
       "id" -> id = name()
-      "instanceId" -> if (fromReport) skipValue() else id = name()
+      "instanceId" -> if (!readNull()) {
+        val value = name()
+        if (fromReport) instance = value else id = value
+      }
+      "sourceLabel" -> sourceLabel = readStringOrNull()
+      "models" -> if (defaultLimits != null) skipValue() else if (!readNull()) models = names()
       "driver" -> driver = name()
       "enabled" -> enabled = readBoolean()
       "displayName", "label" -> display = readStringOrNull()
@@ -242,10 +260,13 @@ private fun JsonReader.account(defaultLimits: ProviderLimits? = null, fromReport
     }
   }
   if (!enabled || id.isEmpty() || driver.isEmpty()) return null
-  return UsageAccount(id, driver, limits ?: return null, display, email, workspace, plan, fromReport = fromReport)
+  return UsageAccount(id, driver, limits ?: return null, display, email, workspace, plan, fromReport = fromReport, providerInstanceId = instance, sourceLabel = sourceLabel, models = models)
 }
 
-private fun JsonReader.sourceAccounts(): List<UsageAccount> {
+private fun JsonReader.sourceAccounts(metadata: MutableList<UsageLimitSource>): List<UsageAccount> {
+  var sourceLabel: String? = null
+  var error: String? = null
+  var unread = emptyList<String>()
   var id = ""
   var checked = Timestamp.None
   var accounts = emptyList<UsageAccount>()
@@ -254,28 +275,34 @@ private fun JsonReader.sourceAccounts(): List<UsageAccount> {
     when (it) {
       "id" -> id = name()
       "checkedAt" -> checked = readTimestamp()
+      "label" -> sourceLabel = readStringOrNull()
+      "error" -> error = readStringOrNull()
+      "unreadProviders" -> if (!readNull()) unread = names()
       "accounts" -> accounts = rows { account() }
       "quotaAccounts" -> if (!readNull()) quotas = rows {
         var key = ""
+        var instance: String? = null
         var label = ""
         var windows = emptyList<QuotaWindow>()
         fields { field ->
           when (field) {
             "id" -> key = name()
+            "providerInstanceId" -> if (!readNull()) instance = name()
             "label" -> label = name()
             "windows" -> windows = rows { window() }
             else -> skipValue()
           }
         }
         if (key.isEmpty() || label.isEmpty()) fail("invalid quota account")
-        UsageAccount(key, "http", ProviderLimits(Timestamp.None, windows), label)
+        UsageAccount(key, "http", ProviderLimits(Timestamp.None, windows), label, providerInstanceId = instance)
       }
       else -> skipValue()
     }
   }
   if (id.isEmpty() || !checked.isPresent) fail("invalid quota source")
-  return accounts.map { it.copy(sourceId = id) } +
-    quotas.map { it.copy(sourceId = id, limits = it.limits.copy(checkedAt = checked)) }
+  metadata += UsageLimitSource(id, sourceLabel, error, unread)
+  return accounts.map { it.copy(sourceId = id, sourceLabel = sourceLabel) } +
+    quotas.map { it.copy(sourceId = id, sourceLabel = sourceLabel, limits = it.limits.copy(checkedAt = checked)) }
 }
 
 private object Tokens : KeyTable("usage tokens") {
@@ -375,6 +402,7 @@ private fun JsonReader.source(): UsageSource {
   var status = ""
   var sessions = 0L
   var refreshing = false
+  var message: String? = null
   fields {
     when (it) {
       "fingerprint" -> fields { field ->
@@ -389,6 +417,7 @@ private fun JsonReader.source(): UsageSource {
       }
       "status" -> status = name()
       "distinctSessions" -> sessions = readCount()
+      "message" -> message = readStringOrNull()
       "refreshing" -> if (!readNull()) refreshing = readBoolean()
       else -> skipValue()
     }
@@ -398,7 +427,7 @@ private fun JsonReader.source(): UsageSource {
     "ok", "missing", "partial", "failed" -> Unit
     else -> fail("unknown usage source")
   }
-  return UsageSource(provider, host, path, volume ?: fail("missing volume"), physical, status, sessions, refreshing)
+  return UsageSource(provider, host, path, volume ?: fail("missing volume"), physical, status, sessions, refreshing, message)
 }
 
 private fun JsonReader.accessRequest(): UsageAccessRequest {

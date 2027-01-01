@@ -412,16 +412,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
     val hosts = sql.queryWhole("$REGISTRATION_COLUMNS, facts, config_cache", "$LONG_IN_REGISTRATION, facts, config_cache", "registrations ORDER BY added_at, env") { Triple(registration(it), it.text(10), it.text(11)) }
-    val retained = if (hosts.none { it.first.connectOnly }) hosts else sql.transaction {
-      hosts.filterNot { (registration) ->
-        if (registration.connectOnly) {
-          exec("INSERT OR IGNORE INTO meta(key, value) VALUES (?, 0)", resumeKey(registration.owner.env, registration.credential.key))
-          parkConnect(registration, emptyList())
-        }
-        registration.connectOnly
-      }
+    val registrations = hosts.map { it.first }
+    for (host in registrations) {
+      if (!host.connectOnly) continue
+      val key = resumeKey(host.owner.env, host.credential.key)
+      if (key !in meta) sql.exec("INSERT OR IGNORE INTO meta(key, value) VALUES (?, 0)", key)
     }
-    val registrations = retained.map { it.first }
     registered.store(registrations)
     val operations = sql.queryWhole(OPERATION_COLUMNS, LONG_IN_OPERATION, "outbox WHERE typeof(env) = 'text' ORDER BY seq", row = ::operation).groupBy { it.env }
     return UserStartup(
@@ -430,8 +426,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       registrations = registrations,
       staged = sql.stagedRefs(),
       operations = registrations.associate { it.owner.env to operations[it.owner.env].orEmpty() },
-      facts = retained.mapNotNull { (host, facts) -> facts?.let { host.owner.env to it } }.toMap(),
-      configCaches = retained.mapNotNull { (host, _, cache) -> cache?.let { host.owner.env to it } }.toMap(),
+      facts = hosts.mapNotNull { (host, facts) -> facts?.let { host.owner.env to it } }.toMap(),
+      configCaches = hosts.mapNotNull { (host, _, cache) -> cache?.let { host.owner.env to it } }.toMap(),
       launchDrafts = sql.launchDrafts(),
       launchLast = sql.queryOne("SELECT env, project, scratch, instance, model, options FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4), it.text(5)) },
       threadActions = sql.queryWhole("action", "action", "kept_actions ORDER BY seq") { Blob.adopt(it.getBlob(0)) },
@@ -600,6 +596,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     changingRegistrations {
       transaction {
         val previous = registrationOf(env)
+        if (previous?.connectOnly == true && previous.credential == credential) return@transaction previous
         val gen = allocateGen()
         if (credential.key.startsWith("connect.")) {
           check(previous == null)

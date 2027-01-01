@@ -16,7 +16,15 @@ import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.*
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntime
+import dev.deepu.fast.core.persist.SnapshotKind
+import dev.deepu.fast.core.usage.status
+import dev.deepu.fast.core.usage.UsageStatus
+import dev.deepu.fast.core.usage.UsageCache
+import dev.deepu.fast.core.usage.UsageProgress
+import dev.deepu.fast.core.usage.cachedUsage
 import dev.deepu.fast.core.usage.UsageCodec
+import kotlin.time.TimeSource
+import kotlin.time.Duration.Companion.seconds
 import dev.deepu.fast.core.usage.UsageRange
 import dev.deepu.fast.core.usage.UsageSnapshot
 import dev.deepu.fast.core.usage.UsageSummary
@@ -27,36 +35,76 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal class UsageRead(val identity: SessionIdentity, val range: UsageRange, val snapshot: UsageSnapshot) {
+  private val loaded = TimeSource.Monotonic.markNow()
+  val fresh get() = loaded.elapsedNow() < 30.seconds && snapshot.status() == UsageStatus.Online
+}
+
 internal class ConfigReads {
   private class Read(val session: SessionPort, val readers: MutableStateFlow<List<() -> Boolean>>, val reply: Deferred<ToolResult<DemandConfig>>)
 
   private val lock = Mutex()
   private var pending: Read? = null
+  private var cached: ToolResult.Ok<DemandConfig>? = null
+  private var digest: String? = null
+  private var limitsSession: SessionIdentity? = null
+  private var limits = mutableMapOf<Pair<String, String>, List<RuntimeLimit>>()
+
+  suspend fun limits(identity: SessionIdentity, query: ModeLimitsQuery, fetch: suspend () -> ToolResult<List<RuntimeLimit>>): ToolResult<List<RuntimeLimit>> {
+    val key = query.instanceId to query.cwd
+    val current = lock.withLock {
+      if (limitsSession !== identity) {
+        limitsSession = identity
+        limits = mutableMapOf()
+      }
+      limits[key]?.let { return ToolResult.Ok(it, identity) }
+      limits
+    }
+    return fetch().also { result ->
+      if (result is ToolResult.Ok) lock.withLock {
+        if (current === limits) {
+          if (limits.size >= 64) limits.remove(limits.keys.first())
+          limits[key] = result.value
+        }
+      }
+    }
+  }
 
   suspend fun invalidate() = lock.withLock {
+    cached = null
+    limits = mutableMapOf()
     pending?.reply?.cancel()
     pending = null
   }
 
   suspend fun read(
     session: SessionPort,
+    identity: SessionIdentity,
+    configDigest: String?,
     scope: CoroutineScope,
     allowed: () -> Boolean,
     fetch: suspend (() -> Boolean) -> ToolResult<DemandConfig>,
   ): ToolResult<DemandConfig> {
     val read = lock.withLock {
-      val held = pending?.takeIf { it.session === session && it.reply.isActive }
+      cached?.let { if (it.session === identity && digest == configDigest) return it }
+      val held = pending?.takeIf { it.session === session && digest == configDigest && it.reply.isActive }
       if (held != null) {
         held.readers.value += allowed
         held
       } else {
+        digest = configDigest
+        cached = null
         val readers = MutableStateFlow(listOf(allowed))
         val reply = scope.async { fetch { readers.value.any { it() } } }
         Read(session, readers, reply).also { pending = it }
       }
     }
     return try {
-      read.reply.await()
+      read.reply.await().also { result ->
+        if (result is ToolResult.Ok) lock.withLock {
+          if (pending === read && allowed()) cached = result
+        }
+      }
     } finally {
       withContext(NonCancellable) {
         lock.withLock {
@@ -218,27 +266,61 @@ class HostTools internal constructor(
   val canReadTerminal get() = valid() && host?.engine?.permissions?.allows("terminal:read") == true
 
   suspend fun usage(range: UsageRange, previous: UsageSummary?): ToolResult<UsageSnapshot> = bound(READ) { lane, live, allowed ->
-    val config = lane.callOn(live, PlainRpcs.getConfig.raw(), Unit, allowed)
-    config.resolve { raw ->
-      val accounts = UsageCodec.accounts(raw)
-      val prior = previous?.takeIf { it.range == range && !it.filtered }
-      val payload = buildMap {
-        put("sinceDay", range.sinceDay)
-        put("untilDay", range.untilDay)
-        put("timeZone", range.timeZone)
-        put("resolution", "day")
-        prior?.revision?.let { put("ifRevision", it) }
+    val owner = checkNotNull(host)
+    val engine = checkNotNull(owner.engine)
+    val identity = checkNotNull(identity)
+    val progress = currentCoroutineContext()[UsageProgress]
+    val held = owner.usage.value?.takeIf { it.identity === identity && it.range == range }
+    if (progress?.refresh == false && held?.fresh == true) return@bound ToolResult.Ok(held.snapshot, identity)
+    val cached = held?.snapshot ?: if (previous == null && progress != null) engine.cachedUsage(range) else null
+    if (!allowed()) return@bound ToolResult.Stale
+    if (cached != null) progress?.send(cached, true)
+    val prior = (previous ?: cached?.summary)?.takeIf { it.range == range && !it.filtered }
+    coroutineScope {
+      val history = async {
+        try {
+          val payload = buildMap {
+            put("sinceDay", range.sinceDay)
+            put("untilDay", range.untilDay)
+            put("timeZone", range.timeZone)
+            put("resolution", "day")
+            prior?.revision?.let { put("ifRevision", it) }
+          }
+          val rpc = Rpc<String, String>("server.getUsageSummary", { json, out -> out.append(json) }, JsonReader::readRaw)
+          lane.callOn(live, rpc.raw(), JsonWriter.encodeStringMap(payload), allowed).result { UsageCodec.summary(it, prior) }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          ToolResult.Malformed
+        }
       }
-      val rpc = Rpc<String, String>("server.getUsageSummary", { json, out -> out.append(json) }, JsonReader::readRaw)
-      val reply = lane.callOn(live, rpc.raw(), JsonWriter.encodeStringMap(payload), allowed)
-      if (reply is Outcome.Refused && reply.tag == "Unsupported") ToolResult.Ok(UsageSnapshot(accounts), checkNotNull(identity))
-      else reply.result { UsageSnapshot(accounts, UsageCodec.summary(it, prior)) }
+      val config = lane.callOn(live, PlainRpcs.getConfig.raw(), Unit, allowed).result(UsageCodec::quotas)
+      if (config !is ToolResult.Ok) {
+        history.cancel()
+        if (config is ToolResult.Denied) {
+          owner.usage.value = null
+          engine.cache.save(engine.owner, SnapshotKind.Usage, null)
+        }
+        return@coroutineScope config
+      }
+      val limits = config.value
+      if (allowed()) progress?.send(limits.copy(summary = prior), false)
+      val snapshot = when (val result = history.await()) {
+        is ToolResult.Ok -> limits.copy(summary = result.value)
+        ToolResult.Unsupported -> limits
+        ToolResult.Denied -> limits.copy(historyFailed = true)
+        else -> limits.copy(summary = prior, historyFailed = true)
+      }
+      if (!allowed()) return@coroutineScope ToolResult.Stale
+      owner.usage.value = UsageRead(identity, range, snapshot)
+      engine.cache.save(engine.owner, SnapshotKind.Usage, UsageCache.encode(snapshot))
+      ToolResult.Ok(snapshot, identity)
     }
   }
 
   suspend fun config(): ToolResult<DemandConfig> = bound(READ) { lane, live, allowed ->
     val owner = checkNotNull(host)
-    owner.configReads.read(live, scope + decode, allowed) { needed ->
+    val result = owner.configReads.read(live, checkNotNull(identity), owner.configMemory.held()?.cache?.digest, scope + decode, allowed) { needed ->
       val before = owner.favoriteReceipt.value
       try {
         lane.callOn(live, PlainRpcs.getConfig.raw(), Unit, needed).result { text ->
@@ -246,8 +328,7 @@ class HostTools internal constructor(
           val receipt = FavoriteReceipt(checkNotNull(identity), config.facts.favorites)
           if (!needed() || !owner.favoriteReceipt.compareAndSet(before, receipt)) return@read ToolResult.Stale
           publishFavorites(owner)
-          val projects = facts.value[environment]?.takeIf { it.confirmedSession === identity }?.projects.orEmpty()
-          config.copy(facts = config.facts.copy(projects = projects))
+          config
         }
       } catch (_: WireFault) {
         ToolResult.Malformed
@@ -255,11 +336,20 @@ class HostTools internal constructor(
         ToolResult.Malformed
       }
     }
+    if (result !is ToolResult.Ok) return@bound result
+    val projects = facts.value[environment]?.takeIf { it.confirmedSession === identity }?.projects.orEmpty()
+    val config = result.value
+    if (config.facts.projects === projects) result else result.copy(value = config.copy(facts = config.facts.copy(projects = projects)))
   }
 
   suspend fun runtimeLimits(instanceId: String, cwd: String): ToolResult<List<RuntimeLimit>> =
-    read(PlainRpcs.modeLimits, ModeLimitsQuery(instanceId, cwd), latest = restrictions) { reply ->
-      reply.limits.map { RuntimeLimit(runtimeMode(it.mode), it.reason) }
+    bound(READ, latest = restrictions) { lane, live, allowed ->
+      val query = ModeLimitsQuery(instanceId, cwd)
+      checkNotNull(host).configReads.limits(checkNotNull(identity), query) {
+        lane.callOn(live, PlainRpcs.modeLimits.raw(), query, allowed).result { raw ->
+          PlainRpcs.modeLimits.read(JsonReader(raw)).limits.map { RuntimeLimit(runtimeMode(it.mode), it.reason) }
+        }
+      }
     }
 
   private fun publishFavorites(owner: Host) {

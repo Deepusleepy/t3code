@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.newthread
 
-import dev.deepu.fast.app.picker.LocalPickerLayer
-import androidx.compose.ui.layout.onSizeChanged
+import dev.deepu.fast.app.ui.ComposerRow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -25,10 +24,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
@@ -38,7 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import dev.deepu.fast.app.design.*
 import dev.deepu.fast.app.glass.*
-import dev.deepu.fast.app.picker.ModelMark
+import dev.deepu.fast.app.picker.ModelPill
 import dev.deepu.fast.app.picker.UsageModes
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.theme.Fast
@@ -61,46 +56,50 @@ internal fun FullDraft(
 ) {
   Box(Modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.safeDrawing)) {
     val source = rememberGlassBackdrop()
-    var composerPixels by remember { mutableIntStateOf(0) }
-    val composerHeight = with(LocalDensity.current) { composerPixels.toDp() }
-    Backdrop(source, background = Fast.colors.screen) {
-      BoxWithConstraints(Modifier.fillMaxSize().padding(top = FastGeometry.threadHeader, bottom = composerHeight).clipToBounds()) {
-        val size = (maxWidth.value * .061f).coerceIn(21f, 24f)
-        val style = FastDesign.threadTitle.copy(fontSize = size.sp, lineHeight = (size * 1.3f).sp,
-          fontWeight = FontWeight.Medium, letterSpacing = (-.03f).em, textAlign = TextAlign.Center)
-        val colors = Fast.colors
-        val rule = colors.foregroundTertiary
-        if (maxHeight >= 130.dp) Column(Modifier.align(Alignment.Center).offset(y = -((maxHeight - 130.dp) * .165f))
-          .padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-          Txt("What should we build", style, colors.foreground)
-          Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt("in ", style, colors.foreground)
-            Box(Modifier.weight(1f, fill = false).heightIn(min = 44.dp).clip(PanelShape(8.dp))
-              .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Project) }
-              .semantics { contentDescription = "Choose project" }, contentAlignment = Alignment.Center) {
-              Txt(project ?: "Choose project", style.copy(fontWeight = FontWeight.Medium, letterSpacing = (-.035f).em),
-                colors.foreground, Modifier.drawBehind {
-                  val line = 1.dp.roundToPx().toFloat()
-                  val y = this.size.height + 1.dp.roundToPx()
-                  drawLine(rule, Offset(0f, y), Offset(this.size.width, y), line)
-                }, maxLines = 1)
+    Column(Modifier.fillMaxSize().padding(top = FastGeometry.threadHeader)) {
+      Backdrop(source, modifier = Modifier.weight(1f), background = Fast.colors.screen) {
+        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+          val size = (maxWidth.value * .061f).coerceIn(21f, 24f)
+          val style = FastDesign.threadTitle.copy(fontSize = size.sp, lineHeight = (size * 1.3f).sp,
+            fontWeight = FontWeight.Medium, letterSpacing = (-.03f).em, textAlign = TextAlign.Center)
+          val colors = Fast.colors
+          val rule = colors.foregroundTertiary
+          if (maxHeight >= 130.dp) Column(Modifier.align(Alignment.Center).offset(y = -((maxHeight - 130.dp) * .165f))
+            .padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Txt("What should we build", style, colors.foreground)
+            Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+              Txt("in ", style, colors.foreground)
+              Box(Modifier.weight(1f, fill = false).heightIn(min = 44.dp).clip(PanelShape(8.dp))
+                .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Project) }
+                .semantics { contentDescription = "Choose project" }, contentAlignment = Alignment.Center) {
+                Txt(project ?: "Choose project", style.copy(fontWeight = FontWeight.Medium, letterSpacing = (-.035f).em),
+                  colors.foreground, Modifier.drawBehind {
+                    val line = 1.dp.roundToPx().toFloat()
+                    val y = this.size.height + 1.dp.roundToPx()
+                    drawLine(rule, Offset(0f, y), Offset(this.size.width, y), line)
+                  }, maxLines = 1)
+              }
+              Txt("?", style, colors.foreground)
             }
-            Txt("?", style, colors.foreground)
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).semantics { contentDescription = "Choose computer" }
+              .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Computer) }.padding(horizontal = 6.dp),
+              Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+              Icon(computerIcon(computer.orEmpty()), colors.foregroundMuted, 17.dp)
+              Txt(computer?.let { "on $it" } ?: "Choose computer", Fast.type.body.copy(fontSize = 16.sp),
+                colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
+              Icon(Glyphs.ChevronRight, colors.foregroundMuted, 16.dp)
+            }
+          } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Selector(FolderIcon, project ?: "Choose project", enabled) { open(DraftPanel.Project) }
+            Selector(computerIcon(computer.orEmpty()), computer ?: "Choose computer", enabled) { open(DraftPanel.Computer) }
           }
-          Spacer(Modifier.height(6.dp))
-          Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).semantics { contentDescription = "Choose computer" }
-            .fastClickable(FastPressFeedback.Row, enabled) { open(DraftPanel.Computer) }.padding(horizontal = 6.dp),
-            Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-            Icon(computerIcon(computer.orEmpty()), colors.foregroundMuted, 17.dp)
-            Txt(computer?.let { "on $it" } ?: "Choose computer", Fast.type.body.copy(fontSize = 16.sp),
-              colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
-            Icon(Glyphs.ChevronRight, colors.foregroundMuted, 16.dp)
-          }
-        } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-          Selector(FolderIcon, project ?: "Choose project", enabled) { open(DraftPanel.Project) }
-          Selector(computerIcon(computer.orEmpty()), computer ?: "Choose computer", enabled) { open(DraftPanel.Computer) }
         }
+      }
+      CompositionLocalProvider(LocalGlassBackdrop provides source) {
+        Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = Fast.size.readableMaxWidth)
+          .fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp)) { composer() }
       }
     }
     CompositionLocalProvider(LocalGlassBackdrop provides source) {
@@ -109,10 +108,6 @@ internal fun FullDraft(
           ToolbarButton(FolderIcon, "Browse project files", { open(DraftPanel.Files) }, enabled)
           ToolbarButton(BranchIcon, "Git controls", { open(DraftPanel.Git) }, enabled)
         }
-      }
-      Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPixels = it.height }
-        .widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp)) {
-        composer()
       }
     }
   }
@@ -165,11 +160,7 @@ internal fun QuickComposeSheet(
   LaunchedEffect(visible, mounted) {
     if (!visible && !mounted) (exit ?: onBack)()
   }
-  val viewport = LocalWindowInfo.current.containerSize.toSize()
-  val soften = if (Fast.colors.isDark) Modifier else Modifier.drawBehind {
-    drawRect(Color.Black.copy(alpha = .35f), Offset(-viewport.width, -viewport.height), viewport * 2f, blendMode = BlendMode.DstOut)
-  }
-  FastSheet(visible, dismiss, soften) {
+  FastSheet(visible, dismiss) {
     DisposableEffect(Unit) {
       mounted = true
       onDispose { mounted = false }
@@ -220,26 +211,27 @@ internal fun DraftCapsule(
   field: TextFieldState, focus: FocusRequester, enabled: Boolean, full: Boolean,
   driver: String, modes: UsageModes, modelLabel: String, onModel: () -> Unit, onPlus: () -> Unit,
   dictate: (() -> Unit)?, action: String?, canSend: Boolean, send: () -> Unit,
+  hasAttachments: Boolean = false, modelName: String = modelLabel,
 ) {
   val colors = Fast.colors
   val shape = RoundedCornerShape(FastGeometry.composerRadius)
-  val picker = LocalPickerLayer.current
-  Row(Modifier.fillMaxWidth().heightIn(min = FastGeometry.composerHeight).onSizeChanged { picker?.composerHeight = it.height }
+  ComposerRow(field, hasAttachments, Modifier.fillMaxWidth().heightIn(min = FastGeometry.composerHeight)
     .then(if (full) Modifier.glassSurface(GlassStyle.Composer, FastGeometry.composerRadius, stretch = true)
       else Modifier.background(colors.choice, shape))
-    .clip(shape).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    .clip(shape).padding(4.dp)) { expanded, measured ->
     Box(Modifier.size(44.dp).clip(CircleShape).fastClickable(FastPressFeedback.Circle, enabled, onPlus)
       .semantics { contentDescription = "Add or change options" }, contentAlignment = Alignment.Center) {
       Icon(Glyphs.Plus, colors.foreground, 23.dp)
     }
     val style = Fast.type.body.copy(fontSize = 16.sp, lineHeight = 21.sp, color = colors.foreground)
     BasicTextField(
-      state = field, enabled = enabled, modifier = Modifier.weight(1f).focusRequester(focus).padding(horizontal = 3.dp, vertical = 6.dp),
+      state = field, enabled = enabled, modifier = Modifier.heightIn(min = 44.dp).focusRequester(focus).padding(vertical = 6.dp),
+      onTextLayout = { measured(it) },
       textStyle = style, cursorBrush = Fast.theme.cursorBrush,
       lineLimits = TextFieldLineLimits.MultiLine(1, if (full) Fast.size.composerMaxLines else 4),
       keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
       decorator = { inner ->
-        Box {
+        Box(contentAlignment = Alignment.CenterStart) {
           if (field.text.isEmpty()) Txt("Ask anything", style.copy(color = colors.glassMuted), colors.glassMuted, maxLines = 1)
           inner()
         }
@@ -248,9 +240,9 @@ internal fun DraftCapsule(
     Box(Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).clip(CircleShape)
       .fastClickable(FastPressFeedback.Circle, enabled, onModel).semantics { contentDescription = modes.label(modelLabel) },
       contentAlignment = Alignment.Center) {
-      if (driver.isEmpty()) Icon(Glyphs.Robot, colors.foreground, 20.dp) else ModelMark(driver, modes)
+      ModelPill(driver, modes, modelName, expanded)
     }
-    if (action != null || dictate != null) {
+    if (action == null && dictate == null) Spacer(Modifier.size(0.dp)) else {
       val sending = action != null
       Box(Modifier.size(44.dp).clip(CircleShape)
         .fastClickable(FastPressFeedback.Circle, if (sending) canSend else enabled, if (sending) send else checkNotNull(dictate))

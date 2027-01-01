@@ -30,9 +30,7 @@ import dev.deepu.fast.app.glass.PanelShape
 import dev.deepu.fast.app.glass.HeaderGuard
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.glass.glassSurface
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,13 +38,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
@@ -121,11 +117,9 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.ApprovalCardView
 import dev.deepu.fast.app.ui.AskingChildren
 import dev.deepu.fast.app.ui.AuthorLine
-import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ChildAnswerLine
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
-import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.MutableSetHolder
@@ -144,13 +138,10 @@ import dev.deepu.fast.app.ui.StopNote
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WaitingCardView
 import dev.deepu.fast.app.ui.Words
-import dev.deepu.fast.app.ui.appBarTop
 import dev.deepu.fast.app.ui.countComposition
-import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.opensThread
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.ui.tap
-import dev.deepu.fast.app.usage.UsageTab
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
@@ -259,8 +250,15 @@ fun ThreadScreen(
   val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
   val focusManager = LocalFocusManager.current
   var fork by remember(handle) { mutableStateOf<Pair<ForkPoint.Reply, String>?>(null) }
-  var showsUsage by rememberSaveable(route.id) { mutableStateOf(false) }
-  val usage = { focusManager.clearFocus(); showsUsage = true }
+  fun closeDetails() {
+    details = false
+    menu = null
+  }
+  val usage = {
+    closeDetails()
+    focusManager.clearFocus()
+    onPush { Route.Usage(it, route.ref.environmentId, returnToThread = true) }
+  }
   var showsRunning by remember(handle) { mutableStateOf(false) }
   var tool by remember(handle) { mutableStateOf<ThreadTool?>(null) }
   val scope = rememberCoroutineScope()
@@ -286,7 +284,7 @@ fun ThreadScreen(
         author = { author -> authorLine(core, route.ref.environmentId, author) },
         evidence = handle::evidence,
         onRead = { reading = it },
-        covered = { reading != null || details || showsUsage },
+        covered = { reading != null || details },
         thread = route.ref,
         insert = { words ->
           field.setTextAndPlaceCursorAtEnd(listOf(field.text.toString(), words).filter { it.isNotBlank() }.joinToString("\n\n"))
@@ -387,8 +385,7 @@ fun ThreadScreen(
           val feed by handle.modelSlice { a, b ->
             a.rows === b.rows && a.older == b.older && a.status == b.status && a.header.isLoaded == b.header.isLoaded
           }
-          val insets = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues()
-          val edge = Modifier.threadScrollFade(top, insets.calculateBottomPadding())
+          val edge = Modifier.threadScrollFade(top, bottom)
           Backdrop(LocalGlassBackdrop.current, modifier = edge) {
             if (feed.rows.isEmpty()) ThreadEmpty(feed.status, feed.header.isLoaded, Modifier.align(Alignment.Center).padding(top = top, bottom = bottom))
             val visible = location?.frozen ?: feed
@@ -405,7 +402,7 @@ fun ThreadScreen(
         },
         reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
         overlays = { bottom ->
-          Column(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom), horizontalAlignment = Alignment.CenterHorizontally) {
+          Column(Modifier.align(Alignment.BottomEnd).padding(bottom = bottom), horizontalAlignment = Alignment.End) {
             if (location == null) ScrollToEndButton(transcript)
             ActionBar(core, Modifier.padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
           }
@@ -464,6 +461,7 @@ fun ThreadScreen(
             core, route.ref, toolsModel, menu, details, { panel.value },
             sideChats = { ConversationLinks(core, route.ref, toolsModel.header, onSide, onOpenThread) },
             onFiles = {
+              closeDetails()
               val header = toolsModel.header
               if (header.projectRoot != null || header.worktreePath != null || header.workspace != ThreadWorkspace.Checkout) {
                 files.browse()
@@ -478,29 +476,21 @@ fun ThreadScreen(
                 else files.browse()
               }
             },
-            onTerminal = { workspace -> onPush { id -> Route.Terminal(id, workspace, toolsModel.header.worktreePath) } },
-            onChanges = { workspace -> onPush { id -> Route.Changes(id, workspace) } },
-            onTool = { details = false; menu = null; tool = it },
-            onAgents = { showsRunning = true },
-            onHost = { menu = null; onPush { Route.Host(it, env) } },
-            onModel = { control.open = true },
+            onTerminal = { workspace -> closeDetails(); onPush { id -> Route.Terminal(id, workspace, toolsModel.header.worktreePath) } },
+            onChanges = { workspace -> closeDetails(); onPush { id -> Route.Changes(id, workspace) } },
+            onTool = { closeDetails(); tool = it },
+            onAgents = { closeDetails(); showsRunning = true },
+            onHost = { closeDetails(); onPush { Route.Host(it, env) } },
+            onModel = { closeDetails(); control.open = true },
             onUsage = usage,
             onMenu = { details = false; menu = it },
             onLeave = onLeave,
-            onClose = { details = false; menu = null },
+            onClose = ::closeDetails,
           )
         }
         if (visible && location == null && reading == null && !details && !mounted && menu == null &&
-          !showsUsage && !showsRunning && tool == null && fork == null && !control.open) {
+          !showsRunning && tool == null && fork == null && !control.open) {
           PresentedMark(handle, fronts)
-        }
-        if (showsUsage) {
-          BackHandler { showsUsage = false }
-          val computers by core.environments.collectAsStateWithLifecycle()
-          Column(Modifier.fillMaxSize().background(theme.colors.screen).modalBarrier().navigationBarsPadding()) {
-            UsageTab(core, computers.filter { it.id == env }, Modifier.weight(1f))
-            FastButton("Back to thread", ButtonTone.Secondary, { showsUsage = false }, Modifier.fillMaxWidth().padding(12.dp))
-          }
         }
       }
     }
@@ -668,7 +658,7 @@ private fun ScrollToEndButton(handle: TranscriptHandle) {
       label = "Scroll to latest",
       modifier =
         Modifier
-          .padding(bottom = theme.space.panelGap)
+          .padding(end = theme.space.gutter)
           .size(theme.size.touch)
           .clip(CircleShape)
           .glassSurface(GlassStyle.Control, 50.dp),
@@ -843,7 +833,8 @@ private fun BottomPanels(
       }
     }
     val images by handle.images.collectAsStateWithLifecycle()
-    val pick = rememberAttachmentPicker(core, handle.ref.environmentId, images.room, handle::attach)
+    val pick = rememberAttachmentPicker(core, handle.ref.environmentId, handle.ref.threadId.value, images.room,
+      images.stored != dev.deepu.fast.core.attach.StoredRead.Reading, handle::attach)
     val followUp by core.followUp.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var redirecting by remember(handle) { mutableStateOf(false) }

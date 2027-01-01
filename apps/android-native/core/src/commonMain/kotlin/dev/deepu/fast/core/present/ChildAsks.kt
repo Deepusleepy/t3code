@@ -42,7 +42,7 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
 
   private data class Asker(val thread: ThreadSummary, val kind: ChildKind, val request: Rolled) {
     fun child(environment: EnvironmentId): AskingChild {
-      val pending = thread.pendingRequest?.takeIf { it.kind != RequestKind.AuthRefresh && (kind == ChildKind.SideChat || isLive(thread) || it.userOnly) }
+      val pending = thread.effectiveRequest
       return AskingChild(ThreadRef(environment, thread.id), titleOf(thread), kind, request.ask, pending)
     }
   }
@@ -167,12 +167,12 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
     fun titleOf(thread: ThreadSummary): String =
       if (thread.lineage.kind == LineageKind.Subagent) FeedLabels.formatSubagentTitle(thread.title) else thread.title
 
-    private fun isLive(thread: ThreadSummary): Boolean =
+    fun isLive(thread: ThreadSummary): Boolean =
       thread.activityLive
         ?: (thread.status == RunStatus.Preparing || thread.status == RunStatus.Starting || thread.status == RunStatus.Running || thread.status == RunStatus.Waiting)
 
     private fun requestOf(thread: ThreadSummary): Rolled? =
-      when (thread.pendingRequest?.kind) {
+      when (thread.effectiveRequest?.kind) {
         null, RequestKind.AuthRefresh -> null
         RequestKind.UserInput -> Rolled.Input
         else -> Rolled.Approval
@@ -180,8 +180,7 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
 
     private fun subagentRequest(thread: ThreadSummary): Rolled? {
       if (thread.createdByProvider) return null
-      val asked = if (isLive(thread) || thread.pendingRequest?.userOnly == true) requestOf(thread) else null
-      val request = asked ?: if (thread.backgroundTaskNeedsUser) Rolled.Input else null
+      val request = requestOf(thread) ?: if (thread.backgroundTaskNeedsUser) Rolled.Input else null
       return if (request == Rolled.Input && (thread.pendingRequest?.userOnly == true || thread.backgroundTaskNeedsUser)) Rolled.UserOnlyInput else request
     }
 

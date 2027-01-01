@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.projects
 
+import dev.deepu.fast.app.settings.displayPath
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,8 +12,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
@@ -53,7 +52,7 @@ fun AddProjectSheet(
   fun back() {
     if (source != null) source = null else close()
   }
-  Dialog(::back, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+  HostedOverlay(true, ::back) {
     val option = source
     if (option == null || host == null) {
       ProjectSources(hosts.map { it.machine }, host?.machine, close, { chosen = it.owner.env }, { source = it })
@@ -134,7 +133,7 @@ private fun AddProjectForm(
           SheetButton("Browse folders", { browsing = true; submitted = false }, ButtonTone.Secondary)
         }
         val hint = if (mode == Mode.Folder) "Missing folders will be created on this computer."
-          else destination.takeIf { it.isNotBlank() }?.let { "Clone into $it" }
+          else destination.takeIf { it.isNotBlank() }?.let { "Clone into ${it.displayPath()}" }
         if (hint != null) Txt(hint, Fast.type.footnote, Fast.colors.foregroundMuted)
       }
       val editing = when (mode) {
@@ -155,7 +154,6 @@ private fun AddProjectForm(
         submitted = true
         store.add(machine.owner, input) { close(); onAdded(it) }?.let { request = it }
       }, enabled = !busy && problem == null)
-      SheetButton("Cancel", ::dismiss, ButtonTone.Secondary)
     }
   }
 }
@@ -179,15 +177,16 @@ private fun FolderBrowser(
   fun enter(folder: String) {
     path = folder.trimEnd('/', '\\') + if ('\\' in folder) "\\" else "/"
   }
-  FastSheet(true, close) {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  androidx.activity.compose.BackHandler(onBack = close)
+  SettingsPage("Choose a folder", close) {
+    Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Txt(machine.label, Fast.type.titleBold, Fast.colors.foreground)
       val result = listing
       if (result == null) {
         Txt(if (failed) "Couldn’t open this folder. Check the path and access." else "Loading folders…",
           Fast.type.body, Fast.colors.foreground)
       } else {
-        Txt(result.path, Fast.type.footnoteMono, Fast.colors.foregroundMuted)
+        Txt(result.path.displayPath(), Fast.type.footnoteMono, Fast.colors.foregroundMuted)
         val current = result.path.trimEnd('/', '\\')
         val split = current.lastIndexOfAny(charArrayOf('/', '\\'))
         SectionCard(Modifier.weight(1f, fill = false)) {
@@ -201,7 +200,6 @@ private fun FolderBrowser(
         }
         SheetButton("Use this folder", { choose(result.path) })
       }
-      SheetButton("Cancel", close, ButtonTone.Secondary)
     }
   }
 }
