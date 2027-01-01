@@ -100,14 +100,8 @@ private fun ConversationBarContent(
       shell?.map { it.state?.threads }?.conversationState(parent, ref)
     }?.collectAsStateWithLifecycle(null)?.value
   }
-  val conversation = projection?.first ?: remember(parent, ref) { Conversation(parent, open = ref.threadId.takeIf { parent != ref }) }
+
   fun failed() = Toast.makeText(context, "Couldn’t confirm the change", Toast.LENGTH_SHORT).show()
-  if (onSide != null || conversation.open != null || conversation.chats.isNotEmpty()) {
-    SideChatsRow(conversation, onSide, { id ->
-      val next = if (id == null) parent else ThreadRef(ref.environmentId, id)
-      if (next != ref) open(next)
-    })
-  }
   if (tool == ThreadTool.Side || tool == ThreadTool.Fork) {
     ForkSheet(ref, title, tool == ThreadTool.Side, live != null && (tool != ThreadTool.Side || onSide != null),
       { choose(null) }, { request -> live?.send(request.command()) == true }, open, start)
@@ -212,4 +206,20 @@ internal fun Citations(text: String, jump: (Citation) -> Unit) {
     }.toList()
   }
   for (citation in citations) CitationPill(citation, jump)
+}
+
+@Composable
+internal fun ConversationLinks(core: T3Core, ref: ThreadRef, header: ThreadHeader, onNew: (() -> Unit)?, open: (ThreadRef) -> Unit) {
+  val parent = header.family.parent?.takeIf { it.kind == ChildKind.SideChat }?.ref ?: ref
+  val shell = core.shell(ref.environmentId)
+  val state = remember(shell, parent, ref) {
+    shell?.map { it.state?.threads }?.conversationState(parent, ref)
+  }?.collectAsStateWithLifecycle(null)?.value?.first
+  if (onNew != null) dev.deepu.fast.app.details.DetailRow(dev.deepu.fast.app.theme.Glyphs.Message, "Side chat", onClick = onNew)
+  if (parent != ref) dev.deepu.fast.app.details.DetailRow(dev.deepu.fast.app.theme.Glyphs.ArrowBackUp, "Main chat") { open(parent) }
+  state?.chats?.forEach { chat ->
+    if (chat.id != ref.threadId) dev.deepu.fast.app.details.DetailRow(dev.deepu.fast.app.theme.Glyphs.Message, chat.title.ifBlank { "Side chat" }) {
+      open(ThreadRef(ref.environmentId, chat.id))
+    }
+  }
 }

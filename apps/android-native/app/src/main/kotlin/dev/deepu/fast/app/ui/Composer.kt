@@ -43,6 +43,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import dev.deepu.fast.app.picker.LocalPickerLayer
+import dev.deepu.fast.app.design.FastGeometry
+import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -147,12 +151,14 @@ fun Composer(
   sendSuggestion: (String) -> Boolean = { false },
 ) {
   countComposition("Composer")
+  val pickerLayer = LocalPickerLayer.current
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val size = theme.size
   Box(
     modifier
+      .onSizeChanged { pickerLayer?.composerHeight = it.height }
       .fillMaxWidth()
       .padding(horizontal = theme.space.composerBandH)
       .padding(top = theme.space.composerBandTop, bottom = theme.space.composerBandBottom),
@@ -225,8 +231,8 @@ fun Composer(
         modifier = Modifier
           .fillMaxWidth()
           .horizontalSwipe(resting, beforeChildren = true) { if (liveModel != null && liveModel.swipe == 0) liveModel.swipe = it }
-          .glassSurface(GlassStyle.Composer, 28.dp).clip(ComposerShape)
-          .animateContentSize(tween(150), Alignment.BottomCenter)
+          .heightIn(min = FastGeometry.composerHeight).glassSurface(GlassStyle.Composer, FastGeometry.composerRadius).clip(ComposerShape)
+          .animateContentSize(FastMotion.spec(FastMotion.CONTROL), Alignment.BottomCenter)
           .padding(vertical = 2.dp),
         content = {
           if (rewrite != null) {
@@ -245,7 +251,9 @@ fun Composer(
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             decorator = { inner ->
               Box(contentAlignment = Alignment.CenterStart) {
-                if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, placeholder, maxLines = 1)
+                if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) {
+                  if (activeStop != null && (offer == SendOffer.Steer || offer == SendOffer.Queue)) "Send a follow-up" else Words.placeholder(composer)
+                } else "This subagent takes no messages", type.body, placeholder, maxLines = 1)
                 inner()
               }
             },
@@ -253,7 +261,10 @@ fun Composer(
           Row(verticalAlignment = Alignment.CenterVertically) {
             if (caption) BoxCaption(offer, modelName.takeIf { liveModel == null })
             if (liveModel != null && (rewrite == null || rewrite.onPick != null || rewrite.taken)) {
-              LiveModelControl(liveModel, switching || rewrite?.saving == true, running = activeStop != null,
+              if (stop != null && dictate != null) {
+                LiveModelControl(liveModel, switching, running = true)
+                IconButton(Microphone, "Dictate", dictate, iconSize = 19.dp)
+              } else LiveModelControl(liveModel, switching || rewrite?.saving == true, running = activeStop != null,
                 queued = rewrite?.model, onQueuePick = rewrite?.onPick)
             }
           }
@@ -299,7 +310,7 @@ fun Composer(
         val left = leading.measure(loose)
         val right = trailing.measure(loose)
         val middle = (width - left.width - right.width).coerceAtLeast(0)
-        val chips = controls.measure(loose.copy(maxWidth = middle))
+        val chips = controls.measure(loose.copy(maxWidth = (middle - 48.dp.roundToPx()).coerceAtLeast(0)))
         val value = field.text
         val expand = hasText && (value.length > 100 || '\n' in value || offer == SendOffer.Redirect ||
           offer == SendOffer.Answer || input.maxIntrinsicWidth(Constraints.Infinity) > middle - chips.width)
@@ -367,8 +378,8 @@ private fun SendButton(offer: SendOffer?, enabled: Boolean, others: List<SendOff
       .semantics { contentDescription = label },
     contentAlignment = Alignment.Center,
   ) {
-    Box(Modifier.size(theme.size.sendCircle).background(if (enabled) colors.primary else colors.sendDisabledFill, CircleShape), contentAlignment = Alignment.Center) {
-      Icon(if (offer == null) Glyphs.Check else offer.glyph(), if (enabled) colors.primaryForeground else colors.sendDisabledIcon, theme.size.iconSmall)
+    Box(Modifier.size(theme.size.sendCircle).background(if (enabled) colors.foreground else colors.sendDisabledFill, CircleShape), contentAlignment = Alignment.Center) {
+      Icon(if (offer == null) Glyphs.Check else offer.glyph(), if (enabled) colors.screen else colors.sendDisabledIcon, theme.size.iconSmall)
     }
     if (choosing && offer != null) {
       SendChoices(listOf(offer) + others, onClose = { choosing = false }) { chosen ->
@@ -421,7 +432,7 @@ private fun imagesNote(images: HeldImages, takesImages: Boolean, offer: SendOffe
     else -> null
   }
 
-private val Microphone = Glyph("M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1 -6 0z M5 11v1a7 7 0 0 0 14 0v-1 M12 19v3")
+internal val Microphone = Glyph("M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1 -6 0z M5 11v1a7 7 0 0 0 14 0v-1 M12 19v3")
 
 @Composable
 private fun compactDictation(control: LiveModelControl, field: TextFieldState): (() -> Unit)? {

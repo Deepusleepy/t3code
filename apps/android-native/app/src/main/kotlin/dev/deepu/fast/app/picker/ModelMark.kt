@@ -12,8 +12,8 @@ import dev.deepu.fast.core.facts.*
 import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.picker.*
 
-private val Bolt = Glyph("M14 2L4 14h7l-1 8 10-13h-7z", filled = true)
-private val Ultra = Glyph("M5 12l7-7 7 7 M5 19l7-7 7 7")
+internal val Bolt = Glyph("M14 2L4 14h7l-1 8 10-13h-7z", filled = true)
+internal val Ultra = Glyph("M5 12l7-7 7 7 M5 19l7-7 7 7")
 
 internal data class UsageModes(val fast: Boolean, val ultra: Boolean) {
   fun label(name: String) = listOfNotNull("Model", name, "Fast mode".takeIf { fast }, "Ultracode".takeIf { ultra }, "higher usage".takeIf { fast || ultra }).joinToString(", ")

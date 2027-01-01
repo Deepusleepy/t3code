@@ -1,0 +1,61 @@
+package dev.deepu.fast.app.thread
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.design.FastDesign
+import dev.deepu.fast.app.design.FastGeometry as G
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.app.glass.*
+import dev.deepu.fast.app.theme.*
+import dev.deepu.fast.app.ui.Txt
+
+@Composable
+internal fun ThreadHeaderBar(
+  title: String,
+  subtitle: String?,
+  progress: () -> Float,
+  expanded: Boolean,
+  onBack: () -> Unit,
+  onDetails: () -> Unit,
+  onActions: () -> Unit,
+) {
+  val colors = Fast.colors
+  val muted = if (!colors.isDark && LocalGlass.current.tier.capturesBackdrop) colors.glassMuted else colors.foregroundMuted
+  GlassBlurBand(GlassStyle.Control) { band ->
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+      .heightIn(min = G.threadHeader).then(band), contentAlignment = Alignment.Center) {
+      @Composable
+      fun circle(label: String, glyph: Glyph, alignment: Alignment, click: () -> Unit) {
+        Box(Modifier.align(alignment).padding(horizontal = G.threadInset).size(G.toolbarCircle)
+          .glassSurface(GlassStyle.Control, G.toolbarCircle / 2).clip(CircleShape)
+          .semantics { contentDescription = label }.fastClickable(FastPressFeedback.Circle, onClick = click),
+          contentAlignment = Alignment.Center) {
+          Icon(glyph, colors.headerForeground, if (glyph == Glyphs.Dots) 22.dp else 28.dp, strokeWidth = 2.4f)
+        }
+      }
+      circle("Back", Glyphs.ChevronLeft, Alignment.CenterStart, onBack)
+      Column(Modifier.padding(horizontal = G.titleReserve / 2).heightIn(min = 48.dp).clip(CircleShape)
+        .semantics { contentDescription = if (expanded) "Close details" else "Open thread details for $title" }
+        .fastClickable(FastPressFeedback.Row, onClick = onDetails)
+        .padding(vertical = 1.dp).heightIn(min = G.threadTitleHeight).glassSurface(GlassStyle.Control, 50.dp)
+        .padding(horizontal = G.threadTitlePadding, vertical = 3.dp),
+        Arrangement.spacedBy(1.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+          Txt(title, FastDesign.threadTitle, colors.headerForeground, Modifier.weight(1f, false), maxLines = 1)
+          Icon(Glyphs.ChevronDown, muted, 15.dp, Modifier.graphicsLayer { scaleY = 1f - 2f * progress() })
+        }
+        if (!subtitle.isNullOrBlank()) Txt(subtitle, FastDesign.threadStatus, muted, maxLines = 1)
+      }
+      circle("Thread actions", Glyphs.Dots, Alignment.CenterEnd, onActions)
+    }
+  }
+}

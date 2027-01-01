@@ -193,40 +193,18 @@ fun highlighted(code: String, spans: List<CodeSpan>, syntax: SyntaxColors): Anno
 @Composable
 private fun CodeBlock(block: MdCode, palette: MdPalette, sideways: ScrollState) {
   val theme = Fast.theme
-  val shape = theme.radius.codeShape
-  Column(
-    Modifier
-      .fillMaxWidth()
-      .background(palette.codeBg, shape)
-      .border(theme.size.hairline, palette.codeHeaderRule, shape)
-  ) {
+  Column(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth().background(palette.codeBg, theme.radius.codeShape)) {
+      CodeText(block, palette, Modifier.padding(horizontal = 14.dp, vertical = 12.dp), sideways)
+    }
     CodeHeader(block, palette)
-    CodeText(block, palette, Modifier.padding(theme.space.codePad), sideways)
   }
 }
 
 @Composable
 private fun CodeHeader(block: MdCode, palette: MdPalette) {
-  val theme = Fast.theme
-  val type = theme.type
-  Row(
-    Modifier
-      .fillMaxWidth()
-      .heightIn(min = theme.size.codeHeaderHeight)
-      .drawBehind {
-        drawRect(palette.codeHeaderRule, Offset(0f, size.height - 1f), Size(size.width, 1f))
-      }
-      .padding(start = theme.space.codePad),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Box(Modifier.weight(1f)) {
-      Txt(
-        languageLabel(block.language), type.captionMedium, palette.codeText,
-        Modifier.background(theme.colors.inlineCodeBg, theme.radius.smallShape)
-          .padding(horizontal = theme.space.unit * 2, vertical = theme.space.unit),
-        maxLines = 1,
-      )
-    }
+  Row(Modifier.fillMaxWidth().heightIn(min = Fast.size.codeHeaderHeight), verticalAlignment = Alignment.CenterVertically) {
+    Txt(languageLabel(block.language), Fast.type.caption, palette.codeLabel, Modifier.weight(1f), maxLines = 1)
     CopyButton(block.code, "Copy code")
   }
 }
@@ -323,7 +301,7 @@ private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: M
   val theme = Fast.theme
   val measurer = rememberTextMeasurer(cacheSize = 0)
   val density = LocalDensity.current
-  val pad = theme.space.codePad
+  val pad = 14.dp
   cut.measureOnce(whole) {
     val longest = whole.code.lineSequence().maxBy { line -> line.sumOf { if (it < FIRST_WIDE) 1 else 2 } }.take(ReplyPieces.CODE_CHARS)
     cut.widen(measurer.measure(longest, theme.type.code, softWrap = false, maxLines = 1).size.width + with(density) { pad.roundToPx() } * 2)
@@ -336,20 +314,19 @@ private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: M
       .fillMaxWidth()
       .cutAway(above, below)
       .background(palette.codeBg, shape)
-      .border(theme.size.hairline, palette.codeHeaderRule, shape)
       .padding(top = above, bottom = below)
   ) {
-    if (piece.part == 0) CodeHeader(whole, palette)
     CodeText(
       part,
       palette,
-      Modifier.sharesWidth(cut).padding(start = pad, end = pad, top = if (piece.part == 0) pad else 0.dp, bottom = if (piece.ends) pad else 0.dp),
+      Modifier.sharesWidth(cut).padding(start = pad, end = pad, top = if (piece.part == 0) 12.dp else 0.dp, bottom = if (piece.ends) 12.dp else 0.dp),
       cut.sideways,
     )
     if (piece.hidden > 0) {
       Txt("${"%,d".format(piece.hidden)} more characters on this line. Copy has them all.", theme.type.label, palette.codeLabel, Modifier.padding(start = pad, end = pad, bottom = pad))
     }
   }
+  if (piece.ends) CodeHeader(whole, palette)
 }
 
 /** Where characters as wide as two begin. */

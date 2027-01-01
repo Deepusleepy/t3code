@@ -177,7 +177,6 @@ fun UserBubble(
           )
         }
       }
-      val is24Hour = LocalIs24Hour.current
       val delivery = row.delivery
       Row(
         Modifier.padding(top = space.unit, end = space.unit / 2),
@@ -187,12 +186,6 @@ fun UserBubble(
         when (delivery) {
           Delivery.Sent, is Delivery.UnreadSteer -> {
             if (delivery is Delivery.UnreadSteer && !delivery.continuesLabel) Txt("Unread", type.labelMedium, colors.primaryText, maxLines = 1)
-            val time = remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
-            Txt(time, type.labelMedium, colors.foregroundMuted, maxLines = 1)
-            if (row.text.isNotBlank()) {
-              val context = LocalContext.current
-              SmallIcon(Glyphs.Copy, "Copy message") { copyToClipboard(context, row.text) }
-            }
           }
           Delivery.Failed -> Txt("Failed", type.labelMedium, colors.dangerForeground, maxLines = 1)
           is Delivery.Pending -> PendingLine(delivery, row.text, onRetry, onDiscard)
@@ -241,8 +234,7 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
   Column(
     Modifier
       .fillMaxWidth()
-      .padding(horizontal = theme.space.assistantPadH)
-      .padding(bottom = if (finished) theme.space.assistantGapFinal else theme.space.assistantGap)
+      .padding(bottom = if (finished) theme.space.assistantGapFinal else 8.dp)
   ) {
     val blocks = row.blocks
     if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedTableRow())
@@ -258,10 +250,9 @@ fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, 
   Column(
     Modifier
       .fillMaxWidth()
-      .padding(horizontal = theme.space.assistantPadH)
       .padding(
         top = if (first) 0.dp else if (piece.part == 0) theme.space.blockGap else if (piece.kind == PieceKind.List) theme.space.unit else 0.dp,
-        bottom = if (!last) 0.dp else if (finished) theme.space.assistantGapFinal else theme.space.assistantGap,
+        bottom = if (!last) 0.dp else if (finished) theme.space.assistantGapFinal else 8.dp,
       )
   ) {
     val blocks = row.blocks

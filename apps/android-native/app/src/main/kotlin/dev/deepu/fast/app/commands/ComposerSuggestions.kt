@@ -27,8 +27,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.PanelShape
+import dev.deepu.fast.app.glass.glassSurface
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -138,7 +141,7 @@ fun ComposerSuggestions(
     val listState = rememberLazyListState()
     LaunchedEffect(trigger.marker, trigger.query) { listState.scrollToItem(0) }
     Box(modifier.fillMaxWidth().padding(horizontal = Fast.theme.space.composerBandH, vertical = 4.dp), contentAlignment = Alignment.BottomCenter) {
-      GroupedCard(Modifier.widthIn(max = Fast.size.readableMaxWidth).shadow(6.dp, Fast.radius.cardShape)) {
+      Box(Modifier.widthIn(max = Fast.size.readableMaxWidth).glassSurface(GlassStyle.Panel, 24.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))) {
         LazyColumn(
           Modifier.heightIn(max = 208.dp).semantics {
             liveRegion = LiveRegionMode.Polite

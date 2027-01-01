@@ -1,6 +1,10 @@
 package dev.deepu.fast.app.picker
 
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalFocusManager
+import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -114,15 +118,18 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
       control.swipe = 0
     }
   }
+  val focus = LocalFocusManager.current
   Pressable(
-    { control.open = true },
+    { focus.clearFocus(); control.open = true },
     Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape),
     enabled = !blocked && step == 0,
     label = if (blocked) PickerWords.WAITING else modes.label(label),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.animateContentSize(FastMotion.spec(FastMotion.CONTROL))
+      .then(if (control.open) Modifier.background(theme.colors.choice, CircleShape).padding(horizontal = 8.dp) else Modifier)
+      .heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
       ModelMark(driver, modes)
-      if (control.open) Txt(label, theme.type.labelMedium, theme.colors.foreground, maxLines = 1)
+      if (control.open) Txt(label, theme.type.footnoteMedium, theme.colors.foreground, Modifier.widthIn(max = 112.dp), maxLines = 1)
     }
   }
   if (control.open) {

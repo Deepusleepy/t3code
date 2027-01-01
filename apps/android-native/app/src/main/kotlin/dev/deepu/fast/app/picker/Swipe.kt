@@ -11,45 +11,55 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
+internal fun commitsSwipe(distance: Float, width: Float, milliseconds: Long) =
+  distance > minOf(45f, .13f * width) || distance > 17f && distance / milliseconds.coerceAtLeast(1) > .34f
+
 @Composable
 internal fun Modifier.horizontalSwipe(
   enabled: Boolean,
   beforeChildren: Boolean = false,
-  peek: ((Boolean) -> Unit)? = null,
+  rightOnly: Boolean = false,
+  drag: (Float) -> Unit = {},
+  release: (Int) -> Unit = {},
   onStep: (Int) -> Unit = {},
 ): Modifier {
+  val move by rememberUpdatedState(drag)
+  val finish by rememberUpdatedState(release)
   val step by rememberUpdatedState(onStep)
-  val reveal by rememberUpdatedState(peek)
   if (!enabled) return this
-  return pointerInput(beforeChildren) {
+  return pointerInput(beforeChildren, rightOnly) {
     val pass = if (beforeChildren) PointerEventPass.Initial else PointerEventPass.Main
     val edge = 24.dp.toPx()
-    val threshold = 44.dp.toPx()
+    val slop = 6.dp.toPx()
     awaitEachGesture {
       val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
       if (down.position.x !in edge..(size.width - edge)) return@awaitEachGesture
       var claimed = false
+      var commit = 0
       try {
         while (true) {
           val change = awaitPointerEvent(pass).changes.singleOrNull() ?: break
           if (change.id != down.id || change.isConsumed) break
           val delta = change.position - down.position
           if (!claimed) {
-            if (!change.pressed) break
-            if (delta.getDistance() < viewConfiguration.touchSlop) continue
-            if (abs(delta.x) < abs(delta.y) * 1.4f || (reveal != null && delta.x <= 0)) break
+            if (!change.pressed || change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) break
+            if (maxOf(abs(delta.x), abs(delta.y)) < slop) continue
+            if (abs(delta.y) >= abs(delta.x) * .92f || rightOnly && delta.x <= 0) break
             claimed = true
           }
           change.consume()
-          reveal?.invoke(delta.x >= threshold / 2)
+          move(delta.x)
           if (!change.pressed) {
-            if (abs(delta.x) >= threshold) step(if (delta.x < 0) 1 else -1)
+            if (commitsSwipe(abs(delta.x) / density, size.width / density, change.uptimeMillis - down.uptimeMillis)) {
+              commit = if (delta.x < 0) 1 else -1
+            }
             break
           }
         }
       } finally {
-        if (claimed) reveal?.invoke(false)
+        if (claimed) finish(commit)
       }
+      if (commit != 0) step(commit)
     }
   }
 }
