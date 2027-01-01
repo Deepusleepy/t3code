@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.semantics
@@ -33,6 +34,7 @@ import dev.deepu.fast.app.theme.Fast
 
 internal class PickerLayer {
   var composerTop by mutableIntStateOf(0)
+  var foldAttachments by mutableStateOf(false)
   var overlay by mutableStateOf<(@Composable () -> Unit)?>(null)
 }
 
@@ -41,7 +43,15 @@ internal val LocalPickerLayer = staticCompositionLocalOf<PickerLayer?> { null }
 @Composable
 internal fun Modifier.composerAnchor(): Modifier {
   val layer = LocalPickerLayer.current ?: return this
-  return onGloballyPositioned { layer.composerTop = it.positionInRoot().y.roundToInt() }
+  val safe = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+  val density = LocalDensity.current
+  val picking = layer.overlay != null
+  return onGloballyPositioned {
+    layer.composerTop = it.positionInRoot().y.roundToInt()
+    if (picking && layer.composerTop - safe.getTop(density) < with(density) { (320.dp + 12.dp + 8.dp).roundToPx() }) {
+      layer.foldAttachments = true
+    }
+  }
 }
 
 @Composable
@@ -57,7 +67,7 @@ internal fun DraftPickerHost(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
       val picking = layer.overlay != null
       val underlay = if (picking) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
-      Backdrop(if (picking) source else null, modifier = underlay) {
+      Backdrop(source, modifier = underlay) {
         FastSheetHost { content() }
       }
       PickerOverlay(layer)
@@ -93,6 +103,7 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
   }
   val draw by rememberUpdatedState<@Composable () -> Unit> {
     BackHandler(enabled = !closing, onBack = close)
+    val safe = WindowInsets.statusBars.union(WindowInsets.displayCutout)
     var origin by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot().y.roundToInt() }.semantics { dialog() }, contentAlignment = Alignment.BottomCenter) {
       Spacer(Modifier.fillMaxSize().clickable(null, null, enabled = !closing, onClick = close)
@@ -104,9 +115,10 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
       val anchor = if (layer == null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 12.dp)
       else Modifier.fillMaxHeight().layout { measurable, constraints ->
         val end = (layer.composerTop - origin - 8.dp.roundToPx()).coerceIn(0, constraints.maxHeight)
-        val card = measurable.measure(constraints.copy(minHeight = 0, maxHeight = end))
+        val start = (safe.getTop(this) - origin).coerceAtLeast(0)
+        val card = measurable.measure(constraints.copy(minHeight = 0, maxHeight = (end - start).coerceAtLeast(0)))
         layout(card.width, constraints.maxHeight) { card.placeRelative(0, end - card.height) }
-      }.statusBarsPadding()
+      }
       Box(anchor.padding(horizontal = G.pickerInset).padding(top = 12.dp)
         .widthIn(max = 500.dp).fillMaxWidth().graphicsLayer { alpha = progress.value }) { content() }
     }
@@ -114,7 +126,10 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
   if (layer != null) {
     DisposableEffect(layer) {
       layer.overlay = { draw() }
-      onDispose { layer.overlay = null }
+      onDispose {
+        layer.overlay = null
+        layer.foldAttachments = false
+      }
     }
   } else {
     HostedOverlay(!closing, close) { FastSheetHost { draw() } }

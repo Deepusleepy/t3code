@@ -1,9 +1,9 @@
 package dev.deepu.fast.app.picker
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.ui.layout.SubcomposeLayout
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.animation.core.spring
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -12,8 +12,6 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastPressFeedback
@@ -27,8 +25,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import dev.deepu.fast.app.glass.PanelShape
-import androidx.compose.animation.core.animateFloatAsState
-import dev.deepu.fast.app.design.FastMotion
 import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -93,6 +89,12 @@ internal fun ModelPicker(
 ) {
   val stage by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
   if (!stage.isAtLeast(Lifecycle.State.STARTED)) return
+  val focus = LocalFocusManager.current
+  val keyboard = LocalSoftwareKeyboardController.current
+  LaunchedEffect(Unit) {
+    focus.clearFocus(force = true)
+    keyboard?.hide()
+  }
   val shell = core.shell(environment)
   val session = shell?.let { flow ->
     val confirmed by remember(flow) { flow.map { it.confirmedSession }.distinctUntilChanged() }.collectAsStateWithLifecycle(flow.value.confirmedSession)
@@ -248,21 +250,28 @@ internal fun PickerBody(
   val selected = pick?.let { active?.modelFor(it.model) }
   val all = remember(providers) { providers.flatMap { provider -> provider.visibleModels().map { RowModel(provider, it) } } }
   val tabs = remember(providers) { listOf(null) + providers.map { it.instanceId } }
-  var tab by remember(providers) {
+  val scope = rememberCoroutineScope()
+  val motion = remember(tabs) {
     val favorite = selected != null && active != null && ModelFavorite(active.instanceId, selected.slug) in favorites
-    mutableStateOf(if (favorite) null else active?.instanceId ?: providers.firstOrNull { it.usable }?.instanceId)
+    val initial = if (favorite) null else active?.instanceId ?: providers.firstOrNull { it.usable }?.instanceId
+    ProviderMotion(scope, tabs.lastIndex, tabs.indexOf(initial).coerceAtLeast(0))
   }
+  val tab = tabs[motion.index]
+  val positions = rememberSaveableStateHolder()
+  val rail = rememberScrollState()
+  var settings by remember { mutableStateOf(initialOptions) }
+  BackHandler(settings) { settings = false }
   val group = providers.firstOrNull { it.instanceId == tab }
   val peers = remember(providers) { providers.groupBy { it.driver } }
   var query by remember { mutableStateOf("") }
-  var searching by remember(providers) { mutableStateOf(false) }
+  var searching by remember { mutableStateOf(false) }
   val term = query.trim().lowercase()
   val focus = LocalFocusManager.current
   fun browse(id: String?) {
     focus.clearFocus()
     searching = false
     query = ""
-    tab = id
+    motion.select(tabs.indexOf(id))
   }
   val confirmedProvider = providers.provider(confirmed.model)
   val checked = confirmed.model?.let { confirmedProvider?.modelFor(it.model) }
@@ -289,7 +298,6 @@ internal fun PickerBody(
   }
   val card = Modifier.fillMaxWidth().glassSurface(GlassStyle.Panel, 30.dp).clip(PanelShape(30.dp))
     .modalBarrier().semantics { paneTitle = PickerWords.MODEL }
-    .animateContentSize(chromeTween(160), alignment = Alignment.BottomCenter)
     .padding(G.pickerPadding)
   if (providers.isEmpty()) {
     Row(card.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -298,22 +306,43 @@ internal fun PickerBody(
     }
     return
   }
-  val position = remember(tabs) { mutableFloatStateOf(Float.NaN) }
-  var swipeCount by remember { mutableIntStateOf(0) }
+  val keyboard = LocalSoftwareKeyboardController.current
+  val showSettings = {
+    focus.clearFocus()
+    keyboard?.hide()
+    settings = true
+  }
+  val density = LocalDensity.current
+  val rowHeight = maxOf(G.pickerRowHeight, with(density) { Fast.type.body.lineHeight.toDp() + 8.dp })
   BoxWithConstraints {
-    val canPin = maxHeight >= 400.dp
+    val pin = maxHeight >= 128.dp + rowHeight && term.isEmpty()
     Column(card) {
+      if (settings) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+          Row(Modifier.heightIn(min = 44.dp).clip(OptionShape)
+            .fastClickable(FastPressFeedback.Row) { settings = false }.padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Glyphs.ChevronLeft, colors.foreground, 21.dp)
+            Txt("Models", Fast.type.bodyMedium, colors.foreground)
+          }
+          Txt(selected?.label ?: pick?.model ?: PickerWords.MODEL, Fast.type.footnoteMedium, colors.glassMuted,
+            Modifier.weight(1f), maxLines = 2)
+          if (onCancel != null) IconButton(Glyphs.ArrowBackUp, PickerWords.CANCEL, onCancel, Modifier.size(44.dp))
+        }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+          if (note != null) Hint(note)
+          PickerOptions(target, descriptors, options, modes, ready, queued, onPick)
+        }
+        return@Column
+      }
       Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!searching) {
-          Box(Modifier.weight(1f).horizontalScroll(rememberScrollState()), contentAlignment = Alignment.CenterStart) {
-            val animated = key(swipeCount) {
-              animateFloatAsState(tabs.indexOf(tab).toFloat(), spring(dampingRatio = .86f, stiffness = 420f), label = "Provider")
-            }
+          Box(Modifier.weight(1f).horizontalScroll(rail), contentAlignment = Alignment.CenterStart) {
             val sign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
             Spacer(Modifier.size(48.dp, 36.dp).graphicsLayer {
-              val index = position.floatValue.takeUnless { it.isNaN() } ?: animated.value
+              val index = motion.position
               translationX = sign * index.coerceIn(0f, tabs.lastIndex.toFloat()) * 48.dp.toPx()
-            }.glassSurface(GlassStyle.Control, 18.dp, colors.control).background(colors.choice, CircleShape))
+            }.background(colors.choice, CircleShape))
             Row {
               Tab(PickerWords.FAVORITES, tab == null, { browse(null) }) {
                 Icon(FilledStar, colors.foreground, 17.dp)
@@ -329,12 +358,12 @@ internal fun PickerBody(
             }
           }
         }
-        val input = remember { FocusRequester() }
+        if (!pin) IconButton(Sliders, PickerWords.OPTIONS, showSettings, Modifier.size(44.dp))
         ValueField(
           query, { query = it; searching = true }, textStyle = Fast.theme.composerTextStyle,
           cursorBrush = Fast.theme.cursorBrush,
           modifier = (if (searching) Modifier.weight(1f).clip(OptionShape).background(colors.choice) else Modifier.width(42.dp))
-            .height(44.dp).focusRequester(input).onFocusChanged { if (it.isFocused) searching = true }
+            .height(44.dp).onFocusChanged { if (it.isFocused) searching = true }
             .semantics { contentDescription = PickerWords.SEARCH },
           decorator = { inner ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -353,17 +382,9 @@ internal fun PickerBody(
       if (note != null) Txt(note, Fast.type.meta, colors.glassMuted,
         Modifier.padding(horizontal = 10.dp, vertical = 3.dp).semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
       Spacer(Modifier.height(8.dp))
-      ProviderPages(tabs, tab, term.isNotEmpty(), { swipeCount++; browse(it) }, Modifier.fillMaxWidth(), position) { id ->
+      ProviderPages(tabs, motion, searching, positions, Modifier.fillMaxWidth().weight(1f, fill = false)) { id ->
         val rows = remember(all, id, favorites, term) { all.filter { it.visible(id) } }
-        val list = rememberLazyListState()
-        if (term.isNotEmpty()) LaunchedEffect(term) { list.scrollToItem(0) }
-        val optionGroup: @Composable () -> Unit = {
-          if (term.isEmpty()) {
-            Box(Modifier.padding(top = 8.dp)) {
-              PickerOptions(target, descriptors, options, modes, ready, queued, onPick)
-            }
-          }
-        }
+        val list = key(term) { rememberLazyListState() }
         @Composable fun modelAt(index: Int) {
           val model = rows[index]
           val chosen = confirmedProvider == model.provider && checked == model.row
@@ -378,36 +399,17 @@ internal fun PickerBody(
             }
           }
         }
-        SubcomposeLayout { constraints ->
-          val width = constraints.maxWidth
-          val natural = Constraints.fixedWidth(width)
-          val group = if (canPin && term.isEmpty()) subcompose("options") {
-            Box(Modifier.verticalScroll(rememberScrollState())) { optionGroup() }
-          }.single().measure(natural.copy(maxHeight = constraints.maxHeight)) else null
-          val optionHeight = group?.height ?: 0
-          val pinned = canPin && optionHeight + G.pickerRowHeight.roundToPx() <= constraints.maxHeight
-          val reserved = if (pinned) optionHeight else 0
-          val available = constraints.maxHeight - reserved
-          val cap = if (rows.size <= 5 || available <= 5 * G.pickerRowHeight.roundToPx()) available else {
-            val firstFive = subcompose("height") {
-              Column(Modifier.clearAndSetSemantics { }) { repeat(5) { modelAt(it) } }
-            }.single().measure(natural)
-            minOf(available, firstFive.height)
-          }
-          val models = subcompose("models") {
-            LazyColumn(Modifier.fillMaxWidth(), state = list) {
-              items(rows.size, key = { rows[it].id }, contentType = { "model" }) { modelAt(it) }
-              if (rows.isEmpty() && ready) item(key = "empty", contentType = "hint") {
-                Hint(when { term.isNotEmpty() -> PickerWords.NO_RESULTS; id == null -> PickerWords.EMPTY; else -> PickerWords.NONE })
-              }
-              if (!pinned && term.isEmpty()) item(key = "options") { optionGroup() }
-            }
-          }.single().measure(natural.copy(maxHeight = cap))
-          layout(width, models.height + reserved) {
-            models.placeRelative(0, 0)
-            if (pinned) group?.placeRelative(0, models.height)
+        val listSize = if (rows.size > 5) Modifier.heightIn(max = rowHeight * 5) else Modifier
+        LazyColumn(Modifier.fillMaxWidth().then(listSize), state = list) {
+          items(rows.size, key = { rows[it].id }, contentType = { "model" }) { modelAt(it) }
+          if (rows.isEmpty()) item(key = "empty", contentType = "hint") {
+            Hint(when { !ready -> PickerWords.LOADING; term.isNotEmpty() -> PickerWords.NO_RESULTS; id == null -> PickerWords.EMPTY; else -> PickerWords.NONE })
           }
         }
+      }
+      if (pin) {
+        Spacer(Modifier.height(8.dp))
+        PickerFooter(target, selected?.effort(), options, modes, ready, queued, onPick, showSettings)
       }
     }
   }
@@ -437,7 +439,6 @@ private fun ModelRow(
             if (enabled || chosen) colors.foreground else colors.foregroundMuted, maxLines = 2)
           if (favorite && model.provider.driver == "opencode") Txt(model.provider.label, Fast.type.caption, colors.glassMuted, maxLines = 1)
         }
-        if (model.row.isDefault) Txt(PickerWords.DEFAULT, Fast.type.caption, colors.glassMuted)
         if (model.row.isLegacy) Txt(PickerWords.LEGACY, Fast.type.caption, colors.glassMuted)
       }
       if (pending) Txt(PickerWords.PENDING, Fast.type.caption, colors.glassMuted)

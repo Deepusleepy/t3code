@@ -27,7 +27,10 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.runtime.RememberObserver
+import androidx.compose.ui.graphics.GraphicsContext
+import androidx.compose.ui.platform.LocalGraphicsContext
+import dev.deepu.fast.app.picker.LocalPickerLayer
 import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -38,6 +41,21 @@ import dev.deepu.fast.app.ui.FastSheetHost
 import dev.deepu.fast.app.ui.anySheetOpen
 import androidx.compose.ui.unit.toIntSize
 import kotlin.math.ceil
+
+private class GlassLayer(private val context: GraphicsContext) : RememberObserver {
+  val layer = glassOperation(GlassTier.Tier2Blurred) { context.createGraphicsLayer() }
+  override fun onRemembered() = Unit
+  override fun onAbandoned() = onForgotten()
+  override fun onForgotten() {
+    layer?.let { glassOperation(GlassTier.Tier2Blurred) { context.releaseGraphicsLayer(it) } }
+  }
+}
+
+@Composable
+private fun rememberGlassLayer(): GraphicsLayer? {
+  val context = LocalGraphicsContext.current
+  return remember(context) { GlassLayer(context) }.layer
+}
 
 @Stable
 class GlassBackdrop internal constructor(internal val view: View) {
@@ -95,7 +113,7 @@ internal fun rememberGlassBackdrop(environment: GlassEnvironment = LocalGlass.cu
   val view = LocalView.current
   if (!isolated) LocalWindowBackdrop.current?.takeIf { it.view === view }?.let { return it }
   val source = remember(view) { GlassBackdrop(view) }
-  val layer = if (environment.tier.capturesBackdrop) rememberGraphicsLayer() else null
+  val layer = if (environment.tier.capturesBackdrop) rememberGlassLayer() else null
   SideEffect { source.layer = layer }
   return source
 }
@@ -111,6 +129,7 @@ internal fun Backdrop(
   val layer = if (!window || LocalCaptureActive.current && !LocalRecording.current) source?.layer else null
   val owner = remember { Any() }
   val frozen = anySheetOpen()
+  val picker = LocalPickerLayer.current
   val bounds = modifier.fillMaxSize()
   Box(
     if (layer == null || source == null) bounds else bounds
@@ -118,21 +137,25 @@ internal fun Backdrop(
       .drawWithContent {
         if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || layer.isReleased || size.minDimension < 2f) {
           drawContent()
-        } else if (window && frozen() && source.owner === owner && layer.size == size.toIntSize()) {
-          drawLayer(layer)
         } else {
-          source.recording = true
-          try {
-            layer.record {
-              if (background.alpha > 0f) drawRect(background)
-              this@drawWithContent.drawContent()
+          val reuse = (picker?.overlay != null || window && frozen()) && source.owner === owner && layer.size == size.toIntSize()
+          val rendered = glassOperation(GlassTier.Tier2Blurred) {
+            if (!reuse) {
+              source.recording = true
+              try {
+                layer.record {
+                  if (background.alpha > 0f) drawRect(background)
+                  this@drawWithContent.drawContent()
+                }
+              } finally {
+                source.recording = false
+              }
+              source.owner = owner
+              source.backdropVersion++
             }
-          } finally {
-            source.recording = false
+            drawLayer(layer)
           }
-          source.owner = owner
-          source.backdropVersion++
-          drawLayer(layer)
+          if (rendered == null) drawContent()
         }
       },
   ) {
@@ -177,17 +200,19 @@ internal fun GlassBlurBand(style: GlassStyle, content: @Composable (Modifier) ->
   }
   val tier = LocalGlass.current.tier
   val band = if (Build.VERSION.SDK_INT >= 31 && tier.capturesBackdrop && source.view === LocalView.current) {
-    val layer = rememberGraphicsLayer()
+    val layer = rememberGlassLayer()
     val density = LocalDensity.current.density
-    remember(style, source, layer, density) { BlurBand(style, source, layer, density) }
+    if (layer != null) remember(style, source, layer, density) { BlurBand(style, source, layer, density) } else null
   } else null
   val colors = Fast.colors
   val modifier = if (band == null || Build.VERSION.SDK_INT < 31) Modifier else {
     Modifier.onLayoutRectChanged(0, 0) { band.origin = it.positionInRoot.toOffset() }
       .drawWithCache {
         val layer = band.layer
-        layer.clip = true
-        layer.renderEffect = style.filteredBackdrop(density * style.sampleScale, colors.isDark, tier.refractive).asComposeRenderEffect()
+        glassOperation(GlassTier.Tier2Blurred) {
+          layer.clip = true
+          layer.renderEffect = style.filteredBackdrop(density * style.sampleScale, colors.isDark, tier.refractive).asComposeRenderEffect()
+        }
         var version = -1L
         var lastDelta = Offset.Unspecified
         onDrawWithContent {
@@ -197,7 +222,7 @@ internal fun GlassBlurBand(style: GlassStyle, content: @Composable (Modifier) ->
           ) {
             val delta = source.origin - band.origin
             if (version != source.backdropVersion || delta != lastDelta) {
-              with(band.sample) { capture(layer, backdrop, delta, colors.screen) }
+              glassOperation(GlassTier.Tier2Blurred) { with(band.sample) { capture(layer, backdrop, delta, colors.screen) } }
               version = source.backdropVersion
               lastDelta = delta
             }

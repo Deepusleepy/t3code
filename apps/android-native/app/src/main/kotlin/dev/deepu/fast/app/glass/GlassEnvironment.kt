@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.FastApp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
@@ -47,12 +48,35 @@ fun resolveGlassTier(
 
 @Stable
 class GlassEnvironment internal constructor(tier: GlassTier) {
-  var tier by mutableStateOf(tier)
-    internal set
+  private var requested by mutableStateOf(tier)
+  var tier: GlassTier
+    get() = minOf(requested, ceiling)
+    internal set(value) { requested = value }
 
   companion object {
+    private var ceiling by mutableStateOf(GlassTier.Tier3Refractive)
+
+    @Synchronized
+    internal fun downgrade(failed: GlassTier) {
+      ceiling = minOf(ceiling, if (failed == GlassTier.Tier3Refractive) GlassTier.Tier2Blurred else GlassTier.Tier1Frosted)
+    }
+
     val Default = GlassEnvironment(GlassTier.Off)
     internal val Frosted = GlassEnvironment(GlassTier.Tier1Frosted)
+  }
+}
+
+internal inline fun <T> glassOperation(tier: GlassTier, action: () -> T): T? {
+  return try {
+    action()
+  } catch (cancelled: CancellationException) {
+    throw cancelled
+  } catch (_: Exception) {
+    GlassEnvironment.downgrade(tier)
+    null
+  } catch (_: LinkageError) {
+    GlassEnvironment.downgrade(tier)
+    null
   }
 }
 
@@ -119,7 +143,7 @@ private suspend fun Context.observeGlassConditions(environment: GlassEnvironment
       )
       environment.tier = if (Build.VERSION.SDK_INT >= 33 && tier == GlassTier.Tier3Refractive) {
         withContext(Dispatchers.Default) {
-          if (GlassLens.available) tier else GlassTier.Tier2Blurred
+          if (GlassLens.prewarm()) tier else GlassTier.Tier2Blurred
         }
       } else tier
     }

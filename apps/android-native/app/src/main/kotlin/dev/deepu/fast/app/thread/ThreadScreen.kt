@@ -9,14 +9,9 @@ import dev.deepu.fast.app.theme.DevicePreferences
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalView
 import dev.deepu.fast.core.present.AssistantMessageRow
-import androidx.compose.animation.core.Animatable
-import androidx.compose.runtime.derivedStateOf
+import dev.deepu.fast.app.details.DetailsMotion
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.ui.platform.LocalDensity
-import dev.deepu.fast.app.ui.chromeTween
 import dev.deepu.fast.app.ui.AnchoredMenu
 import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.app.actions.ThreadChoicesMenu
@@ -246,31 +241,20 @@ fun ThreadScreen(
   var reading by remember(handle) { mutableStateOf<Reading?>(null) }
   var menu by remember(handle) { mutableStateOf<MenuStep?>(null) }
   var details by key(route.id, route.ref) { rememberSaveable { mutableStateOf(false) } }
-  val panel = remember(route.id, route.ref) { Animatable(if (details) 1f else 0f) }
   val anchors = remember(handle) { HeaderAnchors() }
   val focusManager = LocalFocusManager.current
-  var drag by remember(panel) { mutableStateOf<Float?>(null) }
-  val progress = remember(panel) { { drag ?: panel.value } }
-  val mounted by remember(panel) { derivedStateOf { drag != null || panel.value > 0f } }
-  val distance = with(LocalDensity.current) { 128.dp.toPx() }
-  val pull = Modifier.draggable(
-    rememberDraggableState { delta -> drag = (progress() + delta / distance).coerceIn(0f, 1f) },
-    Orientation.Vertical, enabled = menu == null,
-    onDragStarted = { focusManager.clearFocus(); drag = panel.value },
-    onDragStopped = { velocity ->
-      val fraction = progress()
-      panel.snapTo(fraction)
-      details = if (kotlin.math.abs(velocity) > distance * 3) velocity > 0 else fraction >= .5f
-      drag = null
-    },
-  )
-  LaunchedEffect(panel, details, drag != null) {
-    if (drag == null) panel.animateTo(if (details) 1f else 0f, chromeTween(if (details) 185 else 150, exiting = !details))
+  val fling = with(LocalDensity.current) { 700.dp.toPx() }
+  val motion = key(route.id, route.ref) {
+    val scope = rememberCoroutineScope()
+    remember(fling) { DetailsMotion(scope, fling, details) { details = it } }
   }
+  val progress = motion.progress
+  val mounted = motion.mounted
+  val pull = if (menu == null) motion.pull { focusManager.clearFocus() } else Modifier
   val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
   var fork by remember(handle) { mutableStateOf<Pair<ForkPoint.Reply, String>?>(null) }
   fun closeDetails() {
-    details = false
+    motion.settle(false)
     menu = null
   }
   val usage = {
@@ -368,8 +352,8 @@ fun ThreadScreen(
             else -> null
           }
           ThreadHeaderBar(header.title, subtitle, progress, details, if (mounted || menu != null) ::closeDetails else onBack,
-            onDetails = { focusManager.clearFocus(); menu = null; details = !details },
-            onActions = { details = false; menu = if (menu == null) MenuStep.Choose else null },
+            onDetails = { focusManager.clearFocus(); menu = null; motion.settle(!details) },
+            onActions = { motion.settle(false); menu = if (menu == null) MenuStep.Choose else null },
             anchors = anchors, pull = pull,
             startedAt = model.stop?.startedAtEpochMs?.takeIf { subtitle == "Working" },
           )
@@ -432,6 +416,7 @@ fun ThreadScreen(
             }
             ThreadTools(
               core, route.ref, toolsModel, menu, details, progress, anchors, pull,
+              motion = motion,
               onStop = menuStop(toolsModel)?.let { stop -> { handle.act(ThreadAction.Stop(stop)) } },
               sideChats = { ConversationLinks(core, route.ref, toolsModel.header, onSide, onOpenThread) },
               onFiles = {
@@ -455,9 +440,9 @@ fun ThreadScreen(
               onTool = { closeDetails(); tool = it },
               onAgents = { closeDetails(); showsRunning = true },
               onHost = { closeDetails(); onPush { Route.Host(it, env) } },
-              onModel = { closeDetails(); control.open = true },
+              onModel = { closeDetails(); control.showPicker() },
               onUsage = usage,
-              onMenu = { details = false; menu = it },
+              onMenu = { motion.settle(false); menu = it },
               onLeave = onLeave,
               onClose = ::closeDetails,
             )
@@ -547,6 +532,7 @@ internal fun ThreadTools(
   onMenu: (MenuStep) -> Unit,
   onLeave: () -> Unit,
   onClose: () -> Unit,
+  motion: DetailsMotion? = null,
 ) {
   val header = model.header
   val inside = header.family.parent != null
@@ -559,7 +545,7 @@ internal fun ThreadTools(
   if (menu == null) {
     ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose, onTerminal,
       open = detailsOpen, progress = progress, sideChats = sideChats,
-      anchorBottom = anchors.title, pull = pull, canStop = onStop != null,
+      anchorBottom = anchors.title, pull = pull, motion = motion, canStop = onStop != null,
       onGroup = { onTool(ThreadTool.Group) },
       onHandoff = { onTool(ThreadTool.Handoff) },
       onShare = { onTool(ThreadTool.Share) },
@@ -895,7 +881,7 @@ private fun BottomPanels(
           tools.close()
         }
       }
-    }, { control.open = true }, onSide, clear = onClear, usage = onUsage,
+    }, { control.showPicker() }, onSide, clear = onClear, usage = onUsage,
       pulls = { ProjectPulls(core, handle.ref) })
     val suggestions = remember(promptSource, handle) { promptSource?.composer(scope, handle.ref.threadId) }
     Composer(

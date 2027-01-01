@@ -5,6 +5,10 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.semantics.SemanticsProperties
+import dev.deepu.fast.app.thread.ThreadChrome
+import dev.deepu.fast.core.attach.LocalImage
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -116,6 +120,58 @@ class LiveModelControlTest {
     assertEquals(UsageModes(true, false), pick.usageModes(model.copy(descriptors = descriptors.take(1)), "claude"))
     assertEquals(UsageModes(false, false), pick.copy(options = emptyList()).usageModes(model, "claude"))
     assertEquals(UsageModes(false, false), pick.copy(model = "other").usageModes(model, "claude"))
+  }
+
+  @Test
+  fun theSameFooterLeavesRoomForFiveModelsAtNormalType() {
+    val models = List(12) { ModelFacts("m$it", "Model $it", null, null, false, false, false) }
+    val providers = listOf(3, 4, 5, 12).map { count ->
+      ProviderFacts("p$count", "codex", "Provider $count", true, true, null, emptyList(), true, models.take(count))
+    }
+    compose.setContent {
+      FastThemeProvider {
+        PickerBody(providers, emptySet(), RunSettings(ModelPick("p3", "m0"), RuntimeMode.FullAccess),
+          listOf(RuntimeMode.FullAccess), null, true, { error("Unexpected pick") }, { _, _ -> }, {}, {})
+      }
+    }
+    val panel = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, PickerWords.MODEL))
+    for ((count, height) in listOf(3 to 272, 4 to 320, 5 to 368, 12 to 368)) {
+      compose.onNodeWithContentDescription("Provider $count, p$count").performClick()
+      panel.assertHeightIsEqualTo(height.dp)
+      compose.onNodeWithText("Model ${minOf(count, 5) - 1}").assertIsDisplayed()
+      compose.onNodeWithText("Full access").assertHeightIsEqualTo(48.dp)
+    }
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w320dp-h460dp-xhdpi")
+  fun tightPickerFoldsTheTrayWithoutReplacingTheDraftOrMovingItsCursor() {
+    val ref = rig.pair()
+    val handle = rig.core.thread(ref)
+    rig.waitForCore { handle.model.value.status == ThreadStatus.Current }
+    val field = TextFieldState("Draft", TextRange(2))
+    val images = HeldImages(listOf(LocalImage("id", "Photo", "image/png", 16, 2, 2, "", "")), 1)
+    val claims = mutableIntStateOf(0)
+    compose.setContent {
+      FastThemeProvider {
+        val model by handle.model.collectAsStateWithLifecycle()
+        ThreadChrome(top = {}, bottom = {
+          Composer(field, claims, model.composer, model.composer.offer, { error("Unexpected send") },
+            images = images, liveModel = rememberLiveModelControl(rig.core, handle))
+        }, content = { _, _ -> })
+      }
+    }
+    val photo = compose.onNodeWithContentDescription("Photo")
+    photo.assertWidthIsEqualTo(96.dp)
+    modelControl().performClick()
+    compose.onNodeWithContentDescription("2 attachments").assertIsDisplayed()
+    photo.assertWidthIsEqualTo(32.dp)
+    compose.onNodeWithContentDescription(PickerWords.CLOSE).performClick()
+    photo.assertWidthIsEqualTo(96.dp)
+    compose.onNodeWithContentDescription("Preparing an attachment").assertIsDisplayed()
+    compose.onNodeWithTag(TEXT_BOX).assert(hasText("Draft"))
+    assertEquals(TextRange(2), field.selection)
+    handle.close()
   }
 
   @Test
@@ -236,7 +292,7 @@ class LiveModelControlTest {
 
   @Test
   @Config(sdk = [34], qualifiers = "w320dp-h280dp-xhdpi")
-  fun compactPickerScrollsOptionsWithModelsAndHidesThemDuringSearch() {
+  fun compactPickerPinsPermissionsAndRestoresSearchAndScrollAfterSettings() {
     val models = List(24) { ModelFacts("model-$it", "Model $it", null, null, it == 0, it == 1, false) }
     val provider = ProviderFacts("agy", "antigravity", "Antigravity", true, true, null, emptyList(), true, models)
     val providers = listOf(provider, provider.copy(instanceId = "other", driver = "codex", label = "Codex", models = listOf(models.first().copy(label = "Other"))))
@@ -249,7 +305,7 @@ class LiveModelControlTest {
     }
     val options = compose.onNodeWithText(PickerWords.PERMISSIONS)
     val list = compose.onNode(hasScrollToIndexAction())
-    compose.onNodeWithText("Default").assertIsSelected()
+    compose.onNodeWithText("Model 0").assertIsSelected()
     compose.onNodeWithText("Legacy").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     compose.onNodeWithContentDescription("Codex").performClick().assertIsSelected()
     compose.onNodeWithText("Other").assertIsDisplayed().assertIsNotEnabled()
@@ -261,11 +317,19 @@ class LiveModelControlTest {
     compose.onNodeWithContentDescription(PickerWords.SEARCH).performTextInput("MODEL-23")
     options.assertDoesNotExist()
     compose.onNodeWithText("Model 0").assertDoesNotExist()
+    compose.onNodeWithContentDescription(PickerWords.OPTIONS).performClick()
+    compose.onNodeWithText("Models").performClick()
+    compose.onNodeWithContentDescription(PickerWords.SEARCH).assert(hasText("MODEL-23"))
     compose.onNodeWithText("Model 23").performClick().assertIsSelected()
     assertEquals("model-23", selection.value.model?.model)
     compose.onNodeWithContentDescription(PickerWords.CLEAR).performClick()
     compose.onNodeWithText("Model 0").assertIsDisplayed()
-    list.performScrollToIndex(24)
+    val footer = options.fetchSemanticsNode().boundsInRoot
+    list.performScrollToIndex(20)
+    compose.onNodeWithContentDescription(PickerWords.OPTIONS).performClick()
+    compose.onNodeWithText("Models").performClick()
+    compose.onNodeWithText("Model 20").assertIsDisplayed()
+    assertEquals(footer, options.fetchSemanticsNode().boundsInRoot)
     options.assertIsDisplayed()
   }
 
@@ -289,8 +353,8 @@ class LiveModelControlTest {
         }
       }
     }
-    rig.waitFor("Fast mode")
     clickWhenEnabled("GPT-5.4")
+    compose.onNodeWithContentDescription(PickerWords.OPTIONS).performClick()
     compose.runOnIdle { assertEquals(0, saved) }
     clickWhenEnabled("Fast mode")
     compose.onNodeWithText("Fast mode").assertIsOn()
@@ -307,6 +371,8 @@ class LiveModelControlTest {
     compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
     compose.onNodeWithText("Ask first").assertDoesNotExist()
     compose.onNodeWithText(PickerWords.PERMISSIONS).assertIsDisplayed()
+    compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
+    compose.onNodeWithText("GPT-5.4").assertIsSelected()
     compose.mainClock.autoAdvance = false
     compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
     Snapshot.sendApplyNotifications()
@@ -445,6 +511,7 @@ class LiveModelControlTest {
         }
       }
     }
+    compose.onNodeWithContentDescription(PickerWords.OPTIONS).performClick()
     rig.waitFor("Service tier")
     compose.onNodeWithText("Service tier").assert(hasText("Fast"))
     clickWhenEnabled("Effort")

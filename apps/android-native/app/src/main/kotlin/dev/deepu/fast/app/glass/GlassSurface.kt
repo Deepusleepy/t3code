@@ -107,12 +107,20 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
         val left = (parent.size.width - sheet.size.width) / 2f
         val top = (parent.size.height - sheet.size.height).toFloat()
         origin = parent.localToRoot(Offset(left, top))
+      } else if (params.style.panel) {
+        origin = requireLayoutCoordinates().panelOrigin()
       } else origin = bounds.positionInRoot.toOffset()
     }
   }
 
+  private fun LayoutCoordinates.panelOrigin(): Offset {
+    val placement = parentCoordinates?.takeIf { it !== parentLayoutCoordinates && it.size == size }
+    return (placement ?: this).positionInRoot()
+  }
+
   override fun onPlaced(coordinates: LayoutCoordinates) {
     if (params.style == GlassStyle.Thumb) origin = coordinates.positionInRoot()
+    else if (params.style.panel && !params.sheet) origin = coordinates.panelOrigin()
   }
 
   override fun onDetach() {
@@ -122,8 +130,8 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
 
   private fun releaseLayers() {
     val context = graphics ?: return
-    sampleLayer?.let(context::releaseGraphicsLayer)
-    outputLayer?.let(context::releaseGraphicsLayer)
+    sampleLayer?.let { glassOperation(GlassTier.Tier2Blurred) { context.releaseGraphicsLayer(it) } }
+    outputLayer?.let { glassOperation(GlassTier.Tier2Blurred) { context.releaseGraphicsLayer(it) } }
     sampleLayer = null
     outputLayer = null
     graphics = null
@@ -139,7 +147,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     if (tier.capturesBackdrop && style != GlassStyle.QuietFrost && Build.VERSION.SDK_INT >= 31 &&
       layer != null && !layer.isReleased && size.minDimension >= 2f
     ) {
-      return capture(source, layer, tier, outline)
+      glassOperation(tier) { capture(source, layer, tier, outline) }?.let { return it }
     }
     releaseLayers()
     val quiet = tier.capturesBackdrop && source != null && style == GlassStyle.QuietFrost
@@ -164,7 +172,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     val colors = currentValueOf(LocalFastTheme).colors
     val dark = colors.isDark
     val style = params.style
-    val refractive = tier.refractive && Build.VERSION.SDK_INT >= 33 && GlassLens.available
+    val refractive = tier.refractive && Build.VERSION.SDK_INT >= 33
     val band = currentValueOf(LocalBlurBand)?.takeIf { it.source === source && it.style == style }
     if (band != null) {
       sampleLayer?.let(context::releaseGraphicsLayer)
@@ -181,7 +189,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     val lens by lazy(LazyThreadSafetyMode.NONE) {
       val radius = params.radius.toPx().coerceIn(0f, size.minDimension / 2f)
       val effect = if (refractive && Build.VERSION.SDK_INT >= 33) {
-        GlassLens.effect(size, radius, density, style, dark, params.sheet, params.stretch)
+        GlassLens.effect(size, radius, density, style, dark, params.sheet, params.stretch) ?: return@lazy null
       } else null
       (outputLayer ?: context.createGraphicsLayer().also { outputLayer = it }).apply {
         clip = true
@@ -214,26 +222,27 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
         return@onDrawBehind
       }
       graphics = context
-      val full = lens
-      val blurred = sample
-      if (full.isReleased || blurred.isReleased) {
-        drawOutline(outline, params.solid.copy(alpha = 1f))
-        return@onDrawBehind
-      }
-      val delta = (band?.origin ?: source.origin) - origin
-      if (version != source.backdropVersion || lastDelta != delta) {
-        if (band == null) with(region) { capture(blurred, backdrop, delta, background) }
-        full.record(output) {
-          with(region) { drawSample(blurred, if (band == null) Offset.Zero else delta) }
-          if (rim != null) {
-            drawRect(tint)
-            drawOutline(outline, rim, style = stroke)
+      val drawn = glassOperation(tier) {
+        val full = lens ?: return@glassOperation false
+        val blurred = sample
+        if (full.isReleased || blurred.isReleased) return@glassOperation false
+        val delta = (band?.origin ?: source.origin) - origin
+        if (version != source.backdropVersion || lastDelta != delta) {
+          if (band == null) with(region) { capture(blurred, backdrop, delta, background) }
+          full.record(output) {
+            with(region) { drawSample(blurred, if (band == null) Offset.Zero else delta) }
+            if (rim != null) {
+              drawRect(tint)
+              drawOutline(outline, rim, style = stroke)
+            }
           }
+          version = source.backdropVersion
+          lastDelta = delta
         }
-        version = source.backdropVersion
-        lastDelta = delta
+        drawLayer(full)
+        true
       }
-      drawLayer(full)
+      if (drawn != true) drawOutline(outline, params.solid.copy(alpha = 1f))
     }
   }
 }

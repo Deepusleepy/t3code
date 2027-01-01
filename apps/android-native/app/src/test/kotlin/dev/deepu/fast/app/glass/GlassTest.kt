@@ -31,6 +31,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import dev.deepu.fast.app.details.DetailsFrame
+import dev.deepu.fast.app.details.DetailsMotion
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
@@ -415,6 +418,84 @@ class GlassTest {
   private data class ProbeElement(val probe: SheetProbe) : ModifierNodeElement<SheetProbe>() {
     override fun create() = probe
     override fun update(node: SheetProbe) = Unit
+  }
+
+  @Test
+  fun failedGlassOperationsLimitNewAndExistingSurfaces() {
+    val environment = GlassEnvironment(GlassTier.Tier3Refractive)
+    val isolated = Snapshot.takeMutableSnapshot()
+    try {
+      isolated.enter {
+        assertNull(glassOperation<Unit>(GlassTier.Tier3Refractive) { error("Unsupported shader uniform") })
+        assertEquals(GlassTier.Tier2Blurred, environment.tier)
+        assertNull(glassOperation<Unit>(GlassTier.Tier2Blurred) { throw UnsupportedOperationException() })
+        assertEquals(GlassTier.Tier1Frosted, environment.tier)
+        assertEquals(GlassTier.Tier1Frosted, GlassEnvironment(GlassTier.Tier3Refractive).tier)
+      }
+    } finally {
+      isolated.dispose()
+    }
+  }
+
+  @Test
+  fun coldDetailsAnimateThenTrackPixelsWithAFixedGlassOrigin() {
+    val probe = SheetProbe()
+    val environment = GlassEnvironment(GlassTier.Tier3Refractive)
+    lateinit var panel: DetailsMotion
+    var compositions = 0
+    compose.setContent {
+      val scope = rememberCoroutineScope()
+      panel = remember { DetailsMotion(scope, 1400f, false) {} }
+      GlassBackdropHost(environment, backdrop = {}, chrome = {
+        if (panel.mounted) DetailsFrame(panel.progress, {}, {
+          Box(Modifier.fillMaxWidth().height(16.dp).testTag("foot").then(ProbeElement(probe)))
+        }, anchorBottom = 54.dp, pull = panel.pull {}, motion = panel) {
+          SideEffect { compositions++ }
+          Box(Modifier.fillMaxWidth().height(320.dp))
+        }
+      })
+    }
+    compose.mainClock.autoAdvance = false
+    compose.runOnIdle { panel.settle(true) }
+    compose.mainClock.advanceTimeBy(96)
+    val partial = compose.runOnIdle { panel.progress() }
+    assertTrue("First open was $partial", partial > 0f && partial < 1f)
+    compose.mainClock.advanceTimeBy(220)
+    fun bottom() = compose.onNodeWithTag("foot").fetchSemanticsNode().boundsInRoot.bottom
+    val open = bottom()
+    val origin = compose.runOnIdle { probe.origin }
+    assertEquals(120f, origin.y, 1f)
+    val count = compositions
+    for (start in listOf(72.dp, 104.dp)) {
+      compose.onRoot().performTouchInput {
+        down(Offset(centerX, start.toPx()))
+        moveBy(Offset(0f, -32.dp.toPx()))
+      }
+      compose.mainClock.advanceTimeByFrame()
+      val first = bottom()
+      compose.onRoot().performTouchInput { moveBy(Offset(0f, -64.dp.toPx())) }
+      compose.mainClock.advanceTimeByFrame()
+      assertEquals("Gesture from $start", first - 128f, bottom(), 1f)
+      compose.onRoot().performTouchInput { cancel() }
+      compose.mainClock.advanceTimeBy(600)
+      assertEquals(open, bottom(), 1f)
+    }
+    compose.runOnIdle { panel.grab(); panel.move(-128f) }
+    compose.mainClock.advanceTimeByFrame()
+    assertEquals(open - 128f, bottom(), 1f)
+    compose.runOnIdle {
+      assertEquals(origin, probe.origin)
+      assertEquals(count, compositions)
+      panel.release(-1500f)
+    }
+    compose.mainClock.advanceTimeBy(48)
+    val closing = bottom()
+    compose.runOnIdle { panel.grab(); panel.move(128f) }
+    compose.mainClock.advanceTimeByFrame()
+    assertEquals(closing + 128f, bottom(), 1f)
+    compose.runOnIdle { panel.cancel() }
+    compose.mainClock.autoAdvance = true
+    compose.onNodeWithTag("foot").assertDoesNotExist()
   }
 
   @Test
