@@ -20,7 +20,8 @@ class PullRequestsStoreTest {
     val calls = mutableListOf<Pair<EnvironmentId, String>>()
     var list: suspend (EnvironmentId, String) -> String = { _, _ -> listJson }
     var account = "account"
-    var viewed = """{"files":[],"truncated":false}"""
+    var routingFailed = false
+    var viewed: suspend () -> String = { """{"files":[],"truncated":false}""" }
     var detail = detailJson
     var checks = """{"state":"open","checks":[{"name":"test","status":"success"}]}"""
     val writes = mutableListOf<Pair<String, String>>()
@@ -35,8 +36,8 @@ class PullRequestsStoreTest {
       return when (tag) {
         "pullRequests.list" -> list(owner.env, payload)
         "pullRequests.invalidate" -> "null"
-        "pullRequests.routing" -> """{"accountId":"$account","host":"github.com","viewer":"pat"}"""
-        "pullRequests.filesViewed" -> viewed
+        "pullRequests.routing" -> if (routingFailed) error("temporary") else """{"accountId":"$account","host":"github.com","viewer":"pat"}"""
+        "pullRequests.filesViewed" -> viewed()
         "pullRequests.detail" -> detail
         "pullRequests.activity" -> activity()
         "pullRequests.checks" -> checks
@@ -900,6 +901,26 @@ class PullRequestsStoreTest {
     }
   }
 
+  @Test fun preflightAppliesClosedOrMergedStateInsteadOfReportingDenied() = runTest {
+    for (state in listOf(PullRequestState.Closed, PullRequestState.Merged)) {
+      val client = managing()
+      val store = store(client)
+      store.open()
+      store.select(target)
+      runCurrent()
+      client.detail = client.detail.replace(""""state":"open"""", """"state":"${state.name.lowercase()}"""")
+      store.write(target, PullWrite.Review(Verdict.Approve, "sha"))
+      runCurrent()
+      val view = assertNotNull(store.state.value.selected)
+      assertEquals(state, view.detail?.entry?.state)
+      assertEquals(PullRequestProblem.Stale, view.writeError)
+      assertTrue(view.needsRefresh)
+      assertTrue(view.access.verdicts.isEmpty())
+      assertTrue(client.writes.isEmpty())
+      store.close()
+    }
+  }
+
   @Test fun lostMergeAndCloseResponsesNeverReplayOnReconnectOrRefresh() = runTest {
     for (action in listOf(PullAction.Merge, PullAction.Close)) {
       val client = managing()
@@ -927,9 +948,126 @@ class PullRequestsStoreTest {
     }
   }
 
+  private val patch = """{"patch":"diff --git a/a b/a\n@@ -1 +1 @@\n-old\n+new\n"}"""
+
+  @Test fun transientRoutingFailurePreservesReviewStateAndBlocksWritesUntilRecovery() = runTest {
+    val client = managing()
+    val store = store(client) { patch }
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.files()
+    store.loadViewed()
+    runCurrent()
+    val view = store.state.value.selected!!
+    val anchor = InlineAnchor(view.target!!, "a", null, null, 1, Side.New)
+    store.inline(anchor, "draft")
+    client.routingFailed = true
+    store.refreshDetail()
+    runCurrent()
+    val failed = store.state.value.selected!!
+    assertSame(view.diff, failed.diff)
+    assertSame(view.viewed, failed.viewed)
+    assertEquals("draft", failed.inlineComments.single().body)
+    assertFalse(failed.access.comment)
+    store.write(target, PullWrite.Comment, "blocked")
+    runCurrent()
+    assertTrue(client.writes.isEmpty())
+    client.routingFailed = false
+    store.refreshDetail()
+    runCurrent()
+    assertTrue(store.state.value.selected!!.canAnnotate)
+    assertEquals(anchor, store.state.value.selected!!.inlineComments.single().anchor)
+  }
+
+  @Test fun stalePatchCannotAnchorCommentsUntilReloadedForTheDisplayedHead() = runTest {
+    val client = managing()
+    var revision = "old"
+    val store = store(client) { patch.replaceFirst("{", """{"headSha":"$revision",""") }
+    store.open()
+    store.select(target)
+    runCurrent()
+    val anchor = InlineAnchor(store.state.value.selected!!.target!!, "a", null, null, 1, Side.New)
+    store.files()
+    runCurrent()
+    store.inline(anchor, "stale")
+    assertTrue(store.state.value.selected!!.inlineComments.isEmpty())
+    assertEquals(PullRequestProblem.Stale, store.state.value.selected!!.problems[PullRequestSection.Files])
+    revision = "sha"
+    store.files()
+    runCurrent()
+    assertEquals("sha", store.state.value.selected!!.diff?.headSha)
+    store.inline(anchor, "current")
+    assertEquals("current", store.state.value.selected!!.inlineComments.single().body)
+  }
+
+  @Test fun unversionedPatchRequiresTheSameHeadAfterFetching() = runTest {
+    val client = managing()
+    val store = store(client) {
+      client.detail = client.detail.replace("\"sha\"", "\"next\"")
+      patch
+    }
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.files()
+    runCurrent()
+    val view = store.state.value.selected!!
+    assertEquals(PullRequestProblem.Stale, view.problems[PullRequestSection.Files])
+    assertFalse(view.canAnnotate)
+    assertNull(view.diff)
+  }
+
+  @Test fun inlineLimitStillAllowsEditingAndRemovingExistingDrafts() = runTest {
+    val lines = (1..101).joinToString("") { "+line $it\n" }
+    val store = store(managing()) {
+      val patch = "diff --git a/a b/a\n@@ -0,0 +1,101 @@\n$lines"
+      """{"patch":${JsonPrimitive(patch)}}"""
+    }
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.files()
+    runCurrent()
+    val pinned = store.state.value.selected!!.target!!
+    fun anchor(line: Int) = InlineAnchor(pinned, "a", null, null, line, Side.New)
+    for (line in 1..101) store.inline(anchor(line), "draft")
+    assertEquals(100, store.state.value.selected!!.inlineComments.size)
+    store.inline(anchor(1), "changed")
+    assertEquals("changed", store.state.value.selected!!.inlineComments.single { it.anchor == anchor(1) }.body)
+    store.inline(anchor(1), null)
+    store.inline(anchor(101), "new")
+    assertEquals(100, store.state.value.selected!!.inlineComments.size)
+    assertEquals("new", store.state.value.selected!!.inlineComments.last().body)
+  }
+
+  @Test fun lateViewedReadCannotUndoSuccessfulToggle() = runTest {
+    val client = managing()
+    val store = store(client) { patch }
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.files()
+    store.loadViewed()
+    runCurrent()
+    val late = CompletableDeferred<String>()
+    client.viewed = { withContext(NonCancellable) { late.await() } }
+    store.loadViewed()
+    runCurrent()
+    val view = store.state.value.selected!!
+    assertTrue(PullRequestSection.Viewed in view.loading)
+    store.write(target, PullWrite.Viewed(view.target!!, "a", true))
+    runCurrent()
+    assertEquals(setOf("a"), store.state.value.selected?.viewed)
+    late.complete("""{"files":[]}""")
+    runCurrent()
+    assertEquals(setOf("a"), store.state.value.selected?.viewed)
+    assertFalse(PullRequestSection.Viewed in store.state.value.selected!!.loading)
+  }
+
   @Test fun viewedFilesAndInlineDraftsAreScopedToOneReviewedHead() = runTest {
     val client = managing()
-    val store = store(client) { """{"patch":"diff --git a/a b/a\n@@ -1 +1 @@\n-old\n+new\n"}""" }
+    val store = store(client) { patch }
     store.open()
     store.select(target)
     runCurrent()

@@ -68,6 +68,7 @@ private fun JsonReader.omittedFile(): DiffFile {
 }
 
 suspend fun PullRequestCodec.diff(text: String): PullRequestDiff {
+  var headSha: String? = null
   var patch: String? = null
   var truncated = false
   var cursor: String? = null
@@ -76,6 +77,7 @@ suspend fun PullRequestCodec.diff(text: String): PullRequestDiff {
   decodePulls(text) {
     fields {
       when (it) {
+        "headSha" -> headSha = id()
         "patch" -> patch = readString()
         "truncated" -> truncated = readBoolean()
         "nextCursor" -> cursor = if (readNull()) null else id()
@@ -101,5 +103,5 @@ suspend fun PullRequestCodec.diff(text: String): PullRequestDiff {
     if (!budget.takeFile()) break
     files += ChangeFile(info, Patch(info.path, null, false, emptyList(), SourceText(""), Omission.Truncated, null))
   }
-  return PullRequestDiff(files, truncated || budget.truncated || omitted.isNotEmpty(), cursor, readable, omitted.mapTo(mutableSetOf()) { it.path })
+  return PullRequestDiff(files, truncated || budget.truncated || omitted.isNotEmpty(), cursor, readable, omitted.mapTo(mutableSetOf()) { it.path }, headSha)
 }

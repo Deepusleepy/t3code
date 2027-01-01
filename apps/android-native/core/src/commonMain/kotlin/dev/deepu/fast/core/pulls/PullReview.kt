@@ -4,6 +4,8 @@ import dev.deepu.fast.core.changes.Side
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter.quote
 
+const val MAX_INLINE_COMMENTS = 100
+
 enum class Verdict(val wire: String) {
   Comment("comment"), Approve("approve"), RequestChanges("request-changes")
 }
@@ -91,7 +93,7 @@ sealed class PullWrite(val method: String) {
 
   fun validBody(body: String) = body.length <= 65536 && when (this) {
     is Review -> (verdict == Verdict.Approve || comments.isNotEmpty() || body.isNotBlank()) &&
-      comments.all { it.body.isNotBlank() && it.body.length <= 65536 }
+      comments.size <= MAX_INLINE_COMMENTS && comments.all { it.body.isNotBlank() && it.body.length <= 65536 }
     Comment, is Reply -> body.isNotBlank()
     is Resolution -> true
     else -> body.isEmpty()

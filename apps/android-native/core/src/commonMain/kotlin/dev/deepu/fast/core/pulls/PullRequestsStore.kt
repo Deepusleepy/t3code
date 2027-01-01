@@ -42,7 +42,8 @@ data class PullRequestView(
   val target: PullTarget? get() {
     val pr = detail ?: return null
     if (pr.entry.ref.key.canonical != ref.key.canonical || pr.entry.ref.projectId != ref.projectId || pr.entry.ref.environment != ref.environment) return null
-    return PullTarget(ref, pr.accountId ?: return null, pr.entry.viewer ?: return null, pr.headSha ?: return null,
+    if (pr.accountId == null && !pr.routingUnsupported) return null
+    return PullTarget(ref, pr.accountId, pr.entry.viewer, pr.headSha ?: return null,
       pr.entry.headBranch, pr.entry.baseBranch, pr.headRepository)
   }
   internal val enabled get() = canWrite && target != null && (draftTarget == null || draftTarget == target) &&
@@ -54,6 +55,8 @@ data class PullRequestView(
     return if (PullRequestSection.Activity in loading || PullRequestSection.Activity in problems)
       access.copy(reply = false, resolve = false) else access
   }
+  val canAnnotate get() = access.inline && diff?.headSha != null && diff.headSha == detail?.headSha &&
+    PullRequestSection.Files !in loading && PullRequestSection.Files !in problems
   val linkedThreads get() = PullRequestAggregator.linkedThreads(threads)
 }
 
@@ -82,7 +85,30 @@ private val writeMethods = setOf(
   "pullRequests.runAction", "pullRequests.setFilesViewed", "pullRequests.setLabels", "pullRequests.requestReviewers",
 )
 
-private class PullFailure(val problem: PullRequestProblem) : Exception()
+private class PullFailure(val problem: PullRequestProblem, val fresh: PullRequestDetail? = null) : Exception()
+
+private fun Outcome.Refused.pullProblem(): PullRequestProblem {
+  if (tag == "Unsupported") return PullRequestProblem.Unsupported
+  if (message?.contains("head is now", ignoreCase = true) == true) return PullRequestProblem.Stale
+  val raw = error ?: return PullRequestProblem.Failed
+  return try {
+    decodePulls(raw) {
+      var problem = PullRequestProblem.Failed
+      fields {
+        when (it) {
+          "detail" -> if (readStringOrNull()?.contains("head is now", ignoreCase = true) == true)
+            problem = PullRequestProblem.Stale
+          "reason" -> if (readStringOrNull() == "provider-unsupported" && tag == "PullRequestUnavailableError")
+            problem = PullRequestProblem.Unsupported
+          else -> skipValue()
+        }
+      }
+      problem
+    }
+  } catch (_: WireFault) {
+    PullRequestProblem.Failed
+  }
+}
 
 internal class LivePulls(private val registry: Registry) : PullsClient {
   private fun engine(owner: Owner) = registry.engines.firstOrNull { it.owner == owner && it.grantLease.isCurrent }
@@ -131,11 +157,7 @@ internal class LivePulls(private val registry: Registry) : PullsClient {
       Outcome.Offline -> throw PullFailure(PullRequestProblem.Offline)
       Outcome.Unconfirmed -> throw PullFailure(if (write) PullRequestProblem.Unconfirmed else PullRequestProblem.Offline)
       is Outcome.Unreadable -> throw PullFailure(if (write) PullRequestProblem.Unconfirmed else PullRequestProblem.Malformed)
-      is Outcome.Refused -> throw PullFailure(when {
-        result.tag == "Unsupported" -> PullRequestProblem.Unsupported
-        result.message?.contains("head is now", ignoreCase = true) == true -> PullRequestProblem.Stale
-        else -> PullRequestProblem.Failed
-      })
+      is Outcome.Refused -> throw PullFailure(result.pullProblem())
     }
   }
 }
@@ -275,12 +297,12 @@ class PullRequestsStore internal constructor(
     return true
   }
 
-  private suspend fun invalidate(owner: Owner, payload: String) {
-    try {
-      client.request(owner, "pullRequests.invalidate", payload)
-    } catch (failure: PullFailure) {
-      if (failure.problem != PullRequestProblem.Unsupported) throw failure
-    }
+  private suspend fun invalidate(owner: Owner, payload: String): Boolean = try {
+    client.request(owner, "pullRequests.invalidate", payload)
+    true
+  } catch (failure: PullFailure) {
+    if (failure.problem != PullRequestProblem.Unsupported) throw failure
+    false
   }
 
   private fun load(host: PullsHost, refresh: Boolean = false, previous: PullRequestList? = null) {
@@ -347,7 +369,7 @@ class PullRequestsStore internal constructor(
 
   private fun PullRequestView.withDetail(next: PullRequestDetail): PullRequestView {
     val updated = copy(detail = next)
-    if (detail == null || detail.headSha == next.headSha && target == updated.target) return updated
+    if (detail == null && updated.target == null || detail?.headSha == next.headSha && target == updated.target) return updated
     val reset = setOf(PullRequestSection.Files, PullRequestSection.Viewed)
     reset.forEach { sections.remove(it)?.cancel() }
     return updated.copy(diff = null, viewed = null, inlineComments = emptyList(), loading = loading - reset, problems = problems - reset)
@@ -371,16 +393,23 @@ class PullRequestsStore internal constructor(
   }
 
   private suspend fun detail(owner: Owner, ref: PullRequestRef, writable: Boolean, refresh: Boolean = false): PullRequestDetail {
+    var unsupported = false
     val account = if (!writable) null else try {
       PullRequestCodec.account(ref, client.request(owner, "pullRequests.routing", ref.payload()))
     } catch (failure: Exception) {
-      if (failure is CancellationException) throw failure
+      unsupported = failure.problem() == PullRequestProblem.Unsupported
+      val previous = state.value.selected?.detail
+      if (previous?.accountId != null || !unsupported && (refresh || previous != null)) throw failure
       null
     }
     val payload = ref.payload(accountId = account?.id)
     if (refresh) invalidate(owner, "{\"reference\":$payload}")
     val pr = PullRequestCodec.detail(ref, client.request(owner, "pullRequests.detail", payload))
-    if (account == null || pr.entry.viewer != null && !account.viewer.equals(pr.entry.viewer, true)) return pr
+    if (account == null) {
+      return if (unsupported && pr.entry.provider in setOf("gitlab", "bitbucket", "forgejo"))
+        pr.copy(routingUnsupported = true) else pr
+    }
+    if (pr.entry.viewer != null && !account.viewer.equals(pr.entry.viewer, true)) throw PullFailure(PullRequestProblem.Stale)
     return pr.copy(entry = pr.entry.copy(viewer = account.viewer), accountId = account.id)
   }
 
@@ -440,11 +469,12 @@ class PullRequestsStore internal constructor(
 
   fun inline(anchor: InlineAnchor, body: String?) {
     val view = state.value.selected ?: return
-    if (!opened || view.writing || !view.access.inline || view.target != anchor.target || view.draft != null) return
+    if (!opened || view.writing || !view.canAnnotate || view.target != anchor.target || view.draft != null) return
     if (body != null && (body.isBlank() || body.length > 65536)) return
     val patch = view.diff?.files?.find { it.info.path == anchor.path }?.patch ?: return
     if (patch.previous != anchor.oldPath || patch.hunks.none { h -> h.lines.any { it.old == anchor.oldLine && it.new == anchor.newLine } }) return
     val remaining = view.inlineComments.filterNot { it.anchor == anchor }
+    if (body != null && remaining.size >= MAX_INLINE_COMMENTS) return
     val comments = if (body == null) remaining else remaining + InlineComment(anchor, body)
     model.value = state.value.copy(selected = view.copy(inlineComments = comments))
   }
@@ -479,14 +509,19 @@ class PullRequestsStore internal constructor(
     if (view.draft != null && view.draft != action) return
     if (view.draftStatus == DraftStatus.AlreadyPosted && view.draft == null && action.message) return
     submission = if (action.message) PullSubmission(action, body, target.viewer, view.activity) else null
-    model.value = state.value.copy(selected = view.copy(writing = true, writeError = null, draftStatus = DraftStatus.Editing))
+    val loading = if (action is PullWrite.Viewed) {
+      sections.remove(PullRequestSection.Viewed)?.cancel()
+      view.loading - PullRequestSection.Viewed
+    } else view.loading
+    model.value = state.value.copy(selected = view.copy(writing = true, loading = loading, writeError = null, draftStatus = DraftStatus.Editing))
     writing = scope.launch {
       try {
         withContext(decode) {
           val fresh = detail(host.owner, ref, true, refresh = true)
           val checked = view.copy(detail = fresh)
-          if (checked.target != target) throw PullFailure(PullRequestProblem.Stale)
-          if (!action.allowed(checked)) throw PullFailure(PullRequestProblem.Denied)
+          if (checked.target != target || fresh.entry.state != view.detail?.entry?.state)
+            throw PullFailure(PullRequestProblem.Stale, fresh)
+          if (!action.allowed(checked)) throw PullFailure(PullRequestProblem.Denied, fresh)
           ensureActive()
           val current = state.value.selected
           if (current?.target != target || !current.writing || !client.current(host.owner) || !action.allowed(current))
@@ -516,8 +551,10 @@ class PullRequestsStore internal constructor(
         ensureActive()
         if (!client.current(host.owner)) return@launch purge(ref.environment)
         val current = state.value.selected ?: return@launch
-        if (problem == PullRequestProblem.Stale) submission = null
-        model.value = state.value.copy(selected = current.copy(writing = false, writeError = problem))
+        val fresh = (failure as? PullFailure)?.fresh
+        if (problem == PullRequestProblem.Stale || fresh != null) submission = null
+        val updated = if (fresh == null) current else current.withDetail(fresh)
+        model.value = state.value.copy(selected = updated.copy(writing = false, writeError = problem))
       }
     }
   }
@@ -549,9 +586,19 @@ class PullRequestsStore internal constructor(
   fun files(cursor: String? = null, path: String? = null) {
     val view = state.value.selected ?: return
     val ref = view.ref
-    read(PullRequestSection.Files, {
+    val head = view.detail?.headSha
+    val request = PullRequestDiffRequest(ref, cursor, path, view.detail?.accountId)
+    read(PullRequestSection.Files, { owner ->
       val transport = diff ?: throw PullFailure(PullRequestProblem.Unsupported)
-      PullRequestCodec.diff(transport.fetch(PullRequestDiffRequest(ref, cursor, path, view.detail?.accountId)))
+      val payload = ref.payload(accountId = request.accountId)
+      val verify = view.target != null && view.detail?.access?.inline == true &&
+        invalidate(owner, """{"reference":$payload}""")
+      val page = PullRequestCodec.diff(transport.fetch(request))
+      val revision = if (verify && page.headSha == null) {
+        PullRequestCodec.detail(ref, client.request(owner, "pullRequests.detail", payload)).headSha
+      } else page.headSha
+      if ((verify || revision != null) && revision != head) throw PullFailure(PullRequestProblem.Stale)
+      page.copy(headSha = revision)
     }) { page ->
       val readable = page.withheldFilesReadable || ((cursor != null || path != null) && diff?.withheldFilesReadable == true)
       copy(diff = page.copy(withheldFilesReadable = readable))

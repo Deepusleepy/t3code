@@ -58,6 +58,7 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
   val list = rememberLazyListState()
   val viewed = view.viewed
   val tracking = view.controls.viewed
+  val canAnnotate = view.canAnnotate && !view.writing
   var editing by remember(target) { mutableStateOf<InlineAnchor?>(null) }
   val threads = remember(view.activity) {
     view.activity?.reviewThreads.orEmpty().filter { !it.isOutdated && it.line != null }
@@ -88,15 +89,15 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
   }
   if (loading) SteppedShimmer("Loading files…", Fast.type.footnote, inset)
   if (problem != null) Banner("Files · ${problem.words()}", inset)
-  if (diff == null) {
-    if (problem != null && problem != PullRequestProblem.Unsupported) FastButton("Try again", ButtonTone.Secondary, { store.files() }, inset)
-    return
+  if (problem != null && problem != PullRequestProblem.Unsupported && (diff == null || problem == PullRequestProblem.Stale)) {
+    FastButton("Try again", ButtonTone.Secondary, { store.files() }, inset)
   }
+  if (diff == null) return
   if (tracking && PullRequestSection.Viewed in view.problems) {
     FastButton("Reload viewed files", ButtonTone.Secondary, store::loadViewed, inset)
   }
   editing?.let { anchor ->
-    InlineEditor(anchor, view.inlineComments.find { it.anchor == anchor }?.body, view.access.inline && !view.writing,
+    InlineEditor(anchor, view.inlineComments.find { it.anchor == anchor }?.body, canAnnotate,
       { editing = null }, { store.inline(anchor, it) })
   }
   view.access.verdicts.firstOrNull()?.let { verdict ->
@@ -104,7 +105,7 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
   }
   val entries = remember(diff) {
     val entry = detail.entry
-    val revision = Revision(entry.url, entry.baseBranch, detail.headSha, null, detail.headSha.orEmpty())
+    val revision = Revision(entry.url, entry.baseBranch, diff.headSha, null, diff.headSha.orEmpty())
     val repo = Repository(entry.key.repository, "", "", revision, diff.files)
     diff.files.map { Entry(repo, it) }
   }
@@ -158,7 +159,8 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
         items(hunk.lines.size, key = { "line-$index-$h-$it" }, contentType = { "line" }) { row ->
           val line = hunk.lines[row]
           CodeLine(painter, entry, patch, hunk, line, selected) { side, number ->
-            if (view.access.inline && target != null && !view.writing && !loading && path.isNotBlank() &&
+            if (canAnnotate && target != null && (drafts.size < MAX_INLINE_COMMENTS || LineKey(path, side, number) in drafts) &&
+              path.isNotBlank() &&
               path == path.trim() && (patch.previous == null || patch.previous?.trim() == patch.previous)) {
               editing = InlineAnchor(target, path, patch.previous, line.old, line.new, side)
             } else selected = selected.tapped(entry, patch, hunk, side, number)
@@ -166,7 +168,7 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
           if (threads.isNotEmpty() || drafts.isNotEmpty()) for (side in Side.entries) {
             val key = LineKey(path, side, line.number(side) ?: continue)
             drafts[key]?.let { draft ->
-              Pressable({ editing = draft.anchor }, Modifier.fillMaxWidth(), enabled = !view.writing) {
+              Pressable({ editing = draft.anchor }, Modifier.fillMaxWidth(), enabled = canAnnotate) {
                 Txt("Draft · $side · ${draft.body}", Fast.type.footnoteMedium, Fast.colors.primaryText,
                   Modifier.fillMaxWidth().padding(12.dp), maxLines = 3)
               }

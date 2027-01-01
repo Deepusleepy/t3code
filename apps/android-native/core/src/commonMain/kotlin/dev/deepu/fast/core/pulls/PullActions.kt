@@ -14,8 +14,8 @@ enum class PullMethod(val wire: String) {
 
 data class PullTarget(
   val ref: PullRequestRef,
-  val accountId: String,
-  val viewer: String,
+  val accountId: String?,
+  val viewer: String?,
   val headSha: String,
   val headBranch: String,
   val baseBranch: String,

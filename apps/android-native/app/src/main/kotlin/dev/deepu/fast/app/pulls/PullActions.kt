@@ -16,6 +16,8 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.pulls.*
 import kotlinx.coroutines.CancellationException
 
+private const val MAX_PROMPT_LENGTH = 8_000
+
 private val PullAction.title get() = when (this) {
   PullAction.Merge -> "Merge pull request"
   PullAction.Close -> "Close pull request"
@@ -56,13 +58,13 @@ internal fun PullActions(
   if (prompting && onStartAgent != null) {
     val entry = detail.entry
     var prompt by remember {
-      mutableStateOf("Review ${entry.ref.key.repository} #${entry.ref.key.number} (${entry.title}).\n${entry.url}\n" +
-        "Compare ${entry.headBranch} against ${entry.baseBranch}. Flag bugs and missing tests.")
+      mutableStateOf(("Review ${entry.ref.key.repository} #${entry.ref.key.number} (${entry.title}).\n${entry.url}\n" +
+        "Compare ${entry.headBranch} against ${entry.baseBranch}. Flag bugs and missing tests.").take(MAX_PROMPT_LENGTH))
     }
     val close = { prompting = false }
     PullSheet(close) {
       Heading("Start agent")
-      PullTextField("Prompt", prompt, { prompt = it })
+      PullTextField("Prompt", prompt, { prompt = it.take(MAX_PROMPT_LENGTH) })
       SheetButton("Continue", {
         close()
         onStartAgent(view.ref.environment, detail.workspaceRoot, prompt)
@@ -90,7 +92,7 @@ private fun ManagePull(store: PullRequestsStore, view: PullRequestView, target: 
   val change = candidate
   val picker = reviewers
   if (picker != null && change == null) {
-    CandidateSheet(store, target, picker, close) { candidate = it }
+    CandidateSheet(store, target, picker, { reviewers = null }) { candidate = it }
     return
   }
   PullSheet(close) {
@@ -183,7 +185,7 @@ private fun CandidateSheet(
           val rows = remember(page, query) { page.items.filter { it.name.contains(query, true) }.sortedByDescending { it.selected } }
           if (rows.isEmpty()) Txt("No matches", Fast.type.body, Fast.colors.foregroundMuted)
           LazyColumn(Modifier.weight(1f, fill = false)) {
-            items(rows) { item ->
+            items(rows, key = { "${it.kind}:${it.id}" }, contentType = { "candidate" }) { item ->
               SheetButton((if (item.selected) "✓ " else "") + item.display, { choose(item) }, ButtonTone.Secondary)
             }
           }

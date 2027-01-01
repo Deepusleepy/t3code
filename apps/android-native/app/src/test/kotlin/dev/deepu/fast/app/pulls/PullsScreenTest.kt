@@ -209,9 +209,14 @@ class PullsScreenTest {
     click("Request changes")
     compose.onNodeWithText("Submit review").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Message").performTextInput("Please cover this case")
+    assertEquals("", compose.runOnIdle { store.state.value.selected?.body })
+    click("Approve")
+    click("Request changes")
+    compose.onNodeWithContentDescription("Message").assertTextContains("Please cover this case")
     click("Submit review")
     rig.waitFor { rig.host.requestsFor("pullRequests.submitReview").size == 1 && rig.shows("Review") }
     val review = rig.host.requestsFor("pullRequests.submitReview").single().payload
+    assertEquals("\"Please cover this case\"", review["body"].toString())
     assertEquals("\"request-changes\"", review["verdict"].toString())
     assertEquals("\"head\"", review["expectedHeadSha"].toString())
     click("Discussion")
@@ -714,6 +719,8 @@ class PullsScreenTest {
     for (text in listOf("garden/mobile #12", "Improve search results", "https://github.com/garden/mobile/pull/12", "search", "main")) {
       prompt.assertTextContains(text, substring = true)
     }
+    prompt.performTextReplacement("a".repeat(8_001))
+    prompt.assertTextEquals("a".repeat(8_000))
     prompt.performTextReplacement("Inspect search tests")
     assertNull(result)
     click("Continue")
@@ -734,6 +741,9 @@ class PullsScreenTest {
     fun change(menu: String, option: String, method: String) {
       rig.waitFor("Manage PR")
       click("Manage PR")
+      compose.onNodeWithText(menu).performScrollTo().performClick()
+      rig.waitFor(option)
+      click("Cancel")
       compose.onNodeWithText(menu).performScrollTo().performClick()
       rig.waitFor(option)
       click(option)

@@ -4,16 +4,93 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.runtime.CoreRig
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.paired
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class DelegatedPullsTest {
+  private suspend fun TestScope.reviewHost(provider: String): CoreRig {
+    val rig = CoreRig(this)
+    rig.world.scopes += " source-control:write"
+    rig.host.latencyMs = 0
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val detail = detailJson.replace("github", provider).replaceFirst("{", """{"viewerPermissions":{"comment":true,"verdicts":["approve"]},""")
+      .replace(""""diff":true""", """"diff":true,"comment":true,"review":{"verdicts":["approve"]}""")
+    rig.host.onCall("pullRequests.list") { Reply.Success(Json.parseToJsonElement(listJson.replace("github", provider).replace("GitHub", provider))) }
+    rig.host.onCall("pullRequests.detail") { Reply.Success(Json.parseToJsonElement(detail)) }
+    rig.host.onCall("pullRequests.invalidate") { Reply.Success(Json.parseToJsonElement("null")) }
+    rig.host.onCall("pullRequests.routing") {
+      Reply.Fail(Json.parseToJsonElement("""{"_tag":"PullRequestUnavailableError","reason":"provider-unsupported"}""").jsonObject)
+    }
+    return rig
+  }
+
+  @Test fun unsupportedRoutingAllowsForgeWritesWithoutDroppingGitHubAccountProtection() = runTest {
+    for (provider in listOf("gitlab", "bitbucket", "forgejo", "github")) {
+      val rig = reviewHost(provider)
+      val store = rig.core.pullRequests(backgroundScope)
+      val methods = listOf("pullRequests.comment", "pullRequests.submitReview")
+      methods.forEach { method -> rig.host.onCall(method) { Reply.Success(Json.parseToJsonElement("null")) } }
+      store.open()
+      rig.settle()
+      val ref = store.state.value.rows().single().entry.ref
+      store.select(ref)
+      rig.settle()
+      store.write(ref, PullWrite.Comment, "Thanks")
+      rig.settle()
+      store.write(ref, PullWrite.Review(Verdict.Approve, "old"))
+      rig.settle()
+      assertTrue(rig.host.requestsFor("pullRequests.submitReview").isEmpty())
+      store.write(ref, PullWrite.Review(Verdict.Approve, "sha"))
+      rig.settle()
+      for (method in methods) {
+        val sent = rig.host.requestsFor(method)
+        if (provider == "github") assertTrue(sent.isEmpty())
+        else {
+          assertNull(sent.single().payload["expectedAccountId"])
+          if (method == "pullRequests.submitReview") assertEquals("sha", sent.single().payload["expectedHeadSha"]?.jsonPrimitive?.content)
+        }
+      }
+      store.close()
+      rig.assertQuiet()
+      rig.kill()
+    }
+  }
+
+  @Test fun refusedPinnedHeadInServerDetailIsStaleWithoutAMessage() = runTest {
+    val rig = reviewHost("github")
+    rig.host.onCall("pullRequests.routing") {
+      Reply.Success(Json.parseToJsonElement("""{"accountId":"account","viewer":"pat","host":"github.com"}"""))
+    }
+    rig.host.onCall("pullRequests.submitReview") {
+      Reply.Fail(Json.parseToJsonElement("""{"_tag":"PullRequestOperationError","operation":"submitReview",
+        "detail":"The head is now next, not sha. Review the new commits first."}""").jsonObject)
+    }
+    val store = rig.core.pullRequests(backgroundScope)
+    store.open()
+    rig.settle()
+    val ref = store.state.value.rows().single().entry.ref
+    store.select(ref)
+    rig.settle()
+    store.write(ref, PullWrite.Review(Verdict.Approve, "sha"))
+    rig.settle()
+    assertEquals(1, rig.host.requestsFor("pullRequests.submitReview").size)
+    assertEquals(PullRequestProblem.Stale, store.state.value.selected?.writeError)
+    store.close()
+    rig.assertQuiet()
+  }
+
   @Test fun filesUseTheVerifiedPairedRouteAndItsProof() = runTest {
     val rig = paired()
     rig.host.latencyMs = 0
