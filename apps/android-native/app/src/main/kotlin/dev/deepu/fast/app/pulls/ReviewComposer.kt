@@ -94,7 +94,8 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
       }
       SheetButton(if (view.writing) "Sending…" else title, { store.write(view.ref, draft, view.body) },
         enabled = allowed && !view.needsRefresh && !view.writing && draft.validBody(view.body))
-      SheetButton("Cancel", close, ButtonTone.Secondary, !view.writing)
+      SheetButton(if (view.writeError == PullRequestProblem.Unconfirmed) "View PR" else "Cancel",
+        close, ButtonTone.Secondary, !view.writing)
     }
   }
 }

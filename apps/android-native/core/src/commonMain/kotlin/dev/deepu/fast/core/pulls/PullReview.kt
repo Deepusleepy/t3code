@@ -80,14 +80,15 @@ internal class PullSubmission(val action: PullWrite, val body: String, private v
   private fun candidates(activity: PullRequestActivity?) = when (action) {
     is PullWrite.Reply -> activity?.thread(action.thread)?.comments
     else -> activity?.comments
-  }.orEmpty()
+  }
 
-  private val existing = candidates(previous).mapTo(mutableSetOf()) { it.id }
+  private val existing = candidates(previous)?.mapTo(mutableSetOf()) { it.id }
 
   fun posted(activity: PullRequestActivity, refreshedViewer: String?): Boolean {
+    if (existing == null) return false
     val login = viewer ?: refreshedViewer ?: return false
     val text = body.trim()
-    return candidates(activity).any { comment ->
+    return candidates(activity).orEmpty().any { comment ->
       comment.id !in existing && login.equals(comment.author?.login, true) && comment.body.trim() == text &&
         when (action) {
           PullWrite.Comment -> comment.kind == "issue-comment"

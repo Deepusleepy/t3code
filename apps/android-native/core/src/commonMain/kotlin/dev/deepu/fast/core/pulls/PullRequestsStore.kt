@@ -344,7 +344,8 @@ class PullRequestsStore internal constructor(
         draftStatus = DraftStatus.AlreadyPosted, writeError = null, sent = sent + 1,
       )
     }
-    return if (refreshed && unchanged) updated.copy(tab = PullTab.Discussion, draftStatus = DraftStatus.CheckDiscussion)
+    return if (refreshed && (unchanged || draft != null && writeError == PullRequestProblem.Unconfirmed))
+      updated.copy(tab = PullTab.Discussion, draftStatus = DraftStatus.CheckDiscussion)
       else updated
   }
 
@@ -384,6 +385,10 @@ class PullRequestsStore internal constructor(
   fun compose(action: PullWrite?) {
     val view = state.value.selected ?: return
     if (view.writing || view.draftStatus == DraftStatus.CheckDiscussion || action != null && !action.allowed(view)) return
+    if (action == null && view.draft != null && view.writeError == PullRequestProblem.Unconfirmed) {
+      model.value = state.value.copy(selected = view.copy(tab = PullTab.Discussion, draftStatus = DraftStatus.CheckDiscussion))
+      return
+    }
     if (action == null) submission = null
     val body = if (view.draft is PullWrite.Review && action is PullWrite.Review) view.body else ""
     model.value = state.value.copy(selected = view.copy(

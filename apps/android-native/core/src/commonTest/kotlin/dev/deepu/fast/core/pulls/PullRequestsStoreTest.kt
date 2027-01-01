@@ -168,9 +168,44 @@ class PullRequestsStoreTest {
     assertEquals(retry, view.draft)
     assertEquals("Revised", view.body)
     assertNull(view.writeError)
+    assertEquals(DraftStatus.CheckDiscussion, view.draftStatus)
+    store.write(target, retry, view.body)
+    runCurrent()
+    assertEquals(1, client.writes.size)
+    store.resumeDraft()
     store.write(target, retry, view.body)
     runCurrent()
     assertEquals(2, client.writes.size)
+  }
+
+  @Test fun olderIdenticalCommentCannotConfirmSubmissionWithoutInitialActivity() = runTest {
+    val client = writable()
+    client.activity = { awaitCancellation() }
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    assertNull(store.state.value.selected?.activity)
+    store.compose(PullWrite.Comment)
+    store.edit("Thanks")
+    client.holdWrite = true
+    store.write(target, PullWrite.Comment, "Thanks")
+    runCurrent()
+    val host = client.hosts.value.single()
+    client.hosts.value = listOf(host.copy(online = false))
+    runCurrent()
+    client.hosts.value = listOf(host)
+    runCurrent()
+    assertEquals(PullRequestProblem.Unconfirmed, store.state.value.selected?.writeError)
+    client.activity = { """{"comments":[{"id":"older","kind":"issue-comment","author":{"login":"pat"},"body":"Thanks"}],
+      "commentCount":1,"commentsTruncated":false,"reviewThreads":[],"commits":[]}""" }
+    store.refreshDetail()
+    runCurrent()
+    val view = assertNotNull(store.state.value.selected)
+    assertEquals(DraftStatus.CheckDiscussion, view.draftStatus)
+    assertEquals(PullWrite.Comment, view.draft)
+    assertEquals("Thanks", view.body)
+    assertEquals(0, view.sent)
   }
 
   @Test fun refreshRecognizesTheSubmittedReviewWithoutDiscardingLaterEdits() = runTest {

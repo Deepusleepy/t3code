@@ -143,13 +143,28 @@ class PullsScreenTest {
   }
 
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun viewPrPreservesAnEditedUnconfirmedCommentAndStillRequiresRefresh() {
+    sendUnconfirmedComment()
+    val message = compose.onNodeWithContentDescription("Message")
+    message.performTextReplacement("Updated")
+    compose.onNodeWithText("View PR").performScrollTo().performClick()
+    rig.waitFor("Ready for review")
+    click("Resume draft")
+    message.assertTextContains("Updated")
+    compose.onNodeWithText("Post comment").assertIsNotEnabled()
+    assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   @Test fun unconfirmedCommentRequiresInlineRefreshAndKeepsTheDraft() {
     sendUnconfirmedComment()
     val message = compose.onNodeWithContentDescription("Message")
     message.performTextReplacement("Thanks again")
     compose.onNodeWithText("Post comment").assertIsNotEnabled()
     compose.onNodeWithText("Refresh").assertIsEnabled().performScrollTo().performClick()
-    rig.waitFor { !rig.shows("Unconfirmed. Refresh before sending again.") }
+    rig.waitFor("Ready for review")
+    compose.onNodeWithText("Post comment").assertDoesNotExist()
+    click("Resume draft")
     message.assertTextContains("Thanks again")
     compose.onNodeWithText("Post comment").assertIsEnabled()
     assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
