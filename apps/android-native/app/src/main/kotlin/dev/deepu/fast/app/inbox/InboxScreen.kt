@@ -137,7 +137,9 @@ internal fun InboxScreen(
       .sortedByDescending { it.first.viewerReviewRequested }
   }
   val detail = feed.selected
-  if (detail != null) {
+  if (detail != null && hosts.none { it.id == detail.ref.environment }) {
+    SideEffect { if (pulls.state.value.selected === detail) pulls.dismiss() }
+  } else if (detail != null) {
     Column(Modifier.tabContent().fillMaxSize().padding(top = top, bottom = bottom)) {
       PullsDetail(pulls, detail, hosts.find { it.id == detail.ref.environment }?.label, null) { env, id -> open(ThreadRef(env, id)) }
     }

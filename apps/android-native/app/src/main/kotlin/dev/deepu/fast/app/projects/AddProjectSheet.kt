@@ -20,9 +20,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 
 @Composable
-fun AddProjectEntry(core: T3Core, environment: EnvironmentId, onAdded: (ProjectRef) -> Unit = {}) {
+fun AddProjectEntry(core: T3Core, environment: EnvironmentId, enabled: Boolean = true, onAdded: (ProjectRef) -> Unit = {}) {
   var visible by remember(core, environment) { mutableStateOf(false) }
-  SheetButton("Add project", { visible = true })
+  SheetButton("Add project", { visible = true }, enabled = enabled)
   if (visible) {
     val scope = rememberCoroutineScope()
     val store = remember(core) { core.projectAdmin(scope) }

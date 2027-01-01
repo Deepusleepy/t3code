@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.prompt.PromptSuggestionsSettingRow
+import dev.deepu.fast.core.prompt.PromptSuggestionSource
+import dev.deepu.fast.core.prompt.PromptSuggestionsState
+import dev.deepu.fast.core.prompt.promptSuggestions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,7 +53,7 @@ import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.launch
 
 @Composable
-fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: (address: String) -> Unit, onForgotten: () -> Unit) {
+fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: (address: String) -> Unit, onForgotten: () -> Unit, promptSource: PromptSuggestionSource? = null) {
   val prefs = rememberHomePrefs()
   val environments by core.environments.collectAsStateWithLifecycle()
   val allFacts by core.facts.collectAsStateWithLifecycle()
@@ -112,6 +116,11 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
           FastSwitch(enabled, { prefs.enable(environment, it, environments) }, Modifier.semantics { contentDescription = HostWords.HOME }, enabled = prefs.loaded)
         })
       }
+    }
+    item(key = "prompts", contentType = "prompts") {
+      val source = promptSource ?: remember(core, environment) { core.promptSuggestions(scope, environment) }
+      val setting by source.setting.collectAsStateWithLifecycle(PromptSuggestionsState.Loading)
+      GroupedCard { PromptSuggestionsSettingRow(setting, { enabled -> scope.launch { source.update(enabled) } }) }
     }
     section("Addresses")
     if (handle == null || host == null) {

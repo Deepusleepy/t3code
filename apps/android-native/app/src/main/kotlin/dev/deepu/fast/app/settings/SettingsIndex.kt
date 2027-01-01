@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.labs.LocalFastLabs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,12 +63,12 @@ internal enum class Section(val title: String? = null) {
 
 internal data class SettingsGroup(val id: Section, val rows: List<Setting>)
 
-internal class SettingsGroups(layout: TabLayout) {
+internal class SettingsGroups(layout: TabLayout, inboxEnabled: Boolean = true) {
   private val destinations = layout.order.mapNotNull {
     when (it) {
       TabDestination.Chats -> Setting.Chats
       TabDestination.Usage -> Setting.Usage
-      TabDestination.Inbox -> Setting.Inbox
+      TabDestination.Inbox -> Setting.Inbox.takeIf { inboxEnabled }
       TabDestination.Pulls -> Setting.Pulls
       TabDestination.Issues -> Setting.Issues
       TabDestination.Schedules, TabDestination.Settings -> null
@@ -121,7 +122,8 @@ internal fun SettingsIndex(
   val field = rememberTextFieldState()
   var searching by rememberSaveable { mutableStateOf(false) }
   val focus = remember { FocusRequester() }
-  val baseGroups = remember(layout) { SettingsGroups(layout) }
+  val inboxEnabled = LocalFastLabs.current.inboxEnabled
+  val baseGroups = remember(layout, inboxEnabled) { SettingsGroups(layout, inboxEnabled) }
   val groups by remember(baseGroups) {
     derivedStateOf(structuralEqualityPolicy()) { baseGroups.filter(field.text.toString()) }
   }

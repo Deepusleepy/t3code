@@ -61,8 +61,9 @@ class StepsTest {
       val undoneAt = Timestamp(now + 5_000)
       val back = stepsBack(before, after, undoneAt)
       val restored = back.on(after, undoneAt)
-      val pinMoved = before.pinnedAt.isPresent && before.pinOrderKey == null && before.pinnedAt != restored.pinnedAt
-      if (!pinMoved) assertEquals(look(before, undoneAt), look(restored, undoneAt), "round $round: $step from $before, back by $back")
+      val expected = if (back.any { it is Step.Snooze }) before.copy(snoozedAt = undoneAt) else before
+      assertEquals(expected.snoozedAt, restored.snoozedAt, "round $round: $step, back by $back")
+      assertEquals(look(expected, undoneAt), look(restored, undoneAt), "round $round: $step from $before, back by $back")
       assertEquals(Placement.of(before), Placement.of(restored), "round $round: $step, back by $back")
       assertEquals(restored.copy(updatedAt = undoneAt), back.on(restored, undoneAt).copy(updatedAt = undoneAt), "round $round: sending $back again changes nothing")
     }

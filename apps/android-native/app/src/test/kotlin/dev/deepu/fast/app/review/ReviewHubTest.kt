@@ -4,7 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.AppRig
-import dev.deepu.fast.app.pulls.Filter
+import dev.deepu.fast.core.pulls.PullsSort
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.HostStream
@@ -40,7 +40,7 @@ class ReviewHubTest {
       }
     }
     state.issues = state.issues.copy(category = IssueCategory.Closed)
-    state.pullFilter = Filter.Merged
+    state.sort = PullsSort.Oldest
     state.kind = "Review"
     state.status = RunFilter.NeedsInput
     ReviewPeer.entries.forEachIndexed { index, peer ->
@@ -51,7 +51,7 @@ class ReviewHubTest {
       assertEquals(index + 1, state.current.scroll.firstVisibleItemIndex)
       assertEquals(index * 10, state.current.scroll.firstVisibleItemScrollOffset)
     }
-    assertEquals(Filter.Merged, state.pullFilter)
+    assertEquals(PullsSort.Oldest, state.sort)
     assertEquals(IssueCategory.Closed, state.issues.category)
     assertEquals("Review", state.kind)
     assertEquals(RunFilter.NeedsInput, state.status)
@@ -83,9 +83,10 @@ class ReviewHubTest {
 
   @Test fun titleMenuAndSearchRoundTripThroughAllThreeRoots() {
     rig.pair()
-    compose.setContent {
-      FastThemeProvider { ReviewHub(rig.core, rig.core.environments.value) {} }
-    }
+    rig.show()
+    rig.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("PRs").performClick()
+    rig.waitFor("Pull requests")
     fun switch(from: String, to: String) {
       compose.onNodeWithContentDescription("Back").assertDoesNotExist()
       compose.onNodeWithText(from).performClick()

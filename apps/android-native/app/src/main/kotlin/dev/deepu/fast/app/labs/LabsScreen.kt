@@ -78,7 +78,7 @@ internal fun LabsScreen(hosts: List<LabsHost>, onBack: () -> Unit) {
       Modifier.verticalScroll(rememberScrollState()).padding(horizontal = FastGeometry.rootInset).padding(top = 8.dp, bottom = 50.dp),
       verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-      FastLabsSection(prefs.labs::update)
+      FastLabsSection(prefs.appearance::updateLabs)
       ExperimentalSections(prefs.experiments, hosts.any { it.machine.online && it.machine.settingsWrite })
       HostSections(hosts)
     }

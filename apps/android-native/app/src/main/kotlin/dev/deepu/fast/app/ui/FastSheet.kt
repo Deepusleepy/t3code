@@ -89,13 +89,13 @@ private class SheetHost(val view: View) {
 private val LocalSheetHost = compositionLocalOf<SheetHost?> { null }
 
 @Composable
-fun FastSheetHost(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun FastSheetHost(modifier: Modifier = Modifier, content: @Composable (Boolean) -> Unit) {
   val view = LocalView.current
   val host = remember(view) { SheetHost(view) }
   val hidden = Modifier.clearAndSetSemantics { hideFromAccessibility() }
   CompositionLocalProvider(LocalSheetHost provides host) {
     Box(modifier.fillMaxSize()) {
-      Box(if (host.entries.isEmpty()) Modifier else hidden) { content() }
+      Box(if (host.entries.isEmpty()) Modifier else hidden) { content(host.entries.isNotEmpty()) }
       host.entries.forEachIndexed { index, entry ->
         key(entry) {
           val top = index == host.entries.lastIndex

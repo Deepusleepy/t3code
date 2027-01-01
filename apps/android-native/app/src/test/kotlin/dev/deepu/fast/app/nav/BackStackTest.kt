@@ -14,11 +14,11 @@ class BackStackTest {
   fun everyRouteRestoresItsExactIdsWhateverCharactersTheyHold() {
     val odd = ThreadRef(EnvironmentId("env\u001F/a\u0000"), ThreadId("\u001Fthread/\n%2F\u001F"))
     val folder = Workspace(odd.environmentId, odd.threadId, "/work/\u001Fapp")
-    val routes = listOf(Route.Home("0"), Route.Thread("1", odd), Route.HostNotPaired("2", odd), Route.Host("3", odd.environmentId), Route.Unsupported("4", "a\u001Fb"), Route.Pair("5"), Route.Pair("6", odd), Route.Files("7", folder, null, "main"), Route.File("8", folder, "a\u001Fb.kt", "app", line = 3))
-    val saved = with(BackStack.Saver) { SaverScope { true }.save(BackStack(routes, 9)) }
+    val routes = listOf(Route.Home("0"), Route.Thread("1", odd), Route.HostNotPaired("2", odd), Route.Host("3", odd.environmentId), Route.Unsupported("4", "a\u001Fb"), Route.Pair("5"), Route.Pair("6", odd), Route.Files("7", folder, null, "main"), Route.File("8", folder, "a\u001Fb.kt", "app", line = 3), Route.Labs("9"))
+    val saved = with(BackStack.Saver) { SaverScope { true }.save(BackStack(routes, 10)) }
     val restored = checkNotNull(BackStack.Saver.restore(checkNotNull(saved)))
     assertEquals(routes, restored.routes)
-    assertEquals("9", restored.newId())
+    assertEquals("10", restored.newId())
   }
 
   @Test

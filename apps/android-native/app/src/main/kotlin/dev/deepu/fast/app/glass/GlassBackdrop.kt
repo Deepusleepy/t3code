@@ -16,7 +16,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -41,7 +40,7 @@ fun GlassBackdropHost(
   enabled: Boolean,
   modifier: Modifier = Modifier,
   backdrop: @Composable BoxScope.() -> Unit,
-  chrome: @Composable BoxScope.() -> Unit = {},
+  chrome: (@Composable BoxScope.() -> Unit)? = null,
 ) {
   GlassBackdropHost(rememberGlassEnvironment(enabled), modifier, backdrop, chrome)
 }
@@ -51,23 +50,27 @@ internal fun GlassBackdropHost(
   environment: GlassEnvironment,
   modifier: Modifier = Modifier,
   backdrop: @Composable BoxScope.() -> Unit,
-  chrome: @Composable BoxScope.() -> Unit = {},
+  chrome: (@Composable BoxScope.() -> Unit)? = null,
 ) {
-  val view = LocalView.current
-  val source = remember(view) { GlassBackdrop(view) }
+  val source = rememberGlassBackdrop()
   CompositionLocalProvider(LocalGlass provides environment, LocalGlassBackdrop provides source) {
-    FastSheetHost(modifier) {
-      CompositionLocalProvider(LocalGlassBackdrop provides null) {
-        Backdrop(source, Fast.colors.screen, backdrop)
-      }
-      Box(Modifier.fillMaxSize(), content = chrome)
+    FastSheetHost(modifier) { sheetVisible ->
+      Backdrop(source, capture = sheetVisible || chrome != null, content = backdrop)
+      if (chrome != null) Box(Modifier.fillMaxSize(), content = chrome)
     }
   }
 }
 
 @Composable
-private fun Backdrop(source: GlassBackdrop, background: Color, content: @Composable BoxScope.() -> Unit) {
-  val layer = if (LocalGlass.current.tier.capturesBackdrop) rememberGraphicsLayer() else null
+internal fun rememberGlassBackdrop(): GlassBackdrop {
+  val view = LocalView.current
+  return remember(view) { GlassBackdrop(view) }
+}
+
+@Composable
+internal fun Backdrop(source: GlassBackdrop, capture: Boolean = true, content: @Composable BoxScope.() -> Unit) {
+  val background = Fast.colors.screen
+  val layer = if (capture && LocalGlass.current.tier.capturesBackdrop) rememberGraphicsLayer() else null
   SideEffect { source.layer = layer }
   val modifier = Modifier.fillMaxSize()
   Box(
@@ -89,6 +92,7 @@ private fun Backdrop(source: GlassBackdrop, background: Color, content: @Composa
           drawLayer(layer)
         }
       },
-    content = content,
-  )
+  ) {
+    CompositionLocalProvider(LocalGlassBackdrop provides null) { content() }
+  }
 }

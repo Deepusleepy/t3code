@@ -14,7 +14,8 @@ internal fun dockDestinations(layout: TabLayout, tab: RootTab): List<TabDestinat
   val destinations = layout.visible.filterTo(mutableListOf()) { it != TabDestination.Inbox && it != TabDestination.Settings }
   val active = TabDestination.entries.first { it.id == tab.key }
   if (active != TabDestination.Inbox && active !in destinations) destinations.add(active)
-  while (destinations.size > 3) {
+  val capacity = TabLayout.Capacity - if (TabDestination.Inbox in layout.visible) 2 else 1
+  while (destinations.size > capacity) {
     destinations.removeAt(destinations.indexOfLast { !it.required && it != active })
   }
   return destinations + TabDestination.Settings

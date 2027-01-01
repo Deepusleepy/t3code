@@ -6,8 +6,11 @@ import dev.deepu.fast.app.diagnostics.LocalDiagnostics
 import dev.deepu.fast.app.theme.FontChoice
 import dev.deepu.fast.app.theme.ThemeMode
 import dev.deepu.fast.app.theme.ThemePalette
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import dev.deepu.fast.app.labs.FastLabsState
+import dev.deepu.fast.app.theme.DevicePrefs
+import dev.deepu.fast.app.theme.defaultOn
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 
 enum class TextSize(val sp: Int) { Compact(14), Default(16), Large(18) }
 
@@ -17,45 +20,31 @@ data class AppearanceState(
   val font: FontChoice = FontChoice.DMSans,
   val textSize: TextSize = TextSize.Default,
   val liquidGlass: Boolean = true,
-  val inbox: Boolean = true,
-  val quickCompose: Boolean = true,
+  val labs: FastLabsState = FastLabsState.Default,
 )
 
-internal class AppearancePrefs(context: Context) {
-  private val app = context.applicationContext
-
-  init {
-    if (app is FastApp) LocalDiagnostics.install(app)
-  }
-
-  private val storage = app.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-  private val current = MutableStateFlow(storage.all.let { saved ->
-    AppearanceState(
-      mode = ThemeMode.entries.firstOrNull { it.name == saved["mode"] } ?: ThemeMode.System,
-      palette = ThemePalette.entries.firstOrNull { it.name == saved["palette"] } ?: ThemePalette.Default,
-      font = FontChoice.entries.firstOrNull { it.name == saved["font"] } ?: FontChoice.DMSans,
-      textSize = TextSize.entries.firstOrNull { it.name == saved["size"] } ?: TextSize.Default,
-      liquidGlass = saved["liquidGlass"] != false,
-      inbox = saved["inbox"] != false,
-      quickCompose = saved["quickCompose"] != false,
-    )
-  })
-  val state = current.asStateFlow()
-
-  init {
-    if (app is FastApp) LocalDiagnostics.preferencesLoaded()
-  }
-
-  fun set(appearance: AppearanceState) {
-    storage.edit()
-      .putString("mode", appearance.mode.name)
-      .putString("palette", appearance.palette.name)
-      .putString("font", appearance.font.name)
-      .putString("size", appearance.textSize.name)
-      .putBoolean("liquidGlass", appearance.liquidGlass)
-      .putBoolean("inbox", appearance.inbox)
-      .putBoolean("quickCompose", appearance.quickCompose)
-      .apply()
-    current.value = appearance
-  }
+internal class AppearancePrefs(context: Context, scope: CoroutineScope, firstFrame: Deferred<Unit>? = null) :
+  DevicePrefs<AppearanceState>(
+    context, "appearance", AppearanceState(), scope, firstFrame,
+    read = { saved ->
+      AppearanceState(
+        mode = ThemeMode.entries.firstOrNull { it.name == saved["mode"] } ?: ThemeMode.System,
+        palette = ThemePalette.entries.firstOrNull { it.name == saved["palette"] } ?: ThemePalette.Default,
+        font = FontChoice.entries.firstOrNull { it.name == saved["font"] } ?: FontChoice.DMSans,
+        textSize = TextSize.entries.firstOrNull { it.name == saved["size"] } ?: TextSize.Default,
+        liquidGlass = saved.defaultOn("liquidGlass"),
+        labs = FastLabsState(saved.defaultOn("inbox"), saved.defaultOn("quickCompose")),
+      ).also { if (context is FastApp) LocalDiagnostics.preferencesLoaded() }
+    },
+    write = {
+      putString("mode", it.mode.name)
+      putString("palette", it.palette.name)
+      putString("font", it.font.name)
+      putString("size", it.textSize.name)
+      putBoolean("liquidGlass", it.liquidGlass)
+      putBoolean("inbox", it.labs.inboxEnabled)
+      putBoolean("quickCompose", it.labs.quickComposeEnabled)
+    },
+  ) {
+  fun updateLabs(change: (FastLabsState) -> FastLabsState) = update { it.copy(labs = change(it.labs)) }
 }

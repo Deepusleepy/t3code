@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.newthread
 
+import dev.deepu.fast.app.labs.LocalFastLabs
+import dev.deepu.fast.app.projects.AddProjectEntry
 import dev.deepu.fast.app.commands.Suggestions
 import dev.deepu.fast.core.commands.draftCommands
 import androidx.compose.animation.core.Animatable
@@ -143,7 +145,7 @@ class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState, priv
  * from the system rebuilding the screen. [onTryShareAgain] is set while this phone could not store all of a share.
  */
 @Composable
-fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean, onTryShareAgain: (() -> Unit)?, onFull: () -> Unit, onCovered: () -> Unit, onDiscard: () -> Unit, onBack: () -> Unit, onAddProject: ((EnvironmentId) -> Unit)? = null) {
+fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean, onTryShareAgain: (() -> Unit)?, onFull: () -> Unit, onCovered: () -> Unit, onDiscard: () -> Unit, onBack: () -> Unit) {
   val open = remember(route.id) { core.newThread(route.draft).let { OpenNewThread(it, TextFieldState(it.model.value.run { joinWritten(text, it.takeArrived()) }), isLeft) } }
   val handle = open.handle
   val field = open.field
@@ -155,6 +157,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   var choices by remember(handle) { mutableStateOf<SharedPreferences?>(null) }
   var needsProject by remember(handle) { mutableStateOf(false) }
   LaunchedEffect(handle) {
+    (context.applicationContext as? dev.deepu.fast.app.FastApp)?.firstFrame?.await()
     val (store, pending) = withContext(Dispatchers.IO) {
       val store = context.getSharedPreferences("pending-project", Context.MODE_PRIVATE)
       store to (store.all[handle.draft] ?: false)
@@ -239,7 +242,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     handle.model.first { it.phase.holdsDraft || it.elsewhere }
     currentBack()
   }
-  val full = route.full || !prefs.quickComposeEnabled
+  val full = route.full || !LocalFastLabs.current.quickComposeEnabled
   LaunchedEffect(full) { if (full && !route.full) onFull() }
   val growth = remember(route.id) { Growth(full) }
   val focus = remember { FocusRequester() }
@@ -254,18 +257,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
-  var adding by remember(host) { mutableStateOf(false) }
-  NewThreadContent(core, model, field, handle, full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue, {
-    if (host != null && onAddProject != null) onAddProject(host) else adding = true
-  }) { choosing = true }
-  if (adding) dev.deepu.fast.app.ui.FastSheet(true, { adding = false }) {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Txt("Add project", Fast.type.titleBold, Fast.colors.foreground)
-      val computer = model.hosts.find { it.id == host }?.label ?: "your computer"
-      Txt("Open T3 Code on $computer and add a project there. It will appear here when the computer syncs.", Fast.type.body, Fast.colors.foregroundMuted)
-      FastButton("Done", ButtonTone.Secondary, { adding = false })
-    }
-  }
+  NewThreadContent(core, model, field, handle, full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) { choosing = true }
   if (choosing && !requireChoice && host != null && !model.locked && !model.phase.holdsDraft) {
     val project = (model.project as? ProjectPick.Existing)?.id
     ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
@@ -329,7 +321,6 @@ private fun NewThreadContent(
   pickHost: (EnvironmentId) -> Unit,
   pickProject: (ProjectPick) -> Unit,
   enqueue: () -> Unit,
-  addProject: () -> Unit,
   onPicker: () -> Unit,
 ) {
   val theme = Fast.theme
@@ -348,9 +339,14 @@ private fun NewThreadContent(
     ) {
       if (full) AppBar(title = "New thread", subtitle = model.hosts.firstOrNull { it.id == model.host }?.label, onBack = onBack)
       else SheetTop(model, pickHost, pickProject, enabled, growth, onFull, onBack)
+      val host = model.host
+      if (host != null && model.projects.none { !it.isScratch }) {
+        AddProjectEntry(core, host, enabled = enabled) { added ->
+          if (handle.model.value.host == added.environmentId) pickProject(ProjectPick.Existing(added.projectId))
+        }
+      }
       if (full || growth.shows) {
         NewThreadPickers(
-          addProject = addProject,
           pickHost = pickHost,
           pickProject = pickProject,
           hosts = model.hosts,
@@ -586,7 +582,6 @@ private val CHIP_MAX_WIDTH = 180.dp
 
 @Composable
 private fun NewThreadPickers(
-  addProject: () -> Unit,
   pickHost: (EnvironmentId) -> Unit,
   pickProject: (ProjectPick) -> Unit,
   hosts: List<dev.deepu.fast.core.runtime.EnvironmentModel>,
@@ -617,7 +612,6 @@ private fun NewThreadPickers(
     }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
       Txt("Project", theme.type.labelMedium, colors.foregroundMuted, maxLines = 1)
-      if (host != null && projects.none { !it.isScratch }) FastButton("Add project", ButtonTone.Secondary, addProject, enabled = enabled)
       for (each in projects) PlaceRow(each.title, each.path, each.pick == project, enabled) { pickProject(each.pick) }
     }
     if (canPlan || plan) Section("Plan first") {

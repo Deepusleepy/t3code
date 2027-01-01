@@ -13,6 +13,8 @@ if (defaultClient != "real" && defaultClient != "fake") {
   throw GradleException("-PfastClient must be real or fake, not \"$defaultClient\".")
 }
 val launchAutomation = providers.gradleProperty("launchAutomation").orNull == "true"
+val betaBuild = providers.gradleProperty("fastBeta").orNull == "true"
+val unsignedRelease = providers.gradleProperty("fastUnsigned").orNull == "true"
 val benchBuild = providers.gradleProperty("benchBuild").orNull == "true"
 val composeMetrics = providers.gradleProperty("composeMetrics").isPresent
 val releaseBlocked = (defaultClient == "fake" || launchAutomation) && !benchBuild
@@ -21,11 +23,12 @@ android {
   namespace = "dev.deepu.fast.app"
   compileSdk = 36
   defaultConfig {
-    applicationId = "dev.deepu.fast"
+    applicationId = if (betaBuild) "dev.deepu.fast.beta" else "dev.deepu.fast"
     minSdk = 30
     targetSdk = 36
-    versionCode = 1
-    versionName = "0.1.0"
+    versionCode = if (betaBuild) 2 else 1
+    versionName = if (betaBuild) "0.1.0-beta.1" else "0.1.0"
+    manifestPlaceholders["appName"] = if (betaBuild) "Fast Beta" else "Fast (unofficial)"
     buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
     buildConfigField("boolean", "LAUNCH_AUTOMATION", (defaultClient == "fake" || launchAutomation).toString())
     buildConfigField("boolean", "BENCH_BUILD", benchBuild.toString())
@@ -41,7 +44,7 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig = if (unsignedRelease) null else signingConfigs.getByName("debug")
     }
   }
   compileOptions {

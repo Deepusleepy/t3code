@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.ui
 
+import dev.deepu.fast.app.prompt.PromptSuggestionInline
+import dev.deepu.fast.app.prompt.promptSuggestionInput
+import dev.deepu.fast.core.prompt.PromptSuggestionStore
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.glassSurface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
@@ -24,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +74,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.thread.chrome
 import dev.deepu.fast.core.access.speechService
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.StoredRead
@@ -136,6 +141,9 @@ fun Composer(
   feedback: Boolean = false,
   focus: FocusRequester = remember { FocusRequester() },
   liveModel: LiveModelControl? = null,
+  suggestions: PromptSuggestionStore? = null,
+  draftEmpty: () -> Boolean = { text.text.isEmpty() && images == HeldImages.NONE },
+  sendSuggestion: (String) -> Boolean = { false },
 ) {
   countComposition("Composer")
   val theme = Fast.theme
@@ -202,12 +210,20 @@ fun Composer(
       val stop = activeStop?.takeIf { rewrite == null && !hasText && !hasImages }
       val caption = rewrite == null && (hasText || liveModel == null)
       val empty by remember(field) { derivedStateOf { field.text.isEmpty() } }
+      val prompts = suggestions?.takeIf { offer == SendOffer.Send && takesMessages && rewrite == null && !switching && !redirecting && images.stored == StoredRead.Done }
+      val suggestion = prompts?.suggestion?.collectAsStateWithLifecycle()?.value
+      if (prompts != null && suggestion != null) {
+        PromptSuggestionInline(
+          prompts, suggestion, empty, draftEmpty, field::setTextAndPlaceCursorAtEnd, sendSuggestion,
+          hasAttachments = hasImages, onFocusComposer = { focus.requestFocus() },
+        )
+      }
       val resting = !focused && empty && !hasImages && rewrite == null && !switching && liveModel != null && !liveModel.open
       Layout(
         modifier = Modifier
           .fillMaxWidth()
           .horizontalSwipe(resting, beforeChildren = true) { if (liveModel != null && liveModel.swipe == 0) liveModel.swipe = it }
-          .chrome(ComposerShape, 14.dp)
+          .clip(ComposerShape).glassSurface(GlassStyle.Composer, 28.dp)
           .animateContentSize(tween(150), Alignment.BottomCenter)
           .padding(vertical = 2.dp),
         content = {
@@ -218,6 +234,7 @@ fun Composer(
           }
           BasicTextField(
             state = field,
+            inputTransformation = if (suggestion == null) null else promptSuggestionInput(suggestion, hasImages),
             enabled = takesMessages && rewrite?.saving != true,
             modifier = Modifier.focusRequester(focus).onFocusChanged { focused = it.isFocused }.testTag(TEXT_BOX).heightIn(min = size.touch).padding(vertical = theme.space.composerFieldPadV),
             textStyle = theme.composerTextStyle,

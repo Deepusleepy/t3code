@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.theme.DevicePreferences
 import dev.deepu.fast.app.nav.AdminPage
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.palette.TabLayout
@@ -66,7 +67,7 @@ internal fun SettingsScreen(
   onOpenHost: (EnvironmentId) -> Unit,
   onPair: () -> Unit,
   onLicenses: () -> Unit,
-  appearancePrefs: AppearancePrefs? = null,
+  onLabs: (() -> Unit)? = null,
   notificationPrefs: NotificationPrefs? = null,
   loadingPreferences: Boolean = false,
   onConnect: (() -> Unit)? = null,
@@ -77,9 +78,9 @@ internal fun SettingsScreen(
   layout: TabLayout = TabLayout.Default,
   onReset: suspend () -> Unit = core::reset,
 ) {
-  val preferences = appearancePrefs ?: if (loadingPreferences) null else loadPreferences(::AppearancePrefs)
+  val preferences = DevicePreferences.get(LocalContext.current).appearance
   val notifications = notificationPrefs ?: if (loadingPreferences) null else loadPreferences(::NotificationPrefs)
-  val appearance = preferences?.state?.collectAsStateWithLifecycle()?.value
+  val appearance = preferences.state.collectAsStateWithLifecycle().value
   var page by rememberSaveable { mutableStateOf(if (initialAppearance) Setting.Appearance else null) }
   val environments by core.environments.collectAsStateWithLifecycle()
   val index = rememberSaveableStateHolder()
@@ -90,8 +91,9 @@ internal fun SettingsScreen(
   val current = page
   if (current == null) {
     index.SaveableStateProvider("index") {
-      SettingsIndex(layout, appearance?.mode?.label, environments.size, notifications != null, onBack) { row ->
+      SettingsIndex(layout, appearance.mode.label, environments.size, notifications != null, onBack) { row ->
         when (row) {
+          Setting.Labs -> onLabs
           Setting.Account -> onConnect
           Setting.Navigation -> onCustomize
           Setting.Access -> admin(AdminPage.Access)
@@ -113,8 +115,7 @@ internal fun SettingsScreen(
   }
   val scope = rememberCoroutineScope()
   when (current) {
-    Setting.Appearance -> if (appearance != null) AppearanceScreen(appearance, preferences::set, back)
-      else SettingsPage(current.title, null, back) {}
+    Setting.Appearance -> AppearanceScreen(appearance, preferences::update, back)
     Setting.Archive -> ArchivedScreen(core, back)
     Setting.Threads, Setting.Worktrees -> ComputerDefaults(core, current, onPair, back)
     else -> SettingsPage(current.title, null, back) {
@@ -143,18 +144,11 @@ internal fun SettingsScreen(
             GroupedDivider()
             GroupedRow("Workflow runs", onClick = admin(AdminPage.Workflows))
           }
-          Setting.Diffs -> if (appearance != null) {
+          Setting.Diffs -> {
             SettingsCard(inset, header = "Text size", footer = "This changes text size throughout Fast.") {
-              ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) {
-                preferences.set(appearance.copy(textSize = it))
+              ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) { size ->
+                preferences.update { it.copy(textSize = size) }
               }
-            }
-          }
-          Setting.Labs -> if (appearance != null) {
-            SettingsCard(inset, header = "Fast") {
-              SwitchRow("Inbox", appearance.inbox, subtitle = "See threads that need attention.") { preferences.set(appearance.copy(inbox = it)) }
-              GroupedDivider()
-              SwitchRow("Quick compose", appearance.quickCompose, subtitle = "Start a thread from Home.") { preferences.set(appearance.copy(quickCompose = it)) }
             }
           }
           Setting.About -> {

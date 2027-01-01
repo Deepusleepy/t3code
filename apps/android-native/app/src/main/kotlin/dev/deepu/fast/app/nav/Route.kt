@@ -62,6 +62,8 @@ sealed interface Route {
 
   data class Host(override val id: String, val environment: EnvironmentId) : Route
 
+  data class Labs(override val id: String) : Route
+
   data class Licenses(override val id: String) : Route
 
   data class Changes(override val id: String, val workspace: Workspace, val scope: ChangeScope = ChangeScope.Turn()) : Route
@@ -91,6 +93,7 @@ sealed interface Route {
         is Settings -> listOf(if (route.appearance) "appearance" else "settings", route.id)
         is Admin -> listOf("admin", route.id, route.page.name)
         is Host -> listOf("host", route.id, route.environment.value)
+        is Labs -> listOf("labs", route.id)
         is Licenses -> listOf("licenses", route.id)
         is Changes -> listOf("changes", route.id) + fieldsOf(route.workspace) + when (val scope = route.scope) {
           is ChangeScope.Turn -> listOfNotNull("turn", scope.number?.toString())
@@ -127,6 +130,7 @@ sealed interface Route {
         "appearance" -> Settings(id, true)
         "admin" -> AdminPage.entries.find { it.name == given.singleOrNull() }?.let { Admin(id, it) }
         "host" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it)) }
+        "labs" -> Labs(id)
         "licenses" -> Licenses(id)
         "changes" -> {
           if (given.size !in 4..5 || given.take(3).any(String::isBlank)) return null

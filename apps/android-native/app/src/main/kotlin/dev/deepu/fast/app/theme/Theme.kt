@@ -801,6 +801,6 @@ fun FastThemeProvider(
     )
   }
   CompositionLocalProvider(LocalFastTheme provides theme, LocalIndication provides FastPress.Row) {
-    DevicePreferencesProvider(content)
+    content()
   }
 }

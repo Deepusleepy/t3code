@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.notify
 
+import dev.deepu.fast.app.R
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -172,7 +173,7 @@ internal class AttentionNotifier(context: Context) {
 
   private fun builder(channel: String, intent: PendingIntent) =
     Notification.Builder(app, channel)
-      .setSmallIcon(android.R.drawable.stat_notify_chat)
+      .setSmallIcon(R.drawable.ic_stat_fast)
       .setVisibility(Notification.VISIBILITY_PRIVATE)
       .setContentIntent(intent)
 

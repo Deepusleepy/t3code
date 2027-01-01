@@ -42,17 +42,14 @@ class ComposerSuggestionsTest {
     }
   }
 
-  @Test fun localCommandsAndAnEmptyPromptSuggestionNeverSendText() {
+  @Test fun localCommandsNeverSendText() {
     val text = TextFieldState()
     val callbacks = mutableListOf<String>()
     compose.setContent {
       FastThemeProvider {
-        Suggestions(text, { null }, {}, clear = { callbacks += "clear" }, usage = { callbacks += "usage" }, prompt = "Review the patch")
+        Suggestions(text, { null }, {}, clear = { callbacks += "clear" }, usage = { callbacks += "usage" })
       }
     }
-    compose.onNodeWithText("Review the patch").performClick()
-    compose.onNodeWithText("Review the patch").assertDoesNotExist()
-    compose.runOnIdle { assertEquals("Review the patch", text.text.toString()) }
     for (command in listOf("usage", "clear")) {
       compose.runOnIdle { text.setTextAndPlaceCursorAtEnd("/$command") }
       compose.onNodeWithText("/$command").performClick()

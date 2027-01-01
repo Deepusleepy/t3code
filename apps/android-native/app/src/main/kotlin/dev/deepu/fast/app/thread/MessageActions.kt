@@ -36,7 +36,8 @@ internal fun FastTheme.replyTheme(): FastTheme {
   val scale = type.body.fontSize.value / 16f
   val reply = with(type) {
     FastType(sans, mono, micro, caption, label, footnote, body.copy(fontSize = 16.5.sp * scale, lineHeight = 24.25.sp * scale),
-      headline, title, codeScale, headingSizes, headingLineHeightScale, eyebrowTracking, regular, medium, semibold, bold)
+      headline, title, secondaryHeader, section, chatRow, meta, assistant, inboxTitle, inboxAction, inboxMeta,
+      codeScale, headingSizes, headingLineHeightScale, eyebrowTracking, regular, medium, semibold, bold)
   }
   return FastTheme(colors, { syntax }, reply, space, radius, size, motion)
 }

@@ -12,7 +12,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -26,21 +25,16 @@ import kotlin.math.abs
 @Composable
 fun PromptSuggestionInline(
   store: PromptSuggestionStore,
+  offer: PromptSuggestion,
   draftEmpty: Boolean,
   isDraftEmpty: () -> Boolean,
   onFill: (String) -> Unit,
   onSend: (String) -> Boolean,
   modifier: Modifier = Modifier,
-  editable: Boolean = true,
-  busy: Boolean = false,
-  queuedEdit: Boolean = false,
-  freshSession: Boolean = false,
   hasAttachments: Boolean = false,
   onFocusComposer: () -> Unit = {},
 ) {
-  if (!editable || busy || queuedEdit || freshSession || hasAttachments) return
-  val suggestion by store.suggestion.collectAsStateWithLifecycle()
-  val offer = suggestion ?: return
+  if (hasAttachments) return
   PromptSuggestionStrip(
     offer, draftEmpty, { isDraftEmpty() && store.suggestion.value == offer }, onFill, { store.send(offer, onSend) },
     { store.dismiss(offer.runId) }, modifier, onFocusComposer,

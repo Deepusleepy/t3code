@@ -33,8 +33,6 @@ import dev.deepu.fast.app.notify.NotificationIntents
 import dev.deepu.fast.app.notify.NotificationMode
 import dev.deepu.fast.app.widget.WidgetRenderer
 import dev.deepu.fast.app.pair.Pairings
-import dev.deepu.fast.app.settings.AppearancePrefs
-import dev.deepu.fast.app.settings.AppearanceState
 import dev.deepu.fast.app.theme.DarkTheme
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.LightTheme
@@ -130,7 +128,8 @@ class AppRootLaunchTest {
   fun externalThreadLaunchClearsHomeEditorAndBackReturnsDirectlyToChats() {
     val launches = showPairedShell()
     compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
-    compose.onNode(hasContentDescription("Command palette")).performClick()
+    compose.onNode(hasContentDescription("Groups and actions")).performClick()
+    compose.onNode(hasText("Command palette")).performClick()
     compose.onNode(hasText("Customize tabs")).performClick()
     val editor = hasContentDescription("Close tab editor")
     compose.waitUntil(WAIT_MS) { compose.onAllNodes(editor).fetchSemanticsNodes().isNotEmpty() }
@@ -169,7 +168,8 @@ class AppRootLaunchTest {
   fun paletteCanReplaceInboxWithIssuesInTheTabBar() {
     showPairedShell()
     compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
-    compose.onNode(hasContentDescription("Command palette")).performClick()
+    compose.onNode(hasContentDescription("Groups and actions")).performClick()
+    compose.onNode(hasText("Command palette")).performClick()
     compose.onNode(hasText("Customize tabs")).performClick()
     compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Show Inbox in tab bar")).fetchSemanticsNodes().isNotEmpty() }
     compose.onNode(hasContentDescription("Show Inbox in tab bar")).performClick()
@@ -193,12 +193,21 @@ class AppRootLaunchTest {
       compose.onNode(hasText(title)).assertExists()
       back()
     }
-    open("Access & Devices", "Sharing & access")
-    for (page in listOf("MCP servers", "Providers", "Projects", "Source control", "Workflow runs")) open(page)
-    open("Schedules", "Scheduled tasks")
+    open("Sharing & access")
+    open("Tools", "MCP servers")
+    open("Providers")
+    open("Projects")
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Source control & issues"))
+    compose.onNode(hasText("Source control & issues")).performClick()
+    open("Source control")
+    open("Workflow runs", "Workflows")
+    back()
+    open("Scheduled tasks")
     compose.onNode(hasContentDescription("Settings")).performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Source control & issues"))
+    compose.onNode(hasText("Source control & issues")).performClick()
     open("Issues")
-    compose.onNode(hasContentDescription("Command palette")).assertExists()
+    compose.onNode(hasContentDescription("Groups and actions")).assertExists()
   }
 
   @Test
@@ -234,7 +243,7 @@ class AppRootLaunchTest {
     val core = readyCore()
     core.pairNow(world)
     val activity = compose.activity
-    AppearancePrefs(activity).set(AppearanceState(ThemeMode.Dark, ThemePalette.MaterialYou))
+    activity.getSharedPreferences("appearance", 0).edit().putString("mode", "Dark").putString("palette", "MaterialYou").commit()
     val release = CountDownLatch(1)
     val context = object : ContextWrapper(activity) {
       override fun getApplicationContext() = this
@@ -271,7 +280,7 @@ class AppRootLaunchTest {
     val launches = MutableStateFlow(LaunchRequest(1))
     compose.setContent { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), launches) }
     compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
-    for (tab in listOf("Chats", "Inbox", "Pulls", "Usage")) {
+    for (tab in listOf("Chats", "Inbox", "PRs", "Usage")) {
       compose.onNode(hasContentDescription(tab)).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
     }
     val summary = "server.getUsageSummary"
@@ -283,16 +292,18 @@ class AppRootLaunchTest {
     compose.waitUntil(WAIT_MS) { host.requestsFor(summary).isNotEmpty() }
     assertEquals("day", host.requestsFor(summary).single().payload.string("resolution"))
     assertTrue(host.requestsFor(pulls).isEmpty())
-    compose.onNode(hasContentDescription("Pulls")).performClick()
+    compose.onNode(hasContentDescription("PRs")).performClick()
     compose.waitUntil(WAIT_MS) { host.requestsFor(pulls).isNotEmpty() }
     back()
     compose.onNode(hasContentDescription("Settings")).performClick()
     compose.onNode(hasText("T3 Connect")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Sign in") }
     back()
-    compose.onNode(hasText("Pair a host")).performClick()
+    compose.onNode(hasText("Computers")).performClick()
+    compose.onNode(hasText("Connect a computer")).performClick()
     compose.onNode(hasText("Sign in with T3 Connect")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Sign in") }
+    back()
     back()
     back()
     back()
@@ -331,8 +342,8 @@ class AppRootLaunchTest {
     assertTrue(manager.activeNotifications.single().tag.orEmpty().contains("thread-3"))
     alerts.cancel()
     compose.onNode(hasContentDescription("Open thread details for Fix scroll jump")).performClick()
-    compose.waitUntil(WAIT_MS) { shows("Open Terminal") }
-    compose.onNode(hasText("Open Terminal")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Terminal") }
+    compose.onNode(hasText("Terminal")).performClick()
     compose.waitForIdle()
     assertEquals(null, active.value)
     compose.waitUntil(WAIT_MS) { streams.isNotEmpty() }
@@ -367,12 +378,16 @@ class AppRootLaunchTest {
   }
 
   @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun quickTapShowsReadyMessagesInTheNextFrame() = framesToMessages(tap = true)
 
   @Test
   fun pairedLinkShowsReadyMessagesInTheNextFrame() = framesToMessages(tap = false)
 
   @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun quickTapOnCachedThreadShowsNewestMessageOnFirstFrameWithoutLoading() {
     val dir = File(compose.activity.filesDir, "launch-cached").apply { deleteRecursively() }
     val vault = InMemoryVault()
@@ -454,7 +469,7 @@ class AppRootLaunchTest {
       }
     val pairings = Pairings(observed, scope)
     compose.setContent { FastThemeProvider { FastAppRoot(observed, pairings, noShares(observed), mutableIntStateOf(0), launches) } }
-    compose.waitForIdle()
+    compose.waitUntil(WAIT_MS) { shows(checkNotNull(row.title)) }
     compose.mainClock.autoAdvance = false
     if (tap) {
       compose.onNode(hasText(checkNotNull(row.title))).performTouchInput {
@@ -547,7 +562,7 @@ class AppRootLaunchTest {
     restore.emulateSavedInstanceStateRestore()
     exchange.complete(Unit)
     compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
-    compose.waitUntil(WAIT_MS) { !shows("Add environment") }
+    compose.waitUntil(WAIT_MS) { shows("Chats") }
     assertEquals(true, shows("Chats"))
     assertEquals(1, core.environments.value.size)
   }
@@ -564,7 +579,8 @@ class AppRootLaunchTest {
     val pairings = Pairings(core, scope)
     val restore = StateRestorationTester(compose)
     restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, noShares(core), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
-    compose.onNode(hasContentDescription("Pair a host")).performClick()
+    compose.onNode(hasContentDescription("Groups and actions")).performClick()
+    compose.onNode(hasText("Pair a host")).performClick()
     exchange = CompletableDeferred()
     compose.onNode(hasContentDescription("Address")).performTextInput(world.pairingLink)
     compose.onNode(hasText("Pair")).performScrollTo().performClick()
@@ -572,8 +588,8 @@ class AppRootLaunchTest {
 
     restore.emulateSavedInstanceStateRestore()
     exchange?.complete(Unit)
-    compose.waitUntil(WAIT_MS) { !shows(PAIR_PROMPT) }
-    assertEquals(false, shows(PAIR_PROMPT))
+    compose.waitUntil(WAIT_MS) { shows("Chats") }
+    assertFalse(shows("Connect a computer"))
   }
 
   @Test
@@ -618,7 +634,6 @@ class AppRootLaunchTest {
   private companion object {
     const val THREAD = "thread-3"
     const val HOST_NOT_PAIRED = "Host not paired"
-    const val PAIR_PROMPT = "Paste the pairing link as the address, or type both."
     const val WAIT_MS = 15_000L
   }
 }

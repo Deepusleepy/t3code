@@ -145,4 +145,6 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
   }
 }
 
+fun T3Core.adminMachines(): Flow<List<AdminMachine>> = LiveAdminClient(runtime as Registry).machines
+
 fun T3Core.projectAdmin(scope: CoroutineScope) = ProjectAdminStore(scope, LiveAdminClient(runtime as Registry))

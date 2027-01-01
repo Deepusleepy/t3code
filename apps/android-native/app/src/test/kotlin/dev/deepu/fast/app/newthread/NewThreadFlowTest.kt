@@ -125,8 +125,21 @@ class NewThreadFlowTest {
   }
 
   @Test
+  fun aComputerWithoutProjectsOffersTheNativeFolderPicker() {
+    host.onStream("orchestration.subscribeShell") {
+      it.emit(Json.parseToJsonElement("""{"kind":"snapshot","snapshot":{"schemaVersion":2,"snapshotSequence":1,"threads":[],"archivedThreads":[],"projects":[]}}"""))
+    }
+    show()
+    compose.onNode(NEW_THREAD).performClick()
+    await(hasText("Add project"))
+    compose.onNode(hasText("Add project")).performClick()
+    await(hasText("Folder"))
+    compose.onNode(hasText("Clone")).assertExists()
+  }
+
+  @Test
   fun disablingQuickComposeRemovesTheHoldHintAndOpensThePageOnTap() {
-    compose.activity.getSharedPreferences("home", 0).edit().putBoolean("quickComposeEnabled", false).apply()
+    compose.activity.getSharedPreferences("appearance", 0).edit().putBoolean("quickCompose", false).apply()
     show()
     await(NEW_THREAD and SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
     compose.onNode(NEW_THREAD).performClick()

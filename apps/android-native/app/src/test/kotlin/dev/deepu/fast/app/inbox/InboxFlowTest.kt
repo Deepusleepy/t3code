@@ -168,7 +168,7 @@ class InboxFlowTest {
       }
       for (index in 1..2) {
         if (index == 2) compose.runOnIdle { after = null; generation++ }
-        app.waitFor { consumed == index && after != null }
+        app.waitFor { app.shows("echo anchor", substring = true) && consumed == index && after != null }
         assertEquals(!working, foldKey in checkNotNull(after))
         app.waitFor { fold()?.open == true && app.shows("echo anchor", substring = true) }
         draw()
