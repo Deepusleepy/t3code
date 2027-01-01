@@ -1,0 +1,213 @@
+name: Android Native CI
+
+on:
+  push:
+    branches:
+      - native/android
+    paths:
+      - apps/android-native/**
+      - LICENSE
+      - .github/workflows/android-native-ci.yml
+      - .github/actions/drop-checkout-credentials/**
+  pull_request:
+    branches:
+      - native/android
+    paths:
+      - apps/android-native/**
+      - LICENSE
+      - .github/workflows/android-native-ci.yml
+      - .github/actions/drop-checkout-credentials/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Core & App Tests
+    if: github.repository == 'Deepusleepy/t3code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Android project
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            apps/android-native
+            .github/actions/drop-checkout-credentials
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
+
+      - name: Check static guardrails and bench script tests
+        working-directory: apps/android-native
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_paired_bench.py
+          if grep -rn "kotlinx\.serialization\.json" core/src/commonMain/kotlin/dev/deepu/fast/core/present; then
+            echo "::error::Presenters must not import kotlinx.serialization.json"
+            exit 1
+          fi
+          if grep -rn "androidx\.compose\.material3" app/src app/build.gradle.kts; then
+            echo "::error::Material 3 is forbidden in apps/android-native"
+            exit 1
+          fi
+
+      - name: Run core, hostBench, and app test suites
+        working-directory: apps/android-native
+        run: ./gradlew -PbenchParallel=true :core:hostBench --rerun :core:jvmTest --rerun :app:testDebugUnitTest --rerun --no-daemon
+
+      - name: Publish test counts summary
+        if: always()
+        working-directory: apps/android-native
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, os, xml.etree.ElementTree as ET
+
+          suites = [
+              ("Core JVM", "core/build/test-results/jvmTest"),
+              ("Host Bench", "core/build/test-results/hostBench"),
+              ("App Debug Unit & UI", "app/build/test-results/testDebugUnitTest"),
+          ]
+          print("### Android Native Test Summary\n")
+          print("| Suite | Tests | Failures | Errors | Skipped |")
+          print("|---|---:|---:|---:|---:|")
+          for label, path in suites:
+              totals = [0, 0, 0, 0]
+              files = glob.glob(os.path.join(path, "*.xml"))
+              for f in files:
+                  root = ET.parse(f).getroot()
+                  for idx, key in enumerate(["tests", "failures", "errors", "skipped"]):
+                      totals[idx] += int(root.get(key, 0))
+              print(f"| {label} | {totals[0]} | {totals[1]} | {totals[2]} | {totals[3]} |")
+          PY
+
+  release-gates:
+    name: Release Gates & Budgets
+    if: github.repository == 'Deepusleepy/t3code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Android project
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            apps/android-native
+            .github/actions/drop-checkout-credentials
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
+
+      - name: Build unsigned release APK and run all 6 gates
+        working-directory: apps/android-native
+        run: |
+          ./gradlew :app:assembleRelease \
+            -PfastClient=real \
+            -PfastAppId=dev.deepu.fast.beta \
+            -PfastVersionCode=7 \
+            -PfastVersionName=0.1.0-beta.6 \
+            -PfastUnsigned=true \
+            --no-daemon
+
+      - name: Publish DEX and APK budget summary
+        if: always()
+        working-directory: apps/android-native
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, os, re
+
+          def read_text(path):
+              return open(path).read() if os.path.exists(path) else ""
+
+          dex_txt = read_text("app/build/intermediates/start_dex_verify/release.txt")
+          bp_txt = read_text("app/build/intermediates/baseline_profile_verify/release.txt")
+          m_start = re.search(r"startDexBytes=(\d+)", dex_txt)
+          m_total = re.search(r"totalDexBytes=(\d+)", dex_txt)
+          apks = glob.glob("app/build/outputs/apk/release/*.apk")
+          apk_bytes = os.path.getsize(apks[0]) if apks else None
+
+          print("### Release Gate Budgets\n")
+          print("| Metric | Actual | Limit | Headroom |")
+          print("|---|---:|---:|---:|")
+          if m_start:
+              v = int(m_start.group(1))
+              print(f"| Startup DEX | {v:,} B | 2,100,000 B | {2_100_000 - v:+,} B |")
+          if m_total:
+              v = int(m_total.group(1))
+              print(f"| Total DEX | {v:,} B | 7,200,000 B | {7_200_000 - v:+,} B |")
+          if apk_bytes is not None:
+              print(f"| Unsigned Release APK | {apk_bytes:,} B | 5,000,000 B | {5_000_000 - apk_bytes:+,} B |")
+          if bp_txt.strip():
+              first_line = bp_txt.strip().splitlines()[0]
+              print(f"\nBaseline profile: `{first_line}`")
+          PY
+
+      - name: Upload unsigned release APK
+        if: github.event_name == 'push' && github.ref == 'refs/heads/native/android'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terce-android-release-unsigned-${{ github.sha }}
+          path: apps/android-native/app/build/outputs/apk/release/*.apk
+          retention-days: 7
+
+  ios-core:
+    name: Shared Core iOS Arm64 Compile
+    if: github.repository == 'Deepusleepy/t3code'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Android project
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            apps/android-native
+            .github/actions/drop-checkout-credentials
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/native/android' }}
+
+      - name: Compile shared core for iOS arm64
+        working-directory: apps/android-native
+        run: |
+          ./gradlew -PcoreOnly :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64 \
+            -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            --max-workers=2 \
+            --no-daemon
