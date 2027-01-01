@@ -6,7 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -44,7 +44,7 @@ internal fun ReviewButton(store: PullRequestsStore, view: PullRequestView, verdi
 
 @Composable
 internal fun PullTextField(label: String, text: String, change: (String) -> Unit, enabled: Boolean = true) {
-  BasicTextField(
+  ValueField(
     text, change, Modifier.fillMaxWidth().border(1.dp, Fast.colors.iconMuted, Fast.radius.buttonShape)
       .padding(12.dp).semantics { contentDescription = label },
     enabled = enabled, minLines = 3, maxLines = 7,

@@ -14,8 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import dev.deepu.fast.app.ui.HostedOverlay
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.PageBackdrop
@@ -24,7 +23,7 @@ import dev.deepu.fast.app.ui.PageBackdrop
 internal fun PushedPage(back: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
   val state = rememberSaveableStateHolder()
   if (!LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)) return
-  Dialog(back, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+  HostedOverlay(true, back) {
     CompositionLocalProvider(LocalGlassBackdrop provides null) {
       state.SaveableStateProvider("page") {
         PageBackdrop {

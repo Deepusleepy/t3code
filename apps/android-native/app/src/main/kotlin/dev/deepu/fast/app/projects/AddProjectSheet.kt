@@ -12,8 +12,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
@@ -54,7 +52,7 @@ fun AddProjectSheet(
   fun back() {
     if (source != null) source = null else close()
   }
-  Dialog(::back, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+  HostedOverlay(true, ::back) {
     val option = source
     if (option == null || host == null) {
       ProjectSources(hosts.map { it.machine }, host?.machine, close, { chosen = it.owner.env }, { source = it })

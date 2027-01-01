@@ -22,8 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import dev.deepu.fast.app.ui.HostedOverlay
 import dev.deepu.fast.app.files.FileGlyphs
 import dev.deepu.fast.app.files.Notice
 import dev.deepu.fast.app.files.RichPreview
@@ -176,7 +175,7 @@ internal fun DocumentChip(id: String, name: String, mime: String, bytes: Long, m
   }
   if (viewing) {
     val close = { viewing = false }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    HostedOverlay(true, close) {
       var path by remember(id) { mutableStateOf<String?>(null) }
       var failed by remember(id) { mutableStateOf(false) }
       var attempt by remember { mutableIntStateOf(0) }

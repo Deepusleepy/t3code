@@ -13,8 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
@@ -117,16 +116,15 @@ fun SearchHeader(search: HomeSearch, shown: Boolean) {
     ).height(theme.size.appBarHeight),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    BasicTextField(
+    ValueField(
       value = search.query,
       onValueChange = { search.results.requestScrollToItem(0); search.query = it.take(200) },
-      singleLine = true,
       textStyle = theme.type.body.copy(color = theme.colors.foreground),
       cursorBrush = SolidColor(theme.colors.primaryText),
       keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-      keyboardActions = KeyboardActions(onSearch = { search.rememberQuery(); manager.clearFocus() }),
+      onKeyboardAction = { search.rememberQuery(); manager.clearFocus() },
       modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search chats" },
-      decorationBox = { inner ->
+      decorator = { inner ->
         Box(Modifier.fillMaxWidth().background(theme.colors.groupedCard, theme.radius.fieldShape).padding(theme.space.unit * 3)) {
           if (search.query.isEmpty()) Txt("Search chats", theme.type.body, theme.colors.foregroundMuted, maxLines = 1)
           inner()

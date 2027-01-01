@@ -25,10 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.ui.platform.LocalView
+import dev.deepu.fast.app.ui.HostedOverlay
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastMotion
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
@@ -53,14 +50,14 @@ internal fun PickerOverlay(layer: PickerLayer) {
 }
 
 @Composable
-internal fun DraftPickerHost(quick: Boolean, content: @Composable () -> Unit) {
+internal fun DraftPickerHost(content: @Composable () -> Unit) {
   val layer = remember { PickerLayer() }
   val source = rememberGlassBackdrop()
   CompositionLocalProvider(LocalPickerLayer provides layer, LocalGlassBackdrop provides source) {
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
       val picking = layer.overlay != null
       val underlay = if (picking) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
-      Backdrop(source, modifier = underlay, capture = picking) {
+      Backdrop(if (picking) source else null, modifier = underlay) {
         FastSheetHost { content() }
       }
       PickerOverlay(layer)
@@ -120,10 +117,6 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
       onDispose { layer.overlay = null }
     }
   } else {
-    Dialog({ if (!closing) close() }, DialogProperties(dismissOnBackPress = !closing, usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-      val window = (LocalView.current.parent as DialogWindowProvider).window
-      SideEffect { window.setDimAmount(0f) }
-      CompositionLocalProvider(LocalGlassBackdrop provides null) { draw() }
-    }
+    HostedOverlay(!closing, close) { draw() }
   }
 }

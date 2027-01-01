@@ -66,7 +66,7 @@ class DiagnosticActionsTest {
     compose.onNodeWithText("Export").performClick()
     compose.waitForIdle()
     assertEquals(Intent.ACTION_CHOOSER, shadowOf(activity).nextStartedActivity.action)
-    compose.onNodeWithText("Cancel").performClick()
+    compose.onNodeWithContentDescription("Close").performClick()
     compose.onNodeWithText("Delete report").assertDoesNotExist()
     assertEquals(report, crash.read())
     show()

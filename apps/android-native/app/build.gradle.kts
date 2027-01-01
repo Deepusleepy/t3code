@@ -20,14 +20,6 @@ val benchBuild = providers.gradleProperty("benchBuild").orNull == "true"
 val composeMetrics = providers.gradleProperty("composeMetrics").isPresent
 val releaseBlocked = (defaultClient == "fake" || launchAutomation) && !benchBuild
 
-listOf(project, project(":core")).forEach { module ->
-  module.tasks.withType<Test>().configureEach {
-    if (providers.gradleProperty("verifyBeta4Acceptance").orNull != "true") {
-      filter.excludeTestsMatching("*.verification.Beta4AcceptanceTest")
-    }
-  }
-}
-
 android {
   namespace = "dev.deepu.fast.app"
   compileSdk = 36
@@ -64,6 +56,11 @@ android {
     unitTests.all {
       it.maxHeapSize = "2g"
       it.forkEvery = 100
+      val shots = layout.buildDirectory.dir("outputs/test-screenshots").get().asFile
+      for (key in listOf("SHOTS", "KIT_SHOTS", "PICKER_SHOTS", "PALETTE_SHOTS")) {
+        it.environment(key, providers.environmentVariable(key).getOrElse(shots.absolutePath))
+      }
+      it.doFirst { shots.mkdirs() }
     }
   }
   kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }

@@ -1,6 +1,10 @@
 package dev.deepu.fast.app.debug
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import dev.deepu.fast.app.images.ImageTray
+import dev.deepu.fast.core.attach.LocalImage
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -40,6 +44,9 @@ fun WaveBPreview(state: String, dark: Boolean, glass: Boolean) {
     "11_thread_multi_q" -> 11
     "12_thread_details" -> 12
     "13_model_picker" -> 13
+    "picker_multiline_attachments" -> 15
+    "picker_options_inline" -> 16
+    "composer_multiline" -> 17
     "14_thread_bg_work" -> 14
     else -> error("Unknown Wave B preview")
   }
@@ -67,6 +74,7 @@ private fun SampleThread(number: Int, detailsOpen: Boolean) {
     else -> null
   }
   val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+  var picking by remember { mutableStateOf(number == 13 || number == 15 || number == 16) }
   var details by remember { mutableStateOf(detailsOpen) }
   ThreadChrome(
     detailsProgress = { if (details) 1f else 0f },
@@ -80,7 +88,8 @@ private fun SampleThread(number: Int, detailsOpen: Boolean) {
         }
         if (number in 9..11 || number in 13..14) SampleRequest(if (number == 13) 9 else number)
         Spacer(Modifier.height(8.dp))
-        SampleComposer(number)
+        if (number == 15 || number == 17) SampleDraft(number == 15)
+        else SampleComposer(number)
       }
     },
     content = { top, bottom ->
@@ -91,11 +100,7 @@ private fun SampleThread(number: Int, detailsOpen: Boolean) {
     },
     dialogs = {
       if (details) SampleDetails { details = false }
-      if (number == 13) {
-        Spacer(Modifier.fillMaxSize().pickerShade(nav + 68.dp))
-        Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 12.dp)
-          .padding(bottom = 68.dp).statusBarsPadding()) { SamplePicker() }
-      }
+      if (picking) PickerWindow(false, { picking = false }, {}) { SamplePicker(number == 16) }
     },
   )
 }
@@ -222,6 +227,31 @@ private fun SampleRequest(number: Int) {
 }
 
 @Composable
+private fun SampleDraft(attachments: Boolean) {
+  val field = rememberTextFieldState("Check the upload flow.\nResume after a disconnect.\nKeep the original filename.\nVerify each checksum.\nReport any retries.")
+  val colors = Fast.colors
+  Column(Modifier.fillMaxWidth().composerAnchor()) {
+    if (attachments) {
+      val files = remember { listOf("log", "spec", "test").map {
+        LocalImage(it, "$it.txt", "text/plain", 2800, 0, 0, "", "")
+      } }
+      ImageTray(files, 0, {}, Modifier.padding(bottom = 8.dp))
+    }
+    ComposerRow(field, attachments, Modifier.fillMaxWidth().glassSurface(GlassStyle.Composer, 28.dp).padding(vertical = 2.dp)) { _, measured ->
+      IconButton(Glyphs.Plus, "Attach", {}, Modifier.size(48.dp))
+      BasicTextField(field, Modifier.padding(vertical = 10.dp), textStyle = Fast.theme.composerTextStyle, onTextLayout = { measured(it) })
+      Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        ModelMark("claude", UsageModes(false, false))
+        Txt("Opus 5.5", Fast.type.footnoteMedium, colors.foreground)
+      }
+      Box(Modifier.size(48.dp).padding(5.dp).background(colors.foreground, CircleShape), contentAlignment = Alignment.Center) {
+        Icon(Glyphs.ArrowUp, colors.screen, 21.dp)
+      }
+    }
+  }
+}
+
+@Composable
 private fun SampleComposer(number: Int) {
   val colors = Fast.colors
   val running = number == 10 || number == 14
@@ -231,7 +261,7 @@ private fun SampleComposer(number: Int) {
     11 -> "Skip & reply"
     else -> "Ask anything"
   }
-  Row(Modifier.fillMaxWidth().height(52.dp).glassSurface(GlassStyle.Composer, 28.dp).padding(horizontal = 8.dp),
+  Row(Modifier.fillMaxWidth().composerAnchor().height(52.dp).glassSurface(GlassStyle.Composer, 28.dp).padding(horizontal = 8.dp),
     Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Glyphs.Plus, colors.foreground, 22.dp) }
     Txt(hint, Fast.type.body, colors.glassMuted, Modifier.weight(1f), maxLines = 1)
@@ -276,7 +306,7 @@ private fun SampleDetails(close: () -> Unit) {
 }
 
 @Composable
-private fun SamplePicker() {
+private fun SamplePicker(optionsOpen: Boolean) {
   val providers = remember {
     val options = listOf(
       OptionDescriptor("effort", "Effort", OptionType.Select, "reasoning", OptionValue.Text("high"),
@@ -294,5 +324,5 @@ private fun SamplePicker() {
     .map { ModelFavorite(it.instanceId, it.models.first().slug) }.toSet()) }
   var target by remember { mutableStateOf(RunSettings(ModelPick("claude", "Opus 5.5"), RuntimeMode.ApprovalRequired)) }
   PickerBody(providers, favorites, target, listOf(RuntimeMode.ApprovalRequired, RuntimeMode.FullAccess), null, true,
-    { target = it }, { model, add -> favorites = if (add) favorites + model else favorites - model }, {}, {})
+    { target = it }, { model, add -> favorites = if (add) favorites + model else favorites - model }, {}, {}, initialOptions = optionsOpen)
 }

@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -53,6 +54,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.CompositionLocalProvider
@@ -110,7 +112,6 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
-import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.LocalDrivers
 import dev.deepu.fast.app.ui.LocalHostLabels
@@ -334,6 +335,8 @@ internal fun HomeScreen(
   }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   val density = LocalDensity.current
+  val ime = WindowInsets.ime
+  val keyboard by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
   val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
   val status = appBarTop()
   var headerHeight by remember { mutableIntStateOf(0) }
@@ -371,7 +374,7 @@ internal fun HomeScreen(
           val inbox = page == RootTab.Inbox
           val searching = page == RootTab.Chats && search.open
           val mask = when {
-            page == RootTab.Settings && settingsPage.value != null -> Modifier
+            keyboard || page == RootTab.Settings && settingsPage.value != null -> Modifier
             secondary -> Modifier.dockEdges(theme.colors.screen, bottom - 12.dp)
             searching -> Modifier
             inbox && !showingPull -> Modifier.rootEdges(theme.colors.screen, top, bottom + 20.dp, bottom - 12.dp)
@@ -510,7 +513,7 @@ internal fun HomeScreen(
             ) { if (prefs.loaded) ActiveFilters(search, enabled, home) }
           }
         }
-        if (!searching && (tab != RootTab.Settings || settingsPage.value == null)) Column(
+        if (!keyboard && !searching && (tab != RootTab.Settings || settingsPage.value == null)) Column(
           Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { dockHeight = it.height }
             .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -215,7 +215,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
   val focusManager = LocalFocusManager.current
-  DraftPickerHost(quick = !full) {
+  DraftPickerHost {
     FastDesign.Theme(FastSurface.NewThread, Fast.colors.isDark) {
       NewThreadContent(core, model, loaded, loaded && live.hosts.isNotEmpty() && model.hosts.isEmpty(), field, handle, full, beganQuick, focus, onTryShareAgain, onFull, { leave(onDiscard) }, onBack, quickExit, pickHost, pickProject, enqueue) {
         if (model.project != null) {

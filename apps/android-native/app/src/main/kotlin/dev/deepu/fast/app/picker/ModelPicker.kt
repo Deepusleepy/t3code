@@ -26,12 +26,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import dev.deepu.fast.app.glass.PanelShape
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.draw.drawBehind
 import dev.deepu.fast.app.design.FastMotion
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -241,6 +237,7 @@ internal fun PickerBody(
   running: Boolean = false,
   onCancel: (() -> Unit)? = null,
   queued: Boolean = false,
+  initialOptions: Boolean = false,
 ) {
   val colors = Fast.colors
   val providers = remember(providers) { providers.filter { it.enabled } }
@@ -300,7 +297,7 @@ internal fun PickerBody(
     }
     return
   }
-  var editing by remember { mutableStateOf(false) }
+  var editing by remember { mutableStateOf(initialOptions) }
   BackHandler(enabled = editing) { editing = false }
   val position = remember(tabs) { mutableFloatStateOf(Float.NaN) }
   var swipeCount by remember { mutableIntStateOf(0) }
@@ -353,13 +350,13 @@ internal fun PickerBody(
             }
           }
           val input = remember { FocusRequester() }
-          BasicTextField(
-            query, { query = it; searching = true }, singleLine = true, textStyle = Fast.theme.composerTextStyle,
+          ValueField(
+            query, { query = it; searching = true }, textStyle = Fast.theme.composerTextStyle,
             cursorBrush = Fast.theme.cursorBrush,
             modifier = (if (searching) Modifier.weight(1f).clip(OptionShape).background(colors.choice) else Modifier.width(42.dp))
               .height(44.dp).focusRequester(input).onFocusChanged { if (it.isFocused) searching = true }
               .semantics { contentDescription = PickerWords.SEARCH },
-            decorationBox = { inner ->
+            decorator = { inner ->
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { Icon(Glyphs.Search, colors.glassMuted, 21.dp) }
                 Box(Modifier.weight(1f)) {
@@ -413,16 +410,8 @@ internal fun PickerBody(
 @Composable
 internal fun Modifier.pickerChoice(chosen: Boolean, enabled: Boolean, pick: () -> Unit): Modifier {
   val base = clip(OptionShape).semantics { selected = chosen }
-  if (!chosen) return base.fastClickable(FastPressFeedback.Row, enabled, pick)
-  val colors = Fast.colors
-  val input = remember { MutableInteractionSource() }
-  val pressed by input.collectIsPressedAsState()
-  val focused by input.collectIsFocusedAsState()
-  val active = enabled && (pressed || focused)
-  val depth = animateFloatAsState(if (active) 1f else 0f, FastMotion.spec(if (active) 52 else 134), label = "Selection")
-  return base.drawBehind {
-    drawRect(colors.choice.copy(alpha = colors.choice.alpha + depth.value * if (colors.isDark) .09f else .07f))
-  }.clickable(input, null, enabled, role = Role.Button, onClick = pick)
+  return (if (chosen) base.background(Fast.colors.choice) else base)
+    .fastClickable(FastPressFeedback.Row, enabled, pick)
 }
 
 @Composable

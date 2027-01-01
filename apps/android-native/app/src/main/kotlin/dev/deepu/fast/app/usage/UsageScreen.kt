@@ -48,17 +48,10 @@ import kotlinx.coroutines.withContext
 internal fun Modifier.announceUsage() = semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
-internal fun UsageTab(core: T3Core, computers: List<EnvironmentModel>, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
-  val state = rememberUsageState(core, computers) { env, range, previous ->
-    val tools = core.tools(env)
-    try {
-      tools.usage(range, previous)
-    } finally {
-      tools.close()
-    }
-  }
+internal fun UsageTab(core: T3Core, computers: List<EnvironmentModel>, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, initialHost: EnvironmentId? = null) {
+  val state = rememberUsageState(core, computers)
   val labels = remember(computers) { computers.associate { it.id to it.label } }
-  UsageScreen(state, modifier, hostLabels = labels, onBack = onBack,
+  UsageScreen(state, modifier, hostLabels = labels, onBack = onBack, initialHost = initialHost,
     bottom = if (onBack == null) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
 }
 
@@ -70,6 +63,7 @@ fun UsageScreen(
   hostLabels: Map<EnvironmentId, String> = LocalHostLabels.current,
   bottom: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
   onBack: (() -> Unit)? = null,
+  initialHost: EnvironmentId? = null,
 ) {
   if (!visible) return
   if (onBack != null) BackHandler(onBack = onBack)
@@ -105,7 +99,7 @@ fun UsageScreen(
     }
   }
   UsageContent(hosts, hostLabels, modifier, bottom, busy = busy, result = result,
-    onBack = onBack, actions = state.actions.keys, refresh = state.onRefresh, submit = ::submit)
+    onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, submit = ::submit)
 }
 
 @Composable
@@ -120,12 +114,13 @@ internal fun UsageContent(
   actions: Set<EnvironmentId> = emptySet(),
   refresh: (() -> Unit)? = null,
   onBack: (() -> Unit)? = null,
+  initialHost: EnvironmentId? = null,
   submit: (EnvironmentId, UsageAction) -> Unit = { _, _ -> },
 ) {
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   var metric by rememberSaveable(initial) { mutableStateOf(initial) }
   var days by rememberSaveable { mutableIntStateOf(30) }
-  var selected by rememberSaveable { mutableStateOf<String?>(null) }
+  var selected by rememberSaveable(initialHost) { mutableStateOf(initialHost?.value) }
   val limitsList = rememberLazyListState()
   val historyList = rememberLazyListState()
   val workspaces = remember(allHosts) {

@@ -104,12 +104,11 @@ internal fun rememberGlassBackdrop(environment: GlassEnvironment = LocalGlass.cu
 internal fun Backdrop(
   source: GlassBackdrop?,
   modifier: Modifier = Modifier,
-  capture: Boolean = true,
   background: Color = Color.Transparent,
   content: @Composable BoxScope.() -> Unit,
 ) {
   val window = source != null && source === LocalWindowBackdrop.current
-  val layer = if (capture && (!window || LocalCaptureActive.current && !LocalRecording.current)) source?.layer else null
+  val layer = if (!window || LocalCaptureActive.current && !LocalRecording.current) source?.layer else null
   val owner = remember { Any() }
   val frozen = anySheetOpen()
   val bounds = modifier.fillMaxSize()

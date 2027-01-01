@@ -48,7 +48,7 @@ internal fun UsageHeader(
   val colors = Fast.colors
   var more by remember { mutableStateOf(false) }
   var filter by remember { mutableStateOf(false) }
-  Box(Modifier.fillMaxWidth().height(FastGeometry.rootHeader).padding(horizontal = if (onBack == null) 20.dp else 14.dp),
+  Box(Modifier.fillMaxWidth().height(FastGeometry.rootHeader).semantics { isTraversalGroup = true }.padding(horizontal = if (onBack == null) 20.dp else 14.dp),
     contentAlignment = Alignment.Center) {
     if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) {
       GlassAction(Glyphs.ChevronLeft, "Back", onBack)

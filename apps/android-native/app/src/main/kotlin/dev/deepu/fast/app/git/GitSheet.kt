@@ -9,7 +9,7 @@ import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -294,11 +294,11 @@ private fun GitContent(
 @Composable
 private fun Field(label: String, value: String, enabled: Boolean, multiline: Boolean = false, change: (String) -> Unit) {
   val colors = Fast.colors
-  BasicTextField(
+  ValueField(
     value, change, Modifier.fillMaxWidth().heightIn(min = 52.dp).semantics { contentDescription = label },
-    enabled = enabled, singleLine = !multiline, maxLines = if (multiline) 5 else 1,
+    enabled = enabled, maxLines = if (multiline) 5 else 1,
     textStyle = Fast.type.body.copy(color = colors.foreground), cursorBrush = SolidColor(colors.primaryText),
-    decorationBox = { input ->
+    decorator = { input ->
       Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
         if (value.isEmpty()) Txt(label, Fast.type.body, colors.foregroundMuted)
         input()

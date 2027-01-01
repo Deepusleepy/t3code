@@ -40,8 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import dev.deepu.fast.app.ui.HostedOverlay
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -209,7 +208,7 @@ private val AttachmentChip.place: String
 /** One image across the whole screen. Pinch or double-tap to zoom, tap or back to close. */
 @Composable
 fun ImageViewer(path: suspend () -> String?, onClose: () -> Unit, onUnreadable: suspend () -> Unit = {}) {
-  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+  HostedOverlay(true, onClose) {
     val pictures = LocalPictures.current
     val configuration = LocalConfiguration.current
     val edge = with(LocalDensity.current) { max(configuration.screenWidthDp, configuration.screenHeightDp).dp.roundToPx() }.coerceAtMost(MAX_FULL_EDGE)

@@ -5,7 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,7 +51,7 @@ fun SideChatSheet(onDismiss: () -> Unit, onStart: (String) -> Unit, busy: Boolea
   var question by remember { mutableStateOf("") }
   FastSheet(true, onDismiss) {
     SheetContent("New side chat", "Ask about the latest stable reply while the main chat keeps running.") {
-      BasicTextField(
+      ValueField(
         value = question,
         readOnly = busy,
         onValueChange = { if (it.length <= CommandWire.MAX_TEXT_CHARS) question = it },
@@ -62,7 +62,7 @@ fun SideChatSheet(onDismiss: () -> Unit, onStart: (String) -> Unit, busy: Boolea
         cursorBrush = Fast.theme.cursorBrush,
         minLines = 3,
         maxLines = 6,
-        decorationBox = { field ->
+        decorator = { field ->
           if (question.isEmpty()) Txt("Ask a question", Fast.type.body, Fast.colors.foregroundMuted)
           field()
         },

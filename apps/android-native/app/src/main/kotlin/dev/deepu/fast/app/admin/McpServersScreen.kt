@@ -10,7 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,8 +19,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
@@ -154,12 +152,12 @@ internal fun AdminInput(label: String, value: String, secret: Boolean = false, c
   val shape = Fast.radius.fieldShape
   Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
     Txt(label, Fast.type.footnoteMedium, colors.foreground)
-    BasicTextField(value, change, Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    ValueField(value, change, Modifier.fillMaxWidth().heightIn(min = 48.dp)
       .semantics { contentDescription = label }.background(colors.card, shape).border(1.dp, colors.iconMuted, shape),
-      singleLine = true, textStyle = Fast.type.body.copy(color = colors.foreground),
+      textStyle = Fast.type.body.copy(color = colors.foreground),
       cursorBrush = SolidColor(colors.primaryText),
       keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text),
-      visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-      decorationBox = { field -> Box(Modifier.padding(14.dp)) { field() } })
+      secret = secret,
+      decorator = { field -> Box(Modifier.padding(14.dp)) { field() } })
   }
 }

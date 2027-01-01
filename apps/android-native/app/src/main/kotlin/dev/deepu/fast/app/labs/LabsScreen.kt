@@ -20,7 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import dev.deepu.fast.app.ui.FastSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.settings.SettingDivider
@@ -134,8 +134,8 @@ private fun HostSwitch(machine: AdminMachine, experiment: HostExperiment, settin
     else change?.invoke(enabled)
   }
   if (confirming && change != null) {
-    Dialog(onDismissRequest = { confirming = false }) {
-      Column(Modifier.clip(Fast.radius.cardShape).background(Fast.colors.card).verticalScroll(rememberScrollState()).padding(16.dp)) {
+    FastSheet(true, { confirming = false }) {
+      Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
         Txt("Delete old tool calls on ${machine.label}?", Fast.type.secondaryHeader, Fast.colors.foreground)
         Txt("This permanently removes old tool calls. You can’t undo it.", Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(vertical = 12.dp))
         Action("Cancel") { confirming = false }

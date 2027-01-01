@@ -24,6 +24,8 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.app.usage.Metric
 import dev.deepu.fast.app.usage.UsageContent
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.present.FollowUp
@@ -40,12 +42,13 @@ private val computers = names.mapIndexed { index, name -> EnvironmentId("demo-$i
 @Composable
 fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
   val metric = when (state) {
-    "25_usage_limits" -> Metric.Limits
+    "usage_from_thread", "25_usage_limits" -> Metric.Limits
     "26_usage_cost" -> Metric.Cost
     "27_usage_tokens" -> Metric.Tokens
     else -> null
   }
-  val dock = metric != null || state == "28_settings"
+  val pushed = state == "usage_from_thread"
+  val dock = metric != null && !pushed || state == "28_settings"
   key(state, dark, glass) {
     var appearance by remember { mutableStateOf(AppearanceState(liquidGlass = glass)) }
     var preferences by remember { mutableStateOf(Personalization()) }
@@ -55,8 +58,10 @@ fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
     FastDesign.Theme(if (metric == null) FastSurface.Settings else FastSurface.Usage, dark) {
       GlassBackdropHost(rememberGlassEnvironment(appearance.liquidGlass), backdropModifier = { previewDockEdges(dock) }, backdrop = {
         if (metric != null) {
-          UsageContent(remember { sampleHosts() }, computers, initial = metric)
+          UsageContent(remember { sampleHosts() }, computers, initial = metric,
+            onBack = if (pushed) ({}) else null, initialHost = if (pushed) computers.keys.first() else null)
         } else when (state) {
+          "host_detail" -> SampleHost()
           "28_settings" -> SettingsIndex(TabLayout.Default, appearance.mode.label, 2, true, {}, true) { {} }
           "29_settings_appearance" -> AppearanceScreen(appearance, { appearance = it(appearance) }) {}
           "30_settings_chat" -> SettingsPage("Chat", null, {}) {
@@ -72,6 +77,36 @@ fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
           SampleDock(tabs.preview, if (metric == null) TabDestination.Settings else TabDestination.Usage)
         }
       }))
+    }
+  }
+}
+
+@Composable
+private fun SampleHost() {
+  val original = remember { EnvironmentModel(computers.keys.first(), "Deepu's MacBook Pro", "", LinkStatus.Online) }
+  var model by remember { mutableStateOf(original) }
+  val status = HostStatus("Connected over T3 Connect", HostTone.Good)
+  SettingsPage(model.label, status.text, {}) {
+    val inset = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+    item { ResourceCard(inset, model, status, listOf("CPU · 18%", "RAM · 12 GB / 32 GB")) {} }
+    item { NameBlock(model, inset) { model = original.copy(label = it ?: original.label) } }
+    item {
+      SettingsGroupCard(inset, "Preferences") {
+        var enabled by remember { mutableStateOf(true) }
+        var prompts by remember { mutableStateOf(true) }
+        SettingRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = { FastSwitch(enabled, { enabled = it }) })
+        SettingDivider()
+        SettingRow("Prompt suggestions", trailing = { FastSwitch(prompts, { prompts = it }) })
+      }
+    }
+    item {
+      SettingsGroupCard(inset, "Connections & linked computers") {
+        SettingRow("Linked computers", onClick = {})
+        SettingDivider()
+        SettingRow("T3 Connect tunnel · Active", onClick = {})
+        SettingDivider()
+        SettingRow("Local network · Standby", onClick = {})
+      }
     }
   }
 }

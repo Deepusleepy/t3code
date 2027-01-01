@@ -155,20 +155,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   SettingsPage(model.label, status.text, onBack) {
     val inset = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
     item("status") {
-      SettingsCard(inset, "Status & resources", HostWords.session(model.session)) {
-        val online = status.tone == HostTone.Good
-        val color = if (online) Fast.colors.statusEmerald else Fast.colors.warningForeground
-        SettingRow("Connection", trailing = {
-          Txt(if (online) "Online" else if (model.link == LinkStatus.Connecting) "Connecting" else "Offline",
-            Fast.type.labelMedium, color, Modifier.background(color.copy(alpha = .12f), CircleShape).padding(10.dp, 5.dp))
-        })
-        for (line in resources) {
-          val label = line.substringBefore(" · ")
-          if (label == "CPU" || label == "RAM") {
-            SettingDivider()
-            SettingRow(label, value = line.substringAfter(" · "))
-          }
-        }
+      ResourceCard(inset, model, status, resources) {
         if (model.link == LinkStatus.NeedsPairing || model.session is dev.deepu.fast.core.runtime.SessionModel.SignedOut) {
           SettingDivider()
           SettingRow("Pair again", onClick = { onPair(model.origin) })
@@ -179,26 +166,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
       }
     }
     item("name") {
-      SettingsCard(inset, "Display name") {
-        val nickname = model.label.takeIf { it != model.hostLabel }
-        val field = rememberTextFieldState(nickname.orEmpty())
-        val typed = field.text.toString().trim()
-        val changed = typed.isNotEmpty() && typed != nickname && typed != model.hostLabel
-        val save = { if (changed) core.rename(model.id, typed) }
-        Row(Modifier.fillMaxWidth().padding(10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-          Field(field, model.hostLabel, Modifier.weight(1f), label = "Display name", onKeyboardAction = save)
-          Pressable(save, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), enabled = changed) {
-            Txt("Save", Fast.type.bodyMedium, if (changed) Fast.colors.primaryText else Fast.colors.foregroundMuted)
-          }
-        }
-        if (nickname != null) {
-          SettingDivider()
-          SettingRow("Use computer's name", subtitle = model.hostLabel, onClick = {
-            field.clearText()
-            core.rename(model.id, null)
-          })
-        }
-      }
+      NameBlock(model, inset) { core.rename(model.id, it) }
     }
     item("preferences") {
       val enabled = prefs.allows(environment)
@@ -247,6 +215,52 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
         if (result == ForgetResult.Failed) Txt("This computer could not be removed, so it is still paired. Try again.",
           Fast.type.footnote, Fast.colors.dangerForeground, Modifier.padding(14.dp))
       }
+    }
+  }
+}
+
+@Composable
+internal fun ResourceCard(
+  inset: Modifier, model: EnvironmentModel, status: HostStatus, resources: List<String>, actions: @Composable () -> Unit,
+) {
+  SettingsCard(inset, "Status & resources", HostWords.session(model.session)) {
+    val online = status.tone == HostTone.Good
+    val color = if (online) Fast.colors.statusEmerald else Fast.colors.warningForeground
+    SettingRow("Connection", trailing = {
+      Txt(if (online) "Online" else if (model.link == LinkStatus.Connecting) "Connecting" else "Offline",
+        Fast.type.labelMedium, color, Modifier.background(color.copy(alpha = .12f), CircleShape).padding(10.dp, 5.dp))
+    })
+    for (line in resources) {
+      val label = line.substringBefore(" · ")
+      if (label == "CPU" || label == "RAM") {
+        SettingDivider()
+        SettingRow(label, value = line.substringAfter(" · "))
+      }
+    }
+    actions()
+  }
+}
+
+@Composable
+internal fun NameBlock(model: EnvironmentModel, inset: Modifier, rename: (String?) -> Unit) {
+  SettingsCard(inset, "Display name") {
+    val nickname = model.label.takeIf { it != model.hostLabel }
+    val field = rememberTextFieldState(nickname.orEmpty())
+    val typed = field.text.toString().trim()
+    val changed = typed.isNotEmpty() && typed != nickname && typed != model.hostLabel
+    val save = { if (changed) rename(typed) }
+    Row(Modifier.fillMaxWidth().padding(10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+      Field(field, model.hostLabel, Modifier.weight(1f), label = "Display name", onKeyboardAction = save)
+      Pressable(save, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), enabled = changed) {
+        Txt("Save", Fast.type.bodyMedium, if (changed) Fast.colors.primaryText else Fast.colors.foregroundMuted)
+      }
+    }
+    if (nickname != null) {
+      SettingDivider()
+      SettingRow("Use computer's name", subtitle = model.hostLabel, onClick = {
+        field.clearText()
+        rename(null)
+      })
     }
   }
 }

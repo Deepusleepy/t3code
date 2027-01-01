@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 
 private val app = File("src/main/kotlin/dev/deepu/fast/app")
 private val userStore = File("../core/src/commonMain/kotlin/dev/deepu/fast/core/persist/UserStore.kt")
-private val overlays = setOf("FastSheet", "FastMenu", "AnchoredMenu", "Popup", "Dialog", "DatePickerDialog", "TimePickerDialog")
+private val overlays = setOf("SheetScaffold", "DetailSheet", "PushedPage", "EditorPage", "HostedOverlay", "FastSheet", "FastMenu", "AnchoredMenu", "Popup", "Dialog", "DatePickerDialog", "TimePickerDialog")
 private val navigation = setOf("RootTab", "AdminPage", "Setting", "SettingsPage", "DraftPanel", "MenuStep", "GitPage", "Management")
 private val localNavigation = setOf("Editor", "Panel", "Detail", "Choice", "Mode", "Picker")
 private val lex = Regex("""(?s)//[^\n]*|/\*.*?\*/|"{3}.*?"{3}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|`[^`]+`|\w+|[^\s]""")
@@ -165,19 +165,7 @@ class SitemapInventoryTest {
   }
 }
 
-private val EXPECTED_B3_VIOLATIONS = listOf(
-  "FastPressFeedback.onAttach:release flash",
-  "ThreadScreen.ThreadScreen:bottom Back",
-  "AttachmentViews.DocumentChip:Dialog",
-  "ImageViews.ImageViewer:Dialog",
-  "LabsScreen.HostSwitch:Dialog",
-  "AddProjectSheet.AddProjectSheet:Dialog",
-  "PickerLayer.PickerWindow:Dialog",
-  "Composer.SendChoices:Popup",
-  "PickerLayer.PickerWindow:floating offset",
-  "HomeScreen.HomeScreen:IME dock",
-  "UserStore.readStartup:parkConnect",
-)
+private val EXPECTED_B3_VIOLATIONS = emptyList<String>()
 
 class SurfaceGrammarLintTest {
   @Test fun newViolationsAreDetectedIndependentlyOfTheBaseline() {

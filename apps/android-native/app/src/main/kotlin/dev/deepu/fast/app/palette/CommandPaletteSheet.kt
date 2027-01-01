@@ -5,8 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -85,7 +84,7 @@ internal fun CommandPaletteSheet(
       Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      BasicTextField(
+      ValueField(
         value = query,
         onValueChange = {
           query = it.cappedQuery()
@@ -98,12 +97,11 @@ internal fun CommandPaletteSheet(
             if (it.type == KeyEventType.KeyUp) submit()
             true
           },
-        singleLine = true,
         textStyle = Fast.type.body.copy(color = colors.foreground),
         cursorBrush = SolidColor(colors.primaryText),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { submit() }),
-        decorationBox = { inner ->
+        onKeyboardAction = { submit() },
+        decorator = { inner ->
           Row(
             Modifier.fillMaxWidth().background(colors.groupedCard, Fast.radius.fieldShape)
               .heightIn(min = 48.dp).padding(horizontal = 12.dp),

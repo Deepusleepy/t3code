@@ -8,7 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -338,11 +338,11 @@ internal fun Choice(text: String, active: Boolean, click: () -> Unit) {
 
 @Composable
 internal fun IssueField(value: String, label: String, modifier: Modifier = Modifier, lines: Int = 1, update: (String) -> Unit) {
-  BasicTextField(
+  ValueField(
     value, update, modifier.heightIn(min = 48.dp).padding(12.dp).semantics { contentDescription = label },
-    textStyle = Fast.type.body.copy(color = Fast.colors.foreground), singleLine = lines == 1, maxLines = lines,
+    textStyle = Fast.type.body.copy(color = Fast.colors.foreground), maxLines = lines,
     cursorBrush = SolidColor(Fast.colors.primaryText),
-    decorationBox = { inner ->
+    decorator = { inner ->
       Box {
         if (value.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted)
         inner()

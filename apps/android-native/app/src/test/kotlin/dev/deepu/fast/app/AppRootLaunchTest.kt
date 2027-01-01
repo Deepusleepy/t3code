@@ -294,15 +294,15 @@ class AppRootLaunchTest {
     }
     open("Hand off to another computer")
     compose.waitUntil(WAIT_MS) { shows("Move thread") }
-    compose.onNode(hasContentDescription("Close move sheet")).performClick()
+    compose.onNode(hasContentDescription("Back")).performClick()
     open("Git")
-    compose.onNode(hasContentDescription("Close Git")).performClick()
+    compose.onNode(hasContentDescription("Back")).performClick()
     open("Share with guest")
     compose.onNode(hasText("Guest access")).assertExists()
-    compose.onNode(hasText("Done")).performClick()
+    compose.onNode(hasContentDescription("Close")).performClick()
     open("Thread group")
     compose.onNode(hasText("Create group")).assertExists()
-    compose.onNode(hasText("Close")).performClick()
+    compose.onNode(hasContentDescription("Close")).performClick()
     compose.onNode(details).assertExists()
   }
 
@@ -418,8 +418,7 @@ class AppRootLaunchTest {
     compose.waitUntil(WAIT_MS) { active.value == ref }
     compose.waitUntil(WAIT_MS) { streams.none { it.open } }
     assertTrue(host.requestsFor("terminal.close").isEmpty())
-    compose.onNode(hasContentDescription("Close details")).assertExists()
-    back()
+    compose.onNode(hasContentDescription("Open thread details for Fix scroll jump")).assertExists()
     compose.onNode(hasContentDescription("Close details")).assertDoesNotExist()
     back()
     compose.waitUntil(WAIT_MS) { active.value == null && shows("Chats") }

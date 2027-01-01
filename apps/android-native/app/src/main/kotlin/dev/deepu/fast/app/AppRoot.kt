@@ -115,11 +115,6 @@ import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.ScreenStack
 import dev.deepu.fast.app.ui.PageBackdrop
 import dev.deepu.fast.app.usage.UsageTab
-import dev.deepu.fast.app.ui.LocalBarButtons
-import dev.deepu.fast.app.ui.IconButton
-import dev.deepu.fast.app.theme.Glyphs
-import dev.deepu.fast.app.ui.appBarTop
-import androidx.compose.foundation.layout.navigationBarsPadding
 import dev.deepu.fast.core.runtime.connectSelections
 import dev.deepu.fast.app.home.rememberHomePrefs
 import dev.deepu.fast.app.ui.Txt
@@ -690,13 +685,7 @@ private fun RootContent(
               }
               is Route.Usage -> {
                 val hosts by core.environments.collectAsStateWithLifecycle()
-                Box(Modifier.fillMaxSize().navigationBarsPadding()) {
-                  UsageTab(core, hosts.filter { route.environmentId == null || it.id == route.environmentId },
-                    Modifier.padding(start = 52.dp))
-                  CompositionLocalProvider(LocalBarButtons provides true) {
-                    IconButton(Glyphs.ChevronLeft, "Back", pop, Modifier.padding(start = 12.dp, top = appBarTop() + 8.dp))
-                  }
-                }
+                UsageTab(core, hosts, onBack = pop, initialHost = route.environmentId)
               }
               else -> PageBackdrop {
                 when (route) {

@@ -10,6 +10,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
@@ -73,16 +74,17 @@ class UsageScreenTest {
     val first = CompletableDeferred<Unit>()
     var requests = 0
     var cancelled = 0
+    val monitor = UsageMonitor(compose.activity.lifecycleScope) { _, _ ->
+      if (++requests == 1) {
+        first.await()
+        snapshot(account)
+      } else {
+        try { awaitCancellation() } finally { cancelled++ }
+      }
+    }
     compose.setContent {
       CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-        val state = rememberUsageState(rig.core, rig.core.environments.value) { _, _, _ ->
-          if (++requests == 1) {
-            first.await()
-            snapshot(account)
-          } else {
-            try { awaitCancellation() } finally { cancelled++ }
-          }
-        }
+        val state = rememberUsageState(rig.core, rig.core.environments.value, monitor)
         if (mounted.value) FastThemeProvider { UsageScreen(state, visible = shown.value) }
       }
     }
@@ -129,11 +131,12 @@ class UsageScreenTest {
     rig.pair()
     val shown = mutableStateOf(true)
     var requests = 0
+    val monitor = UsageMonitor(compose.activity.lifecycleScope) { _, _ ->
+      if (++requests == 1) snapshot(account) else awaitCancellation()
+    }
     compose.setContent {
       if (shown.value) {
-        val state = rememberUsageState(rig.core, rig.core.environments.value) { _, _, _ ->
-          if (++requests == 1) snapshot(account) else awaitCancellation()
-        }
+        val state = rememberUsageState(rig.core, rig.core.environments.value, monitor)
         FastThemeProvider { UsageScreen(state, onBack = { shown.value = false }) }
       }
     }
@@ -306,12 +309,13 @@ class UsageScreenTest {
     val offline = paired.copy(id = laptop)
     val connected = mutableStateOf(false)
     var requests = 0
+    val monitor = UsageMonitor(compose.activity.lifecycleScope) { _, _ ->
+      requests++
+      ToolResult.Disconnected
+    }
     compose.setContent {
       val hosts = if (connected.value) listOf(offline, paired) else listOf(offline)
-      val state = rememberUsageState(rig.core, hosts) { _, _, _ ->
-        requests++
-        ToolResult.Disconnected
-      }
+      val state = rememberUsageState(rig.core, hosts, monitor)
       FastThemeProvider { UsageScreen(state, hostLabels = mapOf(laptop to "Laptop")) }
     }
     compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()

@@ -11,8 +11,7 @@ import androidx.compose.animation.core.Animatable
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -98,16 +97,15 @@ private fun ChatSearch(search: HomeSearch, shown: Boolean) {
     translationX = (1f - progress.value) * 32.dp.toPx()
   }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
     Row(Modifier.weight(1f).heightIn(min = 48.dp).floatingControl(stretch = true).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-      BasicTextField(
+      ValueField(
         value = search.query,
         onValueChange = { search.results.requestScrollToItem(0); search.query = it.take(200) },
-        singleLine = true,
         textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
         cursorBrush = SolidColor(Fast.colors.primaryText),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { search.rememberQuery(); manager.clearFocus() }),
+        onKeyboardAction = { search.rememberQuery(); manager.clearFocus() },
         modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search chats" },
-        decorationBox = { inner ->
+        decorator = { inner ->
           Box {
             if (search.query.isEmpty()) Txt("Search chats", Fast.type.body, Fast.colors.foregroundMuted, maxLines = 1)
             inner()

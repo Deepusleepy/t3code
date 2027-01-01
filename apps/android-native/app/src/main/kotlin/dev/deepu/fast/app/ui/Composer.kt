@@ -6,15 +6,12 @@ import dev.deepu.fast.core.prompt.PromptSuggestionStore
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.glass.glassSurface
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -50,16 +47,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -410,24 +403,21 @@ private fun SendOffer.glyph(): Glyph = if (this == SendOffer.Queue) Glyphs.Queue
 private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (SendOffer) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  BackHandler(onBack = onClose)
-  Popup(alignment = Alignment.BottomEnd, offset = IntOffset(0, -with(LocalDensity.current) { theme.size.touch.roundToPx() }), onDismissRequest = onClose, properties = PopupProperties(focusable = false)) {
-    Column(Modifier.width(IntrinsicSize.Max).background(colors.card, theme.radius.cardShape).border(theme.size.hairline, colors.border, theme.radius.cardShape).padding(vertical = theme.space.unit * 2)) {
-      for (offer in offers) {
-        Row(
-          Modifier
-            .fillMaxWidth()
-            .clickable(interactionSource = null, indication = null, role = Role.Button) { onPick(offer) }
-            .heightIn(min = theme.size.touch)
-            .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 2),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
-        ) {
-          Icon(offer.glyph(), colors.icon, theme.size.projectIcon)
-          Column {
-            Txt(Words.offer(offer), theme.type.body, colors.foreground, maxLines = 1)
-            Words.offerDetail(offer)?.let { Txt(it, theme.type.label, colors.foregroundMuted, maxLines = 1) }
-          }
+  FastMenu(true, onClose) {
+    for (offer in offers) {
+      Row(
+        Modifier
+          .fillMaxWidth()
+          .clickable(interactionSource = null, indication = null, role = Role.Button) { onPick(offer) }
+          .heightIn(min = theme.size.touch)
+          .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 2),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
+      ) {
+        Icon(offer.glyph(), colors.icon, theme.size.projectIcon)
+        Column {
+          Txt(Words.offer(offer), theme.type.body, colors.foreground, maxLines = 1)
+          Words.offerDetail(offer)?.let { Txt(it, theme.type.label, colors.foregroundMuted, maxLines = 1) }
         }
       }
     }

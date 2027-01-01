@@ -6,7 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -54,12 +54,12 @@ internal fun Segments(labels: List<String>, index: Int, choose: (Int) -> Unit) {
 internal fun Input(label: String, value: String, singleLine: Boolean = true, onChange: (String) -> Unit) {
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground)
-    BasicTextField(
+    ValueField(
       value, onChange,
       Modifier.fillMaxWidth().heightIn(min = if (singleLine) 48.dp else 84.dp)
         .border(1.dp, Fast.colors.border, Fast.radius.buttonShape).semantics { contentDescription = label }
         .padding(12.dp),
-      singleLine = singleLine, maxLines = if (singleLine) 1 else 6,
+      maxLines = if (singleLine) 1 else 6,
       textStyle = Fast.type.body.copy(color = Fast.colors.foreground), cursorBrush = SolidColor(Fast.colors.primaryText),
     )
   }

@@ -7,7 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -78,9 +78,9 @@ internal fun SheetButton(label: String, onClick: () -> Unit, tone: ButtonTone = 
 internal fun TextEntry(label: String, value: String, change: (String) -> Unit) {
   Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground)
-    BasicTextField(
+    ValueField(
       value, change, Modifier.fillMaxWidth().semantics { contentDescription = label },
-      textStyle = Fast.type.body.copy(color = Fast.colors.foreground), singleLine = true,
+      textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
       cursorBrush = SolidColor(Fast.colors.primaryText),
     ) { field ->
       Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(Fast.colors.card, Fast.radius.cardShape)

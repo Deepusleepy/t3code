@@ -8,7 +8,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -106,13 +106,13 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
           var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
           val error = store.nameError(name, current, existing?.id)
           Txt(if (existing == null) "Save current view" else "Rename view", Fast.type.bodyBold, Fast.colors.foreground)
-          BasicTextField(
+          ValueField(
             name, { name = it; rejected = false }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
               .background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(12.dp)
               .semantics { contentDescription = "View name" },
-            singleLine = true, textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
+            textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
             cursorBrush = SolidColor(Fast.colors.primaryText),
-            decorationBox = { inner ->
+            decorator = { inner ->
               Box {
                 if (name.isEmpty()) Txt("View name", Fast.type.body, Fast.colors.foregroundMuted)
                 inner()
