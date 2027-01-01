@@ -46,6 +46,33 @@ class KeyboardShortcutsTest {
     assertEquals(listOf(KeyboardShortcut.Palette), commands)
   }
 
+  @OptIn(ExperimentalTestApi::class)
+  @Test fun terminalCanOwnAllKeysAndSheetsCanOwnEscapeAlone() {
+    val commands = mutableListOf<KeyboardShortcut>()
+    val terminalFocused = mutableStateOf(true)
+    compose.setContent {
+      val shortcuts = if (terminalFocused.value) Modifier.fastKeyboardShortcuts(enabled = false, dispatch = commands::add)
+        else Modifier.fastKeyboardShortcuts(handleEscape = false, dispatch = commands::add)
+      Box(shortcuts) {
+        BasicTextField("", {})
+      }
+    }
+    val field = compose.onNode(hasSetTextAction()).performClick()
+    fun pressKeys() = field.performKeyInput {
+      keyDown(Key.CtrlLeft)
+      pressKey(Key.K)
+      keyUp(Key.CtrlLeft)
+      pressKey(Key.Escape)
+    }
+    pressKeys()
+    compose.runOnIdle {
+      assertTrue(commands.isEmpty())
+      terminalFocused.value = false
+    }
+    pressKeys()
+    assertEquals(listOf(KeyboardShortcut.Palette), commands)
+  }
+
   private fun key(code: Int, modifiers: Int = 0, action: Int = KeyEvent.ACTION_DOWN, repeat: Int = 0) =
     KeyEvent(1, 2, action, code, repeat, modifiers)
 
@@ -65,18 +92,18 @@ class KeyboardShortcutsTest {
     }
     assertTrue(dispatchShortcut(key(KeyEvent.KEYCODE_ESCAPE), commands::add))
     assertEquals(KeyboardShortcut.Back, commands.last())
-    assertFalse(dispatchShortcut(key(KeyEvent.KEYCODE_ESCAPE)) { false })
+    assertFalse(dispatchShortcut(key(KeyEvent.KEYCODE_ESCAPE), { false }))
   }
 
   @Test fun plainTypingEditingAndAltGrPassThroughWithoutDispatch() {
     for (code in listOf(KeyEvent.KEYCODE_K, KeyEvent.KEYCODE_N, KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_1,
       KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_SPACE)) {
-      for (mask in listOf(0, KeyEvent.META_SHIFT_ON, KeyEvent.META_ALT_ON or KeyEvent.META_CTRL_ON)) {
-        assertFalse(dispatchShortcut(key(code, mask)) { error("Intercepted typing") })
+      for (mask in listOf(0, KeyEvent.META_SHIFT_ON, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON, KeyEvent.META_ALT_ON or KeyEvent.META_CTRL_ON)) {
+        assertFalse(dispatchShortcut(key(code, mask), { error("Intercepted typing") }))
       }
     }
     for (code in listOf(KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_V, KeyEvent.KEYCODE_7)) {
-      assertFalse(dispatchShortcut(key(code, KeyEvent.META_CTRL_ON)) { error("Unexpected shortcut") })
+      assertFalse(dispatchShortcut(key(code, KeyEvent.META_CTRL_ON), { error("Unexpected shortcut") }))
     }
   }
 }

@@ -4,6 +4,7 @@ import android.app.Application
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ShortcutManager
 import android.view.View
@@ -23,6 +24,8 @@ import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.present.WaitingSignal
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -64,25 +67,71 @@ class FastWidgetTest {
     assertFalse(publisher.update(emptySet(), rows))
   }
 
+  @Test fun logoutRedactsAndDisablesEveryPinnedShortcut() {
+    val manager = checkNotNull(app.getSystemService(ShortcutManager::class.java))
+    shadowOf(manager).setMaxShortcutCountPerActivity(5)
+    val publisher = AppShortcuts(app)
+    val hosts = setOf(first.ref.environmentId, second.ref.environmentId)
+    assertTrue(publisher.update(hosts, sequenceOf(first, second)))
+    val pins = manager.dynamicShortcuts.sortedBy { it.rank }
+    assertEquals(3, pins.size)
+    for (pin in pins) assertTrue(manager.requestPinShortcut(pin, null))
+    assertTrue(publisher.update(hosts, sequenceOf(first)))
+    assertTrue(publisher.update(setOf(first.ref.environmentId), sequenceOf(first)))
+    val labels = manager.pinnedShortcuts.associate { it.id to it.shortLabel }
+    assertEquals("Review release", labels[pins[1].id])
+    assertEquals("Signed out", labels[pins[2].id])
+    assertThrows(IllegalArgumentException::class.java) { manager.requestPinShortcut(pins[2], null) }
+    assertTrue(publisher.update(emptySet(), emptySequence()))
+    assertTrue(manager.dynamicShortcuts.isEmpty())
+    assertEquals(pins.map { it.id }.toSet(), manager.pinnedShortcuts.map { it.id }.toSet())
+    for (pin in manager.pinnedShortcuts) {
+      assertEquals("Signed out", pin.shortLabel)
+      assertEquals("Signed out", pin.longLabel)
+      assertThrows(IllegalArgumentException::class.java) { manager.requestPinShortcut(pin, null) }
+    }
+  }
+
+  @Test fun launcherRecoversFromServiceFailureAndNeverPublishesInvisibleTitles() {
+    var fail = true
+    val context = object : ContextWrapper(app) {
+      override fun getSystemService(name: String): Any? {
+        if (fail && name == Context.SHORTCUT_SERVICE) throw RuntimeException("Service unavailable")
+        return super.getSystemService(name)
+      }
+    }
+    val manager = checkNotNull(app.getSystemService(ShortcutManager::class.java))
+    shadowOf(manager).setMaxShortcutCountPerActivity(5)
+    val publisher = AppShortcuts(context)
+    val hosts = setOf(first.ref.environmentId, second.ref.environmentId)
+    val rows = sequenceOf(first.copy(title = "a\u202Eb"), second.copy(title = "\uD83D"), third.copy(title = " ".repeat(31) + "🚀"))
+    assertFalse(publisher.update(hosts, rows))
+    fail = false
+    assertTrue(publisher.update(hosts, rows))
+    val entries = manager.dynamicShortcuts.sortedBy { it.rank }.drop(1)
+    assertEquals(List(3) { "Untitled thread" }, entries.map { it.shortLabel })
+    assertEquals("Untitled thread", WidgetSnapshotStore.displayTitle("a\u200Bb"))
+    assertEquals("Untitled thread", WidgetSnapshotStore.displayTitle("a\uDB40\uDC61b"))
+    assertEquals("Untitled thread", WidgetSnapshotStore.displayTitle("\uD83D".repeat(96) + "hidden"))
+    assertEquals("Launch 🚀", WidgetSnapshotStore.displayTitle("Launch 🚀"))
+  }
+
   @Test fun unchangedDataKeepsItsOriginalAgeAcrossForegroundAndProviderRefreshes() {
     val manager = AppWidgetManager.getInstance(app)
     val widgets = shadowOf(manager)
     widgets.bindAppWidgetId(1, ComponentName(app, FastWidgetProvider::class.java))
-    val start = 1_700_000_000_000L
+    val start = LocalDateTime.of(2024, 1, 1, 7, 15).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
     assertTrue(WidgetSnapshotStore.publish(app, full.put("updatedAtEpochMs", start)))
     val original = prefs.getString("snapshot", null)
     assertFalse(WidgetSnapshotStore.publish(app, full.put("updatedAtEpochMs", start + 120_000)))
     assertEquals(original, prefs.getString("snapshot", null))
-    fun refresh(age: Long): String {
-      runBlocking { WidgetSnapshotStore.refreshIfPinned(app, start + age) }
-      return widgets.getViewFor(1).label(R.id.widget_freshness)
-    }
-    assertTrue(refresh(120_000).startsWith("Updated 2m ago"))
-    assertTrue(refresh(1_800_000).startsWith("Updated 30m ago"))
-    assertEquals("Open to refresh", refresh(1_800_001))
+    runBlocking { WidgetSnapshotStore.refreshIfPinned(app) }
+    assertEquals("Updated Jan 1 · 07:15", widgets.getViewFor(1).label(R.id.widget_freshness))
     WidgetSnapshotStore.refresh(app, manager, intArrayOf(1))
     assertEquals(original, prefs.getString("snapshot", null))
-    assertEquals("Open to refresh", refresh(-1))
+    assertEquals("Updated Jan 1 · 07:15", widgets.getViewFor(1).label(R.id.widget_freshness))
+    assertEquals("Open to refresh", WidgetRenderer.freshness(-1))
+    assertEquals("Open to refresh", WidgetRenderer.freshness(0))
     assertEquals("Open to refresh", inflate(JSONObject()).label(R.id.widget_freshness))
     assertTrue(WidgetSnapshotStore.publish(app, full.put("activeCount", 5).put("updatedAtEpochMs", start + 2_000_000)))
     assertEquals(start + 2_000_000, WidgetSnapshotStore.read(app).getLong("updatedAtEpochMs"))

@@ -37,7 +37,24 @@ fun T3Core.git(workspace: Workspace, worktreePath: String?): GitStore? {
       ?: engine.threadView(workspace.thread)?.value?.state?.meta?.projectId ?: throw DispatchDenied()
     return shell.projects[project.value]?.workspaceRoot ?: throw DispatchDenied()
   }
-  return GitStore(workspace, worktreePath, port.sessions, ::savedBranch, ::projectRoot) { scope ->
+  val thread = engine.threadView(workspace.thread)
+  fun worktreeBlocker(): String? {
+    val shell = engine.shell.value
+    val row = shell.state?.threads?.get(workspace.thread.value)
+    val detail = engine.threadView(workspace.thread)?.value
+    if (row?.activeRunId != null || row?.activityLive == true || row?.status?.isActive == true ||
+      detail?.state?.runs?.any { it.status.isActive } == true) return ACTIVE_RUN
+    if (shell.confirmedSession == null || detail?.confirmedSession !== shell.confirmedSession || detail?.state == null) {
+      return "Wait for the thread to reconnect."
+    }
+    if (detail.state.meta.worktreePath != worktreePath || row != null && row.worktreePath != worktreePath) {
+      return "The worktree changed. Reopen Git."
+    }
+    return null
+  }
+  val shellUpdates = engine.shell.distinctUntilChangedBy { it.confirmedSession to it.state?.threads?.get(workspace.thread.value) }
+  val runUpdates = if (thread == null) shellUpdates else merge(shellUpdates, thread)
+  return GitStore(workspace, worktreePath, port.sessions, ::savedBranch, ::projectRoot, ::worktreeBlocker, runUpdates) { scope ->
     engine.grantLease.isCurrent && engine.permissions.allows(scope) && engine.mayRead(workspace.thread) &&
       registry.port(workspace.environment) === port &&
       (scope == READ || registry.tools(workspace.environment).let { tools ->
@@ -50,6 +67,7 @@ fun T3Core.git(workspace: Workspace, worktreePath: String?): GitStore? {
   }
 }
 
+internal const val ACTIVE_RUN = "Wait for the active run to finish before switching worktrees."
 private const val READ = "orchestration:read"
 private const val WRITE = "source-control:write"
 private const val OPERATE = "orchestration:operate"
@@ -84,17 +102,11 @@ class GitStore internal constructor(
   private val worktree: String?,
   private val sessions: StateFlow<SessionPort?>,
   private val savedBranch: () -> String?,
-  private val projectRoot: () -> String,
+  private val projectRoot: () -> String = { workspace.root },
+  private val worktreeBlocker: () -> String? = { null },
+  private val runUpdates: Flow<*> = emptyFlow<Unit>(),
   private val allowed: (String) -> Boolean,
 ) {
-  internal constructor(
-    workspace: Workspace,
-    worktree: String?,
-    sessions: StateFlow<SessionPort?>,
-    savedBranch: () -> String?,
-    allowed: (String) -> Boolean,
-  ) : this(workspace, worktree, sessions, savedBranch, { workspace.root }, allowed)
-
   private val linkKey = LinkKey(workspace, worktree, sessions)
   private val model = MutableStateFlow(GitState())
   val state = model.asStateFlow()
@@ -142,7 +154,17 @@ class GitStore internal constructor(
         }
         coroutineScope {
           live = Connection(this, session)
-          model.value = GitState(query = state.value.query, error = interrupted, unlinked = links.value[linkKey]?.created)
+          model.value = GitState(
+            query = state.value.query, error = interrupted, unlinked = links.value[linkKey]?.created,
+            worktreeBlocker = worktreeBlocker(),
+          )
+          launch {
+            runUpdates.map { worktreeBlocker() }.distinctUntilChanged().collect { blocker ->
+              model.update { state ->
+                state.copy(worktreeBlocker = blocker, error = state.error?.takeUnless { it == state.worktreeBlocker && it != blocker })
+              }
+            }
+          }
           refresh()
           awaitCancellation()
         }
@@ -223,7 +245,8 @@ class GitStore internal constructor(
       action is GitAction.CreateWorktree && linkKey in links.value -> "Link the existing worktree first."
       action == GitAction.RetryLink && links.value[linkKey]?.created != before.unlinked -> "The worktree changed. Refresh Git."
       action == GitAction.RetryLink && before.unlinked == null -> "No worktree to link."
-      action is GitAction.CreateWorktree || action == GitAction.RetryLink -> if (!before.canSwitch) "Worktree changes are not permitted." else null
+      action is GitAction.CreateWorktree || action == GitAction.RetryLink ->
+        if (!before.canSwitch) "Worktree changes are not permitted." else worktreeBlocker()
       action is GitAction.Create && !validBranchName(action.name) -> "Enter a valid branch name."
       action is GitAction.Checkout && (action.branch.current || action.branch !in before.branches || action.branch.worktree != null) -> "Branch is unavailable."
       action is GitAction.Commit && action.message != null && !validCommitMessage(action.message) -> "Enter a commit message of up to 10,000 characters."
@@ -300,9 +323,17 @@ class GitStore internal constructor(
 
     suspend fun status() = call("vcs.refreshStatus", GitCodec.cwd(workspace.root), READ, GitCodec::status)
 
-    suspend fun <T> call(tag: String, payload: String, permission: String, read: (JsonReader) -> T): T {
+    private fun checkWorktree() {
+      worktreeBlocker()?.let { error(it) }
+    }
+
+    suspend fun <T> call(tag: String, payload: String, permission: String, read: (JsonReader) -> T, beforeSend: () -> Unit = {}): T {
       val context = currentCoroutineContext()
-      val value = session.guardedCall(tag, payload, read) { context.isActive && valid(permission) }
+      val value = session.guardedCall(tag, payload, read) {
+        if (!context.isActive || !valid(permission)) return@guardedCall false
+        beforeSend()
+        true
+      }
       context.ensureActive()
       if (!valid(READ)) throw DispatchDenied()
       return value
@@ -315,6 +346,7 @@ class GitStore internal constructor(
           val previous = savedBranch()
           val payload = GitCodec.createWorktree(projectRoot(), requireNotNull(branch), action.name)
           val created = session.guardedCall("vcs.createWorktree", payload, GitCodec::createdWorktree) {
+            checkWorktree()
             valid(WRITE) && valid(OPERATE) && linkKey !in links.value
           }
           val pending = PendingLink(created, previous, newId())
@@ -352,7 +384,7 @@ class GitStore internal constructor(
       val payload = GitCodec.metadata(workspace, worktree, pending.expectedBranch, target.branch, pending.commandId, target.path)
       model.update { it.copy(progress = "Linking worktree…") }
       try {
-        call("orchestration.dispatchCommand", payload, OPERATE, Dispatched::read)
+        call("orchestration.dispatchCommand", payload, OPERATE, Dispatched::read, ::checkWorktree)
       } catch (e: RpcFailed) {
         val retry = pending.copy(commandId = newId())
         links.update { it + (linkKey to retry) }

@@ -54,9 +54,11 @@ class GitStoreTest {
     val socket = Socket()
     val sessions = MutableStateFlow<SessionPort?>(null)
     var savedBranch: String? = "topic"
+    val blocker = MutableStateFlow<String?>(null)
     val store = storeFor(workspace) { savedBranch }
 
-    fun storeFor(target: Workspace, branch: () -> String? = { "topic" }) = GitStore(target, null, sessions, branch) { true }
+    fun storeFor(target: Workspace, branch: () -> String? = { "topic" }) =
+      GitStore(target, null, sessions, branch, worktreeBlocker = { blocker.value }, runUpdates = blocker) { true }
 
     suspend fun connect() {
       sessions.value = WireSession.open(socket, "ws://host", emptyList(), scope.backgroundScope, { scope.testScheduler.currentTime })
@@ -77,7 +79,7 @@ class GitStoreTest {
     }
   }
 
-  @Test fun worktreeUsesProjectRootAndLinksTheReturnedCheckoutWithOriginalGuards() = runTest {
+  @Test fun worktreeUsesProjectRootAndKeepsTheHostActiveTurnGuardWhenLinking() = runTest {
     val host = Host(this)
     host.connect()
     val store = GitStore(workspace, "/repo", host.sessions, { "saved" }, { "/project" }) { true }
@@ -88,12 +90,73 @@ class GitStoreTest {
     host.socket.answer("vcs.createWorktree", """{"worktree":{"path":"/trees/new","refName":"actual"}}""")
     runCurrent()
     val update = host.socket.last("orchestration.dispatchCommand")
-    assertContains(update, """"threadId":"chat","expectedWorktreePath":"/repo","expectedBranch":"saved"""")
+    assertContains(update, """"threadId":"chat","expectedBranch":"saved"""")
+    assertFalse("expectedWorktreePath" in update)
     assertContains(update, """"worktreePath":"/trees/new","branch":"actual"""")
     host.socket.answer("orchestration.dispatchCommand", """{"sequence":12}""")
     runCurrent()
     assertEquals(GitOperation.CreateWorktree, store.state.value.result?.operation)
     assertNull(store.state.value.unlinked)
+  }
+
+  @Test fun activeRunBlocksCreationAtSubmissionAndAfterStatusRefresh() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    val action = GitAction.CreateWorktree("feature")
+    host.blocker.value = ACTIVE_RUN
+    host.store.submit(action, "topic")
+    assertEquals(ACTIVE_RUN, host.store.state.value.error)
+    assertNull(host.store.state.value.busy)
+    runCurrent()
+    assertEquals(ACTIVE_RUN, host.store.state.value.worktreeBlocker)
+    host.blocker.value = null
+    runCurrent()
+    host.store.submit(action, "topic")
+    host.blocker.value = ACTIVE_RUN
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    assertEquals(ACTIVE_RUN, host.store.state.value.error)
+    assertTrue(host.socket.calls("vcs.createWorktree").isEmpty())
+    assertTrue(host.socket.calls("orchestration.dispatchCommand").isEmpty())
+  }
+
+  @Test fun runStartingDuringCreationBlocksLinkAndRetryUntilIdle() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    host.submit(GitAction.CreateWorktree("feature"))
+    host.blocker.value = ACTIVE_RUN
+    host.socket.answer("vcs.createWorktree", """{"worktree":{"path":"/trees/feature","refName":"feature"}}""")
+    runCurrent()
+    val tag = "orchestration.dispatchCommand"
+    assertEquals("/trees/feature", host.store.state.value.unlinked?.path)
+    assertEquals(ACTIVE_RUN, host.store.state.value.error)
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    host.store.submit(GitAction.RetryLink, "topic")
+    assertNull(host.store.state.value.busy)
+    assertEquals(ACTIVE_RUN, host.store.state.value.error)
+    host.blocker.value = null
+    runCurrent()
+    host.store.submit(GitAction.RetryLink, "topic")
+    host.blocker.value = ACTIVE_RUN
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    assertTrue(host.socket.calls(tag).isEmpty())
+    assertEquals("/trees/feature", host.store.state.value.unlinked?.path)
+    host.blocker.value = null
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    assertNull(host.store.state.value.worktreeBlocker)
+    assertNull(host.store.state.value.error)
+    host.submit(GitAction.RetryLink)
+    assertEquals(1, host.socket.calls("vcs.createWorktree").size)
+    assertEquals(1, host.socket.calls(tag).size)
+    assertFalse("expectedWorktreePath" in host.socket.last(tag))
+    host.socket.answer(tag, """{"sequence":15}""")
+    runCurrent()
+    assertNull(host.store.state.value.unlinked)
   }
 
   @Test fun failedLinkSurvivesReopeningAndRetriesWithFreshIdAndOriginalGuards() = runTest {

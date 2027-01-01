@@ -64,7 +64,7 @@ internal object GitCodec {
     quote(this, id)
     append(""","threadId":""")
     quote(this, workspace.thread.value)
-    append(""","expectedWorktreePath":""").append(worktree?.let { quote(it) } ?: "null")
+    if (newPath == null) append(""","expectedWorktreePath":""").append(worktree?.let { quote(it) } ?: "null")
     append(""","expectedBranch":""").append(expectedBranch?.let { quote(it) } ?: "null")
     if (newPath != null) append(""","worktreePath":""").append(quote(newPath))
     append(""","branch":""").append(branch?.let { quote(it) } ?: "null")

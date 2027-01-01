@@ -59,10 +59,19 @@ class GitSheetTest {
     field.performTextReplacement("../bad")
     create.assertIsNotEnabled()
     field.performTextReplacement("feature/test")
+    val wait = "Wait for the active run to finish before switching worktrees."
+    compose.runOnIdle { state = state.copy(worktreeBlocker = wait) }
+    create.performScrollTo().assertIsNotEnabled()
+    compose.onNodeWithText(wait).assertIsDisplayed()
+    compose.runOnIdle { state = state.copy(worktreeBlocker = null) }
     create.performScrollTo().performClick()
     compose.runOnIdle { state = state.copy(unlinked = CreatedWorktree("/repo/test", "feature/test")) }
     compose.onNodeWithText("/repo/test").assertIsDisplayed()
     create.assertDoesNotExist()
+    compose.runOnIdle { state = state.copy(worktreeBlocker = wait) }
+    compose.onNodeWithText("Retry link").assertIsNotEnabled()
+    compose.onNodeWithText(wait).assertIsDisplayed()
+    compose.runOnIdle { state = state.copy(worktreeBlocker = null) }
     compose.onNodeWithText("Retry link").performClick()
     assertEquals(listOf<GitAction>(GitAction.CreateWorktree("feature/test"), GitAction.RetryLink), actions)
     compose.runOnIdle { state = state.copy(canSwitch = false) }

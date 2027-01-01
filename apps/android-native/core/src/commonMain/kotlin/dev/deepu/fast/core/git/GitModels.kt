@@ -79,6 +79,7 @@ data class GitState(
   val result: GitResult? = null,
   val error: String? = null,
   val unlinked: CreatedWorktree? = null,
+  val worktreeBlocker: String? = null,
 ) {
   val ready get() = canWrite && status?.isRepo == true && !refreshing && statusError == null && busy == null
 }

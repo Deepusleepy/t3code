@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.runtime.snapshotFlow
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.nav.AppShortcuts
+import dev.deepu.fast.app.nav.hasUnsafeCharacters
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListModel
@@ -46,7 +47,7 @@ internal object WidgetSnapshotStore {
     coroutineScope {
       launch {
         app.firstFrame.await()
-        snapshotFlow { app.activities.fronts.intValue }.collect { refreshIfPinned(app, System.currentTimeMillis()) }
+        snapshotFlow { app.activities.fronts.intValue }.collect { refreshIfPinned(app) }
       }
       app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
     }
@@ -109,9 +110,9 @@ internal object WidgetSnapshotStore {
       .put(UPDATED, updatedAtEpochMs)
   }
 
-  internal fun displayTitle(raw: String?): String {
-    val title = raw.orEmpty().take(MAX_TITLE).trimEnd { it.isHighSurrogate() }
-    return if (title.isBlank() || title.any { it.isISOControl() } || sensitive.containsMatchIn(title)) "Untitled thread" else title
+  internal fun displayTitle(raw: String?, limit: Int = MAX_TITLE): String {
+    val title = raw.orEmpty().take(limit).trimEnd { it.isHighSurrogate() }
+    return if (title.isBlank() || title.hasUnsafeCharacters() || sensitive.containsMatchIn(title)) "Untitled thread" else title
   }
 
   private fun validId(value: String) = value.length in 1..MAX_ID && value.isNotBlank()
@@ -142,7 +143,7 @@ internal object WidgetSnapshotStore {
       val row = threads.getJSONObject(i)
       require(validId(row.get("envId") as String) && validId(row.get("threadId") as String))
       val title = row.get("title") as String
-      require(title.length in 1..MAX_TITLE && !sensitive.containsMatchIn(title))
+      require(title == displayTitle(title))
       require(row.get("waiting") is Boolean)
       when (row.get("subtitle")) {
         "Waiting for you", "Working", "Preparing", "Active" -> Unit
@@ -152,11 +153,11 @@ internal object WidgetSnapshotStore {
     snapshot
   }.getOrElse { JSONObject() }
 
-  suspend fun refreshIfPinned(context: Context, nowMs: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+  suspend fun refreshIfPinned(context: Context) = withContext(Dispatchers.IO) {
     synchronized(this@WidgetSnapshotStore) {
       val manager = AppWidgetManager.getInstance(context)
       val ids = manager.ids(context)
-      if (ids.isNotEmpty()) manager.updateAppWidget(ids, WidgetRenderer.render(context, read(context), nowMs))
+      if (ids.isNotEmpty()) manager.updateAppWidget(ids, WidgetRenderer.render(context, read(context)))
     }
   }
 

@@ -20,6 +20,12 @@ class DeepLinkParserTest {
     val routes = mapOf(
       "new-task" to DeepLink.NewChat(),
       "new?prompt=Fix+%2B%25%0Athen+test" to DeepLink.NewChat("Fix +%\nthen test"),
+      "new?model=org%2Fmodel&repo=org%2Fname&prompt=Fix+%26+test&provider=Codex" to
+        DeepLink.NewChat("Fix & test", repo = "org/name", provider = "codex", model = "org/model"),
+      "new-task?project=repo&text=Review+%F0%9F%9A%80" to DeepLink.NewChat("Review 🚀", project = project),
+      "new?prompt=Test&repo=https%3A%2F%2Fgit.example.org%2Fteam%2Fapp" to
+        DeepLink.NewChat("Test", repo = "https://git.example.org/team/app"),
+      "threads/host/chat:1?prompt=Follow+up%0A%252B" to DeepLink.Thread(ref, prompt = "Follow up\n%2B"),
       "threads/host/chat%3A1" to DeepLink.Thread(ref),
       "threads/host/chat:1?messageId=a%2Bb" to DeepLink.Thread(ref, ThreadAnchor.Message(MessageId("a+b"))),
       "threads/host/chat:1/items/item-2" to DeepLink.Thread(ref, ThreadAnchor.Item(ItemId("item-2"))),
@@ -45,6 +51,17 @@ class DeepLinkParserTest {
     assertFalse("private" in DeepLinkParser.parse("t3code://new?prompt=private").toString())
   }
 
+  @Test fun promptsAndTargetsRejectHiddenCodePointsWithoutLoggingDrafts() {
+    val thread = DeepLinkParser.parse("t3code://threads/host/chat:1?prompt=private")
+    assertEquals(DeepLink.Thread(ref, prompt = "private"), thread)
+    assertFalse("private" in thread.toString())
+    for (hidden in listOf("%F3%A0%80%80", "%F3%A0%81%BF", "%F0%9D%85%B3", "%E2%80%8B", "%C2%85", "%01")) {
+      for (route in listOf("new?prompt=a", "new?prompt=a&model=b", "threads/a/b?prompt=a", "threads/a/b", "files/a/b/c")) {
+        assertNull(DeepLinkParser.parse("t3code://$route$hidden"), "$route$hidden")
+      }
+    }
+  }
+
   @Test fun malformedAmbiguousAndUnsafeTargetsFailClosed() {
     assertNull(DeepLinkParser.parse(null))
     for (raw in listOf("https://threads/a/b", "t3code:threads/a/b", "t3code:///threads/a/b", "deepufast://user@threads/a/b",
@@ -56,6 +73,10 @@ class DeepLinkParserTest {
       "threads/a/b/files/../key", "files/a/b/%2Fetc", "files/a/b/%2e%2e/key", "files/a/b/%252e%252e",
       "files/a/b/a%5Cb", "files/a/b/C:/boot", "files/a/b/a//b", "terminal/a/b?command=run",
       "new?prompt=%E2%80%AEabc", "new?prompt=a&prompt=b", "new?prompt=%00", "new?text=", "new?send=true",
+      "new?prompt=a&text=b", "new?prompt=x&project=a&repo=b", "new?prompt=a&model=b&model=c",
+      "new?prompt=x&provider=", "new?prompt=x&send=true", "new?model=x", "new?prompt=x&repo=../x",
+      "new?prompt=x&repo=https://user@example.com/x", "new?prompt=x&repo=javascript:alert(1)",
+      "threads/a/b?prompt=x&messageId=y", "threads/a/b?prompt=" + "a".repeat(8001),
       "pair?pairingUrl=javascript:alert(1)", "connections?pairingUrl=https://example.org", "pair?pairingUrl=http://x@y/%23token=a",
       "pull-requests/a/b/c/0", "pull-requests/a/b/c/+1", "pull-requests/a/b/c/2147483648", "pull-requests/a/b/c/1/x",
       "issues/a/b/c/d", "issues/a/b/c/d/e?host=user@host", "workflows/a", "workflows/a/b/c",

@@ -16,8 +16,16 @@ sealed interface DeepLink {
   data class Pairing(val pairingUrl: String) : DeepLink {
     override fun toString() = "Pairing"
   }
-  data class Thread(val ref: ThreadRef, val anchor: ThreadAnchor? = null) : DeepLink
-  data class NewChat(val prompt: String = "") : DeepLink {
+  data class Thread(val ref: ThreadRef, val anchor: ThreadAnchor? = null, val prompt: String? = null) : DeepLink {
+    override fun toString() = "Thread"
+  }
+  data class NewChat(
+    val prompt: String = "",
+    val project: ProjectId? = null,
+    val repo: String? = null,
+    val provider: String? = null,
+    val model: String? = null,
+  ) : DeepLink {
     override fun toString() = "NewChat"
   }
   data class PullRequest(val environment: EnvironmentId, val project: ProjectId, val repository: String, val number: Int, val host: String?) : DeepLink
@@ -53,10 +61,10 @@ object DeepLinkParser {
       URLDecoder.decode(it.replace("+", "%2B"), "UTF-8").also { part -> require(validId(part)) }
     }
     val query = uri.rawQuery
+    if (route == "new" || route == "new-task") return if (parts.isEmpty()) newChat(query) else null
     if (query != null && ('&' in query || '=' !in query)) return null
     val key = query?.substringBefore('=')
-    val value = query?.let { URLDecoder.decode(it.substringAfter('='), "UTF-8") }
-    if (value != null && (value.isBlank() || unsafe(value, key == "prompt" || key == "text"))) return null
+    val value = query?.let { parameter(it) }
     return when (route) {
       "pair", "connections" -> {
         if (parts.isNotEmpty() && !(route == "connections" && parts == listOf("new"))) return null
@@ -65,12 +73,6 @@ object DeepLinkParser {
         if (target.scheme != "https" && target.scheme != "http" || target.rawUserInfo != null || target.rawAuthority == null) return null
         if (PairingLinks.parse(value) !is PairingParse.Ok) return null
         DeepLink.Pairing(value)
-      }
-      "new", "new-task" -> when {
-        parts.isNotEmpty() -> null
-        query == null -> DeepLink.NewChat()
-        (key == "prompt" || key == "text") && value != null && value.length <= MAX_PROMPT -> DeepLink.NewChat(value)
-        else -> null
       }
       "workflows" -> when {
         query != null -> null
@@ -97,6 +99,7 @@ object DeepLinkParser {
         when (section) {
           null -> when {
             query == null -> DeepLink.Thread(ref)
+            key == "prompt" || key == "text" -> DeepLink.Thread(ref, prompt = value)
             value == null || !validId(value) -> null
             key == "messageId" || key == "message" -> DeepLink.Thread(ref, ThreadAnchor.Message(MessageId(value)))
             key == "itemId" || key == "item" -> DeepLink.Thread(ref, ThreadAnchor.Item(ItemId(value)))
@@ -124,6 +127,45 @@ object DeepLinkParser {
     }
   }
 
+  private fun parameter(pair: String): String {
+    val key = pair.substringBefore('=')
+    val prompt = key == "prompt" || key == "text"
+    val value = URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+    require(value.isNotBlank() && (!prompt || value.length <= MAX_PROMPT) && !value.hasUnsafeCharacters(prompt))
+    return value
+  }
+
+  private fun newChat(query: String?): DeepLink.NewChat? {
+    if (query == null) return DeepLink.NewChat()
+    val params = mutableMapOf<String, String>()
+    for (pair in query.splitToSequence('&')) {
+      val key = pair.substringBefore('=').let { if (it == "text") "prompt" else it }
+      val value = parameter(pair)
+      when (key) {
+        "prompt" -> Unit
+        "project", "provider", "model" -> if (!validId(value)) return null
+        "repo" -> if (!validRepository(value)) return null
+        else -> return null
+      }
+      if (params.put(key, value) != null) return null
+    }
+    if ("project" in params && "repo" in params) return null
+    return DeepLink.NewChat(
+      prompt = params["prompt"] ?: return null,
+      project = params["project"]?.let(::ProjectId),
+      repo = params["repo"],
+      provider = params["provider"]?.lowercase(),
+      model = params["model"],
+    )
+  }
+
+  private fun validRepository(value: String): Boolean {
+    if (!value.startsWith("https://")) return ':' !in value && validId(value)
+    val uri = URI.create(value)
+    return uri.host != null && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
+      validId(uri.path.removePrefix("/"))
+  }
+
   private fun validHost(value: String): Boolean {
     if (value.length > 253) return false
     val uri = URI.create("https://$value")
@@ -131,9 +173,11 @@ object DeepLinkParser {
   }
 
   internal fun validId(value: String) = value.length in 1..MAX_ID && value.isNotBlank() && '\\' !in value &&
-    !unsafe(value, false) && value.split('/').none { it.isEmpty() || it == "." || it == ".." }
+    !value.hasUnsafeCharacters() && value.split('/').none { it.isEmpty() || it == "." || it == ".." }
+}
 
-  private fun unsafe(value: String, multiline: Boolean) = value.any {
-    it == '\uFFFD' || it.category == CharCategory.FORMAT || it.isISOControl() && !(multiline && it in "\t\r\n")
-  }
+internal fun String.hasUnsafeCharacters(multiline: Boolean = false) = codePoints().anyMatch { point ->
+  point == 0xFFFD || point in 0xD800..0xDFFF || point in 0xE0000..0xE007F ||
+    Character.getType(point) == Character.FORMAT.toInt() ||
+    Character.isISOControl(point) && !(multiline && point == '\n'.code)
 }

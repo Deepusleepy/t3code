@@ -137,13 +137,17 @@ private fun GitContent(
       else if (state.refreshing && state.busy == null) Loading(GitWords.loading)
     }
     val unlinked = state.unlinked
+    val blocker = state.worktreeBlocker
+    if (blocker != null && blocker != state.error && (unlinked != null || creating && state.canSwitch && branch != null)) {
+      Notice(blocker, false)
+    }
     if (unlinked != null) {
       GroupedCard {
         Txt("Worktree created. Thread link unconfirmed.", Fast.type.bodyMedium, colors.foreground, Modifier.padding(12.dp).announce())
         Txt(unlinked.path, Fast.type.footnote, colors.foreground, Modifier.padding(horizontal = 12.dp))
         Row {
           if (dismissLink != null) Action("Dismiss", state.busy == null, Modifier.weight(1f)) { dismissLink(unlinked) }
-          Action("Retry link", switch, Modifier.weight(1f)) { submit(GitAction.RetryLink, branch) }
+          Action("Retry link", switch && blocker == null, Modifier.weight(1f)) { submit(GitAction.RetryLink, branch) }
         }
       }
     }
@@ -238,7 +242,7 @@ private fun GitContent(
               GroupedDivider()
               Txt("Start from $branch in a separate folder. Uncommitted changes stay here.",
                 Fast.type.footnote, colors.foregroundMuted, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp))
-              Action("Create worktree and link thread", valid, Modifier.fillMaxWidth()) {
+              Action("Create worktree and link thread", valid && blocker == null, Modifier.fillMaxWidth()) {
                 submit(GitAction.CreateWorktree(name), branch)
               }
             }

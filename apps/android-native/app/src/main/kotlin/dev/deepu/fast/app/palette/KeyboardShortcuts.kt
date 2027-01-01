@@ -12,11 +12,19 @@ enum class KeyboardShortcut(val tab: RootTab? = null) {
 }
 
 fun Modifier.fastKeyboardShortcuts(dispatch: (KeyboardShortcut) -> Boolean): Modifier =
-  onPreviewKeyEvent { dispatchShortcut(it.nativeKeyEvent, dispatch) }
+  fastKeyboardShortcuts(enabled = true, dispatch = dispatch)
 
-internal fun dispatchShortcut(event: KeyEvent, dispatch: (KeyboardShortcut) -> Boolean): Boolean {
+fun Modifier.fastKeyboardShortcuts(
+  enabled: Boolean = true,
+  handleEscape: Boolean = true,
+  dispatch: (KeyboardShortcut) -> Boolean,
+): Modifier = if (!enabled) this else onPreviewKeyEvent {
+  dispatchShortcut(it.nativeKeyEvent, dispatch, handleEscape)
+}
+
+internal fun dispatchShortcut(event: KeyEvent, dispatch: (KeyboardShortcut) -> Boolean, handleEscape: Boolean = true): Boolean {
   if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || event.isCanceled) return false
-  if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) return event.hasNoModifiers() && dispatch(KeyboardShortcut.Back)
+  if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) return handleEscape && event.hasNoModifiers() && dispatch(KeyboardShortcut.Back)
   if (!event.hasModifiers(KeyEvent.META_CTRL_ON) && !event.hasModifiers(KeyEvent.META_META_ON)) return false
   return dispatch(when (event.keyCode) {
     KeyEvent.KEYCODE_K -> KeyboardShortcut.Palette
