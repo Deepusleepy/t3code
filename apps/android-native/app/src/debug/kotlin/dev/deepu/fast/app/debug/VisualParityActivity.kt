@@ -70,14 +70,15 @@ internal fun ParityScreen(state: String, dark: Boolean, glass: Boolean, exit: ()
       WaveAPreview(state, dark, glass)
     "06_new_thread", "07_add_project", "connect", "connect_signin", "pair" ->
       WaveCPreview(state, dark, glass)
+    "b6_picker_compact", "b6_picker_sliders", "b6_picker_with_images", "b6_thread_status_guard",
     "12_thread_details", "b5_thread_details_live", "b5_thread_clean_glass", "b5_thread_working",
     "b5_thread_more_popover", "b5_picker_3_models", "b5_composer_multiline_right", "b5_side_chat",
     "b5_files_glass", "b5_changes_glass", "b5_usage_compact" -> LivePreview(state, dark, glass, exit)
-    "b5_settings_search", "b5_labs_inside" -> SettingsPreview(state, dark, glass, exit)
+    "b6_labs_instant", "b5_settings_search", "b5_labs_inside" -> SettingsPreview(state, dark, glass, exit)
     "picker_multiline_attachments", "picker_options_inline", "composer_multiline",
     "08_thread_messages", "09_thread_approval", "10_thread_question", "11_thread_multi_q",
     "13_model_picker", "14_thread_bg_work" -> WaveBPreview(state, dark, glass)
-    "15_workspace_files", "16_workspace_changes", "17_workspace_git", "18_workspace_terminal",
+    "b6_pulls_partial", "15_workspace_files", "16_workspace_changes", "17_workspace_git", "18_workspace_terminal",
     "19_workspace_linked", "20_workspace_agents", "21_pulls", "22_pull_detail", "23_issues", "24_workflows" ->
       WaveD1Preview(state, dark, glass)
     "host_detail", "usage_from_thread", "25_usage_limits", "26_usage_cost", "27_usage_tokens", "28_settings", "29_settings_appearance",

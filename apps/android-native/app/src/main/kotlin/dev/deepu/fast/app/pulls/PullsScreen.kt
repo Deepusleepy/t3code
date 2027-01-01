@@ -296,17 +296,7 @@ internal fun PullsScreen(
           val retry = { recoverable.forEach { store.retry(it) } }
           val busy = recoverable.any { it in state.loading }
           if (usable) {
-            Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-              Row(Modifier.weight(1f).fillMaxHeight().fastClickable(Press.Row) { showingSources = true },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Glyphs.AlertCircle, Fast.colors.iconMuted, 15.dp)
-                val label = if (failures.size == 1) "1 source unavailable" else "${failures.size} sources unavailable"
-                Txt(label, Fast.type.footnote.copy(fontSize = 13.sp), Fast.colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
-                Icon(Glyphs.ChevronRight, Fast.colors.iconMuted, 14.dp)
-              }
-              if (busy) Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { WorkingSpinner() }
-              else if (recoverable.isNotEmpty()) IconButton(Glyphs.Refresh, "Retry unavailable sources", retry, Modifier.size(44.dp), Fast.colors.iconMuted)
-            }
+            UnavailableSources(failures.size, busy, retry.takeIf { recoverable.isNotEmpty() }) { showingSources = true }
           } else if (!loading) {
             EmptyState("Pull requests unavailable", failures.first().reason, Modifier.fillMaxWidth()) {
               Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -362,6 +352,21 @@ internal fun PullsScreen(
       }
       }
     }
+  }
+}
+
+@Composable
+internal fun UnavailableSources(count: Int, busy: Boolean, retry: (() -> Unit)?, open: () -> Unit) {
+  Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.weight(1f).fillMaxHeight().fastClickable(Press.Row, onClick = open),
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Icon(Glyphs.AlertCircle, Fast.colors.iconMuted, 15.dp)
+      val label = if (count == 1) "1 source unavailable" else "${count} sources unavailable"
+      Txt(label, Fast.type.footnote.copy(fontSize = 13.sp), Fast.colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
+      Icon(Glyphs.ChevronRight, Fast.colors.iconMuted, 14.dp)
+    }
+    if (busy) Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { WorkingSpinner() }
+    else if (retry != null) IconButton(Glyphs.Refresh, "Retry unavailable sources", retry, Modifier.size(44.dp), Fast.colors.iconMuted)
   }
 }
 

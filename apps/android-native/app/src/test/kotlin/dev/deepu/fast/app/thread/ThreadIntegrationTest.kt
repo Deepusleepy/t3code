@@ -400,7 +400,8 @@ class ThreadIntegrationTest {
     compose.onNodeWithText("Review the patch").assertDoesNotExist()
     field.performTextInput("/clear")
     tap(hasText("/clear") and !hasSetTextAction())
-    waitFor(hasContentDescription("Open the whole page"))
+    waitFor(hasContentDescription("Choose project"))
+    compose.onNode(hasContentDescription("Open the whole page")).assertDoesNotExist()
   }
 
   @Test

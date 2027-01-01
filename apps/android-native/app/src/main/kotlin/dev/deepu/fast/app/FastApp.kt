@@ -14,6 +14,8 @@ import dev.deepu.fast.app.home.HomePrefs
 import dev.deepu.fast.app.theme.ChatOption
 import android.app.ActivityManager
 import android.app.Application
+import android.os.Build
+import dev.deepu.fast.app.glass.GlassLens
 import android.content.ComponentCallbacks2
 import dev.deepu.fast.app.cloud.ConnectController
 import dev.deepu.fast.app.cloud.connectController
@@ -125,6 +127,10 @@ class FastApp : Application() {
       }
     }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
+    if (Build.VERSION.SDK_INT >= 33) io.launch {
+      firstFrame.await()
+      GlassLens.prewarm()
+    }
     io.launch { homePrefs.observe(this@FastApp) }
     io.launch {
       firstFrame.await()

@@ -56,13 +56,13 @@ private val project = ProjectId("mobile")
 @Composable
 fun WaveD1Preview(state: String, dark: Boolean, glass: Boolean) {
   val peer = when (state) {
-    "21_pulls" -> ReviewPeer.Pulls
+    "b6_pulls_partial", "21_pulls" -> ReviewPeer.Pulls
     "23_issues" -> ReviewPeer.Issues
     "24_workflows" -> ReviewPeer.Workflows
     else -> null
   }
   val surface = when (state) {
-    "21_pulls" -> FastSurface.Pulls
+    "b6_pulls_partial", "21_pulls" -> FastSurface.Pulls
     "22_pull_detail", "23_issues", "24_workflows" -> FastSurface.Issues
     else -> FastSurface.Thread
   }
@@ -78,7 +78,7 @@ fun WaveD1Preview(state: String, dark: Boolean, glass: Boolean) {
           "20_workspace_agents" -> AgentsScreen(workspaceTitle, listOf(WorkspaceAgent("map", "Map queue writes", "claude",
             "Sonnet 5.5", "Finished", "38s", "Found two writes that need to share a transaction to keep retries safe.")), {})
           "22_pull_detail" -> SampleDetail()
-          else -> SampleReview(requireNotNull(peer))
+          else -> ProvideTicker(60_000, running = false) { SampleReview(requireNotNull(peer), state == "b6_pulls_partial") }
         }
       }, chrome = if (peer == null) null else ({
         Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp)) {
@@ -261,7 +261,7 @@ private fun issue(number: Int, repo: String, title: String, author: String, minu
     Timestamp(System.currentTimeMillis() - minutes * 60000L), Timestamp.None, emptyList(), labels.map { PullRequestLabel(it, null) }, comments)
 
 @Composable
-private fun SampleReview(peer: ReviewPeer) {
+private fun SampleReview(peer: ReviewPeer, partial: Boolean) {
   val hub = remember { ReviewState(peer) }
   val issues = remember {
     listOf(
@@ -284,6 +284,7 @@ private fun SampleReview(peer: ReviewPeer) {
       } else FilterBar({}) { FilterPill("Open") {}; FilterPill("Filters") {} }
     }) { top ->
       LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = 24.dp)) {
+        if (partial) item("sources") { dev.deepu.fast.app.pulls.UnavailableSources(1, false, null) {} }
         when (hub.peer) {
           ReviewPeer.Pulls -> itemsIndexed(samplePulls, key = { _, row -> row.number }, contentType = { _, _ -> "pull" }) { index, row ->
             Box(Modifier.groupRow(index == 0, index == samplePulls.lastIndex)) { PullRow(row.entry(), row.checks, false, true) {} }

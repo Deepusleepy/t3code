@@ -37,7 +37,7 @@ class HostScreenVisibilityTest {
     compose.onNodeWithText("Save").assertIsDisplayed().assertIsNotEnabled()
     compose.onNode(hasSetTextAction()).performTextInput("Desk")
     compose.onNodeWithText("Save").assertIsEnabled().performClick()
-    app.waitFor("Desk")
+    app.waitFor { compose.onAllNodes(hasText("Desk") and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
     compose.onNodeWithText("Save").assertIsNotEnabled()
     val active = hasText(" · Active", substring = true)
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(active)

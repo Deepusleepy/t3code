@@ -44,6 +44,8 @@ import dev.deepu.fast.app.settings.HostScreen
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.TEXT_BOX
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.domain.RuntimeMode
@@ -177,7 +179,7 @@ class Beta4AcceptanceTest {
       val core = T3Core(corePlatform(File(compose.activity.filesDir, "waves"), InMemoryVault(), sockets, rig.host, scope, { "test" }))
       core.startInFront()
       core.pairNow(rig.world)
-      rig.waitForCore { core.threads.value.rows.size == counts.size }
+      rig.waitForCore { core.threads.value.rows.any { it.ref.threadId.value == live } }
       val rows = core.threads.value.rows
       val env = rows.first().ref.environmentId
       val shell = checkNotNull(core.shell(env)?.value?.state)
@@ -187,7 +189,11 @@ class Beta4AcceptanceTest {
         assertEquals(dev.deepu.fast.core.domain.RunStatus.Completed, thread.status)
         assertEquals(false, thread.pendingRequest?.blocking)
       }
-      val handles = rows.associate { it.ref to core.thread(it.ref) }
+      assertEquals(listOf(live), rows.map { it.ref.threadId.value })
+      val handles = counts.keys.associate { id ->
+        val ref = ThreadRef(env, ThreadId(id))
+        ref to core.thread(ref)
+      }
       try {
         rig.waitForCore { handles.all { (ref, handle) -> handle.model.value.requests.size == counts[ref.threadId.value] } }
         val cards = handles.mapValues { it.value.model.value.requests }
@@ -335,6 +341,7 @@ class Beta4AcceptanceTest {
 
   private fun checkSelector(label: String, choice: String) {
     showOptions()
+    compose.onNodeWithContentDescription(PickerWords.OPTIONS).performClick()
     val selector = compose.onNodeWithText(label).performScrollTo()
     val other = listOf("Reasoning", "Permissions", "Service tier", "Cyber Access").filterNot { it == label }
     val slider = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)

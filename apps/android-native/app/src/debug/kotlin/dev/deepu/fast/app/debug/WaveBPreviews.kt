@@ -1,6 +1,11 @@
 package dev.deepu.fast.app.debug
 
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
+import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.images.Pictures
+import dev.deepu.fast.app.R
 import androidx.compose.ui.platform.LocalDensity
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.actions.MenuStep
@@ -19,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import dev.deepu.fast.app.images.ImageTray
 import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.HeldImages
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -50,8 +56,10 @@ import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.UserMessageRow
 
 @Composable
-internal fun LivePreview(state: String, dark: Boolean, glass: Boolean, exit: () -> Unit) {
-  val core = (LocalContext.current.applicationContext as FastApp).core
+internal fun LivePreview(
+  state: String, dark: Boolean, glass: Boolean, exit: () -> Unit,
+  core: T3Core = (LocalContext.current.applicationContext as FastApp).core,
+) {
   val hosts by core.environments.collectAsState()
   val host = hosts.singleOrNull { it.id.value == "fake-env" } ?: return
   val shell by (core.shell(host.id) ?: return).collectAsState()
@@ -62,7 +70,7 @@ internal fun LivePreview(state: String, dark: Boolean, glass: Boolean, exit: () 
       key(state, session) {
         val thread = when (state) {
           "b5_thread_working" -> "thread-5"
-          "b5_thread_clean_glass" -> "thread-1"
+          "b6_thread_status_guard", "b5_thread_clean_glass" -> "thread-1"
           else -> "thread-3"
         }
         val ref = remember { ThreadRef(host.id, ThreadId(thread)) }
@@ -78,6 +86,17 @@ internal fun LivePreview(state: String, dark: Boolean, glass: Boolean, exit: () 
           "b5_usage_compact" -> CompactUsage(session)
           "b5_thread_working" -> ThreadScreen(core, remember { WarmHandles(core) }, Route.Thread("thread", ref),
             remember { mutableIntStateOf(0) }, null, {}, exit, exit, {}, {})
+          "b6_picker_with_images" -> {
+            val context = LocalContext.current
+            val pictures = remember(core, context) {
+              Pictures(core, null, context, 512 * 1024).apply {
+                listOf(R.drawable.terce_flat, R.drawable.terce_mark).forEachIndexed { index, icon ->
+                  rename("local/shot-$index", checkNotNull(context.getDrawable(icon)).toBitmap(96, 96).asImageBitmap())
+                }
+              }
+            }
+            CompositionLocalProvider(LocalPictures provides pictures) { LiveThread(core, ref, state, exit) }
+          }
           else -> LiveThread(core, ref, state, exit)
         }
       }
@@ -97,7 +116,12 @@ private fun LiveThread(core: T3Core, ref: ThreadRef, state: String, exit: () -> 
     "Check the upload flow.\nResume after a disconnect.\nVerify each checksum.\nReport any retries." else "")
   var details by remember { mutableStateOf(state == "12_thread_details" || state == "b5_thread_details_live") }
   var menu by remember { mutableStateOf(MenuStep.Choose.takeIf { state == "b5_thread_more_popover" }) }
-  var picker by remember { mutableStateOf(state == "b5_picker_3_models") }
+  var picker by remember { mutableStateOf(state == "b5_picker_3_models" || state.startsWith("b6_picker_")) }
+  val images = remember {
+    if (state == "b6_picker_with_images") HeldImages(List(2) {
+      LocalImage("shot-$it", "Screen ${it + 1}", "image/png", 2048, 320, 480, "", "")
+    }, 0) else HeldImages.NONE
+  }
   var side by remember { mutableStateOf(state == "b5_side_chat") }
   val progress = { if (details) 1f else 0f }
   val close = { details = false; menu = null }
@@ -106,7 +130,7 @@ private fun LiveThread(core: T3Core, ref: ThreadRef, state: String, exit: () -> 
     TranscriptActions({}, {}, handle::loadOlder, handle::retry, handle::discard, handle::viewport,
       ref.environmentId, { Modifier }, { AuthorLine("", null) }, thread = ref)
   }
-  if (state == "b5_thread_clean_glass") {
+  if (state == "b5_thread_clean_glass" || state == "b6_thread_status_guard") {
     val density = LocalDensity.current
     LaunchedEffect(transcript) {
       snapshotFlow { transcript.list.layoutInfo.totalItemsCount }.first { it > 12 }
@@ -121,8 +145,12 @@ private fun LiveThread(core: T3Core, ref: ThreadRef, state: String, exit: () -> 
           { menu = null; details = !details }, { details = false; menu = MenuStep.Choose }, anchors = anchors)
       },
       bottom = {
+        if (images.images.isNotEmpty() && picker) {
+          val layer = LocalPickerLayer.current
+          SideEffect { layer?.foldAttachments = true }
+        }
         Composer(field, remember { mutableIntStateOf(0) }, model.composer, model.composer.offer, {},
-          Modifier.navigationBarsPadding(), liveModel = control, onAttach = {})
+          Modifier.navigationBarsPadding(), images = images, liveModel = control, onAttach = {})
       },
       content = { top, bottom ->
         Backdrop(LocalGlassBackdrop.current) {
@@ -138,7 +166,9 @@ private fun LiveThread(core: T3Core, ref: ThreadRef, state: String, exit: () -> 
           onAgents = close, onHost = close, onModel = close, onUsage = close, onMenu = { menu = it }, onLeave = exit, onClose = close)
       },
       dialogs = {
-        if (picker) PickerWindow(false, { picker = false }, {}) { SamplePicker(true, threeModels = true) }
+        if (picker) PickerWindow(false, { picker = false }, {}) {
+          SamplePicker(state == "b6_picker_sliders" || state == "b5_picker_3_models", threeModels = true)
+        }
         if (side) SideChatSheet({ side = false }, { side = false })
       },
     )
@@ -382,12 +412,13 @@ private fun SampleComposer(number: Int) {
 }
 
 @Composable
-private fun SamplePicker(optionsOpen: Boolean, threeModels: Boolean = false) {
+internal fun SamplePicker(optionsOpen: Boolean, threeModels: Boolean = false) {
   val providers = remember {
     val options = listOf(
       OptionDescriptor("effort", "Effort", OptionType.Select, "reasoning", OptionValue.Text("high"),
         listOf("Low", "Medium", "High", "Max").map { OptionChoice(it.lowercase(), it, it == "High") }),
       OptionDescriptor("fastMode", "Fast mode", OptionType.Boolean, null, null, emptyList()),
+      OptionDescriptor("extendedContext", "Extended context", OptionType.Boolean, null, null, emptyList()),
       OptionDescriptor("ultracode", "Ultracode", OptionType.Boolean, null, null, emptyList()),
     )
     listOf("claude" to "Opus 5.5", "codex" to "GPT-6.3 Astra", "cursor" to "Composer 2", "grok" to "Grok",

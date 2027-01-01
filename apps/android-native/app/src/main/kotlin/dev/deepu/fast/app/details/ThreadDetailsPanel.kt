@@ -86,9 +86,12 @@ internal fun ThreadDetailsPanel(
   val tools = visible.tools?.takeIf { it.identity === model.confirmedSession }
   val workspace = tools?.workspace(ref.threadId)?.takeUnless { header.workspace == ThreadWorkspace.WorktreeMissing || header.workspace == ThreadWorkspace.WorktreeComing }
   var refresh by remember { mutableIntStateOf(0) }
+  val opened = remember(ref) { mutableStateOf(false) }
+  val reload = remember(tools, refresh) { opened.value || refresh > 0 }
+  if (tools != null) SideEffect { opened.value = true }
   val active = visible.row?.activeRunId ?: model.stop?.takeUnless { it.leftBehind }?.run
   val details = key(tools, active, header.activeProviderThreadId) {
-    projection(tools, ref, header.activeProviderThreadId, refresh)
+    projection(tools, ref, header.activeProviderThreadId, refresh, reload)
   }
   val links = remember(visible.row?.pullRequests, ref) {
     visible.row?.pullRequests?.let { raw ->
@@ -133,7 +136,7 @@ internal fun ThreadDetailsPanel(
       if (agents > 0) "$agents running" else null, onClick = onAgents)
     sideChats()
     val cpu by produceState<String?>(null, tools, refresh) {
-      value = (tools?.resources() as? ToolResult.Ok)?.value?.let(DetailsWords::cpu)
+      value = (tools?.resources(refresh = reload) as? ToolResult.Ok)?.value?.let(DetailsWords::cpu)
     }
     var more by rememberSaveable { mutableStateOf(false) }
     if (visible.host.isNotBlank() || cpu != null) {
@@ -184,13 +187,7 @@ internal fun DetailsFrame(
 ) {
   val top = anchorBottom ?: (appBarTop() + 51.dp)
   Box(Modifier.fillMaxSize().modalBarrier(dismiss), contentAlignment = Alignment.TopCenter) {
-    Column(Modifier.padding(top = top + 6.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
-      .widthIn(max = G.titlePanelWidth).fillMaxWidth()
-      .clipToBounds().onSizeChanged { motion?.measure(it.height) }
-      .graphicsLayer { translationY = -(1f - progress()) * size.height }
-      .glassSurface(GlassStyle.TitlePanel, G.titlePanelRadius).clip(PanelShape(G.titlePanelRadius))
-      .modalBarrier()
-      .padding(horizontal = 9.dp).padding(bottom = 9.dp)) {
+    PullDownPanel(top, progress, motion) {
       Box(Modifier.fillMaxWidth().height(24.dp).then(pull), contentAlignment = Alignment.Center) {
         Spacer(Modifier.size(36.dp, 4.dp).background(Fast.colors.iconMuted, CircleShape))
       }
@@ -200,6 +197,20 @@ internal fun DetailsFrame(
       footer()
     }
   }
+}
+
+@Composable
+private fun PullDownPanel(top: Dp, progress: () -> Float, motion: DetailsMotion?, content: @Composable ColumnScope.() -> Unit) {
+  Column(
+    Modifier.padding(top = top + 6.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
+      .widthIn(max = G.titlePanelWidth).fillMaxWidth()
+      .clipToBounds().onSizeChanged { motion?.measure(it.height) }
+      .graphicsLayer { translationY = -(1f - progress()) * size.height }
+      .glassSurface(GlassStyle.TitlePanel, G.titlePanelRadius).clip(PanelShape(G.titlePanelRadius))
+      .modalBarrier()
+      .padding(horizontal = 9.dp).padding(bottom = 9.dp),
+    content = content,
+  )
 }
 
 @Composable
@@ -247,14 +258,14 @@ internal fun DetailRow(glyph: Glyph, label: String, value: String? = null, enabl
 private fun Detail(text: String) = Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted)
 
 @Composable
-private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?, refresh: Int): ThreadDetails? {
+private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?, refresh: Int, reload: Boolean): ThreadDetails? {
   val details by produceState<ThreadDetails?>(null, refresh) {
     if (tools == null) return@produceState
     var first = true
     tools.detailsRevisions(ref.threadId).collectLatest {
       if (!first) delay(120L)
+      val reply = tools.details(ref.threadId, refresh = first && reload) as? ToolResult.Ok
       first = false
-      val reply = tools.details(ref.threadId) as? ToolResult.Ok
       value = reply?.value?.takeIf { it.activeProviderThreadId == provider }
     }
   }

@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasContentDescription
@@ -356,7 +357,10 @@ class AppRootLaunchTest {
     assertTrue(host.requests.none { it.tag in setOf(summary, pulls, "server.getConfig", "terminal.attach", "subscribeTerminalMetadata") })
     compose.onNode(hasContentDescription("Usage")).performClick().assertIsSelected()
     compose.waitUntil(WAIT_MS) { host.requestsFor("server.getConfig").isNotEmpty() }
-    compose.waitUntil(WAIT_MS) { host.requestsFor(summary).isNotEmpty() }
+    compose.onNode(hasText("Limits")).assertIsDisplayed().assertIsSelected()
+    assertTrue(host.requestsFor(summary).isEmpty())
+    compose.onNode(hasText("Cost")).performClick().assertIsSelected()
+    compose.waitUntil(WAIT_MS) { compose.runOnIdle { host.requestsFor(summary).isNotEmpty() } }
     assertEquals("day", host.requestsFor(summary).single().payload.string("resolution"))
     assertTrue(host.requestsFor(pulls).isEmpty())
     compose.onNode(hasContentDescription("PRs")).performClick().assertIsSelected()

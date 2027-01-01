@@ -322,6 +322,7 @@ class PairingFlowTest {
   fun aPhoneWithACameraOffersToScanAndAsksForNothingToTypeUnlessToldTo() {
     shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
     show()
+    compose.waitUntil(WAIT_MS) { shows("Connect a computer") }
     assertTrue(shows("Scan QR code"))
     assertFalse(compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty())
     tap("Enter pairing link")
