@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.cloud
 
+import dev.deepu.fast.app.projects.*
 import android.util.Patterns
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,7 +38,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.SteppedShimmer
 import dev.deepu.fast.app.ui.Txt
@@ -58,9 +58,9 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
       Txt("Sign in to T3 Connect", Fast.type.titleBold, Fast.colors.foreground)
       if (form.email.isNotEmpty()) {
         Txt(when {
-          factor != Factor.Email -> form.email
-          form.deliveries > 1 -> "New code sent to ${form.email}"
-          else -> "Code sent to ${form.email}"
+          factor != Factor.Email -> maskedAccount(form.email)
+          form.deliveries > 1 -> "New code sent to ${maskedAccount(form.email)}"
+          else -> "Code sent to ${maskedAccount(form.email)}"
         },
           Fast.type.footnote, Fast.colors.foregroundMuted)
       }
@@ -73,7 +73,7 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
       for (choice in form.choices) {
         if (choice != factor || choice == Factor.Email) {
           val resend = choice == Factor.Email && form.deliveries > 0
-          FastButton(
+          PillButton(
             if (resend) "Resend code" else choice.action,
             if (factor == null) ButtonTone.Primary else ButtonTone.Secondary,
             { controller.select(choice) }, Modifier.fillMaxWidth(), enabled,
@@ -81,9 +81,9 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
         }
       }
       if (form.email.isNotEmpty()) {
-        FastButton("Change email", ButtonTone.Secondary, controller::editEmail, Modifier.fillMaxWidth(), active != null && !controller.busy)
+        PillButton("Change email", ButtonTone.Secondary, controller::editEmail, Modifier.fillMaxWidth(), active != null && !controller.busy)
       }
-      FastButton("Cancel", ButtonTone.Secondary, controller::dismissLogin, Modifier.fillMaxWidth(), active != null)
+      PillButton("Cancel", ButtonTone.Secondary, controller::dismissLogin, Modifier.fillMaxWidth(), active != null)
     }
   }
 }
@@ -132,7 +132,7 @@ private fun LoginField(factor: Factor?, controller: ConnectController) {
   )
   LaunchedEffect(focus) { focus.requestFocus() }
   if (controller.login != null) (validation ?: controller.error)?.let { InlineError(it) }
-  FastButton(if (factor == null) "Continue" else "Verify", ButtonTone.Primary, ::submit, Modifier.fillMaxWidth(), enabled)
+  PillButton(if (factor == null) "Continue" else "Verify", ButtonTone.Primary, ::submit, Modifier.fillMaxWidth(), enabled)
 }
 
 @Composable

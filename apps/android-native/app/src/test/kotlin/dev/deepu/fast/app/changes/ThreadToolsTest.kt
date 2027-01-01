@@ -56,7 +56,7 @@ class ThreadToolsTest {
     compose.setContent { FastThemeProvider(true) { ChangesScreen(core, workspace, ChangeScope.Uncommitted, {}, { callbacks++ }) } }
     val line = hasContentDescription("New line 1")
     rig.waitFor { compose.onAllNodes(line).fetchSemanticsNodes().isNotEmpty() }
-    compose.onNode(hasText("Viewed")).performClick()
+    compose.onNode(hasContentDescription("Viewed")).performClick()
     compose.onNode(hasContentDescription("Fold file")).performClick()
     compose.onNode(line).assertDoesNotExist()
     compose.onNode(hasContentDescription("Expand file")).performClick()

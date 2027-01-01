@@ -1,6 +1,12 @@
 package dev.deepu.fast.app.thread
 
 import android.os.SystemClock
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -251,6 +257,7 @@ class TranscriptActions(
   val thread: ThreadRef? = null,
   val insert: ((String) -> Unit)? = null,
   val fork: ((ForkPoint.Reply, String) -> Unit)? = null,
+  val onSide: (() -> Unit)? = null,
 )
 
 private const val END_OFFSET = 1_000_000
@@ -385,7 +392,10 @@ fun Transcript(
   topInset: Dp = 0.dp,
   bottomInset: Dp = 0.dp,
 ) {
-  var peek by remember { mutableStateOf(false) }
+  val scope = rememberCoroutineScope()
+  var snap by remember { mutableStateOf<Job?>(null) }
+  var distance by remember { mutableFloatStateOf(0f) }
+  val peek by remember { derivedStateOf { distance > 0f } }
   var keepTimes by rememberSaveable { mutableStateOf(false) }
   val list = handle.list
   if (core != null) ReportScroll(core, list)
@@ -439,7 +449,12 @@ fun Transcript(
   LazyColumn(
     state = list,
     modifier =
-      modifier.horizontalSwipe(!keepTimes, peek = { peek = it }).pointerInput(handle) {
+      modifier.horizontalSwipe(!keepTimes, rightOnly = true, drag = {
+        snap?.cancel()
+        distance = it.coerceAtLeast(0f)
+      }, release = {
+        snap = scope.launch { animate(distance, 0f, animationSpec = spring(dampingRatio = .92f)) { value, _ -> distance = value } }
+      }).pointerInput(handle) {
         awaitPointerEventScope { while (true) handle.held(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) }
       }.layout { measurable, constraints ->
         val height = (constraints.maxHeight - topInset.roundToPx() - bottomInset.roundToPx()).coerceAtLeast(0)
@@ -453,7 +468,7 @@ fun Transcript(
         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
       },
     contentPadding =
-      PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop + topInset, bottom = theme.space.feedBottom + bottomInset),
+      PaddingValues(start = 18.dp, end = 18.dp, top = theme.space.feedTop + topInset, bottom = theme.space.feedBottom + bottomInset),
   ) {
     if (older != OlderHistory.None) {
       item(key = HISTORY_KEY, contentType = TranscriptItems.TYPE_HISTORY) { HistoryHeader(if (locating) OlderHistory.Loading else older, actions.onLoadOlder) }
@@ -469,7 +484,7 @@ fun Transcript(
           val at = items.pieceIndexOf(item)
           val showTime = (peek || keepTimes) && (pieces == null || at == pieces.lastIndex)
           val fold = if (row is AssistantMessageRow) remember(items, r) { shownRows.replyFold(r) } else null
-          MessageActions(row, fold, actions, showTime, keepTimes, { keepTimes = !keepTimes }) {
+          MessageActions(row, fold, actions, showTime, keepTimes, { keepTimes = !keepTimes }, { distance }) {
             if (row is AssistantMessageRow) {
               CompositionLocalProvider(LocalFastTheme provides replyTheme) {
                 if (pieces != null) {

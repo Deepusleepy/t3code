@@ -1,0 +1,112 @@
+package dev.deepu.fast.app.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.design.FastGeometry
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.FastSurface
+import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.app.glass.*
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyph
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.ui.Txt
+
+internal val settingsCanvas @Composable get() = FastSurface.Settings.canvas(Fast.colors.isDark)
+
+@Composable
+internal fun SettingsChrome(root: Boolean = false, content: @Composable BoxScope.() -> Unit) {
+  val source = rememberGlassBackdrop()
+  val canvas = settingsCanvas
+  Box(Modifier.statusBarsPadding().fillMaxWidth().height(if (root) FastGeometry.rootHeader else FastGeometry.threadHeader)) {
+    Backdrop(source, background = canvas) {}
+    CompositionLocalProvider(LocalGlassBackdrop provides source) {
+      Box(Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.Center, content = content)
+    }
+  }
+}
+
+@Composable
+internal fun SettingsHeader(
+  title: String, subtitle: String?, onBack: (() -> Unit)?, action: (@Composable () -> Unit)? = null,
+) {
+  SettingsChrome {
+    if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) {
+      GlassAction(Glyphs.ChevronLeft, "Back", onBack)
+    }
+    Column(Modifier.padding(horizontal = 52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Txt(title, Fast.type.secondaryHeader.copy(fontWeight = FontWeight.SemiBold), Fast.colors.foreground,
+        Modifier.semantics { heading() }, maxLines = 1)
+      if (subtitle != null) Txt(subtitle, Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
+    }
+    if (action != null) Box(Modifier.align(Alignment.CenterEnd)) { action() }
+  }
+}
+
+@Composable
+internal fun GlassAction(glyph: Glyph, label: String, click: () -> Unit, enabled: Boolean = true) {
+  Box(Modifier.size(48.dp).semantics { contentDescription = label }.fastClickable(FastPressFeedback.Circle, enabled, click).padding(2.dp)
+    .glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control).clip(CircleShape), contentAlignment = Alignment.Center) {
+    Icon(glyph, if (enabled) Fast.colors.foreground else Fast.colors.foregroundMuted, if (glyph == Glyphs.ChevronLeft) 26.dp else 21.dp)
+  }
+}
+
+@Composable
+internal fun SettingDivider(inset: Dp = 14.dp) {
+  val color = Fast.colors.separator
+  Spacer(Modifier.fillMaxWidth().padding(start = inset).drawBehind {
+    drawLine(color, Offset.Zero, Offset(size.width, 0f), 1f)
+  })
+}
+
+@Composable
+internal fun SettingRow(
+  title: String,
+  modifier: Modifier = Modifier,
+  subtitle: String? = null,
+  value: String? = null,
+  leading: (@Composable () -> Unit)? = null,
+  trailing: (@Composable () -> Unit)? = null,
+  onClick: (() -> Unit)? = null,
+) {
+  Row(modifier.fillMaxWidth().heightIn(min = 50.dp)
+    .then(if (onClick == null) Modifier else Modifier.fastClickable(FastPressFeedback.Row, onClick = onClick))
+    .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (leading != null) {
+      Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)), contentAlignment = Alignment.Center) { leading() }
+      Spacer(Modifier.width(10.dp))
+    }
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      Txt(title, Fast.type.body, Fast.colors.foreground)
+      if (subtitle != null) Txt(subtitle, Fast.type.label, Fast.colors.foregroundMuted)
+    }
+    if (value != null) Txt(value, Fast.type.inboxAction, Fast.colors.foregroundMuted, Modifier.padding(start = 6.dp), maxLines = 1)
+    if (trailing != null) trailing()
+    else if (onClick != null) Icon(Glyphs.ChevronRight, Fast.colors.foregroundTertiary, 17.dp, Modifier.padding(start = 5.dp))
+  }
+}
+
+@Composable
+internal fun SettingsGroupCard(
+  modifier: Modifier = Modifier, header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit,
+) {
+  val inset = Modifier.padding(horizontal = 14.dp)
+  Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    if (header != null) Txt(header, Fast.type.section, Fast.colors.foregroundMuted, inset.semantics { heading() })
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(FastGeometry.groupRadius)).background(Fast.colors.card), content = content)
+    if (footer != null) Txt(footer, Fast.type.label, Fast.colors.foregroundMuted, inset)
+  }
+}

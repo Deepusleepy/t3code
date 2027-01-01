@@ -46,15 +46,25 @@ internal fun PullActions(
   val target = view.target
   val manage = controls.actions.isNotEmpty() || controls.labels || controls.reviewers
   if (!manage && onStartAgent == null) return
+  var merge by remember(target) { mutableStateOf(false) }
   var managing by remember(target) { mutableStateOf(false) }
   var prompting by remember(view.ref) { mutableStateOf(false) }
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (manage) FastButton("Manage PR", ButtonTone.Secondary, { managing = true },
-      Modifier.weight(1f), !view.writing && !view.needsRefresh)
-    if (onStartAgent != null) FastButton("Start agent", ButtonTone.Secondary, { prompting = true }, Modifier.weight(1f))
+  GroupedDivider()
+  Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (PullAction.Merge in controls.actions && target != null) {
+      MergeButton(PullMethod.Squash in controls.methods(PullAction.Merge), !view.writing && !view.needsRefresh) {
+        merge = true
+        managing = true
+      }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (manage) FastButton("Manage PR", ButtonTone.Secondary, { managing = true },
+        Modifier.weight(1f), !view.writing && !view.needsRefresh)
+      if (onStartAgent != null) FastButton("Start agent", ButtonTone.Secondary, { prompting = true }, Modifier.weight(1f))
+    }
   }
   if (managing && target != null) {
-    ManagePull(store, view, target) { managing = false }
+    ManagePull(store, view, target, merge) { managing = false; merge = false }
   }
   if (prompting && onStartAgent != null) {
     val entry = detail.entry
@@ -84,8 +94,8 @@ private fun PullSheet(close: () -> Unit, content: @Composable ColumnScope.() -> 
 }
 
 @Composable
-private fun ManagePull(store: PullRequestsStore, view: PullRequestView, target: PullTarget, close: () -> Unit) {
-  var action by remember { mutableStateOf<PullAction?>(null) }
+private fun ManagePull(store: PullRequestsStore, view: PullRequestView, target: PullTarget, merge: Boolean, close: () -> Unit) {
+  var action by remember { mutableStateOf(if (merge) PullAction.Merge else null) }
   var reviewers by remember { mutableStateOf<Boolean?>(null) }
   var candidate by remember { mutableStateOf<PullCandidate?>(null) }
   val controls = view.controls

@@ -74,8 +74,9 @@ fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int
     }
     return intake
   }
-  val photos = rememberImagePicker(if (limits?.images == true && pictures != null) room else 0) { uris ->
-    if (pictures != null) take(pictures.sources(uris))
+  val photos = rememberImagePicker(if (limits?.images == true && pictures != null) room else 0, video = limits?.fileBytes != null) { uris ->
+    val policy = limits
+    if (pictures != null && policy != null) scope.launch { take(pictures.sharedSources(uris, policy)) }
   }
   val camera = rememberCameraCapture(room, limits, ::refreshResult, ::take)
   val files = rememberDocumentPicker(room, limits, ::refreshResult, ::take)
@@ -88,8 +89,8 @@ fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int
 
 @Composable
 fun AttachmentActionSheet(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit, checking: Boolean = false) {
-  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-    Sheet(onClose) {
+  dev.deepu.fast.app.ui.FastSheet(true, onClose) {
+    Column(Modifier.padding(horizontal = Fast.space.gutter)) {
       @Composable
       fun option(label: String, action: (() -> Unit)?) {
         if (action == null) return
@@ -101,7 +102,7 @@ fun AttachmentActionSheet(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (
         checking -> Txt("Checking available attachments…", Fast.type.body, Fast.colors.foregroundMuted)
         photos == null && camera == null && files == null -> Txt("Attachments are unavailable on this host.", Fast.type.body, Fast.colors.foregroundMuted)
         else -> {
-          option("Photos", photos)
+          option(if (files == null) "Photos" else "Photo or video", photos)
           option("Camera", camera)
           option("Files", files)
         }

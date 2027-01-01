@@ -1,6 +1,9 @@
 package dev.deepu.fast.app.pulls
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import dev.deepu.fast.app.review.*
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
@@ -43,12 +46,19 @@ internal fun PullsDetail(
     store.refreshDetail()
   }
   BackHandler(onBack = store::dismiss)
-  AppBar("${ref.key.repository} #${ref.key.number}", host, store::dismiss) {
-    IconButton(Glyphs.Refresh, "Refresh pull request", ::refresh, enabled = !view.writing)
+  val scope = rememberCoroutineScope()
+  ToolHeader("#${ref.key.number}", ref.key.repository, store::dismiss) {
+    DetailMore("Refresh pull request", !view.writing, ::refresh) { close ->
+      FastMenuItem("Refresh checks") { close(); store.refreshChecks() }
+      if (!host.isNullOrBlank()) Txt(host, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(12.dp))
+    }
   }
-  PillRow {
-    PullTab.entries.forEach { option -> Pill(option.name, tab == option) { store.tab(option) } }
+  val tabs = @Composable {
+    ToolSegments(PullTab.entries.map { it.name }, tab.ordinal, Modifier.fillMaxWidth().background(Fast.colors.screen)) {
+      store.tab(PullTab.entries[it])
+    }
   }
+  if (tab != PullTab.Overview) Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { tabs() }
   if (view.draftStatus == DraftStatus.CheckDiscussion) {
     WriteBanner("Check the discussion before sending again.")
     FastButton("Resume draft", ButtonTone.Secondary, store::resumeDraft, Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter))
@@ -61,35 +71,48 @@ internal fun PullsDetail(
   else if (view.writing) SteppedShimmer("Saving…", Fast.type.footnote)
   when (tab) {
     PullTab.Overview -> LazyColumn(
-      state = overview, contentPadding = PaddingValues(Fast.space.gutter),
+      state = overview, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+      if (detail != null) item("summary", "summary") {
+        PullSummary(detail.entry, detail.changedFiles) { store.tab(PullTab.Files) }
+      }
+      stickyHeader("tabs", "tabs") { tabs() }
       section(view, Detail, "Overview")
-      reviewActions(store, view)
       if (detail != null) {
         val entry = detail.entry
-        item("manage") { PullActions(store, view, onStartAgent) }
-        item("overview") {
-          GroupedCard {
-            PullHeader(entry, host ?: ref.environment.value, remember(detail.checks) { detail.checks.summary }, false)
-            GroupedDivider()
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Txt("${entry.headBranch} → ${entry.baseBranch}", Fast.type.footnoteMono, Fast.colors.foregroundMuted)
-              val filesLabel = if (detail.changedFiles == 1) "1 file" else "${detail.changedFiles} files"
-              Txt("$filesLabel · +${entry.additions} −${entry.deletions}", Fast.type.labelTnum, Fast.colors.foregroundMuted)
-              if (detail.body.isBlank()) Txt("No description", Fast.type.footnote, Fast.colors.foregroundMuted)
-              else PullMarkdown(detail.body)
+        item("status", "status") {
+          PullStatusCard(entry, remember(detail.checks) { detail.checks.summary }, {
+            scope.launch { overview.animateScrollToItem(overview.layoutInfo.totalItemsCount - 1) }
+          }, { store.tab(PullTab.Discussion) }) {
+            PullActions(store, view, onStartAgent)
+          }
+        }
+        if (entry.labels.isNotEmpty()) item("labels", "labels") {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Heading("Labels")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              entry.labels.forEach { label -> Badge(label.name, projectMonogramColor(label.name)) }
             }
+          }
+        }
+      }
+      reviewActions(store, view)
+      if (detail != null) item("overview", "overview") {
+        GroupedCard {
+          Column(Modifier.padding(14.dp)) {
+            if (detail.body.isBlank()) Txt("No description", Fast.type.footnote, Fast.colors.foregroundMuted)
+            else PullMarkdown(detail.body)
           }
         }
       }
       section(view, Threads, "Linked threads")
       if (linked.isNotEmpty()) {
-        item("linked") { Heading("Linked threads") }
-        items(linked, key = { "thread:${it.environmentId.value}:${it.threadId.value}" }) { thread -> GroupedCard { ThreadLink(thread, titles[thread], open) } }
+        item("linked", "linked") { Heading("Linked threads") }
+        items(linked, contentType = { "thread" }, key = { "thread:${it.environmentId.value}:${it.threadId.value}" }) { thread -> GroupedCard { ThreadLink(thread, titles[thread], open) } }
       }
       section(view, Activity, "Reviews")
-      if (detail != null || view.activity != null) item("reviews") {
+      if (detail != null || view.activity != null) item("reviews", "reviews") {
         GroupedCard(header = "Reviews") {
           Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             detail?.entry?.reviewDecision?.let { Txt(it.words(), Fast.type.bodyMedium, Fast.colors.foreground) }
@@ -105,15 +128,18 @@ internal fun PullsDetail(
         }
       }
       if (detail != null) {
-        item("checks") {
+        item("checks", "checks") {
           Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Txt("Checks", Fast.type.bodyBold, Fast.colors.foreground, Modifier.weight(1f))
             IconButton(Glyphs.Refresh, "Refresh checks", store::refreshChecks, enabled = Checks !in view.loading)
           }
         }
         section(view, Checks, "Checks")
-        if (detail.checks.checks.isEmpty()) item("no-checks") { Txt("No checks reported", Fast.type.footnote, Fast.colors.foregroundMuted) }
-        itemsIndexed(detail.checks.checks, key = { index, check -> "check:$index:${check.name}" }) { _, check ->
+        if (detail.checks.checks.isEmpty()) item("no-checks", "empty") {
+          Txt("No checks reported", Fast.type.footnote, Fast.colors.foregroundMuted)
+        }
+
+        itemsIndexed(detail.checks.checks, contentType = { _, _ -> "check" }, key = { index, check -> "check:$index:${check.name}" }) { _, check ->
           GroupedCard {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
               Txt(check.name, Fast.type.bodyMedium, Fast.colors.foreground)
@@ -130,8 +156,8 @@ internal fun PullsDetail(
 }
 
 internal fun LazyListScope.section(view: PullRequestView, section: PullRequestSection, title: String) {
-  if (section in view.loading) item("loading:$section") { SteppedShimmer("Loading ${title.lowercase()}…", Fast.type.footnote) }
-  view.problems[section]?.let { issue -> item("error:$section") { Banner("$title · ${issue.words()}") } }
+  if (section in view.loading) item("loading:$section", "loading") { SteppedShimmer("Loading ${title.lowercase()}…", Fast.type.footnote) }
+  view.problems[section]?.let { issue -> item("error:$section", "error") { Banner("$title · ${issue.words()}") } }
 }
 
 @Composable

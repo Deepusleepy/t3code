@@ -1,93 +1,130 @@
 package dev.deepu.fast.app.settings
 
 import android.os.Build
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.padding
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
-import dev.deepu.fast.app.theme.DarkTheme
-import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.theme.FontChoice
-import dev.deepu.fast.app.theme.Glyphs
-import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.theme.LightTheme
-import dev.deepu.fast.app.theme.ThemeMode
-import dev.deepu.fast.app.theme.ThemePalette
-import dev.deepu.fast.app.theme.withPalette
-import dev.deepu.fast.app.ui.Dot
-import dev.deepu.fast.app.ui.GroupedCard
-import dev.deepu.fast.app.ui.GroupedRow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.theme.*
+import dev.deepu.fast.app.ui.Txt
 
 @Composable
 internal fun AppearanceScreen(appearance: AppearanceState, onChange: ((AppearanceState) -> AppearanceState) -> Unit, onBack: () -> Unit) {
-  val colors = Fast.colors
-  val gutter = Fast.space.gutter
-  val inset = Modifier.padding(horizontal = gutter)
-  val pinPreview = LocalConfiguration.current.screenHeightDp >= 480
+  val inset = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)
+  val palettes = remember {
+    ThemePalette.entries.filter { it != ThemePalette.MaterialYou || Build.VERSION.SDK_INT >= 31 }.chunked(2)
+  }
   SettingsPage("Appearance", null, onBack) {
-    if (pinPreview) stickyHeader(key = "preview", contentType = "preview") { AppearancePreview() }
-    else item(key = "preview", contentType = "preview") { AppearancePreview() }
-    item(key = "theme", contentType = "theme") {
-      SettingsCard(inset, header = "Color scheme") {
-        ChoiceRows(ThemeMode.entries, appearance.mode, label = { it.label }) { value -> onChange { it.copy(mode = value) } }
+    item("scheme", "scheme") {
+      SettingsCard(inset, "Color scheme") {
+        Row(Modifier.selectableGroup().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          for (mode in ThemeMode.entries) {
+            ChoiceTile(mode.label, appearance.mode == mode, { onChange { it.copy(mode = mode) } }) {
+              SchemeSample(mode)
+            }
+          }
+        }
       }
     }
-    item(key = "glass", contentType = "glass") {
-      GroupedCard(Modifier.padding(gutter)) {
-        SwitchRow("Liquid Glass", appearance.liquidGlass, subtitle = "Use translucent controls.") { value -> onChange { it.copy(liquidGlass = value) } }
+    item("glass", "glass") {
+      SettingsGroupCard(inset) {
+        SwitchRow("Liquid Glass", appearance.liquidGlass) { enabled -> onChange { it.copy(liquidGlass = enabled) } }
       }
     }
-    item(key = "accent", contentType = "accent") {
-      val base = if (colors.isDark) DarkTheme.colors else LightTheme.colors
-      val context = LocalContext.current
-      val config = LocalConfiguration.current
-      val palettes = remember { ThemePalette.entries.filter { it != ThemePalette.MaterialYou || Build.VERSION.SDK_INT >= 31 } }
-      SettingsCard(inset, header = "Themes") {
-        ChoiceRows(
-          palettes, appearance.palette, label = { it.label },
-          leading = { palette ->
-            val color = remember(base, palette, context, config) { base.withPalette(palette, context).primaryText }
-            Dot(color, Fast.size.iconSmall)
-          },
-        ) { value -> onChange { it.copy(palette = value) } }
+    item("themes", "themes") {
+      SettingsCard(inset, "Themes") {
+        Column(Modifier.selectableGroup().padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          for (pair in palettes) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (palette in pair) {
+              val active = palette == appearance.palette
+              ChoiceTile(if (palette == ThemePalette.Default) "T3 Code" else palette.label, active,
+                { onChange { it.copy(palette = palette) } }) {
+                Row(Modifier.height(64.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                  val context = LocalContext.current
+                  for (theme in listOf(LightTheme, DarkTheme)) {
+                    val colors = remember(theme, palette, context) { theme.colors.withPalette(palette, context) }
+                    val ring = if (active) Modifier.border(1.dp, Fast.colors.separator, CircleShape) else Modifier
+                    Spacer(ring.size(44.dp).padding(5.dp)
+                      .background(Brush.linearGradient(listOf(colors.primaryText, colors.screen)), CircleShape))
+                  }
+                }
+              }
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+          }
+        }
       }
     }
-    item(key = "font", contentType = "font") {
-      SettingsCard(Modifier.padding(gutter), header = "Font") {
-        ChoiceRows(FontChoice.entries, appearance.font, label = { if (it == FontChoice.DMSans) "DM Sans" else "System Sans" }) { value -> onChange { it.copy(font = value) } }
+    item("font", "choice") {
+      SettingsCard(inset, "Font") {
+        ChoiceRows(FontChoice.entries, appearance.font, label = { if (it == FontChoice.DMSans) "DM Sans" else "System Sans" }) { value ->
+          onChange { it.copy(font = value) }
+        }
       }
     }
-    item(key = "size", contentType = "size") {
-      SettingsCard(inset, header = "Text size") {
+    item("size", "choice") {
+      SettingsCard(inset, "Text size") {
         ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) { value -> onChange { it.copy(textSize = value) } }
+        SettingDivider()
+        SettingRow("Ready for review", subtitle = "All checks passed.", leading = { Icon(Glyphs.CheckCircle, Fast.colors.primaryText, 20.dp) })
       }
     }
   }
 }
 
 @Composable
-private fun AppearancePreview() {
+private fun RowScope.ChoiceTile(label: String, checked: Boolean, choose: () -> Unit, sample: @Composable () -> Unit) {
   val colors = Fast.colors
-  SettingsCard(Modifier.background(colors.screen).padding(Fast.space.gutter), header = "Preview") {
-    GroupedRow(
-      "Ready for review",
-      subtitle = "All checks passed.",
-      leading = { Icon(Glyphs.CheckCircle, colors.primaryText, Fast.size.icon) },
-    )
+  val shape = RoundedCornerShape(12.dp)
+  Column(Modifier.weight(1f).clip(shape).background(if (checked) colors.surfaceTertiary else colors.cardAlt)
+    .then(if (checked) Modifier.border(1.dp, colors.separator, shape) else Modifier)
+    .selectable(checked, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton, onClick = choose)
+    .padding(horizontal = 6.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    sample()
+    Txt(label, if (checked) Fast.type.footnoteMedium else Fast.type.footnote, colors.foreground, maxLines = 1)
   }
 }
 
-internal val ThemeMode.label get() = when (this) {
-  ThemeMode.System -> "System"
-  ThemeMode.Light -> "Light"
-  ThemeMode.Dark -> "Dark"
+@Composable
+private fun SchemeSample(mode: ThemeMode) {
+  Canvas(Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(12.dp))) {
+    fun paint(dark: Boolean) {
+      val ink = if (dark) Color(0xFFA5A5AB) else Color(0xFF66666B)
+      drawRect(if (dark) Color(0xFF0A0A0A) else Color(0xFFF2F2F6))
+      fun line(x: Float, y: Int, w: Float, h: Int, tint: Color = ink) {
+        drawRoundRect(tint, Offset(x * size.width, y.dp.toPx()), Size(size.width * w, h.dp.toPx()), CornerRadius(h.dp.toPx() / 2))
+      }
+      line(.1f, 10, .44f, 8)
+      line(.38f, 23, .52f, 18, if (dark) Color(0xFF5684F2) else Color(0xFF396BF7))
+      line(.1f, 46, .8f, 5)
+      line(.1f, 56, .47f, 5)
+      line(.1f, 66, .8f, 12, ink.copy(alpha = .16f))
+    }
+    paint(mode == ThemeMode.Dark)
+    if (mode == ThemeMode.System) clipPath(Path().apply {
+      moveTo(size.width, 0f)
+      lineTo(size.width, size.height)
+      lineTo(0f, size.height)
+      close()
+    }) { paint(true) }
+  }
 }
 
-internal val TextSize.label get() = when (this) {
-  TextSize.Compact -> "Compact"
-  TextSize.Default -> "Default"
-  TextSize.Large -> "Large"
-}
+internal val ThemeMode.label get() = name
+internal val TextSize.label get() = name

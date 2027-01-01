@@ -126,7 +126,7 @@ internal fun TerminalKeys(
     },
   )
   val colors = Fast.colors
-  Row(Modifier.background(colors.header).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp)) {
+  Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp)) {
     for (key in Accessory.entries) {
       val active = key == Accessory.Control && control
       Pressable(

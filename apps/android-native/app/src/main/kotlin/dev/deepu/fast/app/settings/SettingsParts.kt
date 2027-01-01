@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
@@ -35,26 +34,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.theme.PreferenceSwitch
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.DividerHeader
 import dev.deepu.fast.app.ui.Dot
 import dev.deepu.fast.app.ui.FastButton
-import dev.deepu.fast.app.ui.FastSwitch
-import dev.deepu.fast.app.ui.FastPress
-import dev.deepu.fast.app.ui.GroupedCard
-import dev.deepu.fast.app.ui.GroupedDivider
-import dev.deepu.fast.app.ui.GroupedRow
 import dev.deepu.fast.app.ui.Txt
 
 @Composable
@@ -66,12 +59,12 @@ fun SettingsPage(
   content: LazyListScope.() -> Unit,
 ) {
   val theme = Fast.theme
-  Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-    AppBar(title = title, subtitle = subtitle, onBack = onBack)
+  Column(Modifier.fillMaxSize().background(settingsCanvas)) {
+    SettingsHeader(title = title, subtitle = subtitle, onBack = onBack)
     LazyColumn(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       state = state,
-      contentPadding = PaddingValues(bottom = theme.space.gutter * 2),
+      contentPadding = PaddingValues(top = 12.dp, bottom = theme.space.gutter * 2),
       content = content,
     )
   }
@@ -88,12 +81,7 @@ internal fun SettingsCard(
   footer: String? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (header != null) {
-      Txt(header, Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp).semantics { heading() })
-    }
-    GroupedCard(footer = footer, content = content)
-  }
+  SettingsGroupCard(modifier, header, footer, content)
 }
 
 @Composable
@@ -117,12 +105,12 @@ internal fun <T> ChoiceRows(
 ) {
   Column(Modifier.selectableGroup()) {
     choices.forEachIndexed { index, choice ->
-      if (index > 0) GroupedDivider()
+      if (index > 0) SettingDivider()
       val checked = choice == selected
-      GroupedRow(
+      SettingRow(
         label(choice),
         subtitle = detail?.invoke(choice),
-        modifier = Modifier.selectable(checked, interactionSource = null, indication = FastPress, role = Role.RadioButton) { onSelect(choice) },
+        modifier = Modifier.selectable(checked, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton) { onSelect(choice) },
         leading = if (leading == null) null else { { leading(choice) } },
         trailing = { if (checked) Icon(Glyphs.Check, Fast.colors.primaryText, Fast.size.icon) },
       )
@@ -209,14 +197,5 @@ internal fun SwitchRow(
   subtitle: String? = null,
   change: (Boolean) -> Unit,
 ) {
-  GroupedRow(
-    label,
-    modifier = Modifier.toggleable(checked, interactionSource = null, indication = FastPress, enabled = enabled, role = Role.Switch, onValueChange = change),
-    subtitle = subtitle,
-    trailing = {
-      Box(Modifier.clearAndSetSemantics {}) {
-        FastSwitch(checked, change, Modifier.focusProperties { canFocus = false }, enabled)
-      }
-    },
-  )
+  PreferenceSwitch(label, checked, subtitle, enabled, change)
 }

@@ -11,13 +11,11 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.AndroidExternalSurface
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -36,19 +34,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
-import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -86,8 +83,7 @@ fun ScanPane(onText: (String) -> String?, onType: () -> Unit, onClose: () -> Uni
       permission.launch(Manifest.permission.CAMERA)
     }
   }
-  Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-    AppBar(title = "Scan QR code", subtitle = null, onBack = onClose)
+  SettingsPage("Scan QR code", onClose) {
     Box(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars),
       contentAlignment = Alignment.Center,
@@ -98,11 +94,11 @@ fun ScanPane(onText: (String) -> String?, onType: () -> Unit, onClose: () -> Uni
         EmptyState("The camera is off for this app", "Allow it to scan the code, or type the address and code instead.", Modifier.verticalScroll(rememberScrollState())) {
           Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
             if (onlySettingsCanAllow) {
-              FastButton("Open Android settings", ButtonTone.Primary, onClick = { activity?.let(::openAppSettings) })
+              PillButton("Open Android settings", ButtonTone.Primary, onClick = { activity?.let(::openAppSettings) })
             } else {
-              FastButton("Allow camera", ButtonTone.Primary, onClick = { permission.launch(Manifest.permission.CAMERA) })
+              PillButton("Allow camera", ButtonTone.Primary, onClick = { permission.launch(Manifest.permission.CAMERA) })
             }
-            FastButton("Type it instead", ButtonTone.Secondary, onClick = onType)
+            PillButton("Type it instead", ButtonTone.Secondary, onClick = onType)
           }
         }
       }
@@ -140,8 +136,8 @@ private fun Scanner(onText: (String) -> String?, onType: () -> Unit) {
   if (failed) {
     EmptyState("The camera could not start", "Another app may be using it. Try again, or type the address and code instead.", Modifier.verticalScroll(rememberScrollState())) {
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-        FastButton("Try again", ButtonTone.Primary, onClick = { tries++ })
-        FastButton("Type it instead", ButtonTone.Secondary, onClick = onType)
+        PillButton("Try again", ButtonTone.Primary, onClick = { tries++ })
+        PillButton("Type it instead", ButtonTone.Secondary, onClick = onType)
       }
     }
     return

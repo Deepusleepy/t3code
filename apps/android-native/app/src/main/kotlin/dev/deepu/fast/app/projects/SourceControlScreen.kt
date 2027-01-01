@@ -37,12 +37,12 @@ fun SourceControlScreen(store: ProjectAdminStore, onBack: () -> Unit) {
           else -> null
         }
         if (status != null) Txt(status, Fast.type.footnote, Fast.colors.foregroundMuted)
-        GroupedCard {
-          GroupedRow("Workspace defaults", subtitle = "Models, permissions and auto-settle",
+        SectionCard {
+          SectionRow("Workspace defaults", subtitle = "Models, permissions and auto-settle",
             leading = { Icon(Glyphs.Settings, Fast.colors.primaryText, 20.dp) },
             onClick = if (host.editable) ({ defaults = owner }) else null)
           for (forge in host.integrations) {
-            GroupedDivider()
+            SectionDivider()
             val action = when {
               !host.editable -> null
               forge.hasToken -> "Disconnect token"
@@ -51,7 +51,7 @@ fun SourceControlScreen(store: ProjectAdminStore, onBack: () -> Unit) {
               else -> null
             }
             val detail = listOf(forge.key.host, forge.status).filter { it.isNotBlank() }.joinToString(" · ")
-            GroupedRow(forge.label, subtitle = detail, value = action, onClick = if (action == null) null else ({
+            SectionRow(forge.label, subtitle = detail, value = action, onClick = if (action == null) null else ({
               if (forge.signedIn || forge.hasToken) disconnect = Disconnect(owner, forge, forge.hasToken)
               else store.signIn(owner, forge.key)
             }))
@@ -87,7 +87,7 @@ private fun DeviceSignIn(prompt: DevicePrompt, cancel: () -> Unit) {
   val browser = LocalUriHandler.current
   val expiry = remember(prompt) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(prompt.expiresAt)) }
   var failed by remember(prompt) { mutableStateOf(false) }
-  GroupedCard {
+  SectionCard {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Txt("Enter this code by $expiry", Fast.type.bodyMedium, Fast.colors.foreground)
       Txt(prompt.code, Fast.type.titleBold, Fast.colors.foreground)

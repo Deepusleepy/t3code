@@ -54,7 +54,7 @@ class UsageScreenTest {
       val scope = rememberCoroutineScope()
       val monitor = remember { UsageMonitor(scope) { id, _ -> fetch(id) } }
       LaunchedEffect(monitor) { monitor.setHosts(hosts.associateWith { session }) }
-      FastThemeProvider { UsageScreen(UsageState(monitor) { scope.launch { monitor.refresh() } }) }
+      FastThemeProvider { UsageScreen(UsageState(monitor) { scope.launch { monitor.refresh() } }, hostLabels = mapOf(laptop to "Laptop", desktop to "Desktop")) }
     }
   }
 
@@ -161,7 +161,9 @@ class UsageScreenTest {
     show(listOf(laptop, desktop)) { host ->
       if (host == laptop) snapshot(work, account.copy(workspaceId = "Studio", displayName = id)) else snapshot(work)
     }
-    compose.onNodeWithText("Codex · 2 accounts").assertIsDisplayed()
+    compose.onNodeWithText("Codex").assertIsDisplayed()
+    compose.onNodeWithText("2 accounts").assertIsDisplayed()
+    compose.onNodeWithText("Weekly").performClick()
     compose.onNodeWithText("Codex · Account 1").assertIsDisplayed()
     compose.onNodeWithText("Desktop · Laptop").assertIsDisplayed()
     compose.onNodeWithText("Codex · Account 2").assertIsDisplayed()
@@ -169,7 +171,38 @@ class UsageScreenTest {
       compose.onNode(hasText(secret, substring = true) or hasContentDescription(secret, substring = true), useUnmergedTree = true)
         .assertDoesNotExist()
     }
-    compose.onAllNodesWithText("18.75% left").assertCountEquals(2)
+    compose.onAllNodesWithText("18.75% left").assertCountEquals(3)
+  }
+
+  @Test
+  fun filterAndExpandedWindowsNeverRevealHostIdsOrWorkspaceAliases() {
+    val env = EnvironmentId("workspace-private")
+    val secret = "009cd36b9a2c43989adba50f304e3e87"
+    val privateAccount = account.copy(
+      workspaceId = env.value, plan = "Team · ${env.value}",
+      limits = account.limits.copy(windows = listOf(quota.copy(modelIds = listOf(secret, env.value, "Public model")))),
+    )
+    val hosts = listOf(
+      HostUsage(env, UsageStatus.Online, UsageSnapshot(listOf(privateAccount))),
+      HostUsage(desktop, UsageStatus.Disconnected),
+    )
+    compose.setContent {
+      FastThemeProvider { UsageContent(hosts, mapOf(desktop to "private@example.com")) }
+    }
+    fun assertPrivate() {
+      for (value in listOf(env.value, secret, "private@example.com")) {
+        compose.onNode(hasText(value, substring = true) or hasContentDescription(value, substring = true), useUnmergedTree = true)
+          .assertDoesNotExist()
+      }
+    }
+    compose.onNodeWithText("Weekly").performClick()
+    compose.onNodeWithText("Public model").assertIsDisplayed()
+    assertPrivate()
+    compose.onNodeWithContentDescription("Filter computers").performClick()
+    assertPrivate()
+    compose.onNodeWithText("Computer 2").performClick()
+    compose.onNodeWithText("Computer 2 · Offline").assertIsDisplayed()
+    compose.onNodeWithText("Weekly").assertDoesNotExist()
   }
 
   @Test
@@ -251,7 +284,7 @@ class UsageScreenTest {
         requests++
         ToolResult.Disconnected
       }
-      FastThemeProvider { UsageScreen(state) }
+      FastThemeProvider { UsageScreen(state, hostLabels = mapOf(laptop to "Laptop")) }
     }
     compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
     compose.onNodeWithContentDescription("More").performClick()
@@ -312,7 +345,7 @@ class UsageScreenTest {
       snapshot(account, account.copy(driver = "claudeAgent", limits = account.limits.copy(usageAccessDenied = true)))
     }
     compose.onNodeWithText("Usage access denied").assertIsDisplayed()
-    compose.onNodeWithText("Claude").assertIsDisplayed()
+    compose.onNodeWithText("Claude Code").assertIsDisplayed()
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
   }
 

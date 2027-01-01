@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.admin
 
+import dev.deepu.fast.app.settings.SettingsGroupCard
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -40,7 +41,7 @@ fun ClaudeAccountsSheet(row: AdminRow, store: AdminStore, onDismiss: () -> Unit)
         account.auth == "unauthenticated" -> "Signed out"
         else -> "Sign-in unknown"
       }
-      GroupedCard {
+      SettingsGroupCard {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Txt(if (account.isDefault && account.name == account.id) "Claude" else account.name, Fast.type.bodyBold, Fast.colors.foreground)
           Txt(listOfNotNull(account.email ?: account.accountLabel, status).joinToString(" · "), Fast.type.footnote, Fast.colors.foregroundMuted)

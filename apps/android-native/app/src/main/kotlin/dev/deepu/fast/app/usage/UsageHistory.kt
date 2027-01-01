@@ -1,74 +1,32 @@
 package dev.deepu.fast.app.usage
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.settings.SettingDivider
+import dev.deepu.fast.app.settings.SettingsGroupCard
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.usage.*
 import java.time.LocalDate
-
-internal enum class Metric { Cost, Tokens, Limits }
-
-private val periods = listOf(1, 7, 30, 90)
-private val selectionTween = tween<Float>(160)
-
-@Composable
-internal fun UsageMetrics(metric: Metric, choose: (Metric) -> Unit) {
-  val position = animateFloatAsState(metric.ordinal.toFloat(), selectionTween, label = "Usage selection")
-  Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).background(Fast.colors.groupedCard, CircleShape).padding(horizontal = 4.dp, vertical = 2.dp)) {
-    Spacer(Modifier.align(Alignment.CenterStart).fillMaxWidth(1f / 3).height(44.dp).graphicsLayer { translationX = size.width * position.value }
-      .background(Fast.colors.foreground.copy(alpha = 0.11f), CircleShape))
-    Row(Modifier.fillMaxWidth().selectableGroup()) {
-      Metric.entries.forEach { option ->
-        Pressable({ choose(option) }, Modifier.weight(1f).height(48.dp).clip(CircleShape)
-          .semantics { selected = metric == option; role = Role.Tab }) {
-          Txt(option.name, Fast.type.bodyMedium, if (metric == option) Fast.colors.foreground else Fast.colors.foregroundMuted, maxLines = 1)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-internal fun Periods(days: Int, choose: (Int) -> Unit) {
-  Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 4.dp).selectableGroup()) {
-    for (period in periods) {
-      val active = days == period
-      Pressable({ choose(period) }, Modifier.weight(1f).height(48.dp).clip(CircleShape)
-        .semantics {
-          contentDescription = if (period == 1) "Today" else "Last $period days"
-          selected = active
-          role = Role.RadioButton
-        }) {
-        Box(Modifier.fillMaxWidth().height(40.dp)
-          .then(if (active) Modifier.background(Fast.colors.groupedCard, CircleShape) else Modifier),
-          contentAlignment = Alignment.Center) {
-          Txt(if (period == 1) "Today" else "${period}d", Fast.type.footnoteMedium,
-            if (active) Fast.colors.foreground else Fast.colors.foregroundMuted, maxLines = 1)
-        }
-      }
-    }
-  }
-}
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private fun UsageTotals.amount(metric: Metric) = if (metric == Metric.Cost) price() ?: "Unpriced" else tokens(tokens.totalTokens)
 
@@ -84,19 +42,24 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
     if (notice != null) item("notice:${host.environment.value}", "notice") { Txt(notice, Fast.type.footnote, Fast.colors.warningForeground, Modifier.announceUsage()) }
   }
   if (usage.byProvider.isEmpty()) return
-  item("providers", "providers") {
-    GroupedCard(header = "By provider") {
-      usage.byProvider.entries.forEachIndexed { index, (provider, total) ->
-        if (index > 0) GroupedDivider()
-        GroupedRow(providerName(provider), value = total.amount(metric), leading = { ProviderMark(provider) })
-      }
-    }
+  item("summary", "summary") {
+    val counts = usage.totals.tokens
+    Txt("${tokens(counts.inputTokens)} input · ${tokens(counts.outputTokens)} output",
+      Fast.type.labelTnum, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp), maxLines = 1)
+    if (usage.totals.unpricedRecords > 0) Txt("Some usage has no price.", Fast.type.label, Fast.colors.warningForeground,
+      Modifier.padding(horizontal = 16.dp).announceUsage())
   }
   item("models", "heading") { Txt("By model", Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(start = 16.dp)) }
   items(usage.byModel.entries.toList(), key = { listOf(it.key.provider, it.key.model) }, contentType = { "model" }) { (model, totals) ->
-    GroupedCard {
-      GroupedRow(model.model.usageLabel() ?: "Model", subtitle = providerName(model.provider), value = totals.amount(metric))
-      GroupedDivider()
+    SettingsGroupCard {
+      Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          Txt(model.model.displayLabel() ?: "Model", Fast.type.bodyMedium, Fast.colors.foreground, maxLines = 1)
+          Txt(usageProvider(model.provider), Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
+        }
+        Txt(totals.amount(metric), Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.widthIn(max = 110.dp), maxLines = 1)
+      }
+      SettingDivider()
       Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val counts = totals.tokens
         Breakdown("Input", tokens(counts.inputTokens))
@@ -104,8 +67,11 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
         if (counts.cacheCreationTokens > 0) Breakdown("Cache writes", tokens(counts.cacheCreationTokens))
         Breakdown("Output", tokens(counts.outputTokens))
         if (counts.reasoningTokens > 0) Breakdown("Reasoning", tokens(counts.reasoningTokens))
-        if (metric == Metric.Cost && totals.price() != null) Breakdown("Cache savings", totals.copy(costUsd = totals.cacheSavingsUsd).price().orEmpty())
-        if (metric == Metric.Cost && totals.unpricedRecords > 0) Txt("Some usage has no price.", Fast.type.label, Fast.colors.warningForeground, Modifier.announceUsage())
+        if (totals.price() != null) {
+          if (metric == Metric.Cost) Breakdown("Cache savings", totals.copy(costUsd = totals.cacheSavingsUsd).price().orEmpty())
+          else Breakdown("Total tokens", tokens(counts.totalTokens))
+        }
+        if (totals.unpricedRecords > 0) Txt("Some usage has no price.", Fast.type.label, Fast.colors.warningForeground, Modifier.announceUsage())
       }
     }
   }
@@ -114,49 +80,130 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
 @Composable
 private fun Breakdown(label: String, value: String) {
   Row(verticalAlignment = Alignment.CenterVertically) {
-    Txt(label, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.weight(1f))
-    Txt(value, Fast.type.labelTnum, Fast.colors.foreground)
+    Txt(label, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
+    Txt(value, Fast.type.labelTnum, Fast.colors.foreground, maxLines = 1)
   }
+}
+
+internal fun providerColor(driver: String, dark: Boolean) = when (driver) {
+  "codex", "openai" -> if (dark) Color(0xFFE6E6E6) else Color(0xFF3C3C43)
+  "claude", "claudeAgent" -> Color(0xFFD97757)
+  "opencode" -> Color(0xFF5B9BBD)
+  "antigravity", "agy" -> Color(0xFF8C7BD1)
+  "cursor" -> Color(0xFFA1A1AA)
+  else -> Color(0xFF8B8B8B)
+}
+
+private fun Long.compactTokens() = when {
+  this >= 1_000_000 -> String.format(Locale.US, "%.2fM", this / 1e6)
+  this >= 1_000 -> String.format(Locale.US, "%.2fK", this / 1e3)
+  else -> toString()
+}
+
+private fun UsageTotals.number(metric: Metric) = if (metric == Metric.Cost) costUsd else tokens.totalTokens.toDouble()
+
+private val dateFormat = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
+private class Series(val provider: String, val sessions: Long, val values: List<UsageTotals>)
+
+private val providerOrder = listOf("codex", "claude", "claudeAgent", "opencode", "antigravity")
+
+private fun AggregatedUsage.series(dates: List<LocalDate>): List<Series> = byProvider.keys.sortedBy {
+  providerOrder.indexOf(it).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE
+}.map { provider ->
+  val scoped = if (byProvider.size == 1) this else UsageAggregator.aggregate(hosts.map { host ->
+    val snapshot = host.snapshot ?: return@map host
+    val summary = snapshot.summary ?: return@map host
+    host.copy(snapshot = UsageSnapshot(emptyList(), summary.copy(
+      sources = summary.sources.filter { it.provider == provider },
+      buckets = summary.buckets.filter { it.model.provider == provider },
+    )))
+  }, range)
+  Series(provider, scoped.distinctSessions, dates.map { scoped.byDay[it.toString()] ?: UsageTotals() })
 }
 
 @Composable
 private fun Chart(usage: AggregatedUsage, metric: Metric, days: Int) {
   val colors = Fast.colors
   val totals = usage.totals
-  val values = remember(usage.byDay, usage.range, days, metric) {
+  val dates = remember(usage.range, days) {
     val end = usage.range?.untilDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-    List(days) { index ->
-      val value = usage.byDay[end?.minusDays(days - 1L - index).toString()]
-      if (metric == Metric.Cost) value?.costUsd ?: 0.0 else value?.tokens?.totalTokens?.toDouble() ?: 0.0
-    }
+    if (end == null) emptyList() else List(days) { end.minusDays(days - 1L - it) }
   }
-  val max = remember(values) { values.maxOrNull()?.takeIf { it > 0 } ?: 1.0 }
+  val series = remember(usage, dates) { usage.series(dates) }
   val incomplete = usage.range == null || usage.hosts.any { it.status != UsageStatus.Online || it.excludedFrom(usage.range) }
-  val title = when {
-    usage.byProvider.isEmpty() -> if (incomplete) "Usage unavailable" else "No usage in this period"
-    metric == Metric.Tokens -> "${tokens(totals.tokens.totalTokens)} tokens"
-    else -> totals.price()?.let { "$it estimated cost" } ?: "Cost unavailable"
+  val empty = series.isEmpty()
+  val cost = metric == Metric.Cost
+  val amount = when {
+    empty -> if (incomplete) "Usage unavailable" else "No usage in this period"
+    cost -> totals.price() ?: "Unpriced"
+    else -> totals.tokens.totalTokens.compactTokens()
   }
-  GroupedCard {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Txt(title, Fast.type.titleBold, colors.foreground, maxLines = 1)
-      val counts = totals.tokens
-      Txt(if (usage.byProvider.isEmpty()) "No records" else "${tokens(counts.inputTokens)} input · ${tokens(counts.outputTokens)} output",
-        Fast.type.labelTnum, colors.foregroundMuted, maxLines = 1)
+  val sessions = "${usage.distinctSessions} sessions"
+  val detail = when {
+    empty -> "No records"
+    cost -> "$sessions · API estimate"
+    else -> "Processed tokens · $sessions"
+  }
+  SettingsGroupCard {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(top = 18.dp, bottom = 10.dp)) {
+      Txt(amount, Fast.type.title.copy(fontSize = if (empty) 22.sp else 36.sp, lineHeight = 43.sp, fontWeight = FontWeight.SemiBold),
+        colors.foreground, Modifier.clearAndSetSemantics {
+          text = AnnotatedString(when {
+            empty -> amount
+            cost -> totals.price()?.let { "$it estimated cost" } ?: "Cost unavailable"
+            else -> "${tokens(totals.tokens.totalTokens)} tokens"
+          })
+        }, maxLines = 1)
+      Txt(detail, Fast.type.label, colors.foregroundMuted, Modifier.padding(top = 2.dp), maxLines = 1)
+      Spacer(Modifier.height(15.dp))
       Spacer(Modifier.fillMaxWidth().height(156.dp).semantics { contentDescription = "Usage chart" }.drawWithCache {
         val slot = size.width / days
-        val width = (slot * 0.78f).coerceAtMost(32.dp.toPx())
-        val minHeight = 1.dp.toPx()
-        val radius = CornerRadius(3.dp.toPx())
+        val width = (slot * .75f).coerceAtMost(32.dp.toPx())
+        val max = usage.byDay.values.maxOfOrNull { it.number(metric) }?.takeIf { it > 0 } ?: 1.0
+        val bars = series.map { data ->
+          providerColor(data.provider, colors.isDark) to data.values.map { (it.number(metric) / max * size.height).toFloat() }
+        }
         onDrawBehind {
-          values.forEachIndexed { index, amount ->
-            val height = (amount / max * size.height).toFloat().coerceAtLeast(minHeight)
-            drawRoundRect(if (amount > 0) colors.primaryText else colors.border,
-              Offset((index + 0.5f) * slot - width / 2, size.height - height), Size(width, height), radius)
+          for (index in dates.indices) {
+            var bottom = size.height
+            val left = (index + .5f) * slot - width / 2
+            for ((color, heights) in bars) {
+              val height = heights[index]
+              if (height <= 0f) continue
+              val top = bottom - height
+              drawRect(color, Offset(left, top), Size(width, height))
+              bottom = top
+            }
           }
         }
       })
-      if (metric == Metric.Cost && totals.unpricedRecords > 0) Txt("Some usage has no price.", Fast.type.label, colors.warningForeground, Modifier.announceUsage())
+      Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Txt(dates.firstOrNull()?.format(dateFormat).orEmpty(), Fast.type.label, colors.foregroundMuted)
+        Txt(dates.lastOrNull()?.format(dateFormat).orEmpty(), Fast.type.label, colors.foregroundMuted)
+      }
+      for (data in series) {
+        val total = usage.byProvider.getValue(data.provider)
+        val fraction = if (totals.number(metric) > 0) total.number(metric) / totals.number(metric) else 0.0
+        val share = if (cost && total.price() == null) "" else String.format(Locale.US, "%.0f%% · ", fraction * 100)
+        val price = total.price() ?: "Unpriced"
+        val tokens = total.tokens.totalTokens.compactTokens()
+        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          ProviderMark(data.provider, size = 20.dp)
+          Column(Modifier.weight(1f)) {
+            Txt(usageProvider(data.provider), Fast.type.bodyBold, colors.foreground, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+              Spacer(Modifier.size(8.dp).background(providerColor(data.provider, colors.isDark), CircleShape))
+              Txt("$share${data.sessions} sessions", Fast.type.label, colors.foregroundMuted, maxLines = 1)
+            }
+          }
+          Column(horizontalAlignment = Alignment.End) {
+            Txt(if (cost) price else tokens, Fast.type.bodyBold, colors.foreground, maxLines = 1)
+            Txt(if (cost) "$tokens tokens" else price, Fast.type.label, colors.foregroundMuted, maxLines = 1)
+          }
+        }
+      }
     }
   }
 }

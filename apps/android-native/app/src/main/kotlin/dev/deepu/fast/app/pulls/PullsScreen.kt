@@ -1,9 +1,11 @@
 package dev.deepu.fast.app.pulls
+import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.app.design.FastPressFeedback as Press
 
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.app.views.SavedViewsBar
-import dev.deepu.fast.app.review.ReviewHeader
+import dev.deepu.fast.app.review.*
 import dev.deepu.fast.app.review.ReviewMenu
 import dev.deepu.fast.app.review.ReviewState
 import dev.deepu.fast.app.review.ReviewPeer
@@ -164,7 +166,7 @@ internal fun PullsScreen(
     val list = hub.current.scroll
     val snapshots = remember(state.sources) { mutableStateMapOf<PullRequestKey, Observation>() }
     val view = state.selected
-    Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
+    ReviewSurface(ReviewPeer.Pulls, modifier) {
       if (view != null) {
         key(view.ref) {
           view.detail?.let { detail ->
@@ -175,46 +177,15 @@ internal fun PullsScreen(
           }
           PullsDetail(store, view, labels[view.ref.environment], comments, onStartAgent, onOpenThread)
         }
-        return@Column
+        return@ReviewSurface
       }
       val sources = remember(state.sources, scope) { state.sources.filter { scope == null || it.environment == scope } }
       fun chooseRepository(value: String?) {
         store.search(options.copy(repository = value))
         list.requestScrollToItem(0)
       }
-      ReviewHeader(hub, store::refresh, query = search, onQuery = { store.search(options.copy(text = it)) })
-      SavedViewsBar(options.copy(sort = hub.sort), { next ->
-        hub.current.update {
-          hub.sort = next.sort
-          store.search(next)
-        }
-      })
-      repository?.let { name ->
-        Row(
-          Modifier.padding(horizontal = Fast.space.gutter).background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(start = 12.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-          ProjectChip(name.substringAfterLast('/'))
-          Txt(name, Fast.type.labelMedium, Fast.colors.foreground, Modifier.weight(1f), maxLines = 2)
-          IconButton(Glyphs.Close, "Clear repository filter", { chooseRepository(null) })
-        }
-      }
-      if (filtering) PullFiltersSheet(options, { filtering = false }) {
-        store.search(options.copy(filters = it, status = if (it.drafts && filter.exact != null) PullStatus.Open else filter))
-        filtering = false
-        list.requestScrollToItem(0)
-      }
-      PillRow {
-        Pill("Filters", options.filters != PullFilters(), compact = true) { filtering = true }
-        ReviewMenu(filter.label) { close ->
-          PullStatus.entries.forEach { option ->
-            FastMenuItem(option.label, option == filter) {
-              store.search(options.copy(status = option))
-              list.requestScrollToItem(0)
-              close()
-            }
-          }
-        }
+      if (filtering) PullFiltersSheet(options, { filtering = false }, scopes = {
+        PillRow {
         ReviewMenu(labels[scope] ?: "All computers") { close ->
           fun choose(id: EnvironmentId?) {
             store.search(options.copy(computer = id))
@@ -233,6 +204,14 @@ internal fun PullsScreen(
             }
           }
         }
+        }
+        if (repository != null) GroupedRow(repository, trailing = {
+          IconButton(Glyphs.Close, "Clear repository filter", { chooseRepository(null) })
+        })
+      }) {
+        store.search(options.copy(filters = it, status = if (it.drafts && filter.exact != null) PullStatus.Open else filter))
+        filtering = false
+        list.requestScrollToItem(0)
       }
       val observations = snapshots.toMap()
       val reconciled = remember(sources, observations) { sources.map { it.reconcile(observations) } }
@@ -256,9 +235,29 @@ internal fun PullsScreen(
       }
       val hosts = computers.filter { scope == null || it.id == scope }
       val loading = state.loading.any { scope == null || scope == it }
+      ReviewPage(hub, store::refresh, query = search, onQuery = { store.search(options.copy(text = it)) }, filters = {
+        FilterBar(views = {
+          SavedViewsBar(options.copy(sort = hub.sort), { next ->
+            hub.current.update {
+              hub.sort = next.sort
+              store.search(next)
+            }
+          })
+        }) {
+          ReviewMenu(filter.label) { close ->
+            PullStatus.entries.forEach { option ->
+              FastMenuItem(option.label, option == filter) {
+                store.search(options.copy(status = option))
+                list.requestScrollToItem(0)
+                close()
+              }
+            }
+          }
+          FilterPill("Filters", options.filters != PullFilters() || scope != null || repository != null || hub.sort != PullsSort.Updated) { filtering = true }
+        }
+      }) { top ->
       LazyColumn(
-        Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(Fast.space.gutter),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = 16.dp),
       ) {
         hosts.forEach { host ->
           val source = sources.find { it.environment == host.id }
@@ -272,17 +271,17 @@ internal fun PullsScreen(
             source?.stale == true -> "Refresh to load the latest changes"
             else -> null
           }
-          if (issue != null) item(contentType = "banner") { Banner("${host.label} · $issue") }
-          source?.page?.providers?.forEach { provider ->
-            if (!provider.configured) item(contentType = "banner") { Banner("${host.label} · ${provider.host} unavailable") }
+          if (issue != null) item("host:${host.id.value}", contentType = "banner") { Banner("${host.label} · $issue") }
+          source?.page?.providers?.forEachIndexed { index, provider ->
+            if (!provider.configured) item("provider:${host.id.value}:$index", contentType = "banner") { Banner("${host.label} · ${provider.host} unavailable") }
           }
           source?.page?.errors?.let { errors ->
-            items(errors, contentType = { "banner" }) { error ->
+            itemsIndexed(errors, key = { index, _ -> "error:${host.id.value}:$index" }, contentType = { _, _ -> "banner" }) { _, error ->
               Banner("${host.label} · ${source.projects[error.projectId] ?: error.projectId.value} · ${error.message}")
             }
           }
         }
-        if (loading && matches.isEmpty()) item(contentType = "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
+        if (loading && matches.isEmpty()) item("loading", "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
         val complete = sources.isNotEmpty() && sources.all { source ->
           source.online && !source.stale && source.page.errors.isEmpty() && source.page.providers.all { it.configured } &&
             !source.page.truncated && !source.page.hasMore
@@ -293,7 +292,7 @@ internal fun PullsScreen(
           }
         }
         if (targets.isEmpty() && matches.isEmpty() && !loading && (hosts.isEmpty() || complete)) {
-          item(contentType = "empty") {
+          item("empty", "empty") {
             when {
               hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see pull requests.", Modifier.fillMaxWidth())
               options.filters != PullFilters() || repository != null || search.isNotBlank() || rows.isEmpty() && sources.any { it.page.entries.isNotEmpty() } ->
@@ -302,10 +301,11 @@ internal fun PullsScreen(
             }
           }
         }
-        items(matches, key = { "${it.entry.key.repositoryKey}#${it.entry.key.number}" }, contentType = { "pull" }) { row ->
-          val host = row.sources.map { it.environment }.distinct().joinToString(" · ") { labels[it] ?: it.value }
-          GroupedCard {
-            PullHeader(row.entry, host, observations[row.entry.key]?.checks, row.stale, Modifier.tap(row.online) { store.select(row.entry.ref) })
+        itemsIndexed(matches, key = { _, row -> "${row.entry.key.repositoryKey}#${row.entry.key.number}" }, contentType = { _, _ -> "pull" }) { index, row ->
+          Column(Modifier.groupRow(index == 0, index == matches.lastIndex)) {
+            val checks = observations[row.entry.key]?.checks
+            PullRow(row.entry, if (checks == null) row.entry.checksState else checks.state, row.stale, row.online) { store.select(row.entry.ref) }
+            if ((checks?.actionRequired ?: 0) > 0) Banner("Workflow approvals required")
             row.linkedThreads.forEach { ref ->
               GroupedDivider()
               val computer = if (scope == null) labels[ref.environmentId] ?: ref.environmentId.value else null
@@ -314,13 +314,14 @@ internal fun PullsScreen(
           }
         }
         sources.forEach { source ->
-          if (source.page.hasMore && source.online && !source.stale) item(contentType = "more") {
+          if (source.page.hasMore && source.online && !source.stale) item("more:${source.environment.value}", "more") {
             val label = if (sources.size == 1) "Load more" else "Load more · ${labels[source.environment] ?: source.environment.value}"
             FastButton(label, ButtonTone.Secondary, { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)
-          } else if (source.page.truncated && !source.page.hasMore) item(contentType = "banner") {
+          } else if (source.page.truncated && !source.page.hasMore) item("limit:${source.environment.value}", "banner") {
             Banner("${labels[source.environment] ?: source.environment.value} · Some pull requests aren’t shown.")
           }
         }
+      }
       }
     }
   }
@@ -339,7 +340,7 @@ private fun RepositoryScope(sources: List<PullRequestSource>, selected: String?,
       showing = false
     }
     LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
-      item(contentType = "repository") { FastMenuItem("All repositories", selected == null) { pick(null) } }
+      item("all", "repository") { FastMenuItem("All repositories", selected == null) { pick(null) } }
       items(repositories, key = { it }, contentType = { "repository" }) { name ->
         FastMenuItem(name, selected == name, leading = { ProjectChip(name.substringAfterLast('/')) }) { pick(name) }
       }
@@ -372,9 +373,10 @@ internal fun Banner(message: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun ThreadLink(ref: ThreadRef, title: String?, open: (EnvironmentId, ThreadId) -> Unit, computer: String? = null) {
   GroupedRow(title?.takeIf { it.isNotBlank() } ?: "Linked thread · ${ref.threadId.value}",
+    modifier = Modifier.fastClickable(Press.Row) { open(ref.environmentId, ref.threadId) },
     subtitle = computer,
     leading = { Icon(Glyphs.Message, Fast.colors.primaryText, Fast.size.iconSmall) },
-    onClick = { open(ref.environmentId, ref.threadId) })
+    trailing = { Icon(Glyphs.ChevronRight, Fast.colors.iconMuted, 16.dp) })
 }
 
 @Composable

@@ -233,3 +233,28 @@ private fun TextLines.window(from: Int, to: Int, colors: FastColors): AnnotatedS
   }
   return out.toAnnotatedString()
 }
+
+@Composable
+internal fun ApprovalEvidence(text: String, edit: Boolean) {
+  val colors = Fast.colors
+  val code = Fast.type.footnoteMono
+  val evidence = androidx.compose.runtime.remember(text, edit, colors) {
+    androidx.compose.ui.text.buildAnnotatedString {
+      append(text)
+      if (edit) {
+        var start = 0
+        while (start < text.length) {
+          val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+          val tint = when (text[start]) {
+            '+' -> colors.statusDone
+            '-' -> colors.dangerForeground
+            else -> null
+          }
+          if (tint != null) addStyle(androidx.compose.ui.text.SpanStyle(color = tint), start, end)
+          start = end + 1
+        }
+      }
+    }
+  }
+  androidx.compose.foundation.text.BasicText(evidence, style = code.copy(color = colors.foreground))
+}

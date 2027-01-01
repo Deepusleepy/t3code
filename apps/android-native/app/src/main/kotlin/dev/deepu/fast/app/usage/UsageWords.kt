@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.usage
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.usage.UsageAccount
@@ -11,11 +13,19 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
-private val uuid = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+private val uuid = Regex("[0-9a-fA-F]{8}(?:-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}")
 
 internal fun String.usageLabel() = takeUnless { it.isBlank() || '@' in it || uuid.containsMatchIn(it) }
 
-internal fun Map<EnvironmentId, String>.computer(id: EnvironmentId) = (get(id) ?: id.value).usageLabel() ?: "Computer"
+internal val LocalWorkspaces = compositionLocalOf<Set<String>> { emptySet() }
+
+@Composable
+internal fun String.displayLabel(): String? {
+  val workspaces = LocalWorkspaces.current
+  return usageLabel()?.takeUnless { text -> workspaces.any { text.contains(it, ignoreCase = true) } }
+}
+
+internal fun Map<EnvironmentId, String>.computer(id: EnvironmentId) = get(id)?.usageLabel() ?: "Computer"
 
 internal fun UsageAccount.cardTitle(number: Int?): String {
   val name = when (displayName?.lowercase()) {
@@ -23,7 +33,7 @@ internal fun UsageAccount.cardTitle(number: Int?): String {
     "work" -> "Work"
     else -> number?.let { "Account $it" }
   }
-  return listOfNotNull(providerName(driver), name, plan?.usageLabel()).joinToString(" · ")
+  return listOfNotNull(providerName(driver), name, plan?.usageLabel()?.takeUnless { !workspaceId.isNullOrBlank() && workspaceId.orEmpty() in it }).joinToString(" · ")
 }
 
 internal fun providerName(driver: String) = when (driver) {
@@ -64,3 +74,15 @@ internal fun UsageTotals.price() = when {
 }
 
 internal fun tokens(count: Long) = String.format(Locale.US, "%,d", count)
+
+@Composable
+internal fun usageProvider(driver: String): String = when (driver) {
+  "claude", "claudeAgent" -> "Claude Code"
+  else -> providerName(driver).displayLabel() ?: "Provider"
+}
+
+@Composable
+internal fun UsageAccount.usageTitle(number: Int?): String {
+  val name = cardTitle(number).substringAfter(" · ", "").displayLabel()
+  return listOfNotNull(usageProvider(driver), name).joinToString(" · ")
+}

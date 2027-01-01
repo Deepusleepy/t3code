@@ -55,7 +55,8 @@ import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
-import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.review.ToolHeader
+import dev.deepu.fast.app.review.ToolButton
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.copyToClipboard
@@ -136,14 +137,14 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
   if (text == null) LaunchedEffect(tools) { tools.stopFinding() }
   Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-      AppBar(title = name, subtitle = remember(route) { listOfNotNull(route.project, route.path.substringBeforeLast('/', "").ifEmpty { null }).joinToString(" · ") }, onBack = onBack) {
-        if (text != null) IconButton(Glyphs.Search, "Find", onClick = {
+      ToolHeader(title = name, actionCount = if (text == null) 1 else 2, subtitle = remember(route) { listOfNotNull(route.project, route.path.substringBeforeLast('/', "").ifEmpty { null }).joinToString(" · ") }, onBack = onBack) {
+        if (text != null) ToolButton(Glyphs.Search, "Find", onClick = {
           if (tools.isFinding) tools.stopFinding() else {
             raw = true
             tools.isFinding = true
           }
         })
-        IconButton(FileGlyphs.More, "More", onClick = { isMenuOpen = true })
+        ToolButton(FileGlyphs.More, "More", onClick = { isMenuOpen = true })
       }
       if (text != null && delimiter != null) {
         TableModeBar(table) {

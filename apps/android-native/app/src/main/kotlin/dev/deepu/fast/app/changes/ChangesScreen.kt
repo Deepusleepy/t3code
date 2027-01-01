@@ -3,6 +3,16 @@ package dev.deepu.fast.app.changes
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.review.*
+import dev.deepu.fast.app.design.FastPressFeedback as Press
+import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.core.files.SourceColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -31,8 +41,9 @@ fun ChangesScreen(core: T3Core, workspace: Workspace, initialScope: ChangeScope,
     val retry = { refresh += 1 }
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding().imePadding()) {
-      AppBar("Changes", visible.host, onBack) {
-        IconButton(Glyphs.Refresh, "Refresh changes", retry)
+      var progress by remember(scope, refresh) { mutableStateOf<String?>(null) }
+      ToolHeader("Changes", progress ?: visible.host, onBack) {
+        ToolButton(Glyphs.Refresh, "Refresh changes", retry)
       }
       val usable = tools != null && tools.workspace(workspace.thread) == workspace
       key(tools, usable, scope, refresh) {
@@ -41,7 +52,7 @@ fun ChangesScreen(core: T3Core, workspace: Workspace, initialScope: ChangeScope,
         val changes = remember { if (tools != null && usable) Changes(tools, workspace) else null }
         if (trimmed) Notice("Changes were cleared to free memory.", action = "Reload", onAction = retry)
         else if (changes == null || tools == null) Notice((if (tools == null) Problem.Offline else Problem.Stale).words(), action = "Try again", onAction = retry)
-        else ScopeView(changes, scope, { scope = it }, retry) { quote ->
+        else ScopeView(changes, scope, { scope = it }, retry, { progress = it }) { quote ->
           if (tools.workspace(workspace.thread) == workspace && core.addToDraft(workspace.ref, quote)) {
             onQuoted()
             true
@@ -70,7 +81,7 @@ private fun OnMemoryPressure(clear: () -> Unit) {
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun ScopeView(changes: Changes, scope: ChangeScope, select: (ChangeScope) -> Unit, retry: () -> Unit, append: (String) -> Boolean) {
+private fun ScopeView(changes: Changes, scope: ChangeScope, select: (ChangeScope) -> Unit, retry: () -> Unit, progress: (String) -> Unit, append: (String) -> Boolean) {
   var turns by remember { mutableStateOf(emptyList<Turn>()) }
   var chooseTurn by remember { mutableStateOf(false) }
   val result by produceState<Read<Review>?>(null) {
@@ -83,19 +94,24 @@ private fun ScopeView(changes: Changes, scope: ChangeScope, select: (ChangeScope
     value = changes.open(scope, turns)
   }
   val selected = (scope as? ChangeScope.Turn)?.number ?: turns.firstOrNull()?.number
-  FlowRow(Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter), horizontalArrangement = Arrangement.spacedBy(Fast.space.unit),
-    verticalArrangement = Arrangement.spacedBy(Fast.space.unit)) {
-    FastButton(selected?.let { "Turn $it ▾" } ?: "Turn", if (scope is ChangeScope.Turn) ButtonTone.Primary else ButtonTone.Secondary, {
-      if (turns.isEmpty()) select(ChangeScope.Turn()) else chooseTurn = !chooseTurn
-    })
-    FastButton("Uncommitted", if (scope == ChangeScope.Uncommitted) ButtonTone.Primary else ButtonTone.Secondary, { select(ChangeScope.Uncommitted) })
-    FastButton("Branch", if (scope == ChangeScope.Branch) ButtonTone.Primary else ButtonTone.Secondary, { select(ChangeScope.Branch) })
+  val index = when (scope) {
+    is ChangeScope.Turn -> 0
+    ChangeScope.Uncommitted -> 1
+    ChangeScope.Branch -> 2
+  }
+  ToolSegments(listOf(selected?.let { "Turn $it ▾" } ?: "Turn", "Uncommitted", "Branch"), index,
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+    when (it) {
+      0 -> if (turns.isEmpty()) select(ChangeScope.Turn()) else chooseTurn = !chooseTurn
+      1 -> select(ChangeScope.Uncommitted)
+      2 -> select(ChangeScope.Branch)
+    }
   }
   Box(Modifier.fillMaxSize()) {
     when (val read = result) {
       null -> Notice("Loading changes…")
       is Read.Failed -> Notice(read.problem.words(), action = "Try again", onAction = retry)
-      is Read.Ready -> ReviewList(changes, read.value, append)
+      is Read.Ready -> ReviewList(changes, read.value, progress, append)
     }
     if (chooseTurn) {
       Picker("Choose turn", turns.size, { "Turn ${turns[it].number}" }, { chooseTurn = false }) {
@@ -115,14 +131,15 @@ private fun Picker(title: String, count: Int, label: (Int) -> String, close: () 
       IconButton(Glyphs.Close, "Close", close)
     }
     LazyColumn {
-      items(count) { i ->
-        Txt(label(i), Fast.type.footnote, Fast.colors.foreground, Modifier.fillMaxWidth().tap { pick(i) }.heightIn(min = Fast.size.touch).padding(vertical = Fast.space.unit * 3))
+      items(count, key = { it }, contentType = { "choice" }) { i ->
+        Txt(label(i), Fast.type.footnote, Fast.colors.foreground, Modifier.fillMaxWidth().fastClickable(Press.Row) { pick(i) }.heightIn(min = Fast.size.touch).padding(vertical = Fast.space.unit * 3))
       }
     }
   }
 }
 
 internal class Entry(val repo: Repository, val file: ChangeFile) {
+  var colors by mutableStateOf(SourceColors.NONE)
   var offset by mutableFloatStateOf(0f)
   var folded by mutableStateOf(false)
   var viewed by mutableStateOf(false)
@@ -145,13 +162,18 @@ private class PatchCache {
       val oldest = retained.keys.first()
       bytes -= retained.remove(oldest)!!
       oldest.loaded = null
+      oldest.colors = SourceColors.NONE
     }
   }
 }
 
 @Composable
-private fun ReviewList(changes: Changes, review: Review, append: (String) -> Boolean) {
+private fun ReviewList(changes: Changes, review: Review, progress: (String) -> Unit, append: (String) -> Boolean) {
   val entries = remember(review) { review.repositories.flatMap { repo -> repo.files.map { Entry(repo, it) } } }
+  val viewed = entries.count { it.viewed }
+  SideEffect { progress("$viewed of ${entries.size} viewed") }
+  val added = remember(entries) { entries.sumOf { it.file.info.additions } }
+  val removed = remember(entries) { entries.sumOf { it.file.info.deletions } }
   val list = rememberLazyListState()
   val cache = remember { PatchCache() }
   var jumping by remember { mutableStateOf(false) }
@@ -165,20 +187,22 @@ private fun ReviewList(changes: Changes, review: Review, append: (String) -> Boo
   }
   Box(Modifier.fillMaxSize()) {
     Column {
-      Row(Modifier.fillMaxWidth().padding(horizontal = theme.space.gutter), verticalAlignment = Alignment.CenterVertically) {
-        Txt(if (entries.size == 1) "1 file" else "${entries.size} files", theme.type.labelMedium, theme.colors.foregroundMuted, Modifier.weight(1f))
+      Row(Modifier.fillMaxWidth().padding(horizontal = theme.space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Txt(if (entries.size == 1) "1 file" else "${entries.size} files", theme.type.labelMedium, theme.colors.foregroundMuted)
+        ChangeCounts(added, removed)
+        Spacer(Modifier.weight(1f))
         Action("Jump to file") { jumping = true }
       }
       if (review.truncated) TopNote("Some changes are missing from this comparison.")
       LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
         entries.forEachIndexed { index, entry ->
-          stickyHeader(key = "header$index") { FileHeader(entry) }
+          stickyHeader(key = "header$index", contentType = "file") { FileHeader(entry) }
           if (entry.folded) return@forEachIndexed
           val patch = entry.patch
           val error = entry.loaded as? Read.Failed
           when {
-            error != null -> item("error$index") { Notice(error.problem.words(), action = "Try again") { entry.loaded = null } }
-            patch == null -> item("load$index") {
+            error != null -> item("error$index", "error") { Notice(error.problem.words(), action = "Try again") { entry.loaded = null } }
+            patch == null -> item("load$index", "load") {
               TopNote("Loading patch…")
               LaunchedEffect(entry) {
                 snapshotFlow { list.layoutInfo.visibleItemsInfo.any { it.key == "load$index" } }.collectLatest { visible ->
@@ -186,9 +210,9 @@ private fun ReviewList(changes: Changes, review: Review, append: (String) -> Boo
                 }
               }
             }
-            patch.omission != null -> item("omitted$index") { TopNote(checkNotNull(patch.omission).words()) }
+            patch.omission != null -> item("omitted$index", "omitted") { TopNote(checkNotNull(patch.omission).words()) }
             else -> patch.hunks.forEachIndexed { h, hunk ->
-              item("$index/$h") { TopNote(hunk.header) }
+              item("$index/$h", "hunk") { HunkHeader(hunk.header) }
               items(hunk.lines.size, key = { "$index/$h/$it" }, contentType = { "line" }) { row ->
                 CodeLine(painter, entry, patch, hunk, hunk.lines[row], selection) { side, number ->
                   selection = selection.tapped(entry, patch, hunk, side, number)
@@ -211,22 +235,44 @@ private fun ReviewList(changes: Changes, review: Review, append: (String) -> Boo
 }
 
 @Composable
-private fun FileHeader(entry: Entry) {
-  val theme = Fast.theme
+internal fun HunkHeader(text: String) {
+  Txt(text, Fast.type.captionMono.copy(letterSpacing = 0.sp), Fast.colors.foregroundMuted,
+    Modifier.fillMaxWidth().background(Fast.colors.groupedCard).padding(horizontal = 16.dp, vertical = 8.dp))
+}
+
+@Composable
+internal fun FileHeader(entry: Entry) {
+  val colors = Fast.colors
   val info = entry.file.info
-  Row(Modifier.fillMaxWidth().background(theme.colors.groupedCard).padding(horizontal = theme.space.unit * 2), verticalAlignment = Alignment.CenterVertically) {
-    IconButton(if (entry.folded) Glyphs.ChevronRight else Glyphs.ChevronDown, if (entry.folded) "Expand file" else "Fold file", { entry.folded = !entry.folded })
-    Column(Modifier.weight(1f).tap { entry.folded = !entry.folded }.padding(vertical = theme.space.unit * 2)) {
-      Txt(entry.file.label(), theme.type.footnoteMedium, theme.colors.foreground, maxLines = 3)
-      Txt("${entry.repo.name} · +${info.additions} −${info.deletions}", theme.type.labelTnum, theme.colors.foregroundMuted, maxLines = 2)
+  val patch = entry.patch
+  if (patch != null && !entry.folded) LaunchedEffect(patch) {
+    if (entry.colors.coveredTo < patch.source.text.length) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+      SourceColors.scan(info.path, patch.source.text) { entry.colors = it }
     }
-    Action(if (entry.viewed) "✓ Viewed" else "Viewed") { entry.viewed = !entry.viewed }
+  }
+  Row(Modifier.fillMaxWidth().background(colors.screen).heightIn(min = 58.dp).padding(horizontal = 8.dp),
+    verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.weight(1f).clip(Fast.radius.cardShape).fastClickable(Press.Row) { entry.folded = !entry.folded }
+      .heightIn(min = 48.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+      Icon(if (entry.folded) Glyphs.ChevronRight else Glyphs.ChevronDown, colors.foreground, 21.dp,
+        Modifier.semantics { contentDescription = if (entry.folded) "Expand file" else "Fold file" })
+      Column(Modifier.weight(1f)) {
+        Txt(if (info.previousPath == null) entry.file.label().substringAfterLast('/') else entry.file.label(),
+          Fast.type.footnoteMedium.copy(fontSize = 15.sp), colors.foreground, maxLines = 2)
+        Txt(info.path.substringBeforeLast('/', entry.repo.name), Fast.type.label, colors.foregroundMuted, maxLines = 1)
+      }
+      ChangeCounts(info.additions, info.deletions)
+    }
+    Box(Modifier.size(44.dp).clip(CircleShape).semantics { contentDescription = "Viewed"; selected = entry.viewed }
+      .fastClickable(Press.Circle) { entry.viewed = !entry.viewed }, contentAlignment = Alignment.Center) {
+      Icon(if (entry.viewed) Glyphs.CheckCircle else Glyphs.Circle, if (entry.viewed) colors.statusDone else colors.iconMuted, 23.dp)
+    }
   }
 }
 
 @Composable
 internal fun Action(text: String, enabled: Boolean = true, press: () -> Unit) {
-  Box(Modifier.tap(enabled, press).heightIn(min = Fast.size.touch).padding(horizontal = Fast.space.unit * 2), contentAlignment = Alignment.Center) {
+  Box(Modifier.clip(CircleShape).fastClickable(Press.Row, enabled, press).heightIn(min = Fast.size.touch).padding(horizontal = Fast.space.unit * 2), contentAlignment = Alignment.Center) {
     Txt(text, Fast.type.footnoteMedium, if (enabled) Fast.colors.primaryText else Fast.colors.foregroundMuted, maxLines = 1)
   }
 }

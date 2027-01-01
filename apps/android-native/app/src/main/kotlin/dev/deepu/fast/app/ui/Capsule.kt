@@ -81,8 +81,14 @@ fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boo
       horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
     ) {
       Dot(if (waitsForUser) colors.statusAmber else colors.statusSky, theme.space.unit * 2)
-      Lead(stop, waitsForUser)
-      val what = Words.running(shown)
+      val what = remember(shown) {
+        val agents = shown.count { it.kind == RunningKind.Subagent }
+        val job = shown.singleOrNull { it.kind != RunningKind.Subagent }
+        if (agents > 0 && !job?.label.isNullOrBlank()) {
+          "${job?.label} · ${Words.runningKind(RunningKind.Subagent, agents)}"
+        } else Words.running(shown)
+      }
+      if (!waitsForUser || what == null || stop?.isUnderWay == true) Lead(stop, waitsForUser)
       if (what != null) {
         Txt(what, theme.type.label, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
         Icon(Glyphs.ChevronUp, colors.iconMuted, theme.size.iconSmall)

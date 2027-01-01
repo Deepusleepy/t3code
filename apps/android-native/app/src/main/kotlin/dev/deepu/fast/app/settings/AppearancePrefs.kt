@@ -46,5 +46,7 @@ internal class AppearancePrefs(context: Context, scope: CoroutineScope, firstFra
       putBoolean("quickCompose", it.labs.quickComposeEnabled)
     },
   ) {
+  val personalization by lazy { PersonalizationPrefs(context, scope, firstFrame) }
+
   fun updateLabs(change: (FastLabsState) -> FastLabsState) = update { it.copy(labs = change(it.labs)) }
 }

@@ -44,7 +44,7 @@ fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
     }
   }
   val state = remember(store) { ReviewState(ReviewPeer.Workflows) }
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding()) {
+  ReviewSurface(ReviewPeer.Workflows, Modifier.navigationBarsPadding()) {
     WorkflowList(store, state, standalone = true, onBack)
   }
 }
@@ -76,6 +76,7 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
   val pages by store.state.collectAsState()
   val selected by store.selected.collectAsState()
   val list = state.current
+  if (standalone && back != null) BackHandler(enabled = selected == null && !list.searching, onBack = back)
   val tab = state.status ?: when {
     pages.values.any { it.data?.needsInput?.isNotEmpty() == true } -> RunFilter.NeedsInput
     pages.values.any { it.data?.runs?.any { run -> run.active } == true } -> RunFilter.Running
@@ -97,16 +98,16 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
   if (view != null && page != null) {
     key(view.owner, view.id) { RunTimeline(store, page, view) }
   } else {
-    ReviewHeader(state, store::refresh, !standalone, back)
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    ReviewPage(state, store::refresh, switch = !standalone, filters = {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp).height(44.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
       Box(Modifier.weight(1f)) {
-        Segments(runLabels, tab.ordinal) { list.update { state.status = RunFilter.entries[it] } }
+        ToolSegments(runLabels, tab.ordinal, Modifier.fillMaxWidth()) { list.update { state.status = RunFilter.entries[it] } }
       }
       var expanded by remember { mutableStateOf(false) }
       Box {
         val count = listOfNotNull(kind, list.computer).size
         val label = if (count == 0) "Filter workflows" else "Filter workflows, $count active"
-        IconButton(Glyphs.Filters, label, { expanded = true })
+        ToolButton(Glyphs.Filters, label, { expanded = true })
         if (count > 0) Txt(count.toString(), Fast.type.labelMedium, Fast.colors.primaryText, Modifier.align(Alignment.TopEnd))
         FastMenu(expanded, { expanded = false }) {
           if (count > 0) FastMenuItem("Reset filters") {
@@ -131,34 +132,34 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
         }
       }
     }
+    }) {
     val loading = pages.isEmpty() || pages.values.any { it.loading }
     val scroll = if (rows.isEmpty() && loading) rememberLazyListState() else list.scroll
-    LazyColumn(state = scroll, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val grouped = remember(rows) { rows.groupBy { it.owner } }
+    LazyColumn(state = scroll, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
       hostStatus(scoped.values, rows.isEmpty(), if (list.query.isNotBlank() || kind != null) "No matching runs." else when (tab) {
         RunFilter.NeedsInput -> "No runs need your input."
         RunFilter.Running -> "Nothing is running."
         RunFilter.All -> "No workflow runs yet."
       })
-      items(rows, key = { it.owner.gen.toString() + "/" + it.owner.env.value.length + "/" + it.owner.env.value + it.run.id },
-        contentType = { "run" }) { row ->
-        val host = pages.getValue(row.owner).host
-        val run = row.run
-        GroupedCard {
-          Column(Modifier.fillMaxWidth().tap { store.select(row.owner, run.id) }.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Txt(host.label + " · " + run.workflow, Fast.type.label, Fast.colors.foregroundMuted, Modifier.weight(1f), 1)
-              Dot(if (row.needsInput || run.active) Fast.colors.primaryText else Fast.colors.foregroundMuted, 7.dp)
-              Txt(if (row.needsInput && run.status != "paused") "Needs input" else run.status.replaceFirstChar { it.uppercase() },
-                Fast.type.labelMedium, Fast.colors.foreground)
-            }
-            Txt(run.title.ifBlank { run.workflow }, Fast.type.bodyBold, Fast.colors.foreground, maxLines = 2)
-            (run.detail ?: run.subject ?: run.progress)?.let {
-              Txt(workflowSummary(it), Fast.type.footnote, Fast.colors.foregroundMuted, maxLines = 2)
+      grouped.forEach { (owner, group) ->
+        val host = scoped[owner] ?: return@forEach
+        item("heading/$owner", "heading") {
+          Txt(host.host.label, Fast.type.section, Fast.colors.foregroundMuted, Modifier.padding(start = 10.dp, top = 16.dp, bottom = 6.dp))
+        }
+        itemsIndexed(group, key = { _, row -> "run/$owner/${row.run.id}" }, contentType = { _, _ -> "run" }) { index, row ->
+          val run = row.run
+          val question = host.data?.questions?.firstOrNull { it.runId == run.id }
+          val time = remember(run.updatedAt) { runCatching { ageLabel(java.time.Instant.parse(run.updatedAt).toEpochMilli()) }.getOrNull() }
+          Box(Modifier.groupRow(index == 0, index == group.lastIndex, 0.dp)) {
+            WorkflowRow(run.workflow, if (row.needsInput && run.status != "paused") "Needs you" else run.status.replaceFirstChar { it.uppercase() },
+              run.title.ifBlank { run.workflow }, (question?.title ?: run.detail ?: run.progress)?.let(::workflowSummary), time, run.subject) {
+              store.select(owner, run.id)
             }
           }
         }
       }
+    }
     }
   }
 }
@@ -174,8 +175,8 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
   var answering by remember { mutableStateOf<Question?>(null) }
   var cancelling by remember { mutableStateOf(false) }
   val transcript by store.transcript.collectAsState()
-  AppBar(run?.workflow ?: "Workflow", page.host.label, store::dismiss) {
-    IconButton(Glyphs.Refresh, "Refresh", store::refresh)
+  ToolHeader(run?.workflow ?: "Workflow", page.host.label, store::dismiss) {
+    ToolButton(Glyphs.Refresh, "Refresh", store::refresh)
   }
   LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
     item("header", "header") {

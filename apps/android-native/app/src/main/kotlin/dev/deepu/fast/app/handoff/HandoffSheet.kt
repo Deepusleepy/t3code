@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.handoff
 
+import dev.deepu.fast.app.projects.*
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -70,15 +73,10 @@ internal fun HandoffSheet(
   FastSheet(true, { if (foldersOpen) foldersOpen = false else onDismiss() }) {
     val colors = Fast.colors
     val type = Fast.type
-    Row(
-      Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Txt(if (foldersOpen) "Choose a folder" else "Move thread", type.headlineBold, colors.foreground, Modifier.weight(1f).semantics { heading() })
-      if (state is HandoffState.Choosing && !foldersOpen) IconButton(Glyphs.Refresh, "Refresh computers", refresh)
-      IconButton(Glyphs.Close, if (foldersOpen) "Close folders" else "Close move sheet", {
-        if (foldersOpen) foldersOpen = false else onDismiss()
-      })
+    PageHeader(if (foldersOpen) "Choose a folder" else "Move thread", {
+      if (foldersOpen) foldersOpen = false else onDismiss()
+    }) {
+      if (state is HandoffState.Choosing && !foldersOpen) ToolbarButton(Glyphs.Refresh, "Refresh computers", refresh)
     }
     if (state is HandoffState.Choosing) {
       Picker(state, foldersOpen, { foldersOpen = it }, move)
@@ -168,9 +166,9 @@ private fun Picker(
     }
     Txt("Your conversation and code move together, including uncommitted changes. This copy becomes read-only.",
       type.footnote, colors.foregroundMuted)
-    GroupedCard(Modifier.selectableGroup(), header = "Destination computer") {
+    SectionCard(Modifier.selectableGroup(), header = "Destination computer") {
       targets.forEachIndexed { index, host ->
-        if (index > 0) GroupedDivider()
+        if (index > 0) SectionDivider()
         Choice(host.label, host.unavailable, host == chosen, enabled = host.unavailable == null) { target = host }
       }
     }
@@ -179,9 +177,9 @@ private fun Picker(
       Action("Move thread", { move(chosen.environmentId, null) })
     } else if (chosen != null) {
       chosen.reason?.let { Txt(it, type.footnote, colors.foregroundMuted) }
-      GroupedCard(header = if (selected != null && selected.id == chosen.suggested) "Matched folder" else "Destination folder") {
+      SectionCard(header = if (selected != null && selected.id == chosen.suggested) "Matched folder" else "Destination folder") {
         Row(
-          Modifier.fillMaxWidth().heightIn(min = 56.dp).tap { showFolders(true) }
+          Modifier.fillMaxWidth().heightIn(min = 56.dp).fastClickable(FastPressFeedback.Row) { showFolders(true) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -212,7 +210,7 @@ private fun Choice(
   val colors = Fast.colors
   Row(
     Modifier.fillMaxWidth().heightIn(min = 56.dp)
-      .selectable(selected, interactionSource = null, indication = FastPress, enabled = enabled, role = Role.RadioButton, onClick = choose)
+      .selectable(selected, interactionSource = null, indication = FastPressFeedback.Row, enabled = enabled, role = Role.RadioButton, onClick = choose)
       .padding(horizontal = 16.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -228,5 +226,5 @@ private fun Choice(
 
 @Composable
 private fun Action(label: String, click: () -> Unit, tone: ButtonTone = ButtonTone.Primary) {
-  FastButton(label, tone, click, Modifier.fillMaxWidth().heightIn(min = 48.dp))
+  PillButton(label, tone, click, Modifier.fillMaxWidth().heightIn(min = 48.dp))
 }

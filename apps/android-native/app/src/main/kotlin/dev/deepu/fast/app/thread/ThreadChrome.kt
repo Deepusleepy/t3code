@@ -9,6 +9,8 @@ import androidx.compose.ui.unit.Dp
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.rememberGlassBackdrop
 import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.picker.PickerLayer
+import dev.deepu.fast.app.picker.LocalPickerLayer
 
 @Composable
 internal fun ThreadChrome(
@@ -22,8 +24,9 @@ internal fun ThreadChrome(
   val backdrop = rememberGlassBackdrop()
   val headerContent: @Composable () -> Unit = remember(top) { { Column(content = top) } }
   val dockContent: @Composable () -> Unit = remember(bottom) { { Box(content = bottom) } }
-  CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-    Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+  val picker = remember { PickerLayer() }
+  CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalPickerLayer provides picker) {
+    Box(Modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
       SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
         val loose = constraints.copy(minHeight = 0)
         val header = subcompose("header", headerContent).single().measure(loose)
@@ -43,6 +46,7 @@ internal fun ThreadChrome(
         }
       }
       dialogs()
+      picker.overlay?.invoke()
     }
   }
 }

@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.schedules
 
+import dev.deepu.fast.app.review.ToolHeader
+import dev.deepu.fast.app.review.ToolButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -75,9 +77,9 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
   }
   val writable = pages.values.filter { it.writable }
   Column(modifier.fillMaxSize().background(Fast.colors.screen)) {
-    AppBar("Scheduled tasks", null, onBack) {
-      IconButton(Glyphs.Refresh, "Refresh", store::refresh)
-      IconButton(Glyphs.Plus, "New task", { writable.firstOrNull()?.let { editor = Editor(it.host.owner) } }, enabled = writable.isNotEmpty())
+    ToolHeader("Scheduled tasks", null, onBack, actionCount = 2) {
+      ToolButton(Glyphs.Refresh, "Refresh", store::refresh)
+      ToolButton(Glyphs.Plus, "New task", { writable.firstOrNull()?.let { editor = Editor(it.host.owner) } }, enabled = writable.isNotEmpty())
     }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       hostStatus(pages.values, rows.isEmpty(), "No scheduled tasks yet.")

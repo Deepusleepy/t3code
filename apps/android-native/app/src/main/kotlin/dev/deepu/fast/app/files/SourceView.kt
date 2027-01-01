@@ -348,7 +348,7 @@ internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntR
       }
   ) {
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = bottom)) {
-      items(layout.pages, contentType = { 0 }) { page -> SourcePage(layout, page, pointed) }
+      items(layout.pages, key = { it }, contentType = { 0 }) { page -> SourcePage(layout, page, pointed) }
     }
   }
 }

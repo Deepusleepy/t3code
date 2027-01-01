@@ -8,6 +8,9 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.PanelShape
+import dev.deepu.fast.app.glass.glassSurface
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,8 +73,7 @@ fun PromptSuggestionStrip(
   if (!draftEmpty || hasAttachments || suggestion == null || suggestion.text.isBlank()) return
   val dismiss by rememberUpdatedState(onDismiss)
   Row(
-    modifier.fillMaxWidth().clip(Fast.radius.fieldShape).background(Fast.colors.secondary)
-      .border(1.dp, Fast.colors.border, Fast.radius.fieldShape)
+    modifier.fillMaxWidth().padding(bottom = 8.dp).glassSurface(GlassStyle.Panel, 24.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
       .pointerInput(suggestion.runId) {
         var distance = 0f
         detectHorizontalDragGestures(

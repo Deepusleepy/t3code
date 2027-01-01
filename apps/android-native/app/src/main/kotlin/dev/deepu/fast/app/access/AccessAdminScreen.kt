@@ -1,14 +1,12 @@
 package dev.deepu.fast.app.access
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -24,14 +22,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.AppBar
-import dev.deepu.fast.app.ui.GroupedCard
-import dev.deepu.fast.app.ui.GroupedDivider
-import dev.deepu.fast.app.ui.GroupedRow
-import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.access.AccessAdminStore
@@ -57,10 +51,9 @@ fun AccessAdminScreen(
     onDispose { store.exit() }
   }
   BackHandler(onBack = onBack)
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    AppBar("Sharing & access", null, onBack) {
-      IconButton(Glyphs.Refresh, "Refresh", { store.refresh() })
-    }
+  SettingsPage("Sharing & access", onBack, actions = {
+      ToolbarButton(Glyphs.Refresh, "Refresh", { store.refresh() })
+  }) {
     LazyColumn(
       Modifier.fillMaxSize().navigationBarsPadding(),
       contentPadding = PaddingValues(16.dp),
@@ -78,11 +71,11 @@ fun AccessAdminScreen(
             if (grant == null) {
               if (machine.error == null) Note("Checking permissions…")
             } else {
-              GroupedCard(
+              SectionCard(
                 header = "Your effective permissions",
                 footer = if (grant.canManage) null else "This client can’t manage access on this machine.",
               ) {
-                GroupedRow(
+                SectionRow(
                   if (grant.canManage) "Manage access" else "Limited access",
                   subtitle = "${grant.effective.size} permissions granted",
                   leading = { Icon(Glyphs.Shield, Fast.colors.primaryText, 22.dp) },
@@ -94,17 +87,17 @@ fun AccessAdminScreen(
         }
         if (grant == null) return@forEach
         if (grant.canInspect) item("clients:${id.value}", contentType = "clients") {
-          GroupedCard(header = "Paired clients") {
-            if (machine.clients.isEmpty()) GroupedRow(if (machine.inspecting) "Checking clients…" else "No paired clients")
+          SectionCard(header = "Paired clients") {
+            if (machine.clients.isEmpty()) SectionRow(if (machine.inspecting) "Checking clients…" else "No paired clients")
             machine.clients.forEachIndexed { index, client ->
               key(client.id) {
-                if (index != 0) GroupedDivider()
+                if (index != 0) SectionDivider()
                 val status = when {
                   machine.isCurrent(client) -> "This device"
                   client.connected -> "Connected"
                   else -> "Offline"
                 }
-                GroupedRow(
+                SectionRow(
                   client.name, subtitle = listOfNotNull(status, client.os, client.browser).distinct().joinToString(" · "),
                   leading = { Icon(Glyphs.Person, Fast.colors.foregroundMuted, 22.dp) },
                   onClick = { select(Detail.Client, client.id) },
@@ -114,17 +107,17 @@ fun AccessAdminScreen(
           }
         }
         if (grant.canInspect || grant.canManage) item("links:${id.value}", contentType = "links") {
-          GroupedCard(header = "Pending pairing links") {
-            if (grant.canManage) GroupedRow(
+          SectionCard(header = "Pending pairing links") {
+            if (grant.canManage) SectionRow(
               "Create pairing link", subtitle = "Single use",
               leading = { Icon(Glyphs.Plus, Fast.colors.primaryText, 22.dp) },
               onClick = { select(Detail.Mint) },
             )
-            if (!grant.canManage && machine.links.isEmpty()) GroupedRow(if (machine.inspecting) "Checking links…" else "No pending links")
+            if (!grant.canManage && machine.links.isEmpty()) SectionRow(if (machine.inspecting) "Checking links…" else "No pending links")
             machine.links.forEachIndexed { index, link ->
               key(link.id) {
-                if (grant.canManage || index != 0) GroupedDivider()
-                GroupedRow(
+                if (grant.canManage || index != 0) SectionDivider()
+                SectionRow(
                   link.label ?: "Link · ${link.id.takeLast(6)}", subtitle = expiry(link.expiresAt),
                   leading = { Icon(Glyphs.Link, Fast.colors.foregroundMuted, 22.dp) },
                   onClick = { select(Detail.Link, link.id) },
@@ -134,16 +127,16 @@ fun AccessAdminScreen(
           }
         }
         if (Permission.Read in grant.effective) item("shares:${id.value}", contentType = "shares") {
-          GroupedCard(header = "Shared conversations") {
-            if (machine.shares.isNullOrEmpty()) GroupedRow(when {
+          SectionCard(header = "Shared conversations") {
+            if (machine.shares.isNullOrEmpty()) SectionRow(when {
               machine.shares != null -> "No shared conversations"
               machine.error != null -> "Shared conversations unavailable"
               else -> "Checking conversations…"
             })
             machine.shares.orEmpty().forEachIndexed { index, share ->
               key(share.shareId) {
-                if (index != 0) GroupedDivider()
-                GroupedRow(
+                if (index != 0) SectionDivider()
+                SectionRow(
                   share.title.ifBlank { "Untitled conversation" },
                   subtitle = listOfNotNull(share.guestName ?: "Waiting for guest", share.expiresAt?.let { expiry(it) }).joinToString(" · "),
                   leading = { Icon(Glyphs.Message, Fast.colors.foregroundMuted, 22.dp) },
@@ -154,8 +147,8 @@ fun AccessAdminScreen(
           }
         }
         if (machine.registered && grant.canManage) item("account:${id.value}", contentType = "account") {
-          GroupedCard(header = "T3 Connect") {
-            GroupedRow("Server registration", onClick = { selection = Selection(id, Detail.Registration, registration = machine.registration) })
+          SectionCard(header = "T3 Connect") {
+            SectionRow("Server registration", onClick = { selection = Selection(id, Detail.Registration, registration = machine.registration) })
           }
         }
       }
@@ -236,10 +229,10 @@ private fun Details(machine: MachineAccess, target: Selection, store: AccessAdmi
 @Composable
 private fun Permissions(scopes: Set<Permission>) {
   if (scopes.isEmpty()) Note("No permissions granted.")
-  else GroupedCard(header = "Granted permissions", modifier = Modifier.fillMaxWidth()) {
+  else SectionCard(header = "Granted permissions", modifier = Modifier.fillMaxWidth()) {
     scopes.forEachIndexed { index, permission ->
-      if (index > 0) GroupedDivider()
-      GroupedRow(permission.title, subtitle = permission.wire)
+      if (index > 0) SectionDivider()
+      SectionRow(permission.title, subtitle = permission.wire)
     }
   }
 }

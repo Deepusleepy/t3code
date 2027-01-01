@@ -1,5 +1,13 @@
 package dev.deepu.fast.app.thread
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import dev.deepu.fast.app.design.FastMotion
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.app.ui.Format
+import dev.deepu.fast.app.ui.LocalTicker
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.core.attach.HeldImages
@@ -214,6 +222,13 @@ fun ThreadScreen(
   var reading by remember(handle) { mutableStateOf<Reading?>(null) }
   var menu by remember(handle) { mutableStateOf<MenuStep?>(null) }
   var details by rememberSaveable(route.id) { mutableStateOf(false) }
+  val panel = remember(route.id) { Animatable(if (details) 1f else 0f) }
+  val mounted by remember(panel) { derivedStateOf { panel.value > 0f } }
+  LaunchedEffect(details) {
+    val target = if (details) 1f else 0f
+    val remaining = kotlin.math.abs(target - panel.value)
+    if (remaining > 0f) panel.animateTo(target, FastMotion.spec(FastMotion.menu(details, remaining), exiting = !details))
+  }
   val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
   val focusManager = LocalFocusManager.current
   var fork by remember(handle) { mutableStateOf<Pair<ForkPoint.Reply, String>?>(null) }
@@ -230,8 +245,9 @@ fun ThreadScreen(
   val onSide: (() -> Unit)? = if (model.header.canStartSideChat(live != null, supported)) ({ tool = ThreadTool.Side }) else null
   val speaker = reader(core, route.ref, model.confirmedSession)
   val actions =
-    remember(handle, speaker, live) {
+    remember(handle, speaker, live, supported, onSide != null) {
       TranscriptActions(
+        onSide = onSide,
         onToggle = expanded::toggle,
         onToggleFold = foldToggled::toggle,
         onLoadOlder = handle::loadOlder,
@@ -290,8 +306,18 @@ fun ThreadScreen(
     ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
       ThreadChrome(
         top = {
-          ThreadHeaderBar(model.header, model.status, model.rows.isNotEmpty(), onBack,
-            onDetails = { focusManager.clearFocus(); details = true },
+          val header = model.header
+          val request = model.requests.firstOrNull { it.answerable }
+          val subtitle = statusWords(model.status, model.rows.isNotEmpty()) ?: when {
+            header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header.forDisplay(), null)
+            header.family.parent != null -> header.family.parent?.let(Words::parentOf)
+            request is ApprovalCard -> "Approval needed"
+            request is QuestionCard && request.prompts.any { it.requirement == dev.deepu.fast.core.present.Requirement.Required } -> "Question"
+            model.stop != null -> model.stop?.startedAtEpochMs?.let { "Working · " + Format.elapsed(it, LocalTicker.current.now.value) } ?: "Working"
+            else -> null
+          }
+          ThreadHeaderBar(header.title, subtitle, { panel.value }, details, onBack,
+            onDetails = { focusManager.clearFocus(); details = !details },
             onActions = { menu = MenuStep.Choose },
           )
           ConversationBar(core, route.ref, model, live, onSide, tool, { tool = it }, onOpenThread, onSideChat)
@@ -324,7 +350,7 @@ fun ThreadScreen(
         },
         content = { top, bottom ->
           val insets = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues()
-          val edge = Modifier.scrollEdgeMask(top, bottom + 6.dp, insets.calculateBottomPadding() + theme.space.composerBandBottom)
+          val edge = Modifier.scrollEdgeMask(top, insets.calculateBottomPadding() + 8.dp, insets.calculateBottomPadding())
           Backdrop(LocalGlassBackdrop.current, modifier = edge) {
             if (model.rows.isEmpty()) ThreadEmpty(model.status, model.header.isLoaded, Modifier.align(Alignment.Center).padding(top = top, bottom = bottom))
             val visible = location?.frozen ?: model
@@ -389,11 +415,11 @@ fun ThreadScreen(
           }
           else -> Unit
         }
-        if (details || menu != null) {
+        if (details || mounted || menu != null) {
           ThreadTools(
-            core, route.ref, model, menu,
+            core, route.ref, model, menu, { panel.value },
+            sideChats = { ConversationLinks(core, route.ref, model.header, onSide, onOpenThread) },
             onFiles = {
-              details = false
               val header = model.header
               if (header.projectRoot != null || header.worktreePath != null || header.workspace != ThreadWorkspace.Checkout) {
                 files.browse()
@@ -408,11 +434,11 @@ fun ThreadScreen(
                 else files.browse()
               }
             },
-            onTerminal = { workspace -> details = false; onPush { id -> Route.Terminal(id, workspace, model.header.worktreePath) } },
-            onChanges = { workspace -> details = false; onPush { id -> Route.Changes(id, workspace) } },
-            onTool = { details = false; menu = null; tool = it },
+            onTerminal = { workspace -> onPush { id -> Route.Terminal(id, workspace, model.header.worktreePath) } },
+            onChanges = { workspace -> onPush { id -> Route.Changes(id, workspace) } },
+            onTool = { menu = null; tool = it },
             onAgents = { showsRunning = true },
-            onHost = { details = false; menu = null; onPush { Route.Host(it, env) } },
+            onHost = { menu = null; onPush { Route.Host(it, env) } },
             onModel = { control.open = true },
             onUsage = usage,
             onMenu = { details = false; menu = it },
@@ -439,6 +465,8 @@ private fun ThreadTools(
   ref: ThreadRef,
   model: ThreadModel,
   menu: MenuStep?,
+  progress: () -> Float,
+  sideChats: @Composable () -> Unit,
   onFiles: () -> Unit,
   onTerminal: (Workspace) -> Unit,
   onChanges: (Workspace) -> Unit,
@@ -461,6 +489,7 @@ private fun ThreadTools(
   }
   if (menu == null) {
     ThreadDetailsPanel(core, ref, model, onFiles, onChanges, onClose, onTerminal,
+      progress = progress, sideChats = sideChats,
       onGroup = { onTool(ThreadTool.Group) },
       onHandoff = { onTool(ThreadTool.Handoff) },
       onShare = { onTool(ThreadTool.Share) },
@@ -472,10 +501,10 @@ private fun ThreadTools(
         val wake = choices.lead == ThreadCommand.Wake
         val confirm = choices.leadStakes.isNotEmpty()
         Row(Modifier.fillMaxWidth()) {
-          FooterCell(if (wake) "Wake" else "Snooze…", wake || choices.snooze && choices.snoozeBlock == null) {
+          FooterCell(if (wake) "Unsnooze" else "Snooze…", wake || choices.snooze && choices.snoozeBlock == null) {
             if (wake) perform(ThreadCommand.Wake) else onMenu(MenuStep.Snooze)
           }
-          FooterCell(if (wake) "Settle" else leadLabel(choices.lead) + if (confirm) "…" else "", !wake && choices.leadBlock == null) {
+          FooterCell(if (choices.lead == ThreadCommand.Unsettle) "Reopen" else "Settle" + if (confirm) "…" else "", !wake && choices.leadBlock == null) {
             if (confirm) onMenu(MenuStep.ConfirmLead) else perform(choices.lead)
           }
           FooterCell(if (choices.pin == ThreadCommand.Pin) "Pin" else "Unpin") { perform(choices.pin) }
@@ -505,8 +534,22 @@ private fun ThreadTools(
 
 @Composable
 internal fun RowScope.FooterCell(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-  Pressable(onClick, Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(18.dp)), enabled) {
-    Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground, maxLines = 1)
+  val icon = when (label) {
+    "Pin", "Unpin" -> Glyphs.Pin
+    "Unsnooze", "Snooze", "Snooze…" -> Glyphs.Clock
+    "Reopen" -> Glyphs.ArrowBackUp
+    else -> Glyphs.Check
+  }
+  val tint = when {
+    !enabled -> Fast.colors.foregroundTertiary
+    label == "Unpin" -> Fast.colors.primaryText
+    else -> Fast.colors.foreground
+  }
+  Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(PanelShape(19.dp))
+    .fastClickable(FastPressFeedback.Split, enabled, onClick),
+    Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+    Icon(icon, tint, 17.dp)
+    Txt(label, Fast.type.meta, tint, maxLines = 1)
   }
 }
 
@@ -561,56 +604,6 @@ private fun ThreadEmpty(status: ThreadStatus, isLoaded: Boolean, modifier: Modif
       else EmptyState("Messages not cached", "Reconnect this environment to load the conversation.", modifier)
     ThreadStatus.Deleted, ThreadStatus.Forbidden, ThreadStatus.Failed, ThreadStatus.Unpaired ->
       EmptyState(Words.status(status).orEmpty(), "Go back to the thread list.", modifier)
-  }
-}
-
-@Composable
-private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasContent: Boolean, onBack: () -> Unit, onDetails: () -> Unit, onActions: () -> Unit) {
-  val theme = Fast.theme
-  val unit = theme.space.unit
-  val statusLabel = statusWords(status, hasContent)
-  val subtitle = remember(header, statusLabel) {
-    statusLabel ?: when {
-      header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header.forDisplay(), null)
-      header.family.parent != null -> header.family.parent?.let(Words::parentOf)
-      else -> listOfNotNull(header.project, header.forDisplay().branch).joinToString(" · ")
-    }
-  }
-  GlassBlurBand(GlassStyle.Control) { band ->
-    Row(
-      Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(top = appBarTop()).heightIn(min = 56.dp).then(band),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      IconButton(Glyphs.ArrowLeft, "Back", onBack, Modifier.glassSurface(GlassStyle.Control, 50.dp))
-      Pressable(
-        onDetails,
-        Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).widthIn(min = 48.dp).heightIn(min = theme.size.touch).glassSurface(GlassStyle.Control, 50.dp),
-        label = "Open thread details for ${header.title}",
-      ) {
-        Column(Modifier.padding(horizontal = unit * 2), horizontalAlignment = Alignment.CenterHorizontally) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(unit)) {
-            Txt(header.title, theme.type.bodyMedium, theme.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
-            Icon(Glyphs.ChevronDown, theme.colors.icon, theme.size.iconSmall)
-          }
-          if (!subtitle.isNullOrBlank()) {
-            val color = when {
-              !theme.colors.isDark && LocalGlass.current.tier.capturesBackdrop && statusLabel == null -> theme.colors.glassMuted
-              statusLabel == null || status == ThreadStatus.Offline || status == ThreadStatus.Paused -> theme.colors.foregroundMuted
-              status in CATCHING_UP -> theme.colors.primaryText
-              else -> theme.colors.dangerForeground
-            }
-            if (header.workspace == ThreadWorkspace.WorktreeMissing && statusLabel == null) {
-              var expanded by remember { mutableStateOf(false) }
-              if (expanded) BackHandler { expanded = false }
-              Txt(if (expanded) Words.placeInFull(header.forDisplay(), null) else subtitle, theme.type.label, color,
-                Modifier.tap { expanded = !expanded }, maxLines = if (expanded) 5 else 1)
-            } else Txt(subtitle, theme.type.label, color, maxLines = 1)
-          }
-        }
-      }
-      IconButton(Glyphs.Dots, "Thread actions", onActions, Modifier.glassSurface(GlassStyle.Control, 50.dp))
-    }
   }
 }
 
@@ -710,7 +703,7 @@ private fun BottomPanels(
       val listsMax = if (hasCard && !split) maxPanel * theme.size.panelListsMaxShare else maxPanel
       val lists: @Composable () -> Unit = {
         if (hasLists) {
-          Column(Modifier.heightIn(max = listsMax).glassSurface(GlassStyle.Panel, 24.dp).clip(PanelShape(24.dp)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
+          Column(Modifier.heightIn(max = listsMax).glassSurface(GlassStyle.Panel, 24.dp).clip(RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
             if (asking.isNotEmpty()) AskingChildren(asking, sharedMax, warm, onOpenThread)
             if (queued) {
               QueueView(
@@ -772,7 +765,7 @@ private fun BottomPanels(
           }
         } else if (inline != null) {
           key(inline.card.key) {
-            Column(Modifier.weight(1f, false).glassSurface(GlassStyle.Panel, 24.dp).clip(PanelShape(24.dp)).padding(10.dp)) {
+            Column(Modifier.weight(1f, false).glassSurface(GlassStyle.Panel, 24.dp).clip(RoundedCornerShape(24.dp)).padding(10.dp)) {
               Txt(Words.approvalFrom(inline.child), Fast.type.labelMedium, Fast.colors.foregroundMuted)
               ApprovalBody(inline.card, inline.status, false, inline.requests::respond, inline.requests::retry, inline.requests::discard)
             }
