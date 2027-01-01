@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -129,7 +131,20 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     updateBars()
     super.onCreate(savedInstanceState)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener { splash -> splash.remove() }
+    var contentReady = false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val content = findViewById<View>(android.R.id.content)
+      content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+          if (!contentReady) return false
+          content.viewTreeObserver.removeOnPreDrawListener(this)
+          return true
+        }
+      })
+      splashScreen.setOnExitAnimationListener { splash ->
+        splash.animate().alpha(0f).setDuration(120L).withEndAction { splash.remove() }.start()
+      }
+    }
     val app = application as FastApp
     shareWindow = ShareWindow(savedInstanceState?.getString(STATE_WINDOW) ?: UUID.randomUUID().toString())
     if (savedInstanceState == null) {
@@ -143,6 +158,7 @@ class MainActivity : ComponentActivity() {
         FastAppRoot(
           app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow,
           systemDark = isSystemInDarkTheme(),
+          onFirstUiReady = { contentReady = true },
         )
       }
     }

@@ -167,12 +167,13 @@ fun FastAppRoot(
   window: ShareWindow = remember { ShareWindow() },
   systemDark: Boolean = Fast.colors.isDark,
   activeThread: MutableStateFlow<ThreadRef?>? = null,
+  onFirstUiReady: () -> Unit = {},
 ) {
   val context = LocalContext.current.applicationContext
   val app = context as? FastApp
   FastAppTheme(systemDark) {
     val reset = if (app?.core === core) app::resetLocalData else core::reset
-    RootContent(core, pairings, shares, fronts, launches, automation, window, app, activeThread ?: app?.activeThread, reset)
+    RootContent(core, pairings, shares, fronts, launches, automation, window, app, activeThread ?: app?.activeThread, reset, onFirstUiReady)
   }
 }
 
@@ -210,14 +211,16 @@ private fun RootContent(
   app: FastApp?,
   activeThread: MutableStateFlow<ThreadRef?>?,
   reset: suspend () -> Unit,
+  onFirstUiReady: () -> Unit,
 ) {
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
   when (val current = startup) {
-    is Startup.Ready -> {}
+    is Startup.Ready -> SideEffect(onFirstUiReady)
     Startup.Loading -> return
     is Startup.Failed -> {
+      SideEffect(onFirstUiReady)
       StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { reset() } })
       return
     }

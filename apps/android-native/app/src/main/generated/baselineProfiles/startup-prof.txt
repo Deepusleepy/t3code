@@ -8943,9 +8943,6 @@ Ldev/deepu/fast/app/LazyTransport$$ExternalSyntheticLambda0;
 SPLdev/deepu/fast/app/LazyTransport$$ExternalSyntheticLambda0;-><init>()V
 SPLdev/deepu/fast/app/LazyTransport$$ExternalSyntheticLambda0;->invoke()Ljava/lang/Object;
 Ldev/deepu/fast/app/MainActivity;
-SPLdev/deepu/fast/app/MainActivity;->$r8$lambda$PdLNwxMwmvKMXumegvWMpzsfS2Y(Ldev/deepu/fast/app/FastApp;Ldev/deepu/fast/app/MainActivity;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-SPLdev/deepu/fast/app/MainActivity;->$r8$lambda$p_oklBcf2sI00WK3EC_PkFr6IPw(Ldev/deepu/fast/app/FastApp;Ldev/deepu/fast/app/MainActivity;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-SPLdev/deepu/fast/app/MainActivity;->$r8$lambda$snepldmEN7iF2ZV8BNWR0MJGk8s(Ldev/deepu/fast/app/FastApp;Ldev/deepu/fast/app/MainActivity;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 SPLdev/deepu/fast/app/MainActivity;-><clinit>()V
 SPLdev/deepu/fast/app/MainActivity;-><init>()V
 SPLdev/deepu/fast/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
