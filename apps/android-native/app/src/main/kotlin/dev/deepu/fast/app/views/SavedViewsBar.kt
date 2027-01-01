@@ -60,7 +60,11 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
     managedId = view.id
     editor = Editor.Manage
   }
-  LazyRow(
+  if (views.isEmpty()) {
+    Row(modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter)) {
+      ViewChip("＋ Save view", false, { editor = Editor.Save })
+    }
+  } else LazyRow(
     modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = Fast.space.gutter),
     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
   ) {

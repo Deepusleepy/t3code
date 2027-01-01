@@ -118,7 +118,7 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
     }
     repeat(preparing) {
       Box(Modifier.size(TRAY_CELL).clip(theme.radius.bubbleShape).background(theme.colors.subtle), contentAlignment = Alignment.Center) {
-        SteppedShimmer("Preparing…", theme.type.caption, Modifier.semantics { contentDescription = "Preparing an image" })
+        SteppedShimmer("Preparing…", theme.type.caption, Modifier.semantics { contentDescription = "Preparing an attachment" })
       }
     }
   }
@@ -166,7 +166,7 @@ private fun RemoveImage(name: String, modifier: Modifier, onRemove: () -> Unit) 
 fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
   val theme = Fast.theme
   Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-    Txt("Could not read the images saved with this draft. They are kept and will not be sent.", theme.type.labelMedium, theme.colors.dangerForeground, Modifier.weight(1f), maxLines = 3)
+    Txt("Could not read the attachments saved with this draft. They are kept and will not be sent.", theme.type.labelMedium, theme.colors.dangerForeground, Modifier.weight(1f), maxLines = 3)
     Txt("Try again", theme.type.labelMedium, theme.colors.foreground, Modifier.tap(onClick = onRetry).padding(vertical = theme.space.unit * 2), maxLines = 1)
   }
 }
@@ -177,11 +177,10 @@ fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
 fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modifier = Modifier) {
   val pictures = LocalPictures.current ?: return
   val host = LocalImageHost.current ?: return
-  val images = chips.filter { it.isImage }
-  if (images.isEmpty()) return
+  if (chips.isEmpty()) return
   var viewing by rememberSaveable(messageId) { mutableStateOf<String?>(null) }
   FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit * 2), verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 2)) {
-    for (chip in images) {
+    for (chip in chips) {
       key(chip.place) {
         if (chip.isPicture) {
           val ref = chip.refIn(messageId)
@@ -192,7 +191,7 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
       }
     }
   }
-  images.firstOrNull { it.isPicture && it.place == viewing }?.let { chip ->
+  if (viewing != null) chips.firstOrNull { it.isPicture && it.place == viewing }?.let { chip ->
     val ref = chip.refIn(messageId)
     key(viewing) { ImageViewer({ pictures.file(host, ref)?.path }, onClose = { viewing = null }, onUnreadable = { pictures.unreadable(host, ref) }) }
   }

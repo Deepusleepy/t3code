@@ -35,7 +35,7 @@ fun PeerLinksSheet(store: PeerLinksStore, onDismiss: () -> Unit) {
   AdminSheet("Linked computers", onDismiss) {
     val host = state.host
     if (host != null) Txt(host.label, Fast.type.bodyBold, Fast.colors.foreground)
-    val notice = when (state.problem) {
+    val notice = when (state.visibleProblem) {
       AdminProblem.Unconfirmed -> "The change wasn’t confirmed. Refresh and check the thread before trying again."
       AdminProblem.Denied -> "You don’t have permission to manage these links."
       AdminProblem.Offline -> "Reconnect to this computer to see its links."
@@ -51,7 +51,7 @@ fun PeerLinksSheet(store: PeerLinksStore, onDismiss: () -> Unit) {
       }
     }
     if (notice != null) Txt(notice, Fast.type.footnote,
-      if (state.problem != null || state.outcome == PeerAnswer.Failed || state.outcome == PeerAnswer.Rejected)
+      if (state.visibleProblem != null || state.terminalFailure != null)
         Fast.colors.dangerForeground else Fast.colors.foregroundMuted)
     key(host) {
       for (request in state.requests) key(request) { PeerRequestsCard(request, state, store) }

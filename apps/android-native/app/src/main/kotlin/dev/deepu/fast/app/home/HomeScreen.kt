@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.home
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
+import dev.deepu.fast.app.pulls.StartAgent
+import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.glass.Backdrop
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.rememberGlassBackdrop
@@ -91,6 +96,7 @@ import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
+import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.LocalDrivers
 import dev.deepu.fast.app.ui.LocalHostLabels
 import dev.deepu.fast.app.ui.LocalManyHosts
@@ -117,6 +123,24 @@ import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
 
+internal class HomeControls {
+  val palette = mutableStateOf(false)
+  var search by mutableStateOf(false)
+}
+
+@Composable
+private fun SelectableThread(row: ThreadListRow, first: Boolean, last: Boolean, checked: Boolean, toggle: (Boolean) -> Unit) {
+  Row(Modifier.groupRow(first, last).fillMaxWidth().toggleable(checked, enabled = row.onHost, role = Role.Checkbox, onValueChange = toggle)
+    .heightIn(min = 66.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Icon(if (checked) Glyphs.CheckCircle else Glyphs.Circle, if (checked) Fast.colors.primaryText else Fast.colors.iconMuted, 20.dp)
+    Column {
+      Txt(row.displayTitle(), LocalChatStyles.current.title, Fast.colors.foreground, maxLines = 1)
+      Txt(listOfNotNull(row.projectTitle, row.environmentLabel).joinToString(" · "), LocalChatStyles.current.meta, Fast.colors.foregroundMuted, maxLines = 1)
+    }
+  }
+}
+
 private fun HomeItem.ticks(): Boolean =
   this is HomeItem.Thread && !slim && (row.status == RowStatus.Working || row.status == RowStatus.Preparing || row.status == RowStatus.Waiting)
 
@@ -138,10 +162,13 @@ internal fun HomeScreen(
   onTryShareAgain: (() -> Unit)?,
   onNewThread: (full: Boolean) -> Unit,
   onSettings: () -> Unit,
+  onManageComputers: () -> Unit = onSettings,
   folderSendTimes: Map<ThreadRef, Long>? = null,
   selectedThread: ThreadRef? = null,
   layout: TabLayout = TabLayout.Default,
   onCommand: (Command) -> Unit = {},
+  onStartAgent: StartAgent? = null,
+  controls: HomeControls = remember { HomeControls() },
   prefs: HomePrefs = rememberHomePrefs(),
   projectArtwork: (@Composable (ThreadListRow) -> Unit)? = null,
 ) {
@@ -213,13 +240,22 @@ internal fun HomeScreen(
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(setOf(HomeSection.Working.name)) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val settledExpanded = ThreadListSection.Settled.name in shelves.value
-  var palette by remember(shown) { mutableStateOf(false) }
+  var palette by controls.palette
+  if (shown && controls.search) {
+    LaunchedEffect(controls) {
+      search.open = true
+      controls.search = false
+    }
+  }
   var handoff by remember(shown) { mutableStateOf<ThreadRef?>(null) }
   var grouping by remember(shown) { mutableStateOf<ThreadRef?>(null) }
   var managing by remember(shown) { mutableStateOf<GroupTarget?>(null) }
   val secondary = tab != RootTab.Chats && !inbox
   val searching = !secondary && !inbox && search.open
   val showChats = shown && tab == RootTab.Chats && !search.open
+  var selected by remember(showChats) { mutableStateOf(emptySet<ThreadRef>()) }
+  val selecting = selected.isNotEmpty()
+  if (selecting) BackHandler { selected = emptySet() }
   if (showChats || shown && inbox) ReportScroll(core, if (inbox) inboxList else listState)
   LaunchedEffect(core, settledExpanded, settledLimit.intValue, showChats) {
     core.settledDemand(if (showChats && settledExpanded) settledLimit.intValue else 0)
@@ -269,7 +305,7 @@ internal fun HomeScreen(
             if (shown || tab == RootTab.Pulls) tabs.SaveableStateProvider(tab.key) {
               val content = Modifier.tabContent().padding(bottom = bottom)
               when (tab) {
-                RootTab.Pulls -> ReviewHub(core, environments, content, shown = shown, openThread = openThread)
+                RootTab.Pulls -> ReviewHub(core, environments, content, shown = shown, openThread = openThread, onStartAgent = onStartAgent)
                 RootTab.Usage -> UsageTab(core, environments, content)
                 RootTab.Issues -> {
                   val uri = LocalUriHandler.current
@@ -284,7 +320,7 @@ internal fun HomeScreen(
               }
             }
           } else if (inbox) {
-            if (pulls != null && feed != null) InboxScreen(core, inboxItems, pulls, feed, enabled, inboxList, batch, top, bottom, openThread) { onTab(RootTab.Chats) }
+            if (pulls != null && feed != null) InboxScreen(core, inboxItems, pulls, feed, enabled, inboxList, batch, top, bottom, openThread, onStartAgent) { onTab(RootTab.Chats) }
           } else if (searching) {
             if (shown) Box(Modifier.padding(top = top, bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom))) {
               SearchResults(core, search, list, hosts, home, onSearchHit)
@@ -293,7 +329,7 @@ internal fun HomeScreen(
             Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
               if (enabled.isEmpty() && environments.isNotEmpty()) {
                 EmptyState("All computers are hidden", "Enable a computer in Settings to see its chats.", Modifier.align(Alignment.Center)) {
-                  FastButton("Manage computers", ButtonTone.Secondary, onSettings)
+                  FastButton("Manage computers", ButtonTone.Secondary, onManageComputers)
                 }
               } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, shown, onPair, Modifier.align(Alignment.Center))
               else EmptyState("No matching chats", listOfNotNull(home.selectedScope?.title, hosts.firstOrNull { it.id == computer }?.label).joinToString(" · "), Modifier.align(Alignment.Center)) {
@@ -339,13 +375,19 @@ internal fun HomeScreen(
                   }
                   is HomeItem.Thread -> {
                     val row = item.row
-                    val menuOnPress = if (row.onHost) openMenu else null
                     val first = items.getOrNull(index - 1) !is HomeItem.Thread
                     val last = items.getOrNull(index + 1) !is HomeItem.Thread
-                    val touch = remember(row, menuOnPress, act, swipes) {
-                      Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes)
+                    if (selecting) {
+                      SelectableThread(row, first, last, row.ref in selected) {
+                        selected = if (it) selected + row.ref else selected - row.ref
+                      }
+                    } else {
+                      val menuOnPress = if (row.onHost) openMenu else null
+                      val touch = remember(row, menuOnPress, act, swipes) {
+                        Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes)
+                      }
+                      ChatRow(row, warm, openThread, menuOnPress, touch, first, last, projectArtwork)
                     }
-                    ChatRow(row, warm, openThread, menuOnPress, touch, first, last, projectArtwork)
                   }
                   is HomeItem.Shelf ->
                     ShelfHeader(item.section.name, item.count, item.expanded) {
@@ -378,10 +420,17 @@ internal fun HomeScreen(
             .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          if (shown && prefs.loaded) HomeBar(core, unsent, onTryShareAgain, Modifier.padding(horizontal = 12.dp))
-          FloatingDock(dockLayout, tab, inboxEnabled, inboxItems.badge, labs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)
+          if (selecting) {
+            val visible = remember(items) { items.mapNotNull { (it as? HomeItem.Thread)?.row } }
+            key(computer, search.projectKey, home.selectedScope?.key) {
+              ThreadSelectionBar(core, selected, visible, { selected = it })
+            }
+          } else {
+            if (shown && prefs.loaded) HomeBar(core, unsent, onTryShareAgain, Modifier.padding(horizontal = 12.dp), onOpenArchived)
+            FloatingDock(dockLayout, tab, inboxEnabled, inboxItems.badge, labs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)
+          }
         }
-        if (shown && prefs.loaded && palette) {
+        if (prefs.loaded && palette) {
           val engine = remember(home, list, enabled, labs.inboxEnabled) {
             val labels = enabled.associate { it.id to it.label }
             CommandPaletteEngine(home.picker, home.visibleList.searchableRows, labels, Command.entries.filter { labs.inboxEnabled || it != Command.Inbox })
@@ -415,6 +464,7 @@ internal fun HomeScreen(
             },
             onClose = { menu = null },
             first = opened.first,
+            onSelect = { menu = null; selected = setOf(opened.ref) },
             onGroup = { menu = null; grouping = opened.ref },
             onHandoff = { menu = null; handoff = opened.ref },
           )

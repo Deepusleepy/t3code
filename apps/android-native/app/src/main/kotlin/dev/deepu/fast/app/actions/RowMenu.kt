@@ -65,6 +65,7 @@ fun RowMenu(
   changesAvailable: Boolean = true,
   onGroup: (() -> Unit)? = null,
   onHandoff: (() -> Unit)? = null,
+  onSelect: (() -> Unit)? = null,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -90,6 +91,7 @@ fun RowMenu(
       when (step) {
         MenuStep.Choose ->
           Column {
+            if (onSelect != null) MenuButton(Glyphs.CheckCircle, "Select threads") { sheet.finish(onSelect) }
             if (onGroup != null) MenuButton(Glyphs.Folder, "Thread group") { sheet.finish(onGroup) }
             if (onHandoff != null) MenuButton(Glyphs.Link, "Hand off to another computer") { sheet.finish(onHandoff) }
             if (onFiles != null) MenuButton(Glyphs.Folder, "Files", onClick = { sheet.finish(onFiles) })
@@ -101,8 +103,6 @@ fun RowMenu(
               MenuButton(leadGlyph(choices.lead), leadLabel(choices.lead) + if (leadAsks) "…" else "", ActionWords.block(choices.leadBlock), enabled = choices.leadBlock == null) {
                 if (leadAsks) moveTo(MenuStep.ConfirmLead) else pick(choices.lead)
               }
-              choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { pick(command) } }
-              if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { pick(ThreadCommand.MarkUnread) }
             }
             if (archived) MenuButton(Glyphs.ArrowBackUp, "Restore to the list") { pick(ThreadCommand.Unarchive) }
             if (choices != null) {
@@ -112,6 +112,10 @@ fun RowMenu(
               }
             }
             if (changes) MenuButton(Glyphs.Pencil, "Rename") { moveTo(MenuStep.Rename) }
+            if (choices != null) {
+              choices.markSeen?.let { command -> MenuButton(Glyphs.Check, "Mark seen") { pick(command) } }
+              if (choices.markUnread) MenuButton(Glyphs.Mail, "Mark unread") { pick(ThreadCommand.MarkUnread) }
+            }
             if (changes) MenuButton(Glyphs.Trash, "Delete…", danger = true) { moveTo(MenuStep.ConfirmDelete) }
           }
         MenuStep.Snooze -> {

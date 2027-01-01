@@ -364,6 +364,9 @@ class PullRequestsStore internal constructor(
 
   fun select(ref: PullRequestRef) {
     if (!opened) return
+    val current = state.value.selected?.ref
+    if (current != null && current.environment == ref.environment && current.projectId == ref.projectId &&
+      current.key.canonical == ref.key.canonical) return
     dismiss()
     model.value = state.value.copy(selected = PullRequestView(ref, canWrite = hosts[ref.environment]?.canWrite == true))
     loadDetail(ref)

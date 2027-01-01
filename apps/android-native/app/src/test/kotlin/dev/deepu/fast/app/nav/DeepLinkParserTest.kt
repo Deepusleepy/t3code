@@ -51,6 +51,18 @@ class DeepLinkParserTest {
     assertFalse("private" in DeepLinkParser.parse("t3code://new?prompt=private").toString())
   }
 
+  @Test fun terminalLinksRequireTrimmedIdsWithinTheTerminalKeyLimit() {
+    val id = "t".repeat(128)
+    for (route in listOf("terminal/host/chat:1", "threads/host/chat:1/terminal")) {
+      val prefix = "t3code://$route?terminalId="
+      assertEquals(DeepLink.Terminal(ref, id), DeepLinkParser.parse(prefix + id))
+      assertNull(DeepLinkParser.parse(prefix + id + "t"))
+      assertNull(DeepLinkParser.parse(prefix + "%20shell"))
+      assertNull(DeepLinkParser.parse(prefix + "shell%20"))
+    }
+    assertNull(DeepLinkParser.parse("t3code://terminal/host/%20chat"))
+  }
+
   @Test fun promptsAndTargetsRejectHiddenCodePointsWithoutLoggingDrafts() {
     val thread = DeepLinkParser.parse("t3code://threads/host/chat:1?prompt=private")
     assertEquals(DeepLink.Thread(ref, prompt = "private"), thread)

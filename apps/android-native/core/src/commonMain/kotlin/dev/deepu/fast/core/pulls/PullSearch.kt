@@ -41,6 +41,7 @@ data class PullSearch(
   val computer: EnvironmentId? = null,
   val repository: String? = null,
   val filters: PullFilters = PullFilters(),
+  val sort: PullsSort = PullsSort.Updated,
 )
 
 private val pullUrl = Regex("""https?://([^/\s]+)/([^?#\s]+?)/(?:pulls?|-/merge_requests|merge_requests|pull-requests)/(\d+)(?:[/?#].*)?""", RegexOption.IGNORE_CASE)

@@ -107,6 +107,10 @@ private fun AddProjectForm(
   val problem = remember(input, machine) { input.problem(machine) }
   val busy = host.busy || changing
   ActionSheet("Add project", ::dismiss) {
+    if (submitted && busy) {
+      Txt("Working…", Fast.type.body, Fast.colors.foreground, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+      return@ActionSheet
+    }
     GroupedCard {
       GroupedRow("Computer", value = machine.label, onClick = if (hosts.size > 1) ({ choosing = true }) else null)
     }
@@ -143,7 +147,7 @@ private fun AddProjectForm(
       Mode.Clone -> "Clone repository"
       Mode.Folder -> "Add folder"
     }
-    SheetButton(if (busy && submitted) "Working…" else action, {
+    SheetButton(action, {
       submitted = true
       store.add(machine.owner, input) { close(); onAdded(it) }?.let { request = it }
     }, enabled = !busy && problem == null)

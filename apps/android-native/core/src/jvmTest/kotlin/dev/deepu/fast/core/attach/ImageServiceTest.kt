@@ -185,6 +185,9 @@ class ImageServiceTest {
       DocumentSource(limits) { PreparedImage(path, path, "$index.pdf", "application/pdf", AttachmentLimits.MAX_FILE_BYTES, 0, 0) }
     }
     assertEquals(Intake(2, 0, 1, 0), rig.images.take(picks) { composer }.await())
+    rig.storage.user.saveLaunchDraft(draft("draft"))
+    val shared = picks.mapIndexed { index, source -> SharedImage("docs", index, source) }
+    assertEquals(Intake(2, 0, 0, 1), rig.images.take(shared) { ImageSlot.Launch("draft") }.await())
     assertEquals(2, rig.shown(composer).images.size)
     assertEquals(setOf("own/0.pdf", "own/1.pdf"), rig.disk.files)
   }

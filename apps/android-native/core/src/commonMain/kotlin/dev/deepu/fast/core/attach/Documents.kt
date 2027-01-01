@@ -12,7 +12,7 @@ import dev.deepu.fast.core.wire.JsonWriter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
-class AttachmentLimits(val images: Boolean, maxUploadBytes: Long?) {
+data class AttachmentLimits(val images: Boolean, private val maxUploadBytes: Long?) {
   val fileBytes = maxUploadBytes?.takeIf { images && it > 0 }?.coerceAtMost(MAX_FILE_BYTES)
 
   fun acceptsFile(name: String, mime: String, bytes: Long): Boolean =

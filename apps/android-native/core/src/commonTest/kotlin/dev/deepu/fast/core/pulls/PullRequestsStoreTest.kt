@@ -632,6 +632,7 @@ class PullRequestsStoreTest {
     val diff = assertNotNull(store.state.value.selected?.diff)
     assertTrue(diff.withheldFilesReadable)
     assertEquals(setOf("large"), diff.withheldPaths)
+    store.dismiss()
     store.select(target)
     store.files(cursor = "next")
     runCurrent()
@@ -1086,6 +1087,33 @@ class PullRequestsStoreTest {
     runCurrent()
     assertEquals(setOf("a"), store.state.value.selected?.viewed)
     assertFalse(PullRequestSection.Viewed in store.state.value.selected!!.loading)
+  }
+
+  @Test fun reopeningTheSamePullKeepsInlineDraftsViewedFilesAndThePendingSubmission() = runTest {
+    val client = managing()
+    val store = store(client) { patch }
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.files()
+    store.loadViewed()
+    runCurrent()
+    val pinned = store.state.value.selected!!.target!!
+    store.inline(InlineAnchor(pinned, "a", null, null, 1, Side.New), "draft")
+    store.write(target, PullWrite.Viewed(pinned, "a", true))
+    runCurrent()
+    client.holdWrite = true
+    store.write(target, PullWrite.Comment, "pending")
+    runCurrent()
+    val before = store.state.value.selected!!
+    assertTrue(before.writing)
+    assertEquals("draft", before.inlineComments.single().body)
+    assertEquals(setOf("a"), before.viewed)
+    store.select(target)
+    store.select(target.copy(key = target.key.copy(repository = "ORG/REPO")))
+    runCurrent()
+    assertSame(before, store.state.value.selected)
+    assertEquals(2, client.writes.size)
   }
 
   @Test fun viewedFilesAndInlineDraftsAreScopedToOneReviewedHead() = runTest {

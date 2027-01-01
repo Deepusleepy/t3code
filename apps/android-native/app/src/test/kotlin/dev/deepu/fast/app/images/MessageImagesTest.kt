@@ -100,12 +100,13 @@ class MessageImagesTest {
   private fun waitFor(name: String, color: Int) = compose.waitUntil(WAIT_MS) { drawn(name) == color }
 
   @Test
-  fun aLocalDocumentUsesAFileChipAndAHostFileIsOmitted() {
+  fun localAndHostDocumentsEachUseOneFileChipWithoutEagerDownloads() {
     show(
       AttachmentChip("local-file", "notes.pdf", "application/pdf", isImage = true, sizeBytes = 17),
       AttachmentChip("remote-file", "list.csv", "text/csv", isImage = false, sizeBytes = 32),
     )
-    compose.onNode(hasText("list.csv")).assertDoesNotExist()
+    compose.onNode(hasText("list.csv")).assertExists()
+    compose.onNode(hasText("32 bytes")).assertExists()
     compose.onNode(hasContentDescription("list.csv")).assertDoesNotExist()
     compose.onNode(hasText("notes.pdf")).assertExists()
     compose.onNode(hasText("17 bytes")).assertExists()

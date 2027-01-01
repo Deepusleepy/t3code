@@ -356,6 +356,7 @@ class ThreadIntegrationTest {
     tap(title)
     waitFor(hasTestTag(TEXT_BOX))
     field.performTextInput("Keep this draft")
+    field.assertIsFocused()
     val details = "Open thread details for $title"
     compose.onNodeWithContentDescription(details).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
     button(details)

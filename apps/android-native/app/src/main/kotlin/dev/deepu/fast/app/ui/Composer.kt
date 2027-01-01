@@ -164,7 +164,7 @@ fun Composer(
       val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
       val imagesNote = when {
         rewrite != null -> null
-        feedback && images.images.isNotEmpty() -> ImagesNote("Remove images to send approval feedback.", isProblem = true)
+        feedback && images.images.isNotEmpty() -> ImagesNote("Remove attachments to send approval feedback.", isProblem = true)
         else -> imagesNote(images, takesImages, offer)
       }
       var waiting by remember(text) { mutableStateOf<WaitingSend?>(null) }
@@ -406,11 +406,11 @@ private class ImagesNote(val text: String, val isProblem: Boolean)
 
 private fun imagesNote(images: HeldImages, takesImages: Boolean, offer: SendOffer): ImagesNote? =
   when {
-    images.preparing > 0 -> ImagesNote(if (images.preparing == 1) "Preparing an image…" else "Preparing ${images.preparing} images…", isProblem = false)
+    images.preparing > 0 -> ImagesNote(if (images.preparing == 1) "Preparing attachment…" else "Preparing ${images.preparing} attachments…", isProblem = false)
     images.images.isEmpty() -> null
-    !takesImages -> ImagesNote("This host does not take images. Remove them to send.", isProblem = true)
-    images.tooLarge -> ImagesNote("These images are over 80 MB together. Remove some to send.", isProblem = true)
-    offer == SendOffer.Answer -> ImagesNote("An answer is words only. Your images stay for the next message.", isProblem = false)
+    !takesImages -> ImagesNote("This host does not take attachments. Remove them to send.", isProblem = true)
+    images.tooLarge -> ImagesNote("Attachments exceed the 80 MiB photo or 100 MiB file limit. Remove some to send.", isProblem = true)
+    offer == SendOffer.Answer -> ImagesNote("An answer is words only. Your attachments stay for the next message.", isProblem = false)
     else -> null
   }
 

@@ -100,7 +100,7 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads, queue: LaunchQue
   val status = when {
     row.unsaved && state == UnsentState.Draft -> "Draft not saved on this phone"
     review -> "Not sent · Review before starting"
-    queued && row.draft in queue.preparing -> "Queued · Loading images"
+    queued && row.draft in queue.preparing -> "Queued · Loading attachments"
     queued -> "Queued · Waiting for connection"
     else -> stateWords(state)
   }
@@ -147,7 +147,7 @@ fun HideDiscarded(unsent: UnsentThreads) {
 
 /** The one line over the list: the newest thing done to a thread or a draft, or else that a share is not stored yet. */
 @Composable
-fun HomeBar(core: T3Core, unsent: UnsentThreads, onTryShareAgain: (() -> Unit)?, modifier: Modifier = Modifier) {
+fun HomeBar(core: T3Core, unsent: UnsentThreads, onTryShareAgain: (() -> Unit)?, modifier: Modifier = Modifier, onArchived: (() -> Unit)? = null) {
   val actions by core.actions.collectAsState()
   val told = remember(actions) { actions.told() }
   when {
@@ -155,12 +155,12 @@ fun HomeBar(core: T3Core, unsent: UnsentThreads, onTryShareAgain: (() -> Unit)?,
       LaunchedEffect(told) { unsent.yieldTo(told) }
       Bar("Draft discarded", modifier) { BarButton("Undo", unsent::takeBack) }
     }
-    told.isNotEmpty() -> ActionBar(core, modifier)
+    told.isNotEmpty() -> ActionBar(core, modifier, onArchived = onArchived)
     onTryShareAgain != null -> Bar(SHARE_STUCK, modifier) { BarButton("Try again", onTryShareAgain) }
   }
 }
 
-private fun titleOf(row: UnsentThread): String = row.line.ifBlank { if (row.images == 1) "1 image" else "${row.images} images" }
+private fun titleOf(row: UnsentThread): String = row.line.ifBlank { if (row.images == 1) "1 attachment" else "${row.images} attachments" }
 
 internal fun stateWords(state: UnsentState): String =
   when (state) {
@@ -174,14 +174,14 @@ internal fun stateWords(state: UnsentState): String =
         LaunchFailure.Changed -> "Something changed before it started"
         LaunchFailure.NotSaved -> "This phone could not save it"
         LaunchFailure.NotCleared -> "This phone could not discard it"
-        LaunchFailure.ImagesFound -> "It has images you had not seen"
-        LaunchFailure.ImagesUnread -> "Its images could not be read"
+        LaunchFailure.ImagesFound -> "It has attachments you had not seen"
+        LaunchFailure.ImagesUnread -> "Its attachments could not be read"
         LaunchFailure.NotPermitted -> "This phone may not start threads here"
         LaunchFailure.Refused -> state.message ?: "The host said no"
         LaunchFailure.BaseRefused -> "Its branch is gone. Pick another one"
         LaunchFailure.Unconfirmed -> if (state.message != null) "May have started. Retry never starts it twice" else "No answer. Retry never starts it twice"
         LaunchFailure.Unreadable -> "The host's answer could not be read"
-        LaunchFailure.ImageRefused -> "The host did not take an image"
+        LaunchFailure.ImageRefused -> "The host did not take an attachment"
         LaunchFailure.ImagesNotUploaded -> "Images could not be uploaded"
         LaunchFailure.DraftUnreadable -> "It cannot be read"
       }

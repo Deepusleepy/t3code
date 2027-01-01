@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.ui
 
 import android.animation.ValueAnimator
+import android.view.KeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -89,6 +91,12 @@ private class SheetHost(val view: View) {
 private val LocalSheetHost = compositionLocalOf<SheetHost?> { null }
 
 @Composable
+internal fun anySheetOpen(): () -> Boolean {
+  val host = LocalSheetHost.current
+  return remember(host) { { host?.entries?.isNotEmpty() == true } }
+}
+
+@Composable
 fun FastSheetHost(modifier: Modifier = Modifier, content: @Composable (Boolean) -> Unit) {
   val view = LocalView.current
   val host = remember(view) { SheetHost(view) }
@@ -116,7 +124,7 @@ private fun SheetWindow(visible: Boolean, dismiss: () -> Unit, content: @Composa
     ) {
       val window = (LocalView.current.parent as DialogWindowProvider).window
       SideEffect { window.setDimAmount(0f) }
-      CompositionLocalProvider(LocalGlassBackdrop provides null) { content(false) }
+      CompositionLocalProvider(LocalGlassBackdrop provides null) { content(true) }
     }
     return
   }
@@ -217,6 +225,14 @@ fun FastSheet(
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     Box(
       Modifier.fillMaxSize().semantics { if (active) dialog() }
+        .onPreviewKeyEvent {
+          val event = it.nativeKeyEvent
+          if (active && visible && event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.action == KeyEvent.ACTION_DOWN &&
+            event.repeatCount == 0 && !event.isCanceled && event.hasNoModifiers()) {
+            dismissSheet()
+            true
+          } else false
+        }
         .focusProperties { onExit = { if (active) cancelFocusChange() } }.focusGroup(),
       contentAlignment = Alignment.BottomCenter,
     ) {
@@ -231,7 +247,8 @@ fun FastSheet(
             val p = measurable.measure(constraints)
             motion.height = p.height
             layout(p.width, p.height) {
-              p.place(0, ((offset.value + motion.drag) * p.height).roundToInt())
+              val position = if (offset.isRunning || motion.drag != 0f) offset.value + motion.drag else offset.targetValue
+              p.place(0, (position * p.height).roundToInt())
             }
           }
           .clip(shape).glassSurface(GlassStyle.Panel, 28.dp, colors.sheet, sheet = true)

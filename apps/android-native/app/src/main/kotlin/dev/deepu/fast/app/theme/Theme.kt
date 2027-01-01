@@ -523,7 +523,7 @@ private fun makeColors(dark: Boolean): FastColors {
     secondary = secondary,
     secondaryForeground = text,
     secondaryBorder = border,
-    danger = tone(0xFF301214, 0xFFFCEBEC),
+    danger = tone(0xFF301214, 0xFFFFF2F2),
     dangerForeground = error,
     warningForeground = warning,
     composerPanel = canvas,

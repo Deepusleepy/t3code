@@ -7,6 +7,7 @@ import dev.deepu.fast.app.cloud.ConnectController
 import dev.deepu.fast.app.cloud.connectController
 import dev.deepu.fast.app.images.ImagePrep
 import dev.deepu.fast.app.images.Pictures
+import dev.deepu.fast.app.nav.AppShortcuts
 import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.notify.AttentionNotifier
 import dev.deepu.fast.app.notify.NotificationPrefs
@@ -43,6 +44,7 @@ class FastApp : Application() {
   internal suspend fun resetLocalData() = withContext(NonCancellable) {
     controller?.close()
     core.reset()
+    withContext(Dispatchers.IO) { AppShortcuts.clear(this@FastApp) }
     controller = null
   }
 
@@ -93,10 +95,15 @@ class FastApp : Application() {
     activities = StartedActivities { event ->
       PerfMarks.lifecycle(event)
       core.lifecycle(event)
+      if (event == dev.deepu.fast.core.runtime.AppLifecycle.Foreground) io.launch {
+        firstFrame.await()
+        WidgetSnapshotStore.refreshIfPinned(this@FastApp)
+      }
     }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
     io.launch {
       firstFrame.await()
+      AppShortcuts.start(this@FastApp)
       val prefs = NotificationPrefs(applicationContext)
       notifications.value = prefs
       WidgetSnapshotStore.observeIfPinned(this@FastApp)

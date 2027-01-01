@@ -319,6 +319,21 @@ class SettingsFlowTest {
   }
 
   @Test
+  fun pairedComputerOpensAndDismissesItsPeerLinks() {
+    app.pair()
+    app.show()
+    compose.onNodeWithContentDescription("Settings").performClick()
+    row("Computers").performClick()
+    app.waitFor(FakeWorld.LABEL)
+    compose.onNodeWithText(FakeWorld.LABEL).performClick()
+    row("Linked computers").performClick()
+    app.waitFor("Done")
+    compose.onNodeWithText("Done").performClick()
+    compose.onNodeWithText("Done").assertDoesNotExist()
+    row("Linked computers").assertIsDisplayed()
+  }
+
+  @Test
   fun forgettingTheOnlyHostTakesItOffThisPhone() {
     app.pair()
     app.show()

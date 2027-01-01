@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.schedules
 
+import dev.deepu.fast.app.nav.LocalDestination
+import dev.deepu.fast.app.nav.DeepLink
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -30,6 +32,16 @@ fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
   LifecycleStartEffect(store) {
     store.open()
     onStopOrDispose { store.exit() }
+  }
+  val destination = LocalDestination.current
+  val run = destination?.target as? DeepLink.WorkflowRun
+  if (run != null) {
+    val pages by store.state.collectAsState()
+    val owner = pages.keys.find { it.env == run.environment }
+    if (owner != null) LaunchedEffect(run, owner) {
+      store.select(owner, run.runId)
+      destination.consume()
+    }
   }
   val state = remember(store) { ReviewState(ReviewPeer.Workflows) }
   Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding()) {

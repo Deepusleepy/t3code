@@ -25,7 +25,7 @@ internal fun PullsDetail(
   view: PullRequestView,
   host: String?,
   comments: ThreadComments?,
-  onStartAgent: ((environment: EnvironmentId, projectPath: String?, prompt: String) -> Unit)? = null,
+  onStartAgent: StartAgent? = null,
   open: (EnvironmentId, ThreadId) -> Unit,
 ) {
   val ref = view.ref

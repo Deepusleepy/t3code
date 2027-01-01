@@ -54,11 +54,11 @@ interface NewThreadHandle {
   /** Tries to store the draft again after [NewThreadModel.unsaved] said that failed. */
   fun saveAgain()
 
-  fun pickHost(environment: EnvironmentId)
+  fun pickHost(environment: EnvironmentId, remember: Boolean = true)
 
-  fun pickProject(pick: ProjectPick)
+  fun pickProject(pick: ProjectPick, remember: Boolean = true)
 
-  fun pickModel(pick: ModelPick)
+  fun pickModel(pick: ModelPick, remember: Boolean = true)
 
   fun pickRuntime(mode: RuntimeMode)
 

@@ -95,6 +95,7 @@ class PeerLinksStoreTest {
     val store = store()
     store.open()
     runCurrent()
+    links = "invalid"
     val other = request.copy(itemId = ItemId("next"))
     store.approve(request, store.state.value.links.single())
     runCurrent()
@@ -105,10 +106,44 @@ class PeerLinksStoreTest {
     feed.value = listOf(other.item(), request.item("failed"))
     runCurrent()
     assertEquals(PeerAnswer.Failed, store.state.value.outcome)
+    assertNotNull(store.state.value.problem)
+    assertNull(store.state.value.visibleProblem)
     assertEquals(listOf(other), store.state.value.requests)
     store.deny(request)
     assertEquals(1, calls.count { it == "peerLinks.answerRequest" })
     store.exit()
+  }
+
+  @Test fun failedAndRejectedAnswersSurviveRefreshAndHostUpdatesUntilAnotherActionOrDismissal() = runTest {
+    for (answer in listOf(PeerAnswer.Failed, PeerAnswer.Rejected)) {
+      feed.value = listOf(request.item())
+      val store = store()
+      store.open()
+      runCurrent()
+      store.deny(request)
+      runCurrent()
+      val other = request.copy(itemId = ItemId("other"))
+      feed.value = listOf(request.item(answer.name.lowercase()), other.item())
+      runCurrent()
+      store.refresh()
+      runCurrent()
+      assertEquals(answer, store.state.value.outcome)
+      hosts.value = host.copy(connection = null)
+      runCurrent()
+      assertEquals(answer, store.state.value.outcome)
+      assertNull(store.state.value.visibleProblem)
+      hosts.value = host
+      runCurrent()
+      assertEquals(answer, store.state.value.outcome)
+      store.deny(other)
+      assertNull(store.state.value.outcome)
+      runCurrent()
+      feed.value = listOf(other.item(answer.name.lowercase()))
+      runCurrent()
+      assertEquals(answer, store.state.value.outcome)
+      store.exit()
+      assertNull(store.state.value.outcome)
+    }
   }
 
   @Test fun pairingOnlyRequiresThePermissionsBeingDelegated() = runTest {

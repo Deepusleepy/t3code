@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.deepu.fast.app.dock.tabContent
 import dev.deepu.fast.app.home.SectionHeading
 import dev.deepu.fast.app.home.groupRow
+import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.pulls.PullsDetail
 import dev.deepu.fast.core.pulls.PullRequestsStore
 import dev.deepu.fast.core.pulls.PullRequestsState
@@ -112,6 +113,7 @@ internal fun InboxScreen(
   top: Dp,
   bottom: Dp,
   open: (ThreadRef) -> Unit,
+  onStartAgent: StartAgent? = null,
   back: () -> Unit,
 ) {
   var selection by remember { mutableStateOf<Selected?>(null) }
@@ -142,7 +144,7 @@ internal fun InboxScreen(
   }
   if (detail != null) {
     Column(Modifier.tabContent().fillMaxSize().padding(top = top, bottom = bottom)) {
-      PullsDetail(pulls, detail, hosts.find { it.id == detail.ref.environment }?.label, null) { env, id -> open(ThreadRef(env, id)) }
+      PullsDetail(pulls, detail, hosts.find { it.id == detail.ref.environment }?.label, null, onStartAgent) { env, id -> open(ThreadRef(env, id)) }
     }
     return
   }

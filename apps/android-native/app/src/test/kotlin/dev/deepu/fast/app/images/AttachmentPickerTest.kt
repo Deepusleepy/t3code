@@ -1,6 +1,31 @@
 package dev.deepu.fast.app.images
 
 import android.Manifest
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.FastAppRoot
+import dev.deepu.fast.app.LaunchRequest
+import dev.deepu.fast.app.newthread.Shares
+import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.ui.UserBubble
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.attach.ImageFile
+import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.present.AttachmentChip
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.Json
 import android.app.Activity
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -42,6 +67,57 @@ import org.robolectric.shadows.ShadowContentResolver
 class AttachmentPickerTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+  @get:Rule val rig = AppRig(compose)
+
+  @Test
+  fun threadAndNewDraftOfferTheHostsAttachmentChoices() {
+    val ref = rig.pair("Fix scroll jump")
+    val config = rig.world.config().toString().replace(""""attachmentUploads":true""", """"attachmentUploads":true,"fileAttachments":{"maxUploadBytes":1048576}""")
+    rig.host.onCall("server.getConfig") { Reply.Success(Json.parseToJsonElement(config)) }
+    val launches = MutableStateFlow(LaunchRequest(1, thread = ref))
+    val pictures = Pictures(rig.core, null, compose.activity, 1024)
+    compose.setContent {
+      val scope = rememberCoroutineScope()
+      CompositionLocalProvider(LocalPictures provides pictures) {
+        FastAppRoot(rig.core, remember { Pairings(rig.core, scope) }, remember { Shares(rig.core, { pictures }, scope) }, mutableIntStateOf(0), launches)
+      }
+    }
+    rig.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("Attach").performClick()
+    rig.waitFor("Files")
+    compose.onNodeWithText("Camera").assertExists()
+    compose.onNodeWithText("Photos").assertExists()
+    compose.onNodeWithText("Cancel").performClick()
+    launches.value = LaunchRequest(2, newChat = true)
+    rig.waitFor("Attach")
+    compose.onNodeWithText("Attach").performClick()
+    rig.waitFor("Files")
+  }
+
+  @Test
+  fun oneDocumentChipPerAttachmentOpensTheCachedPreviewOnDemand() {
+    val ref = rig.pair()
+    val file = File(compose.activity.cacheDir, "menu.csv").apply { writeText("Tea,2") }
+    val cached = object : T3Core by rig.core {
+      override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef) = ImageFile(file.path, null)
+    }
+    val pictures = Pictures(cached, null, compose.activity, 1024)
+    val docs = listOf(AttachmentChip("host", "menu.csv", "text/csv", false, 5),
+      AttachmentChip("local-pending", "notes.txt", "text/plain", true, 8))
+    val row = UserMessageRow("m", null, MessageId("m"), "", docs, 0, Delivery.Sent)
+    compose.setContent {
+      FastThemeProvider {
+        CompositionLocalProvider(LocalPictures provides pictures, LocalImageHost provides ref.environmentId) {
+          UserBubble(row, null, false, false, {}, {}, {}, { Modifier })
+        }
+      }
+    }
+    for (doc in docs) compose.onAllNodes(hasText(doc.name)).assertCountEquals(1)
+    compose.onNodeWithText("menu.csv").performClick()
+    rig.waitFor("Tea")
+    for (action in listOf("Share", "Save", "Open externally")) compose.onNodeWithText(action).assertExists()
+  }
+
   @Test
   fun streamsUnknownSizesAndRejectsLyingOrEmptyProvidersWithoutKeepingPartials() = runBlocking {
     val target = File(compose.activity.cacheDir, "picked")
@@ -68,12 +144,18 @@ class AttachmentPickerTest {
       override fun onCreate() = true
       override fun getType(uri: Uri) = " Text/CSV ; charset=utf-8"
       override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?) =
-        MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>("menu.csv", -1L)) }
+        if (uri.lastPathSegment == "revoked") throw SecurityException("revoked")
+        else MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>("menu.csv", -1L)) }
       override fun insert(uri: Uri, values: ContentValues?) = error("read only")
       override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = error("read only")
       override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = error("read only")
     }
     ShadowContentResolver.registerProviderInternal("documents", provider)
+    val revoked = documentSource(compose.activity, Uri.parse("content://documents/revoked"), AttachmentLimits(true, 100))
+    assertNull(runBlocking { revoked.prepare() })
+    val notice = checkNotNull(intakeWords(Intake(0, 0, 0, 1)))
+    assertTrue("attachment" in notice)
+    assertFalse("10 MB" in notice)
     shadowOf(compose.activity.contentResolver).registerInputStream(uri, "Tea,2".byteInputStream())
     val restoration = StateRestorationTester(compose)
     var limits by mutableStateOf<AttachmentLimits?>(AttachmentLimits(true, 100))

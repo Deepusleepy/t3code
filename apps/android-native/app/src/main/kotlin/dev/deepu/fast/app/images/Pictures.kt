@@ -12,6 +12,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.AttachmentLimits
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.runtime.T3Core
@@ -111,17 +112,28 @@ class Pictures internal constructor(
     if (uris.isNotEmpty()) report(into(sources(uris)))
   }
 
-  fun sources(uris: List<Uri>): List<ImageSource> =
-    uris.map { uri ->
-      ImageSource {
-        firstFrame?.await()
-        when (val result = prep.value?.prepare(uri)) {
-          is ImagePrep.Result.Ready -> result.image
-          ImagePrep.Result.NoSpace -> throw IOException("no space left for an image")
-          ImagePrep.Result.Unusable, null -> null
-        }
+  internal suspend fun sharedSources(uris: List<Uri>): List<ImageSource> {
+    firstFrame?.await()
+    val limits = AttachmentLimits(true, AttachmentLimits.MAX_FILE_BYTES)
+    return withContext(Dispatchers.IO) {
+      uris.map { uri ->
+        if (runCatching { context.contentResolver.getType(uri) }.getOrNull()?.startsWith("image/") == true) photoSource(uri)
+        else documentSource(context, uri, limits)
       }
     }
+  }
+
+  fun sources(uris: List<Uri>): List<ImageSource> =
+    uris.map(::photoSource)
+
+  private fun photoSource(uri: Uri) = ImageSource {
+    firstFrame?.await()
+    when (val result = prep.value?.prepare(uri)) {
+      is ImagePrep.Result.Ready -> result.image
+      ImagePrep.Result.NoSpace -> throw IOException("no space left for an image")
+      ImagePrep.Result.Unusable, null -> null
+    }
+  }
 
   /** Tells the user what did not make it, once [intake] is done. */
   fun report(intake: Deferred<Intake>) {
@@ -165,8 +177,8 @@ private fun hostPrefix(environment: EnvironmentId): String = "host/${environment
 
 /** What to tell the user about a pick or share, or null when every image made it. */
 fun intakeWords(intake: Intake): String? {
-  val full = intake.noRoom.takeIf { it > 0 }?.let { if (it == 1) "One image was not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." else "$it images were not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." }
-  val lost = intake.notKept.takeIf { it > 0 }?.let { if (it == 1) "One image could not be added." else "$it images could not be added." }
-  val unread = intake.unusable.takeIf { it > 0 }?.let { if (it == 1) "One image could not be read or is over 10 MB." else "$it images could not be read or are over 10 MB." }
+  val full = intake.noRoom.takeIf { it > 0 }?.let { if (it == 1) "One attachment was not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." else "$it attachments were not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." }
+  val lost = intake.notKept.takeIf { it > 0 }?.let { if (it == 1) "One attachment could not be added." else "$it attachments could not be added." }
+  val unread = intake.unusable.takeIf { it > 0 }?.let { if (it == 1) "One attachment could not be read or was too large." else "$it attachments could not be read or were too large." }
   return listOfNotNull(full, lost, unread).joinToString(" ").ifEmpty { null }
 }

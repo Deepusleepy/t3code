@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.review
 
+import dev.deepu.fast.app.nav.LocalDestination
+import dev.deepu.fast.app.nav.DeepLink
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -18,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.deepu.fast.app.issues.rememberIssuesStore
+import dev.deepu.fast.app.issues.IssueList
+import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.pulls.PullsTab
 import dev.deepu.fast.app.schedules.WorkflowList
 import dev.deepu.fast.app.theme.Fast
@@ -66,12 +70,17 @@ fun ReviewHub(
   modifier: Modifier = Modifier,
   initial: ReviewPeer = ReviewPeer.Pulls,
   shown: Boolean = true,
+  onStartAgent: StartAgent? = null,
   openThread: (ThreadRef) -> Unit,
 ) {
   val state = remember(core, initial) { ReviewState(initial) }
   val scope = rememberCoroutineScope()
   val issues = rememberIssuesStore(core)
   if (!shown) return
+  if (LocalDestination.current?.target is DeepLink.PullRequest && state.peer != ReviewPeer.Pulls) {
+    LaunchedEffect(state) { state.peer = ReviewPeer.Pulls }
+    return
+  }
   val workflows = remember(core) { core.workflowRuns(scope) }
   if (state.peer == ReviewPeer.Issues) LifecycleStartEffect(issues) {
     issues.open()
@@ -83,7 +92,7 @@ fun ReviewHub(
   }
   Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
     when (state.peer) {
-      ReviewPeer.Pulls -> PullsTab(core, computers, state, openThread)
+      ReviewPeer.Pulls -> PullsTab(core, computers, state, openThread, onStartAgent)
       ReviewPeer.Issues -> IssueList(state, issues, computers, openThread)
       ReviewPeer.Workflows -> WorkflowList(workflows, state)
     }

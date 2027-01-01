@@ -55,15 +55,17 @@ fun ThreadSelectionBar(
   var progress by remember(actions) { mutableStateOf<BulkProgress?>(null) }
   var result by remember(actions) { mutableStateOf<BulkResult?>(null) }
   var running by remember(actions) { mutableStateOf<Job?>(null) }
-  var snooze by remember(actions, selected.isEmpty()) { mutableStateOf(false) }
-  var confirm by remember(actions, selected.isEmpty()) { mutableStateOf<Confirmation?>(null) }
+  val active = remember(selected, visible) { selected.intersect(visible) }
+  if (active != selected && progress == null && result == null) SideEffect { onSelectionChange(active) }
+  var snooze by remember(actions, active.isEmpty(), visible) { mutableStateOf(false) }
+  var confirm by remember(actions, active.isEmpty(), visible) { mutableStateOf<Confirmation?>(null) }
   val status = progress
   val outcome = result
-  if (selected.isEmpty() && status == null && outcome == null) return
+  if (active.isEmpty() && status == null && outcome == null) return
 
   fun launchBatch(operation: suspend ((BulkProgress) -> Unit) -> BulkResult) {
     if (progress != null) return
-    progress = BulkProgress(0, selected.size)
+    progress = BulkProgress(0, active.size)
     running = scope.launch {
       try {
         result = operation { progress = it }
@@ -74,7 +76,7 @@ fun ThreadSelectionBar(
     }
   }
 
-  fun run(command: ThreadCommand, refs: Set<ThreadRef> = selected) {
+  fun run(command: ThreadCommand, refs: Set<ThreadRef> = active) {
     launchBatch { actions.run(refs, command, it) }
   }
 
@@ -88,7 +90,7 @@ fun ThreadSelectionBar(
       val queued = outcome?.queued?.size ?: 0
       val message = when {
         status != null -> "${status.completed} of ${status.total}"
-        outcome == null -> "${selected.size} selected"
+        outcome == null -> "${active.size} selected"
         else -> buildString {
           append("${outcome.succeeded.size} ${if (outcome.isUndo) "undone" else "succeeded"}")
           if (queued > 0) append(" · $queued queued")
@@ -100,8 +102,8 @@ fun ThreadSelectionBar(
       if (status != null) {
         BarButton("Cancel") { running?.cancel() }
       } else {
-        if (outcome == null && visible.isNotEmpty() && !selected.containsAll(visible)) {
-          BarButton("Select all visible") { onSelectionChange(selected + visible) }
+        if (outcome == null && visible.isNotEmpty() && active != visible) {
+          BarButton("Select all visible") { onSelectionChange(visible) }
         }
         IconButton(Glyphs.Close, "Clear selection", ::clear)
       }
@@ -116,18 +118,18 @@ fun ThreadSelectionBar(
         }
         BarButton("Done", Glyphs.Check, ::clear)
       } else {
-        BarButton("Settle", Glyphs.CheckCircle) { confirm = Confirmation(ThreadCommand.Settle, selected.toSet()) }
+        BarButton("Settle", Glyphs.CheckCircle) { confirm = Confirmation(ThreadCommand.Settle, active) }
         BarButton("Snooze", Glyphs.Clock) { snooze = true }
-        BarButton("Archive", Glyphs.Archive) { confirm = Confirmation(ThreadCommand.Archive, selected.toSet()) }
-        val pin = remember(selected, pinned) { selected - pinned }
-        val unpin = remember(selected, pinned) { selected.intersect(pinned) }
+        BarButton("Archive", Glyphs.Archive) { confirm = Confirmation(ThreadCommand.Archive, active) }
+        val pin = remember(active, pinned) { active - pinned }
+        val unpin = remember(active, pinned) { active.intersect(pinned) }
         if (pin.isNotEmpty()) BarButton("Pin", Glyphs.Pin) { run(ThreadCommand.Pin, pin) }
         if (unpin.isNotEmpty()) BarButton("Unpin", Glyphs.Pin) { run(ThreadCommand.Unpin, unpin) }
         BarButton("Mark unread", Glyphs.Mail) { run(ThreadCommand.MarkUnread) }
       }
     }
   }
-  if (snooze) RowMenu("${selected.size} selected", null, null, { snooze = false; run(it) }, { snooze = false }, first = MenuStep.Snooze)
+  if (snooze) RowMenu("${active.size} selected", null, null, { snooze = false; run(it) }, { snooze = false }, first = MenuStep.Snooze)
   confirm?.let { (command, refs) ->
     val archive = command == ThreadCommand.Archive
     val label = if (archive) "Archive" else "Settle"

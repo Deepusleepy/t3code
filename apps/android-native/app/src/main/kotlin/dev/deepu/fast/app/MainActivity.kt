@@ -14,9 +14,14 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.core.os.BundleCompat
+import dev.deepu.fast.app.nav.DeepLink
+import dev.deepu.fast.app.nav.DeepLinkParser
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.newthread.Share
 import dev.deepu.fast.app.newthread.ShareWindow
+import dev.deepu.fast.app.theme.DevicePreferences
+import dev.deepu.fast.app.theme.ThemeMode
+import dev.deepu.fast.app.theme.ThemePalette
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -34,6 +39,8 @@ data class LaunchRequest(
   /** True when the text of [share] was cut to [SHARE_LIMIT] characters. */
   val shareCut: Boolean = false,
   val newChat: Boolean = false,
+  val link: DeepLink? = null,
+  val linkUri: Uri? = null,
 ) {
   override fun toString() = "LaunchRequest($seq)"
 
@@ -53,29 +60,36 @@ data class LaunchRequest(
         } else LaunchRequest(seq)
       if (intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return base
       if (intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE) {
-        val images = imagesOf(intent)
+        val images = streamsOf(intent)
         val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT))?.takeIf { it.isNotBlank() } ?: ""
         if (text.isEmpty() && images.isEmpty()) return base
         val end = if (text.length > SHARE_LIMIT && Character.isHighSurrogate(text[SHARE_LIMIT - 1])) SHARE_LIMIT - 1 else SHARE_LIMIT
         return base.copy(share = Share(UUID.randomUUID().toString(), text.take(end).toString(), images), shareCut = text.length > SHARE_LIMIT)
       }
       val uri = intent?.data ?: return base
-      if (uri.toString() == dev.deepu.fast.app.widget.WidgetRenderer.NEW_TASK) return LaunchRequest(seq, newChat = true)
-      if (uri.scheme != SCHEME && uri.scheme != OFFICIAL_SCHEME) return base
-      val segments = uri.pathSegments
-      val pairingHost = if (uri.scheme == OFFICIAL_SCHEME) "pair" else "connections"
-      return when (uri.host) {
-        pairingHost -> base.copy(pairingUrl = uri.getQueryParameter("pairingUrl"))
-        "threads" ->
-          if (segments.size >= 2) base.copy(thread = ThreadRef(EnvironmentId(segments[0]), ThreadId(segments[1]))) else base
-        else -> base
+      return when (val link = DeepLinkParser.parse(uri.toString())) {
+        is DeepLink.Pairing -> base.copy(pairingUrl = link.pairingUrl)
+        is DeepLink.NewChat -> LaunchRequest(seq, newChat = true, link = link, linkUri = uri)
+        is DeepLink.Thread -> base.copy(thread = link.ref, autoSend = null, link = link, linkUri = uri)
+        is DeepLink.Terminal -> LaunchRequest(seq, thread = link.ref, link = link, linkUri = uri)
+        is DeepLink.Files -> LaunchRequest(seq, thread = link.ref, link = link, linkUri = uri)
+        null -> {
+          if (uri.scheme != SCHEME && uri.scheme != OFFICIAL_SCHEME || !uri.isHierarchical) return base
+          val parts = uri.pathSegments
+          when {
+            uri.encodedAuthority == "threads" && parts.size == 2 && uri.query == null && uri.fragment == null &&
+              parts.any { '\u001f' in it } && parts.all { DeepLinkParser.validId(it.replace('\u001f', '_')) } ->
+              base.copy(thread = ThreadRef(EnvironmentId(parts[0]), ThreadId(parts[1])), autoSend = null)
+            else -> base
+          }
+        }
+        else -> LaunchRequest(seq, link = link, linkUri = uri)
       }
     }
   }
 }
 
-private fun imagesOf(intent: Intent): List<Uri> {
-  if (intent.type?.startsWith("image/") != true) return emptyList()
+private fun streamsOf(intent: Intent): List<Uri> {
   val uris =
     if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -86,7 +100,10 @@ private fun imagesOf(intent: Intent): List<Uri> {
         else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
       )
     }
-  return uris.orEmpty().filterNotNull()
+  val streams = uris.orEmpty().filterNotNull()
+  val clip = intent.clipData
+  val shared = if (streams.isNotEmpty() || clip == null) streams else List(clip.itemCount) { clip.getItemAt(it).uri }.filterNotNull()
+  return shared.filter { it.scheme == "content" && !it.authority.isNullOrBlank() && it.authority != "${BuildConfig.APPLICATION_ID}.shared" }.distinct()
 }
 
 @Composable
@@ -123,6 +140,10 @@ class MainActivity : ComponentActivity() {
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     theme.applyStyle(R.style.Theme_Fast, true)
+    val appearance = DevicePreferences.get(this).appearance.state.value
+    if (appearance.mode == ThemeMode.System && appearance.palette == ThemePalette.Default) {
+      window.setBackgroundDrawableResource(R.color.window_background)
+    }
     enableEdgeToEdge()
   }
 
@@ -133,7 +154,8 @@ class MainActivity : ComponentActivity() {
       return
     }
     if (request.shareCut) Toast.makeText(this, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
-    (application as FastApp).shares.offer(Share(share.id, share.text, share.images, shareWindow.id, shareWindow.writing))
+    launches.value = request
+    (application as FastApp).shares.offer(Share(share.id, share.text, share.images, shareWindow.id, shareWindow.writing, request.seq))
   }
 
   override fun reportFullyDrawn() {

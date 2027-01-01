@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.peers.PeerLinksSheet
+import dev.deepu.fast.core.peers.peerLinksStore
 import dev.deepu.fast.app.prompt.PromptSuggestionsSettingRow
 import dev.deepu.fast.core.prompt.PromptSuggestionSource
 import dev.deepu.fast.core.prompt.PromptSuggestionsState
@@ -105,6 +107,11 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val host = handle?.model?.collectAsStateWithLifecycle()?.value
   val facts = allFacts[environment]
   val status = HostWords.status(model, host)
+  var peers by rememberSaveable(environment) { mutableStateOf(false) }
+  if (peers) {
+    val store = remember(core, environment) { core.peerLinksStore(scope, environment) }
+    PeerLinksSheet(store) { peers = false }
+  }
   SettingsPage(model.label, status.text, onBack) {
     item(key = "status", contentType = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
     section("Name")
@@ -121,6 +128,9 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
       val source = promptSource ?: remember(core, environment) { core.promptSuggestions(scope, environment) }
       val setting by source.setting.collectAsStateWithLifecycle(PromptSuggestionsState.Loading)
       GroupedCard { PromptSuggestionsSettingRow(setting, { enabled -> scope.launch { source.update(enabled) } }) }
+    }
+    item(key = "peers") {
+      GroupedCard { GroupedRow("Linked computers", onClick = { peers = true }) }
     }
     section("Addresses")
     if (handle == null || host == null) {

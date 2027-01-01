@@ -87,9 +87,12 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.newthread.matchDraftProject
 import dev.deepu.fast.app.files.LineField
 import dev.deepu.fast.app.images.ImageTray
-import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.core.attach.attachmentLimits
+import dev.deepu.fast.core.attach.isDocument
+import dev.deepu.fast.core.attach.AttachmentLimits
+import dev.deepu.fast.app.files.byteWords
 import dev.deepu.fast.app.images.UnreadImages
-import dev.deepu.fast.app.images.rememberImagePicker
+import dev.deepu.fast.app.images.rememberAttachmentPicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.picker.ModelPicker
 import dev.deepu.fast.app.picker.PickerWords
@@ -383,20 +386,26 @@ private fun NewThreadContent(
           if (root != null && instance != null && host != null) core.draftCommands(host, root, instance) else null
         }
       }, onPicker)
-      NewThreadComposer(model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard, enqueue)
+      NewThreadComposer(core, model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard, enqueue)
     }
   }
 }
 
 @Composable
-private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
+private fun NewThreadComposer(core: T3Core, model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val images = model.images
-  val pictures = LocalPictures.current
   val context = LocalContext.current
   val room = if (enabled && model.takesImages) (ImageRules.MAX_PER_MESSAGE - images.size - model.preparing).coerceAtLeast(0) else 0
-  val pick = rememberImagePicker(room) { uris -> pictures?.take(uris, handle::attach) }
+  val fileHost = model.host?.takeIf { !model.locked && model.factsLive && images.any { it.isDocument } }
+  var limits by remember(fileHost) { mutableStateOf<AttachmentLimits?>(null) }
+  if (fileHost != null) LaunchedEffect(core, fileHost) { limits = core.attachmentLimits(fileHost) }
+  val fileProblem = if (fileHost == null) null else when (val max = limits?.fileBytes) {
+    null -> if (limits == null) "Checking file support…" else "This host cannot accept files. Remove them or pick another host."
+    else -> if (images.any { it.isDocument && it.sizeBytes > max }) "This host accepts files up to ${byteWords(max)}. Remove larger files or pick another host." else null
+  }
+  val pick = model.host?.let { rememberAttachmentPicker(core, it, room, handle::attach) }
   val shape = theme.radius.fieldShape
   val holds = field.text.isNotBlank() || images.isNotEmpty()
   var givingUp by remember(model.phase) { mutableStateOf(false) }
@@ -404,7 +413,7 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
     Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.composerPanel).padding(horizontal = theme.space.gutter).padding(top = if (full) theme.space.gutter else theme.space.unit, bottom = theme.space.gutter),
     verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
-    (if (givingUp) GIVING_UP else noteOf(model))?.takeIf { full || it.failed || holds }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
+    (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model))?.takeIf { full || it.failed || holds }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
     if (model.unsaved) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
         Txt("This phone could not save this draft. It is gone if the app closes.", theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
@@ -450,7 +459,7 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
       val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
       if (full && model.phase != LaunchPhase.Starting && (holds || model.locked)) FastButton("Discard", ButtonTone.Secondary, onClick = onDiscard)
       if (model.locked && !unreadable && !model.phase.holdsDraft) FastButton(if (givingUp) "Edit anyway" else "Edit", ButtonTone.Secondary, onClick = { if (givingUp) handle.editAgain() else givingUp = true })
-      pick?.let { FastButton("Image", ButtonTone.Secondary, onClick = it) }
+      pick?.let { FastButton("Attach", ButtonTone.Secondary, onClick = it) }
       if (unreadable) {
         FastButton("Copy", ButtonTone.Primary, onClick = { copyToClipboard(context, model.text) }, modifier = Modifier.weight(1f))
       } else {
@@ -462,7 +471,7 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
             else -> "Start"
           },
           ButtonTone.Primary,
-          enabled = (model.canQueue || model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading }) && !model.phase.holdsDraft && (model.locked || holds),
+          enabled = fileProblem == null && (model.canQueue || model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading }) && !model.phase.holdsDraft && (model.locked || holds),
           modifier = Modifier.weight(1f),
           onClick = { if (model.canQueue) enqueue() else handle.start(model, field.text.toString()) },
         )
@@ -772,8 +781,8 @@ private fun failureText(failure: LaunchPhase.Failed): String =
     LaunchFailure.Changed -> failure.message?.let(PickerWords::folderRestriction) ?: "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
     LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
     LaunchFailure.NotCleared -> "This phone could not discard the draft, so all of it is still here."
-    LaunchFailure.ImagesFound -> "This draft has images you had not seen yet, so nothing was sent. Check them and tap Start again."
-    LaunchFailure.ImagesUnread -> "This draft's images could not be read, so nothing was sent. Tap Start again to send only your text."
+    LaunchFailure.ImagesFound -> "This draft has attachments you had not seen yet, so nothing was sent. Check them and tap Start again."
+    LaunchFailure.ImagesUnread -> "This draft's attachments could not be read, so nothing was sent. Tap Start again to send only your text."
     LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
     LaunchFailure.Refused -> (failure.message ?: "The host refused to start the thread.") + " Change it, or tap Start to try again."
     LaunchFailure.BaseRefused -> failure.message?.let { "The host has no branch $it to start from, so pick another one." } ?: "The host needs a branch to start from, so pick one."
@@ -781,9 +790,9 @@ private fun failureText(failure: LaunchPhase.Failed): String =
       if (failure.message != null) "The host answered with an error, but the thread may already be running. Retry sends the same request, so it never runs twice."
       else "No answer came. The thread may already exist. Retry sends the same request, so it is never made twice."
     LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
-    LaunchFailure.ImageRefused -> "The host did not take an image (${failure.message ?: "refused"}). Nothing was sent. Remove it or tap Start to try again."
+    LaunchFailure.ImageRefused -> "The host refused an attachment. Nothing was sent. Check file support and size limits or remove the attachment."
     LaunchFailure.DraftUnreadable -> "Another version of this app wrote this draft and this one cannot read all of it. It is kept as it is. Copy it, or discard it."
-    LaunchFailure.ImagesNotUploaded -> "The images could not be uploaded yet. Nothing was sent. Tap Start to try again."
+    LaunchFailure.ImagesNotUploaded -> "The attachments could not be uploaded yet. Nothing was sent. Tap Start to try again."
   }
 
 private val NewThreadModel.canQueue: Boolean
@@ -813,10 +822,10 @@ private fun blockerText(model: NewThreadModel): String? {
     StartBlocker.BranchesUnreadable -> "Couldn't read this project's branches, so tap the project to try again or start in its folder."
     StartBlocker.NoCommits -> "This project has no commits for a new worktree to start from, so start in its folder."
     StartBlocker.NoBase -> "Pick the branch the new worktree starts from."
-    StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
-    StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
-    StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."
-    StartBlocker.TooManyImages -> "A message holds 10 images. Remove some to start."
+    StartBlocker.ImagesUnsupported -> "This host does not take attachments. Remove them or pick another host."
+    StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an attachment…" else "Preparing ${model.preparing} attachments…"
+    StartBlocker.ImagesTooLarge -> "Attachments exceed the 80 MiB photo or 100 MiB file limit. Remove some to start."
+    StartBlocker.TooManyImages -> "A message holds 100 attachments. Remove some to start."
     StartBlocker.MessageTooLong -> Words.MESSAGE_TOO_LONG
     StartBlocker.ImagesLoading, StartBlocker.EmptyMessage -> null
   }
