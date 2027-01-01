@@ -87,6 +87,8 @@ private val writeMethods = setOf(
 
 private class PullFailure(val problem: PullRequestProblem, val fresh: PullRequestDetail? = null) : Exception()
 
+internal fun Outcome.Refused.pullFailure(): Exception = PullFailure(pullProblem())
+
 private fun Outcome.Refused.pullProblem(): PullRequestProblem {
   if (tag == "Unsupported") return PullRequestProblem.Unsupported
   if (message?.contains("head is now", ignoreCase = true) == true) return PullRequestProblem.Stale
@@ -157,7 +159,7 @@ internal class LivePulls(private val registry: Registry) : PullsClient {
       Outcome.Offline -> throw PullFailure(PullRequestProblem.Offline)
       Outcome.Unconfirmed -> throw PullFailure(if (write) PullRequestProblem.Unconfirmed else PullRequestProblem.Offline)
       is Outcome.Unreadable -> throw PullFailure(if (write) PullRequestProblem.Unconfirmed else PullRequestProblem.Malformed)
-      is Outcome.Refused -> throw PullFailure(result.pullProblem())
+      is Outcome.Refused -> throw result.pullFailure()
     }
   }
 }
@@ -397,16 +399,16 @@ class PullRequestsStore internal constructor(
     val account = if (!writable) null else try {
       PullRequestCodec.account(ref, client.request(owner, "pullRequests.routing", ref.payload()))
     } catch (failure: Exception) {
-      unsupported = failure.problem() == PullRequestProblem.Unsupported
-      val previous = state.value.selected?.detail
-      if (previous?.accountId != null || !unsupported && (refresh || previous != null)) throw failure
+      if (failure.problem() != PullRequestProblem.Unsupported || state.value.selected?.detail?.accountId != null) throw failure
+      unsupported = true
       null
     }
     val payload = ref.payload(accountId = account?.id)
     if (refresh) invalidate(owner, "{\"reference\":$payload}")
     val pr = PullRequestCodec.detail(ref, client.request(owner, "pullRequests.detail", payload))
     if (account == null) {
-      return if (unsupported && pr.entry.provider in setOf("gitlab", "bitbucket", "forgejo"))
+      val provider = pr.entry.provider
+      return if (unsupported && !provider.isNullOrBlank() && !provider.equals("github", ignoreCase = true))
         pr.copy(routingUnsupported = true) else pr
     }
     if (pr.entry.viewer != null && !account.viewer.equals(pr.entry.viewer, true)) throw PullFailure(PullRequestProblem.Stale)

@@ -4,6 +4,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.changes.Side
+import dev.deepu.fast.core.lane.Outcome
 import kotlin.test.*
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.*
@@ -20,7 +21,7 @@ class PullRequestsStoreTest {
     val calls = mutableListOf<Pair<EnvironmentId, String>>()
     var list: suspend (EnvironmentId, String) -> String = { _, _ -> listJson }
     var account = "account"
-    var routingFailed = false
+    var routingFailure: Exception? = null
     var viewed: suspend () -> String = { """{"files":[],"truncated":false}""" }
     var detail = detailJson
     var checks = """{"state":"open","checks":[{"name":"test","status":"success"}]}"""
@@ -36,7 +37,7 @@ class PullRequestsStoreTest {
       return when (tag) {
         "pullRequests.list" -> list(owner.env, payload)
         "pullRequests.invalidate" -> "null"
-        "pullRequests.routing" -> if (routingFailed) error("temporary") else """{"accountId":"$account","host":"github.com","viewer":"pat"}"""
+        "pullRequests.routing" -> routingFailure?.let { throw it } ?: """{"accountId":"$account","host":"github.com","viewer":"pat"}"""
         "pullRequests.filesViewed" -> viewed()
         "pullRequests.detail" -> detail
         "pullRequests.activity" -> activity()
@@ -950,6 +951,28 @@ class PullRequestsStoreTest {
 
   private val patch = """{"patch":"diff --git a/a b/a\n@@ -1 +1 @@\n-old\n+new\n"}"""
 
+  @Test fun initialRoutingFailureSurfacesUntilTheProviderConfirmsRoutingIsUnsupported() = runTest {
+    val client = writable().apply {
+      detail = detail.replace("github", "azure-devops")
+      routingFailure = IllegalStateException("temporary")
+    }
+    val store = store(client)
+    store.open()
+    store.select(target.copy(key = key.copy(host = "azure-devops.com")))
+    runCurrent()
+    val failed = store.state.value.selected!!
+    assertEquals(PullRequestProblem.Failed, failed.problems[PullRequestSection.Detail])
+    assertNull(failed.detail)
+
+    client.routingFailure = Outcome.Refused("PullRequestUnavailableError", null)
+      .saying("""{"reason":"provider-unsupported"}""").pullFailure()
+    store.refreshDetail()
+    runCurrent()
+    val recovered = store.state.value.selected!!
+    assertTrue(recovered.detail!!.routingUnsupported)
+    assertTrue(recovered.access.comment)
+  }
+
   @Test fun transientRoutingFailurePreservesReviewStateAndBlocksWritesUntilRecovery() = runTest {
     val client = managing()
     val store = store(client) { patch }
@@ -962,7 +985,7 @@ class PullRequestsStoreTest {
     val view = store.state.value.selected!!
     val anchor = InlineAnchor(view.target!!, "a", null, null, 1, Side.New)
     store.inline(anchor, "draft")
-    client.routingFailed = true
+    client.routingFailure = IllegalStateException("temporary")
     store.refreshDetail()
     runCurrent()
     val failed = store.state.value.selected!!
@@ -973,7 +996,7 @@ class PullRequestsStoreTest {
     store.write(target, PullWrite.Comment, "blocked")
     runCurrent()
     assertTrue(client.writes.isEmpty())
-    client.routingFailed = false
+    client.routingFailure = null
     store.refreshDetail()
     runCurrent()
     assertTrue(store.state.value.selected!!.canAnnotate)
