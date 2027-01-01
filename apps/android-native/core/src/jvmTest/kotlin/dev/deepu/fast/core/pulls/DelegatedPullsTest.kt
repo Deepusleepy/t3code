@@ -14,6 +14,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -88,6 +89,41 @@ class DelegatedPullsTest {
     assertEquals(1, rig.host.requestsFor("pullRequests.submitReview").size)
     assertEquals(PullRequestProblem.Stale, store.state.value.selected?.writeError)
     store.close()
+    rig.assertQuiet()
+  }
+
+  @Test fun replacedListingsCannotClearTheNewLoadAndDisposalInterruptsHiddenWork() = runTest {
+    val rig = paired()
+    val method = "pullRequests.list"
+    val interrupted = mutableListOf<String>()
+    rig.host.latencyMs = 0
+    rig.host.onClientWrite = { text ->
+      val frame = Json.parseToJsonElement(text)
+      for (item in frame as? JsonArray ?: listOf(frame)) {
+        if (item.jsonObject["_tag"]?.jsonPrimitive?.content == "Interrupt")
+          interrupted += item.jsonObject.getValue("requestId").jsonPrimitive.content
+      }
+    }
+    rig.host.onCall(method) { Reply.Silent }
+    rig.host.onCall("pullRequests.invalidate") { Reply.Success(Json.parseToJsonElement("null")) }
+    val store = rig.core.pullRequests(backgroundScope)
+    store.open()
+    rig.settle()
+    store.search(PullSearch(status = PullStatus.Merged))
+    rig.settle()
+    store.refresh()
+    rig.settle()
+    store.pause()
+    rig.settle()
+    val ids = rig.host.requestsFor(method).map { it.id }
+    assertEquals(3, ids.size)
+    assertEquals(ids.take(2), interrupted.filter { it in ids })
+    assertEquals(1, store.state.value.loading.size)
+    assertTrue(store.state.value.problems.isEmpty())
+    store.close()
+    rig.settle()
+    assertEquals(ids, interrupted.filter { it in ids })
+    assertEquals(PullRequestsState(), store.state.value)
     rig.assertQuiet()
   }
 

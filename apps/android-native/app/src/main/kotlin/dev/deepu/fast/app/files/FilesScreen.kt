@@ -4,10 +4,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.WindowInsetsSides
-import dev.deepu.fast.app.glass.Backdrop
-import dev.deepu.fast.app.glass.LocalGlassBackdrop
-import dev.deepu.fast.app.glass.rememberGlassBackdrop
-import androidx.compose.runtime.CompositionLocalProvider
+import dev.deepu.fast.app.search.GlassSearchBar
+import dev.deepu.fast.app.search.searchProgress
+import dev.deepu.fast.app.ui.PageOverlay
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -65,8 +65,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -74,7 +72,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.review.*
-import dev.deepu.fast.app.design.FastMotion
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.glass.GlassStyle
@@ -109,15 +106,9 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
   var searching by rememberSaveable { mutableStateOf(false) }
   val tree = rememberLazyListState()
   val results = rememberLazyListState()
-  fun cancel() {
-    searching = false
-    query.clearText()
-  }
-  BackHandler(searching) { cancel() }
-  val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
+  fun cancel() { searching = false }
   Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    Backdrop(source, background = Fast.colors.screen) {
-      Column(Modifier.fillMaxSize().imePadding()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
       val found by remember(files) { files.search(snapshotFlow { query.text.toString() }) }.collectAsState(SearchModel.EMPTY)
       Box(Modifier.weight(1f).fillMaxWidth()) {
         if (query.text.isBlank()) {
@@ -131,9 +122,8 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
         }
       }
       ThreadLines(core, route.workspace, onThread, onMoved)
-      }
     }
-    CompositionLocalProvider(LocalGlassBackdrop provides source) {
+    PageOverlay {
       FilesHeader(remember(route) { listOfNotNull(route.project, route.branch).joinToString(" · ") },
         query, searching, { searching = true }, ::cancel, refresh, onBack)
     }
@@ -144,8 +134,8 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
 internal fun FilesHeader(subtitle: String, query: TextFieldState, searching: Boolean, search: () -> Unit,
   cancel: () -> Unit, refresh: () -> Unit, back: () -> Unit,
 ) {
-  val reveal by animateFloatAsState(if (searching) 1f else 0f, FastMotion.spec(FastMotion.CONTROL), label = "File search")
-  if (!searching && reveal == 0f) {
+  val progress = searchProgress(searching) { query.clearText() }
+  if (!searching && progress.value == 0f) {
     ToolHeader("Files", subtitle, back, actionCount = 2) {
       Row(Modifier.size(96.dp, 44.dp).glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control, stretch = true).clip(CircleShape)) {
         IconButton(Glyphs.Refresh, "Refresh", refresh, Modifier.weight(1f).height(44.dp))
@@ -153,13 +143,9 @@ internal fun FilesHeader(subtitle: String, query: TextFieldState, searching: Boo
       }
     }
   } else {
-    ToolBand(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).height(56.dp).padding(horizontal = 12.dp)) { band ->
-      Row(Modifier.fillMaxSize().then(band), Arrangement.spacedBy(8.dp, Alignment.End), Alignment.CenterVertically) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-          LineField(query, "Search files", Modifier.fillMaxWidth(.18f + .82f * reveal), Glyphs.Search, takesFocus = searching, glass = true)
-        }
-        ToolButton(Glyphs.Close, "Cancel search", cancel)
-      }
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+      .height(56.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+      GlassSearchBar(query.text.toString(), query::setTextAndPlaceCursorAtEnd, "Search files", searching, progress, cancel)
     }
   }
 }
@@ -170,8 +156,8 @@ private fun Tree(files: WorkspaceFiles, list: LazyListState, open: Set<String>, 
   val rows = remember(folders, open) { treeRows(folders, open) }
   val unread = remember(folders, open) { unreadProblem(folders, open) }
   Column(Modifier.fillMaxSize()) {
-    if (unread != null) TopNote("${unread.words(folder = true)} These are the files as they were last seen.")
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, contentPadding = listPadding()) {
+      if (unread != null) item { TopNote("${unread.words(folder = true)} These are the files as they were last seen.") }
       items(rows.size, key = { rows[it].key }, contentType = { rows[it] is TreeRow.Entry }) { index ->
         when (val row = rows[index]) {
           is TreeRow.Note -> TreeNote(row) { files.read(row.folder) }
@@ -226,7 +212,9 @@ private fun TreeNote(row: TreeRow.Note, onRetry: () -> Unit) {
 private fun Found(files: WorkspaceFiles, list: LazyListState, found: SearchModel, onOpen: (String) -> Unit, onOpenFolder: (String) -> Unit) {
   val problem = found.problem
   if (found.entries.isEmpty()) {
-    if (problem != null) Notice(problem.words(folder = true)) else if (!found.searching) Notice("No file has a name like that.")
+    Box(Modifier.padding(listPadding())) {
+      if (problem != null) Notice(problem.words(folder = true)) else if (!found.searching) Notice("No file has a name like that.")
+    }
     return
   }
   LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = listPadding()) {

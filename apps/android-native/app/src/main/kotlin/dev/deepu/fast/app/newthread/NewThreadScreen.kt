@@ -57,16 +57,15 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastSheet
+import dev.deepu.fast.app.ui.rememberQuickSheet
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.attach.AttachmentLimits
+import dev.deepu.fast.app.images.AttachmentActions
 import dev.deepu.fast.core.attach.ImageRules
-import dev.deepu.fast.core.attach.attachmentLimits
 import dev.deepu.fast.core.attach.isDocument
 import dev.deepu.fast.core.commands.draftCommands
 import dev.deepu.fast.core.domain.RuntimeMode
@@ -305,13 +304,12 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
   val context = LocalContext.current
   val room = if (enabled && model.takesImages) (ImageRules.MAX_PER_MESSAGE - images.size - model.preparing).coerceAtLeast(0) else 0
   val fileHost = model.host?.takeIf { !model.locked && model.factsLive && images.any { it.isDocument } }
-  var limits by remember(fileHost) { mutableStateOf<AttachmentLimits?>(null) }
-  if (fileHost != null) LaunchedEffect(core, fileHost) { limits = core.attachmentLimits(fileHost) }
+  val pick = model.host?.let { rememberAttachmentPicker(core, it, handle.draft, room, model.factsLive && (enabled || model.locked), handle::attach) }
+  val limits = pick?.limits
   val fileProblem = if (fileHost == null) null else when (val max = limits?.fileBytes) {
     null -> if (limits == null) "Checking file support…" else "This host cannot accept files. Remove them or pick another host."
     else -> if (images.any { it.isDocument && it.sizeBytes > max }) "This host accepts files up to ${byteWords(max)}. Remove larger files or pick another host." else null
   }
-  val pick = model.host?.let { rememberAttachmentPicker(core, it, handle.draft, room, model.factsLive && (enabled || model.locked), handle::attach) }
   val preparing = pick?.preparing == true || model.preparing > 0
   val shape = theme.radius.fieldShape
   val holds by remember(field, images) { derivedStateOf { field.text.isNotBlank() || images.isNotEmpty() } }
@@ -363,13 +361,26 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
     val label = listOfNotNull(modelName,
       selected?.effortLabel(row), PickerWords.access(model.runtime)).joinToString(", ")
     val dictate = if (enabled && model.host != null) DraftDictation(core, ThreadRef(checkNotNull(model.host), ThreadId(handle.draft)), field) else null
-    var options by remember { mutableStateOf(false) }
+    val showOptions = rememberQuickSheet { close ->
+      Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        AttachmentActions(pick?.photos, pick?.camera, pick?.files, close)
+        SectionRow("Model and access", value = PickerWords.access(model.runtime), onClick = { close(); onPicker() })
+        if (model.canPlan || model.plan) SectionRow("Plan first", value = if (model.plan) "On" else "Off", onClick = {
+          close()
+          handle.pickPlan(!model.plan)
+        })
+        if (holds) SectionRow("Discard draft", leading = { Icon(Glyphs.Trash, colors.dangerForeground, 19.dp) }, onClick = {
+          close()
+          onDiscard()
+        })
+      }
+    }
     val action = when {
       model.canQueue && holds -> "Queue"
       holds -> "Start"
       else -> null
     }
-    DraftCapsule(field, focus, enabled, full, driver, modes, label, onPicker, { options = true }, dictate,
+    DraftCapsule(field, focus, enabled, full, driver, modes, label, onPicker, showOptions, dictate,
       action, enabled && !preparing && fileProblem == null && (model.canQueue || model.blockers.all {
         it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading
       }), hasAttachments = images.isNotEmpty() || preparing, modelName = modelName, send = {
@@ -378,23 +389,6 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
         if (model.canQueue) enqueue() else handle.start(model, field.text.toString())
       }
     })
-    if (options) FastSheet(true, { options = false }) {
-      Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        if (pick?.open != null) SectionRow("Attach", leading = { Icon(Glyphs.Plus, colors.foreground, 19.dp) }, onClick = {
-          options = false
-          pick.open()
-        })
-        SectionRow("Model and access", value = PickerWords.access(model.runtime), onClick = { options = false; onPicker() })
-        if (model.canPlan || model.plan) SectionRow("Plan first", value = if (model.plan) "On" else "Off", onClick = {
-          options = false
-          handle.pickPlan(!model.plan)
-        })
-        if (holds) SectionRow("Discard draft", leading = { Icon(Glyphs.Trash, colors.dangerForeground, 19.dp) }, onClick = {
-          options = false
-          onDiscard()
-        })
-      }
-    }
   }
 }
 

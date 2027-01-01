@@ -5,9 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
@@ -26,6 +23,7 @@ internal fun ThreadChrome(
   bottom: @Composable BoxScope.() -> Unit,
   content: @Composable BoxScope.(Dp, Dp) -> Unit,
   detailsProgress: () -> Float = { 0f },
+  panels: @Composable () -> Unit = {},
   reader: @Composable () -> Unit = {},
   overlays: @Composable BoxScope.(Dp) -> Unit = {},
   dialogs: @Composable BoxScope.() -> Unit = {},
@@ -48,6 +46,7 @@ internal fun ThreadChrome(
         Box(Modifier.fillMaxSize()) { overlays(12.dp) }
         Spacer(Modifier.fillMaxSize().graphicsLayer { alpha = detailsProgress() }
           .background(colors.scrim.copy(alpha = if (colors.isDark) .38f else .20f)))
+        Box(Modifier.fillMaxSize()) { panels() }
         reader()
       }) { children, constraints ->
         val loose = constraints.copy(minHeight = 0)
@@ -58,12 +57,14 @@ internal fun ThreadChrome(
         val feed = children[2].measure(constraints)
         val floating = children[3].measure(loose.copy(maxHeight = available))
         val shade = children[4].measure(constraints)
-        val reading = children.getOrNull(5)?.measure(loose.copy(maxHeight = available))
+        val panel = children[5].measure(constraints)
+        val reading = children.getOrNull(6)?.measure(loose.copy(maxHeight = available))
         layout(constraints.maxWidth, constraints.maxHeight) {
           feed.place(0, 0)
           floating.place(0, 0)
           controls.place(0, available)
           shade.place(0, 0)
+          panel.place(0, 0)
           (reading ?: header).place(0, 0)
         }
       }
@@ -75,22 +76,3 @@ internal fun ThreadChrome(
 
 private val noDock = mutableIntStateOf(0)
 internal val LocalDockHeight = staticCompositionLocalOf<IntState> { noDock }
-
-@Composable
-internal fun Modifier.threadScrollFade(top: Dp, bottom: Dp): Modifier {
-  val canvas = Fast.colors.screen
-  val dock = LocalDockHeight.current
-  return drawWithCache {
-    val clear = canvas.copy(alpha = 0f)
-    val upper = Brush.verticalGradient(listOf(canvas, clear), top.toPx(), (top + 12.dp).toPx())
-    val end = (size.height - dock.intValue - bottom.toPx()).coerceAtLeast(0f)
-    val lower = Brush.verticalGradient(listOf(clear, canvas), end - 16.dp.toPx(), end)
-    onDrawWithContent {
-      clipRect(bottom = end) {
-        this@onDrawWithContent.drawContent()
-        drawRect(upper)
-        drawRect(lower)
-      }
-    }
-  }
-}

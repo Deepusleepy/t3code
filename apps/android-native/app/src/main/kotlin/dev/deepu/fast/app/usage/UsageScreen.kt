@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -16,7 +17,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
@@ -52,7 +52,7 @@ internal fun UsageTab(core: T3Core, computers: List<EnvironmentModel>, modifier:
   val state = rememberUsageState(core, computers)
   val labels = remember(computers) { computers.associate { it.id to it.label } }
   UsageScreen(state, modifier, hostLabels = labels, onBack = onBack, initialHost = initialHost,
-    bottom = if (onBack == null) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+    bottom = if (onBack == null) LocalDockPadding.current else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
 }
 
 @Composable
@@ -64,6 +64,7 @@ fun UsageScreen(
   bottom: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
   onBack: (() -> Unit)? = null,
   initialHost: EnvironmentId? = null,
+  limitsList: LazyListState = rememberLazyListState(),
 ) {
   if (!visible) return
   if (onBack != null) BackHandler(onBack = onBack)
@@ -99,7 +100,7 @@ fun UsageScreen(
     }
   }
   UsageContent(hosts, hostLabels, modifier, bottom, busy = busy, result = result,
-    onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, submit = ::submit)
+    onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, limitsList = limitsList, submit = ::submit)
 }
 
 @Composable
@@ -115,13 +116,13 @@ internal fun UsageContent(
   refresh: (() -> Unit)? = null,
   onBack: (() -> Unit)? = null,
   initialHost: EnvironmentId? = null,
+  limitsList: LazyListState = rememberLazyListState(),
   submit: (EnvironmentId, UsageAction) -> Unit = { _, _ -> },
 ) {
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   var metric by rememberSaveable(initial) { mutableStateOf(initial) }
   var days by rememberSaveable { mutableIntStateOf(30) }
   var selected by rememberSaveable(initialHost) { mutableStateOf(initialHost?.value) }
-  val limitsList = rememberLazyListState()
   val historyList = rememberLazyListState()
   val workspaces = remember(allHosts) {
     allHosts.flatMap { it.snapshot?.accounts.orEmpty() }.mapNotNull { it.workspaceId?.takeIf(String::isNotBlank) }.toSet()
@@ -161,14 +162,14 @@ internal fun UsageContent(
   val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
   val boundary = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + FastGeometry.rootHeader
   val limits = metric == Metric.Limits
-  val controls = boundary + if (limits) 58.dp else 114.dp
+  val controls = boundary + if (limits) 48.dp else 96.dp
   Box(modifier.fillMaxSize().background(canvas)) {
     CompositionLocalProvider(LocalWorkspaces provides workspaces) {
       Backdrop(source, background = canvas) {
         LazyColumn(
-          Modifier.fillMaxSize().padding(top = controls).clipToBounds(),
+          Modifier.fillMaxSize(),
           state = if (limits) limitsList else historyList,
-          contentPadding = PaddingValues(gutter, if (limits) 16.dp else 9.dp, gutter, bottom + gutter),
+          contentPadding = PaddingValues(gutter, controls + if (limits) 16.dp else 9.dp, gutter, bottom + gutter),
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
           val cached = hosts.any { it.snapshot != null }
@@ -229,7 +230,6 @@ internal fun UsageContent(
       }
     }
     CompositionLocalProvider(LocalGlassBackdrop provides source) {
-      HeaderGuard(canvas, boundary, thread = false, usage = true)
       Column(Modifier.statusBarsPadding()) {
         UsageHeader(hostLabels, filter, { selected = it?.value }, busy, refreshing, refresh, onBack)
         UsageMetrics(metric) { metric = it }

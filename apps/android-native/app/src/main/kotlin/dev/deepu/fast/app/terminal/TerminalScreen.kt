@@ -35,6 +35,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Glyph
+import dev.deepu.fast.app.ui.PageOverlay
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.theme.Icon
@@ -265,43 +266,50 @@ private fun TerminalView(
     }
   }
 
-  Column(modifier.fillMaxSize().background(colors.screen).navigationBarsPadding().imePadding()) {
-    ToolHeader(TerminalWords.Title, null, onBack, actionCount = 2, secondary = {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        summary?.label?.takeIf { it.isNotBlank() }?.let {
-          Txt(it, Fast.type.caption, colors.foregroundMuted, Modifier.weight(1f, false), maxLines = 1)
+  Box(modifier.fillMaxSize().background(colors.screen)) {
+    Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+      ToolHeader(TerminalWords.Title, null, onBack, actionCount = 2, secondary = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          summary?.label?.takeIf { it.isNotBlank() }?.let {
+            Txt(it, Fast.type.caption, colors.foregroundMuted, Modifier.weight(1f, false), maxLines = 1)
+          }
+          Txt(state, Fast.type.captionMedium, if (error != null) errorInk else colors.foregroundMuted,
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 1)
         }
-        Txt(state, Fast.type.captionMedium, if (error != null) errorInk else colors.foregroundMuted,
-          Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 1)
+      }) {
+        ToolButton(Glyphs.Terminal, TerminalWords.Pick, { sheet = true }, !reconnecting)
+        if (!reconnecting && !writable && (!connected || canOperate)) ToolButton(Glyphs.Refresh, reconnectLabel, { onReconnect(restart) })
+        else if (onNew != null) ToolButton(Glyphs.Plus, TerminalWords.New, onNew)
       }
-    }) {
-      ToolButton(Glyphs.Terminal, TerminalWords.Pick, { sheet = true }, !reconnecting)
-      if (!reconnecting && !writable && (!connected || canOperate)) ToolButton(Glyphs.Refresh, reconnectLabel, { onReconnect(restart) })
-      else if (onNew != null) ToolButton(Glyphs.Plus, TerminalWords.New, onNew)
+      val notice = failure ?: error ?: if (!canOperate) TerminalWords.ReadOnly else null
+      if (notice != null) {
+        Txt(notice, Fast.type.caption, if (failure != null || error != null) errorInk else colors.foregroundMuted,
+          Modifier.padding(horizontal = 12.dp, vertical = 6.dp), maxLines = 2)
+      }
+      TerminalCanvas(
+        frame, cursor, onViewport,
+        scrollTo = { session?.scrollTo(it) },
+        modifier = Modifier.fillMaxWidth().weight(1f).background(Color(0xff0a0a0a)).then(
+          if (!writable) Modifier else Modifier.clickable(interactionSource = null, indication = null, onClickLabel = TerminalWords.Input) {
+            focus.requestFocus()
+            keyboard?.show()
+          },
+        ),
+      )
+      if (writable || (canOperate && (summary == null || status == TerminalStatus.Starting) && error == null)) {
+        Spacer(Modifier.height(60.dp))
+      }
     }
-    val notice = failure ?: error ?: if (!canOperate) TerminalWords.ReadOnly else null
-    if (notice != null) {
-      Txt(notice, Fast.type.caption, if (failure != null || error != null) errorInk else colors.foregroundMuted,
-        Modifier.padding(horizontal = 12.dp, vertical = 6.dp), maxLines = 2)
-    }
-    TerminalCanvas(
-      frame, cursor, onViewport,
-      scrollTo = { session?.scrollTo(it) },
-      modifier = Modifier.fillMaxWidth().weight(1f).background(Color(0xff0a0a0a)).then(
-        if (!writable) Modifier else Modifier.clickable(interactionSource = null, indication = null, onClickLabel = TerminalWords.Input) {
-          focus.requestFocus()
-          keyboard?.show()
-        },
-      ),
-    )
     if (writable) {
-      ToolBand(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)) { band ->
-        Box(Modifier.fillMaxWidth().then(band).glassSurface(GlassStyle.Control, 28.dp, colors.control, stretch = true).clip(CircleShape)) {
-        TerminalKeys(focus, write = { scope.launch { request { session.write(it) } } }, paste = { scope.launch { request { session.paste(it) } } })
+      PageOverlay {
+        Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
+          ToolBand(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)) { band ->
+            Box(Modifier.fillMaxWidth().then(band).glassSurface(GlassStyle.Control, 28.dp, colors.control, stretch = true).clip(CircleShape)) {
+              TerminalKeys(focus, write = { scope.launch { request { session.write(it) } } }, paste = { scope.launch { request { session.paste(it) } } })
+            }
+          }
         }
       }
-    } else if (canOperate && (summary == null || status == TerminalStatus.Starting) && error == null) {
-      Spacer(Modifier.height(60.dp))
     }
   }
 

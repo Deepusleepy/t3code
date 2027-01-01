@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.newthread
 
+import dev.deepu.fast.app.ui.ComposerRadius
 import dev.deepu.fast.app.ui.ComposerRow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -214,9 +215,9 @@ internal fun DraftCapsule(
   hasAttachments: Boolean = false, modelName: String = modelLabel,
 ) {
   val colors = Fast.colors
-  val shape = RoundedCornerShape(FastGeometry.composerRadius)
+  val shape = RoundedCornerShape(ComposerRadius)
   ComposerRow(field, hasAttachments, Modifier.fillMaxWidth().heightIn(min = FastGeometry.composerHeight)
-    .then(if (full) Modifier.glassSurface(GlassStyle.Composer, FastGeometry.composerRadius, stretch = true)
+    .then(if (full) Modifier.glassSurface(GlassStyle.Composer, ComposerRadius, stretch = true)
       else Modifier.background(colors.choice, shape))
     .clip(shape).padding(4.dp)) { expanded, measured ->
     Box(Modifier.size(44.dp).clip(CircleShape).fastClickable(FastPressFeedback.Circle, enabled, onPlus)

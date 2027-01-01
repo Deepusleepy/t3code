@@ -106,6 +106,31 @@ class GlassTest {
   }
 
   @Test
+  fun panelsLiftTheBodyAndOnlyAnchoredSheetsHaveSquareBottomCorners() {
+    val image = Bitmap.createBitmap(240, 180, Bitmap.Config.ARGB_8888)
+    val source = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    source.eraseColor(android.graphics.Color.BLACK)
+    val clamp = android.graphics.Shader.TileMode.CLAMP
+    val canvas = object : Canvas(image) {
+      override fun isHardwareAccelerated() = true
+    }
+    for (style in listOf(GlassStyle.Panel, GlassStyle.TitlePanel)) {
+      for (sheet in listOf(false, true)) {
+        val shader = nativeShader(PanelShader)
+        GlassLens.configure(shader, Size(240f, 180f), 56f, 2f, style, dark = true, stretch = true, sheet = sheet)
+        shader.setInputShader("backdrop", android.graphics.BitmapShader(source, clamp, clamp))
+        image.eraseColor(android.graphics.Color.TRANSPARENT)
+        canvas.drawPaint(Paint().also { it.shader = shader })
+        val center = android.graphics.Color.red(image.getPixel(120, 90))
+        assertTrue(center in 32..34)
+        assertTrue(android.graphics.Color.red(image.getPixel(120, 0)) > center + 40)
+        assertEquals(0, android.graphics.Color.alpha(image.getPixel(0, 0)))
+        assertEquals(if (sheet) 255 else 0, android.graphics.Color.alpha(image.getPixel(0, 179)))
+      }
+    }
+  }
+
+  @Test
   fun fullResolutionRimAndReadableGlassInterior() {
     val image = Bitmap.createBitmap(176, 88, Bitmap.Config.ARGB_8888)
     val pill = nativeShader(PillShader)

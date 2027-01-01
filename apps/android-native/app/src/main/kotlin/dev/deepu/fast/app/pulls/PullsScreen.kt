@@ -7,6 +7,8 @@ import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.app.views.SavedViewsBar
 import dev.deepu.fast.app.review.*
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -163,10 +165,10 @@ internal fun PullsScreen(
 ) {
   LifecycleStartEffect(store) {
     store.open()
-    onStopOrDispose { store.exit() }
+    onStopOrDispose { store.pause() }
   }
   key(store) {
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     val labels = remember(computers) { computers.associate { it.id to it.label } }
     val options = state.search
     val scope = options.computer?.takeIf { it in labels }
@@ -281,6 +283,7 @@ internal fun PullsScreen(
             host.link == LinkStatus.Failed -> "Connection failed"
             host.link == LinkStatus.Offline -> "Computer offline"
             source?.stale == true -> "Refresh to load the latest changes"
+            source == null && host.id !in state.loading -> "Couldn’t load pull requests"
             else -> null
           }
           if (issue != null) item("host:${host.id.value}", contentType = "banner") { Banner("${host.label} · $issue") }
@@ -292,9 +295,21 @@ internal fun PullsScreen(
               Banner("${host.label} · ${source.projects[error.projectId] ?: "Project"} · ${error.message}")
             }
           }
+          if (host.link == LinkStatus.Online && host.id !in state.loading &&
+            (issue != null || source?.page?.errors?.isNotEmpty() == true || source?.page?.providers?.any { !it.configured } == true)) {
+            item("retry:${host.id.value}", "retry") {
+              val context = LocalContext.current
+              FastButton("Retry", ButtonTone.Secondary, {
+                if (!store.retry(host.id)) {
+                  val help = if (problem == PullRequestProblem.Denied) "Pair this computer again with read access." else "Reconnect this computer to retry."
+                  Toast.makeText(context, help, Toast.LENGTH_LONG).show()
+                }
+              }, Modifier.fillMaxWidth())
+            }
+          }
         }
         if (loading && matches.isEmpty()) item("loading", "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
-        val complete = sources.isNotEmpty() && sources.all { source ->
+        val complete = sources.isNotEmpty() && hosts.none { it.id in state.problems } && sources.all { source ->
           source.online && !source.stale && source.page.errors.isEmpty() && source.page.providers.all { it.configured } &&
             !source.page.truncated && !source.page.hasMore
         }
@@ -309,7 +324,9 @@ internal fun PullsScreen(
               hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see pull requests.", Modifier.fillMaxWidth())
               options.filters != PullFilters() || repository != null || search.isNotBlank() || rows.isEmpty() && sources.any { it.page.entries.isNotEmpty() } ->
                 EmptyState("No matches", "Try another filter or search.", Modifier.fillMaxWidth())
-              else -> EmptyState("No pull requests", "Refresh to check for new pull requests.", Modifier.fillMaxWidth())
+              else -> EmptyState("No pull requests", "Refresh to check for new pull requests.", Modifier.fillMaxWidth()) {
+                FastButton("Retry", ButtonTone.Secondary, store::refresh)
+              }
             }
           }
         }

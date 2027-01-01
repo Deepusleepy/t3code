@@ -89,8 +89,9 @@ class MessageImagesTest {
       outputStream().use { out -> createBitmap(64, 64).apply { eraseColor(color) }.compress(Bitmap.CompressFormat.PNG, 100, out) }
     }
 
-  private fun drawn(name: String): Int {
-    val at = compose.onAllNodes(hasContentDescription(name)).onFirst().fetchSemanticsNode().boundsInWindow.center
+  private fun drawn(name: String, fraction: Float = 0.5f): Int {
+    val bounds = compose.onAllNodes(hasContentDescription(name)).onFirst().fetchSemanticsNode().boundsInWindow
+    val at = bounds.center.copy(y = bounds.top + bounds.height * fraction)
     return compose.runOnIdle {
       val window = compose.activity.window.decorView
       createBitmap(window.width, window.height).also { window.draw(Canvas(it)) }[at.x.toInt(), at.y.toInt()]
@@ -114,6 +115,26 @@ class MessageImagesTest {
     assertEquals(emptyList<String>(), asks)
     compose.onNode(hasText("notes.pdf")).performClick()
     compose.waitUntil(WAIT_MS) { compose.runOnIdle { asks == listOf("local-file") } }
+  }
+
+  @Test
+  fun portraitScreenshotsShowBothEndsEvenWhenTheCenterIsBlack() {
+    val screenshot = createBitmap(909, 2000)
+    screenshot.eraseColor(Color.BLACK)
+    val canvas = Canvas(screenshot)
+    val paint = android.graphics.Paint()
+    paint.color = Color.RED
+    canvas.drawRect(0f, 0f, 909f, 400f, paint)
+    paint.color = Color.BLUE
+    canvas.drawRect(0f, 1600f, 909f, 2000f, paint)
+    hostFiles["portrait"] = File.createTempFile("portrait", ".png").apply {
+      deleteOnExit()
+      outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+    show(chip("portrait", "Screenshot"))
+    compose.waitUntil(WAIT_MS) { drawn("Screenshot", 0.1f) == Color.RED }
+    assertEquals(Color.BLACK, drawn("Screenshot"))
+    assertEquals(Color.BLUE, drawn("Screenshot", 0.9f))
   }
 
   @Test

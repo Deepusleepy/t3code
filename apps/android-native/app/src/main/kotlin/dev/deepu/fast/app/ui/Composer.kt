@@ -9,6 +9,9 @@ import dev.deepu.fast.app.glass.glassSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import dev.deepu.fast.app.design.PressInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +56,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -80,7 +84,8 @@ import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.speech.*
 
-private val ComposerShape = RoundedCornerShape(28.dp)
+internal val ComposerRadius = 26.dp
+private val ComposerShape = RoundedCornerShape(ComposerRadius)
 
 class QueuedRewrite(
   val text: TextFieldState,
@@ -201,7 +206,10 @@ fun Composer(
       val hasText by remember(field) { derivedStateOf { field.text.isNotBlank() } }
       val hasImages = images.images.isNotEmpty() || images.preparing > 0
       val activeStop = liveModel?.activeStop()
-      val stop = activeStop?.takeIf { rewrite == null && !hasText && !hasImages }
+      val stopPresses = remember(activeStop?.run) { MutableInteractionSource() }
+      val holdingStop by key(activeStop?.run) { stopPresses.collectIsPressedAsState() }
+      val stop = activeStop?.takeIf { holdingStop || (rewrite == null && !hasText && !hasImages) }
+      androidx.compose.runtime.SideEffect { liveModel?.composerStop = stop?.run }
       val caption = rewrite == null && (hasText || liveModel == null)
       val empty by remember(field) { derivedStateOf { field.text.isEmpty() } }
       val prompts = suggestions?.takeIf { offer == SendOffer.Send && takesMessages && rewrite == null && !switching && !redirecting && images.stored == StoredRead.Done }
@@ -218,8 +226,8 @@ fun Composer(
         separateActions = hasText && (offer == SendOffer.Redirect || offer == SendOffer.Answer),
         modifier = Modifier
           .fillMaxWidth()
-          .horizontalSwipe(resting, beforeChildren = true) { if (liveModel != null && liveModel.swipe == 0) liveModel.swipe = it }
-          .heightIn(min = FastGeometry.composerHeight).glassSurface(GlassStyle.Composer, FastGeometry.composerRadius).clip(ComposerShape)
+          .horizontalSwipe(resting || holdingStop, beforeChildren = true) { if (resting && liveModel.swipe == 0) liveModel.swipe = it }
+          .heightIn(min = FastGeometry.composerHeight).glassSurface(GlassStyle.Composer, ComposerRadius).clip(ComposerShape)
           .padding(vertical = 2.dp),
         content = { expanded, measured ->
           if (rewrite != null) {
@@ -258,11 +266,13 @@ fun Composer(
           }
           if (stop != null) {
             key(stop.run) {
-              Pressable(
-                { liveModel.handle.act(ThreadAction.Stop(stop)) },
-                Modifier.size(size.touch).clip(CircleShape),
-                enabled = !stop.isUnderWay,
-                label = if (stop.isUnderWay) "Stopping run" else "Stop run",
+              Box(
+                Modifier.size(size.touch).clip(CircleShape).then(PressInput)
+                  .clickable(stopPresses, FastPress, enabled = !stop.isUnderWay, role = Role.Button) {
+                    liveModel.handle.act(ThreadAction.Stop(stop))
+                  }
+                  .semantics { contentDescription = if (stop.isUnderWay) "Stopping" else "Stop" },
+                contentAlignment = Alignment.Center,
               ) {
                 Box(Modifier.size(size.sendCircle).background(colors.foreground, CircleShape), contentAlignment = Alignment.Center) {
                   Icon(Glyphs.Stop, colors.screen, size.iconSmall)
@@ -307,13 +317,14 @@ internal fun ComposerRow(
 ) {
   var wrapped by remember(field) { mutableStateOf(false) }
   var compactWidth by remember { mutableIntStateOf(0) }
-  val long by remember(field) { derivedStateOf { field.text.length > 100 || '\n' in field.text } }
+  val tolerance = with(LocalDensity.current) { 8.dp.toPx() }
+  val long by remember(field) { derivedStateOf { '\n' in field.text } }
   val expand = hasAttachments || long || wrapped || separateActions
   Layout(modifier = modifier, content = {
     content(expand) { result ->
       val layout = result() ?: return@content
       wrapped = field.text.isNotEmpty() && (layout.lineCount > 1 ||
-        compactWidth > 0 && layout.multiParagraph.intrinsics.maxIntrinsicWidth > compactWidth)
+        compactWidth > 0 && layout.multiParagraph.intrinsics.maxIntrinsicWidth > compactWidth - (if (wrapped) tolerance else 0f))
     }
   }) { (leading, input, controls, trailing), constraints ->
     val width = constraints.maxWidth
@@ -324,7 +335,7 @@ internal fun ComposerRow(
     val chips = controls.measure(loose.copy(maxWidth = if (expand) middle else (middle - 48.dp.roundToPx()).coerceAtLeast(0)))
     if (!expand) compactWidth = middle - chips.width
     val actions = maxOf(left.height, right.height, chips.height)
-    val inset = if (expand) 16.dp.roundToPx() else 0
+    val inset = if (expand) 14.dp.roundToPx() else 0
     val line = if (expand) (width - 2 * inset).coerceAtLeast(0) else middle - chips.width
     val editor = input.measure(loose.copy(minWidth = line, maxWidth = line,
       maxHeight = if (expand) (loose.maxHeight - actions).coerceAtLeast(0) else loose.maxHeight))
@@ -333,8 +344,9 @@ internal fun ComposerRow(
       val y = height - actions
       left.placeRelative(0, y + (actions - left.height) / 2)
       editor.placeRelative(if (expand) inset else left.width, if (expand) 0 else (height - editor.height) / 2)
-      chips.placeRelative(if (expand) left.width else width - right.width - chips.width, y + (actions - chips.height) / 2)
-      right.placeRelative(width - right.width, y + (actions - right.height) / 2)
+      val end = width - right.width
+      chips.placeRelative(end - chips.width, y + (actions - chips.height) / 2)
+      right.placeRelative(end, y + (actions - right.height) / 2)
     }
   }
 }

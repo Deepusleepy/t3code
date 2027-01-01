@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.settings
 
-import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.search.GlassSearchBar
+import dev.deepu.fast.app.search.searchProgress
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,9 +12,8 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -54,7 +55,7 @@ internal enum class Setting(val title: String, val icon: Glyph, val keywords: St
   Worktrees("Worktrees", Glyph("M6 3v18 M6 15c0 -6 12 0 12 -10 M16 3h4v4h-4z"), "workspace checkout"),
   Diffs("Diffs", Glyphs.Changes, "code font text size"),
   Maintenance("Maintenance", Glyphs.Refresh, "reset local data"),
-  Labs("Labs", Glyph("M8 3h8 M10 3v6l-6 9q-1 3 2 3h12q3 0 2-3l-6-9V3 M8 14h8"), "fast inbox quick compose"),
+  Labs("Labs", Glyph("M8 3h8 M10 3v6l-6 9q-1 3 2 3h12q3 0 2-3l-6-9V3 M8 14h8"), "Terce inbox quick compose"),
   About("About", Glyphs.HelpCircle, "version licenses help copy diagnostics report a bug crash"),
   Archive("Archive", Glyphs.Archive, "restore archived threads"),
   Pulls("Pull requests", Glyphs.PullRequest, "pulls"),
@@ -127,28 +128,29 @@ internal fun SettingsIndex(
   onBack: () -> Unit,
   connected: Boolean = false,
   pushed: Boolean = false,
+  initiallySearching: Boolean = false,
   action: (Setting) -> (() -> Unit)?,
 ) {
+  val compact = LocalConfiguration.current.screenHeightDp < 600
   val field = rememberTextFieldState()
-  var searching by rememberSaveable { mutableStateOf(false) }
-  val focus = remember { FocusRequester() }
+  var searching by rememberSaveable { mutableStateOf(initiallySearching) }
+  val progress = searchProgress(searching) { field.clearText() }
+  val active = searching || progress.value > 0f
   val inboxEnabled = LocalFastLabs.current.inboxEnabled
   val baseGroups = remember(layout, inboxEnabled) { SettingsGroups(layout, inboxEnabled) }
   val groups by remember(baseGroups) {
     derivedStateOf(structuralEqualityPolicy()) { baseGroups.filter(field.text.toString()) }
   }
-  val close = { field.clearText(); searching = false }
-  BackHandler(searching) { close() }
+  val close = { searching = false }
   val list = rememberLazyListState()
   val results = rememberLazyListState()
   val scope = rememberCoroutineScope()
   Column(Modifier.fillMaxSize().background(settingsCanvas)) {
-    SettingsChrome(root = true) {
+    val top = SettingsChrome(root = true, overlay = true) {
       Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (searching) {
-          Field(field, "Search settings", Modifier.weight(1f).height(48.dp).focusRequester(focus), label = "Search settings")
-          GlassAction(Glyphs.Close, "Cancel search", close)
-          LaunchedEffect(Unit) { focus.requestFocus() }
+        if (active) {
+          GlassSearchBar(field.text.toString(), field::setTextAndPlaceCursorAtEnd, "Search settings",
+            searching, progress, close, paddedAnchor = true)
         } else {
           if (pushed) GlassAction(Glyphs.ChevronLeft, "Back", onBack)
           Txt("Settings", FastDesign.rootTitle, Fast.colors.foreground,
@@ -178,10 +180,11 @@ internal fun SettingsIndex(
       if (searching) snapshotFlow { field.text }.drop(1).collect { results.scrollToItem(0) }
     }
     LazyColumn(
-      Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
-      state = if (searching) results else list,
-      contentPadding = PaddingValues(Fast.space.gutter, 8.dp, Fast.space.gutter, 24.dp),
-      verticalArrangement = Arrangement.spacedBy(24.dp),
+      Modifier.fillMaxSize().padding(bottom = LocalDockPadding.current).consumeWindowInsets(PaddingValues(bottom = LocalDockPadding.current)).imePadding().navigationBarsPadding(),
+      state = if (active) results else list,
+      contentPadding = PaddingValues(Fast.space.gutter, top + 8.dp, Fast.space.gutter,
+        24.dp),
+      verticalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp),
     ) {
       if (groups.isEmpty()) item(key = "empty", contentType = "empty") { Txt("No matching settings", Fast.type.body, Fast.colors.foregroundMuted) }
       for ((id, rows) in groups) item(key = id, contentType = "group") {
@@ -194,7 +197,7 @@ internal fun SettingsIndex(
               else -> true
             }
             SettingRow(
-              row.title,
+              row.title, compact = compact,
               leading = { Icon(row.icon, Fast.colors.icon, 19.dp, strokeWidth = 1.7f) },
               value = when (row) {
                 Setting.Account -> if (connected) "Connected" else "Sign in"
@@ -207,7 +210,7 @@ internal fun SettingsIndex(
           }
         }
       }
-      if (!searching) item(key = "version") {
+      if (!active) item(key = "version") {
         TerceBrand(appVersion(), Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
       }
     }

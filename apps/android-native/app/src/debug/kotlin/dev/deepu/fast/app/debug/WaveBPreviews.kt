@@ -1,5 +1,19 @@
 package dev.deepu.fast.app.debug
 
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.actions.MenuStep
+import dev.deepu.fast.app.changes.ChangesScreen
+import dev.deepu.fast.app.files.FilesScreen
+import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.sidechat.SideChatSheet
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.changes.ChangeScope
+import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.background
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -36,13 +50,108 @@ import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.UserMessageRow
 
 @Composable
+internal fun LivePreview(state: String, dark: Boolean, glass: Boolean, exit: () -> Unit) {
+  val core = (LocalContext.current.applicationContext as FastApp).core
+  val hosts by core.environments.collectAsState()
+  val host = hosts.singleOrNull { it.id.value == "fake-env" } ?: return
+  val shell by (core.shell(host.id) ?: return).collectAsState()
+  val session = shell.confirmedSession ?: return
+  val usage = state == "b5_usage_compact"
+  FastDesign.Theme(if (usage) FastSurface.Usage else FastSurface.Thread, dark) {
+    WindowGlassHost(glass, Modifier.background(Fast.colors.screen)) {
+      key(state, session) {
+        val thread = when (state) {
+          "b5_thread_working" -> "thread-5"
+          "b5_thread_clean_glass" -> "thread-1"
+          else -> "thread-3"
+        }
+        val ref = remember { ThreadRef(host.id, ThreadId(thread)) }
+        when (state) {
+          "b5_files_glass", "b5_changes_glass" -> {
+            val workspace = visibleTools(core, ref, session).tools?.workspace(ref.threadId)
+            if (workspace != null) PageBackdrop {
+              if (state == "b5_files_glass") {
+                FilesScreen(core, Route.Files("files", workspace, "App", "main"), {}, {}, {}, exit)
+              } else ChangesScreen(core, workspace, ChangeScope.Uncommitted, exit, {})
+            }
+          }
+          "b5_usage_compact" -> CompactUsage(session)
+          "b5_thread_working" -> ThreadScreen(core, remember { WarmHandles(core) }, Route.Thread("thread", ref),
+            remember { mutableIntStateOf(0) }, null, {}, exit, exit, {}, {})
+          else -> LiveThread(core, ref, state, exit)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun LiveThread(core: T3Core, ref: ThreadRef, state: String, exit: () -> Unit) {
+  val handle = remember(core, ref) { core.thread(ref) }
+  DisposableEffect(handle) { onDispose { handle.close() } }
+  val model by handle.model.collectAsState()
+  if (model.confirmedSession == null) return
+  val anchors = remember { HeaderAnchors() }
+  val control = rememberLiveModelControl(core, handle)
+  val field = rememberTextFieldState(if (state == "b5_composer_multiline_right")
+    "Check the upload flow.\nResume after a disconnect.\nVerify each checksum.\nReport any retries." else "")
+  var details by remember { mutableStateOf(state == "12_thread_details" || state == "b5_thread_details_live") }
+  var menu by remember { mutableStateOf(MenuStep.Choose.takeIf { state == "b5_thread_more_popover" }) }
+  var picker by remember { mutableStateOf(state == "b5_picker_3_models") }
+  var side by remember { mutableStateOf(state == "b5_side_chat") }
+  val progress = { if (details) 1f else 0f }
+  val close = { details = false; menu = null }
+  val transcript = rememberTranscriptHandle()
+  val actions = remember(handle) {
+    TranscriptActions({}, {}, handle::loadOlder, handle::retry, handle::discard, handle::viewport,
+      ref.environmentId, { Modifier }, { AuthorLine("", null) }, thread = ref)
+  }
+  if (state == "b5_thread_clean_glass") {
+    val density = LocalDensity.current
+    LaunchedEffect(transcript) {
+      snapshotFlow { transcript.list.layoutInfo.totalItemsCount }.first { it > 12 }
+      transcript.list.scrollToItem(transcript.list.layoutInfo.totalItemsCount / 2, with(density) { 96.dp.roundToPx() })
+    }
+  }
+  ProvideTicker(60000, running = false) {
+    ThreadChrome(
+      detailsProgress = progress,
+      top = {
+        ThreadHeaderBar(model.header.title, null, progress, details, exit,
+          { menu = null; details = !details }, { details = false; menu = MenuStep.Choose }, anchors = anchors)
+      },
+      bottom = {
+        Composer(field, remember { mutableIntStateOf(0) }, model.composer, model.composer.offer, {},
+          Modifier.navigationBarsPadding(), liveModel = control, onAttach = {})
+      },
+      content = { top, bottom ->
+        Backdrop(LocalGlassBackdrop.current) {
+          Transcript(model.rows, model.older, emptySet(), actions, transcript, Modifier.fillMaxSize(),
+            core = core, topInset = top, bottomInset = bottom)
+        }
+      },
+      panels = {
+        if (details) ThreadDetailsPanel(core, ref, model, {}, {}, close, onTerminal = {}, onGit = {},
+          onHost = {}, onModel = {}, onUsage = {}, onGroup = {}, anchorBottom = anchors.title)
+        if (menu != null) ThreadTools(core, ref, model, menu, false, progress, anchors, Modifier, null,
+          sideChats = {}, onFiles = close, onTerminal = { close() }, onChanges = { close() }, onTool = { close() },
+          onAgents = close, onHost = close, onModel = close, onUsage = close, onMenu = { menu = it }, onLeave = exit, onClose = close)
+      },
+      dialogs = {
+        if (picker) PickerWindow(false, { picker = false }, {}) { SamplePicker(true, threeModels = true) }
+        if (side) SideChatSheet({ side = false }, { side = false })
+      },
+    )
+  }
+}
+
+@Composable
 fun WaveBPreview(state: String, dark: Boolean, glass: Boolean) {
   val number = when (state) {
     "08_thread_messages" -> 8
     "09_thread_approval" -> 9
     "10_thread_question" -> 10
     "11_thread_multi_q" -> 11
-    "12_thread_details" -> 12
     "13_model_picker" -> 13
     "picker_multiline_attachments" -> 15
     "picker_options_inline" -> 16
@@ -52,13 +161,13 @@ fun WaveBPreview(state: String, dark: Boolean, glass: Boolean) {
   }
   FastDesign.Theme(FastSurface.Thread, dark) {
     CompositionLocalProvider(LocalGlass provides rememberGlassEnvironment(glass)) {
-      key(state, dark, glass) { SampleThread(number, detailsOpen = (state == "12_thread_details")) }
+      key(state, dark, glass) { SampleThread(number) }
     }
   }
 }
 
 @Composable
-private fun SampleThread(number: Int, detailsOpen: Boolean) {
+private fun SampleThread(number: Int) {
   val colors = Fast.colors
   val title = when (number) {
     9, 13 -> "Resume interrupted uploads"
@@ -73,12 +182,9 @@ private fun SampleThread(number: Int, detailsOpen: Boolean) {
     11 -> "Question"
     else -> null
   }
-  val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
   var picking by remember { mutableStateOf(number == 13 || number == 15 || number == 16) }
-  var details by remember { mutableStateOf(detailsOpen) }
   ThreadChrome(
-    detailsProgress = { if (details) 1f else 0f },
-    top = { ThreadHeaderBar(title, status, { if (details) 1f else 0f }, details, {}, { details = !details }, {}) },
+    top = { ThreadHeaderBar(title, status, { 0f }, false, {}, {}, {}) },
     bottom = {
       Column(Modifier.navigationBarsPadding().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
         if (number == 14) Row(Modifier.height(44.dp).padding(start = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -93,13 +199,11 @@ private fun SampleThread(number: Int, detailsOpen: Boolean) {
       }
     },
     content = { top, bottom ->
-      Backdrop(LocalGlassBackdrop.current, Modifier.threadScrollFade(top, nav)) {
+      Backdrop(LocalGlassBackdrop.current) {
         SampleFeed(number, PaddingValues(start = 18.dp, end = 18.dp, top = top + 12.dp, bottom = bottom + 8.dp))
       }
-      HeaderGuard(colors.screen, top, true, details)
     },
     dialogs = {
-      if (details) SampleDetails { details = false }
       if (picking) PickerWindow(false, { picking = false }, {}) { SamplePicker(number == 16) }
     },
   )
@@ -151,7 +255,7 @@ private fun SampleFeed(number: Int, insets: PaddingValues) {
               Txt("SyncQueue.kt", Fast.type.footnoteMono, colors.foreground)
             }
             prose("~~~kotlin\nval pending = queue.load()\npending.forEach {\n    upload.resume(it.id, it.offset)\n}\n~~~\n\nI killed the app 20 times mid-upload. Every file arrived once.")
-            if (number == 8 || number == 12) Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            if (number == 8) Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
               Icon(DocumentGlyph, colors.iconMuted, 17.dp)
               Txt("4 files changed", Fast.type.meta, colors.foregroundMuted)
               Txt("+42", Fast.type.meta, colors.statusDone)
@@ -161,7 +265,7 @@ private fun SampleFeed(number: Int, insets: PaddingValues) {
               TranscriptOverflow("Changed file actions", "4 files changed  +42  −9", "changes.txt")
             }
             bubble("Nice. Add a test for it and open a PR.")
-            if (number == 8 || number == 12) Row(Modifier.fillMaxWidth().height(56.dp)
+            if (number == 8) Row(Modifier.fillMaxWidth().height(56.dp)
               .background(colors.choice, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp),
               Arrangement.SpaceBetween, Alignment.CenterVertically) {
               Txt("Message from Alex", Fast.type.meta, colors.foreground)
@@ -278,35 +382,7 @@ private fun SampleComposer(number: Int) {
 }
 
 @Composable
-private fun SampleDetails(close: () -> Unit) {
-  DetailsFrame({ 1f }, close, {
-    Row {
-      FooterCell("Snooze") {}
-      FooterDivider()
-      FooterCell("Settle") {}
-      FooterDivider()
-      FooterCell("Unpin") {}
-    }
-  }) {
-    DetailsLead("The recovery test failed on #1586", "mobile-app", "sync/tests")
-    SectionRule()
-    DetailRow(Glyphs.Folder, "Files")
-    DetailRow(Glyphs.Changes, "Changes", "+42  −9")
-    DetailRow(BranchGlyph, "Git", "2 ahead")
-    DetailRow(Glyphs.PullRequest, "Pull requests", "3 linked · 1 failing")
-    SectionRule()
-    DetailRow(Glyphs.Terminal, "Terminal", "1 running")
-    DetailRow(Glyphs.Globe, "Browser", "2 tabs")
-    DetailRow(PhoneGlyph, "Devices", "2 online")
-    DetailRow(PeopleGlyph, "Agents", "1 finished")
-    SectionRule()
-    DetailRow(ComputerGlyph, "MacBook Pro", "12% CPU")
-    DetailRow(Glyphs.Sparkle, "Opus 5.5", "47% context", driver = "claude")
-  }
-}
-
-@Composable
-private fun SamplePicker(optionsOpen: Boolean) {
+private fun SamplePicker(optionsOpen: Boolean, threeModels: Boolean = false) {
   val providers = remember {
     val options = listOf(
       OptionDescriptor("effort", "Effort", OptionType.Select, "reasoning", OptionValue.Text("high"),
@@ -320,7 +396,7 @@ private fun SamplePicker(optionsOpen: Boolean) {
       ProviderFacts(driver, driver, if (driver == "opencode") "OpenCode" else driver.replaceFirstChar { it.uppercase() }, true, true, null, emptyList(), true, listOf(model))
     }
   }
-  var favorites by remember { mutableStateOf(providers.filterIndexed { i, _ -> i in listOf(0, 1, 2, 4) }
+  var favorites by remember { mutableStateOf(providers.filterIndexed { i, _ -> i < 3 || !threeModels && i == 4 }
     .map { ModelFavorite(it.instanceId, it.models.first().slug) }.toSet()) }
   var target by remember { mutableStateOf(RunSettings(ModelPick("claude", "Opus 5.5"), RuntimeMode.ApprovalRequired)) }
   PickerBody(providers, favorites, target, listOf(RuntimeMode.ApprovalRequired, RuntimeMode.FullAccess), null, true,

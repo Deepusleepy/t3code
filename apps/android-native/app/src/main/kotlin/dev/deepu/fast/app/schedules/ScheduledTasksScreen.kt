@@ -79,11 +79,13 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
   }
   val writable = pages.values.filter { it.writable }
   Column(modifier.fillMaxSize().background(Fast.colors.screen)) {
-    ToolHeader("Scheduled tasks", null, onBack, actionCount = 2) {
+    ToolHeader("Scheduled tasks", null, onBack, actionCount = 2, overlay = true) {
       ToolButton(Glyphs.Refresh, "Refresh", store::refresh)
       ToolButton(Glyphs.Plus, "New task", { writable.firstOrNull()?.let { editor = Editor(it.host.owner) } }, enabled = writable.isNotEmpty())
     }
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val top = dev.deepu.fast.app.ui.appBarTop() + dev.deepu.fast.app.design.FastGeometry.threadHeader
+    val bottom = dev.deepu.fast.app.ui.LocalDockPadding.current
+    LazyColumn(contentPadding = PaddingValues(16.dp, top + 16.dp, 16.dp, bottom + 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       hostStatus(pages.values, rows.isEmpty(), "No scheduled tasks yet.")
       items(rows, key = { row ->
         val owner = row.page.host.owner

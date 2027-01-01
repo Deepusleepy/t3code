@@ -15574,10 +15574,7 @@ PLdev/deepu/fast/app/ui/ButtonTone;->$values()[Ldev/deepu/fast/app/ui/ButtonTone
 PLdev/deepu/fast/app/ui/ButtonTone;-><clinit>()V
 PLdev/deepu/fast/app/ui/ButtonTone;-><init>(Ljava/lang/String;I)V
 PLdev/deepu/fast/app/ui/ButtonTone;->values()[Ldev/deepu/fast/app/ui/ButtonTone;
-PLdev/deepu/fast/app/ui/CapsuleKt;->$r8$lambda$c_BgJYkYVWFYe24AykljQP7iV8w(Ldev/deepu/fast/core/present/StopControl;ZILandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 PLdev/deepu/fast/app/ui/CapsuleKt;->$r8$lambda$lNbVeNlMCKNK0i4LiLbeCx8qlMU(Ldev/deepu/fast/app/theme/FastTheme;ZLdev/deepu/fast/app/theme/FastColors;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/ui/CapsuleKt;->Lead(Ldev/deepu/fast/core/present/StopControl;ZLandroidx/compose/runtime/Composer;I)V
-PLdev/deepu/fast/app/ui/CapsuleKt;->RunCapsule(Ldev/deepu/fast/core/present/StopControl;Ljava/util/List;ZLkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
 PLdev/deepu/fast/app/ui/CapsuleKt;->StopButton(Ldev/deepu/fast/core/present/StopControl;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;I)V
 PLdev/deepu/fast/app/ui/CapsuleKt;->StopNote(Ldev/deepu/fast/core/present/StopControl;Ldev/deepu/fast/app/actions/ForceStopOffer;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
 PLdev/deepu/fast/app/ui/CapsuleKt;->failed(Ldev/deepu/fast/core/present/StopControl;)Z
@@ -15740,7 +15737,6 @@ PLdev/deepu/fast/app/ui/Words;->followUp(Ldev/deepu/fast/core/present/FollowUp;)
 PLdev/deepu/fast/app/ui/Words;->offer(Ldev/deepu/fast/core/present/SendOffer;)Ljava/lang/String;
 PLdev/deepu/fast/app/ui/Words;->place(Ldev/deepu/fast/core/present/ThreadHeader;Ljava/lang/String;)Ljava/lang/String;
 PLdev/deepu/fast/app/ui/Words;->placeholder(Ldev/deepu/fast/core/present/ComposerModel;)Ljava/lang/String;
-PLdev/deepu/fast/app/ui/Words;->runFold(Ldev/deepu/fast/core/present/RunFoldRow;J)Ljava/lang/String;
 PLdev/deepu/fast/app/ui/Words;->running(Ljava/util/List;)Ljava/lang/String;
 PLdev/deepu/fast/app/ui/Words;->runsAs(Ldev/deepu/fast/core/present/ThreadHeader;)Ljava/lang/String;
 PLdev/deepu/fast/app/ui/Words;->say(Ldev/deepu/fast/core/present/FeedLabel;)Ljava/lang/String;

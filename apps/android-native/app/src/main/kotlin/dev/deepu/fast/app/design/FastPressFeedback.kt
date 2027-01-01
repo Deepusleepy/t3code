@@ -2,7 +2,12 @@ package dev.deepu.fast.app.design
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.withSaveLayer
+import androidx.compose.ui.geometry.Rect
+import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInParent
@@ -44,16 +49,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 enum class FastPressFeedback : IndicationNodeFactory {
-  Row, Split, Circle, Strong, Outline, Dock;
+  Row, Split, Circle, Strong, Outline, Selection;
 
-  internal fun overlay(dark: Boolean): Color {
-    val ink = if (dark != (this == Strong)) Color.White else Color.Black
-    val alpha = when (this) {
-      Strong -> 0.19f
-      Circle, Dock -> if (dark) 0.14f else 0.09f
-      else -> if (dark) 0.098f else 0.073f
-    }
-    return ink.copy(alpha = alpha)
+  internal fun overlay(dark: Boolean): Color = when (this) {
+    Row -> if (dark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f)
+    Split, Strong -> (if (dark && this == Split) Color.White else Color.Black).copy(alpha = 0.08f)
+    else -> Color.Transparent
   }
 
   override fun create(interactionSource: InteractionSource): DelegatableNode = PressNode(interactionSource, this)
@@ -92,6 +93,7 @@ private class PressNode(private val source: InteractionSource, private val targe
   private var down = Offset.Unspecified
   private var dragged = false
   private var bounds = IntSize.Zero
+  private var dimPaint: Paint? = null
   private var splitEnd = false
 
   override fun onPlaced(coordinates: LayoutCoordinates) {
@@ -121,17 +123,16 @@ private class PressNode(private val source: InteractionSource, private val targe
             cancelPress()
             invalidateDraw()
           }
-          is PressInteraction.Press -> if (!dragged) {
+          is PressInteraction.Press -> if (!dragged && target != FastPressFeedback.Selection) {
             val opacity = opacity ?: Animatable(0f).also { opacity = it; invalidateDraw() }
             press = event
             down = event.pressPosition
             animation?.cancel()
             animation = launch(start = CoroutineStart.UNDISPATCHED) {
+              opacity.snapTo(maxOf(opacity.value, .25f))
+              if (target == FastPressFeedback.Row) delay(70)
               if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) opacity.snapTo(1f)
-              else {
-                if (opacity.value < 0.45f) opacity.snapTo(0.45f)
-                opacity.animateTo(1f, FastMotion.spec(FastMotion.CONTROL), initialVelocity = 0f)
-              }
+              else opacity.animateTo(1f, tween(60), initialVelocity = 0f)
             }
           }
           is PressInteraction.Release -> if (event.press === press) {
@@ -140,7 +141,7 @@ private class PressNode(private val source: InteractionSource, private val targe
             animation?.cancel()
             animation = launch(start = CoroutineStart.UNDISPATCHED) {
               if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) opacity.snapTo(0f)
-              else opacity.animateTo(0f, FastMotion.spec(FastMotion.CONTROL, exiting = true), initialVelocity = 0f)
+              else opacity.animateTo(0f, tween(110), initialVelocity = 0f)
             }
           }
           is PressInteraction.Cancel -> if (event.press === press) cancelPress()
@@ -191,29 +192,25 @@ private class PressNode(private val source: InteractionSource, private val targe
   override fun ContentDrawScope.draw() {
     val amount = (opacity?.value ?: 0f).coerceIn(0f, 1f)
     val keyboard = focus != null && currentValueOf(LocalInputModeManager).inputMode == InputMode.Keyboard
-    val alpha = if (keyboard) maxOf(0.65f, amount) else amount
-    if (alpha == 0f) {
+    if (amount > 0f && (target == FastPressFeedback.Circle || target == FastPressFeedback.Outline)) {
+      val paint = dimPaint ?: Paint().also { dimPaint = it }
+      paint.alpha = 1f - 0.28f * amount
+      drawContext.canvas.withSaveLayer(Rect(Offset.Zero, size), paint) { drawContent() }
+    } else {
       drawContent()
-      return
-    }
-    val scale = if (coroutineScope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f) 1f else 1f - 0.04f * amount
-    scale(scale) {
-      this@draw.drawContent()
-      val color = target.overlay(currentValueOf(LocalFastTheme).colors.isDark)
-      when (target) {
-        FastPressFeedback.Circle -> drawRoundRect(color, cornerRadius = CornerRadius(size.minDimension / 2), alpha = alpha)
-        FastPressFeedback.Split -> clipRect {
+      if (amount > 0f) {
+        val color = target.overlay(currentValueOf(LocalFastTheme).colors.isDark)
+        if (target == FastPressFeedback.Split) clipRect {
           drawRoundRect(color, Offset(if (splitEnd) -size.width else 0f, 0f), Size(2 * size.width, size.height),
-            CornerRadius(size.height / 2), alpha = alpha)
-        }
-        FastPressFeedback.Strong, FastPressFeedback.Outline, FastPressFeedback.Dock -> drawRect(color, alpha = alpha)
-        FastPressFeedback.Row -> {
-          val x = 4.dp.toPx()
-          val y = 3.dp.toPx()
-          val inner = Size(size.width - 2 * x, size.height - 2 * y)
-          if (!inner.isEmpty()) drawRoundRect(color, Offset(x, y), inner, CornerRadius(minOf(12.dp.toPx(), inner.height * 0.4f)), alpha = alpha)
-        }
+            CornerRadius(size.height / 2), alpha = amount)
+        } else drawRect(color, alpha = amount)
       }
+    }
+    if (keyboard) {
+      val inset = 1.dp.toPx()
+      drawRoundRect(currentValueOf(LocalFastTheme).colors.primaryText, Offset(inset, inset),
+        Size(size.width - 2 * inset, size.height - 2 * inset), CornerRadius(minOf(size.height / 2, 12.dp.toPx())),
+        style = Stroke(2 * inset))
     }
   }
 }

@@ -224,15 +224,16 @@ class ThreadIntegrationTest {
     tap("GPT-5.3")
     tap("Permissions")
     tap("Ask first")
-    tap("Models")
+    compose.onNodeWithText("Options").assertDoesNotExist()
     waitFor(hasText("Permissions") and hasText("Ask first") and isEnabled())
     button(PickerWords.CLOSE)
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
+    rig.waitFor { !rig.shows(PickerWords.PERMISSIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
     field.assert(hasText("Keep typing"))
     assertEquals(listOf("thread.model-selection.set", "thread.runtime-mode.set"), rig.committed())
     assertTrue(rig.world.ledger.texts().isEmpty())
     rig.world.work(ref.threadId.value)
-    button("Stop")
+    button("Thread actions")
+    tap("Stop")
     rig.waitFor { "run.interrupt" in rig.committed() }
     field.assert(hasText("Keep typing"))
   }
@@ -268,10 +269,10 @@ class ThreadIntegrationTest {
     tap("GPT-5.3")
     tap("Permissions")
     tap("Ask first")
-    tap("Models")
+    compose.onNodeWithText("Options").assertDoesNotExist()
     waitFor(hasText("Permissions") and hasText("Ask first") and isEnabled())
     button(PickerWords.CLOSE)
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
+    rig.waitFor { !rig.shows(PickerWords.PERMISSIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
     val limits = "server.getProviderRuntimeModeLimits"
     assertTrue(remote.requestsFor(limits).any { it.payload.string("cwd") == "/work/project-site" })
     assertTrue(rig.host.requestsFor(limits).isEmpty())

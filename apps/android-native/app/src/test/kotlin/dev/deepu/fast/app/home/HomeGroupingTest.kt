@@ -58,7 +58,7 @@ internal class PairedProjects {
     socket.cancel()
   }
 
-  fun start(dir: File, groups: Boolean = false, moved: Boolean = false): T3Core {
+  fun start(dir: File, groups: Boolean = false, moved: Boolean = false, groupName: String = "Release"): T3Core {
     fun host(url: String) = if ("away.t3.local" in url) remote else local
     val sockets = WireSocketFactory { url, headers, listener ->
       val host = host(url)
@@ -80,7 +80,7 @@ internal class PairedProjects {
             )
           }
           if (groups) {
-            for ((id, name) in mapOf(1 to "In progress", 2 to "Release", 3 to "Release", 4 to "Past work", 5 to "Later")) {
+            for ((id, name) in mapOf(1 to "In progress", 2 to groupName, 3 to groupName, 4 to "Past work", 5 to "Later")) {
               frame = frame.replace(""""id":"thread-$id","projectId"""", """"id":"thread-$id","group":{"id":"group-$name","name":"$name"},"projectId"""")
             }
           }

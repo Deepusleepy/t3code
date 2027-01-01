@@ -108,18 +108,19 @@ class ThreadToolsTest {
       }
     }
     compose.runOnIdle { assertTrue(rig.host.requestsFor(load).isEmpty()); open = true }
-    rig.waitFor { rig.shows("RAM ·", true) && rig.host.requestsFor(projection).size == 1 }
+    rig.waitFor { rig.shows("37.5% CPU") && rig.host.requestsFor(projection).size == 1 }
     moveTo(Lifecycle.State.STARTED)
-    rig.waitFor { !rig.shows("RAM ·", true) }
+    rig.waitFor { !rig.shows("37.5% CPU") }
     moveTo(Lifecycle.State.RESUMED)
-    rig.waitFor { rig.shows("RAM ·", true) && rig.host.requestsFor(projection).size == 2 }
+    rig.waitFor { rig.shows("37.5% CPU") && rig.host.requestsFor(projection).size == 2 }
+    compose.onNode(hasText("RAM", substring = true)).assertDoesNotExist()
     rig.waitFor("Context · 42 tokens")
     rig.host.onCall(projection) { Reply.Silent }
     compose.onNode(hasContentDescription("Refresh details")).performClick()
-    rig.waitFor { rig.shows("RAM ·", true) && rig.host.requestsFor(projection).size == 3 }
+    rig.waitFor { rig.shows("37.5% CPU") && rig.host.requestsFor(projection).size == 3 }
     compose.onNode(hasText("Context · 42 tokens")).assertExists()
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
-    rig.waitFor { !open && !rig.shows("RAM ·", true) }
+    rig.waitFor { !open && !rig.shows("37.5% CPU") }
     val requests = rig.host.requestsFor(projection).size
     moveTo(Lifecycle.State.STARTED)
     moveTo(Lifecycle.State.RESUMED)

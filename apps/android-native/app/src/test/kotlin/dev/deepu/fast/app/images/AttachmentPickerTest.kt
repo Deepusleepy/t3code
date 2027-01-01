@@ -8,6 +8,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import dev.deepu.fast.app.AppRig
@@ -92,8 +94,9 @@ class AttachmentPickerTest {
     compose.onNodeWithText("Cancel").performClick()
     launches.value = LaunchRequest(2, newChat = true)
     compose.onNodeWithContentDescription("Add or change options").performClick()
-    rig.waitFor("Attach")
-    compose.onNodeWithText("Attach").performClick()
+    compose.onNodeWithText("Photos").assertExists()
+    compose.onNodeWithText("Camera").assertExists()
+    compose.onNodeWithText("Attach").assertDoesNotExist()
     rig.waitFor("Files")
   }
 
@@ -160,8 +163,9 @@ class AttachmentPickerTest {
       }
     }
     compose.runOnIdle { checkNotNull(picker?.open).invoke() }
-    rig.waitFor("Photos")
+    rig.waitFor { compose.onAllNodes(hasText("Photos") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
     compose.onNodeWithText("Photos").performClick()
+    rig.waitFor { shadowOf(compose.activity).peekNextStartedActivityForResult() != null }
     val request = shadowOf(compose.activity).nextStartedActivityForResult
     ready = false
     restore.emulateSavedInstanceStateRestore()
@@ -302,7 +306,7 @@ class AttachmentPickerTest {
         AttachmentActionSheet({ picked = true }, {}, null, { closed = true })
       }
     }
-    compose.onNode(hasText("Files")).assertDoesNotExist()
+    compose.onNode(hasText("Files")).assertIsNotEnabled()
     compose.onNode(hasText("Photos")).performClick()
     compose.runOnIdle { assertTrue(picked && closed) }
   }

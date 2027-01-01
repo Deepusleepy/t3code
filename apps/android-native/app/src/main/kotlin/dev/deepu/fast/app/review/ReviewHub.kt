@@ -1,6 +1,9 @@
 package dev.deepu.fast.app.review
 
-import dev.deepu.fast.app.settings.PushedPage
+import dev.deepu.fast.app.search.GlassSearchBar
+import dev.deepu.fast.app.search.searchProgress
+import dev.deepu.fast.app.ui.LocalDockPadding
+import dev.deepu.fast.app.ui.IconButton
 
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
@@ -27,14 +30,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
-import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -177,9 +176,7 @@ internal fun ReviewPage(
   query: String = state.current.query, onQuery: (String) -> Unit = { state.current.query = it },
   filters: @Composable () -> Unit, content: @Composable (Dp) -> Unit,
 ) {
-  val list = state.current
-  val page = @Composable { ReviewBody(state, refresh, switch, back, query, onQuery, filters, content) }
-  if (list.searching) PushedPage({ list.searching = false }) { page() } else page()
+  ReviewBody(state, refresh, switch, back, query, onQuery, filters, content)
 }
 
 @Composable
@@ -189,7 +186,7 @@ private fun ReviewBody(
 ) {
   val peer = state.peer
   val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
-  val boundary = top + G.rootHeader + if (peer == ReviewPeer.Workflows) 46.dp else 50.dp
+  val boundary = top + G.rootHeader + if (peer == ReviewPeer.Workflows) 50.dp else 50.dp
   var choosing by remember(peer) { mutableStateOf(false) }
   var pending by remember(peer) { mutableStateOf<ReviewPeer?>(null) }
   val progress = remember(peer) { Animatable(0f) }
@@ -201,14 +198,15 @@ private fun ReviewBody(
   }
   val mounted by remember(progress) { derivedStateOf { progress.value > 0f } }
   val source = LocalGlassBackdrop.current ?: rememberGlassBackdrop()
-  val pulls = peer == ReviewPeer.Pulls
+  val dock = LocalDockPadding.current
   Box(Modifier.fillMaxSize()) {
-    val edge = if (pulls) Modifier.scrollEdgeMask(boundary, 0.dp, 0.dp) else Modifier.padding(top = boundary)
-    Backdrop(source, modifier = edge, background = Fast.colors.screen) {
-      content(if (pulls) boundary else 0.dp)
+    Backdrop(source, background = Fast.colors.screen) {
+      val inset = if (peer == ReviewPeer.Issues) boundary else 0.dp
+      Box(Modifier.fillMaxSize().padding(top = inset, bottom = if (peer == ReviewPeer.Workflows) 0.dp else dock)) {
+        content(boundary)
+      }
     }
     CompositionLocalProvider(LocalGlassBackdrop provides source) {
-      if (pulls) HeaderGuard(Fast.colors.screen, top + G.rootHeader, thread = false)
       Column(Modifier.padding(top = top)) {
         ReviewHeader(state, refresh, switch, query, onQuery, choosing, back) { choosing = true }
         filters()
@@ -229,7 +227,7 @@ private fun ReviewBody(
               val current = option == peer
               Row(Modifier.fillMaxWidth().height(48.dp).clip(PanelShape(G.menuInner))
                 .then(if (current) Modifier.background(Fast.colors.choice) else Modifier)
-                .semantics { selected = current }.fastClickable(Press.Row, choosing) {
+                .semantics { selected = current }.fastClickable(Press.Selection, choosing) {
                   choosing = false
                   pending = option.takeUnless { current }
                 }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -251,27 +249,16 @@ private fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolea
   val peer = state.peer
   val list = state.current
   val label = "Search ${peer.title.lowercase()}"
-  val clear = { list.update { onQuery("") } }
+  val progress = searchProgress(list.searching)
   Row(Modifier.fillMaxWidth().padding(horizontal = G.headerInset).height(G.rootHeader),
     Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically) {
-    if (back != null && !list.searching) ToolButton(Glyphs.ChevronLeft, "Back", back)
-    if (list.searching) {
-      val focus = remember { FocusRequester() }
-      BackHandler { list.searching = false }
-      ValueField(query, { list.update { onQuery(it.take(if (peer == ReviewPeer.Pulls) 2048 else 200)) } },
-        Modifier.weight(1f).height(44.dp).glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control, stretch = true)
-          .padding(horizontal = 14.dp).focusRequester(focus).semantics { contentDescription = label },
-        textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
-        cursorBrush = SolidColor(Fast.colors.primaryText), decorator = { input ->
-          Box(contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted, maxLines = 1)
-            input()
-          }
-        })
-      LaunchedEffect(focus) { focus.requestFocus() }
-      if (query.isNotEmpty()) ToolButton(Glyphs.Close, "Clear search", clear)
-      ToolButton(Glyphs.Check, "Done searching", { list.searching = false })
+    if (list.searching || progress.value > 0f) {
+      GlassSearchBar(query, { list.update { onQuery(it.take(if (peer == ReviewPeer.Pulls) 2048 else 200)) } },
+        label, list.searching, progress, { list.searching = false }) {
+        IconButton(Glyphs.Check, "Done searching", { list.searching = false })
+      }
     } else {
+      if (back != null) ToolButton(Glyphs.ChevronLeft, "Back", back)
       Column(Modifier.weight(1f)) {
         Row(if (switch) Modifier.heightIn(min = if (query.isBlank()) 48.dp else 30.dp).clip(CircleShape)
           .semantics { stateDescription = if (choosing) "Expanded" else "Collapsed" }.fastClickable(Press.Row, onClick = choose) else Modifier,
@@ -310,7 +297,7 @@ internal fun FilterBar(views: @Composable () -> Unit, content: @Composable RowSc
 @Composable
 internal fun FilterPill(label: String, active: Boolean = false, click: () -> Unit) {
   Box(Modifier.height(48.dp).widthIn(min = 60.dp).semantics(mergeDescendants = true) { selected = active }.padding(top = 2.dp, bottom = 8.dp)
-    .glassSurface(GlassStyle.Control, G.filterHeight / 2, Fast.colors.control).clip(CircleShape).fastClickable(Press.Circle, onClick = click)) {
+    .glassSurface(GlassStyle.Control, G.filterHeight / 2, Fast.colors.control).clip(CircleShape).fastClickable(Press.Selection, onClick = click)) {
     Row(Modifier.height(G.filterHeight).padding(start = 14.dp, end = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
       Txt(label, Fast.type.footnoteMedium.copy(fontSize = 14.sp), if (active) Fast.colors.focus else Fast.colors.glassMuted, maxLines = 1)
       Icon(Glyphs.ChevronDown, Fast.colors.glassMuted, 16.dp)

@@ -12,7 +12,7 @@ private val navigation = setOf("RootTab", "AdminPage", "Setting", "SettingsPage"
 private val localNavigation = setOf("Editor", "Panel", "Detail", "Choice", "Mode", "Picker")
 private val lex = Regex("""(?s)//[^\n]*|/\*.*?\*/|"{3}.*?"{3}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|`[^`]+`|\w+|[^\s]""")
 
-private fun tokens(source: String) = lex.findAll(source).map { it.value }
+internal fun tokens(source: String) = lex.findAll(source).map { it.value }
   .filterNot { it.startsWith("//") || it.startsWith("/*") }.map { it.trim('`') }.toList()
 
 private class Inventory {

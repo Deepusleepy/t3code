@@ -15,7 +15,6 @@ import dev.deepu.fast.app.files.EntryRow
 import dev.deepu.fast.app.files.FilesHeader
 import dev.deepu.fast.app.git.GitMenu
 import dev.deepu.fast.app.glass.*
-import dev.deepu.fast.app.home.dockEdges
 import dev.deepu.fast.app.dock.DockHeight
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.palette.TabLayout
@@ -47,7 +46,7 @@ import dev.deepu.fast.core.pulls.*
 internal fun previewDockEdges(visible: Boolean): Modifier {
   if (!visible) return Modifier
   val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-  return Modifier.dockEdges(Fast.colors.screen, nav + DockHeight + 8.dp)
+  return Modifier.consumeWindowInsets(PaddingValues(bottom = nav + DockHeight + 8.dp))
 }
 
 private const val workspaceTitle = "Offline sync for the mobile app"

@@ -70,10 +70,9 @@ private fun worthSaying(running: List<RunningWork>): List<RunningWork> {
 }
 
 @Composable
-fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boolean, onStop: (StopControl) -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-  countComposition("RunCapsule")
+internal fun BackgroundWork(stop: StopControl?, running: List<RunningWork>, onStop: (StopControl) -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
   val shown = worthSaying(running)
-  if (stop == null && shown.isEmpty()) return
+  if (stop == null && shown.none { it.kind == RunningKind.Subagent || it.kind == RunningKind.Task || it.kind == RunningKind.Watch }) return
   val theme = Fast.theme
   val colors = theme.colors
   Row(
@@ -91,8 +90,7 @@ fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boo
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
     ) {
-      if (shown.isNotEmpty() || !waitsForUser) WorkingSpinner()
-      else Dot(colors.statusAmber, theme.space.unit * 2)
+      WorkingSpinner()
       val what = remember(shown) {
         val agents = shown.count { it.kind == RunningKind.Subagent }
         val job = shown.singleOrNull { it.kind != RunningKind.Subagent }
@@ -100,7 +98,7 @@ fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boo
           "${job?.label} · ${Words.runningKind(RunningKind.Subagent, agents)}"
         } else Words.running(shown)
       }
-      if (!waitsForUser || what == null || stop?.isUnderWay == true) Lead(stop, waitsForUser)
+      if (stop != null) Txt(if (stop.isUnderWay) "Stopping" else "Still running", theme.type.labelMedium, colors.foreground)
       if (what != null) {
         Txt(what, theme.type.label, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
         Icon(Glyphs.ChevronUp, colors.iconMuted, theme.size.iconSmall)
@@ -133,20 +131,6 @@ internal fun WorkingSpinner() {
       }
     }
   }
-}
-
-@Composable
-private fun Lead(stop: StopControl?, waitsForUser: Boolean) {
-  val since = stop?.startedAtEpochMs
-  val text =
-    when {
-      stop == null || (stop.leftBehind && !stop.isUnderWay) -> "Still running"
-      stop.isUnderWay -> "Stopping"
-      waitsForUser -> "Waiting for you"
-      since == null -> "Working"
-      else -> "Working " + Format.elapsed(since, LocalTicker.current.now.value)
-    }
-  Txt(text, Fast.type.labelMediumTnum, Fast.colors.foreground, maxLines = 1)
 }
 
 @Composable
@@ -193,12 +177,12 @@ fun StopControl.failed(): Boolean = operation?.canRetry == true
 
 @Composable
 fun RunningSheet(stop: StopControl?, running: List<RunningWork>, threadOf: (RunningWork) -> ThreadRef?, warm: WarmHandles, onOpenThread: (ThreadRef) -> Unit, onStop: (StopControl) -> Unit, onClose: () -> Unit, stopAgent: (RunningWork) -> (() -> Unit)? = { null }) {
-  val shown = worthSaying(running)
+  val shown = running
   Sheet(onClose) {
     val theme = Fast.theme
     val colors = theme.colors
     Row(verticalAlignment = Alignment.CenterVertically) {
-      Txt(if (shown.isEmpty()) "Nothing is running" else "Running now", theme.type.bodyMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
+      Txt(if (shown.isEmpty() && stop == null) "Nothing is running" else "Running now", theme.type.bodyMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
       if (stop != null) key(stop.run) { FastButton(if (stop.isUnderWay) "Stopping" else if (stop.leftBehind) "Stop all" else "Stop", ButtonTone.Secondary, onClick = { onStop(stop) }, enabled = !stop.isUnderWay) }
     }
     for (work in shown) {

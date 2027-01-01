@@ -278,7 +278,7 @@ private fun NotificationSettings(prefs: NotificationPrefs) {
     else -> "Android permission not granted"
   }
   Block {
-    Txt("Beta 1 alerts arrive while Fast is open or recently active. They can’t wake a force-stopped app. Remote push is coming in Beta 2.", Fast.type.footnote, Fast.colors.foregroundMuted)
+    Txt("Beta 1 alerts arrive while Terce Code is open or recently active. They can’t wake a force-stopped app. Remote push is coming in Beta 2.", Fast.type.footnote, Fast.colors.foregroundMuted)
     Txt("Choose which alerts you want, then allow notifications in Android.", Fast.type.footnote, Fast.colors.foregroundMuted)
   }
   SettingsCard(Modifier.padding(Fast.space.gutter), header = "Agent activity", footer = status) {

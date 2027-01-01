@@ -31,6 +31,8 @@ class FakeWorld(
   val origin: String = ORIGIN,
   longThreads: Int = 1,
   private val answers: List<String> = ANSWERS,
+  private val availableMemoryBytes: Long = 2048,
+  private val totalMemoryBytes: Long = 8192,
 ) {
   var streamsCommandOutput = false
   @Volatile var scopes = "orchestration:read orchestration:operate settings:write filesystem:read"
@@ -161,7 +163,7 @@ class FakeWorld(
     host.onCall("server.updateSettings") { updateFavorites(it.payload) }
     host.onCall("server.getHostResources") {
       val sample = obj("sampledAt" to JsonPrimitive(1234), "cpuUtilization" to JsonPrimitive(0.375), "cpuCount" to JsonPrimitive(4),
-        "availableMemoryBytes" to JsonPrimitive(2048), "totalMemoryBytes" to JsonPrimitive(8192), "diskFreeBytes" to JsonPrimitive(50), "diskTotalBytes" to JsonPrimitive(100))
+        "availableMemoryBytes" to JsonPrimitive(availableMemoryBytes), "totalMemoryBytes" to JsonPrimitive(totalMemoryBytes), "diskFreeBytes" to JsonPrimitive(50), "diskTotalBytes" to JsonPrimitive(100))
       val disk = obj("mount" to str("/"), "freeBytes" to JsonPrimitive(50), "totalBytes" to JsonPrimitive(100), "isT3Storage" to JsonPrimitive(true))
       Reply.Success(if (legacyTools) sample else JsonObject(sample + ("disks" to JsonArray(listOf(disk)))))
     }
@@ -834,10 +836,10 @@ class FakeWorld(
     }
 
   /** A turn starts on [threadId] and stays at work until [complete] or [fail]. */
-  fun work(threadId: String) =
+  fun work(threadId: String, startedAt: Instant? = null) =
     synchronized(this) {
       val world = threads.getValue(threadId)
-      startWaiting(world)
+      startWaiting(world, startedAt?.toString() ?: now())
       shellChanged(world)
     }
 
@@ -966,9 +968,8 @@ class FakeWorld(
       shellChanged(world)
     }
 
-  private fun startWaiting(world: World): Pair<String, String> {
+  private fun startWaiting(world: World, at: String = now()): Pair<String, String> {
     val turn = world.runs.size + 1
-    val at = now()
     val run = "${world.id}-run-$turn"
     world.activeRun = run
     record(world, "run.created", run(run, world, turn.toLong(), "running", at, "${world.id}-um-$turn", null))

@@ -3,7 +3,11 @@ package dev.deepu.fast.app.ui
 import dev.deepu.fast.app.glass.GlassBlurBand
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.glassSurface
-import androidx.compose.animation.core.animateFloatAsState
+import dev.deepu.fast.app.design.selectionTrack
+import kotlin.math.abs
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import dev.deepu.fast.app.glass.LocalBlurBand
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -27,12 +31,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.dock.*
 import dev.deepu.fast.app.nav.RootTab
@@ -69,25 +71,17 @@ private fun DockTab(
   tab: NavTab,
   active: Boolean,
   modifier: Modifier,
-  visual: Modifier = Modifier,
-  shift: (() -> Float)? = null,
 ) {
   val colors = Fast.colors
-  val presses = remember { MutableInteractionSource() }
   Box(
-    modifier.clickable(interactionSource = presses, indication = null, role = Role.Tab, onClick = tab.onClick)
+    modifier.clickable(interactionSource = null, indication = FastPressFeedback.Selection, role = Role.Tab, onClick = tab.onClick)
       .semantics {
         contentDescription = if (tab.badge > 0) "${tab.label}, ${tab.badge} waiting" else tab.label
         selected = active
       },
     contentAlignment = Alignment.Center,
   ) {
-    Box(Modifier.matchParentSize().then(visual), contentAlignment = Alignment.Center) {
-      if (active && shift != null) Box(Modifier.fillMaxSize()
-        .graphicsLayer { translationX = shift() * size.width }.dockSelection(colors.choice))
-      Box(Modifier.fillMaxSize().clip(CircleShape).indication(presses, FastPressFeedback.Dock))
-      Icon(if (active) tab.selectedGlyph else tab.glyph, if (active) colors.primaryText else colors.foreground, 23.dp)
-    }
+    Icon(if (active) tab.selectedGlyph else tab.glyph, if (active) colors.primaryText else colors.foreground, 23.dp)
     if (tab.badge > 0) Box(
       Modifier.offset(10.dp, (-12).dp).badgeSurface().defaultMinSize(17.dp, 17.dp).padding(horizontal = 4.dp)
         .clearAndSetSemantics {},
@@ -119,17 +113,10 @@ internal fun NewThreadIcon(size: Dp) {
 @Composable
 internal fun BottomNav(tabs: List<NavTab>, selected: Int, padding: Dp, modifier: Modifier = Modifier, height: Dp = DockHeight) {
   Box(modifier.height(height).floatingControl(stretch = true)) {
-    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-    val position = if (selected in tabs.indices) animateFloatAsState(
-      selected.toFloat(), FastMotion.spec(FastMotion.NAV), label = "Tab",
-    ) else null
+    if (selected in tabs.indices) Spacer(Modifier.selectionTrack(selected, tabs.size, padding).dockSelection(Fast.colors.choice))
     Row(Modifier.fillMaxSize()) {
       tabs.forEachIndexed { index, tab ->
-        val inset = padding / tabs.size
-        val visual = Modifier.padding(horizontal = inset, vertical = padding).offset(x = inset * (tabs.lastIndex - 2 * index))
-        DockTab(tab, index == selected, Modifier.weight(1f).fillMaxHeight(), visual) {
-          ((position?.value ?: index.toFloat()) - index) * direction
-        }
+        DockTab(tab, index == selected, Modifier.weight(1f).fillMaxHeight())
       }
     }
   }
@@ -164,11 +151,12 @@ internal fun FloatingDock(
     }
   }
   BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val compact = maxWidth <= 340.dp
+    val compact = maxWidth < 360.dp
     val height = if (compact) G.narrowDockHeight else G.dockHeight
-    val circle = if (compact) 50.dp else G.dockCircle
+    val circle = if (compact) height else G.dockCircle
     val gap = if (compact) G.narrowDockGap else G.dockGap
-    val sides = if (compact) G.narrowDockInset else minOf(G.rootInset, ((maxWidth - circle * 2 - gap * 2 - 48.dp * tabs.size) / 2).coerceAtLeast(G.narrowDockInset))
+    val sides = if (compact) G.narrowDockInset else G.dockInset
+    val inset = if (compact) G.narrowCapsulePadding else G.capsulePadding
     GlassBlurBand(GlassStyle.Control) { band ->
       Row(Modifier.fillMaxWidth().padding(horizontal = sides).then(band), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
         if (inboxEnabled) {
@@ -176,8 +164,8 @@ internal fun FloatingDock(
           DockTab(inbox, tab == RootTab.Inbox, Modifier.size(circle).floatingControl())
         }
         val selected = if (tab == RootTab.Settings) tabs.lastIndex else destinations.indexOfFirst { it.id == tab.key }
-        BottomNav(tabs, selected, G.capsulePadding, Modifier.weight(1f), height)
-        NewThreadButton(quickComposeEnabled, newThread, circle)
+        BottomNav(tabs, selected, inset, Modifier.weight(1f), height)
+        CompositionLocalProvider(LocalBlurBand provides null) { NewThreadButton(quickComposeEnabled, newThread, circle) }
       }
     }
     FastMenu(more, { more = false }) {
@@ -210,9 +198,10 @@ private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
         lift.floatValue = 0f
         var dragging = false
         var held = false
+        var rejected = false
         try {
           while (true) {
-            val event = if (dragging || held) awaitPointerEvent(PointerEventPass.Initial) else {
+            val event = if (dragging || held || rejected) awaitPointerEvent(PointerEventPass.Initial) else {
               val remaining = 450L - (currentEvent.changes.first().uptimeMillis - down.uptimeMillis)
               withTimeoutOrNull(remaining) { awaitPointerEvent(PointerEventPass.Initial) }
             }
@@ -225,12 +214,18 @@ private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
             if (change.isConsumed || event.changes.size > 1) break
             val delta = down.position - change.position
-            if (!held && delta.getDistance() >= slop) dragging = true
-            if (held || dragging) change.consume()
+            val dy = delta.y
+            val vertical = dy > slop && dy > abs(delta.x) * 1.5f
+            if (!held && !dragging && !rejected && delta.getDistance() > slop) {
+              dragging = vertical
+              rejected = !vertical
+              presses.tryEmit(PressTakeover)
+            }
+            if (held || dragging || rejected) change.consume()
             if (dragging) {
-              val dy = delta.y.coerceAtLeast(0f)
-              lift.floatValue = minOf(dy, threshold) + (dy - threshold).coerceAtLeast(0f) * 0.22f
-              ready.value = dy >= threshold && kotlin.math.abs(delta.x) < dy
+              val travel = (dy - slop).coerceAtLeast(0f)
+              lift.floatValue = minOf(travel, threshold - slop) + (dy - threshold).coerceAtLeast(0f) * 0.22f
+              ready.value = vertical && dy >= threshold
             }
             if (!change.pressed) {
               if (dragging && ready.value) current(true)
@@ -248,21 +243,20 @@ private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
   Box(Modifier.size(size).then(drag)) {
     if (quick && remember(lift) { derivedStateOf { lift.floatValue > 0f } }.value) {
       Box(Modifier.align(Alignment.CenterEnd).wrapContentWidth(Alignment.End, unbounded = true)
-        .padding(end = size + 8.dp).graphicsLayer {
-          translationY = -lift.floatValue
+        .padding(end = size + 8.dp).offset { IntOffset(0, -lift.floatValue.roundToInt()) }.graphicsLayer {
           alpha = ((lift.floatValue - 8.dp.toPx()) / 26.dp.toPx()).coerceIn(0f, 1f)
-        }.background(Fast.colors.control, CircleShape).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        }.floatingControl().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Txt(if (ready.value) "Release for full screen" else "Full screen", Fast.type.labelMedium, Fast.colors.foreground)
       }
     }
-    Box(Modifier.fillMaxSize().graphicsLayer { translationY = -lift.floatValue }
-      .floatingControl().then(PressInput)
-      .clickable(presses, FastPressFeedback.Dock, role = Role.Button) { current(!quick) }
+    Box(Modifier.fillMaxSize().then(PressInput)
+      .clickable(presses, FastPressFeedback.Selection, role = Role.Button) { current(!quick) }
       .semantics {
         contentDescription = "New thread"
         if (quick) onLongClick("Open full screen") { current(true); true }
       }, contentAlignment = Alignment.Center) {
-      NewThreadIcon(24.dp)
+      Box(Modifier.fillMaxSize().offset { IntOffset(0, -lift.floatValue.roundToInt()) }.floatingControl(),
+        contentAlignment = Alignment.Center) { NewThreadIcon(23.dp) }
     }
   }
 }

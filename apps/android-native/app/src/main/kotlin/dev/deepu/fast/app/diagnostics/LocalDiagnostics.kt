@@ -1,18 +1,22 @@
 package dev.deepu.fast.app.diagnostics
 
+import android.content.Context
 import android.os.Process
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.MainActivity
+import dev.deepu.fast.app.R
 import dev.deepu.fast.app.projects.ActionSheet
 import dev.deepu.fast.app.projects.SheetButton
 import dev.deepu.fast.app.theme.AppearanceState
+import dev.deepu.fast.app.theme.DevicePreferences
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.ButtonTone
@@ -24,9 +28,9 @@ import java.lang.Thread.UncaughtExceptionHandler
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
-import dev.deepu.fast.app.theme.DevicePreferences
 
 internal class CrashCapture(
   private val save: (Throwable) -> Unit,
@@ -38,7 +42,7 @@ internal class CrashCapture(
     try {
       if (saving.compareAndSet(false, true)) {
         runCatching {
-          val writer = Thread({ runCatching { save(error) } }, "Fast crash writer")
+          val writer = Thread({ runCatching { save(error) } }, "Terce crash writer")
           writer.start()
           writer.join(500)
         }
@@ -49,7 +53,13 @@ internal class CrashCapture(
   }
 }
 
+internal data class CrashReport(val generation: String, val trace: String)
+
 internal class CrashFile(private val file: File) {
+  constructor(context: Context) : this(File(context.noBackupFilesDir, "latest-crash.txt"))
+
+  private val marker = File(file.parentFile, "${file.name}.ack")
+
   private fun symbol(frame: StackTraceElement): String {
     val name = frame.className
     if (name.startsWith("androidx.compose.")) return "Compose"
@@ -87,6 +97,7 @@ internal class CrashFile(private val file: File) {
         }
         for (cause in generateSequence(error) { it.cause }.take(4)) {
           if (!line(category(cause))) break
+          if (cause === error) line("Generation: ${UUID.randomUUID()}")
           val frames = try {
             cause.stackTrace
           } catch (_: OutOfMemoryError) {
@@ -104,12 +115,27 @@ internal class CrashFile(private val file: File) {
     }
   }
 
-  fun read(): String? = runCatching {
-    if (file.length() !in 1L..MAX_BYTES.toLong()) null else file.readText().takeIf { it.isNotBlank() }
+  fun report(): CrashReport? = runCatching {
+    if (file.length() !in 1L..MAX_BYTES.toLong()) return null
+    val raw = file.readText().takeIf { it.isNotBlank() } ?: return null
+    val id = raw.lineSequence().drop(1).firstOrNull()?.takeIf { it.startsWith("Generation: ") }
+    if (id == null) CrashReport("legacy-${file.lastModified()}-${raw.hashCode()}", raw)
+    else CrashReport(id.removePrefix("Generation: "), raw.replaceFirst("$id\n", ""))
   }.getOrNull()
 
+  fun read() = report()?.trace
+
+  fun pending() = report()?.takeUnless { saved ->
+    runCatching { marker.readText() }.getOrNull() == saved.generation
+  }
+
+  fun acknowledge(report: CrashReport) {
+    marker.writeText(report.generation)
+  }
+
   fun delete() {
-    file.delete()
+    Files.deleteIfExists(file.toPath())
+    Files.deleteIfExists(marker.toPath())
   }
 
   companion object {
@@ -137,16 +163,16 @@ internal object LocalDiagnostics {
   fun install(app: FastApp) {
     if (installed) return
     val previous = Thread.getDefaultUncaughtExceptionHandler()
-    val crash by lazy { CrashFile(File(app.noBackupFilesDir, "latest-crash.txt")) }
+    val crash by lazy { CrashFile(app) }
     Thread.setDefaultUncaughtExceptionHandler(CrashCapture({ crash.save(it) }, previous))
     installed = true
     val awaitingFrame = !app.firstFrame.isCompleted
     app.firstFrame.invokeOnCompletion {
       if (awaitingFrame) firstFrameMs = elapsed()
       CoroutineScope(Dispatchers.IO).launch {
-        val trace = runCatching { crash.read() }.getOrNull() ?: return@launch
+        val saved = crash.pending() ?: return@launch
         val appearance = DevicePreferences.get(app).appearance.state.value
-        val report = DiagnosticExport.summary(app.core) + trace
+        val report = saved.copy(trace = DiagnosticExport.summary(app, app.core) + saved.trace)
         withContext(Dispatchers.Main) {
           val activity = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull {
             it.findViewTreeLifecycleOwner() as? MainActivity
@@ -157,23 +183,35 @@ internal object LocalDiagnostics {
     }
   }
 
-  internal fun prompt(activity: ComponentActivity, crash: CrashFile, trace: String, appearance: AppearanceState) {
+  internal fun prompt(
+    activity: ComponentActivity, crash: CrashFile, report: CrashReport, appearance: AppearanceState,
+    onDeleted: () -> Unit = {},
+  ) {
     val view = ComposeView(activity)
-    fun close() {
+    var closing = false
+    fun close(delete: Boolean = false) {
+      if (closing) return
+      closing = true
+      activity.lifecycleScope.launch {
+        val saved = withContext(NonCancellable + Dispatchers.IO) {
+          runCatching { if (delete) crash.delete() else crash.acknowledge(report) }.isSuccess
+        }
+        if (!saved) {
+          val message = if (delete) "Couldn’t delete the crash report" else "Couldn’t save dismissal. This report may appear again."
+          Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+        } else if (delete) onDeleted()
+      }
       (view.parent as? ViewGroup)?.removeView(view)
     }
     view.setContent {
       FastThemeProvider(appearance = appearance) {
-        ActionSheet("Fast closed unexpectedly", ::close) {
+        ActionSheet("${activity.getString(R.string.app_name)} closed unexpectedly", { close() }) {
           Txt("A redacted report is saved on this phone. Nothing was sent. It stays here until you delete it or another crash replaces it.", Fast.type.body, Fast.colors.foreground)
-          SheetButton("Copy", { copyToClipboard(activity, trace, sensitive = true) })
+          SheetButton("Copy", { copyToClipboard(activity, report.trace, sensitive = true) })
           SheetButton("Export", {
-            activity.lifecycleScope.launch { shareText(activity, trace, "fast-crash.txt") }
+            activity.lifecycleScope.launch { shareText(activity, report.trace, "terce-crash.txt") }
           }, ButtonTone.Secondary)
-          SheetButton("Delete report", {
-            activity.lifecycleScope.launch(Dispatchers.IO) { crash.delete() }
-            close()
-          }, ButtonTone.Danger)
+          SheetButton("Delete report", { close(delete = true) }, ButtonTone.Danger)
         }
       }
     }

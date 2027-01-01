@@ -110,7 +110,7 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
     }
   } else {
     ReviewPage(state, store::refresh, switch = !standalone, back = back.takeIf { standalone }, filters = {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp).height(44.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp).height(48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
       Box(Modifier.weight(1f)) {
         ToolSegments(runLabels, tab.ordinal, Modifier.fillMaxWidth()) { list.update { state.status = RunFilter.entries[it] } }
       }
@@ -143,11 +143,12 @@ internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalo
         }
       }
     }
-    }) {
+    }) { top ->
     val loading = pages.isEmpty() || pages.values.any { it.loading }
     val scroll = if (rows.isEmpty() && loading) rememberLazyListState() else list.scroll
     val grouped = remember(rows) { rows.groupBy { it.owner } }
-    LazyColumn(state = scroll, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+    val bottom = dev.deepu.fast.app.ui.LocalDockPadding.current
+    LazyColumn(state = scroll, contentPadding = PaddingValues(start = 16.dp, top = top, end = 16.dp, bottom = bottom + 16.dp)) {
       hostStatus(scoped.values, rows.isEmpty(), if (list.query.isNotBlank() || kind != null) "No matching runs." else when (tab) {
         RunFilter.NeedsInput -> "No runs need your input."
         RunFilter.Running -> "Nothing is running."

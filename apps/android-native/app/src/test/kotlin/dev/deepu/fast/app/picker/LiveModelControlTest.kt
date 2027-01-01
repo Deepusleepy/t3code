@@ -175,7 +175,7 @@ class LiveModelControlTest {
     rig.waitFor { handle.model.value.header.runtime == RuntimeMode.ApprovalRequired }
     compose.onNodeWithText("Apply").assertDoesNotExist()
     compose.onNodeWithContentDescription(PickerWords.CLOSE).performClick()
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
+    rig.waitFor { !rig.shows(PickerWords.PERMISSIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
     box.assert(hasText("Keep typing"))
     assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.header.runtime)
     assertEquals(listOf("thread.model-selection.set", "thread.runtime-mode.set"), rig.committed())
@@ -223,7 +223,7 @@ class LiveModelControlTest {
     input.performTextClearance()
     assertEquals(empty, attach.fetchSemanticsNode().boundsInRoot)
     rig.world.work(ref.threadId.value)
-    val stop = hasContentDescription("Stop run")
+    val stop = hasContentDescription("Stop")
     rig.waitFor { compose.onAllNodes(stop).fetchSemanticsNodes().isNotEmpty() }
     assertEquals(empty, attach.fetchSemanticsNode().boundsInRoot)
     input.performTextInput("Queue this")
@@ -236,7 +236,7 @@ class LiveModelControlTest {
 
   @Test
   @Config(sdk = [34], qualifiers = "w320dp-h280dp-xhdpi")
-  fun providerRailFiltersModelsAndKeepsTheOptionsInPlace() {
+  fun compactPickerScrollsOptionsWithModelsAndHidesThemDuringSearch() {
     val models = List(24) { ModelFacts("model-$it", "Model $it", null, null, it == 0, it == 1, false) }
     val provider = ProviderFacts("agy", "antigravity", "Antigravity", true, true, null, emptyList(), true, models)
     val providers = listOf(provider, provider.copy(instanceId = "other", driver = "codex", label = "Codex", models = listOf(models.first().copy(label = "Other"))))
@@ -247,24 +247,26 @@ class LiveModelControlTest {
           onPick = { selection.value = it }, onFavorite = { _, _ -> }, onRefresh = {}, onClose = {})
       }
     }
-    val options = compose.onNodeWithText(PickerWords.OPTIONS)
-    val pinned = options.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    val options = compose.onNodeWithText(PickerWords.PERMISSIONS)
+    val list = compose.onNode(hasScrollToIndexAction())
     compose.onNodeWithText("Default").assertIsSelected()
     compose.onNodeWithText("Legacy").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     compose.onNodeWithContentDescription("Codex").performClick().assertIsSelected()
     compose.onNodeWithText("Other").assertIsDisplayed().assertIsNotEnabled()
     compose.onNodeWithText(PickerWords.SAME_PROVIDER).assertIsDisplayed()
-    assertEquals(pinned, options.fetchSemanticsNode().boundsInRoot)
+    options.assertIsDisplayed()
     compose.onNodeWithContentDescription(PickerWords.FAVORITES).performClick()
     compose.onNodeWithText("Other").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Antigravity").performClick()
     compose.onNodeWithContentDescription(PickerWords.SEARCH).performTextInput("MODEL-23")
+    options.assertDoesNotExist()
     compose.onNodeWithText("Model 0").assertDoesNotExist()
     compose.onNodeWithText("Model 23").performClick().assertIsSelected()
     assertEquals("model-23", selection.value.model?.model)
     compose.onNodeWithContentDescription(PickerWords.CLEAR).performClick()
     compose.onNodeWithText("Model 0").assertIsDisplayed()
-    assertEquals(pinned, options.fetchSemanticsNode().boundsInRoot)
+    list.performScrollToIndex(24)
+    options.assertIsDisplayed()
   }
 
   @Test
@@ -287,20 +289,24 @@ class LiveModelControlTest {
         }
       }
     }
-    rig.waitFor("Fast")
+    rig.waitFor("Fast mode")
     clickWhenEnabled("GPT-5.4")
     compose.runOnIdle { assertEquals(0, saved) }
-    clickWhenEnabled("Fast")
-    compose.onNodeWithContentDescription("Fast").performClick().assertIsOn()
+    clickWhenEnabled("Fast mode")
+    compose.onNodeWithText("Fast mode").assertIsOn()
     rig.waitFor { selection.value.model?.options?.size == 1 }
     assertEquals(OptionValue.Flag(true), selection.value.model?.options?.single()?.value)
+    clickWhenEnabled("Service tier")
     compose.onNodeWithText("Priority").performClick()
     compose.runOnIdle {
       assertEquals(listOf(OptionValue.Flag(true), OptionValue.Text("priority")), selection.value.model?.options?.map { it.value })
     }
     val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+    clickWhenEnabled("Permissions")
+    compose.onNodeWithText("Ask first").assertIsDisplayed()
     compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
-    compose.onNodeWithText(PickerWords.OPTIONS).assertIsDisplayed()
+    compose.onNodeWithText("Ask first").assertDoesNotExist()
+    compose.onNodeWithText(PickerWords.PERMISSIONS).assertIsDisplayed()
     compose.mainClock.autoAdvance = false
     compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
     Snapshot.sendApplyNotifications()
@@ -308,7 +314,7 @@ class LiveModelControlTest {
     assertEquals(0, closed)
     compose.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
     compose.mainClock.autoAdvance = true
-    compose.onNodeWithText(PickerWords.OPTIONS).assertDoesNotExist()
+    compose.onNodeWithText(PickerWords.PERMISSIONS).assertDoesNotExist()
     assertEquals(1, closed)
   }
 
@@ -320,7 +326,7 @@ class LiveModelControlTest {
     backTwice()
     assertEquals(0, closes)
     answer("claude")
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && closes == 1 }
+    rig.waitFor { !rig.shows(PickerWords.PERMISSIONS) && closes == 1 }
     assertEquals(listOf(RunSettings(ModelPick("claude", "opus"), RuntimeMode.FullAccess)), saves)
     compose.runOnIdle { open.value = true }
     rig.waitFor("Opus")
@@ -340,7 +346,7 @@ class LiveModelControlTest {
     assertEquals(0, closes)
     clickWhenEnabled("Permissions")
     compose.onNodeWithText("Ask first").performClick()
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && saves.isNotEmpty() }
+    rig.waitFor { !rig.shows(PickerWords.PERMISSIONS) && saves.isNotEmpty() }
     assertEquals(listOf(RunSettings(ModelPick("claude", "opus"), RuntimeMode.ApprovalRequired)), saves)
   }
 
@@ -351,7 +357,7 @@ class LiveModelControlTest {
     answer("claude", "{}")
     rig.waitFor("Couldn’t confirm with the host. Try again.")
     compose.onNodeWithContentDescription(PickerWords.CANCEL).performClick()
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && closes == 1 }
+    rig.waitFor { !rig.shows(PickerWords.PERMISSIONS) && closes == 1 }
     assertTrue(saves.isEmpty())
   }
 
@@ -445,6 +451,7 @@ class LiveModelControlTest {
     compose.onNodeWithText("High").performClick()
     rig.waitFor { rig.shows("High") && effort in selection.value.model?.options.orEmpty() }
     assertEquals(setOf(thinking, effort, ModelOption("serviceTier", OptionValue.Text("priority"))), selection.value.model?.options?.toSet())
+    clickWhenEnabled("Service tier")
     compose.onNodeWithText("Standard").performClick()
     compose.runOnIdle {
       assertEquals(setOf(thinking, effort, ModelOption("serviceTier", OptionValue.Text("default"))), selection.value.model?.options?.toSet())
@@ -482,8 +489,8 @@ class LiveModelControlTest {
     modelControl().performClick()
     rig.waitFor("Effort")
     shot("picker")
-    clickWhenEnabled(PickerWords.OPTIONS)
-    compose.onNodeWithText("Models").assertIsDisplayed()
+    clickWhenEnabled(PickerWords.PERMISSIONS)
+    compose.onNodeWithText("Ask first").assertIsDisplayed()
     shot("options")
   }
 }

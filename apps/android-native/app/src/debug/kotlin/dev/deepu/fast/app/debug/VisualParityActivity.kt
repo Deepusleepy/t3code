@@ -65,13 +65,18 @@ class VisualParityActivity : ComponentActivity() {
 @Composable
 internal fun ParityScreen(state: String, dark: Boolean, glass: Boolean, exit: () -> Unit) {
   when (state) {
+    "b5_chats_groups", "b5_chats_search",
     "search_ime", "01_chats", "02_chats_filter", "03_chats_groups", "04_chats_shelves", "05_inbox" ->
       WaveAPreview(state, dark, glass)
     "06_new_thread", "07_add_project", "quick_compose", "connect", "connect_signin", "pair" ->
       WaveCPreview(state, dark, glass)
+    "12_thread_details", "b5_thread_details_live", "b5_thread_clean_glass", "b5_thread_working",
+    "b5_thread_more_popover", "b5_picker_3_models", "b5_composer_multiline_right", "b5_side_chat",
+    "b5_files_glass", "b5_changes_glass", "b5_usage_compact" -> LivePreview(state, dark, glass, exit)
+    "b5_settings_search", "b5_labs_inside" -> SettingsPreview(state, dark, glass, exit)
     "picker_multiline_attachments", "picker_options_inline", "composer_multiline",
     "08_thread_messages", "09_thread_approval", "10_thread_question", "11_thread_multi_q",
-    "12_thread_details", "13_model_picker", "14_thread_bg_work" -> WaveBPreview(state, dark, glass)
+    "13_model_picker", "14_thread_bg_work" -> WaveBPreview(state, dark, glass)
     "15_workspace_files", "16_workspace_changes", "17_workspace_git", "18_workspace_terminal",
     "19_workspace_linked", "20_workspace_agents", "21_pulls", "22_pull_detail", "23_issues", "24_workflows" ->
       WaveD1Preview(state, dark, glass)
