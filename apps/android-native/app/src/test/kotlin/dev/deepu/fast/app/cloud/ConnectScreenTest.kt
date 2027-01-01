@@ -194,13 +194,14 @@ class ConnectScreenTest {
     submit("Email code", "123")
     await("Enter the six-digit code.")
     tap("Resend code")
-    await("New code sent to alex@example.org")
+    await("New code sent to a***@example.org")
     assertEquals(2, http.calls.count { it.body == "strategy=email_code&email_address_id=e" })
     submit("Email code", "000000")
     await("Incorrect code. Try again.")
     submit("Email code", "001234")
     await("Desktop")
-    compose.onNodeWithText("alex@example.org").assertIsDisplayed()
+    compose.onNodeWithText("a***@example.org").assertIsDisplayed()
+    compose.onNodeWithText("alex@example.org", substring = true).assertDoesNotExist()
   }
 
   @Test fun passwordThenAuthenticator() = passwordChallenge(backup = false)
@@ -297,7 +298,7 @@ class ConnectScreenTest {
     assertEquals(null, cleanup)
     http.restoreFails = false
     tap("Try again")
-    await("alex@example.org")
+    await("a***@example.org")
     tap("Connect")
     await("Connected")
     assertTrue(engine.isCurrent(connected.single()))

@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.projects
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
@@ -40,11 +39,10 @@ internal fun AdminList(
   onBack: () -> Unit,
   content: LazyListScope.() -> Unit,
 ) {
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    AppBar(title, null, onBack) {
-      IconButton(Glyphs.Refresh, "Refresh", { state.hosts.forEach { store.refresh(it.machine.owner) } },
+  SettingsPage(title, onBack, actions = {
+      ToolbarButton(Glyphs.Refresh, "Refresh", { state.hosts.forEach { store.refresh(it.machine.owner) } },
         enabled = !state.changing && state.hosts.none { it.busy })
-    }
+  }) {
     LazyColumn(
       Modifier.fillMaxSize().navigationBarsPadding(),
       contentPadding = PaddingValues(16.dp),
@@ -72,7 +70,7 @@ internal fun ActionSheet(title: String, close: () -> Unit, body: @Composable Col
 
 @Composable
 internal fun SheetButton(label: String, onClick: () -> Unit, tone: ButtonTone = ButtonTone.Primary, enabled: Boolean = true) {
-  FastButton(label, tone, onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled)
+  PillButton(label, tone, onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled)
 }
 
 @Composable
@@ -84,7 +82,7 @@ internal fun TextEntry(label: String, value: String, change: (String) -> Unit) {
       textStyle = Fast.type.body.copy(color = Fast.colors.foreground), singleLine = true,
       cursorBrush = SolidColor(Fast.colors.primaryText),
     ) { field ->
-      Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).border(1.dp, Fast.colors.iconMuted, Fast.radius.buttonShape)
+      Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(Fast.colors.card, Fast.radius.cardShape)
         .padding(12.dp), contentAlignment = Alignment.CenterStart) { field() }
     }
   }
@@ -104,18 +102,18 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
       key = { "issue:" + it.machine.owner.env.value },
       contentType = { "issue" },
     ) {
-      GroupedCard { GroupedRow(it.machine.label, subtitle = if (it.machine.online) it.error ?: it.notice else "Offline") }
+      SectionCard { SectionRow(it.machine.label, subtitle = if (it.machine.online) it.error ?: it.notice else "Offline") }
     }
     if (state.failures.isNotEmpty()) item("retry", contentType = "retry") {
-      GroupedCard {
+      SectionCard {
         for (failure in state.failures) {
           val label = state.hosts.find { it.machine.owner == failure.owner }?.machine?.label ?: continue
           val hint = if (failure.canRetry) "" else " · Open the project to confirm removal again."
-          GroupedRow(label, subtitle = failure.path + " · " + failure.reason + hint)
+          SectionRow(label, subtitle = failure.path + " · " + failure.reason + hint)
         }
         if (state.failures.any { it.canRetry }) {
-          GroupedDivider()
-          GroupedRow("Retry failed edits", onClick = store::retryFailed)
+          SectionDivider()
+          SectionRow("Retry failed edits", onClick = store::retryFailed)
         }
       }
     }
@@ -130,8 +128,8 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
         Txt(if (archived) "Archived projects" else "Active projects", Fast.type.headlineBold, Fast.colors.foreground)
       }
       items(groups, key = { "project:" + it.key }, contentType = { "project" }) { group ->
-        GroupedCard {
-          GroupedRow(
+        SectionCard {
+          SectionRow(
             group.title,
             leading = { Icon(when { archived -> Glyphs.Archive; group.pinned -> Glyphs.Pin; else -> Glyphs.Folder }, Fast.colors.primaryText, 21.dp) },
             value = if (group.pinned) "Pinned" else null,
@@ -140,13 +138,14 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
           group.members.forEach { ref ->
             val member = rows.getValue(ref)
             val machine = state.host(ref).machine
-            GroupedDivider()
+            SectionDivider(43.dp)
             val status = when {
               !machine.online -> " · Offline"
               member.archived && !archived -> " · Archived"
               else -> ""
             }
-            GroupedRow(machine.label + status, subtitle = member.workspacePath,
+            SectionRow(machine.label + status, subtitle = member.workspacePath,
+              leading = { Icon(computerIcon(machine.label), Fast.colors.iconMuted, 18.dp) },
               onClick = { selected = group.key; checkout = ref })
           }
         }
@@ -224,19 +223,19 @@ private fun ProjectSheet(
       Panel.Actions -> {
         val archived = single?.archived ?: !group.hasNonArchived
         val pinned = single?.pinned ?: group.pinned
-        GroupedCard {
+        SectionCard {
           if (single == null && writable) {
-            GroupedRow("Rename", onClick = { panel = Panel.Rename })
-            GroupedDivider()
-            GroupedRow(if (pinned) "Unpin" else "Pin", onClick = { apply(ProjectChange.Pin(!pinned)) })
-            GroupedDivider()
+            SectionRow("Rename", onClick = { panel = Panel.Rename })
+            SectionDivider()
+            SectionRow(if (pinned) "Unpin" else "Pin", onClick = { apply(ProjectChange.Pin(!pinned)) })
+            SectionDivider()
           }
           if (host != null && host.editable && available) {
-            GroupedRow("Workspace defaults", subtitle = "For this checkout", onClick = { panel = Panel.Defaults })
+            SectionRow("Workspace defaults", subtitle = "For this checkout", onClick = { panel = Panel.Defaults })
           }
-          if (writable) GroupedRow(if (archived) "Unarchive" else "Archive", subtitle = "Keeps files and conversations",
+          if (writable) SectionRow(if (archived) "Unarchive" else "Archive", subtitle = "Keeps files and conversations",
             onClick = { apply(ProjectChange.Archive(!archived)) })
-          else GroupedRow(if (available) "Read only" else "Loading…")
+          else SectionRow(if (available) "Read only" else "Loading…")
         }
         if (available && removable) {
           SheetButton(remove, { panel = Panel.Remove }, ButtonTone.Danger)

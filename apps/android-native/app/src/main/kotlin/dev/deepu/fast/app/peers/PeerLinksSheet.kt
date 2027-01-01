@@ -1,12 +1,15 @@
 package dev.deepu.fast.app.peers
 
+import dev.deepu.fast.app.projects.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.admin.AdminChoices
 import dev.deepu.fast.app.admin.AdminInput
-import dev.deepu.fast.app.admin.AdminSheet
+import dev.deepu.fast.app.theme.Glyphs
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.admin.AdminProblem
@@ -17,7 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 @Composable
 internal fun PeerRequestAction(request: PeerRequest?, createStore: (CoroutineScope) -> PeerLinksStore) {
   var visible by remember { mutableStateOf(false) }
-  if (request != null) FastButton("Review link request", ButtonTone.Secondary, { visible = true })
+  if (request != null) PillButton("Review link request", ButtonTone.Secondary, { visible = true })
   if (visible) {
     val scope = rememberCoroutineScope()
     val store = remember { createStore(scope) }
@@ -32,35 +35,36 @@ fun PeerLinksSheet(store: PeerLinksStore, onDismiss: () -> Unit) {
     onDispose { store.exit(token) }
   }
   val state by store.state.collectAsState()
-  AdminSheet("Linked computers", onDismiss) {
+  FastSheet(true, onDismiss) {
     val host = state.host
-    if (host != null) Txt(host.label, Fast.type.bodyBold, Fast.colors.foreground)
-    val notice = when (state.visibleProblem) {
-      AdminProblem.Unconfirmed -> "The change wasn’t confirmed. Refresh and check the thread before trying again."
-      AdminProblem.Denied -> "You don’t have permission to manage these links."
-      AdminProblem.Offline -> "Reconnect to this computer to see its links."
-      AdminProblem.Invalid -> "Couldn’t verify the reply. Refresh to check the links."
-      AdminProblem.Failed -> "The request failed. Check the link and try again."
-      null -> when {
-        state.outcome != null -> state.outcome?.message
-        state.busy -> "Working…"
-        !state.canWrite -> "View only. Managing links requires access permission."
-        host?.canReadPeers == false -> "You can answer requests, but can’t view existing links."
-        state.links.isEmpty() && state.requests.isEmpty() -> "No linked computers or pending requests."
-        else -> null
+    PageHeader("Linked computers", onDismiss) {
+      ToolbarButton(Glyphs.Refresh, "Refresh", store::refresh, !state.busy && host?.connection != null && host.canReadPeers)
+    }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      if (host != null) Txt(host.label, Fast.type.bodyBold, Fast.colors.foreground)
+      val notice = when (state.visibleProblem) {
+        AdminProblem.Unconfirmed -> "The change wasn’t confirmed. Refresh and check the thread before trying again."
+        AdminProblem.Denied -> "You don’t have permission to manage these links."
+        AdminProblem.Offline -> "Reconnect to this computer to see its links."
+        AdminProblem.Invalid -> "Couldn’t verify the reply. Refresh to check the links."
+        AdminProblem.Failed -> "The request failed. Check the link and try again."
+        null -> when {
+          state.outcome != null -> state.outcome?.message
+          state.busy -> "Working…"
+          !state.canWrite -> "View only. Managing links requires access permission."
+          host?.canReadPeers == false -> "You can answer requests, but can’t view existing links."
+          state.links.isEmpty() && state.requests.isEmpty() -> "No linked computers or pending requests."
+          else -> null
+        }
       }
-    }
-    if (notice != null) Txt(notice, Fast.type.footnote,
-      if (state.visibleProblem != null || state.terminalFailure != null)
-        Fast.colors.dangerForeground else Fast.colors.foregroundMuted)
-    key(host) {
-      for (request in state.requests) key(request) { PeerRequestsCard(request, state, store) }
-      for (peer in state.links) key(peer) { LinkedComputer(peer, state, store) }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      FastButton("Refresh", ButtonTone.Secondary, store::refresh, Modifier.weight(1f),
-        !state.busy && host?.connection != null && host.canReadPeers)
-      FastButton("Done", ButtonTone.Primary, onDismiss, Modifier.weight(1f))
+      if (notice != null) Txt(notice, Fast.type.footnote,
+        if (state.visibleProblem != null || state.terminalFailure != null)
+          Fast.colors.dangerForeground else Fast.colors.foregroundMuted)
+      key(host) {
+        for (request in state.requests) key(request) { PeerRequestsCard(request, state, store) }
+        for (peer in state.links) key(peer) { LinkedComputer(peer, state, store) }
+      }
+      PillButton("Done", ButtonTone.Primary, onDismiss, Modifier.fillMaxWidth())
     }
   }
 }
@@ -70,7 +74,7 @@ fun PeerRequestsCard(request: PeerRequest, state: PeerLinksState, store: PeerLin
   var adding by remember(request) { mutableStateOf(false) }
   val target = request.environmentId
   val options = state.links.filter { it.status != PeerStatus.Expired && (target == null || it.id == target) }
-  GroupedCard {
+  SectionCard {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Txt("Link request", Fast.type.bodyBold, Fast.colors.foreground)
       Txt(request.reason, Fast.type.body, Fast.colors.foreground)
@@ -81,7 +85,7 @@ fun PeerRequestsCard(request: PeerRequest, state: PeerLinksState, store: PeerLin
         if (!adding) for (peer in options) {
           Txt(peer.label + " · " + peer.access.label, Fast.type.bodyMedium, Fast.colors.foreground)
           Txt(peer.id.value, Fast.type.footnote, Fast.colors.foregroundMuted)
-          FastButton("Approve existing link", ButtonTone.Primary, { store.approve(request, peer) },
+          PillButton("Approve existing link", ButtonTone.Primary, { store.approve(request, peer) },
             Modifier.fillMaxWidth(), state.canWrite)
         }
         if (adding) {
@@ -93,16 +97,16 @@ fun PeerRequestsCard(request: PeerRequest, state: PeerLinksState, store: PeerLin
           AdminInput("Computer URL", address) { address = it }
           AdminChoices(levels.map { it.label }, levels.indexOf(level)) { level = levels[it] }
           AdminInput("Pairing code", code, secret = true) { code = it }
-          FastButton("Approve new link", ButtonTone.Primary, {
+          PillButton("Approve new link", ButtonTone.Primary, {
             store.approve(request, address, level, code)
             code = ""
           }, Modifier.fillMaxWidth(), state.canWrite && validPeerAddress(address) && code.isNotBlank())
-          FastButton("Cancel", ButtonTone.Secondary, { adding = false }, Modifier.fillMaxWidth(), !state.busy)
+          PillButton("Cancel", ButtonTone.Secondary, { adding = false }, Modifier.fillMaxWidth(), !state.busy)
         } else if (target == null || options.isEmpty()) {
-          FastButton(if (options.isEmpty()) "Link a computer" else "Link another computer",
+          PillButton(if (options.isEmpty()) "Link a computer" else "Link another computer",
             ButtonTone.Secondary, { adding = true }, Modifier.fillMaxWidth(), state.canWrite)
         }
-        FastButton("Deny", ButtonTone.Secondary, { store.deny(request) }, Modifier.fillMaxWidth(), state.canWrite)
+        PillButton("Deny", ButtonTone.Secondary, { store.deny(request) }, Modifier.fillMaxWidth(), state.canWrite)
       }
     }
   }
@@ -111,7 +115,7 @@ fun PeerRequestsCard(request: PeerRequest, state: PeerLinksState, store: PeerLin
 @Composable
 private fun LinkedComputer(peer: PeerLink, state: PeerLinksState, store: PeerLinksStore) {
   var editing by remember(peer) { mutableStateOf(false) }
-  GroupedCard {
+  SectionCard {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Txt(peer.label, Fast.type.bodyBold, Fast.colors.foreground)
       Txt(peer.status.name + " · " + peer.access.label, Fast.type.footnote, Fast.colors.foregroundMuted)
@@ -119,19 +123,19 @@ private fun LinkedComputer(peer: PeerLink, state: PeerLinksState, store: PeerLin
         if (peer.urls.isEmpty()) {
           Txt("Re-link from a computer with access to this peer.", Fast.type.footnote, Fast.colors.foregroundMuted)
         } else if (!editing) {
-          FastButton("Re-link", ButtonTone.Secondary, { editing = true }, enabled = state.canWrite)
+          PillButton("Re-link", ButtonTone.Secondary, { editing = true }, enabled = state.canWrite)
         } else {
           var code by remember { mutableStateOf("") }
           Txt("Confirm the computer and its addresses before entering a fresh code.", Fast.type.footnote, Fast.colors.foregroundMuted)
           Txt(peer.id.value, Fast.type.bodyMedium, Fast.colors.foreground)
           for (url in peer.urls) Txt(url, Fast.type.footnote, Fast.colors.foregroundMuted)
           AdminInput("Fresh pairing code", code, secret = true) { code = it }
-          FastButton("Confirm re-link", ButtonTone.Primary, {
+          PillButton("Confirm re-link", ButtonTone.Primary, {
             store.relink(peer, code)
             code = ""
             editing = false
           }, Modifier.fillMaxWidth(), state.canWrite && code.isNotBlank())
-          FastButton("Cancel", ButtonTone.Secondary, { editing = false }, Modifier.fillMaxWidth())
+          PillButton("Cancel", ButtonTone.Secondary, { editing = false }, Modifier.fillMaxWidth())
         }
       }
     }

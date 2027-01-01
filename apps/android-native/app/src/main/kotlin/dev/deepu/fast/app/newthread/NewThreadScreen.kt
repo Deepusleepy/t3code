@@ -1,133 +1,87 @@
 package dev.deepu.fast.app.newthread
 
-import dev.deepu.fast.app.labs.LocalFastLabs
-import dev.deepu.fast.app.projects.AddProjectEntry
-import dev.deepu.fast.app.commands.Suggestions
-import dev.deepu.fast.core.commands.draftCommands
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.content.Context
-import android.content.SharedPreferences
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import dev.deepu.fast.app.home.queueEligible
+import dev.deepu.fast.app.commands.Suggestions
+import dev.deepu.fast.app.design.FastDesign
+import dev.deepu.fast.app.design.FastSurface
+import dev.deepu.fast.app.files.byteWords
 import dev.deepu.fast.app.home.checkouts
 import dev.deepu.fast.app.home.launchSignature
+import dev.deepu.fast.app.home.queueEligible
 import dev.deepu.fast.app.home.rememberHomePrefs
 import dev.deepu.fast.app.home.rememberLaunchQueue
-import dev.deepu.fast.app.speech.Dictation
-import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.ThreadId
-import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.newthread.matchDraftProject
-import dev.deepu.fast.app.files.LineField
 import dev.deepu.fast.app.images.ImageTray
-import dev.deepu.fast.core.attach.attachmentLimits
-import dev.deepu.fast.core.attach.isDocument
-import dev.deepu.fast.core.attach.AttachmentLimits
-import dev.deepu.fast.app.files.byteWords
 import dev.deepu.fast.app.images.UnreadImages
 import dev.deepu.fast.app.images.rememberAttachmentPicker
+import dev.deepu.fast.app.labs.LocalFastLabs
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.picker.ModelPicker
 import dev.deepu.fast.app.picker.PickerWords
-import dev.deepu.fast.core.picker.*
-import dev.deepu.fast.core.newthread.ProjectPick
+import dev.deepu.fast.app.picker.usageModes
+import dev.deepu.fast.app.projects.PillButton
+import dev.deepu.fast.app.projects.SectionRow
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastButton
-import dev.deepu.fast.app.ui.IconButton
-import dev.deepu.fast.app.ui.Pressable
+import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.copyToClipboard
-import dev.deepu.fast.app.ui.modalBarrier
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.AttachmentLimits
 import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.attachmentLimits
+import dev.deepu.fast.core.attach.isDocument
+import dev.deepu.fast.core.commands.draftCommands
 import dev.deepu.fast.core.domain.RuntimeMode
-import dev.deepu.fast.core.newthread.Branch
 import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.LaunchPhase
-import dev.deepu.fast.core.newthread.applySelection
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.NewThreadModel
-import dev.deepu.fast.core.newthread.ProjectChoice
+import dev.deepu.fast.core.newthread.ProjectPick
 import dev.deepu.fast.core.newthread.StartBlocker
 import dev.deepu.fast.core.newthread.WorkspaceMode
+import dev.deepu.fast.core.newthread.applySelection
 import dev.deepu.fast.core.newthread.holdsDraft
 import dev.deepu.fast.core.newthread.joinWritten
+import dev.deepu.fast.core.newthread.matchDraftProject
+import dev.deepu.fast.core.picker.*
 import dev.deepu.fast.core.runtime.T3Core
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** An open new-thread draft and its field, whose last text goes to the draft before the handle closes. */
 class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState, private val isLeft: () -> Boolean) : RememberObserver {
@@ -247,20 +201,18 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   }
   val full = route.full || !LocalFastLabs.current.quickComposeEnabled
   LaunchedEffect(full) { if (full && !route.full) onFull() }
-  val growth = remember(route.id) { Growth(full) }
+  val beganQuick = remember(route.id) { !full }
   val focus = remember { FocusRequester() }
-  LaunchedEffect(handle) { if (!full && !handle.model.value.locked) focus.requestFocus() }
-  if (full) {
-    val currentCovered by rememberUpdatedState(onCovered)
-    LaunchedEffect(growth) {
-      growth.to(1f)
-      currentCovered()
-    }
-  }
+  val currentCovered by rememberUpdatedState(onCovered)
+  LaunchedEffect(full) { if (full) currentCovered() }
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
-  NewThreadContent(core, model, field, handle, full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) { choosing = true }
+  FastDesign.Theme(FastSurface.NewThread, Fast.colors.isDark) {
+    NewThreadContent(core, model, field, handle, full, beganQuick, focus, onTryShareAgain, onFull, onDiscard, onBack, pickHost, pickProject, enqueue) {
+      if (model.project != null) choosing = true
+    }
+  }
   if (choosing && !requireChoice && host != null && !model.locked && !model.phase.holdsDraft) {
     val project = (model.project as? ProjectPick.Existing)?.id
     ModelPicker(core, host, project, destination?.path, RunSettings(model.model, model.runtime), { choosing = false }) { tools, base, target, catalog ->
@@ -275,39 +227,6 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   }
 }
 
-@Stable
-private class Growth(full: Boolean) {
-  private val grown = Animatable(if (full) 1f else 0f)
-  private var sheetHeight = 0
-  private var pageHeight = 1
-
-  val shows: Boolean by derivedStateOf { grown.value > 0f }
-
-  suspend fun to(target: Float) {
-    grown.animateTo(target, tween(GROW_MS))
-  }
-
-  suspend fun drag(up: Float) = grown.snapTo((grown.value + up / (pageHeight - sheetHeight).coerceAtLeast(1)).coerceIn(0f, 1f))
-
-  val isPastRelease: Boolean
-    get() = grown.value > GROW_FROM
-
-  val size =
-    Modifier.layout { measurable, constraints ->
-      val now = grown.value
-      pageHeight = constraints.maxHeight
-      val placed =
-        if (now == 0f) measurable.measure(constraints.copy(minHeight = 0)).also { sheetHeight = it.height }
-        else lerp(sheetHeight, pageHeight, now).let { height -> measurable.measure(constraints.copy(minHeight = height, maxHeight = height)) }
-      layout(placed.width, placed.height) { placed.place(0, 0) }
-    }
-
-  private companion object {
-    const val GROW_MS = 245
-    const val GROW_FROM = 0.15f
-  }
-}
-
 @Composable
 private fun NewThreadContent(
   core: T3Core,
@@ -315,7 +234,7 @@ private fun NewThreadContent(
   field: TextFieldState,
   handle: NewThreadHandle,
   full: Boolean,
-  growth: Growth,
+  beganQuick: Boolean,
   focus: FocusRequester,
   onTryShareAgain: (() -> Unit)?,
   onFull: () -> Unit,
@@ -326,69 +245,41 @@ private fun NewThreadContent(
   enqueue: () -> Unit,
   onPicker: () -> Unit,
 ) {
-  val theme = Fast.theme
-  val colors = theme.colors
   val enabled = !model.locked && model.phase != LaunchPhase.Starting
-  Box(Modifier.fillMaxSize().then(if (full) Modifier else Modifier.background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).modalBarrier(onBack)), contentAlignment = Alignment.BottomCenter) {
-    Column(
-      Modifier
-        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-        .then(if (full) Modifier else Modifier.padding(12.dp).widthIn(max = theme.size.readableMaxWidth).clip(RoundedCornerShape(24.dp)))
-        .then(growth.size)
-        .fillMaxWidth()
-        .then(if (full) Modifier else Modifier.modalBarrier().semantics { paneTitle = "New thread" })
-        .background(if (full) colors.screen else colors.composerPanel),
-      horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-      if (full) AppBar(title = "New thread", subtitle = model.hosts.firstOrNull { it.id == model.host }?.label, onBack = onBack)
-      else SheetTop(model, pickHost, pickProject, enabled, growth, onFull, onBack)
-      val host = model.host
-      val addProject: @Composable () -> Unit = {
-        if (host != null && model.projects.none { !it.isScratch }) {
-          AddProjectEntry(core, host, enabled = enabled) { added ->
-            if (handle.model.value.host == added.environmentId) pickProject(ProjectPick.Existing(added.projectId))
-          }
-        }
-      }
-      if (full || growth.shows) {
-        NewThreadPickers(
-          addProject = addProject,
-          pickHost = pickHost,
-          pickProject = pickProject,
-          hosts = model.hosts,
-          host = model.host,
-          projects = model.projects,
-          project = model.project,
-          canPlan = model.canPlan,
-          plan = model.plan,
-          workspaces = model.workspaces,
-          workspace = model.workspace,
-          settledWorkspace = model.settledWorkspace,
-          base = model.base,
-          baseFromRemote = model.baseFromRemote,
-          branches = model.branches,
-          hasMoreBranches = model.hasMoreBranches,
-          enabled = enabled,
-          handle = handle,
-          modifier = Modifier.weight(1f).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.screen),
-        )
-      } else {
-        Box(Modifier.padding(horizontal = theme.space.gutter)) { addProject() }
-      }
-      if (enabled) model.host?.let { host ->
-        Dictation(core, ThreadRef(host, ThreadId(handle.draft)), field)
-      }
-      if (enabled) Suggestions(field, {
-        val root = model.projects.find { it.pick == model.project }?.path
-        val instance = model.model?.instanceId
-        val host = model.host
-        remember(core, root, instance, host, model.hosts) {
-          if (root != null && instance != null && host != null) core.draftCommands(host, root, instance) else null
-        }
-      }, onPicker)
-      NewThreadComposer(core, model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard, enqueue)
+  val host = model.host
+  val project = model.projects.firstOrNull { it.pick == model.project }
+  val computer = model.hosts.firstOrNull { it.id == host }?.label
+  var panel by remember(handle) { mutableStateOf<DraftPanel?>(null) }
+  val show: (DraftPanel?) -> Unit = { panel = it }
+  val composer: @Composable () -> Unit = {
+    if (beganQuick && !model.locked) LaunchedEffect(focus, full) {
+      if (full) androidx.compose.runtime.withFrameNanos { }
+      focus.requestFocus()
     }
+    if (enabled) Suggestions(field, {
+      val root = project?.path
+      val instance = model.model?.instanceId
+      remember(core, root, instance, host, model.hosts) {
+        if (root != null && instance != null && host != null) core.draftCommands(host, root, instance) else null
+      }
+    }, onPicker)
+    if (enabled && host != null && model.projects.none { !it.isScratch }) {
+      SectionRow("Add project", onClick = { show(DraftPanel.Add) })
+    }
+    if (full && project != null && !project.isScratch) {
+      CheckoutRow(when (model.settledWorkspace) {
+        WorkspaceMode.NewWorktree -> "New worktree"
+        WorkspaceMode.Local -> "Current checkout"
+        null -> "Checkout"
+      }, model.branchLabel, enabled, show)
+    }
+    NewThreadComposer(core, model, field, handle, full, enabled, focus, onTryShareAgain,
+      { if (project == null) show(DraftPanel.Project) else onPicker() }, onDiscard, enqueue)
   }
+  if (full) FullDraft(project?.title, computer, project?.path != null && !project.isScratch, enabled, onBack, show, composer)
+  else QuickComposeSheet(project?.title ?: "Choose project", enabled, { show(DraftPanel.Project) }, onFull, onBack, composer)
+  val active = panel
+  if (enabled && active != null) key(active) { DraftPicker(active, core, model, handle, pickHost, pickProject, show) }
 }
 
 @Composable
@@ -410,7 +301,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, field: TextFi
   val holds = field.text.isNotBlank() || images.isNotEmpty()
   var givingUp by remember(model.phase) { mutableStateOf(false) }
   Column(
-    Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.composerPanel).padding(horizontal = theme.space.gutter).padding(top = if (full) theme.space.gutter else theme.space.unit, bottom = theme.space.gutter),
+    Modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
     (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model))?.takeIf { full || it.failed || holds }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
@@ -429,58 +320,62 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, field: TextFi
     }
     if (model.imagesUnread && !model.locked) UnreadImages(handle::retryImages)
     ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
+    val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
     if (model.locked) {
       Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
-    } else {
-      BasicTextField(
-        state = field,
-        enabled = model.phase != LaunchPhase.Starting,
-        modifier =
-          Modifier.fillMaxWidth()
-            .focusRequester(focus)
-            .heightIn(min = theme.size.composerRow)
-            .background(colors.composerSurface, shape)
-            .border(theme.size.hairline, colors.composerBorder, shape)
-            .padding(theme.space.cardPad),
-        textStyle = theme.composerTextStyle,
-        cursorBrush = theme.cursorBrush,
-        lineLimits = TextFieldLineLimits.MultiLine(if (full) 2 else 1, if (full) theme.size.composerMaxLines else 4),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        decorator = { inner ->
-          Box {
-            if (field.text.isEmpty()) Txt("What should the agent do?", theme.type.body, colors.placeholder, maxLines = 1)
-            inner()
-          }
-        },
-      )
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PillButton("Discard", ButtonTone.Secondary, onDiscard, Modifier.weight(1f))
+        if (unreadable) PillButton("Copy", ButtonTone.Primary, { copyToClipboard(context, model.text) }, Modifier.weight(1f))
+        else if (!model.phase.holdsDraft) {
+          PillButton(if (givingUp) "Edit anyway" else "Edit", ButtonTone.Secondary,
+            { if (givingUp) handle.editAgain() else givingUp = true }, Modifier.weight(1f))
+          PillButton("Retry", ButtonTone.Primary, { handle.start(model, field.text.toString()) }, Modifier.weight(1f),
+            fileProblem == null && model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading })
+        }
+      }
+      return@Column
     }
-    StartLine(model, enabled, onPicker)
-    Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-      val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
-      if (full && model.phase != LaunchPhase.Starting && (holds || model.locked)) FastButton("Discard", ButtonTone.Secondary, onClick = onDiscard)
-      if (model.locked && !unreadable && !model.phase.holdsDraft) FastButton(if (givingUp) "Edit anyway" else "Edit", ButtonTone.Secondary, onClick = { if (givingUp) handle.editAgain() else givingUp = true })
-      pick?.let { FastButton("Attach", ButtonTone.Secondary, onClick = it) }
-      if (unreadable) {
-        FastButton("Copy", ButtonTone.Primary, onClick = { copyToClipboard(context, model.text) }, modifier = Modifier.weight(1f))
-      } else {
-        FastButton(
-          when {
-            model.phase.holdsDraft -> "Starting…"
-            model.locked -> "Retry"
-            model.canQueue -> "Queue"
-            else -> "Start"
-          },
-          ButtonTone.Primary,
-          enabled = fileProblem == null && (model.canQueue || model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading }) && !model.phase.holdsDraft && (model.locked || holds),
-          modifier = Modifier.weight(1f),
-          onClick = { if (model.canQueue) enqueue() else handle.start(model, field.text.toString()) },
-        )
+    val selected = model.model
+    val provider = model.providers.provider(selected)
+    val row = selected?.let { provider?.modelFor(it.model) }
+    val driver = provider?.driver ?: selected?.instanceId.orEmpty()
+    val modes = remember(selected, row, driver) { selected.usageModes(row, driver) }
+    val label = listOfNotNull(row?.shortLabel ?: row?.label ?: selected?.model ?: PickerWords.MODEL,
+      selected?.effortLabel(row), PickerWords.access(model.runtime)).joinToString(", ")
+    val dictate = if (enabled && model.host != null) DraftDictation(core, ThreadRef(checkNotNull(model.host), ThreadId(handle.draft)), field) else null
+    if (!full || holds || model.plan) StartLine(model, enabled, onPicker)
+    var options by remember { mutableStateOf(false) }
+    val action = when {
+      model.canQueue && holds -> "Queue"
+      holds -> "Start"
+      else -> null
+    }
+    DraftCapsule(field, focus, enabled, full, driver, modes, label, onPicker, { options = true }, dictate,
+      action, enabled && fileProblem == null && (model.canQueue || model.blockers.all {
+        it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading
+      })) {
+      if (model.canQueue) enqueue() else handle.start(model, field.text.toString())
+    }
+    if (options) FastSheet(true, { options = false }) {
+      Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        if (pick != null) SectionRow("Attach", leading = { Icon(Glyphs.Plus, colors.foreground, 19.dp) }, onClick = {
+          options = false
+          pick()
+        })
+        SectionRow("Model and access", value = PickerWords.access(model.runtime), onClick = { options = false; onPicker() })
+        if (model.canPlan || model.plan) SectionRow("Plan first", value = if (model.plan) "On" else "Off", onClick = {
+          options = false
+          handle.pickPlan(!model.plan)
+        })
+        if (holds) SectionRow("Discard draft", leading = { Icon(Glyphs.Trash, colors.dangerForeground, 19.dp) }, onClick = {
+          options = false
+          onDiscard()
+        })
       }
     }
   }
 }
 
-/** What Start will do, in one line. The access comes last and is never cut, and Full access stands out. */
 @Composable
 private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> Unit) {
   val theme = Fast.theme
@@ -499,258 +394,10 @@ private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> U
   }
 }
 
-private enum class Place { Host, Project }
-
-@Composable
-private fun SheetTop(model: NewThreadModel, pickHost: (EnvironmentId) -> Unit, pickProject: (ProjectPick) -> Unit, enabled: Boolean, growth: Growth, onFull: () -> Unit, onBack: () -> Unit) {
-  val theme = Fast.theme
-  val scope = rememberCoroutineScope()
-  var picking by remember { mutableStateOf<Place?>(null) }
-  var pulledDown by remember { mutableFloatStateOf(0f) }
-  val closeFrom = with(LocalDensity.current) { theme.size.touch.toPx() }
-  Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth()) {
-    Row(
-      Modifier
-        .fillMaxWidth()
-        .draggable(
-          rememberDraggableState { delta ->
-            pulledDown = if (growth.shows) 0f else (pulledDown + delta).coerceAtLeast(0f)
-            if (pulledDown == 0f) scope.launch { growth.drag(-delta) }
-          },
-          Orientation.Vertical,
-          onDragStopped = { velocity ->
-            when {
-              growth.isPastRelease || velocity < -FLING -> onFull()
-              pulledDown > closeFrom || velocity > FLING -> onBack()
-              else -> growth.to(0f)
-            }
-            pulledDown = 0f
-          },
-        )
-        .padding(start = theme.space.gutter, end = theme.space.unit),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
-        if (model.hosts.size > 1 || model.host == null) {
-          PlaceChip(model.hosts.firstOrNull { it.id == model.host }?.label ?: "Pick a host", null, picking == Place.Host, enabled) { picking = if (picking == Place.Host) null else Place.Host }
-        }
-        val project = model.projects.firstOrNull { it.pick == model.project }
-        PlaceChip(project?.title ?: "Pick a project", project?.folder, picking == Place.Project, enabled) { picking = if (picking == Place.Project) null else Place.Project }
-      }
-      IconButton(Glyphs.ChevronUp, "Open the whole page", onClick = onFull, tint = theme.colors.foregroundMuted)
-      IconButton(Glyphs.Close, "Close and keep the draft", onClick = onBack, tint = theme.colors.foregroundMuted)
-    }
-    val place = picking.takeIf { enabled } ?: return@Column
-    LazyColumn(
-      Modifier.fillMaxWidth().heightIn(max = theme.size.detailMaxHeight).padding(horizontal = theme.space.gutter),
-      verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f),
-    ) {
-      when (place) {
-        Place.Host ->
-          items(model.hosts, key = { it.id.value }) { each ->
-            PlaceRow(each.label, null, each.id == model.host, enabled) {
-              pickHost(each.id)
-              picking = null
-            }
-          }
-        Place.Project ->
-          items(model.projects) { each ->
-            PlaceRow(each.title, each.path, each.pick == model.project, enabled) {
-              pickProject(each.pick)
-              picking = null
-            }
-          }
-      }
-    }
-  }
-}
-
-@Composable
-private fun PlaceChip(label: String, folder: String?, open: Boolean, enabled: Boolean, onClick: () -> Unit) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  Row(
-    Modifier
-      .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-      .heightIn(min = theme.size.touch)
-      .semantics { stateDescription = if (open) "Open" else "Closed" },
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Row(Modifier.background(colors.card, theme.radius.buttonShape).border(theme.size.hairline, colors.border, theme.radius.buttonShape).padding(horizontal = theme.space.unit * 3, vertical = theme.space.unit * 1.5f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit)) {
-      Txt(label, theme.type.footnoteMedium, colors.foreground, Modifier.widthIn(max = CHIP_MAX_WIDTH), maxLines = 1)
-      folder?.let { Txt(it, theme.type.footnote, colors.foregroundMuted, Modifier.widthIn(max = CHIP_MAX_WIDTH), maxLines = 1, overflow = TextOverflow.StartEllipsis) }
-      Icon(if (open) Glyphs.ChevronUp else Glyphs.ChevronDown, colors.foregroundMuted, theme.size.iconSmall)
-    }
-  }
-}
-
 @Composable
 private fun TextButton(label: String, onClick: () -> Unit) {
   val theme = Fast.theme
   Txt(label, theme.type.footnoteBold, theme.colors.primaryText, Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(vertical = theme.space.unit * 2), maxLines = 1)
-}
-
-private const val SCRIM_ALPHA = 0.5f
-private const val FLING = 1_000f
-private val CHIP_MAX_WIDTH = 180.dp
-
-@Composable
-private fun NewThreadPickers(
-  addProject: @Composable () -> Unit,
-  pickHost: (EnvironmentId) -> Unit,
-  pickProject: (ProjectPick) -> Unit,
-  hosts: List<dev.deepu.fast.core.runtime.EnvironmentModel>,
-  host: dev.deepu.fast.core.EnvironmentId?,
-  projects: List<ProjectChoice>,
-  project: dev.deepu.fast.core.newthread.ProjectPick?,
-  canPlan: Boolean,
-  plan: Boolean,
-  workspaces: List<WorkspaceMode>,
-  workspace: WorkspaceMode,
-  settledWorkspace: WorkspaceMode?,
-  base: String?,
-  baseFromRemote: Boolean,
-  branches: List<Branch>,
-  hasMoreBranches: Boolean,
-  enabled: Boolean,
-  handle: NewThreadHandle,
-  modifier: Modifier,
-) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  Column(
-    modifier.verticalScroll(rememberScrollState()).padding(theme.space.gutter),
-    verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
-  ) {
-    if (hosts.isNotEmpty()) {
-      Section("Computer") { for (each in hosts) Choice(each.label, each.id == host, enabled) { pickHost(each.id) } }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
-      Txt("Project", theme.type.labelMedium, colors.foregroundMuted, maxLines = 1)
-      for (each in projects) PlaceRow(each.title, each.path, each.pick == project, enabled) { pickProject(each.pick) }
-      addProject()
-    }
-    if (canPlan || plan) Section("Plan first") {
-      Choice("Off", !plan, enabled) { handle.pickPlan(false) }
-      Choice("On", plan, enabled && canPlan) { handle.pickPlan(true) }
-    }
-    if (project != null) {
-      Section("Checkout") {
-        for (mode in WorkspaceMode.entries) {
-          if (mode in workspaces || mode == workspace) Choice(if (mode == WorkspaceMode.Local) "Current checkout" else "New worktree", mode == settledWorkspace, enabled && mode in workspaces) { handle.pickWorkspace(mode) }
-        }
-      }
-    }
-    if (settledWorkspace == WorkspaceMode.Local && project != null && project != ProjectPick.Scratch) {
-      val branch = branches.firstOrNull { it.isCurrent }?.name ?: "Current branch"
-      Txt("Branch · $branch", theme.type.footnote, colors.foregroundMuted)
-    }
-    if (settledWorkspace == WorkspaceMode.NewWorktree && branches.isNotEmpty()) key(host, project, projects.firstOrNull { it.pick == project }?.path, branches) { BranchPicker(base, baseFromRemote, branches, hasMoreBranches, enabled, handle) }
-  }
-}
-
-/** Where the new worktree starts. A repository with many branches also gets a search, which its host answers. */
-@Composable
-private fun BranchPicker(base: String?, fromRemote: Boolean, branches: List<Branch>, hasMore: Boolean, enabled: Boolean, handle: NewThreadHandle) {
-  val theme = Fast.theme
-  val query = rememberTextFieldState()
-  var search by remember { mutableStateOf<BranchSearch>(BranchSearch.None) }
-  LaunchedEffect(handle) {
-    snapshotFlow { query.text.trim().toString() }.collectLatest { asked ->
-      if (asked.isEmpty()) {
-        search = BranchSearch.None
-        return@collectLatest
-      }
-      delay(SEARCH_PAUSE_MS)
-      val question = handle.findBranches(asked)
-      try {
-        search = question.await()?.let(BranchSearch::Found) ?: BranchSearch.Failed
-      } finally {
-        question.cancel()
-      }
-    }
-  }
-  val shown = (search as? BranchSearch.Found)?.branches ?: branches
-  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
-    Section("Base branch") {
-      for (each in shown) {
-        Choice(each.name + if (each.isCurrent) " · current" else if (each.isDefault) " · default" else "", each.name == base, enabled) {
-          handle.pickBase(each.name)
-          query.clearText()
-        }
-      }
-    }
-    if (search == BranchSearch.Failed) Txt("The host could not search its branches.", theme.type.footnote, theme.colors.foregroundMuted)
-    if (shown.isEmpty()) Txt("No branch has that in its name.", theme.type.footnote, theme.colors.foregroundMuted)
-    if (hasMore || branches.size > FEW_BRANCHES) LineField(query, "Search branches", glyph = Glyphs.Search)
-    if (fromRemote) Txt("Starts from the remote's newest commits.", theme.type.footnote, theme.colors.foregroundMuted)
-  }
-}
-
-private sealed interface BranchSearch {
-  data object None : BranchSearch
-
-  data object Failed : BranchSearch
-
-  data class Found(val branches: List<Branch>) : BranchSearch
-}
-
-private const val SEARCH_PAUSE_MS = 200L
-private const val FEW_BRANCHES = 8
-private val CHOICE_MAX_WIDTH = 280.dp
-
-@Composable
-private fun Section(title: String, choices: @Composable () -> Unit) {
-  val theme = Fast.theme
-  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
-    Txt(title, theme.type.labelMedium, theme.colors.foregroundMuted, maxLines = 1)
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) { choices() }
-  }
-}
-
-@Composable
-private fun PlaceRow(title: String, path: String?, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  val shape = theme.radius.buttonShape
-  Pressable(
-    onClick = onClick,
-    enabled = enabled,
-    label = listOfNotNull(title, path).joinToString(", "),
-    modifier =
-      Modifier.semantics { this.selected = selected }
-        .fillMaxWidth()
-        .heightIn(min = theme.size.buttonMinHeight)
-        .background(if (selected) colors.groupedCard else colors.card, shape)
-        .border(theme.size.hairline, if (selected) colors.iconMuted else colors.border, shape)
-        .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 1.5f),
-  ) {
-    Column(Modifier.fillMaxWidth()) {
-      Txt(title, theme.type.footnoteMedium, if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
-      path?.let { Txt(it, theme.type.label, colors.foregroundTertiary, maxLines = 2) }
-    }
-  }
-}
-
-@Composable
-private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  val shape = theme.radius.buttonShape
-  Pressable(
-    onClick = onClick,
-    enabled = enabled,
-    label = label,
-    modifier =
-      Modifier.semantics { this.selected = selected }
-        .widthIn(max = CHOICE_MAX_WIDTH)
-        .heightIn(min = theme.size.buttonMinHeight)
-        .background(if (selected) colors.groupedCard else colors.card, shape)
-        .border(theme.size.hairline, if (selected) colors.iconMuted else colors.border, shape)
-        .padding(horizontal = theme.space.cardPad),
-  ) {
-    Txt(label, theme.type.footnoteMedium, if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
-  }
 }
 
 private val GIVING_UP = Note("The thread may already be running. If you edit this, Start makes another one.", failed = true)

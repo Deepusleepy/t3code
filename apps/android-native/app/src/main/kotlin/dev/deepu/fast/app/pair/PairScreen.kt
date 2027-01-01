@@ -6,12 +6,10 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -33,16 +31,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.settings.Field
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.Origin
@@ -78,20 +74,21 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
     return
   }
   val theme = Fast.theme
-  Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-    AppBar(title = if (onConnect == null) "Pair a host" else "Connect a computer", subtitle = null, onBack = onBack)
+  SettingsPage(if (onConnect == null) "Pair a host" else "Connect a computer", onBack) {
     Box(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       contentAlignment = Alignment.TopCenter,
     ) {
       Column(
-        Modifier.verticalScroll(rememberScrollState()).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(theme.space.gutter),
+        Modifier.verticalScroll(rememberScrollState()).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
       ) {
         Form(pairings, environments, routesOf, scans)
         if (onConnect != null && pairings.attempt == null && pairings.confirmation == null) {
-          Txt("Already use T3 Connect? Sign in to find your computers without a pairing link.", theme.type.footnote, theme.colors.foregroundMuted)
-          FastButton("Sign in with T3 Connect", ButtonTone.Secondary, onConnect, Modifier.fillMaxWidth())
+          PillButton("Sign in with T3 Connect", ButtonTone.Secondary, onConnect, Modifier.fillMaxWidth())
+        }
+        if (pairings.source == null && pairings.attempt == null && pairings.confirmation == null && !pairings.unreachable) {
+          ConnectionGuide(scans, pairings.typing || !pairings.isBlank)
         }
       }
     }
@@ -113,8 +110,8 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
     Txt("Pair at the new address?", type.headlineBold, colors.foreground)
     Txt("Only send the code if you recognize this computer.", type.body, colors.foregroundMuted)
     Txt(target.origin.value, type.body, colors.foreground)
-    FastButton("Confirm and pair", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.confirm(target) })
-    FastButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
+    PillButton("Confirm and pair", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.confirm(target) })
+    PillButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
     return
   }
   when (pairings.source) {
@@ -126,16 +123,16 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
       Txt("Pair with this computer?", type.headlineBold, colors.foreground)
       Txt("Check that the address below belongs to your computer.", type.footnote, colors.foregroundMuted)
     }
-    null -> if (!recover && !busy) ConnectionGuide(scans, writes && (pairings.typing || !pairings.isBlank))
+    null -> Unit
   }
   if (scans && pairings.source == null && !recover) {
-    FastButton("Scan QR code", if (writes) ButtonTone.Secondary else ButtonTone.Primary, enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
+    PillButton("Scan QR code", if (writes) ButtonTone.Secondary else ButtonTone.Primary, enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
   }
   if (writes) {
     val pastedLink = remember(pairings) { splitsPastedLink(pairings) }
     val addressFocus = remember { FocusRequester() }
     if (!scans && pairings.isBlank && !pairings.typing) {
-      FastButton("Type it instead", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = {
+      PillButton("Type it instead", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = {
         pairings.typing = true
         addressFocus.requestFocus()
       })
@@ -174,12 +171,12 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
   if (pairings.unreachable) {
     Txt("Check that both devices are on the same Wi-Fi or Tailscale network. Try the computer’s local address with the same port.", type.footnote, colors.foregroundMuted)
   }
-  if (recover) FastButton("Edit", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
+  if (recover) PillButton("Edit", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
   if (!writes && !recover && pairings.source == null) {
-    FastButton("Type it instead", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
+    PillButton("Type it instead", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
     return
   }
-  FastButton(
+  PillButton(
     if (busy) "Pairing…" else "Pair",
     if (recover) ButtonTone.Secondary else ButtonTone.Primary,
     enabled = !busy && pairings.address.text.isNotBlank() && pairings.code.text.isNotBlank(),
@@ -187,32 +184,29 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
     onClick = pairings::pair,
   )
   if (pairings.source != null && !busy) {
-    if (scans) FastButton(if (pairings.source == Pairings.Source.Scan) "Scan again" else "Scan QR code", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
-    if (!writes && !recover) FastButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
+    if (scans) PillButton(if (pairings.source == Pairings.Source.Scan) "Scan again" else "Scan QR code", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
+    if (!writes && !recover) PillButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
   }
   if (attempt != null) {
     if (attempt.origin != destination) Txt("Still pairing with ${attempt.origin.value}. This one waits until that ends.", type.footnote, colors.foreground)
-    FastButton("Cancel", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = pairings::cancel)
+    PillButton("Cancel", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = pairings::cancel)
     Txt("You can leave this screen. Pairing goes on, and the app tells you how it ended.", type.footnote, colors.foregroundMuted)
   }
 }
 
 @Composable
 private fun ConnectionGuide(scans: Boolean, editing: Boolean) {
-  val theme = Fast.theme
-  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-    Txt("1. Turn on Network access", theme.type.bodyMedium, theme.colors.foreground, Modifier.semantics { heading() })
-    Txt("On your computer, open T3 Code → Settings → Sharing & access and turn on Network access.", theme.type.footnote, theme.colors.foregroundMuted)
-    Txt("2. Create a pairing link", theme.type.bodyMedium, theme.colors.foreground, Modifier.semantics { heading() })
-    Txt("Under Authorized clients → Create link, make a link for this phone.", theme.type.footnote, theme.colors.foregroundMuted)
-    Txt("3. Connect this phone", theme.type.bodyMedium, theme.colors.foreground, Modifier.semantics { heading() })
+  SectionCard(footer = "Using a terminal? Run t3 up --lan, then t3 pair. For Tailscale, use t3 pair --tailscale.") {
+    SectionRow("1. Turn on Network access", subtitle = "On your computer, open T3 Code → Settings → Sharing & access and turn on Network access.")
+    SectionDivider()
+    SectionRow("2. Create a pairing link", subtitle = "Under Authorized clients → Create link, make a link for this phone.")
+    SectionDivider()
     val action = when {
       editing -> "Paste"
       scans -> "Scan the QR code or tap “Type it instead” and paste"
       else -> "Tap “Type it instead” and paste"
     }
-    Txt("$action the link into Address. Check the computer’s address, then tap Pair.", theme.type.footnote, theme.colors.foregroundMuted)
-    Txt("Using a terminal? Run t3 up --lan, then t3 pair. For Tailscale, use t3 pair --tailscale.", theme.type.footnote, theme.colors.foregroundMuted)
+    SectionRow("3. Connect this phone", subtitle = "$action the link into Address. Check the computer’s address, then tap Pair.")
   }
 }
 
@@ -233,9 +227,8 @@ private fun Activity.showInRecents(shown: Boolean) {
 
 @Composable
 private fun Labelled(label: String, field: @Composable () -> Unit) {
-  Column(verticalArrangement = Arrangement.spacedBy(Fast.space.unit)) {
-    Txt(label, Fast.type.labelMedium, Fast.colors.foregroundMuted)
-    field()
+  SectionCard(header = label) {
+    Box(Modifier.padding(8.dp)) { field() }
   }
 }
 

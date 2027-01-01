@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w393dp-h930dp-xhdpi")
 class NewThreadGroupingTest {
   @get:Rule(order = 0) val compose = createAndroidComposeRule<ComponentActivity>()
@@ -100,8 +101,8 @@ class NewThreadGroupingTest {
       FastThemeProvider { FastAppRoot(delivery, pairings, shares, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) }
     }
     compose.onNodeWithContentDescription("New thread").performClick()
-    app.waitFor("Queue")
-    compose.onNodeWithText("Queue").performClick()
+    app.waitFor { compose.onAllNodesWithContentDescription("Queue").fetchSemanticsNodes().isNotEmpty() }
+    compose.onNodeWithContentDescription("Queue").performClick()
     app.waitFor("Unqueue")
     app.waitFor { app.shows("Queued", substring = true) }
     return delivery
@@ -205,13 +206,18 @@ class NewThreadGroupingTest {
     app.waitForCore { core.threads.value.rows.size == 12 }
     app.show(core = core)
     compose.onNodeWithContentDescription("New thread").performTouchInput { longClick() }
-    app.waitFor("Computer")
+    app.waitFor("What should we build")
+    compose.onNodeWithContentDescription("Choose computer").performClick()
     compose.onNodeWithContentDescription("Desk").performClick()
+    compose.onNodeWithContentDescription("Choose project").performClick()
     compose.onNodeWithContentDescription("Android app, /repo/ui").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("Run here")
+    compose.onNodeWithContentDescription("Choose computer").performClick()
     compose.onNodeWithContentDescription("Away").performClick()
+    compose.onNodeWithContentDescription("Choose project").performClick()
     compose.onNodeWithContentDescription("Marketing site, /repo/ui").assertIsSelected()
     compose.onNodeWithContentDescription("Android app, /repo/api").assertIsNotSelected()
+    compose.onNodeWithContentDescription("Marketing site, /repo/ui").performClick()
     compose.onNode(hasSetTextAction()).assert(hasText("Run here"))
   }
 
@@ -225,8 +231,8 @@ class NewThreadGroupingTest {
     app.waitForCore { app.core.environments.value.single().link == LinkStatus.Offline }
     compose.onNodeWithContentDescription("New thread").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("Keep this draft")
-    app.waitFor("Queue")
-    compose.onNodeWithText("Queue").performClick()
+    app.waitFor { compose.onAllNodesWithContentDescription("Queue").fetchSemanticsNodes().isNotEmpty() }
+    compose.onNodeWithContentDescription("Queue").performClick()
     app.waitFor("Unqueue")
     compose.onNodeWithText("Unqueue").assertHeightIsAtLeast(48.dp).performClick()
     app.host.refuseUpgrades = null
@@ -248,8 +254,8 @@ class NewThreadGroupingTest {
     app.waitForCore { app.core.environments.value.single().link == LinkStatus.Offline }
     compose.onNodeWithContentDescription("New thread").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("Run on return")
-    app.waitFor("Queue")
-    compose.onNodeWithText("Queue").performClick()
+    app.waitFor { compose.onAllNodesWithContentDescription("Queue").fetchSemanticsNodes().isNotEmpty() }
+    compose.onNodeWithContentDescription("Queue").performClick()
     app.waitFor { app.shows("Queued", substring = true) }
     compose.onNode(hasSetTextAction()).assertDoesNotExist()
     assertTrue(app.host.requestsFor(FakeWorld.LAUNCH).isEmpty())
