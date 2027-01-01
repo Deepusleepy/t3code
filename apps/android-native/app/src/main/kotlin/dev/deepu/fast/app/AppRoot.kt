@@ -130,6 +130,7 @@ import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
 import dev.deepu.fast.core.runtime.T3Core
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
@@ -233,8 +234,21 @@ private fun RootContent(
     mutableStateOf(if (core.environments.value.isEmpty()) null else false)
   }
   if (restoringConnect == null) {
-    LaunchedEffect(core) {
-      restoringConnect = withContext(Dispatchers.IO) { core.connectSelections().isNotEmpty() }
+    var failed by remember(core) { mutableStateOf(false) }
+    if (failed) {
+      Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+        EmptyState("Could not read saved connections", "Check local storage and try again.", Modifier.align(Alignment.Center)) {
+          FastButton("Try again", ButtonTone.Primary, onClick = { failed = false })
+        }
+      }
+    } else LaunchedEffect(core) {
+      try {
+        restoringConnect = withContext(Dispatchers.IO) { core.connectSelections().isNotEmpty() }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        failed = true
+      }
     }
     return
   }
@@ -303,7 +317,7 @@ private fun RootContent(
     pairings.begin(address)
     stack.push { id -> Route.Pair(id, waiting) }
   }
-  fun write(draft: String, full: Boolean, chat: DeepLink.NewChat? = null) {
+  fun write(draft: String, chat: DeepLink.NewChat? = null) {
     val top = stack.top
     if (top is Route.NewThread) {
       if (top.draft == draft) return
@@ -313,7 +327,7 @@ private fun RootContent(
       if (chat.prompt.isNotEmpty()) core.prepareDraft(draft, chat)
       destination.consume()
     }
-    stack.push { id -> Route.NewThread(id, draft, full) }
+    stack.push { id -> Route.NewThread(id, draft) }
   }
   fun openLink(thread: ThreadRef, autoSend: String?) {
     pendingSend = PendingSend.of(thread, autoSend)
@@ -346,7 +360,7 @@ private fun RootContent(
     replaceAll { id -> Route.Home(id) }
     draftAfterPair?.let { draft ->
       draftAfterPair = null
-      write(draft, full = true, chat = destination.target as? DeepLink.NewChat)
+      write(draft, chat = destination.target as? DeepLink.NewChat)
     }
   }
   ReleaseWarmOnRouteChange(warm, stack.top.id)
@@ -399,7 +413,7 @@ private fun RootContent(
   fun admin(page: AdminPage) = stack.push { Route.Admin(it, page) }
   fun command(action: Command) {
     when (action) {
-      Command.NewChat -> write(UUID.randomUUID().toString(), full = !labs.quickComposeEnabled)
+      Command.NewChat -> write(UUID.randomUUID().toString())
       Command.CustomizeTabs -> editingTabs = true
       Command.Settings -> stack.push { Route.Settings(it) }
       Command.Appearance -> stack.push { Route.Settings(it, Route.SettingsPage.Appearance) }
@@ -434,7 +448,7 @@ private fun RootContent(
       if (request.share != null) return@collect
       if (request.newChat) {
         val draft = UUID.randomUUID().toString()
-        if (core.environments.value.isNotEmpty() || restoringConnect == true) write(draft, true, target as? DeepLink.NewChat)
+        if (core.environments.value.isNotEmpty() || restoringConnect == true) write(draft, target as? DeepLink.NewChat)
         else {
           draftAfterPair = draft
           if (stack.top !is Route.Pair) openPairing("")
@@ -488,7 +502,7 @@ private fun RootContent(
       draftAfterPair = null
       val draft = arrival.draft
       if (core.environments.value.isNotEmpty() || restoringConnect == true) {
-        write(draft, full = true)
+        write(draft)
       } else {
         draftAfterPair = draft
         if (stack.top !is Route.Pair) openPairing("")
@@ -516,7 +530,7 @@ private fun RootContent(
   if (currentHome != null && currentHome.tab != RootTab.Chats) {
     BackHandler { stack.change(currentHome.copy(tab = RootTab.Chats)) }
   }
-  val unsent = remember(core) { UnsentThreads(core, open = { draft -> write(draft, full = true) }, openThread = openThread) }
+  val unsent = remember(core) { UnsentThreads(core, open = { draft -> write(draft) }, openThread = openThread) }
   val leaveThread: (ThreadRef) -> Unit = { ref -> while (stack.routes.size > 1 && stack.top.within == ref) pop() }
   val leaveFiles: () -> Unit = { while (stack.routes.size > 1 && (stack.top is Route.Files || stack.top is Route.File)) pop() }
   val followFiles: (Workspace, ThreadFolder) -> Unit = { left, folder ->
@@ -602,10 +616,8 @@ private fun RootContent(
       val home = stack.routes.first() as? Route.Home
       var homeBuilt by remember(home?.id) { mutableStateOf(false) }
       if (home != null && (stack.top == home || paletteOpen)) homeBuilt = true
-      val draft = stack.top as? Route.NewThread
-      var covered by remember(draft?.id) { mutableStateOf(draft?.full != false) }
       CompositionLocalProvider(LocalDraftTargets provides remember(core) { DraftTargets() }) {
-        ScreenStack(stack.routes, pop, homeBuilt, covered, onDiscard = holder::removeState) { route, active ->
+        ScreenStack(stack.routes, pop, homeBuilt, onDiscard = holder::removeState) { route, active ->
           holder.SaveableStateProvider(route.id) {
             when (route) {
               is Route.Home -> {
@@ -626,7 +638,7 @@ private fun RootContent(
                   onStartAgent = { ref, path, prompt ->
                     val draft = UUID.randomUUID().toString()
                     core.prepareDraft(draft, DeepLink.NewChat(prompt), ref, path)
-                    write(draft, true)
+                    write(draft)
                   },
                   selectedThread = stack.routes.lastOrNull { it is Route.Thread }?.within ?: home.selected,
                   onTab = ::showTab,
@@ -640,7 +652,7 @@ private fun RootContent(
                   onOpenArchived = { stack.push { id -> Route.Archived(id) } },
                   unsent = unsent,
                   onTryShareAgain = if (stuck) shares::tryAgain else null,
-                  onNewThread = { full -> write(UUID.randomUUID().toString(), full) },
+                  onNewThread = { write(UUID.randomUUID().toString()) },
                   onSettings = { showTab(RootTab.Settings) },
                   prefs = homePrefs,
                   queue = queue,
@@ -674,8 +686,6 @@ private fun RootContent(
                   writing,
                   isLeft = { stack.routes.none { it.id == writing.id } },
                   onTryShareAgain = if (stuck) shares::tryAgain else null,
-                  onFull = { if (stack.top == writing) stack.change(writing.copy(full = true)) },
-                  onCovered = { if (stack.top.id == writing.id) covered = true },
                   onDiscard = {
                     unsent.discard(writing.draft)
                     if (stack.top == writing) pop()

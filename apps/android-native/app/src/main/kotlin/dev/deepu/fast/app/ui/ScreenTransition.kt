@@ -31,6 +31,8 @@ import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 
+private val pagePush = chromeTween<Float>(220)
+
 @Composable
 fun ScreenTransition(
   screenKey: Any,
@@ -41,7 +43,12 @@ fun ScreenTransition(
 ) {
   val layoutDirection = LocalLayoutDirection.current
   val offset = remember(screenKey) { Animatable(if (!animate) 0f else if (popping) -FastMotion.PARALLAX else 1f) }
-  LaunchedEffect(offset) { if (offset.value != 0f) offset.animateTo(0f, FastMotion.spec(FastMotion.NAV)) }
+  LaunchedEffect(offset) {
+    if (offset.value != 0f) {
+      if (!popping) withFrameNanos { }
+      offset.animateTo(0f, pagePush)
+    }
+  }
   Box(modifier.graphicsLayer {
     translationX = size.width * offset.value * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
   }) { content() }
@@ -98,7 +105,6 @@ internal fun ScreenStack(
   routes: List<Route>,
   pop: () -> Unit,
   showHome: Boolean,
-  covered: Boolean,
   onDiscard: (String) -> Unit = {},
   content: @Composable (Route, Boolean) -> Unit,
 ) {
@@ -106,11 +112,10 @@ internal fun ScreenStack(
   val below = routes.getOrNull(routes.lastIndex - 1)
   val motion = stackMotion(routes, top, below, pop)
   val layoutDirection = LocalLayoutDirection.current
-  val quick = top is Route.NewThread && (!top.full || !covered)
   val exiting = motion?.front?.takeIf { motion.moving && it.id != top.id }
   val pages = if (motion == null) routes else buildList {
     for (route in routes) {
-      if (route == top || route.id == motion.back?.id && motion.moving || route == below && quick ||
+      if (route == top || route.id == motion.back?.id && motion.moving ||
         route is Route.Home && showHome || route is Route.Thread && (route.ref == top.within || top is Route.Usage && top.returnToThread && route == below)) add(route)
     }
     if (exiting != null) add(exiting)
@@ -127,13 +132,13 @@ internal fun ScreenStack(
   for (route in pages) key(route.id) {
     val active = route.id == top.id
     val front = route.id == motion?.front?.id
-    val placed = active || motion?.moving == true && (front || route.id == motion.back?.id) || quick && route == below
+    val placed = active || motion?.moving == true && (front || route.id == motion.back?.id)
     val plane = if (motion == null) Modifier else Modifier.graphicsLayer {
       val p = motion.offset.value
-      val x = if (quick && route == below) 0f else if (front) p else if (active && !motion.moving) 0f else -FastMotion.PARALLAX * (1f - p)
+      val x = if (front) p else if (active && !motion.moving) 0f else -FastMotion.PARALLAX * (1f - p)
       translationX = size.width * x * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     }
-    PageLayer(active, placed, if (quick && active || route is Route.NewThread && !route.full) plane else plane.background(Fast.colors.screen)) {
+    PageLayer(active, placed, plane.background(Fast.colors.screen)) {
       content(route, active)
     }
   }
@@ -152,10 +157,8 @@ private fun stackMotion(routes: List<Route>, top: Route, below: Route?, pop: () 
   val slide = remember(top.id) {
     val current = flight
     val pushing = routes.any { it.id == previous.id }
-    val front = if (pushing) top else previous
-    val isSheet = front is Route.NewThread && !front.full
     when {
-      previous.id == top.id || reduced || isSheet -> Slide(top, below, 0f)
+      previous.id == top.id || reduced -> Slide(top, below, 0f)
       pushing -> Slide(top, previous, if (current?.moving == true && current.back?.id == previous.id) current.offset.value else 1f)
       else -> Slide(previous, top, if (current?.front?.id == previous.id) current.offset.value else 0f).apply {
         moving = true
@@ -169,7 +172,14 @@ private fun stackMotion(routes: List<Route>, top: Route, below: Route?, pop: () 
   }
   val returning = slide.front.id != top.id
   LaunchedEffect(slide) {
-    if (slide.moving) slide.settle(if (returning) 1f else 0f)
+    if (!slide.moving) return@LaunchedEffect
+    if (returning) slide.settle(1f) else {
+      withFrameNanos { }
+      if (slide.moving) {
+        slide.offset.animateTo(0f, pagePush)
+        slide.moving = false
+      }
+    }
   }
   if (below == null) return slide
   val gesture = remember(top.id, below.id) { Slide(top, below, 0f) }
@@ -177,7 +187,7 @@ private fun stackMotion(routes: List<Route>, top: Route, below: Route?, pop: () 
     val tracker = VelocityTracker()
     try {
       events.collect { event ->
-        if (!reduced && !(top is Route.NewThread && !top.full)) {
+        if (!reduced) {
           if (!gesture.dragging) {
             slide.offset.stop()
             slide.moving = false

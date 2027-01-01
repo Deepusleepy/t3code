@@ -180,7 +180,7 @@ internal fun HomeScreen(
   onOpenArchived: () -> Unit,
   unsent: UnsentThreads,
   onTryShareAgain: (() -> Unit)?,
-  onNewThread: (full: Boolean) -> Unit,
+  onNewThread: () -> Unit,
   onSettings: () -> Unit,
   onManageComputers: () -> Unit = onSettings,
   folderSendTimes: Map<ThreadRef, Long>? = null,
@@ -500,7 +500,7 @@ internal fun HomeScreen(
             }
           } else {
             if (shown && prefs.loaded) HomeBar(core, unsent, onTryShareAgain, Modifier.padding(horizontal = 12.dp), onOpenArchived)
-            FloatingDock(dockLayout, tab, inboxEnabled, inboxItems.badge, labs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)
+            FloatingDock(dockLayout, tab, inboxEnabled, inboxItems.badge, onTab, onSettings, onNewThread, reselect)
           }
         }
         if (prefs.loaded && palette) {
@@ -510,7 +510,7 @@ internal fun HomeScreen(
           }
           CommandPaletteSheet(true, engine, { palette = false }, { command ->
             when (command) {
-              Command.NewChat -> onNewThread(!labs.quickComposeEnabled)
+              Command.NewChat -> onNewThread()
               else -> onCommand(command)
             }
             if (command == Command.SwitchHost) search.filters = true

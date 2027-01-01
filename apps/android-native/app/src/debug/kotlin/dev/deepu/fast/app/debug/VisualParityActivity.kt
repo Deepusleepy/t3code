@@ -68,7 +68,7 @@ internal fun ParityScreen(state: String, dark: Boolean, glass: Boolean, exit: ()
     "b5_chats_groups", "b5_chats_search",
     "search_ime", "01_chats", "02_chats_filter", "03_chats_groups", "04_chats_shelves", "05_inbox" ->
       WaveAPreview(state, dark, glass)
-    "06_new_thread", "07_add_project", "quick_compose", "connect", "connect_signin", "pair" ->
+    "06_new_thread", "07_add_project", "connect", "connect_signin", "pair" ->
       WaveCPreview(state, dark, glass)
     "12_thread_details", "b5_thread_details_live", "b5_thread_clean_glass", "b5_thread_working",
     "b5_thread_more_popover", "b5_picker_3_models", "b5_composer_multiline_right", "b5_side_chat",

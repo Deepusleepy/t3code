@@ -96,7 +96,7 @@ class FoundationKitTest {
     val mounted = mutableSetOf<String>()
     val discarded = mutableListOf<String>()
     compose.setContent {
-      ScreenStack(routes.value, {}, showHome = true, covered = true, onDiscard = { id ->
+      ScreenStack(routes.value, {}, showHome = true, onDiscard = { id ->
         assertFalse(id in mounted)
         discarded.add(id)
       }) { route, _ ->

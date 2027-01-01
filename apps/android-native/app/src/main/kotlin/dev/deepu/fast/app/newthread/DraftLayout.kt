@@ -2,11 +2,7 @@ package dev.deepu.fast.app.newthread
 
 import dev.deepu.fast.app.ui.ComposerRadius
 import dev.deepu.fast.app.ui.ComposerRow
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -25,8 +21,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -41,13 +36,10 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.Txt
-import kotlin.math.roundToInt
 
 internal enum class DraftPanel { Project, Computer, Checkout, Branch, Git, Files, Add }
 
-private val expand = Glyph("M4 10V4H10 M14 20H20V14 M4 4L10 10 M20 20L14 14")
 private val mic = Glyph("M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1 -6 0z M5 11v1a7 7 0 0 0 14 0v-1 M12 19v3")
 
 @Composable
@@ -134,91 +126,21 @@ private fun Selector(icon: Glyph, label: String, enabled: Boolean, click: () -> 
   }
 }
 
-internal fun resistedDrag(distance: Float, threshold: Float) =
-  if (distance <= threshold) distance else threshold + (distance - threshold) * .22f
-
-@Composable
-internal fun QuickComposeSheet(
-  project: String, enabled: Boolean, onProject: () -> Unit, onFull: () -> Unit,
-  onBack: () -> Unit, composer: @Composable () -> Unit, exit: (() -> Unit)? = null,
-) {
-  val threshold = with(LocalDensity.current) { 76.dp.toPx() }
-  var drag by remember { mutableFloatStateOf(0f) }
-  val settle = remember { Animatable(0f) }
-  var expanding by remember { mutableStateOf(false) }
-  val space = remember { FloatArray(1) }
-  val pull = rememberDraggableState { drag = (drag - it).coerceAtLeast(0f) }
-  LaunchedEffect(expanding) {
-    if (expanding) {
-      settle.animateTo((space[0] - resistedDrag(drag, threshold)).coerceAtLeast(0f), FastMotion.spec(FastMotion.NAV))
-      onFull()
-    }
-  }
-  var closing by remember { mutableStateOf(false) }
-  val visible = !closing && exit == null
-  var mounted by remember { mutableStateOf(false) }
-  val dismiss = { if (!expanding) closing = true }
-  LaunchedEffect(visible, mounted) {
-    if (!visible && !mounted) (exit ?: onBack)()
-  }
-  FastSheet(visible, dismiss) {
-    DisposableEffect(Unit) {
-      mounted = true
-      onDispose { mounted = false }
-    }
-    Layout(modifier = Modifier.fillMaxWidth(), content = {
-      Box(Modifier.fillMaxWidth().draggable(pull, Orientation.Vertical, enabled = visible && !expanding,
-        onDragStopped = {
-          if (drag >= threshold) expanding = true else {
-            settle.snapTo(resistedDrag(drag, threshold))
-            drag = 0f
-            settle.animateTo(0f, FastMotion.spec(FastMotion.CONTROL))
-          }
-        }).height(52.dp).padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          ToolbarButton(Glyphs.Close, "Close and keep the draft", dismiss, visible && !expanding)
-          Row(Modifier.weight(1f).height(44.dp).clip(CircleShape).fastClickable(FastPressFeedback.Row, enabled, onProject),
-            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            Txt(project, FastDesign.threadTitle.copy(fontSize = 17.sp), Fast.colors.foreground,
-              Modifier.weight(1f, fill = false), maxLines = 1)
-            Icon(Glyphs.ChevronDown, Fast.colors.foregroundMuted, 16.dp)
-          }
-          ToolbarButton(expand, "Open the whole page", { expanding = true }, visible && !expanding)
-        }
-      }
-      BoxWithConstraints(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = if (maxWidth <= 355.dp) 14.dp else 20.dp).padding(bottom = 12.dp)) {
-          composer()
-        }
-      }
-    }) { children, constraints ->
-      val overlap = 13.dp.roundToPx()
-      val header = children[0].measure(constraints.copy(minHeight = 0))
-      val body = children[1].measure(constraints.copy(minHeight = 0,
-        maxHeight = (constraints.maxHeight - header.height + overlap).coerceAtLeast(0)))
-      val height = (header.height + body.height - overlap).coerceAtLeast(0)
-      space[0] = (constraints.maxHeight - height - 4.dp.roundToPx()).coerceAtLeast(0).toFloat()
-      val extra = (resistedDrag(drag, threshold) + settle.value).coerceIn(0f, space[0]).roundToInt()
-      layout(constraints.maxWidth, height + extra) {
-        header.place(0, -overlap)
-        body.place(0, height + extra - body.height)
-      }
-    }
-  }
-}
-
 @Composable
 internal fun DraftCapsule(
-  field: TextFieldState, focus: FocusRequester, enabled: Boolean, full: Boolean,
+  field: TextFieldState, focus: FocusRequester?, enabled: Boolean,
   driver: String, modes: UsageModes, modelLabel: String, onModel: () -> Unit, onPlus: () -> Unit,
   dictate: (() -> Unit)?, action: String?, canSend: Boolean, send: () -> Unit,
-  hasAttachments: Boolean = false, modelName: String = modelLabel,
+  hasAttachments: Boolean = false, modelName: String = modelLabel, editable: Boolean = enabled,
 ) {
   val colors = Fast.colors
   val shape = RoundedCornerShape(ComposerRadius)
+  var focusedOnce by remember(focus) { mutableStateOf(false) }
+  val initialFocus = if (focus != null && editable && !focusedOnce) Modifier.focusRequester(focus).onPlaced {
+    if (!focusedOnce) focusedOnce = focus.requestFocus()
+  } else Modifier
   ComposerRow(field, hasAttachments, Modifier.fillMaxWidth().heightIn(min = FastGeometry.composerHeight)
-    .then(if (full) Modifier.glassSurface(GlassStyle.Composer, ComposerRadius, stretch = true)
-      else Modifier.background(colors.choice, shape))
+    .glassSurface(GlassStyle.Composer, ComposerRadius, stretch = true)
     .clip(shape).padding(4.dp)) { expanded, measured ->
     Box(Modifier.size(44.dp).clip(CircleShape).fastClickable(FastPressFeedback.Circle, enabled, onPlus)
       .semantics { contentDescription = "Add or change options" }, contentAlignment = Alignment.Center) {
@@ -226,10 +148,10 @@ internal fun DraftCapsule(
     }
     val style = Fast.type.body.copy(fontSize = 16.sp, lineHeight = 21.sp, color = colors.foreground)
     BasicTextField(
-      state = field, enabled = enabled, modifier = Modifier.heightIn(min = 44.dp).focusRequester(focus).padding(vertical = 6.dp),
+      state = field, enabled = editable, modifier = Modifier.heightIn(min = 44.dp).then(initialFocus).padding(vertical = 6.dp),
       onTextLayout = { measured(it) },
       textStyle = style, cursorBrush = Fast.theme.cursorBrush,
-      lineLimits = TextFieldLineLimits.MultiLine(1, if (full) Fast.size.composerMaxLines else 4),
+      lineLimits = TextFieldLineLimits.MultiLine(1, Fast.size.composerMaxLines),
       keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
       decorator = { inner ->
         Box(contentAlignment = Alignment.CenterStart) {

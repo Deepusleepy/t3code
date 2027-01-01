@@ -66,7 +66,7 @@ internal fun CompactUsage(session: SessionIdentity) {
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp
     UsageScreen(state, hostLabels = computers, bottom = bottom + dev.deepu.fast.app.dock.DockHeight, limitsList = list)
     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)) {
-      FloatingDock(TabLayout.Default, RootTab.Usage, true, 9, true, {}, {}, {}, {})
+      FloatingDock(TabLayout.Default, RootTab.Usage, true, 9, {}, {}, {}, {})
     }
   }
 }

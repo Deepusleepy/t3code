@@ -46,7 +46,6 @@ import dev.deepu.fast.app.home.rememberLaunchQueue
 import dev.deepu.fast.app.images.ImageTray
 import dev.deepu.fast.app.images.UnreadImages
 import dev.deepu.fast.app.images.rememberAttachmentPicker
-import dev.deepu.fast.app.labs.LocalFastLabs
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.picker.ModelPicker
 import dev.deepu.fast.app.picker.PickerWords
@@ -98,14 +97,8 @@ class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState, priv
   override fun onAbandoned() = handle.close()
 }
 
-/**
- * Writes one new thread: a sheet over the screen below, or the whole screen once [Route.NewThread.full]. The sheet grows into the
- * page around the same field, so the text, the caret and the keyboard stay. [onCovered] says the page hides everything below it.
- * Start hands the draft to its row and leaves, and so does opening the draft in another window. [isLeft] tells the user leaving
- * from the system rebuilding the screen. [onTryShareAgain] is set while this phone could not store all of a share.
- */
 @Composable
-fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean, onTryShareAgain: (() -> Unit)?, onFull: () -> Unit, onCovered: () -> Unit, onDiscard: () -> Unit, onBack: () -> Unit) {
+fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean, onTryShareAgain: (() -> Unit)?, onDiscard: () -> Unit, onBack: () -> Unit) {
   val open = remember(route.id) { core.newThread(route.draft).let { OpenNewThread(it, TextFieldState(it.model.value.run { joinWritten(text, it.takeArrived()) }), isLeft) } }
   val handle = open.handle
   val field = open.field
@@ -174,11 +167,6 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     handle.pickProject(pick)
     requireProject(false)
   }
-  val full = route.full || !LocalFastLabs.current.quickComposeEnabled
-  var quickExit by remember(handle) { mutableStateOf<(() -> Unit)?>(null) }
-  fun leave(action: () -> Unit) {
-    if (full) action() else if (quickExit == null) quickExit = action
-  }
   val enqueue: () -> Unit = {
     val text = field.text.toString()
     handle.edit(text)
@@ -188,10 +176,10 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     if (now.canQueue && prefs.allows(now.host) && signature != null && signature == model.launchSignature(text, scratchRoot)) {
       if (now.settledWorkspace == null) handle.pickWorkspace(WorkspaceMode.Local)
       queue.enqueue(handle.draft, signature)
-      leave(onBack)
+      onBack()
     }
   }
-  val currentBack by rememberUpdatedState { leave(onBack) }
+  val currentBack by rememberUpdatedState(onBack)
   LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
   LaunchedEffect(handle) {
     var locked = handle.model.value.locked
@@ -205,18 +193,13 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
     handle.model.first { it.phase.holdsDraft || it.elsewhere }
     currentBack()
   }
-  LaunchedEffect(full) { if (full && !route.full) onFull() }
-  val beganQuick = remember(route.id) { !full }
-  val focus = remember { FocusRequester() }
-  val currentCovered by rememberUpdatedState(onCovered)
-  LaunchedEffect(full) { if (full) currentCovered() }
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
   val focusManager = LocalFocusManager.current
   DraftPickerHost {
     FastDesign.Theme(FastSurface.NewThread, Fast.colors.isDark) {
-      NewThreadContent(core, model, loaded, loaded && live.hosts.isNotEmpty() && model.hosts.isEmpty(), field, handle, full, beganQuick, focus, onTryShareAgain, onFull, { leave(onDiscard) }, onBack, quickExit, pickHost, pickProject, enqueue) {
+      NewThreadContent(core, model, loaded, loaded && live.hosts.isNotEmpty() && model.hosts.isEmpty(), field, handle, onTryShareAgain, onDiscard, onBack, pickHost, pickProject, enqueue) {
         if (model.project != null) {
           focusManager.clearFocus()
           choosing = true
@@ -246,14 +229,9 @@ private fun NewThreadContent(
   hiddenHosts: Boolean,
   field: TextFieldState,
   handle: NewThreadHandle,
-  full: Boolean,
-  beganQuick: Boolean,
-  focus: FocusRequester,
   onTryShareAgain: (() -> Unit)?,
-  onFull: () -> Unit,
   onDiscard: () -> Unit,
   onBack: () -> Unit,
-  quickExit: (() -> Unit)?,
   pickHost: (EnvironmentId) -> Unit,
   pickProject: (ProjectPick) -> Unit,
   enqueue: () -> Unit,
@@ -266,10 +244,6 @@ private fun NewThreadContent(
   var panel by remember(handle) { mutableStateOf<DraftPanel?>(null) }
   val show: (DraftPanel?) -> Unit = { panel = it }
   val composer: @Composable () -> Unit = {
-    if (beganQuick && enabled) LaunchedEffect(focus, full) {
-      if (full) androidx.compose.runtime.withFrameNanos { }
-      focus.requestFocus()
-    }
     if (enabled) Suggestions(field, {
       val root = project?.path
       val instance = model.model?.instanceId
@@ -280,24 +254,23 @@ private fun NewThreadContent(
     if (enabled && host != null && model.projects.none { !it.isScratch }) {
       SectionRow("Add project", onClick = { show(DraftPanel.Add) })
     }
-    if (full && project != null && !project.isScratch) {
+    if (project != null && !project.isScratch) {
       CheckoutRow(when (model.settledWorkspace) {
         WorkspaceMode.NewWorktree -> "New worktree"
         WorkspaceMode.Local -> "Current checkout"
         null -> "Checkout"
       }, model.branchLabel, enabled, show)
     }
-    NewThreadComposer(core, model, hiddenHosts, field, handle, full, enabled, focus, onTryShareAgain,
+    NewThreadComposer(core, model, hiddenHosts, field, handle, enabled, onTryShareAgain,
       { if (project == null) show(DraftPanel.Project) else onPicker() }, onDiscard, enqueue)
   }
-  if (full) FullDraft(project?.title, computer, project?.path != null && !project.isScratch, enabled, onBack, show, composer)
-  else QuickComposeSheet(project?.title ?: "Choose project", enabled, { show(DraftPanel.Project) }, onFull, onBack, composer, quickExit)
+  FullDraft(project?.title, computer, project?.path != null && !project.isScratch, enabled, onBack, show, composer)
   val active = panel
   if (enabled && active != null) key(active) { DraftPicker(active, core, model, hiddenHosts, handle, pickHost, pickProject, show) }
 }
 
 @Composable
-private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: Boolean, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
+private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: Boolean, field: TextFieldState, handle: NewThreadHandle, enabled: Boolean, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val images = model.images
@@ -319,7 +292,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
   ) {
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-      (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model, hiddenHosts))?.takeIf { full || it.failed || holds || hiddenHosts }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
+      (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model, hiddenHosts))?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
       if (model.unsaved) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
           Txt("This phone could not save this draft. It is gone if the app closes.", theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
@@ -335,7 +308,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
       }
       if (model.imagesUnread && !model.locked) UnreadImages(handle::retryImages)
       ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
-      if (!model.locked && (!full || holds || model.plan)) StartLine(model, enabled, onPicker)
+      if (!model.locked && (holds || model.plan)) StartLine(model, enabled, onPicker)
     }
     val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
     if (model.locked) {
@@ -380,10 +353,11 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
       holds -> "Start"
       else -> null
     }
-    DraftCapsule(field, focus, enabled, full, driver, modes, label, onPicker, showOptions, dictate,
+    val focus = remember(handle) { FocusRequester() }
+    DraftCapsule(field, focus, enabled, driver, modes, label, onPicker, showOptions, dictate,
       action, enabled && !preparing && fileProblem == null && (model.canQueue || model.blockers.all {
         it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading
-      }), hasAttachments = images.isNotEmpty() || preparing, modelName = modelName, send = {
+      }), hasAttachments = images.isNotEmpty() || preparing, modelName = modelName, editable = model.phase != LaunchPhase.Starting, send = {
       val latest = handle.model.value
       if (pick?.preparing != true && latest.preparing == 0 && latest.images == images) {
         if (model.canQueue) enqueue() else handle.start(model, field.text.toString())

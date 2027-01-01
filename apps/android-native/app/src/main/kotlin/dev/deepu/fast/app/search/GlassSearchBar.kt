@@ -11,6 +11,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -29,6 +37,13 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.ValueField
+
+private class SearchReveal(val progress: Float) : Shape {
+  override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+    val left = size.width * .82f * (1f - progress)
+    return Outline.Rounded(RoundRect(left, 0f, size.width, size.height, CornerRadius(size.height / 2f)))
+  }
+}
 
 @Composable
 internal fun searchProgress(open: Boolean, onClosed: () -> Unit = {}): State<Float> =
@@ -66,8 +81,12 @@ internal fun GlassSearchBar(
   Row(modifier.fillMaxWidth().padding(horizontal = inset).height(48.dp),
     Arrangement.spacedBy(8.dp - margin), Alignment.CenterVertically) {
     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-      Box(Modifier.fillMaxWidth(0.18f + 0.82f * progress.value).height(48.dp)
-        .graphicsLayer { alpha = progress.value }, contentAlignment = Alignment.Center) {
+      Box(Modifier.fillMaxWidth().height(48.dp).graphicsLayer {
+        transformOrigin = TransformOrigin(1f, 0.5f)
+        alpha = progress.value
+        clip = alpha < 1f
+        if (clip) shape = SearchReveal(alpha)
+      }, contentAlignment = Alignment.Center) {
         Spacer(Modifier.fillMaxWidth().height(44.dp).glassSurface(GlassStyle.Control, 22.dp, colors.control, stretch = true))
         Row(Modifier.fillMaxSize().graphicsLayer { clip = true }.padding(start = 14.dp),
           verticalAlignment = Alignment.CenterVertically) {
