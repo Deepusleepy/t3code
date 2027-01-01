@@ -62,6 +62,50 @@ private class Client(vararg hosts: IssuesHost) : IssuesTransport {
 class IssuesStoreTest {
   private fun TestScope.store(client: Client) = IssuesStore(backgroundScope, client, StandardTestDispatcher(testScheduler))
 
+  @Test fun changingServerFiltersRestartsPaginationAndKeepsThemOnRefreshAndMore() = runTest {
+    val client = Client(laptop)
+    client.list = { _, _ -> page(next = """{"garden":"page2"}""") }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    val filter = IssueFilter(labels = setOf("bug", "ui"), assignee = "sam", involvement = Involvement.Authored, sort = IssueSort.Created)
+    store.filter(filter)
+    runCurrent()
+    store.more(env)
+    runCurrent()
+    store.refresh()
+    runCurrent()
+    val calls = client.calls.drop(1).map { it.second }
+    assertEquals(3, calls.size)
+    assertEquals(listOf(false, true, false), calls.map { "cursors" in it })
+    for (payload in calls) {
+      assertEquals("""["bug","ui"]""", payload["labels"].toString())
+      assertEquals(JsonPrimitive("sam"), payload["assignee"])
+      assertEquals(JsonPrimitive("authored"), payload["involvement"])
+      assertEquals(JsonPrimitive("created"), payload["sort"])
+    }
+    store.filter(filter.copy(involvement = Involvement.Mentioned, sort = IssueSort.Comments))
+    runCurrent()
+    val last = client.calls.last().second
+    assertEquals(JsonPrimitive("mentioned"), last["involvement"])
+    assertFalse("cursors" in last || "sort" in last)
+  }
+
+  @Test fun allLabelsAndExactAssigneeApplyBeforeRankingAcrossHosts() {
+    val entry = IssueCodec.list(env, page()).entries.single()
+    val newer = entry.copy(ref = target.copy(key = "8"), createdAt = entry.updatedAt, updatedAt = entry.createdAt,
+      labels = entry.labels + PullRequestLabel("ui", null), commentCount = 2)
+    val popular = entry.copy(ref = target.copy(key = "9"), commentCount = 10, updatedAt = entry.createdAt, assignees = emptyList())
+    val state = IssuesState(sources = listOf(IssueSource(env, IssueCodec.list(env, page()).copy(entries = listOf(entry, newer, popular)))))
+    fun keys(filter: IssueFilter) = state.rows(filter).map { it.entry.ref.key }
+    assertEquals("7", keys(IssueFilter()).first())
+    assertEquals("8", keys(IssueFilter(sort = IssueSort.Created)).first())
+    assertEquals(listOf("9", "8", "7"), keys(IssueFilter(sort = IssueSort.Comments)))
+    assertEquals(listOf("8"), keys(IssueFilter(labels = setOf("UI", "bug"), assignee = "SAM")))
+    assertTrue(keys(IssueFilter(assignee = "sa")).isEmpty())
+    assertTrue(keys(IssueFilter(labels = setOf("bug", "other"))).isEmpty())
+  }
+
   @Test fun matchingKeysStayInTheirOwnWorkspaceAcrossComputers() = runTest {
     val client = Client(laptop, studio)
     fun issue(tracker: String, url: String) = summary
@@ -84,6 +128,24 @@ class IssuesStoreTest {
     val ref = rows.single { "/beta/" in it.entry.url }.entry.ref
     assertEquals(studio.owner.env, ref.environment)
     assertFailsWith<WireFault> { IssueCodec.detail(ref, detail.replace(summary, first)) }
+  }
+
+  @Test fun labelAndAssigneeFiltersRefreshMembershipAfterWrites() = runTest {
+    for (filter in listOf(IssueFilter(labels = setOf("bug")), IssueFilter(assignee = "sam"))) {
+      val client = Client(laptop, studio)
+      client.list = { _, request -> if ("refresh" in request) page("") else page() }
+      val store = store(client)
+      store.filter(filter)
+      store.open()
+      runCurrent()
+      store.select(target)
+      runCurrent()
+      store.submit(if (filter.assignee == null) IssueChange.Labels(emptyList()) else IssueChange.Assign(emptyList()))
+      runCurrent()
+      assertEquals(2, client.calls.count { (method, payload) -> method == "issues.list" && "refresh" in payload })
+      assertTrue(store.state.value.sources.all { it.page.entries.isEmpty() })
+      store.exit()
+    }
   }
 
   @Test fun reassignmentReachesComputersWithEmptyAssignedLists() = runTest {

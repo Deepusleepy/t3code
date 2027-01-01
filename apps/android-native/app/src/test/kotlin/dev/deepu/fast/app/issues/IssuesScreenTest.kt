@@ -16,6 +16,7 @@ import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.issues.*
 import dev.deepu.fast.core.runtime.LinkStatus
 import java.io.File
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -30,7 +31,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class IssuesScreenTest {
-  private val compose = createAndroidComposeRule<ComponentActivity>()
+  private val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
   private val rig = AppRig(compose)
   @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
   private val open = """{"name":"Open","category":"open"}"""
@@ -103,6 +104,46 @@ class IssuesScreenTest {
     click(title)
     rig.waitFor("Edit issue")
     rig.waitFor { rig.shows("Returning to a project", true) }
+  }
+
+  @Test fun applyCombinedFiltersSaveAndRestoreTheIssueView() {
+    show()
+    select("Filters")
+    click("Assigned")
+    click("Assignee")
+    click("Cancel")
+    compose.onNodeWithText("Assigned").assertIsSelected()
+    click("Labels")
+    click("bug")
+    click("Done")
+    click("Assignee")
+    click("@jo")
+    click("Comments")
+    click("Apply filters")
+    rig.waitFor { rig.host.requestsFor("issues.list").size == 2 }
+    val request = rig.host.requestsFor("issues.list").last().payload
+    assertEquals(JsonPrimitive("assigned"), request["involvement"])
+    assertEquals(JsonPrimitive("jo"), request["assignee"])
+    assertEquals("""["bug"]""", request["labels"].toString())
+    assertFalse("sort" in request)
+    rig.waitFor(title)
+    click("＋ Save view")
+    button("View name").performTextInput("My bugs")
+    click("Save")
+    compose.onNodeWithText("My bugs").assertIsSelected()
+    capture("saved-view")
+    select("Filters · 3")
+    click("Reset")
+    click("Apply filters")
+    rig.waitFor { rig.host.requestsFor("issues.list").size == 3 }
+    click("My bugs *")
+    rig.waitFor { rig.host.requestsFor("issues.list").size == 4 }
+    assertEquals(request, rig.host.requestsFor("issues.list").last().payload)
+    compose.onNodeWithText("My bugs").assertIsSelected()
+    select("Filters · 3")
+    compose.onNodeWithText("Comments").assertIsSelected()
+    compose.onNodeWithText("Assignee · @jo").assertIsDisplayed()
+    compose.onNodeWithText("Labels · bug").assertIsDisplayed()
   }
 
   @Test fun pickerIncludesShellProjectsMissingFromTheIssueList() {
@@ -267,15 +308,17 @@ class IssuesScreenTest {
   @Test fun appSwitchAndReconnectKeepTheEditorAndSeparateCommentAudiences() {
     show()
     openDetail()
-    fun switchApps() {
+    fun switchApps(submit: String) {
+      val reads = rig.host.requestsFor("issues.detail").size
       compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
       compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-      rig.waitFor { rig.shows("Edit issue") && !rig.shows("Loading issue…") }
+      rig.waitFor { rig.host.requestsFor("issues.detail").size > reads }
+      rig.waitFor { compose.onAllNodes(hasText(submit) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
     }
     click("Edit issue")
     button("Title").performTextReplacement("Draft title")
     button("Description").performTextReplacement("Draft body")
-    switchApps()
+    switchApps("Save changes")
     button("Title").assert(hasText("Draft title"))
     button("Description").assert(hasText("Draft body"))
     click("Cancel")
@@ -284,7 +327,7 @@ class IssuesScreenTest {
     click("Public reply")
     button("Write a comment").assert(hasText(""))
     button("Write a comment").performTextInput("Public answer")
-    switchApps()
+    switchApps("Post comment")
     button("Write a comment").assert(hasText("Public answer"))
     rig.core.network(dev.deepu.fast.core.runtime.NetworkEvent.Unavailable)
     rig.host.killAll()

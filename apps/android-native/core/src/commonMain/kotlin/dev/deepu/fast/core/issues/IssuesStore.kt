@@ -37,8 +37,9 @@ data class IssuesState(
   val problems: Map<EnvironmentId, IssueProblem> = emptyMap(),
   val involvement: Involvement = Involvement.All,
   val selected: IssueView? = null,
+  val filter: IssueFilter = IssueFilter(involvement = involvement),
 ) {
-  fun rows(filter: IssueFilter = IssueFilter()) = sources.aggregate(filter)
+  fun rows(filter: IssueFilter = this.filter) = sources.aggregate(filter)
 }
 
 private fun Exception.problem() = when (this) {
@@ -127,15 +128,22 @@ class IssuesStore(
     pause()
     hosts = emptyMap()
     dismiss()
-    model.value = IssuesState(involvement = state.value.involvement)
+    model.value = IssuesState(involvement = state.value.involvement, filter = state.value.filter)
   }
 
-  fun involvement(value: Involvement) {
-    if (value == state.value.involvement) return
+  fun involvement(value: Involvement) = filter(state.value.filter.copy(involvement = value))
+
+  fun filter(value: IssueFilter) {
+    val current = state.value
+    if (value == current.filter) return
+    if (value.listing() == current.filter.listing()) {
+      model.value = current.copy(filter = value)
+      return
+    }
     dismiss()
     lists.values.forEach { it.cancel() }
     lists.clear()
-    model.value = IssuesState(involvement = value, hostsLoaded = state.value.hostsLoaded)
+    model.value = IssuesState(involvement = value.involvement, hostsLoaded = current.hostsLoaded, filter = value)
     hosts.values.filter { it.online }.forEach { load(it) }
   }
 
@@ -169,7 +177,7 @@ class IssuesStore(
     val env = host.owner.env
     stopList(env)
     val previous = state.value.sources.find { it.environment == env }?.page
-    val payload = listPayload(state.value.involvement, if (more) previous?.nextCursors else null, refresh)
+    val payload = listPayload(state.value.filter, if (more) previous?.nextCursors else null, refresh)
     model.value = state.value.copy(loading = state.value.loading + env, problems = state.value.problems - env)
     lists[env] = scope.launch {
       try {
@@ -280,7 +288,7 @@ class IssuesStore(
 
   private fun reconcile(entry: IssueEntry, mutation: IssueChange? = null) {
     val ref = entry.ref
-    val involvement = state.value.involvement
+    val filter = state.value.filter
     val sources = state.value.sources
     for (held in sources) {
       if (mutation == null && held.environment != ref.environment) continue
@@ -288,7 +296,7 @@ class IssuesStore(
       val entries = held.page.entries.mapNotNull { old ->
         when {
           old.ref.identity != ref.identity -> old
-          mutation is IssueChange.Assign && mutation.people.isEmpty() && involvement == Involvement.Assigned -> null
+          mutation is IssueChange.Assign && mutation.people.isEmpty() && filter.involvement == Involvement.Assigned -> null
           old.ref.environment == ref.environment && old.ref.projectId == ref.projectId -> entry
           mutation != null -> old.preview(mutation)
           else -> old
@@ -296,7 +304,7 @@ class IssuesStore(
       }
       source(held.environment) { it.copy(page = it.page.copy(entries = entries)) }
     }
-    if (mutation != null && involvement != Involvement.All) {
+    if (mutation != null && (filter.labels.isNotEmpty() || filter.assignee != null || filter.involvement != Involvement.All)) {
       for ((env, host) in hosts) {
         if (!host.online) continue
         val page = sources.find { it.environment == env }?.page

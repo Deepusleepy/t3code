@@ -26,6 +26,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.app.views.SavedViewsBar
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
@@ -71,7 +72,7 @@ fun IssuesScreen(
     onStopOrDispose { store.pause() }
   }
   val state by store.state.collectAsState()
-  var filter by remember(store) { mutableStateOf(IssueFilter()) }
+  val filter = state.filter
   val list = rememberLazyListState()
   val labels = remember(computers) { computers.associate { it.id to it.label } }
   val view = state.selected
@@ -89,13 +90,11 @@ fun IssuesScreen(
       val rows = remember(state.sources, active) { state.rows(active) }
       val loading = state.loading.any { active.computer == null || it == active.computer }
       fun choose(next: IssueFilter) {
-        filter = next
+        store.filter(next)
         list.requestScrollToItem(0)
       }
-      IssueFilters(active, state, computers, store, ::choose) {
-        store.involvement(it)
-        list.requestScrollToItem(0)
-      }
+      IssueFilters(active, state, computers, store, ::choose)
+      SavedViewsBar(active, ::choose)
       LazyColumn(
         Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(Fast.space.gutter),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -127,7 +126,7 @@ fun IssuesScreen(
           when {
             hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see issues.")
             sources.isEmpty() -> EmptyState("Issues unavailable", "Check access on this computer.")
-            active.search.isNotBlank() || active.project != null || active.projectId != null || state.involvement != Involvement.All || sources.any { it.page.entries.isNotEmpty() } ->
+            active != IssueFilter() || sources.any { it.page.entries.isNotEmpty() } ->
               EmptyState("No matches", "Try another filter or search.")
             else -> EmptyState("No issues", "Refresh to check for new issues.")
           }
@@ -160,9 +159,10 @@ fun IssuesScreen(
 @Composable
 private fun IssueFilters(
   filter: IssueFilter, state: IssuesState, computers: List<EnvironmentModel>, store: IssuesStore,
-  choose: (IssueFilter) -> Unit, involvement: (Involvement) -> Unit,
+  choose: (IssueFilter) -> Unit,
 ) {
   var projects by remember { mutableStateOf(false) }
+  var filters by remember { mutableStateOf(false) }
   var people by remember { mutableStateOf(false) }
   val computer = computers.find { it.id == filter.computer }?.label ?: "All computers"
   AppBar("Issues", computer, null) {
@@ -206,14 +206,20 @@ private fun IssueFilters(
     (IssueCategory.entries + null).forEach { category ->
       Choice(category?.name ?: "All", filter.category == category) { choose(filter.copy(category = category)) }
     }
+    val count = filter.labels.size + (if (filter.assignee != null) 1 else 0) + (if (filter.sort != IssueSort.Updated) 1 else 0)
+    Choice(if (count == 0) "Filters" else "Filters · $count", count > 0) { filters = true }
     val active = state.involvement != Involvement.All
-    Choice(if (active) state.involvement.name else "Involvement", active) { people = true }
+    Choice(if (active) state.involvement.title else "Involvement", active) { people = true }
   }
+  if (filters) IssueFiltersSheet(filter, pages, {
+    filters = false
+    choose(it)
+  }, { filters = false })
   FastSheet(people, { people = false }) {
     Involvement.entries.forEach { value ->
-      FastMenuItem(if (value == Involvement.All) "Anyone" else value.name, value == state.involvement) {
+      FastMenuItem(if (value == Involvement.All) "Anyone" else value.title, value == state.involvement) {
         people = false
-        involvement(value)
+        choose(filter.copy(involvement = value))
       }
     }
   }
