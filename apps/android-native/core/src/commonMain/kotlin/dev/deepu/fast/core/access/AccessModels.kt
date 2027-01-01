@@ -5,9 +5,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.cloud.CloudHttp
-import dev.deepu.fast.core.cloud.RELAY_ORIGIN
-import dev.deepu.fast.core.cloud.segment
-import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.cloud.Membership
 import dev.deepu.fast.core.net.HttpTransport
 
 enum class Permission(val wire: String, val title: String) {
@@ -126,16 +124,7 @@ class AccessHost(
 )
 
 class ServerRegistration(
-  val accountId: String,
   val environmentId: EnvironmentId,
-  private val http: CloudHttp,
-  private val accountToken: suspend (String) -> String?,
-) {
-  suspend fun deregister(): Boolean {
-    require(accountId.isNotBlank() && environmentId.value.isNotBlank())
-    val url = "$RELAY_ORIGIN/v1/client/environment-links/${segment(environmentId.value)}"
-    val token = requireNotNull(accountToken(accountId)).also { require(it.isNotBlank()) }
-    val request = HttpRequest("DELETE", url, listOf("Authorization" to "Bearer $token"))
-    return AccessWire.ok(http.execute(request).checked().body)
-  }
-}
+  val membership: Membership,
+  internal val matchesRegistration: suspend (CloudHttp, String) -> Boolean,
+)

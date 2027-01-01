@@ -39,6 +39,10 @@ class HandoffTest {
   private inner class Host(override val ref: ThreadRef = here) : HandoffHost {
     var online = true
     var busy = false
+    var request: String? = null
+    var requestFailure: Outcome<Nothing>? = null
+    var item = """{"item":{"id":"item","threadId":"chat","type":"handoff_request","handoffStatus":"pending"}}"""
+    override fun requestId() = request
     var status = idle
     var offer = options
     var result: Outcome<String> = Outcome.Ok(moved)
@@ -49,7 +53,7 @@ class HandoffTest {
     var pause: CompletableDeferred<Unit>? = null
     val requests = mutableListOf<Pair<String, String>>()
 
-    override fun blocked() = if (busy) "Running" else null
+    override fun blocked(pendingRequest: Boolean) = if (busy && !pendingRequest) "Running" else null
     override fun targets(options: List<HandoffOption>) = options.map { it.target(source, if (online) projects else emptyList(), null) }
     override fun available(target: HandoffTarget, folder: HandoffFolder) = folder.fromPeer || online
 
@@ -65,6 +69,10 @@ class HandoffTest {
         "orchestration.getThreadProjection" -> {
           statusFailure?.let { return it }
           status.also { pause?.await() }
+        }
+        "orchestration.getTurnItem" -> {
+          requestFailure?.let { return it }
+          item
         }
         "threadHandoff.options" -> offer
         "threadHandoff.start" -> when (val reply = result) {
@@ -83,6 +91,115 @@ class HandoffTest {
       val reader = JsonReader(payload)
       return Outcome.Ok(rpc.read(reader)).also { reader.expectEnd() }
     }
+  }
+
+  @Test fun activeTurnRequiresAPendingAgentRequestAndAdoptsOnlyAfterDeparture() = runTest {
+    val host = Host().apply {
+      request = "item"
+      busy = true
+      result = Outcome.Ok(pending)
+    }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    val choosing = assertIs<HandoffState.Choosing>(controller.state.value)
+    assertEquals("item", choosing.requestId)
+    controller.move(there, null)
+    controller.move(there, web)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Pending>(controller.state.value)
+    assertEquals("""{"threadId":"chat","environmentId":"target","projectId":"web","turnItemId":"item"}""", host.requests.last().second)
+    assertTrue(host.adoptions.isEmpty())
+    host.status = projection(moved)
+    testScheduler.advanceUntilIdle()
+    assertEquals(listOf(ThreadRef(there, ThreadId("imported"))), host.adoptions)
+  }
+
+  @Test fun lookupFailureOrMissingOrMismatchedItemNeverFallsBackToAnOrdinaryMove() = runTest {
+    val host = Host().apply {
+      request = "item"
+      requestFailure = Outcome.Offline
+    }
+    val valid = host.item
+    val controller = HandoffController(this, host)
+    val responses = listOf(
+      """{"item":null}""",
+      valid.replace("chat", "other"),
+      valid.replace("handoff_request", "message"),
+      valid,
+    )
+    for (response in responses) {
+      testScheduler.runCurrent()
+      assertTrue(assertIs<HandoffState.Failed>(controller.state.value).message.contains("move request"))
+      controller.move(there, web)
+      assertTrue(host.requests.none { it.first == "threadHandoff.start" })
+      host.requestFailure = null
+      host.item = response
+      controller.refresh()
+    }
+    testScheduler.runCurrent()
+    controller.move(there, web)
+    testScheduler.runCurrent()
+    assertTrue(host.requests.single { it.first == "threadHandoff.start" }.second.contains(""""turnItemId":"item""""))
+  }
+
+  @Test fun answeredRequestCannotAuthorizeAnActiveTurnOrHideANewerRequest() = runTest {
+    val host = Host().apply {
+      busy = true
+      request = "item"
+      item = item.replace("pending", "declined")
+    }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Failed>(controller.state.value)
+    host.busy = false
+    controller.refresh()
+    testScheduler.runCurrent()
+    assertNull(assertIs<HandoffState.Choosing>(controller.state.value).requestId)
+    host.request = "new-item"
+    controller.move(there, web)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Failed>(controller.state.value)
+    assertTrue(host.requests.none { it.first == "threadHandoff.start" })
+  }
+
+  @Test fun missingScratchFlagCannotAuthorizeAProjectlessMove() = runTest {
+    val host = Host().apply {
+      online = false
+      offer = """{"options":[{"environmentId":"target","projectId":null,"label":"Office","reason":null}]}"""
+    }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    assertNotNull(assertIs<HandoffState.Choosing>(controller.state.value).targets.single().unavailable)
+    controller.move(there, null)
+    testScheduler.runCurrent()
+    assertTrue(host.requests.none { it.first == "threadHandoff.start" })
+  }
+
+  @Test fun aReplacedAgentRequestCannotAuthorizeTheDisplayedMove() = runTest {
+    val host = Host().apply { request = "item" }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    assertEquals("""{"threadId":"chat","itemId":"item"}""", host.requests.single { it.first == "orchestration.getTurnItem" }.second)
+    host.request = "new-item"
+    controller.move(there, web)
+    testScheduler.runCurrent()
+    assertIs<HandoffState.Failed>(controller.state.value)
+    assertTrue(host.requests.none { it.first == "threadHandoff.start" })
+  }
+
+  @Test fun scratchMoveSkipsProjectSelectionAndOmitsTheProjectId() = runTest {
+    val host = Host().apply {
+      offer = """{"options":[{"environmentId":"target","projectId":null,"label":"Office","reason":null}],"scratch":true}"""
+    }
+    val controller = HandoffController(this, host)
+    testScheduler.runCurrent()
+    val target = assertIs<HandoffState.Choosing>(controller.state.value).targets.single()
+    assertTrue(target.scratch)
+    assertTrue(target.folders.isEmpty())
+    controller.move(there, web)
+    controller.move(there, null)
+    testScheduler.runCurrent()
+    assertEquals("""{"threadId":"chat","environmentId":"target"}""", host.requests.single { it.first == "threadHandoff.start" }.second)
   }
 
   @Test fun successfulDepartureAdoptsTheImportedThread() = runTest {
@@ -323,7 +440,7 @@ class HandoffTest {
     assertEquals(1, host.requests.count { it.first == "threadHandoff.start" })
   }
 
-  @Test fun peerProjectSurvivesAnUnknownScratchFieldAndInvalidTransfersNeverBecomeSuccess() = runTest {
+  @Test fun peerProjectSurvivesAConflictingScratchFieldAndInvalidTransfersNeverBecomeSuccess() = runTest {
     val host = Host().apply {
       online = false
       offer = """{"scratch":true,"options":[{"environmentId":"target","projectId":"web","reason":null,"label":"Office"}]}"""

@@ -4,6 +4,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.ORCHESTRATION_PROTOCOL
+import dev.deepu.fast.core.cloud.CloudHttp
 import dev.deepu.fast.core.engine.SubscribeWire
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.RpcFailed
@@ -30,7 +31,7 @@ import kotlinx.coroutines.plus
 data class MachineAccess(
   val id: EnvironmentId,
   val name: String,
-  val registered: Boolean,
+  val registration: ServerRegistration?,
   val grant: AccessGrant? = null,
   val clients: List<ClientSession> = emptyList(),
   val links: List<PendingLink> = emptyList(),
@@ -43,6 +44,8 @@ data class MachineAccess(
   val guest: GuestSecret? = null,
   internal val disclosure: Int = 0,
 ) {
+  val registered get() = registration != null
+
   internal fun withShare(threadId: ThreadId, share: SharedConversation?) =
     copy(shares = shares.orEmpty().filterNot { it.threadId == threadId } + listOfNotNull(share), guest = null)
 
@@ -129,7 +132,7 @@ class AccessAdminStore(
     active = machines.associate { it.id to Observer(it, SupervisorJob(owner)) }
     require(active.size == machines.size)
     generation = owner
-    model.value = machines.associate { it.id to MachineAccess(it.id, it.name, it.registration != null) }
+    model.value = machines.associate { it.id to MachineAccess(it.id, it.name, it.registration) }
     for (observer in active.values) (scope + observer.job).launch {
       val host = observer.host
       val grant = try {
@@ -164,10 +167,10 @@ class AccessAdminStore(
         } catch (e: CancellationException) {
           throw e
         } catch (_: Exception) {
-          change(owner, host.id) { MachineAccess(it.id, it.name, it.registered, error = "Couldn’t read access updates. Refresh to retry.") }
+          change(owner, host.id) { MachineAccess(it.id, it.name, it.registration, error = "Couldn’t read access updates. Refresh to retry.") }
           return@stream
         }
-        change(owner, host.id) { MachineAccess(it.id, it.name, it.registered, error = "Access updates stopped. Refresh to reconnect.") }
+        change(owner, host.id) { MachineAccess(it.id, it.name, it.registration, error = "Access updates stopped. Refresh to reconnect.") }
       }
       if (Permission.Read in grant.effective) {
         try {
@@ -200,7 +203,7 @@ class AccessAdminStore(
   private fun deny(owner: Job, observer: Observer) {
     observer.job.cancel()
     change(owner, observer.host.id) {
-      MachineAccess(it.id, it.name, it.registered, error = "Permission denied. Refresh to verify access.")
+      MachineAccess(it.id, it.name, it.registration, error = "Permission denied. Refresh to verify access.")
     }
   }
 
@@ -308,9 +311,11 @@ class AccessAdminStore(
     it.withShare(threadId, latest).copy(error = "Guest access changed. Review the current link before trying again.")
   }
 
-  fun deregister(id: EnvironmentId) = mutate(id, { machine, grant -> grant.canManage && machine.registered }) {
-    val link = requireNotNull(registration)
-    check(link.environmentId == id && link.deregister())
-    return@mutate { it.copy(registered = false) }
-  }
+  fun verifyRegistration(link: ServerRegistration, http: CloudHttp, version: String) =
+    mutate(link.environmentId, { machine, grant -> grant.canManage && machine.registration === link }) {
+      if (!link.matchesRegistration(http, version)) return@mutate {
+        it.copy(error = "This server was removed or linked again. Refresh T3 Connect and check the link.")
+      }
+      return@mutate { it }
+    }
 }

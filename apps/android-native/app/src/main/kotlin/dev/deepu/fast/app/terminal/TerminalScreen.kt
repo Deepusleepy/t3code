@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -29,6 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -56,6 +58,9 @@ import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.engine.Freshness
+import dev.deepu.fast.core.engine.SessionIdentity
+import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.terminal.TerminalKey
 import dev.deepu.fast.core.terminal.TerminalLaunch
@@ -67,6 +72,8 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -81,13 +88,15 @@ internal fun TerminalDestination(core: T3Core, route: Route.Terminal, pop: () ->
   val workspace = route.workspace
   val environment = workspace.environment
   val computers by core.environments.collectAsStateWithLifecycle()
-  val shell = if (computers.any { it.id == environment }) core.shell(environment)?.collectAsStateWithLifecycle()?.value else null
+  val computer = computers.find { it.id == environment }
+  val views = computer?.let { core.shell(environment) }
+  val shell = views?.collectAsStateWithLifecycle()?.value
   val confirmed = olderThreadConfirmed(core, workspace)
-  val access = remember(core, route, shell, confirmed) {
+  val access = remember(core, route, shell, confirmed, computer?.link) {
     val tools = core.tools(environment)
     try {
       when {
-        shell?.confirmedSession == null || tools.identity !== shell.confirmedSession -> null
+        computer?.link != LinkStatus.Online || shell?.confirmedSession == null || tools.identity !== shell.confirmedSession -> null
         tools.workspace(workspace.thread) != workspace -> null
         tools.canOperateTerminal -> true
         tools.canReadTerminal -> false
@@ -97,13 +106,23 @@ internal fun TerminalDestination(core: T3Core, route: Route.Terminal, pop: () ->
       tools.close()
     }
   }
-  if (access == null) {
+  val reconnecting = computer != null && computer.link != LinkStatus.NeedsPairing &&
+    shell != null && shell.freshness != Freshness.Forbidden && shell.freshness != Freshness.Deleted &&
+    (shell.confirmedSession == null || computer.link != LinkStatus.Online ||
+      (!confirmed && shell.state?.olderSettled != null && shell.state?.threads?.get(workspace.thread.value) == null))
+  var previous by remember(core, route, views) { mutableStateOf<Boolean?>(null) }
+  SideEffect { if (access != null || !reconnecting) previous = access }
+  val mode = access ?: previous.takeIf { reconnecting }
+  if (mode == null) {
     Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
       AppBar(TerminalWords.Title, TerminalWords.Unavailable, pop)
     }
   } else {
-    key(shell?.confirmedSession) {
-      TerminalScreen(core, ThreadRef(environment, workspace.thread), workspace.root, access, pop, worktreePath = route.worktree)
+    key(route) {
+      val approval = remember(views) { MutableStateFlow<SessionIdentity?>(null) }
+      SideEffect { approval.value = shell?.confirmedSession.takeIf { access != null } }
+      TerminalScreen(core, ThreadRef(environment, workspace.thread), workspace.root, mode, pop,
+        worktreePath = route.worktree, approval = approval, reconnecting = access == null)
     }
   }
 }
@@ -119,33 +138,41 @@ fun TerminalScreen(
   worktreePath: String? = null,
   terminalId: String = "term-1",
   cursor: TerminalCursor = TerminalCursor.Block,
+  approval: StateFlow<SessionIdentity?>? = null,
+  reconnecting: Boolean = false,
 ) {
   BackHandler(onBack = onBack)
-  val host = remember(core, ref.environmentId) { core.terminals(ref.environmentId) }
+  val host = remember(core, ref.environmentId, approval) {
+    core.terminals(ref.environmentId)?.let { if (approval == null) it else it.confirmed(approval) }
+  }
   if (host == null) {
     Column(modifier.fillMaxSize().background(Fast.colors.screen)) {
       AppBar(TerminalWords.Title, TerminalWords.Unavailable, onBack)
     }
     return
   }
-  key(host, ref, terminalId) {
+  key(ref, terminalId) {
     val launch = TerminalLaunch(cwd.takeIf { it.isNotBlank() }, worktreePath?.takeIf { it.isNotBlank() })
-    var selected by remember { mutableStateOf(Selection(TerminalKey(ref.threadId, terminalId), launch)) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selected by remember(host) {
+      mutableStateOf(Selection(TerminalKey(ref.threadId, selectedId ?: terminalId), launch.takeIf { selectedId == null }))
+    }
     var choices by remember { mutableStateOf(emptyList<TerminalSummary>()) }
     var listFailed by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(retry) {
+    LaunchedEffect(host, retry) {
       listFailed = false
       host.list().catch { listFailed = true }.collect { list ->
         choices = list.terminals.filter { it.key.threadId == ref.threadId }
       }
     }
-    key(selected.attempt, canOperate) {
+    key(host, selected.attempt, canOperate) {
       val target = remember { selected }
       var viewport by remember { mutableStateOf<TerminalSize?>(null) }
       var initialSize by remember { mutableStateOf<TerminalSize?>(null) }
       var viewer by remember { mutableStateOf<TerminalSession?>(null) }
       LaunchedEffect(Unit) {
+        selectedId = target.key.terminalId
         selected = target.copy(launch = null)
         val session = if (canOperate) {
           val size = snapshotFlow { viewport }.filterNotNull().first()
@@ -163,11 +190,12 @@ fun TerminalScreen(
         selected = Selection(key, options, target.attempt + 1)
       }
       TerminalView(
-        viewer, target.key, canOperate, choices, listFailed, cursor, onBack, modifier,
+        viewer, target.key, canOperate && !reconnecting, choices, listFailed, cursor, onBack, modifier,
+        reconnecting = reconnecting,
         viewport = viewport,
         onViewport = { viewport = it },
         initialSize = initialSize,
-        onNew = if (canOperate && launch.cwd != null) {
+        onNew = if (canOperate && !reconnecting && launch.cwd != null) {
           { open(TerminalKey(ref.threadId, "term-" + UUID.randomUUID()), launch) }
         } else null,
         onSelect = { open(it) },
@@ -176,7 +204,6 @@ fun TerminalScreen(
           val summary = viewer?.state?.value?.summary
           val next = when {
             restart && summary != null -> TerminalLaunch(summary.cwd, summary.worktreePath, restartIfNotRunning = true)
-            summary == null && canOperate -> target.launch?.copy(restartIfNotRunning = null)
             else -> null
           }
           open(target.key, next)
@@ -196,6 +223,7 @@ private fun TerminalView(
   cursor: TerminalCursor,
   onBack: () -> Unit,
   modifier: Modifier,
+  reconnecting: Boolean,
   viewport: TerminalSize?,
   onViewport: (TerminalSize?) -> Unit,
   initialSize: TerminalSize?,
@@ -208,12 +236,12 @@ private fun TerminalView(
   val connected by remember(frame) { derivedStateOf { frame?.value?.connected == true } }
   val error by remember(frame) { derivedStateOf { frame?.value?.error } }
   val status = summary?.status
-  val writable = session != null && canOperate && connected && status == TerminalStatus.Running
+  val writable = session != null && canOperate && connected && summary?.key == key && status == TerminalStatus.Running
   val restart = canOperate && (status == TerminalStatus.Exited || status == TerminalStatus.Error || status == TerminalStatus.Closed)
-  val state = TerminalWords.status(status, connected, error)
+  val state = if (reconnecting) TerminalWords.Reconnecting else TerminalWords.status(status, connected, error)
   val scope = rememberCoroutineScope()
   var failure by remember { mutableStateOf<String?>(null) }
-  var sheet by remember { mutableStateOf(false) }
+  var sheet by remember(reconnecting) { mutableStateOf(false) }
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
   val colors = Fast.colors
@@ -247,7 +275,8 @@ private fun TerminalView(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       IconButton(Glyphs.ArrowLeft, TerminalWords.Back, onBack)
-      Pressable({ sheet = true }, Modifier.weight(1f).heightIn(min = 48.dp), label = TerminalWords.Pick) {
+      Pressable({ sheet = true }, Modifier.weight(1f).heightIn(min = 48.dp),
+        enabled = !reconnecting, fadeWhenDisabled = false, label = TerminalWords.Pick) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Txt(summary?.label?.takeIf { it.isNotBlank() } ?: TerminalWords.Title, Fast.type.bodyBold, colors.headerForeground, Modifier.weight(1f, false), maxLines = 1)
@@ -269,11 +298,11 @@ private fun TerminalView(
         Pressable({ scope.launch { request { session.clear() } } }, Modifier.heightIn(min = 48.dp)) {
           Txt(TerminalWords.Clear, Fast.type.footnoteMedium, colors.primaryText, Modifier.padding(horizontal = 10.dp))
         }
-      } else {
+      } else if (!reconnecting) {
         IconButton(Glyphs.Refresh, if (restart) TerminalWords.Restart else TerminalWords.Reconnect, { onReconnect(restart) })
       }
       if (onNew != null) IconButton(Glyphs.Plus, TerminalWords.New, onNew)
-      IconButton(Glyphs.Dots, TerminalWords.Actions, { sheet = true })
+      IconButton(Glyphs.Dots, TerminalWords.Actions, { sheet = true }, enabled = !reconnecting)
     }
     val notice = failure ?: error ?: if (!canOperate) TerminalWords.ReadOnly else null
     if (notice != null) {

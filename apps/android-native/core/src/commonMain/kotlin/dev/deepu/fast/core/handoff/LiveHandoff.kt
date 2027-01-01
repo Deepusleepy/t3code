@@ -1,8 +1,8 @@
 package dev.deepu.fast.core.handoff
 
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
@@ -39,14 +39,25 @@ private class LiveHandoff(private val core: Registry?, override val ref: ThreadR
     return host.call(HandoffCodec.adopt, destination.threadId) { true }
   }
 
-  override fun blocked(): String? {
+  override fun requestId(): String? {
+    val detail = engine?.threadView(ref.threadId)?.value?.state ?: return null
+    var latest: TurnItem.HandoffRequest? = null
+    detail.items.forEach { item ->
+      if (item is TurnItem.HandoffRequest && item.header.runId != null && item.header.nodeId != null &&
+        item.header.ordinal > (latest?.header?.ordinal ?: -1L)) latest = item
+    }
+    return latest?.header?.id?.value
+  }
+
+  override fun blocked(pendingRequest: Boolean): String? {
     val detail = engine?.threadView(ref.threadId)?.value?.state ?: return "Wait for the thread to reconnect."
     val row = engine.shell.value.state?.threads?.get(ref.threadId.value)
     return when {
       detail.meta.id != ref.threadId || detail.meta.deletedAt.isPresent -> "This thread is no longer available."
       detail.meta.archivedAt.isPresent || row?.archivedAt?.isPresent == true -> "Unarchive this thread before moving it."
-      row?.activeRunId != null || row?.status?.isActive == true || detail.runs.any { it.status.isActive } ->
-        "Wait for the turn to finish or stop it before moving."
+      !pendingRequest && detail.runs.any { it.queueHeld } -> "Send or discard the held message before moving."
+      !pendingRequest && (detail.runs.any { it.status.isActive } || row?.status?.isActive == true) ->
+        "Wait for the turn to finish or stop it before moving this thread."
       engine.receipts.value.values.any {
         it.thread == ref.threadId && it.kind is OperationKind.Message &&
           it.status != ReceiptStatus.Accepted && it.status != ReceiptStatus.Echoed

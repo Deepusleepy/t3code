@@ -392,10 +392,41 @@ class IssuesStoreTest {
     store.submit(edit)
     runCurrent()
     assertEquals("Confirmed", store.state.value.rows().single().entry.title)
+    assertTrue(store.state.value.selected!!.readOnly)
     val count = client.calls.size
     store.submit(IssueChange.Labels(listOf(PullRequestLabel("security", null))))
     runCurrent()
     assertEquals(count, client.calls.size)
+  }
+
+  @Test fun pauseStopsObservationAndRevalidatesTheSameOwnerBeforeWrites() = runTest {
+    val client = Client(laptop)
+    val store = store(client)
+    store.open()
+    runCurrent()
+    store.select(target)
+    runCurrent()
+    store.pause()
+    runCurrent()
+    assertEquals(0, client.hosts.subscriptionCount.value)
+    assertFalse(store.state.value.selected!!.readOnly)
+    assertEquals(target, store.state.value.selected?.ref)
+    val fresh = CompletableDeferred<String>()
+    client.read = { fresh.await() }
+    store.open()
+    runCurrent()
+    store.submit(IssueChange.Comment("draft"))
+    assertFalse(store.state.value.selected!!.canWrite)
+    assertFalse(store.state.value.selected!!.readOnly)
+    fresh.complete(detail)
+    runCurrent()
+    assertTrue(store.state.value.selected!!.canWrite)
+    assertTrue(client.calls.none { it.first == "issues.comment" })
+    store.pause()
+    client.hosts.value = listOf(laptop.copy(owner = Owner(env, 3)))
+    store.open()
+    runCurrent()
+    assertNull(store.state.value.selected)
   }
 
   @Test fun rePairAndExitFenceNonCooperativeRepliesAndCancelPendingWork() = runTest {

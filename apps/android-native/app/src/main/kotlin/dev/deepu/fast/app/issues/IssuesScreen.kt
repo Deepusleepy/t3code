@@ -8,19 +8,26 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.issues.*
@@ -31,7 +38,23 @@ import dev.deepu.fast.core.runtime.T3Core
 @Composable
 fun rememberIssuesStore(core: T3Core): IssuesStore {
   val scope = rememberCoroutineScope()
-  return remember(core) { IssuesStore(scope, core.issuesTransport()) }
+  fun create() = IssuesStore(scope, core.issuesTransport())
+  val saver = remember(core, scope) {
+    listSaver<IssuesStore, Any?>(
+      save = { store ->
+        store.selection()?.let { (owner, ref) ->
+          listOf(owner.env.value, owner.gen, ref.projectId.value, ref.scope.tracker, ref.scope.host, ref.scope.scope, ref.key, ref.instance)
+        }.orEmpty()
+      },
+      restore = { values ->
+        val owner = Owner(EnvironmentId(values[0] as String), values[1] as Long)
+        val tracker = IssueScope(values[3] as String, values[4] as String, values[5] as String)
+        val ref = IssueRef(owner.env, ProjectId(values[2] as String), tracker, values[6] as String, values[7] as String?)
+        create().apply { restoreSelection(owner, ref) }
+      },
+    )
+  }
+  return rememberSaveable(core, saver = saver) { create() }
 }
 
 @Composable
@@ -42,21 +65,24 @@ fun IssuesScreen(
   onOpenThread: (ThreadRef) -> Unit,
   modifier: Modifier = Modifier.navigationBarsPadding(),
 ) {
+  DisposableEffect(store) { onDispose { store.exit() } }
   LifecycleStartEffect(store) {
     store.open()
-    onStopOrDispose { store.exit() }
+    onStopOrDispose { store.pause() }
   }
-  key(store) {
-    val state by store.state.collectAsState()
-    var filter by remember { mutableStateOf(IssueFilter()) }
-    val list = rememberLazyListState()
-    val labels = remember(computers) { computers.associate { it.id to it.label } }
-    val view = state.selected
-    Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
-      if (view != null) {
-        key(view.ref) { IssueDetailScreen(store, view, labels[view.ref.environment], onOpenPull, onOpenThread) }
-        return@Column
+  val state by store.state.collectAsState()
+  var filter by remember(store) { mutableStateOf(IssueFilter()) }
+  val list = rememberLazyListState()
+  val labels = remember(computers) { computers.associate { it.id to it.label } }
+  val view = state.selected
+  Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
+    if (view != null) {
+      key(view.ref, store.selection()?.first) {
+        IssueDetailScreen(store, view, labels[view.ref.environment], onOpenPull, onOpenThread)
       }
+      return@Column
+    }
+    key(store) {
       val active = filter.copy(computer = filter.computer?.takeIf { it in labels })
       val sources = state.sources.filter { active.computer == null || it.environment == active.computer }
       val hosts = computers.filter { active.computer == null || it.id == active.computer }
@@ -152,7 +178,7 @@ private fun IssueFilters(
   val pages = remember(state.sources, filter.computer) {
     state.sources.filter { filter.computer == null || it.environment == filter.computer }.map { it.page }
   }
-  val shellProjects by store.projects.collectAsState(emptyMap())
+  val shellProjects by store.projects.collectAsStateWithLifecycle(emptyMap())
   val titles = remember(pages, shellProjects, filter.computer) {
     val names = buildMap<ProjectId, String> {
       for ((env, projects) in shellProjects) {
@@ -274,7 +300,7 @@ internal fun IssueHeader(entry: IssueEntry) {
 @Composable
 internal fun Notice(text: String) {
   Txt(text, Fast.type.footnote, Fast.colors.foreground,
-    Modifier.fillMaxWidth().background(Fast.colors.statusAmber.copy(alpha = 0.12f), Fast.radius.fieldShape).padding(12.dp))
+    Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.background(Fast.colors.statusAmber.copy(alpha = 0.12f), Fast.radius.fieldShape).padding(12.dp))
 }
 
 internal fun IssueProblem.words() = when (this) {

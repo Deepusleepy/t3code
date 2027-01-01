@@ -5,8 +5,10 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.ThreadRef
@@ -42,18 +44,19 @@ class IssuesScreenTest {
   private val other = entry.replace("github.com", "code.example").replace(title, "Sync labels across workspaces").replace("17", "23")
   private val done = entry.replace("17", "24").replace(title, "Fix stale badges").replace(open, closed)
   @Volatile private var comments = """{"id":"c","body":"I can reproduce this.","author":{"login":"jo"},"createdAt":"2026-01-03T00:00:00Z"}"""
+  @Volatile private var description = "Returning to a project clears the last search. Keep the query and scroll position."
   private var thread: ThreadRef? = null
   private var pull: IssueReference? = null
 
   private fun answer(json: String) = Reply.Success(Json.parseToJsonElement(json))
   private fun page(rows: String) = answer("""{"entries":[$rows],"viewers":{},"nextCursors":{},"trackers":[],"errors":[]}""")
-  private fun show(dark: Boolean = false, extra: String = "") {
+  private fun show(dark: Boolean = false, extra: String = "", restoration: StateRestorationTester? = null) {
     rig.host.latencyMs = 0
     rig.world.scopes += " source-control:write"
     rig.host.onCall("issues.list") { page("{$entry},{$tools},{$other},{$done}$extra") }
     rig.host.onCall("issues.detail") {
-      answer("""{$entry,"body":"Returning to a project clears the last search. Keep the query and scroll position.",
-        "writable":true,"states":[$open,$closed],"viewer":"alex","capabilities":{"comment":true,"labels":true,"assignees":true,"edit":true},
+      answer("""{$entry,"body":"$description",
+        "writable":true,"commentAudiences":true,"states":[$open,$closed],"viewer":"alex","capabilities":{"comment":true,"labels":true,"assignees":true,"edit":true},
         "viewerPermissions":{"setState":true,"edit":true,"labels":true,"assignees":true,"comment":true},
         "comments":[$comments],"commentsCursor":"past","events":[],"linkedPullRequests":[{"repository":"garden/mobile","number":34,
         "title":"Restore scroll position","url":"https://github.com/garden/mobile/pull/34","isDraft":false,"closesIssue":true,"state":"open"}]}""")
@@ -83,11 +86,12 @@ class IssuesScreenTest {
     }
     rig.pair()
     val computer = rig.core.environments.value.single().copy(label = "Studio", link = LinkStatus.Online)
-    compose.setContent {
+    val content: @Composable () -> Unit = {
       FastThemeProvider(dark) {
         IssuesScreen(rememberIssuesStore(rig.core), listOf(computer), { _, ref -> pull = ref }, { thread = it })
       }
     }
+    if (restoration == null) compose.setContent(content) else restoration.setContent(content)
     rig.waitFor(title)
   }
 
@@ -201,6 +205,98 @@ class IssuesScreenTest {
     button("Refresh issues").performClick()
     rig.waitFor("No issues")
     compose.onNodeWithText(title).assertDoesNotExist()
+  }
+
+  private fun awaitRefreshedDraft() {
+    rig.waitFor { rig.host.requestsFor("issues.detail").any { it.payload["refresh"] == JsonPrimitive(true) } }
+    rig.waitFor { compose.onAllNodes(hasText("Save changes") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+  }
+
+  @Test fun titleDraftSurvivesRecreationAndNeverOverwritesAnotherUsersDescription() {
+    val restoration = StateRestorationTester(compose)
+    show(restoration = restoration)
+    openDetail()
+    click("Edit issue")
+    button("Title").performTextReplacement("Draft title")
+    button("Title").assert(hasText("Draft title"))
+    compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+    description = "Updated by another user"
+    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    awaitRefreshedDraft()
+    button("Title").assert(hasText("Draft title"))
+    button("Description").assert(hasText(description))
+    description = "Updated again during recreation"
+    restoration.emulateSavedInstanceStateRestore()
+    rig.waitFor("Save changes")
+    button("Title").assert(hasText("Draft title"))
+    button("Description").assert(hasText(description))
+    click("Save changes")
+    rig.waitFor { rig.host.requestsFor("issues.update").isNotEmpty() }
+    val payload = rig.host.requestsFor("issues.update").single().payload
+    assertEquals(JsonPrimitive("Draft title"), payload["title"])
+    assertFalse("body" in payload)
+  }
+
+  @Test fun descriptionDraftFollowsTheServerTitleAfterBackgroundRefresh() = saveDescriptionAfterRename(false)
+
+  @Test fun trailingTitleSpaceDoesNotOverwriteARemoteRename() = saveDescriptionAfterRename(true)
+
+  private fun saveDescriptionAfterRename(addSpace: Boolean) {
+    show()
+    openDetail()
+    click("Edit issue")
+    if (addSpace) {
+      button("Title").performTextReplacement("$title ")
+      compose.onNodeWithText("Save changes").assertIsNotEnabled()
+    }
+    button("Description").performTextReplacement("")
+    button("Description").assert(hasText(""))
+    compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+    entry = entry.replace(title, "Renamed on desktop")
+    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    awaitRefreshedDraft()
+    button("Title").assert(hasText("Renamed on desktop"))
+    button("Description").assert(hasText(""))
+    click("Save changes")
+    rig.waitFor { rig.host.requestsFor("issues.update").isNotEmpty() }
+    val payload = rig.host.requestsFor("issues.update").single().payload
+    assertEquals(JsonPrimitive(""), payload["body"])
+    assertFalse("title" in payload)
+  }
+
+  @Test fun appSwitchAndReconnectKeepTheEditorAndSeparateCommentAudiences() {
+    show()
+    openDetail()
+    fun switchApps() {
+      compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+      compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+      rig.waitFor { rig.shows("Edit issue") && !rig.shows("Loading issue…") }
+    }
+    click("Edit issue")
+    button("Title").performTextReplacement("Draft title")
+    button("Description").performTextReplacement("Draft body")
+    switchApps()
+    button("Title").assert(hasText("Draft title"))
+    button("Description").assert(hasText("Draft body"))
+    click("Cancel")
+    click("Add comment")
+    button("Write a comment").performTextInput("Private investigation")
+    click("Public reply")
+    button("Write a comment").assert(hasText(""))
+    button("Write a comment").performTextInput("Public answer")
+    switchApps()
+    button("Write a comment").assert(hasText("Public answer"))
+    rig.core.network(dev.deepu.fast.core.runtime.NetworkEvent.Unavailable)
+    rig.host.killAll()
+    rig.waitFor("Reconnecting… Your draft is still here.")
+    compose.onNodeWithText("This issue is read-only.").assertDoesNotExist()
+    compose.onNodeWithText("Post comment").assertIsNotEnabled()
+    rig.core.network(dev.deepu.fast.core.runtime.NetworkEvent.Available)
+    rig.waitFor { compose.onAllNodes(hasText("Post comment") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    button("Write a comment").assert(hasText("Public answer"))
+    click("Internal note")
+    button("Write a comment").assert(hasText("Private investigation"))
+    assertTrue(rig.host.requestsFor("issues.comment").isEmpty())
   }
 
   @Test fun editThenPostAndFollowLinks() {

@@ -1,20 +1,61 @@
 package dev.deepu.fast.core.access
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.cloud.CloudAccountEngine
+import dev.deepu.fast.core.cloud.CloudHttp
+import dev.deepu.fast.core.cloud.ConnectRoute
+import dev.deepu.fast.core.cloud.Provenance
+import dev.deepu.fast.core.cloud.RELAY_ORIGIN
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.speech.SpeechService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 fun T3Core.accessAdmin(scope: CoroutineScope): AccessAdminStore {
   val registry = runtime as Registry
   return AccessAdminStore(scope, hosts = {
+    val tunnels = connectRoutes().filter { it.source == Provenance.ManagedTunnel }.associateBy { it.id }
     environments.value.mapNotNull { host ->
       val session = registry.port(host.id)?.sessions?.value ?: return@mapNotNull null
       val (origin, http) = registry.activeHttp(host.id, session) ?: return@mapNotNull null
-      AccessHost(host.id, host.label, origin, http, session.accessRpc())
+      val registration = tunnels[host.id]?.let { route ->
+        route.registration(registry::cloudAccount) {
+          registry.port(host.id)?.sessions?.value === session && !session.ended.isCompleted && route in connectRoutes()
+        }
+      }
+      AccessHost(host.id, host.label, origin, http, session.accessRpc(), registration)
     }
   })
+}
+
+internal fun ConnectRoute.registration(
+  account: (CloudHttp, String) -> CloudAccountEngine,
+  current: () -> Boolean,
+): ServerRegistration? {
+  val link = membership ?: return null
+  if (source != Provenance.ManagedTunnel || link.accountId.isBlank() || link.linkedAtMs <= 0) return null
+  return ServerRegistration(id, link) { http, version ->
+    withContext(Dispatchers.Default) {
+      check(current())
+      var exactLink = false
+      val client = account(CloudHttp { request ->
+        http.execute(request).also { response ->
+          if (request.method == "GET" && request.url == "$RELAY_ORIGIN/v1/environments") {
+            exactLink = AccessWire.linkedAt(response.checked().body, id, link.linkedAtMs) != null
+          }
+        }
+      }, version)
+      try {
+        check(client.restore()?.userId == link.accountId && current())
+        val machines = client.discover()
+        current() && exactLink && machines.singleOrNull { it.id == id }?.linkedAtMs == link.linkedAtMs
+      } finally {
+        client.invalidateAccess()
+      }
+    }
+  }
 }
 
 fun T3Core.speechService(id: EnvironmentId): SpeechService? {

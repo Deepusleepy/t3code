@@ -1,6 +1,8 @@
 package dev.deepu.fast.core.terminal
 
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.engine.ServerInfo
+import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.net.RpcFailed
@@ -14,6 +16,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,7 +93,46 @@ class TerminalSessionTest {
   }
 
   @Test
-  fun retriesUnansweredAttachThenResumesOnlyConsumedOutputOncePerChunk() = runTest {
+  fun unfinishedAndCancelledHandshakesCannotAuthorizeATerminal() = runTest {
+    val f = Fixture(this)
+    f.connect()
+    val port = object : SessionPort by checkNotNull(f.sessions.value) {
+      override val info = CompletableDeferred<ServerInfo>()
+    }
+    f.sessions.value = port
+    val host = f.host.confirmed(MutableStateFlow(null))
+    assertFalse(host.current(port))
+    port.info.cancel()
+    assertFalse(host.current(port))
+  }
+
+  @Test
+  fun withdrawnSessionApprovalBlocksWritesBeforeTheCollectorRuns() = runTest {
+    val f = Fixture(this)
+    val socket = f.connect()
+    val server = ServerInfo("host", null, false, false, null)
+    f.sessions.value = object : SessionPort by checkNotNull(f.sessions.value) {
+      override val info = CompletableDeferred(server)
+    }
+    val approval = MutableStateFlow<SessionIdentity?>(server.identity)
+    val terminal = f.host.confirmed(approval).attach(backgroundScope, key, launch)
+    runCurrent()
+    socket.chunk(snapshot("ready", 1))
+    runCurrent()
+    assertTrue(terminal.state.value.connected)
+    approval.value = null
+    assertFailsWith<IllegalStateException> { terminal.write("unsafe") }
+    runCurrent()
+    assertFalse(terminal.state.value.connected)
+    assertEquals("ready", terminal.state.value.screen[0].text().trimEnd())
+    approval.value = server.identity
+    runCurrent()
+    assertFailsWith<IllegalStateException> { terminal.write("early") }
+    assertTrue(socket.requests.none { it.field("tag") == "terminal.write" })
+  }
+
+  @Test
+  fun unansweredLaunchIsNeverReplayedAndReconnectResumesOnlyConsumedOutput() = runTest {
     val f = Fixture(this)
     val terminal = f.host.attach(backgroundScope, key, launch)
     val first = f.connect()
@@ -100,8 +142,10 @@ class TerminalSessionTest {
     assertEquals("a\"b", first.payload.getValue("env").jsonObject.field("USER_KEY"))
     first.close()
     val second = f.connect()
-    assertEquals(first.payload, second.payload)
-    assertNull(second.payload["resume"])
+    assertEquals("true", second.payload.field("resume"))
+    assertNull(second.payload["cwd"])
+    assertNull(second.payload["env"])
+    assertNull(second.payload["restartIfNotRunning"])
     second.chunk(snapshot("A", 3), output("B", 4), output("B", 4))
     assertEquals(0, second.credits)
     runCurrent()

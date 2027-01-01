@@ -18,14 +18,17 @@ internal object HandoffCodec {
   val adopt = Rpc("threadHandoff.adopt", ::writeThread) { reader -> reader.fields { reader.skipValue() } }
 
   val options = Rpc("threadHandoff.options", ::writeThread) { reader ->
+    var scratch = false
     var options: List<HandoffOption>? = null
     reader.fields {
       when (it) {
+        "scratch" -> scratch = reader.readBoolean()
         "options" -> options = reader.list { option() }
         else -> reader.skipValue()
       }
     }
-    options ?: reader.fail("Missing options")
+    val targets = options ?: reader.fail("Missing options")
+    if (scratch) targets.map { it.copy(scratch = true) } else targets
   }
 
   val start = Rpc<StartMove, Transfer>("threadHandoff.start", { move, out ->
@@ -33,8 +36,14 @@ internal object HandoffCodec {
     quote(out, move.threadId.value)
     out.append(",\"environmentId\":")
     quote(out, move.environmentId.value)
-    out.append(",\"projectId\":")
-    quote(out, move.projectId.value)
+    move.projectId?.let {
+      out.append(",\"projectId\":")
+      quote(out, it.value)
+    }
+    move.requestId?.let {
+      out.append(",\"turnItemId\":")
+      quote(out, it)
+    }
     out.append('}')
   }) { it.transfer() }
 
@@ -45,6 +54,39 @@ internal object HandoffCodec {
     quote(out, move.handoffId)
     out.append('}')
   }) { reader -> reader.fields { reader.skipValue() } }
+
+  val request = Rpc<MoveRequest, RequestStatus?>("orchestration.getTurnItem", { request, out ->
+    out.append("{\"threadId\":")
+    quote(out, request.threadId.value)
+    out.append(",\"itemId\":")
+    quote(out, request.itemId)
+    out.append('}')
+  }) { reader ->
+    var thread: String? = null
+    var item: String? = null
+    var pending: Boolean? = null
+    var request = false
+    reader.fields { key ->
+      if (key != "item") reader.skipValue()
+      else if (!reader.readNull()) reader.fields {
+        when (it) {
+          "type" -> request = reader.readString() == "handoff_request"
+          "handoffStatus" -> pending = when (reader.readString()) {
+            "pending" -> true
+            "accepted", "declined", "cancelled" -> false
+            else -> reader.fail("Unknown handoff status")
+          }
+          "threadId" -> thread = reader.id()
+          "id" -> item = reader.id()
+          else -> reader.skipValue()
+        }
+      }
+    }
+    if (!request) null else RequestStatus(
+      MoveRequest(ThreadId(thread ?: reader.fail("Missing thread")), item ?: reader.fail("Missing item")),
+      pending ?: reader.fail("Missing handoff status"),
+    )
+  }
 
   val status = Rpc<ThreadId, SourceThread>("orchestration.getThreadProjection", { thread, out ->
     out.append("{\"threadId\":")

@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.access
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.domain.Timestamp
@@ -103,7 +104,10 @@ internal object AccessWire {
   }
 
   fun revoked(raw: String) = parse(raw).flag("revoked")
-  fun ok(raw: String) = parse(raw).flag("ok")
+  fun linkedAt(raw: String, id: EnvironmentId, expected: Long): String? =
+    parse(raw).array("environments").map { it.obj() }.singleOrNull { it.text("environmentId") == id.value }
+      ?.takeIf { it.time("linkedAt") == expected }?.text("linkedAt")
+
   fun dispatched(raw: String) = parse(raw).number("sequence")
 
   fun sharingEnabled(raw: String): Boolean = with(parse(raw)) {

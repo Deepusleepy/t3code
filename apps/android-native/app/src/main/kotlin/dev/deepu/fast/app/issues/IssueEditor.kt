@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -17,7 +18,12 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun IssueEditor(editor: Editor, view: IssueView, detail: IssueDetail, store: IssuesStore, dismiss: () -> Unit) {
-  val original = remember { detail }
+  val original = remember(view.ref, editor) { detail }
+  var titleEdited by rememberSaveable(view.ref, editor) { mutableStateOf<String?>(null) }
+  var descriptionEdited by rememberSaveable(view.ref, editor) { mutableStateOf<String?>(null) }
+  var publicBody by rememberSaveable(view.ref, editor) { mutableStateOf("") }
+  var publicReply by rememberSaveable(view.ref, editor) { mutableStateOf(false) }
+  val audiences = rememberSaveable(view.ref, editor) { detail.commentAudiences }
   val saving = IssueSection.Write in view.loading
   FastSheet(true, { if (!saving) dismiss() }) {
     Column(Modifier.padding(horizontal = Fast.space.gutter).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -33,47 +39,56 @@ internal fun IssueEditor(editor: Editor, view: IssueView, detail: IssueDetail, s
           Txt("Cancel", Fast.type.footnoteBold, Fast.colors.primaryText)
         }
       }
+      if (!view.online) Notice("Reconnecting… Your draft is still here.")
+      else if (!view.canWrite && !view.busy) Notice("Can’t confirm write access. Refresh the issue to try again.")
       view.problems[IssueSection.Write]?.let { Notice(it.words()) }
-      if (view.unconfirmed) {
+      if (view.unconfirmed || view.online && !view.canWrite) {
         FastButton("Refresh issue", ButtonTone.Secondary, store::refreshDetail, Modifier.fillMaxWidth(), !view.busy)
       }
       when (editor) {
-        Editor.Edit, Editor.Comment -> TextEditor(editor == Editor.Edit, original, view.busy || view.unconfirmed, store::submit)
+        Editor.Edit, Editor.Comment -> {
+          val edit = editor == Editor.Edit
+          val allowed = view.allows(if (edit) "edit" else "comment") && (edit || detail.commentAudiences == audiences)
+          var titleSpacing by remember(detail.entry.title) { mutableStateOf<String?>(null) }
+          val title = titleEdited ?: titleSpacing ?: detail.entry.title
+          val body = if (publicReply) publicBody else descriptionEdited ?: if (edit) detail.body else ""
+          Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val field = Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)
+            if (edit) {
+              IssueField(title, "Title", field) { value ->
+                if (!saving && value.length <= ISSUE_TITLE_LIMIT) {
+                  titleEdited = value.takeUnless { it.trim() == detail.entry.title.trim() }
+                  titleSpacing = value.takeIf { titleEdited == null }
+                }
+              }
+            } else if (audiences) {
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Internal note", !publicReply) { if (!saving) publicReply = false }
+                Choice("Public reply", publicReply) { if (!saving) publicReply = true }
+              }
+            }
+            IssueField(body, if (edit) "Description" else "Write a comment", field.heightIn(min = 116.dp), 9) { value ->
+              if (!saving && value.length <= ISSUE_BODY_LIMIT) {
+                if (publicReply) publicBody = value
+                else descriptionEdited = value.takeUnless { edit && it == detail.body }
+              }
+            }
+          }
+          val changed = if (edit) title.isNotBlank() && (title.trim() != detail.entry.title.trim() || body != detail.body) else body.isNotBlank()
+          FastButton(if (edit) "Save changes" else "Post comment", ButtonTone.Primary, {
+            store.submit(if (edit) IssueChange.Edit(titleEdited, descriptionEdited) else IssueChange.Comment(body, publicReply))
+          }, Modifier.fillMaxWidth(), changed && allowed && !view.busy && !view.unconfirmed)
+        }
         Editor.State -> LazyColumn {
           items(original.states.distinctBy { it.name }, key = { it.name }, contentType = { "state" }) { state ->
             val active = state.name == original.entry.state.name
-            FastMenuItem(state.name, active, enabled = !active && !view.busy && !view.unconfirmed) { store.submit(IssueChange.Move(state)) }
+            FastMenuItem(state.name, active, enabled = view.canWrite && !active && !view.busy && !view.unconfirmed) { store.submit(IssueChange.Move(state)) }
           }
         }
         Editor.Assignees, Editor.Labels -> Picker(editor == Editor.Assignees, original, view, store)
       }
     }
   }
-}
-
-@Composable
-private fun ColumnScope.TextEditor(edit: Boolean, detail: IssueDetail, saving: Boolean, submit: (IssueChange) -> Unit) {
-  var title by remember { mutableStateOf(detail.entry.title) }
-  var body by remember { mutableStateOf(if (edit) detail.body else "") }
-  var publicReply by remember { mutableStateOf(false) }
-  Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    val field = Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)
-    if (edit) {
-      IssueField(title, "Title", field) { if (!saving && it.length <= ISSUE_TITLE_LIMIT) title = it }
-    } else if (detail.commentAudiences) {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Choice("Internal note", !publicReply) { if (!saving) publicReply = false }
-        Choice("Public reply", publicReply) { if (!saving) publicReply = true }
-      }
-    }
-    IssueField(body, if (edit) "Description" else "Write a comment", field.heightIn(min = 116.dp), 9) {
-      if (!saving && it.length <= ISSUE_BODY_LIMIT) body = it
-    }
-  }
-  val enabled = if (edit) title.isNotBlank() && (title.trim() != detail.entry.title || body != detail.body) else body.isNotBlank()
-  FastButton(if (edit) "Save changes" else "Post comment", ButtonTone.Primary, {
-    submit(if (edit) IssueChange.Edit(title, body) else IssueChange.Comment(body, publicReply))
-  }, Modifier.fillMaxWidth(), enabled && !saving)
 }
 
 @Composable
@@ -105,7 +120,7 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
       assignees = assignees.map(::resolve)
     }
   }
-  val saving = view.busy || view.unconfirmed
+  val saving = !view.canWrite || view.busy || view.unconfirmed
   val searchable = people && candidates?.assigneeSearch == true
   LaunchedEffect(query, searchable) {
     if (searchable && query != view.candidateQuery) {

@@ -80,7 +80,24 @@ class HandoffSheetTest {
     try {
       rig.waitForCore { handle.model.value.status == ThreadStatus.Current && handle.model.value.queue.messages.isNotEmpty() }
       compose.setContent { FastThemeProvider { HandoffSheet(rig.core, ref, {}, {}) } }
-      rig.waitFor("Wait for the turn to finish or stop it before moving.")
+      rig.waitFor("Send or discard the held message before moving.")
+      assertTrue(rig.host.requestsFor("threadHandoff.options").isEmpty())
+      assertTrue(rig.host.requestsFor("threadHandoff.start").isEmpty())
+    } finally {
+      handle.close()
+    }
+  }
+
+  @Test fun activeTurnWithoutAnAgentRequestMustFinishBeforeMoving() {
+    val ref = rig.pair()
+    rig.world.work(ref.threadId.value)
+    val handle = rig.core.thread(ref)
+    try {
+      rig.waitForCore { handle.model.value.status == ThreadStatus.Current }
+      compose.setContent { FastThemeProvider { HandoffSheet(rig.core, ref, {}, {}) } }
+      rig.waitFor("Wait for the turn to finish or stop it before moving this thread.")
+      action("Try again").assertIsDisplayed()
+      action("Move thread").assertDoesNotExist()
       assertTrue(rig.host.requestsFor("threadHandoff.options").isEmpty())
       assertTrue(rig.host.requestsFor("threadHandoff.start").isEmpty())
     } finally {
@@ -114,6 +131,16 @@ class HandoffSheetTest {
     } finally {
       handle.close()
     }
+  }
+
+  @Test fun scratchMoveNeedsConfirmationWithoutAFolderPicker() {
+    state.value = HandoffState.Choosing(listOf(desktop.copy(folders = emptyList(), suggested = null, scratch = true)))
+    show()
+    compose.onNodeWithText("No project").assertIsDisplayed()
+    action("Choose a folder").assertDoesNotExist()
+    assertNull(move)
+    action("Move thread").performClick()
+    assertEquals(desktop.environmentId to null, move)
   }
 
   @Test fun manualFolderIsScopedToTheChosenComputerAndMovingNeedsExplicitConfirmation() {

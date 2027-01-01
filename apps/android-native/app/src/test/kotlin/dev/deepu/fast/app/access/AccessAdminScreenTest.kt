@@ -24,7 +24,7 @@ import dev.deepu.fast.core.access.AccessHost
 import dev.deepu.fast.core.access.AccessRpc
 import dev.deepu.fast.core.access.ServerRegistration
 import dev.deepu.fast.core.auth.Origin
-import dev.deepu.fast.core.cloud.CloudResponse
+import dev.deepu.fast.core.cloud.Membership
 import dev.deepu.fast.core.net.HttpResponse
 import java.io.File
 import kotlin.test.assertEquals
@@ -62,10 +62,10 @@ class AccessAdminScreenTest {
   private var guest = 1
   private var connectAllowed = true
   private val requests = mutableListOf<String>()
-  private val relay = ServerRegistration("account", desk, {
-    requests += it.method
-    CloudResponse(HttpResponse(200, """{"ok":true}"""))
-  }) { "token" }
+  private val relay = ServerRegistration(desk, Membership("account", 1)) { _, _ ->
+    requests += "verify"
+    true
+  }
   private val rpc = object : AccessRpc {
     override fun events() = flow {
       emit("""{"version":1,"revision":1,"type":"snapshot","payload":{"clientSessions":[$CLIENT],"pairingLinks":[$LINK]}}""")
@@ -173,10 +173,10 @@ class AccessAdminScreenTest {
     tap("Confirm stop sharing")
     tap("Done")
     assertTrue(requests.any { "thread.guest-share.close" in it && "shareId" !in it })
-    open("Deregister server")
-    tap("Confirm deregister server")
-    compose.onNodeWithText("Server deregistered.").assertIsDisplayed()
-    assertEquals("DELETE", requests.last())
+    open("Server registration")
+    compose.onNodeWithText("To disconnect this server from T3 Connect, unlink it on Studio Mac.").assertIsDisplayed()
+    compose.onNodeWithText("Confirm deregister server").assertDoesNotExist()
+    assertEquals("verify", requests.last())
   }
 
   @Test fun lightReadOnly() = pairing(false)
