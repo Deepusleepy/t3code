@@ -99,12 +99,12 @@ class ConnectScreenTest {
 
   @After fun close() = scope.cancel()
 
-  private fun show(signedIn: Boolean = false, dark: Boolean = false) {
+  private fun show(signedIn: Boolean = false, dark: Boolean = false, close: () -> Unit = {}) {
     if (signedIn) {
       http.restored = true
       runBlocking { vault.write(CredentialRef("connect.clerk"), "native") }
     }
-    compose.setContent { FastThemeProvider(dark) { ConnectScreen(controller) {} } }
+    compose.setContent { FastThemeProvider(dark) { ConnectScreen(controller, close) } }
     await(if (signedIn && !http.restoreFails) "Desktop" else if (http.restoreFails) "Try again" else "Sign in")
   }
 
@@ -121,6 +121,23 @@ class ConnectScreenTest {
     val input = compose.onNodeWithContentDescription(field)
     input.performTextReplacement(value)
     input.performImeAction()
+  }
+
+  @Test fun firstComputerCompletesOnceOnlyAfterApprovalAndAttachment() {
+    saved.clear()
+    http.pending = true
+    var completed = 0
+    show(signedIn = true, dark = true) { completed++ }
+    await("Online")
+    tap("Connect")
+    await("Pending device approval")
+    assertEquals(0, completed)
+    http.pending = false
+    tap("Check approval")
+    awaitMain { completed == 1 }
+    assertEquals(Provenance.ManagedTunnel, saved.single().source)
+    refresh()
+    assertEquals(1, completed)
   }
 
   @Test fun forgettingTheAttachedRouteAllowsConnectingAgain() {

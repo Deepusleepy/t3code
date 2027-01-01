@@ -32,6 +32,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.LazyTransport
+import dev.deepu.fast.app.NetworkMonitor
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.ui.AppBar
@@ -55,6 +56,8 @@ internal fun connectController(core: T3Core, scope: CoroutineScope, transport: L
   val http by lazy { OkHttpCloudTransport(transport.okHttp) }
   val display = ConnectDisplayHttp { request -> http.execute(request) }
   val engine = core.cloudAccount(display, BuildConfig.VERSION_NAME)
+  engine.cellular = { NetworkMonitor.cellular }
+  engine.shellHttp = AndroidShellHttp
   return ConnectController(
     scope, engine, display,
     savedRoutes = core::connectRoutes,
@@ -79,7 +82,12 @@ internal fun ConnectDestination(core: T3Core, pop: () -> Unit) {
 
 @Composable
 internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
+  val firstComputer = remember(controller) { !controller.hasRoutes }
+  val connected = controller.machines?.any { it.dial is CloudDial.Connected } == true
   LaunchedEffect(controller) { controller.restore() }
+  LaunchedEffect(firstComputer, connected) {
+    if (firstComputer && connected && controller.hasRoutes) onClose()
+  }
   BackHandler(onBack = onClose)
   val account = controller.signedInAs
   val enabled = !controller.busy && !controller.signingOut && !controller.limited && !controller.cleanupFailed

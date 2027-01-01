@@ -82,6 +82,16 @@ internal class ConnectController(
     private set
   var limited by mutableStateOf(false)
     private set
+  private class Startup(val read: () -> Map<String, Long>, val prune: (Map<String, Long>) -> Unit) {
+    var remaining: Set<EnvironmentId>? = null
+    var pending = false
+    var timer: Job? = null
+    var nextAttempt = 0L
+    var backoff = 0L
+  }
+
+  private var startup: Startup? = null
+  private var clearSelections: () -> Unit = {}
   private var work: Job? = null
   private var statuses = emptyMap<EnvironmentId, Job>()
   private var limit: Job? = null
@@ -99,6 +109,7 @@ internal class ConnectController(
         report(failure)
       } finally {
         working = false
+        drainStartup()
       }
     }
   }
@@ -110,6 +121,7 @@ internal class ConnectController(
       limit = scope.launch {
         delay((failure.retryAfter?.toLongOrNull() ?: 60L).coerceIn(1, 86400) * 1000)
         limited = false
+        drainStartup()
       }
     } else {
       message = ConnectWords.failure(failure)
@@ -131,12 +143,52 @@ internal class ConnectController(
     }
   }
 
+  val hasRoutes get() = savedRoutes().isNotEmpty()
+
+  fun start(clear: () -> Unit = {}, prune: (Map<String, Long>) -> Unit = {}, read: () -> Map<String, Long>) {
+    clearSelections = clear
+    finishStartup()
+    startup = Startup(read, prune)
+    retryStartup()
+  }
+
+  private fun finishStartup() {
+    startup?.timer?.cancel()
+    startup = null
+  }
+
+  fun retryStartup() {
+    startup?.pending = true
+    drainStartup()
+  }
+
+  private fun drainStartup() {
+    val task = startup ?: return
+    if (!task.pending || task.timer != null || busy || signingOut || limited || cleanupFailed) return
+    val now = nowMs()
+    if (task.nextAttempt > now) {
+      task.timer = scope.launch {
+        delay(task.nextAttempt - now)
+        task.timer = null
+        task.nextAttempt = 0
+        drainStartup()
+      }
+      return
+    }
+    task.pending = false
+    task.nextAttempt = now + task.backoff
+    task.backoff = (task.backoff * 2).coerceIn(1_000L, 60_000L)
+    if (!restored) restore() else if (engine.account != null) refresh() else finishStartup()
+  }
+
   fun restore() {
     if (restored) return routesChanged()
     run {
       val account = withContext(Dispatchers.IO) { engine.restore() }
       if (account == null) {
         if (savedRoutes().any { it.membership != null }) disconnectRoutes()
+        withContext(Dispatchers.IO) { clearSelections() }
+        finishStartup()
         restored = true
       } else {
         signedIn(account)
@@ -174,6 +226,7 @@ internal class ConnectController(
         report(failure)
       } finally {
         dismissing = false
+        drainStartup()
       }
     }
   }
@@ -228,7 +281,8 @@ internal class ConnectController(
     try {
       val links = withContext(Dispatchers.IO) { engine.discover() }
       reconcile()
-      val direct = savedRoutes().filter { it.source == Provenance.Direct }.mapTo(hashSetOf()) { it.id }
+      val routes = savedRoutes()
+      val direct = routes.filter { it.source == Provenance.Direct }.mapTo(hashSetOf()) { it.id }
       val previous = machines.orEmpty().associateBy { it.id }
       val managed = links.mapTo(hashSetOf()) { it.id }
       machines = buildList {
@@ -244,9 +298,49 @@ internal class ConnectController(
           if (id !in managed) add(Machine(id, label, null, id in direct))
         }
       }
+      val task = startup
+      val selected = if (task == null) emptyList() else {
+        val remaining = task.remaining
+        val candidates = links.filter { link ->
+          (remaining == null || link.id in remaining) && machine(link.id)?.dial == null &&
+            routes.none { it.id == link.id && it.source == Provenance.ManagedTunnel }
+        }
+        withContext(Dispatchers.IO) {
+          val saved = task.read()
+          task.prune(engine.staleSelections(links, saved))
+          candidates.filter { engine.selected(it, saved) }
+        }
+      }
       val slots = Semaphore(3)
-      statuses = links.associate { link ->
+      statuses = links.filterNot { it in selected }.associate { link ->
         link.id to scope.launch { slots.withPermit { checkStatus(link.id) } }
+      }
+      if (task != null) {
+        val remaining = selected.mapTo(mutableSetOf()) { it.id }
+        task.remaining = remaining
+        for (link in selected) {
+          if (limited) return
+          try {
+            suspend fun stillSelected(): Boolean {
+              val selectedNow = withContext(Dispatchers.IO) { engine.selected(link, task.read()) }
+              val retained = link.id !in direct || savedRoutes().any { it.id == link.id && it.source == Provenance.Direct }
+              if (!selectedNow || !retained) remaining.remove(link.id)
+              return startup === task && link.id in remaining
+            }
+            if (!stillSelected()) continue
+            attach(link.id) { dial ->
+              val resumed = stillSelected() && engine.resume(dial, onRouteConnected)
+              if (!resumed) remaining.remove(link.id)
+              resumed
+            }
+          } catch (failure: CancellationException) {
+            throw failure
+          } catch (failure: Exception) {
+            report(failure)
+          }
+          if (machine(link.id)?.dial != null) remaining.remove(link.id)
+        }
+        if (startup === task && remaining.isEmpty()) finishStartup()
       }
     } catch (failure: CancellationException) {
       throw failure
@@ -311,18 +405,22 @@ internal class ConnectController(
     val current = machine(id) ?: return@run
     val status = statuses[id]
     if (current.dial is CloudDial.Pending) status?.join() else status?.cancelAndJoin()
-    val row = machine(id) ?: return@run
-    if (row.dial == CloudDial.Revoked || limited) return@run
+    attach(id)
+  }
+
+  private suspend fun attach(id: EnvironmentId, resume: (suspend (CloudDial.Connected) -> Boolean)? = null) {
+    val row = machine(id) ?: return
+    if (row.dial == CloudDial.Revoked || limited) return
     val dial = try {
       withContext(Dispatchers.IO) { engine.connect(id, refresh = row.availability == Availability.Offline) }
     } catch (failure: CloudFailure) {
       if (!failure.endpointUnavailable) throw failure
       unavailable(id)
-      return@run
+      return
     }
     if (dial is CloudDial.Revoked) reconcile()
     if (dial is CloudDial.Connected && engine.isCurrent(dial) && dial.credential.expiresAtEpochMs > nowMs()) {
-      onRouteConnected(dial)
+      if (resume == null) onRouteConnected(dial) else if (!resume(dial)) return
     }
     if (dial is CloudDial.Connected && !engine.isCurrent(dial)) {
       if (id !in engine.plan(emptyList()).routes) {
@@ -331,7 +429,7 @@ internal class ConnectController(
         unavailable(id)
         checkStatus(id)
       }
-      return@run
+      return
     }
     update(id) { it.copy(availability = Availability.Online, dial = dial).checkExpiry() }
     if (dial is CloudDial.Connected) routesChanged()
@@ -357,6 +455,7 @@ internal class ConnectController(
 
   fun signOut() {
     if (signingOut) return
+    finishStartup()
     signingOut = true
     scope.launch {
       try {
@@ -369,7 +468,11 @@ internal class ConnectController(
         requests = null
         engine.invalidateAccess()
         try {
-          disconnectRoutes()
+          try {
+            disconnectRoutes()
+          } finally {
+            withContext(Dispatchers.IO) { clearSelections() }
+          }
         } finally {
           withContext(Dispatchers.IO) { engine.signOut() }
         }

@@ -4,95 +4,133 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.sqlite.driver.AndroidSQLiteDriver
+import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.runtime.NetworkEvent
+import dev.deepu.fast.core.runtime.Startup
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 internal class NetworkMonitor(
   private val manager: ConnectivityManager,
   private val onEvent: (NetworkEvent) -> Unit,
   private val onMetered: (Boolean) -> Unit,
+  private val app: FastApp? = null,
+  private val onRouteChange: (Boolean) -> Unit = {},
 ) {
   private val lock = Any()
-  private var active: Network? = null
-  private var registered = false
+  private var callback: Listener? = null
 
-  private val callback =
-    object : ConnectivityManager.NetworkCallback() {
-      override fun onAvailable(network: Network) {
-        val emit =
-          synchronized(lock) {
-            if (active == network) false
-            else {
-              active = network
-              true
-            }
-          }
-        if (emit) onEvent(NetworkEvent.Available)
+  private inner class Listener : ConnectivityManager.NetworkCallback() {
+    val main = CoroutineScope(SupervisorJob() + Dispatchers.Main + reportFailure)
+    private var active: Network? = null
+    private var preferTunnel = false
+    private var metered = false
+
+    fun sync(network: Network?, caps: NetworkCapabilities?, initial: Boolean = false, previous: Network? = null) {
+      val nextMetered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+      val nextTunnel = nextMetered || caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+      val routeChanged: Boolean
+      val meteredChanged: Boolean
+      val event: NetworkEvent?
+      synchronized(lock) {
+        if (callback !== this || previous != null && previous != active) return
+        routeChanged = initial || preferTunnel != nextTunnel
+        meteredChanged = initial || metered != nextMetered
+        event = when {
+          initial && network != null -> null
+          network == null -> NetworkEvent.Unavailable
+          active != network || routeChanged -> NetworkEvent.Available
+          else -> null
+        }
+        active = network
+        preferTunnel = nextTunnel
+        metered = nextMetered
       }
-
-      override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
-        onMetered(!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
-
-      override fun onLost(network: Network) {
-        val event =
-          synchronized(lock) {
-            if (active != network) null
-            else {
-              val current = manager.activeNetwork
-              if (current != null && current != network) {
-                active = current
-                NetworkEvent.Available
-              } else {
-                active = null
-                NetworkEvent.Unavailable
-              }
-            }
-          }
-        if (event != null) onEvent(event)
+      if (routeChanged) onRouteChange(nextTunnel)
+      if (meteredChanged) onMetered(nextMetered)
+      if (event != null) {
+        onEvent(event)
+        if (event == NetworkEvent.Available && app != null && app.firstFrame.isCompleted) {
+          main.launch { app.connect.retryStartup() }
+        }
       }
     }
+
+    override fun onAvailable(network: Network) {
+      sync(network, manager.getNetworkCapabilities(network))
+    }
+
+    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+      sync(network, capabilities, previous = network)
+    }
+
+    override fun onLost(network: Network) {
+      val current = manager.activeNetwork?.takeUnless { it == network }
+      sync(current, current?.let(manager::getNetworkCapabilities), previous = network)
+    }
+  }
 
   fun start() {
-    val current: Network?
-    val usable: Boolean
-    synchronized(lock) {
-      if (registered) return
-      current = manager.activeNetwork
-      usable = current != null && manager.getNetworkCapabilities(current)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != false
-      active = if (usable) current else null
+    val listener = synchronized(lock) {
+      if (callback != null) return
+      Listener().also { callback = it }
     }
-    if (!usable) onEvent(NetworkEvent.Unavailable)
+    val current = manager.activeNetwork
+    val caps = current?.let(manager::getNetworkCapabilities)
+    val usable = current != null && caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != false
+    listener.sync(current.takeIf { usable }, caps, initial = true)
     try {
-      manager.registerDefaultNetworkCallback(callback)
-      synchronized(lock) { registered = true }
-    } catch (_: SecurityException) {
-      synchronized(lock) { active = current }
-      if (!usable) onEvent(NetworkEvent.Available)
+      manager.registerDefaultNetworkCallback(listener)
+      if (synchronized(lock) { callback !== listener }) {
+        unregister(listener)
+        return
+      }
     } catch (_: RuntimeException) {
-      synchronized(lock) { active = current }
       if (!usable) onEvent(NetworkEvent.Available)
+    }
+    if (app != null) listener.main.launch {
+      app.firstFrame.await()
+      app.core.startup.first { it == Startup.Ready }
+      val driver = AndroidSQLiteDriver()
+      val path = app.getDatabasePath("user.db").path
+      app.connect.start(
+        clear = { UserStore.clearConnectSelections(driver, path) },
+        prune = { UserStore.removeConnectSelections(driver, path, it) },
+        read = { UserStore.connectSelections(driver, path) },
+      )
     }
   }
 
   fun stop() {
-    val wasRegistered =
-      synchronized(lock) {
-        if (!registered) false
-        else {
-          registered = false
-          true
-        }
-      }
-    if (!wasRegistered) return
+    val listener = synchronized(lock) {
+      val current = callback ?: return
+      callback = null
+      current
+    }
+    listener.main.cancel()
+    unregister(listener)
+  }
+
+  private fun unregister(listener: Listener) {
     try {
-      manager.unregisterNetworkCallback(callback)
+      manager.unregisterNetworkCallback(listener)
     } catch (_: IllegalArgumentException) {
     }
   }
 
   companion object {
+    @Volatile var cellular = false
+      private set
+
     fun install(context: Context, onEvent: (NetworkEvent) -> Unit, onMetered: (Boolean) -> Unit): NetworkMonitor? {
       val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-      return NetworkMonitor(manager, onEvent, onMetered).also(NetworkMonitor::start)
+      val app = context.applicationContext as? FastApp
+      return NetworkMonitor(manager, onEvent, onMetered, app) { cellular = it }.also(NetworkMonitor::start)
     }
   }
 }

@@ -33,6 +33,28 @@ class ConnectPlan internal constructor(
   val hidden: Set<EnvironmentId>,
 )
 
+internal fun Origin.reachableFromDevice(): Boolean {
+  if (scheme != "http" && scheme != "https") return false
+  val name = host.lowercase().trimEnd('.')
+  if (name == "localhost" || name.endsWith(".localhost")) return false
+  if (':' in name) {
+    val address = name.removeSurrounding("[", "]").trimStart('0', ':')
+    if (address.isEmpty() || address == "1") return false
+    if (!address.startsWith("ffff:")) return true
+    val mapped = address.removePrefix("ffff:")
+    if ('.' in mapped) return !mapped.localIpv4()
+    return mapped.substringBefore(':').toIntOrNull(16) !in 0x7f00..0x7fff && mapped.trim('0', ':').isNotEmpty()
+  }
+  return !name.localIpv4()
+}
+
+private fun String.localIpv4(): Boolean {
+  if (firstOrNull()?.isDigit() != true) return false
+  val parts = split('.').map { it.toLongOrNull() ?: return false }
+  return parts.all { it == 0L } ||
+    if (parts.size == 1) parts.single() in 0x7f000000L..0x7fffffffL else parts.first() == 127L
+}
+
 object ConnectPlanner {
   fun reconcile(
     saved: Collection<ConnectRoute>,
@@ -41,7 +63,7 @@ object ConnectPlanner {
     cellular: Boolean = false,
     tunnelFailed: Set<EnvironmentId> = emptySet(),
   ): ConnectPlan {
-    val links = discovered.associateBy { it.id }
+    val links = discovered.filter { it.origin.reachableFromDevice() }.associateBy { it.id }
     val routes = linkedSetOf<ConnectRoute>()
     val tunnels = mutableSetOf<EnvironmentId>()
     val removed = mutableListOf<ConnectRoute>()
@@ -60,7 +82,7 @@ object ConnectPlanner {
         }
       }
     }
-    val grouped = routes.groupBy { it.id }.mapValues { (id, entries) ->
+    val grouped = routes.filter { it.origin.reachableFromDevice() }.groupBy { it.id }.mapValues { (id, entries) ->
       entries.sortedBy {
         when {
           it.source == Provenance.ManagedTunnel -> if (id in tunnelFailed) 4 else if (cellular) 0 else 3

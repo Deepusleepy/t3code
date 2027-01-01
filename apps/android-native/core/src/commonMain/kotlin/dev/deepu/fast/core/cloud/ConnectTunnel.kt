@@ -1,10 +1,12 @@
 package dev.deepu.fast.core.cloud
 
+import dev.deepu.fast.core.auth.ORCHESTRATION_PROTOCOL
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.ticketUrl
 import dev.deepu.fast.core.engine.ConnectFailure
 import dev.deepu.fast.core.engine.ConnectFailureKind
 import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.SubscribeWire
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
@@ -16,6 +18,11 @@ internal class ConnectTunnel(
   private val account: CloudAccountEngine,
   private val transport: HttpTransport,
 ) {
+  val marker get() = account.marker(route.id, checkNotNull(route.membership).accountId)
+  val resumeOnly = account.resuming(route.id)
+  val first get() = account.tunnelFirst(route.id)
+  fun networkChanged() = account.networkChanged(route.id)
+
   private suspend fun approved(current: () -> Boolean): CloudDial.Connected {
     check(current())
     val access = account.connect(route.id) as? CloudDial.Connected ?: error("Connect approval required")
@@ -34,6 +41,15 @@ internal class ConnectTunnel(
       return account.headers(access, method, url).also { check(current()) }
     }
 
+    fun preload(): ConnectShell? {
+      val http = account.shellHttp ?: return null
+      return ConnectShell { started ->
+        val url = route.origin.value + "/api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1"
+        val signed = headers("GET", url) + (SubscribeWire.PROTOCOL_HEADER to ORCHESTRATION_PROTOCOL.toString())
+        http.load(HttpRequest("GET", url, signed), started)?.takeIf { current() && account.isCurrent(access) }
+      }
+    }
+
     override suspend fun execute(request: HttpRequest): HttpResponse {
       val active = approved(current)
       check(active.credential.scopes == scopes)
@@ -45,8 +61,9 @@ internal class ConnectTunnel(
       }
     }
 
-    override suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort =
-      try {
+    override suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort {
+      val generation = checkNotNull(account.networkGeneration(route.id))
+      return try {
         try {
           open(url, headers("GET", url))
         } catch (failure: ConnectFailure) {
@@ -59,8 +76,9 @@ internal class ConnectTunnel(
         }
       } catch (failure: ConnectFailure) {
         if (failure.kind == ConnectFailureKind.Unauthorized) account.revoke(access)
-        else account.tunnelFailed(access)
+        else if (current()) account.tunnelFailed(access, generation)
         throw failure
       }
+    }
   }
 }

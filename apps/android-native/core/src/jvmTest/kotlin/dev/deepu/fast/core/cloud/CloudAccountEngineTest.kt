@@ -3,19 +3,28 @@ package dev.deepu.fast.core.cloud
 import com.sun.net.httpserver.HttpServer
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.auth.unpadded
+import dev.deepu.fast.core.engine.ConnectFailure
+import dev.deepu.fast.core.engine.ConnectFailureKind
+import dev.deepu.fast.core.engine.FillFailed
+import dev.deepu.fast.core.engine.HostRoutes
+import dev.deepu.fast.core.engine.OptInSet
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.MemoryVault
 import dev.deepu.fast.core.runtime.CoreRig
 import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.NetworkEvent
+import dev.deepu.fast.core.persist.UserStore
 import java.io.IOException
 import java.io.InputStream
 import java.math.BigInteger
@@ -191,6 +200,31 @@ class CloudAccountEngineTest {
     rig.assertQuiet()
   }
 
+  @Test fun forgetAfterTheFinalStartupReadCannotRecreateAHost() = runTest {
+    val rig = CoreRig(this)
+    val core = rig.start()
+    val id = rig.pair()
+    rig.pass()
+    val f = Fixture()
+    val live = f.approved(id)
+    core.attachConnect(f.engine, live)
+    rig.restart()
+    rig.pass()
+    val saved = UserStore.connectSelections(rig.driver, rig.temp.paths.user)
+    assertEquals(1, saved.size)
+    val resumed = f.engine.resume(live) {
+      rig.core.forget(id)
+      rig.core.attachConnect(f.engine, it)
+    }
+    assertFalse(resumed)
+    assertTrue(rig.core.environments.value.isEmpty())
+    assertTrue(UserStore.connectSelections(rig.driver, rig.temp.paths.user).isEmpty())
+    rig.core.attachConnect(f.engine, live)
+    rig.pass()
+    assertEquals(LinkStatus.Online, rig.core.environments.value.single().link)
+    rig.assertQuiet()
+  }
+
   @Test fun signOutIncludesQueuedManagedInstall() = signOutDuringInstall(direct = false)
 
   @Test fun signOutRemovesQueuedTunnelButKeepsLan() = signOutDuringInstall(direct = true)
@@ -212,6 +246,112 @@ class CloudAccountEngineTest {
     assertEquals(if (direct) listOf(Provenance.Direct) else emptyList(), core.connectRoutes().map { it.source })
     assertEquals(if (direct) 1 else 0, rig.host.connections.count { it.open })
     assertEquals(if (direct) listOf(LinkStatus.Online) else emptyList(), core.environments.value.map { it.link })
+    rig.assertQuiet()
+  }
+
+  @Test fun lateStatusFailureCannotDemoteTheTunnelAfterHandoff() = runTest {
+    val f = Fixture()
+    val live = f.connected()
+    f.engine.cellular = { true }
+    val resume = CompletableDeferred<Unit>()
+    f.intercept = { if (it.url.endsWith("/status")) resume.await() }
+    f.enqueue(error(502), error(504))
+    val status = async(start = UNDISPATCHED) { assertFailsWith<CloudFailure> { f.engine.status(mac) } }
+    f.engine.networkChanged(mac)
+    resume.complete(Unit)
+    assertEquals(502, status.await().status)
+    assertTrue(f.engine.isCurrent(live))
+    assertTrue(f.engine.tunnelFirst(mac))
+    assertEquals(Provenance.ManagedTunnel, f.engine.plan(listOf(lan)).routes.getValue(mac).first().source)
+    assertFailsWith<CloudFailure> { f.engine.status(mac) }
+    assertFalse(f.engine.tunnelFirst(mac))
+    assertFalse(f.engine.isCurrent(live))
+  }
+
+  @Test fun aFailedUpgradeFromThePreviousNetworkCannotInvalidateCurrentAccess() = runTest {
+    val f = Fixture()
+    val live = f.connected()
+    f.engine.cellular = { true }
+    val route = f.engine.plan(emptyList()).routes.getValue(mac).single()
+    val tunnel = ConnectTunnel(route, f.engine, HttpTransport { f.execute(it).response })
+    val authority = tunnel.authority { true }
+    assertFailsWith<ConnectFailure> {
+      authority.upgrade("wss://mac.example/ws") { _, _ ->
+        tunnel.networkChanged()
+        throw ConnectFailure(ConnectFailureKind.Unreachable)
+      }
+    }
+    assertTrue(tunnel.first)
+    assertTrue(f.engine.isCurrent(live))
+  }
+
+  @Test fun handoffClearsTunnelFailureBeforeTheNextDial() = runTest {
+    val rig = CoreRig(this)
+    val core = rig.start()
+    val id = rig.pair()
+    rig.pass()
+    val f = Fixture()
+    val dial = f.approved(id)
+    core.attachConnect(f.engine, dial)
+    f.engine.tunnelFailed(dial, checkNotNull(f.engine.networkGeneration(id)))
+    f.engine.cellular = { true }
+    assertEquals(Provenance.Direct, f.engine.plan(core.connectRoutes()).routes.getValue(id).first().source)
+    fun host(value: String) = ok(value.replace("\"mac\"", "\"${id.value}\""))
+    f.enqueue(host(grant), host(descriptor), ok(access))
+    val before = rig.host.connections.size
+    core.network(NetworkEvent.Available)
+    rig.pass()
+    assertEquals(Provenance.ManagedTunnel, f.engine.plan(core.connectRoutes()).routes.getValue(id).first().source)
+    assertTrue(rig.host.connections.drop(before).single().url.startsWith("wss://mac.example/"))
+    assertEquals(LinkStatus.Online, core.environments.value.single().link)
+    rig.assertQuiet()
+  }
+
+  @Test fun rejectedDirectRenewalStillLetsTheDeferredTunnelConnect() = directRefusal("{}")
+
+  @Test fun revokedDirectCredentialDoesNotSignOutConnect() = directRefusal("""{"credentialFailureReason":"session_revoked"}""")
+
+  @Test fun expiredDirectCredentialDoesNotSignOutConnect() = directRefusal("""{"credentialFailureReason":"session_expired"}""")
+
+  @Test fun revokedHistoryRequestAutomaticallyFallsBackToLateConnect() =
+    directRefusal("""{"credentialFailureReason":"session_revoked"}""", established = true)
+
+  private fun directRefusal(body: String, established: Boolean = false) = runTest {
+    val rig = CoreRig(this)
+    var rejected = false
+    rig.http = HttpTransport { request ->
+      val reject = if (established) request.url.contains("/history?cursor=cursor") else request.url.endsWith("/oauth/token")
+      if (reject && rig.host.connections.isNotEmpty()) {
+        rejected = true
+        HttpResponse(401, body)
+      } else rig.host.execute(request)
+    }
+    val core = rig.start()
+    val id = rig.pair()
+    rig.pass()
+    val direct = rig.host.connections.single { it.open }
+    assertTrue(direct.url.startsWith("ws://"))
+    val f = Fixture()
+    core.attachConnect(f.engine, f.approved(id))
+    val routes = assertIs<HostRoutes>(core.host(id))
+    if (established) {
+      assertTrue(direct.open)
+      val failure = assertFailsWith<FillFailed> { routes.history(ThreadId("thread"), "cursor", OptInSet.None) }
+      assertEquals(ConnectFailureKind.RouteRefused, assertIs<ConnectFailure>(failure.cause).kind)
+    } else {
+      rig.wallAheadMs += 3_600_000
+      core.network(NetworkEvent.Available)
+    }
+    rig.pass()
+    assertFalse(direct.open)
+    assertFalse(routes.unauthorized.isCompleted)
+    assertTrue(rejected)
+    val tunnel = rig.host.connections.single { it.open }
+    assertTrue(tunnel.url.startsWith("wss://mac.example/"))
+    assertTrue(tunnel.headers.contains("Authorization" to "DPoP access"))
+    assertEquals(LinkStatus.Online, core.environments.value.single().link)
+    core.applyConnectPlan(ConnectPlanner::signOut)
+    assertTrue(UserStore.connectSelections(rig.driver, rig.temp.paths.user).isEmpty())
     rig.assertQuiet()
   }
 
@@ -591,6 +731,27 @@ class CloudAccountEngineTest {
     }
   }
 
+  @Test fun discoveryAndBootstrapRejectHostLocalEndpointsWithoutDroppingLanRoutes() = runTest {
+    val f = Fixture()
+    f.discover()
+    val local = listOf("127.0.0.1", "localhost", "[::1]", "0.0.0.0")
+    val rows = local.mapIndexed { index, host ->
+      record.replace("mac.example", host).replace("\"mac\"", "\"local-$index\"")
+    }
+    f.enqueue(ok("""{"environments":[${(rows + record).joinToString(",")}]}"""))
+    assertEquals(listOf(mac), f.engine.discover().map { it.id })
+    val plan = f.engine.plan(listOf(lan))
+    assertEquals(listOf(lan.origin, Origin("https", "mac.example", null)), plan.routes.getValue(mac).map { it.origin })
+    assertTrue(plan.deleteCredentials.isEmpty())
+    f.enqueue(ok(token))
+    for (host in local) {
+      f.enqueue(ok(grant.replace("mac.example", host)))
+      assertFailsWith<IllegalStateException> { f.engine.connect(mac) }
+    }
+    assertTrue(f.responses.isEmpty())
+    assertTrue(f.calls.none { it.url.endsWith("/.well-known/t3/environment") })
+  }
+
   @Test fun publishOnlyLinksAreNeverDialedAndRenamesKeepAccess() = runTest {
     val f = Fixture()
     val live = f.connected()
@@ -649,7 +810,7 @@ class CloudAccountEngineTest {
     f.intercept = { if (it.url.endsWith("/status")) resume.await() }
     f.enqueue(error(403, missing))
     val status = async(start = UNDISPATCHED) { assertFailsWith<CloudFailure> { f.engine.status(mac) } }
-    f.engine.tunnelFailed(live)
+    f.engine.tunnelFailed(live, checkNotNull(f.engine.networkGeneration(mac)))
     resume.complete(Unit)
     status.await()
     f.assertUnlinked(live, tunnel)

@@ -37,6 +37,17 @@ class ConnectPlannerTest {
     assertEquals(listOf(tail, lan), routes(true, setOf(mac)).take(2))
   }
 
+  @Test fun crossDeviceRoutesExcludeLocalAndHostOnlyOriginsWithoutRevokingDirectGrants() {
+    val privateLan = Origin("http", "172.28.112.5", 3774)
+    val local = listOf("localhost", "LOCALHOST.", "test.localhost.", "127.0.0.1", "::1", "127.0.0.2", "127.1", "0.0.0.0", "[::]", "[::1]",
+      "[0:0:0:0:0:0:0:1]", "[::ffff:7f00:1]", "[::ffff:127.0.0.1]", "[::ffff:0:0]")
+    val saved = local.map { lan.copy(origin = Origin("http", it, 3773)) } + lan.copy(origin = privateLan) + tail + lan
+    val plan = ConnectPlanner.reconcile(saved, account, listOf(link))
+    assertEquals(listOf(privateLan, tail.origin, lan.origin, link.origin), plan.routes.getValue(mac).map { it.origin })
+    assertTrue(plan.deleteCredentials.isEmpty())
+    assertTrue(ConnectPlanner.reconcile(emptyList(), account, listOf(link.copy(origin = Origin("https", "[::1]", null)))).routes.isEmpty())
+  }
+
   @Test fun switchUnlinkAndRelinkRemoveOnlyGrantsFromTheOldMembership() {
     val other = link.copy(id = EnvironmentId("cloud"))
     val independent = listOf(lan, tail, tail.copy(source = Provenance.Learned))

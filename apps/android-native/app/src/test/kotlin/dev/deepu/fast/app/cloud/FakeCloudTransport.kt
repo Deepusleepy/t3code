@@ -41,6 +41,7 @@ internal class FakeCloudTransport : CloudHttp {
     """{"requestId":"hr_aaaaaaaaaaaaaaaa","environmentId":"linux","status":"$status","environmentPublicKey":"dGVzdA==","hostKeyThumbprint":"$fingerprint","reported":{"hostName":"Linux"},"expiresAt":"$expires"}"""
 
   private fun ok(body: String, auth: String? = null) = CloudResponse(HttpResponse(200, body), auth)
+  fun twoComputers() = ok("""{"environments":[$record,${record.replace("desk", "away")}]}""")
   private fun fail(status: Int, code: String) = CloudResponse(HttpResponse(status, """{"code":"$code"}"""))
 
   override suspend fun execute(request: HttpRequest): CloudResponse {
