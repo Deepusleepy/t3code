@@ -5,6 +5,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.util.LruCache
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -17,6 +18,8 @@ enum class GlassStyle(internal val sigmaDp: Float, internal val panel: Boolean =
   Panel(12f, true),
   TitlePanel(10f, true),
   QuietFrost(5f);
+
+  internal val sampleScale get() = if (sigmaDp >= 10f) 0.25f else 0.5f
 
   internal fun saturation(dark: Boolean) = when (this) {
     Panel -> 1.9f
@@ -63,36 +66,53 @@ enum class GlassStyle(internal val sigmaDp: Float, internal val panel: Boolean =
 
 internal fun radiusForSigma(sigmaPx: Float) = ((sigmaPx - 0.5f) / 0.57735f).coerceAtLeast(0f)
 
+private data class FilterKey(val style: GlassStyle, val density: Float, val dark: Boolean, val refractive: Boolean)
+
+@RequiresApi(31)
+private object BackdropFilters {
+  val cache = LruCache<FilterKey, RenderEffect>(16)
+}
+
 @RequiresApi(31)
 internal fun GlassStyle.filteredBackdrop(density: Float, dark: Boolean, refractive: Boolean): RenderEffect {
+  val key = FilterKey(this, density, dark, refractive)
+  val cache = BackdropFilters.cache
+  return synchronized(cache) {
+    cache.get(key) ?: createFilter(density, dark, refractive).also { cache.put(key, it) }
+  }
+}
+
+@RequiresApi(31)
+private fun GlassStyle.createFilter(density: Float, dark: Boolean, refractive: Boolean): RenderEffect {
   val radius = radiusForSigma(sigmaDp * density)
   val blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
-  val filtered = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(colorMatrix(dark)), blur)
+  val matrix = colorMatrix(dark)
   val c = contrast(dark)
   val lightFallback = !dark && !refractive
-  if (c == 1f && !lightFallback) return filtered
-  val gain = if (lightFallback) 1.32f else 1f
-  val veil = if (lightFallback && (this == GlassStyle.Control || this == GlassStyle.Composer)) 0.84f else 0f
-  val slope = c * gain * (1f - veil)
-  val bias = 0.5f * (1f - c) * gain * (1f - veil) + veil
-  val matrix = ColorMatrix().apply {
-    setScale(slope, slope, slope, 1f)
-    for (row in 0..2) array[5 * row + 4] = 255f * bias
+  if (c != 1f || lightFallback) {
+    val gain = if (lightFallback) 1.32f else 1f
+    val veil = if (lightFallback && (this == GlassStyle.Control || this == GlassStyle.Composer)) 0.84f else 0f
+    val slope = c * gain * (1f - veil)
+    val bias = 0.5f * (1f - c) * gain * (1f - veil) + veil
+    matrix.postConcat(ColorMatrix().apply {
+      setScale(slope, slope, slope, 1f)
+      for (row in 0..2) array[5 * row + 4] = 255f * bias
+    })
   }
-  return RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix), filtered)
+  return RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix), blur)
 }
 
 @RequiresApi(33)
 internal object GlassLens {
-  private val runtime by lazy {
+  private val shaders by lazy {
     try {
-      RuntimeShader(GlassShader)
+      RuntimeShader(PillShader) to RuntimeShader(PanelShader)
     } catch (_: IllegalArgumentException) {
       null
     }
   }
 
-  val available get() = runtime != null
+  val available get() = shaders != null
 
   @Synchronized
   fun effect(
@@ -104,113 +124,186 @@ internal object GlassLens {
     sheet: Boolean,
     stretch: Boolean,
   ): RenderEffect {
-    val shader = checkNotNull(runtime)
-    shader.setFloatUniform("resolution", size.width, size.height)
-    shader.setFloatUniform("cornerRadius", radius)
-    shader.setFloatUniform("thumb", if (style == GlassStyle.Thumb) 1f else 0f)
-    shader.setFloatUniform("dp", density)
-    shader.setFloatUniform("sheet", if (sheet) 1f else 0f)
-    shader.setFloatUniform("panel", if (style.panel) 1f else 0f)
-    shader.setFloatUniform("dark", if (dark) 1f else 0f)
-    shader.setFloatUniform("stretch", if (stretch) 1f else 0f)
+    val pair = checkNotNull(shaders)
+    val shader = if (style.panel) pair.second else pair.first
+    configure(shader, size, radius, density, style, dark, sheet, stretch)
     return RenderEffect.createRuntimeShaderEffect(shader, "backdrop")
+  }
+
+  fun configure(
+    shader: RuntimeShader,
+    size: Size,
+    radius: Float,
+    density: Float,
+    style: GlassStyle,
+    dark: Boolean,
+    sheet: Boolean,
+    stretch: Boolean,
+  ) {
+    val invDp2 = 2f / density
+    val width = size.width * invDp2
+    val h = size.height * invDp2
+    val r = maxOf(0.001f, radius * invDp2)
+    val span = if (stretch && width > h + 2f) width - h else 0f
+    val w = if (span > 0f) h + 2f else width
+    val band = if (style.panel) minOf(r, 40f) else minOf(0.32f * h, 0.82f * r)
+    val displacement = density * if (style.panel) minOf(2.5f * r, 132f) else minOf(0.95f * h, 2.44f * r)
+    shader.setFloatUniform("resolution", floatArrayOf(size.width, size.height))
+    shader.setFloatUniform("extent", floatArrayOf(w, h))
+    shader.setFloatUniform("invDp2", floatArrayOf(invDp2))
+    shader.setFloatUniform("r", floatArrayOf(r))
+    shader.setFloatUniform("invR", floatArrayOf(1f / r))
+    shader.setFloatUniform("invBand", floatArrayOf(1f / band))
+    shader.setFloatUniform("interiorBias", floatArrayOf(displacement / 510f))
+    shader.setFloatUniform("bend", floatArrayOf(displacement * (if (style.panel) 126f else 127f) / 255f))
+    shader.setFloatUniform("light", floatArrayOf(if (dark) 0f else 1f))
+    shader.setFloatUniform("gain", floatArrayOf(if (dark) 0.85f else 1.32f * 0.85f))
+    if (dark) shader.setFloatUniform("kTint", floatArrayOf(37f * 0.15f / 255f, 37f * 0.15f / 255f, 39f * 0.15f / 255f))
+    else shader.setFloatUniform("kTint", floatArrayOf(0.15f, 0.15f, 0.15f))
+    if (style.panel) {
+      shader.setFloatUniform("band", floatArrayOf(band))
+      shader.setFloatUniform("sheet", floatArrayOf(if (sheet) 1f else 0f))
+    } else {
+      val elongation = ((w - h) / h).coerceIn(0f, 1f)
+      shader.setFloatUniform("elongation", floatArrayOf(elongation))
+      val shoulder = elongation * maxOf(0f, 10f * r / h - 4f) * r / 48f
+      shader.setFloatUniform("shoulder", floatArrayOf(shoulder))
+      shader.setFloatUniform("flatDepth", floatArrayOf(r - shoulder - maxOf(26f, band)))
+      shader.setFloatUniform("halfSpan", floatArrayOf(span / 2f))
+      shader.setFloatUniform("compression", floatArrayOf(if (span > 0f) 1f - 2f / span else 0f))
+      shader.setFloatUniform("thumb", floatArrayOf(if (style == GlassStyle.Thumb) 1f else 0f))
+    }
   }
 }
 
-internal const val GlassShader = """
+private const val LensCommon = """
 uniform shader backdrop;
 uniform float2 resolution;
-uniform float cornerRadius;
-uniform float thumb;
-uniform float dp;
-uniform float sheet;
-uniform float panel;
-uniform float dark;
-uniform float stretch;
+uniform float2 extent;
+uniform float invDp2;
+uniform float r;
+uniform float invR;
+uniform float invBand;
+uniform float interiorBias;
+uniform float bend;
+uniform half light;
+uniform half gain;
+uniform half3 kTint;
 
-float square(float x) { return x * x; }
-float fourth(float x) { return square(square(x)); }
+half square(half x) { return x * x; }
+half fourth(half x) { return square(square(x)); }
+
+half3 composite(float2 samplePoint, half edge) {
+    float2 safe = clamp(samplePoint, float2(0.5), resolution - 0.5);
+    half3 c = backdrop.eval(safe).rgb;
+    return min(c * ((0.478 + 0.61 * edge) * gain) + ((0.016 + 0.55 * edge) * gain + kTint), half3(0.85) + kTint);
+}
+
+half3 interior(float2 fragCoord) {
+    half3 c = backdrop.eval(fragCoord + interiorBias).rgb;
+    return c * (0.6 * gain) + (0.126 * gain + kTint);
+}
+"""
+
+internal const val PanelShader = LensCommon + """
+uniform float band;
+uniform float sheet;
 
 half4 main(float2 fragCoord) {
-    float2 p = fragCoord * (2.0 / dp);
-    float2 extent = resolution * (2.0 / dp);
-    float r = max(0.001, cornerRadius * (2.0 / dp));
-    float h = extent.y;
-    if (stretch > 0.5 && extent.x > h + 2.0) {
-        float cap = h * 0.5;
-        float span = extent.x - h;
-        float offset = p.x - extent.x * 0.5;
-        float u = max(0.0, span * 0.5 - abs(offset));
-        float compressed = u / (1.0 + u * (1.0 - 2.0 / span));
-        p.x = cap + 1.0 + sign(offset) * (1.0 - compressed + max(0.0, abs(offset) - span * 0.5));
-        extent.x = h + 2.0;
+    float2 p = fragCoord * invDp2;
+    if (p.x >= band && p.x <= extent.x - band && p.y >= band && (sheet > 0.5 || p.y <= extent.y - band)) {
+        return half4(interior(fragCoord), 1.0);
     }
     float2 end = extent - r;
     if (sheet > 0.5) end.y = extent.y;
     float2 delta = p - clamp(p, float2(r), end);
-    float2 rg = float2(128.0);
-    float edge = 0.2;
-    float displacement;
-    float interior = 0.0;
-    if (panel > 0.5) {
-        displacement = min(2.5 * r, 132.0);
-        float band = min(r, 40.0);
-        float2 n = sign(delta);
-        float d = r - max(abs(delta.x), abs(delta.y));
-        if (delta.x != 0.0 && delta.y != 0.0) {
-            float2 a = abs(delta) / r;
-            float power = 2.639016;
-            float dist = pow(pow(a.x, power) + pow(a.y, power), 1.0 / power);
-            if (dist > 1.0 + 2.0 / r) return half4(0.0);
-            float2 grad = pow(a / dist, float2(power - 1.0));
-            float slope = length(grad);
-            n *= grad / slope;
-            d = r * (1.0 - dist) / slope;
-        }
-        if (d < band) {
-            float z = clamp(d / band, 0.0, 1.0);
-            float t = 1.0 - z;
-            rg -= 126.0 * n * t * t * t;
-            float light = 0.07 + 0.93 * fourth(dot(n, float2(0.16, 0.987)));
-            edge = (51.0 + 107.0 * light * exp(-square((d - 0.72) / 1.08))
-                + (12.0 + 38.0 * light) * exp(-7.0 * z)
-                - 5.0 * exp(-square((z - 0.29) / 0.25))) / 255.0;
-        }
-    } else {
-        displacement = min(0.95 * h, 2.44 * r);
-        float elongation = clamp((extent.x - h) / h, 0.0, 1.0);
-        float shoulder = elongation * max(0.0, 10.0 * r / h - 4.0) * r / 48.0;
-        float join = abs(min(p.x, extent.x - p.x) - r) / r;
-        float roll = shoulder * (1.0 - smoothstep(0.0, 0.56, join));
-        float dist = length(delta);
-        float d = max(0.0, r - dist - roll);
-        interior = smoothstep(4.0, 13.0, d);
-        float2 n = delta / max(1.0, dist);
-        float t = clamp(1.0 - d / min(0.32 * h, 0.82 * r), 0.0, 1.0);
-        rg -= 127.0 * n * fourth(t);
-        float glint = (0.4 * clamp(2.28 - d, 0.0, 1.65) + 0.29 * exp(-d / 4.2)) * fourth(n.y);
-        glint *= 1.0 - 0.16 * dark;
-        float graze = 0.04 * max(0.0, 1.0 - abs(d - 1.5)) * (1.0 - square(n.y));
-        float shade = elongation * max(0.0, 1.45 - d) * (1.0 - fourth(n.y));
-        edge = clamp(0.2 * (1.0 - shade) + 0.8 * (glint + graze) * min(1.0, d + 0.5), 0.0, 1.0);
+    half2 n = half2(sign(delta));
+    float d = r - max(abs(delta.x), abs(delta.y));
+    float2 a = abs(delta) * invR;
+    if (a.x > 0.0 && a.y > 0.0) {
+        const float power = 2.639016;
+        float2 ap = pow(a, float2(power));
+        float s = ap.x + ap.y;
+        float dist = pow(s, 1.0 / power);
+        if (dist > 1.0 + 2.0 * invR) return half4(0.0);
+        float2 grad = (ap / a) * (dist / s);
+        float invSlope = inversesqrt(dot(grad, grad));
+        n *= half2(grad * invSlope);
+        d = r * (1.0 - dist) * invSlope;
     }
-    float2 samplePoint = fragCoord + dp * displacement * (rg / 255.0 - 0.5);
+    if (d >= band) return half4(interior(fragCoord), 1.0);
+    float z = clamp(d * invBand, 0.0, 1.0);
+    float t = 1.0 - z;
+    float2 samplePoint = fragCoord + interiorBias - float2(n) * (bend * t * t * t);
+    half illumination = 0.07 + 0.93 * fourth(dot(n, half2(0.16, 0.987)));
+    half depth = half(d) * (1.0 + 0.35 * light);
+    half rim = 107.0 * illumination * exp(-square((depth - 0.72) / 1.08))
+        + (12.0 + 38.0 * illumination) * exp(-7.0 * half(z))
+        - 5.0 * exp(-square((half(z) - 0.29) * 4.0));
+    half edge = 0.2 + (1.0 - 0.42 * light) * rim / 255.0;
+    return half4(composite(samplePoint, edge), 1.0);
+}
+"""
+
+internal const val PillShader = LensCommon + """
+uniform float halfSpan;
+uniform float compression;
+uniform float shoulder;
+uniform float flatDepth;
+uniform half elongation;
+uniform half thumb;
+
+half3 lift(half3 rgb) {
+    if (light < 0.5) return rgb;
+    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));
+    return mix(rgb, half3(1.0), 0.76 * (1.0 - luma * luma * luma));
+}
+
+half4 main(float2 fragCoord) {
+    float2 p = fragCoord * invDp2;
+    if (halfSpan > 0.0) {
+        float offset = p.x - (extent.y * 0.5 + halfSpan);
+        float u = max(0.0, halfSpan - abs(offset));
+        float compressed = u / (1.0 + u * compression);
+        p.x = extent.x * 0.5 + sign(offset) * (1.0 - compressed + max(0.0, abs(offset) - halfSpan));
+    }
+    float2 delta = p - clamp(p, float2(r), extent - r);
+    if (delta.x == 0.0 && abs(delta.y) <= flatDepth) {
+        return half4(lift(interior(fragCoord)), 1.0);
+    }
+    float join = abs(min(p.x, extent.x - p.x) - r) * invR;
+    float roll = shoulder * (1.0 - smoothstep(0.0, 0.56, join));
+    float dist = length(delta);
+    float d = max(0.0, r - dist - roll);
+    half2 n = half2(delta / max(1.0, dist));
+    float t = max(0.0, 1.0 - d * invBand);
+    float2 samplePoint = fragCoord + interiorBias - float2(n) * (bend * t * t * t * t);
     if (thumb > 0.5) {
         float2 center = resolution * 0.5;
         float2 v = (fragCoord - center) / center;
         samplePoint = center + (fragCoord - center) * (0.58 + 0.24 * dot(v, v));
+        half3 rgb = composite(samplePoint, 0.2);
+        half specular = (0.67 - 0.12 * n.x - 0.07 * n.y + 0.2 * square(n.y)) * exp(-abs(half(d) - 1.05) * 0.78);
+        half highlight = max(0.0, -half(v.y)) * 0.18;
+        rgb = light > 0.5 ? mix(rgb, half3(0.87, 0.875, 0.89), 0.83) : mix(rgb, half3(1.0), 0.125);
+        return half4(mix(rgb, half3(1.0), min(1.0, specular + highlight)), 1.0);
     }
-    float2 safe = clamp(samplePoint, float2(0.5), resolution - 0.5);
-    float3 c = float3(backdrop.eval(safe).rgb);
-    float3 rgb = clamp(0.61 * c * edge + 0.478 * c + 0.55 * edge + 0.016, 0.0, 1.0);
-    if (dark < 0.5) rgb = min(rgb * 1.32, float3(1.0));
-    float3 tint = dark > 0.5 ? float3(37.0, 37.0, 39.0) / 255.0 : float3(1.0);
-    rgb = mix(rgb, tint, 0.15);
-    if (dark < 0.5 && panel < 0.5 && thumb < 0.5) {
-        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-        float veil = max(0.0, 0.86 - luma) / max(0.001, 1.0 - luma);
-        rgb = mix(rgb, float3(1.0), veil * interior);
+    half edge = 0.2;
+    if (d < 26.0) {
+        half depth = half(d) * (1.0 + 0.3 * light);
+        half ny4 = fourth(n.y);
+        half glint = (0.4 * clamp(2.28 - depth, 0.0, 1.65) + 0.29 * exp(-depth / 4.2)) * ny4;
+        glint *= 0.84 - 0.16 * light;
+        half graze = 0.04 * max(0.0, 1.0 - abs(depth - 1.5)) * (1.0 - square(n.y));
+        half shade = elongation * max(0.0, 1.45 - depth) * (1.0 - ny4);
+        edge = clamp(0.2 * (1.0 - shade) + 0.8 * (glint + graze) * min(1.0, depth + 0.5), 0.0, 1.0);
     }
-    return half4(half3(rgb), 1.0);
+    half3 rgb = lift(composite(samplePoint, edge));
+    if (light > 0.5 && d < 12.0) {
+        half inset = 1.0 - half(d) / 12.0;
+        rgb = mix(rgb, half3(0.161, 0.224, 0.369), 0.052 * square(inset));
+        rgb = mix(rgb, half3(1.0), max(0.0, edge - 0.2) * 1.45);
+    }
+    return half4(rgb, 1.0);
 }
 """

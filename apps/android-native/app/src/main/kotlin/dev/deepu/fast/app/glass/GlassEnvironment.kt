@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 enum class GlassTier {
   Off, Tier1Frosted, Tier2Blurred, Tier3Refractive;
 
+  val refractive get() = this == Tier3Refractive && Build.VERSION.SDK_INT >= 33
   val capturesBackdrop get() = this == Tier2Blurred || this == Tier3Refractive
 }
 
@@ -62,7 +63,7 @@ fun rememberGlassEnvironment(enabled: Boolean, reducedTransparency: Boolean = fa
   if (!enabled) return GlassEnvironment.Default
   if (reducedTransparency || Build.VERSION.SDK_INT < 31) return GlassEnvironment.Frosted
   val context = LocalContext.current
-  val environment = remember(context) { GlassEnvironment(resolveGlassTier(true, Build.VERSION.SDK_INT)) }
+  val environment = remember(context) { GlassEnvironment(GlassTier.Tier1Frosted) }
   LaunchedEffect(environment) {
     (context.applicationContext as? FastApp)?.firstFrame?.await()
     withContext(Dispatchers.IO) { context.observeGlassConditions(environment) }
@@ -89,7 +90,9 @@ private suspend fun Context.observeGlassConditions(environment: GlassEnvironment
           changes.trySend(Unit)
         }
       }
-      registerReceiver(receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+      val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+      if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      else registerReceiver(receiver, filter)
       cleanup.add { unregisterReceiver(receiver) }
       val listener = PowerManager.OnThermalStatusChangedListener { changes.trySend(Unit) }
       runCatching { power.addThermalStatusListener(mainExecutor, listener) }.onSuccess {
@@ -109,11 +112,16 @@ private suspend fun Context.observeGlassConditions(environment: GlassEnvironment
       val highContrast = (Build.VERSION.SDK_INT >= 34 && mode != null && mode.contrast >= 0.5f) ||
         Settings.Secure.getInt(contentResolver, contrastKey, 0) == 1
       val reduced = Settings.System.getInt(contentResolver, transparencyKey, 0) == 1
-      environment.tier = resolveGlassTier(
+      val tier = resolveGlassTier(
         true, Build.VERSION.SDK_INT, highContrast, reduced,
         powerSave = power?.isPowerSaveMode == true,
         thermalStatus = runCatching { power?.currentThermalStatus }.getOrNull() ?: PowerManager.THERMAL_STATUS_NONE,
       )
+      environment.tier = if (Build.VERSION.SDK_INT >= 33 && tier == GlassTier.Tier3Refractive) {
+        withContext(Dispatchers.Default) {
+          if (GlassLens.available) tier else GlassTier.Tier2Blurred
+        }
+      } else tier
     }
   } catch (_: SecurityException) {
     return

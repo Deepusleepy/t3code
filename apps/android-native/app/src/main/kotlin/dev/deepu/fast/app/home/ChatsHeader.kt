@@ -20,6 +20,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.glass.GlassBlurBand
+import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.search.HomeSearch
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
@@ -53,19 +55,23 @@ internal fun ChatsHeader(
             if (subtitle != null) Txt(subtitle, Fast.type.label, colors.foregroundMuted, maxLines = 1)
           }
           if (!inbox) {
-            var menu by remember(shown) { mutableStateOf(false) }
-            Box {
-              Control(Glyphs.Groups, "Groups and actions") { menu = true }
-              FastMenu(menu, { menu = false }) {
-                FastMenuItem("Group by project", prefs.options.foldersMode, prefs.loaded) { prefs.folders(!prefs.options.foldersMode); menu = false }
-                FastMenuItem("Archived threads") { menu = false; archive() }
-                FastMenuItem("Pair a host") { menu = false; pair() }
-                FastMenuItem("Command palette") { menu = false; commands() }
+            GlassBlurBand(GlassStyle.Control) { band ->
+              Row(band, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                var menu by remember(shown) { mutableStateOf(false) }
+                Box {
+                  Control(Glyphs.Groups, "Groups and actions") { menu = true }
+                  FastMenu(menu, { menu = false }) {
+                    FastMenuItem("Group by project", prefs.options.foldersMode, prefs.loaded) { prefs.folders(!prefs.options.foldersMode); menu = false }
+                    FastMenuItem("Archived threads") { menu = false; archive() }
+                    FastMenuItem("Pair a host") { menu = false; pair() }
+                    FastMenuItem("Command palette") { menu = false; commands() }
+                  }
+                }
+                Control(Glyphs.Link, "Pair a host", pair)
+                Control(Glyphs.Filters, "Filter chats") { search.filters = true }
+                Control(Glyphs.Search, "Search chats") { search.open = true }
               }
             }
-            Control(Glyphs.Link, "Pair a host", pair)
-            Control(Glyphs.Filters, "Filter chats") { search.filters = true }
-            Control(Glyphs.Search, "Search chats") { search.open = true }
           }
         }
       }

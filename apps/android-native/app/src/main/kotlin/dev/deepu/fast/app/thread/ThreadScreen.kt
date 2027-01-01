@@ -5,6 +5,7 @@ import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.prompt.PromptSuggestionSource
 import dev.deepu.fast.app.glass.Backdrop
+import dev.deepu.fast.app.glass.GlassBlurBand
 import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.GlassStyle
@@ -575,39 +576,41 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
       else -> listOfNotNull(header.project, header.forDisplay().branch).joinToString(" · ")
     }
   }
-  Row(
-    Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(top = appBarTop()).heightIn(min = 56.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    IconButton(Glyphs.ArrowLeft, "Back", onBack, Modifier.glassSurface(GlassStyle.Control, 50.dp))
-    Pressable(
-      onDetails,
-      Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).widthIn(min = 48.dp).heightIn(min = theme.size.touch).glassSurface(GlassStyle.Control, 50.dp),
-      label = "Open thread details for ${header.title}",
+  GlassBlurBand(GlassStyle.Control) { band ->
+    Row(
+      Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(top = appBarTop()).heightIn(min = 56.dp).then(band),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Column(Modifier.padding(horizontal = unit * 2), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(unit)) {
-          Txt(header.title, theme.type.bodyMedium, theme.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
-          Icon(Glyphs.ChevronDown, theme.colors.icon, theme.size.iconSmall)
-        }
-        if (!subtitle.isNullOrBlank()) {
-          val color = when {
-            !theme.colors.isDark && LocalGlass.current.tier.capturesBackdrop && statusLabel == null -> theme.colors.glassMuted
-            statusLabel == null || status == ThreadStatus.Offline || status == ThreadStatus.Paused -> theme.colors.foregroundMuted
-            status in CATCHING_UP -> theme.colors.primaryText
-            else -> theme.colors.dangerForeground
+      IconButton(Glyphs.ArrowLeft, "Back", onBack, Modifier.glassSurface(GlassStyle.Control, 50.dp))
+      Pressable(
+        onDetails,
+        Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).widthIn(min = 48.dp).heightIn(min = theme.size.touch).glassSurface(GlassStyle.Control, 50.dp),
+        label = "Open thread details for ${header.title}",
+      ) {
+        Column(Modifier.padding(horizontal = unit * 2), horizontalAlignment = Alignment.CenterHorizontally) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(unit)) {
+            Txt(header.title, theme.type.bodyMedium, theme.colors.headerForeground, Modifier.weight(1f, fill = false), maxLines = 1)
+            Icon(Glyphs.ChevronDown, theme.colors.icon, theme.size.iconSmall)
           }
-          if (header.workspace == ThreadWorkspace.WorktreeMissing && statusLabel == null) {
-            var expanded by remember { mutableStateOf(false) }
-            if (expanded) BackHandler { expanded = false }
-            Txt(if (expanded) Words.placeInFull(header.forDisplay(), null) else subtitle, theme.type.label, color,
-              Modifier.tap { expanded = !expanded }, maxLines = if (expanded) 5 else 1)
-          } else Txt(subtitle, theme.type.label, color, maxLines = 1)
+          if (!subtitle.isNullOrBlank()) {
+            val color = when {
+              !theme.colors.isDark && LocalGlass.current.tier.capturesBackdrop && statusLabel == null -> theme.colors.glassMuted
+              statusLabel == null || status == ThreadStatus.Offline || status == ThreadStatus.Paused -> theme.colors.foregroundMuted
+              status in CATCHING_UP -> theme.colors.primaryText
+              else -> theme.colors.dangerForeground
+            }
+            if (header.workspace == ThreadWorkspace.WorktreeMissing && statusLabel == null) {
+              var expanded by remember { mutableStateOf(false) }
+              if (expanded) BackHandler { expanded = false }
+              Txt(if (expanded) Words.placeInFull(header.forDisplay(), null) else subtitle, theme.type.label, color,
+                Modifier.tap { expanded = !expanded }, maxLines = if (expanded) 5 else 1)
+            } else Txt(subtitle, theme.type.label, color, maxLines = 1)
+          }
         }
       }
+      IconButton(Glyphs.Dots, "Thread actions", onActions, Modifier.glassSurface(GlassStyle.Control, 50.dp))
     }
-    IconButton(Glyphs.Dots, "Thread actions", onActions, Modifier.glassSurface(GlassStyle.Control, 50.dp))
   }
 }
 

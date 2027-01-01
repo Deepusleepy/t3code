@@ -47,7 +47,7 @@ internal fun EffortSlider(step: Int, last: Int, select: (Int) -> Unit, modifier:
     },
     contentAlignment = AbsoluteAlignment.CenterLeft,
   ) {
-    Backdrop(track, background = Color.Transparent) {
+    Backdrop(track) {
       Canvas(Modifier.fillMaxSize()) {
         val half = width.toPx() / 2
         val interval = (size.width - 2 * half) / last

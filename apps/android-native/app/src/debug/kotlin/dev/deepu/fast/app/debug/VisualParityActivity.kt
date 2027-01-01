@@ -11,7 +11,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +41,7 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.app.ui.NewThreadIcon
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.badgeSurface
 import dev.deepu.fast.app.ui.dockSelection
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -158,30 +158,36 @@ private fun ChatsHeader(jump: (Int) -> Unit) {
     Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically,
   ) {
     Txt("Chats", FastDesign.rootTitle, Fast.colors.foreground, Modifier.weight(1f), maxLines = 1)
-    RoundButton(Glyphs.Groups, "Groups") { jump(0) }
-    RoundButton(Glyphs.Filters, "Filter") { jump(7) }
-    RoundButton(Glyphs.Search, "Search") { jump(9) }
+    GlassBlurBand(GlassStyle.Control) { band ->
+      Row(band, Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically) {
+        RoundButton(Glyphs.Groups, "Groups") { jump(0) }
+        RoundButton(Glyphs.Filters, "Filter") { jump(7) }
+        RoundButton(Glyphs.Search, "Search") { jump(9) }
+      }
+    }
   }
 }
 
 @Composable
 private fun ThreadHeader(progress: Float, exit: () -> Unit, toggle: () -> Unit) {
-  BoxWithConstraints(Modifier.fillMaxWidth().height(G.threadHeader), contentAlignment = Alignment.Center) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = G.threadInset), Arrangement.SpaceBetween) {
-      RoundButton(Glyphs.ChevronLeft, "Back", onClick = exit)
-      RoundButton(Glyphs.Dots, "More", onClick = toggle)
-    }
-    Column(
-      Modifier.widthIn(max = (maxWidth - G.titleReserve).coerceAtLeast(1.dp)).height(G.threadTitleHeight)
-        .glassSurface(GlassStyle.Control, G.threadTitleHeight / 2, Fast.colors.control)
-        .fastClickable(Press.Row, onClick = toggle).padding(horizontal = G.threadTitlePadding),
-      Arrangement.spacedBy(1.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
-    ) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Txt("Gradient editor", FastDesign.threadTitle, Fast.colors.foreground, Modifier.weight(1f, false), maxLines = 1)
-        Icon(Glyphs.ChevronDown, Fast.colors.glassMuted, 15.dp, Modifier.graphicsLayer { scaleY = 1f - 2f * progress })
+  GlassBlurBand(GlassStyle.Control) { band ->
+    BoxWithConstraints(Modifier.fillMaxWidth().height(G.threadHeader).then(band), contentAlignment = Alignment.Center) {
+      Row(Modifier.fillMaxWidth().padding(horizontal = G.threadInset), Arrangement.SpaceBetween) {
+        RoundButton(Glyphs.ChevronLeft, "Back", onClick = exit)
+        RoundButton(Glyphs.Dots, "More", onClick = toggle)
       }
-      Txt("Working · 2m 14s", FastDesign.threadStatus, Fast.colors.glassMuted, maxLines = 1)
+      Column(
+        Modifier.widthIn(max = (maxWidth - G.titleReserve).coerceAtLeast(1.dp)).height(G.threadTitleHeight)
+          .glassSurface(GlassStyle.Control, G.threadTitleHeight / 2, Fast.colors.control)
+          .fastClickable(Press.Row, onClick = toggle).padding(horizontal = G.threadTitlePadding),
+        Arrangement.spacedBy(1.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+          Txt("Gradient editor", FastDesign.threadTitle, Fast.colors.foreground, Modifier.weight(1f, false), maxLines = 1)
+          Icon(Glyphs.ChevronDown, Fast.colors.glassMuted, 15.dp, Modifier.graphicsLayer { scaleY = 1f - 2f * progress })
+        }
+        Txt("Working · 2m 14s", FastDesign.threadStatus, Fast.colors.glassMuted, maxLines = 1)
+      }
     }
   }
 }
@@ -236,33 +242,35 @@ private fun Dock(narrow: Boolean, height: Dp, jump: (Int) -> Unit) {
   val tabs = remember {
     listOf(TabDestination.Chats, TabDestination.Pulls, TabDestination.Usage, TabDestination.Settings).map { it.navTab({}, {}) }
   }
-  Row(
-    Modifier.fillMaxWidth().padding(horizontal = if (narrow) G.narrowDockInset else G.rootInset),
-    Arrangement.spacedBy(if (narrow) G.narrowDockGap else G.dockGap), Alignment.CenterVertically,
-  ) {
-    Box {
-      RoundButton(Glyphs.Inbox, "Inbox, 9 waiting", height) { index = -1; jump(4) }
-      Box(Modifier.align(Alignment.TopEnd).offset((-4).dp, 4.dp).size(19.dp).background(Color(0xFFFF3B30), CircleShape), contentAlignment = Alignment.Center) {
-        Txt("9", Fast.type.section.copy(fontSize = 13.sp), Color.White)
+  GlassBlurBand(GlassStyle.Control) { band ->
+    Row(
+      Modifier.fillMaxWidth().padding(horizontal = if (narrow) G.narrowDockInset else G.rootInset).then(band),
+      Arrangement.spacedBy(if (narrow) G.narrowDockGap else G.dockGap), Alignment.CenterVertically,
+    ) {
+      Box {
+        RoundButton(Glyphs.Inbox, "Inbox, 9 waiting", height) { index = -1; jump(4) }
+        Box(Modifier.align(Alignment.TopEnd).offset((-4).dp, 4.dp).size(19.dp).badgeSurface(), contentAlignment = Alignment.Center) {
+          Txt("9", Fast.type.section.copy(fontSize = 13.sp), Color.White)
+        }
       }
-    }
-    Box(Modifier.weight(1f).height(height).glassSurface(GlassStyle.Control, height / 2, Fast.colors.control, stretch = true).padding(G.capsulePadding)) {
-      if (index >= 0) {
-        Spacer(Modifier.fillMaxHeight().fillMaxWidth(0.25f)
-          .graphicsLayer { translationX = position.value * size.width }.dockSelection(Fast.colors.choice))
-      }
-      Row(Modifier.fillMaxSize()) {
-        tabs.forEachIndexed { i, tab ->
-          Box(
-            Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = tab.label; selected = i == index }
-              .fastClickable(Press.Circle) { if (index == i) jump(0) else jump(i * 3); index = i },
-            contentAlignment = Alignment.Center,
-          ) {
-            Icon(if (i == index) tab.selectedGlyph else tab.glyph, if (i == index) Fast.colors.focus else Fast.colors.foreground, 25.dp)
+      Box(Modifier.weight(1f).height(height).glassSurface(GlassStyle.Control, height / 2, Fast.colors.control, stretch = true).padding(G.capsulePadding)) {
+        if (index >= 0) {
+          Spacer(Modifier.fillMaxHeight().fillMaxWidth(0.25f)
+            .graphicsLayer { translationX = position.value * size.width }.dockSelection(Fast.colors.choice))
+        }
+        Row(Modifier.fillMaxSize()) {
+          tabs.forEachIndexed { i, tab ->
+            Box(
+              Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = tab.label; selected = i == index }
+                .fastClickable(Press.Circle) { if (index == i) jump(0) else jump(i * 3); index = i },
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(if (i == index) tab.selectedGlyph else tab.glyph, if (i == index) Fast.colors.focus else Fast.colors.foreground, 25.dp)
+            }
           }
         }
       }
+      RoundButton("New thread", height, { jump(0) }) { NewThreadIcon(27.dp) }
     }
-    RoundButton("New thread", height, { jump(0) }) { NewThreadIcon(27.dp) }
   }
 }

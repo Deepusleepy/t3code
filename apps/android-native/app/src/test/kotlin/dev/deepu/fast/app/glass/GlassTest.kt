@@ -12,11 +12,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
@@ -83,59 +86,62 @@ class GlassTest {
   @OptIn(ExperimentalTestApi::class)
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(effectContext = motion)
 
+  private fun nativeShader(code: String) = RuntimeShader(
+    code.replace("backdrop.eval(safe)", "sample(backdrop, safe)")
+      .replace("backdrop.eval(fragCoord + interiorBias)", "sample(backdrop, fragCoord + interiorBias)"),
+  )
+
   @Test
   fun shaderCompilesWithAndroid12SkiaSamplerSyntax() {
-    assertTrue(GlassShader.contains("backdrop.eval(safe)"))
-    RuntimeShader(GlassShader.replace("backdrop.eval(safe)", "sample(backdrop, safe)"))
+    nativeShader(PillShader)
+    nativeShader(PanelShader)
   }
 
   @Test
   fun fullResolutionRimAndReadableGlassInterior() {
     val image = Bitmap.createBitmap(176, 88, Bitmap.Config.ARGB_8888)
-    val shader = RuntimeShader(GlassShader.replace("backdrop.eval(safe)", "sample(backdrop, safe)"))
-    shader.setFloatUniform("resolution", floatArrayOf(176f, 88f))
-    shader.setFloatUniform("cornerRadius", floatArrayOf(44f))
-    shader.setFloatUniform("thumb", floatArrayOf(0f))
-    shader.setFloatUniform("dp", floatArrayOf(2f))
-    shader.setFloatUniform("sheet", floatArrayOf(0f))
-    shader.setFloatUniform("stretch", floatArrayOf(0f))
-    val paint = Paint().apply { this.shader = shader }
+    val pill = nativeShader(PillShader)
+    val panel = nativeShader(PanelShader)
+    val paint = Paint()
     val source = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     val clamp = android.graphics.Shader.TileMode.CLAMP
     val canvas = object : Canvas(image) {
       override fun isHardwareAccelerated() = true
     }
-    fun render(color: Int) {
+    fun render(color: Int, style: GlassStyle, dark: Boolean, stretch: Boolean = false) {
+      val shader = if (style.panel) panel else pill
+      GlassLens.configure(shader, Size(176f, 88f), 44f, 2f, style, dark, false, stretch)
       source.eraseColor(color)
       shader.setInputShader("backdrop", android.graphics.BitmapShader(source, clamp, clamp))
+      paint.shader = shader
       canvas.drawPaint(paint)
     }
+    fun red(x: Int, y: Int) = android.graphics.Color.red(image.getPixel(x, y))
     for (dark in listOf(true, false)) {
-      shader.setFloatUniform("dark", floatArrayOf(if (dark) 1f else 0f))
-      for (panel in listOf(true, false)) {
-        shader.setFloatUniform("panel", floatArrayOf(if (panel) 1f else 0f))
+      for (style in listOf(GlassStyle.Panel, GlassStyle.Control)) {
         for (gray in listOf(0, 64, 255)) {
-          render(android.graphics.Color.rgb(gray, gray, gray))
-          fun red(x: Int, y: Int) = android.graphics.Color.red(image.getPixel(x, y))
+          render(android.graphics.Color.rgb(gray, gray, gray), style, dark)
           val expected = ((0.6f * gray + 0.126f * 255) * (if (dark) 1f else 1.32f)).coerceAtMost(255f)
           val tinted = expected * 0.85f + 0.15f * (if (dark) 37 else 255)
-          val interior = if (panel || dark) tinted else maxOf(tinted, 0.86f * 255)
-          assertEquals(interior, red(88, 44).toFloat(), 1.1f)
+          val center = red(88, 44).toFloat()
+          if (style.panel || dark) assertEquals(tinted, center, 1.1f)
+          else assertTrue("gray=$gray center=$center", center in when (gray) {
+            0 -> 205f..209f
+            64 -> 210f..214f
+            else -> 244f..249f
+          })
           if (gray == 0) {
-            assertTrue(red(88, 0) > red(88, 4) + 30)
+            assertTrue("top=${red(88, 0)} inset=${red(88, 4)}", red(88, 0) > red(88, 4) + 30)
             assertTrue(red(88, 0) > red(0, 44) + 30)
             assertEquals(red(88, 0), red(88, 87))
           }
         }
       }
     }
-    shader.setFloatUniform("dark", floatArrayOf(0f))
-    shader.setFloatUniform("panel", floatArrayOf(0f))
-    shader.setFloatUniform("stretch", floatArrayOf(1f))
     for (color in listOf(Color.Black, Color(0xFF141F4B), Color(0xFF6749AD), Color.Blue, Color.Red, Color.White)) {
-      render(color.toArgb())
+      render(color.toArgb(), GlassStyle.Control, false, stretch = true)
       val background = Color(image.getPixel(88, 44)).luminance() + 0.05f
-      assertTrue(background / (LightTheme.colors.glassMuted.luminance() + 0.05f) >= 5f)
+      assertTrue(background / (LightTheme.colors.glassMuted.luminance() + 0.05f) >= 5.5f)
       assertTrue(background / (ProviderIcons.claudeOnLightGlass.luminance() + 0.05f) >= 3f)
     }
   }
@@ -152,6 +158,8 @@ class GlassTest {
     }
     val styles = listOf(GlassStyle.Control, GlassStyle.Composer, GlassStyle.Panel, GlassStyle.TitlePanel)
     assertEquals(listOf(6f, 14f, 12f, 10f), styles.map { it.sigmaDp })
+    assertEquals(listOf(0.5f, 0.25f, 0.25f, 0.25f), styles.map { it.sampleScale })
+    assertEquals(0.5f, GlassStyle.Thumb.sampleScale)
     for (style in styles) {
       val sigma = style.sigmaDp * 2.75f
       assertEquals(sigma, radiusForSigma(sigma) * 0.57735f + 0.5f, 0.001f)
@@ -189,15 +197,13 @@ class GlassTest {
     assertEquals(Color.Blue.toArgb(), drawWindow().getPixel(64, 64))
   }
 
-  @Test
-  fun offAndFrostedSkipAllocationAndDowngradingReleasesTheBackdrop() {
+  private class LayerCounts {
     var created = 0
     var released = 0
-    var compositions = 0
-    val environment = GlassEnvironment(GlassTier.Off)
-    lateinit var backdrop: GlassBackdrop
-    var recorded: Boolean? = null
-    compose.setContent {
+    val active get() = created - released
+
+    @Composable
+    fun Provide(content: @Composable () -> Unit) {
       val real = LocalGraphicsContext.current
       val counting = remember(real) {
         object : GraphicsContext by real {
@@ -212,7 +218,19 @@ class GlassTest {
           }
         }
       }
-      CompositionLocalProvider(LocalGraphicsContext provides counting) {
+      CompositionLocalProvider(LocalGraphicsContext provides counting, content = content)
+    }
+  }
+
+  @Test
+  fun offAndFrostedSkipAllocationAndDowngradingReleasesTheBackdrop() {
+    val layers = LayerCounts()
+    var compositions = 0
+    val environment = GlassEnvironment(GlassTier.Off)
+    lateinit var backdrop: GlassBackdrop
+    var recorded: Boolean? = null
+    compose.setContent {
+      layers.Provide {
         GlassBackdropHost(environment, backdrop = {
           Box(Modifier.fillMaxSize().drawBehind {
             recorded = backdrop.recording
@@ -226,21 +244,62 @@ class GlassTest {
       }
     }
     assertEquals(android.graphics.Color.BLUE, drawWindow().getPixel(64, 64))
-    assertEquals(0, created)
+    assertEquals(0, layers.created)
     compose.runOnIdle { environment.tier = GlassTier.Tier1Frosted }
     drawWindow()
-    assertEquals(0, created)
+    assertEquals(0, layers.created)
     for (next in listOf(GlassTier.Tier2Blurred, GlassTier.Tier3Refractive)) {
       compose.runOnIdle { environment.tier = next }
       drawWindow()
-      assertEquals(1, created - released)
+      assertEquals(3, layers.active)
+      assertTrue(backdrop.layer != null)
       assertEquals(false, recorded)
       assertTrue(!backdrop.recording)
       compose.runOnIdle { environment.tier = GlassTier.Off }
       drawWindow()
-      assertEquals(created, released)
+      assertEquals(0, layers.active)
+      assertNull(backdrop.layer)
     }
     assertEquals(1, compositions)
+  }
+
+  @Test
+  fun bandSharesOneCropAcrossResizesAndKeepsOtherStylesIndependent() {
+    val layers = LayerCounts()
+    val environment = GlassEnvironment(GlassTier.Tier2Blurred)
+    val width = mutableStateOf(44.dp)
+    val show = mutableStateOf(true)
+    lateinit var band: BlurBand
+    compose.setContent {
+      layers.Provide {
+        GlassBackdropHost(environment, backdrop = { Box(Modifier.fillMaxSize().background(Color.Red)) }) {
+          if (show.value) GlassBlurBand(GlassStyle.Control) { modifier ->
+            Row(Modifier.padding(10.dp).then(modifier)) {
+              LocalBlurBand.current?.let { band = it }
+              repeat(3) { Box(Modifier.size(width.value, 44.dp).glassSurface(GlassStyle.Control, 22.dp)) }
+              Box(Modifier.size(width.value, 44.dp).glassSurface(GlassStyle.Composer, 22.dp))
+            }
+          }
+        }
+      }
+    }
+    drawWindow()
+    assertEquals(7, layers.active)
+    val initial = layers.created
+    val sample = band.layer
+    assertEquals(Offset(20f, 20f), band.origin)
+    assertEquals(212, sample.size.width)
+    compose.runOnIdle { width.value = 60.dp }
+    drawWindow()
+    assertEquals(initial, layers.created)
+    assertEquals(276, sample.size.width)
+    compose.runOnIdle { show.value = false }
+    drawWindow()
+    assertTrue(sample.isReleased)
+    assertEquals(1, layers.active)
+    compose.runOnIdle { environment.tier = GlassTier.Tier1Frosted }
+    drawWindow()
+    assertEquals(0, layers.active)
   }
 
   @Test
@@ -250,7 +309,7 @@ class GlassTest {
     lateinit var focus: FocusManager
     compose.setContent {
       focus = LocalFocusManager.current
-      GlassBackdropHost(enabled = false, backdrop = {
+      GlassBackdropHost(enabled = false, modifier = Modifier.background(Color.White), backdrop = {
         Box(Modifier.size(48.dp).onFocusChanged { behindFocused = it.hasFocus }.clickable {})
         FastSheet(true, { dismissals++ }) {
           Box(Modifier.size(60.dp).testTag("first").clickable {})
@@ -285,6 +344,7 @@ class GlassTest {
       FastThemeProvider {
         GlassBackdropHost(
           if (enabled) GlassEnvironment.Frosted else GlassEnvironment.Default,
+          modifier = Modifier.background(Color.White),
           backdrop = {
             Box(Modifier.fillMaxSize().testTag("behind").clickable { behind++ }) {
               Box(Modifier.size(48.dp)) {
@@ -328,7 +388,7 @@ class GlassTest {
       layout(p.width, p.height) { p.place(0, 0) }
     }
     compose.setContent {
-      GlassBackdropHost(environment, backdrop = {
+      GlassBackdropHost(environment, Modifier.background(Color.White), backdrop = {
         FastSheet(visible.value, { visible.value = false }, measure) {
           SideEffect { compositions++ }
           Box(Modifier.fillMaxWidth().height(220.dp).then(ProbeElement(probe)))
@@ -341,8 +401,13 @@ class GlassTest {
     compose.mainClock.advanceTimeBy(64)
     val opening = compose.runOnIdle { probe.origin.y }
     val counts = measurements to compositions
-    compose.mainClock.advanceTimeBy(64)
-    val halfway = compose.runOnIdle { probe.origin.y }
+    var halfway = opening
+    repeat(4) {
+      compose.mainClock.advanceTimeByFrame()
+      val y = compose.runOnIdle { probe.origin.y }
+      assertTrue("previous=$halfway current=$y", y < halfway)
+      halfway = y
+    }
     compose.mainClock.advanceTimeBy(160)
     val open = compose.runOnIdle { probe.origin.y }
     assertTrue("opening=$opening halfway=$halfway open=$open", opening > halfway && halfway > open)
@@ -366,7 +431,7 @@ class GlassTest {
     motion.scaleFactor = 0f
     val visible = mutableStateOf(false)
     compose.setContent {
-      GlassBackdropHost(GlassEnvironment.Frosted, backdrop = {
+      GlassBackdropHost(GlassEnvironment.Frosted, Modifier.background(Color.White), backdrop = {
         FastSheet(visible.value, { visible.value = false }) {
           Box(Modifier.fillMaxWidth().height(220.dp).testTag("panel"))
         }
@@ -387,7 +452,7 @@ class GlassTest {
   private fun showScrollableSheet(scroll: ScrollState) {
     val visible = mutableStateOf(true)
     compose.setContent {
-      GlassBackdropHost(GlassEnvironment.Frosted, backdrop = {
+      GlassBackdropHost(GlassEnvironment.Frosted, Modifier.background(Color.White), backdrop = {
         FastSheet(visible.value, {
           dismissals++
           visible.value = false

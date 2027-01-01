@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.ui
 
+import dev.deepu.fast.app.glass.GlassBlurBand
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.glass.glassSurface
@@ -72,11 +73,15 @@ private fun DockTab(tab: NavTab, active: Boolean, modifier: Modifier) {
     Icon(if (active) tab.selectedGlyph else tab.glyph, if (active) colors.foreground else colors.dockedUnselected, 24.dp)
     if (tab.badge > 0) Txt(
       if (tab.badge > 99) "99+" else tab.badge.toString(), Fast.type.microBadge, Color.White,
-      Modifier.offset(10.dp, (-10).dp).background(Color(0xFFFF3B30), CircleShape).padding(horizontal = 4.dp).clearAndSetSemantics {},
+      Modifier.offset(10.dp, (-10).dp).badgeSurface().padding(horizontal = 4.dp).clearAndSetSemantics {},
       maxLines = 1,
     )
   }
 }
+
+@Composable
+internal fun Modifier.badgeSurface() =
+  background(Color(0xFFFF3B30), CircleShape).border(1.5.dp, Fast.colors.screen, CircleShape)
 
 internal fun rememberBarShrink() = 4.dp
 
@@ -87,9 +92,9 @@ internal fun Modifier.dockSelection(fill: Color): Modifier {
   val rim = if (Fast.colors.isDark) {
     Brush.verticalGradient(0f to Color(0x73FFFFFF), 0.34f to Color.Transparent, 0.65f to Color.Transparent, 1f to Color(0x50FFFFFF))
   } else {
-    Brush.verticalGradient(0f to Color.White, 0.48f to Color(0x1A4765A0), 1f to Color.White)
+    Brush.verticalGradient(0f to Color(0xB3FFFFFF), 0.32f to Color.Transparent, 0.74f to Color.Transparent, 1f to Color(0x61FFFFFF))
   }
-  return pill.border(1.dp, rim, CircleShape)
+  return pill.border(if (Fast.colors.isDark) 1.dp else 0.5.dp, rim, CircleShape)
 }
 
 @Composable
@@ -149,14 +154,16 @@ internal fun FloatingDock(
     val compact = maxWidth < 32.dp + 48.dp * tabs.size + (DockHeight + 10.dp) * circles
     val circle = if (compact) 48.dp else DockHeight
     val gap = if (compact) 4.dp else 10.dp
-    Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 6.dp else 12.dp), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
-      if (inboxEnabled) {
-        val inbox = remember(badge) { NavTab("Inbox", Glyphs.Inbox, badge, FilledInbox) { currentSelect(RootTab.Inbox) } }
-        DockTab(inbox, tab == RootTab.Inbox, Modifier.size(circle).floatingControl())
+    GlassBlurBand(GlassStyle.Control) { band ->
+      Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 6.dp else 12.dp).then(band), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
+        if (inboxEnabled) {
+          val inbox = remember(badge) { NavTab("Inbox", Glyphs.Inbox, badge, FilledInbox) { currentSelect(RootTab.Inbox) } }
+          DockTab(inbox, tab == RootTab.Inbox, Modifier.size(circle).floatingControl())
+        }
+        val selected = destinations.indexOfFirst { it.id == tab.key }
+        BottomNav(tabs, selected, 4.dp, Modifier.weight(1f))
+        NewThreadButton(quickComposeEnabled, newThread, circle)
       }
-      val selected = destinations.indexOfFirst { it.id == tab.key }
-      BottomNav(tabs, selected, 4.dp, Modifier.weight(1f))
-      NewThreadButton(quickComposeEnabled, newThread, circle)
     }
     FastMenu(more, { more = false }) {
       for (destination in layout.moreDestinations) {
