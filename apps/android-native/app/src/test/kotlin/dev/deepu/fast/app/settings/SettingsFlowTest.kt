@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.theme.DevicePreferences
 import android.Manifest
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
@@ -30,7 +31,6 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -70,6 +70,8 @@ import dev.deepu.fast.core.runtime.ForgetResult
 import dev.deepu.fast.core.runtime.T3Core
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.coroutineScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -127,9 +129,9 @@ class SettingsFlowTest {
 
   @Test
   @Config(qualifiers = "w400dp-h1000dp")
-  fun coldSettingsOpenKeepsCompositionFreeAndEditsOnlyLoadedPreferences() {
+  fun coldSettingsOpenShowsDefaultsWhilePreferencesLoadOffMain() {
     app.pair()
-    AppearancePrefs(compose.activity).set(AppearanceState(mode = ThemeMode.Dark))
+    compose.activity.getSharedPreferences("appearance", 0).edit().putString("mode", "Dark").commit()
     NotificationPrefs(compose.activity).setMode(NotificationMode.All)
     val reads = ConcurrentLinkedQueue<String>()
     val release = CountDownLatch(1)
@@ -155,7 +157,7 @@ class SettingsFlowTest {
         }
       }
       compose.onNode(hasText("Settings")).assertIsDisplayed()
-      compose.onNode(hasText("Appearance")).assertHasNoClickAction()
+      compose.onNode(hasText("Appearance")).assertTextContains("System")
       compose.onNode(hasText("All")).assertDoesNotExist()
     } finally {
       release.countDown()
@@ -167,7 +169,7 @@ class SettingsFlowTest {
     row("Notifications").performClick()
     row("All").assertIsSelected()
     row("Off").performClick().assertIsSelected()
-    assertEquals(ThemeMode.Light, AppearancePrefs(compose.activity).state.value.mode)
+    assertEquals(ThemeMode.Light, DevicePreferences.get(context).appearance.state.value.mode)
     assertEquals(NotificationMode.Off, NotificationPrefs(compose.activity).mode.value)
     assertEquals(listOf("appearance", "notifications"), reads.sorted())
   }
@@ -202,7 +204,7 @@ class SettingsFlowTest {
     app.waitFor("T3 Code")
     assertEquals(
       AppearanceState(ThemeMode.Dark, ThemePalette.Iris, FontChoice.System, TextSize.Large),
-      AppearancePrefs(compose.activity).state.value,
+      DevicePreferences.get(compose.activity).appearance.state.value,
     )
   }
 
@@ -284,24 +286,23 @@ class SettingsFlowTest {
   }
 
   @Test
-  fun invalidAppearanceFieldsFallBackIndividually() {
+  fun invalidAppearanceFieldsFallBackIndividually() = runBlocking {
     val context = compose.activity
-    val prefs = AppearancePrefs(context)
+    val prefs = coroutineScope { AppearancePrefs(context, this) }
     assertEquals(AppearanceState(), prefs.state.value)
     val custom = AppearanceState(ThemeMode.Light, ThemePalette.Grove, FontChoice.System, TextSize.Compact)
-    prefs.set(custom)
-    assertEquals(custom, prefs.state.value)
-    assertEquals(custom, AppearancePrefs(context).state.value)
+    coroutineScope { AppearancePrefs(context, this).update { custom } }
+    assertEquals(custom, coroutineScope { AppearancePrefs(context, this) }.state.value)
     context.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
       .putInt("mode", 2).putString("palette", "removed").putBoolean("size", true).apply()
-    assertEquals(AppearanceState(font = FontChoice.System), AppearancePrefs(context).state.value)
+    assertEquals(AppearanceState(font = FontChoice.System), coroutineScope { AppearancePrefs(context, this) }.state.value)
   }
 
   @Test
   fun aNicknameSavedInSettingsNamesTheHostOnItsThreadRowsToo() {
     app.pair()
     app.show()
-    app.waitFor(FakeWorld.LABEL)
+    app.waitFor { app.shows(FakeWorld.LABEL, substring = true) }
     compose.onNode(hasContentDescription("Settings")).performClick()
     row("Computers").performClick()
     app.waitFor { app.shows("Connected", substring = true) }
@@ -314,7 +315,7 @@ class SettingsFlowTest {
     app.waitFor("Connect a computer")
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
-    app.waitFor { app.shows("Desk") && !app.shows(FakeWorld.LABEL) }
+    app.waitFor { app.shows("Desk", substring = true) && !app.shows(FakeWorld.LABEL, substring = true) }
   }
 
   @Test
@@ -416,7 +417,7 @@ class SettingsFlowTest {
     row("Liquid Glass").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
       .assertIsOn().performClick().assertIsOff()
     compose.onAllNodes(isToggleable()).assertCountEquals(1)
-    assertEquals(false, AppearancePrefs(compose.activity).state.value.liquidGlass)
+    assertEquals(false, DevicePreferences.get(compose.activity).appearance.state.value.liquidGlass)
     compose.onNodeWithContentDescription("Back").performClick()
     compose.onNode(hasSetTextAction()).assertTextContains("liquid glass")
   }

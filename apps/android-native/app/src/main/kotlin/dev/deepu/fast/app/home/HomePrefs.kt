@@ -21,6 +21,7 @@ internal suspend fun <T> observePreferences(
   read: (Map<String, *>) -> T,
   publish: (SharedPreferences, T) -> Unit,
 ) {
+  (context.applicationContext as? dev.deepu.fast.app.FastApp)?.firstFrame?.await()
   val changes = Channel<Unit>(Channel.CONFLATED)
   val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
     invalidate(key)
@@ -66,17 +67,11 @@ private fun Map<String, *>.keysFor(name: String): Set<String>? {
 private data class HomeSettings(
   val options: HomeOptions,
   val valid: Boolean,
-  val inboxEnabled: Boolean,
-  val quickComposeEnabled: Boolean,
 )
 
 internal class HomePrefs {
   private var store by mutableStateOf<SharedPreferences?>(null)
   val loaded get() = store != null
-  var inboxEnabled by mutableStateOf(true)
-    private set
-  var quickComposeEnabled by mutableStateOf(true)
-    private set
   var visibilityKnown by mutableStateOf(false)
     private set
   var visibilityVersion by mutableIntStateOf(0)
@@ -98,10 +93,8 @@ internal class HomePrefs {
       showAllFolderKeys = data.keysFor("expanded").orEmpty(),
       toggledGroupKeys = data.keysFor("groups").orEmpty(),
     )
-    HomeSettings(options, hidden != null, data["inboxEnabled"] != false, data["quickComposeEnabled"] != false)
-  }) { prefs, (next, valid, inbox, quick) ->
-    inboxEnabled = inbox
-    quickComposeEnabled = quick
+    HomeSettings(options, hidden != null)
+  }) { prefs, (next, valid) ->
     store = prefs
     options = next
     visibilityKnown = valid
@@ -109,14 +102,6 @@ internal class HomePrefs {
 
   fun displayOptions(hosts: List<EnvironmentModel>) =
     if (visibilityKnown) options else options.copy(disabledEnvironmentIds = disabled(hosts))
-
-  fun setInbox(enabled: Boolean) {
-    store?.edit()?.putBoolean("inboxEnabled", enabled)?.apply()
-  }
-
-  fun setQuickCompose(enabled: Boolean) {
-    store?.edit()?.putBoolean("quickComposeEnabled", enabled)?.apply()
-  }
 
   fun disabled(hosts: List<EnvironmentModel>) =
     if (visibilityKnown) options.disabledEnvironmentIds else hosts.mapTo(mutableSetOf()) { it.id.value }

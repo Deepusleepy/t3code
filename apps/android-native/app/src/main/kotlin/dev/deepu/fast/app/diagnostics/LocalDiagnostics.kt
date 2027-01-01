@@ -26,8 +26,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
+import dev.deepu.fast.app.theme.DevicePreferences
 
 internal class CrashCapture(
   private val save: (Throwable) -> Unit,
@@ -146,7 +145,7 @@ internal object LocalDiagnostics {
       if (awaitingFrame) firstFrameMs = elapsed()
       CoroutineScope(Dispatchers.IO).launch {
         val trace = runCatching { crash.read() }.getOrNull() ?: return@launch
-        val appearance = app.preferences.filterNotNull().first().appearance.state.value
+        val appearance = DevicePreferences.get(app).appearance.state.value
         val report = DiagnosticExport.summary(app.core) + trace
         withContext(Dispatchers.Main) {
           val activity = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull {

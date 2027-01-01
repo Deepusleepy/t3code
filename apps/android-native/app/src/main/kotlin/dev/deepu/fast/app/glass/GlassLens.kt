@@ -42,7 +42,7 @@ enum class GlassStyle(
 
   internal fun frost(dark: Boolean): Color {
     val base = if (dark) Color.Black else Color.White
-    return tint(dark).compositeOver(base.copy(alpha = if (panel) 0.71f else 0.85f))
+    return tint(dark).compositeOver(base.copy(alpha = if (panel) 0.73f else 0.86f))
   }
 
   private fun tint(dark: Boolean) = when {
@@ -54,7 +54,7 @@ enum class GlassStyle(
 }
 
 internal const val DarkGlassLimit = 0.215f
-internal const val LightGlassLimit = 0.11f
+internal const val LightGlassLimit = 0.095f
 
 internal fun GlassStyle.frostedMatrix(dark: Boolean): ColorMatrix {
   val saturation = saturation(dark)

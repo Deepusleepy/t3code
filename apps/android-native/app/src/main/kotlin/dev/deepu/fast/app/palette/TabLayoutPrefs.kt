@@ -35,8 +35,8 @@ internal class TabLayoutPrefs {
     if (layout != saved) save(storage)
   }
 
-  fun move(tab: TabDestination, up: Boolean) = update { it.move(tab, up) }
-  fun setVisible(tab: TabDestination, show: Boolean) = update { it.setVisible(tab, show) }
+  fun move(tab: TabDestination, up: Boolean, inboxEnabled: Boolean = true) = update { it.move(tab, up, inboxEnabled) }
+  fun setVisible(tab: TabDestination, show: Boolean, inboxEnabled: Boolean = true) = update { it.setVisible(tab, show, inboxEnabled) }
   fun reset() = update { TabLayout.Default }
 
   private fun update(edit: (TabLayout) -> TabLayout) {

@@ -36,7 +36,6 @@ internal fun ChatsHeader(
   search: HomeSearch,
   shown: Boolean,
   prefs: HomePrefs,
-  inboxInLayout: Boolean,
   archive: () -> Unit,
   pair: () -> Unit,
   commands: () -> Unit,
@@ -64,8 +63,6 @@ internal fun ChatsHeader(
                 FastMenuItem("Archived threads") { menu = false; archive() }
                 FastMenuItem("Pair a host") { menu = false; pair() }
                 FastMenuItem("Command palette") { menu = false; commands() }
-                FastMenuItem("Inbox", inboxInLayout && prefs.inboxEnabled, inboxInLayout && prefs.loaded) { prefs.setInbox(!prefs.inboxEnabled) }
-                FastMenuItem("Quick compose", prefs.quickComposeEnabled, prefs.loaded) { prefs.setQuickCompose(!prefs.quickComposeEnabled) }
               }
             }
             Control(Glyphs.Filters, "Filter chats") { search.filters = true }

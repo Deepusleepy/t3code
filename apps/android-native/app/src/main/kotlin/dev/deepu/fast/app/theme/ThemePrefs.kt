@@ -1,18 +1,11 @@
 package dev.deepu.fast.app.theme
 
+import dev.deepu.fast.app.settings.AppearancePrefs
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.labs.ExperimentalPrefs
-import dev.deepu.fast.app.labs.FastLabsPrefs
-import dev.deepu.fast.app.labs.LocalFastLabs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -67,22 +60,11 @@ internal open class DevicePrefs<T>(
 
 internal fun Map<String, *>.defaultOn(key: String) = !containsKey(key) || this[key] == true
 
-@Immutable
-internal data class ThemePreferences(val liquidGlassEnabled: Boolean = true)
-
-internal class ThemePrefs(context: Context, scope: CoroutineScope, firstFrame: Deferred<Unit>?) :
-  DevicePrefs<ThemePreferences>(
-    context, "appearance", ThemePreferences(), scope, firstFrame,
-    read = { ThemePreferences(it.defaultOn("liquidGlassEnabled")) },
-    write = { putBoolean("liquidGlassEnabled", it.liquidGlassEnabled) },
-  )
-
 internal class DevicePreferences private constructor(private val app: Context) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val firstFrame = (app as? FastApp)?.firstFrame
-  val labs = FastLabsPrefs(app, scope, firstFrame)
+  val appearance = AppearancePrefs(app, scope, firstFrame)
   val experiments by lazy { ExperimentalPrefs(app, scope, firstFrame) }
-  val theme = ThemePrefs(app, scope, firstFrame)
 
   companion object {
     @Volatile private var instance: DevicePreferences? = null
@@ -98,23 +80,3 @@ internal class DevicePreferences private constructor(private val app: Context) {
 }
 
 val LocalLiquidGlassEnabled = compositionLocalOf { true }
-
-@Composable
-internal fun DevicePreferencesProvider(content: @Composable () -> Unit) {
-  val prefs = DevicePreferences.get(LocalContext.current)
-  val labs by prefs.labs.state.collectAsStateWithLifecycle()
-  val appearance by prefs.theme.state.collectAsStateWithLifecycle()
-  CompositionLocalProvider(
-    LocalFastLabs provides labs,
-    LocalLiquidGlassEnabled provides appearance.liquidGlassEnabled,
-    content = content,
-  )
-}
-
-@Composable
-fun LiquidGlassRow() {
-  val prefs = DevicePreferences.get(LocalContext.current).theme
-  PreferenceSwitch("Liquid Glass", LocalLiquidGlassEnabled.current) { enabled ->
-    prefs.update { it.copy(liquidGlassEnabled = enabled) }
-  }
-}

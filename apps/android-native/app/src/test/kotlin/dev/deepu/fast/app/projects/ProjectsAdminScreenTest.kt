@@ -164,7 +164,7 @@ class ProjectsAdminScreenTest {
     capture("empty")
     click("Add project")
     sheet("Add folder").assertIsNotEnabled()
-    sheet("Browse folders").performScrollTo().assertIsDisplayed().performClick()
+    sheet("Browse folders").performScrollTo().assertIsDisplayed().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
     rig.waitFor { rig.shows("Garden") || rig.shows("Couldn’t open this folder", substring = true) }
     sheet("Garden").assertExists()
     click("Garden")

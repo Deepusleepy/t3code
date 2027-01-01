@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.details
 
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.glassSurface
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -16,7 +18,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.thread.chrome
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.details.forModel
@@ -84,7 +85,7 @@ internal fun ThreadDetailsPanel(
   Box(Modifier.fillMaxSize().background(theme.colors.scrim.copy(alpha = .14f)).modalBarrier(onDismiss)
     .padding(top = appBarTop() + 56.dp).navigationBarsPadding().padding(horizontal = 12.dp).padding(bottom = 12.dp),
     contentAlignment = Alignment.TopCenter) {
-    Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().chrome(RoundedCornerShape(30.dp), 10.dp)
+    Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().clip(RoundedCornerShape(30.dp)).glassSurface(GlassStyle.TitlePanel, 30.dp)
       .modalBarrier().padding(10.dp)) {
       Column(Modifier.weight(1f, fill = false).verticalScroll(scroll)) {
         Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {

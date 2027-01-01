@@ -97,6 +97,9 @@ internal fun rememberInboxBatch(): InboxBatch {
   return remember(scope) { InboxBatch(scope) }
 }
 
+internal fun PullRequestsState.inboxDetail(hosts: List<EnvironmentModel>) =
+  selected?.takeIf { detail -> hosts.any { it.id == detail.ref.environment } }
+
 @Composable
 internal fun InboxScreen(
   core: T3Core,
@@ -119,7 +122,8 @@ internal fun InboxScreen(
     fun matches(request: InboxRequest) = request.row.ref == selected.parent && selected.matches(request.signal)
     if (items.waiting.none(::matches) && items.asked.none(::matches)) SideEffect { selection = null }
   }
-  BackHandler(enabled = feed.selected == null) {
+  val detail = feed.inboxDetail(hosts)
+  BackHandler(enabled = detail == null) {
     if (selection == null && resultKey == null) back()
     else {
       selection = null
@@ -136,7 +140,6 @@ internal fun InboxScreen(
       .mapNotNull { row -> row.entry.inboxReason()?.let { row.entry to it } }
       .sortedByDescending { it.first.viewerReviewRequested }
   }
-  val detail = feed.selected
   if (detail != null) {
     Column(Modifier.tabContent().fillMaxSize().padding(top = top, bottom = bottom)) {
       PullsDetail(pulls, detail, hosts.find { it.id == detail.ref.environment }?.label, null) { env, id -> open(ThreadRef(env, id)) }

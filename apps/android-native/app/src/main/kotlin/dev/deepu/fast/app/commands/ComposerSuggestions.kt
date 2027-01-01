@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -93,19 +92,6 @@ internal fun ProjectPulls(core: T3Core, ref: ThreadRef): List<Suggestion> {
         Suggestion(Kind.Command, entry.ref.key.number.toString(), entry.title)
       }
     }.distinctBy { it.name }
-  }
-}
-
-@Composable
-fun PromptSuggestion(text: TextFieldState, suggestion: String) {
-  val empty by remember(text) { derivedStateOf { text.text.isEmpty() } }
-  if (empty && suggestion.isNotBlank()) {
-    GroupedCard(Modifier.padding(horizontal = 12.dp)) {
-      Txt(suggestion, Fast.type.footnote, Fast.colors.foregroundMuted,
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Use suggested prompt") {
-          if (text.text.isEmpty()) text.setTextAndPlaceCursorAtEnd(suggestion)
-        }.heightIn(min = Fast.size.touch).padding(12.dp), maxLines = 2)
-    }
   }
 }
 
@@ -211,9 +197,7 @@ internal fun Suggestions(
   clear: (() -> Unit)? = null,
   usage: (() -> Unit)? = null,
   pulls: @Composable () -> List<Suggestion> = { emptyList() },
-  prompt: String? = null,
 ) {
-  if (prompt != null) PromptSuggestion(text, prompt)
   val trigger = rememberTrigger(text) ?: return
   val actions = remember(side != null, clear != null, usage != null) {
     buildSet {

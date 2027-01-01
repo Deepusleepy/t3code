@@ -34,6 +34,8 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.*
@@ -96,6 +98,7 @@ class ThreadIntegrationTest {
     val restore = show(rig.core)
     button("Inbox")
     tap(title)
+    tap("Open thread")
     waitFor(hasTestTag(TEXT_BOX))
     field.performTextInput("Keep this")
     tap(title)
@@ -321,6 +324,32 @@ class ThreadIntegrationTest {
   }
 
   @Test
+  fun aDismissedPromptStaysHiddenAfterReopeningTheThread() {
+    val ref = rig.pair(title)
+    val config = rig.world.config()
+    val settings = (config.getValue("settings") as JsonObject) + ("promptSuggestionsEnabled" to Json.parseToJsonElement("true"))
+    rig.host.onStream("subscribeServerConfig") { rig.world.subscribeConfig(it, JsonObject(config + ("settings" to JsonObject(settings)))) }
+    val run = rig.core.shell(ref.environmentId)!!.value.state!!.threads[ref.threadId.value]!!.latestRunId!!.value
+    val offers = java.util.concurrent.atomic.AtomicInteger()
+    rig.host.onStream("orchestration.subscribePromptSuggestion") {
+      it.emit(Json.parseToJsonElement("""{"runId":"$run","text":"Review the patch"}"""))
+      offers.incrementAndGet()
+    }
+    rig.show()
+    tap(title)
+    button("Dismiss suggestion")
+    compose.onNodeWithText("Review the patch").assertDoesNotExist()
+    back()
+    tap(title)
+    waitFor(hasTestTag(TEXT_BOX))
+    rig.waitFor { offers.get() >= 2 }
+    compose.onNodeWithText("Review the patch").assertDoesNotExist()
+    field.performTextInput("/clear")
+    tap(hasText("/clear") and !hasSetTextAction())
+    waitFor(hasContentDescription("Open the whole page"))
+  }
+
+  @Test
   fun backDismissesEachThreadSheetWithoutLeavingTheDraft() {
     rig.pair(title)
     rig.show()
@@ -336,10 +365,8 @@ class ThreadIntegrationTest {
     field.assert(hasText("Keep this draft"))
     button("Thread actions")
     waitFor(hasContentDescription("Copy title"))
-    val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
-    compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
-    compose.waitForIdle()
-    assertFalse(dialog.isShowing)
+    back()
+    compose.onNodeWithContentDescription("Copy title").assertDoesNotExist()
     field.assert(hasText("Keep this draft"))
   }
 

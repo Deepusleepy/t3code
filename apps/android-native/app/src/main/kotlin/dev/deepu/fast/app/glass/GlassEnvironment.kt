@@ -65,6 +65,7 @@ fun rememberGlassEnvironment(enabled: Boolean): GlassEnvironment {
   val context = LocalContext.current
   val environment = remember(context) { GlassEnvironment(GlassTier.Tier1Frosted, opaque = true) }
   LaunchedEffect(environment) {
+    (context.applicationContext as? dev.deepu.fast.app.FastApp)?.firstFrame?.await()
     withContext(Dispatchers.IO) {
       context.observeGlassTier { tier, opaque ->
         environment.opaque = opaque
@@ -100,7 +101,12 @@ private suspend fun Context.observeGlassTier(update: (GlassTier, Boolean) -> Uni
       if (Build.VERSION.SDK_INT >= 33) registerReceiver(saver, filter, Context.RECEIVER_NOT_EXPORTED)
       else registerReceiver(saver, filter)
       cleanup.add { unregisterReceiver(saver) }
-      power.addThermalStatusListener(mainExecutor, thermal)
+      try {
+        power.addThermalStatusListener(mainExecutor, thermal)
+      } catch (_: RuntimeException) {
+        update(GlassTier.Tier1Frosted, true)
+        return
+      }
       cleanup.add { power.removeThermalStatusListener(thermal) }
       windows.addCrossWindowBlurEnabledListener(mainExecutor, blur)
       cleanup.add { windows.removeCrossWindowBlurEnabledListener(blur) }

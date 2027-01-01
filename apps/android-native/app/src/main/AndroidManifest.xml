@@ -17,7 +17,9 @@
     android:name=".FastApp"
     android:allowBackup="false"
     android:dataExtractionRules="@xml/data_extraction_rules"
-    android:label="Fast (unofficial)"
+    android:icon="@mipmap/ic_launcher"
+    android:roundIcon="@mipmap/ic_launcher_round"
+    android:label="${appName}"
     android:theme="@style/Theme.Fast"
     android:usesCleartextTraffic="true">
     <profileable

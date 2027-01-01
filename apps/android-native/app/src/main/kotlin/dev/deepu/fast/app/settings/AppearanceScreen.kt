@@ -22,7 +22,7 @@ import dev.deepu.fast.app.ui.GroupedCard
 import dev.deepu.fast.app.ui.GroupedRow
 
 @Composable
-internal fun AppearanceScreen(appearance: AppearanceState, onChange: (AppearanceState) -> Unit, onBack: () -> Unit) {
+internal fun AppearanceScreen(appearance: AppearanceState, onChange: ((AppearanceState) -> AppearanceState) -> Unit, onBack: () -> Unit) {
   val colors = Fast.colors
   val gutter = Fast.space.gutter
   val inset = Modifier.padding(horizontal = gutter)
@@ -32,12 +32,12 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
     else item(key = "preview", contentType = "preview") { AppearancePreview() }
     item(key = "theme", contentType = "theme") {
       SettingsCard(inset, header = "Color scheme") {
-        ChoiceRows(ThemeMode.entries, appearance.mode, label = { it.label }) { onChange(appearance.copy(mode = it)) }
+        ChoiceRows(ThemeMode.entries, appearance.mode, label = { it.label }) { value -> onChange { it.copy(mode = value) } }
       }
     }
     item(key = "glass", contentType = "glass") {
       GroupedCard(Modifier.padding(gutter)) {
-        SwitchRow("Liquid Glass", appearance.liquidGlass, subtitle = "Use translucent controls.") { onChange(appearance.copy(liquidGlass = it)) }
+        SwitchRow("Liquid Glass", appearance.liquidGlass, subtitle = "Use translucent controls.") { value -> onChange { it.copy(liquidGlass = value) } }
       }
     }
     item(key = "accent", contentType = "accent") {
@@ -52,19 +52,17 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: (Appearance
             val color = remember(base, palette, context, config) { base.withPalette(palette, context).primaryText }
             Dot(color, Fast.size.iconSmall)
           },
-        ) { onChange(appearance.copy(palette = it)) }
+        ) { value -> onChange { it.copy(palette = value) } }
       }
     }
     item(key = "font", contentType = "font") {
       SettingsCard(Modifier.padding(gutter), header = "Font") {
-        ChoiceRows(FontChoice.entries, appearance.font, label = { if (it == FontChoice.DMSans) "DM Sans" else "System Sans" }) {
-          onChange(appearance.copy(font = it))
-        }
+        ChoiceRows(FontChoice.entries, appearance.font, label = { if (it == FontChoice.DMSans) "DM Sans" else "System Sans" }) { value -> onChange { it.copy(font = value) } }
       }
     }
     item(key = "size", contentType = "size") {
       SettingsCard(inset, header = "Text size") {
-        ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) { onChange(appearance.copy(textSize = it)) }
+        ChoiceRows(TextSize.entries, appearance.textSize, label = { it.label }) { value -> onChange { it.copy(textSize = value) } }
       }
     }
   }

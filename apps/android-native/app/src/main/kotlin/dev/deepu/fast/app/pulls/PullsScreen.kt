@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.pulls
 
+import dev.deepu.fast.app.review.ReviewHeader
+import dev.deepu.fast.app.review.ReviewMenu
+import dev.deepu.fast.app.review.ReviewState
+import dev.deepu.fast.app.review.ReviewPeer
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -11,13 +15,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -39,7 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, modifier: Modifier, open: (ThreadRef) -> Unit) {
+internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, hub: ReviewState, open: (ThreadRef) -> Unit) {
   val store = rememberPullsStore(core)
   val links = computers.flatMap { computer ->
     key(computer.id) {
@@ -70,7 +71,7 @@ internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, modifier:
       CommentPage(page, next)
     }
   }
-  PullsScreen(store, computers, modifier, links, core::threadTitle, comments) { env, id -> open(ThreadRef(env, id)) }
+  PullsScreen(store, computers, links = links, threadTitle = core::threadTitle, comments = comments, hub = hub) { env, id -> open(ThreadRef(env, id)) }
 }
 
 internal class PullsModel : ViewModel() {
@@ -92,16 +93,22 @@ internal class PullsModel : ViewModel() {
 }
 
 @Composable
-fun rememberPullsStore(core: T3Core, diffTransport: PullRequestDiffTransport? = null): PullRequestsStore {
+fun rememberPullsStore(
+  core: T3Core,
+  diffTransport: PullRequestDiffTransport? = null,
+  storeKey: String? = null,
+): PullRequestsStore {
   val owner = LocalView.current.findViewTreeViewModelStoreOwner()
   if (owner == null) {
     val scope = rememberCoroutineScope()
-    val store = remember(core, diffTransport) { core.pullRequests(scope, diffTransport) }
+    val store = remember(core, diffTransport, storeKey) { core.pullRequests(scope, diffTransport) }
     DisposableEffect(store) { onDispose { store.close() } }
     return store
   }
-  return remember(owner, core, diffTransport) {
-    ViewModelProvider(owner)[PullsModel::class.java].store(core, diffTransport)
+  return remember(owner, core, diffTransport, storeKey) {
+    val models = ViewModelProvider(owner)
+    val model = if (storeKey == null) models[PullsModel::class.java] else models[storeKey, PullsModel::class.java]
+    model.store(core, diffTransport)
   }
 }
 
@@ -117,13 +124,14 @@ private fun PullRequestSource.reconcile(observations: Map<PullRequestKey, Observ
 }
 
 @Composable
-fun PullsScreen(
+internal fun PullsScreen(
   store: PullRequestsStore,
   computers: List<EnvironmentModel>,
   modifier: Modifier = Modifier,
   links: List<ThreadPullRequestLink> = emptyList(),
   threadTitle: (ThreadRef) -> String? = { null },
   comments: ThreadComments? = null,
+  hub: ReviewState = remember(store) { ReviewState(ReviewPeer.Pulls) },
   onOpenThread: (EnvironmentId, ThreadId) -> Unit,
 ) {
   LifecycleStartEffect(store) {
@@ -140,7 +148,7 @@ fun PullsScreen(
     val search = options.text
     val lookup = remember(search) { pullLookup(search) }
     var filtering by remember { mutableStateOf(false) }
-    val list = rememberLazyListState()
+    val list = hub.current.scroll
     val snapshots = remember(state.sources) { mutableStateMapOf<PullRequestKey, Observation>() }
     val view = state.selected
     Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
@@ -161,28 +169,7 @@ fun PullsScreen(
         store.search(options.copy(repository = value))
         list.requestScrollToItem(0)
       }
-      var choosing by remember { mutableStateOf(false) }
-      Box {
-        AppBar("Pull requests", labels[scope] ?: "All computers", null, onTitle = { choosing = true }) {
-          RepositoryScope(sources, repository, ::chooseRepository)
-          IconButton(Glyphs.Refresh, "Refresh pull requests", store::refresh)
-        }
-        FastMenu(choosing, { choosing = false }) {
-          fun choose(id: EnvironmentId?) {
-            store.search(options.copy(computer = id))
-            choosing = false
-            list.requestScrollToItem(0)
-          }
-          FastMenuItem("All computers", scope == null) { choose(null) }
-          computers.forEach { host ->
-            FastMenuItem(host.label, scope == host.id, leading = { ProjectChip(host.label) }) { choose(host.id) }
-          }
-        }
-      }
-      Search(search) {
-        store.search(options.copy(text = it.take(2048)))
-        list.requestScrollToItem(0)
-      }
+      ReviewHeader(hub, store::refresh, query = search, onQuery = { store.search(options.copy(text = it)) })
       repository?.let { name ->
         Row(
           Modifier.padding(horizontal = Fast.space.gutter).background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(start = 12.dp),
@@ -200,18 +187,39 @@ fun PullsScreen(
       }
       PillRow {
         Pill("Filters", options.filters != PullFilters(), compact = true) { filtering = true }
-        PullStatus.entries.forEach { option ->
-          Pill(option.label, option == filter, compact = true) {
-            store.search(options.copy(status = option))
+        ReviewMenu(filter.label) { close ->
+          PullStatus.entries.forEach { option ->
+            FastMenuItem(option.label, option == filter) {
+              store.search(options.copy(status = option))
+              list.requestScrollToItem(0)
+              close()
+            }
+          }
+        }
+        ReviewMenu(labels[scope] ?: "All computers") { close ->
+          fun choose(id: EnvironmentId?) {
+            store.search(options.copy(computer = id))
             list.requestScrollToItem(0)
+            close()
+          }
+          FastMenuItem("All computers", scope == null) { choose(null) }
+          computers.forEach { host -> FastMenuItem(host.label, scope == host.id) { choose(host.id) } }
+        }
+        RepositoryScope(sources, repository, ::chooseRepository)
+        ReviewMenu(hub.sort.name) { close ->
+          PullsSort.entries.forEach { sort ->
+            FastMenuItem(sort.name, sort == hub.sort) {
+              hub.current.update { hub.sort = sort }
+              close()
+            }
           }
         }
       }
       val observations = snapshots.toMap()
       val reconciled = remember(sources, observations) { sources.map { it.reconcile(observations) } }
-      val rows = remember(reconciled, filter, links, repository, scope, options.filters, lookup) {
+      val rows = remember(reconciled, filter, links, repository, scope, options.filters, lookup, hub.sort) {
         val scopedLinks = if (scope == null) links else links.filter { it.thread.environmentId == scope }
-        PullRequestAggregator.rows(reconciled, PullRequestFilter(if (lookup != null) PullsFilter.All else filter.state, repository = repository), scopedLinks, options.filters)
+        PullRequestAggregator.rows(reconciled, PullRequestFilter(if (lookup != null) PullsFilter.All else filter.state, repository = repository, sort = hub.sort), scopedLinks, options.filters)
           .filter { lookup != null || filter.exact == null || filter.exact == it.entry.state }
       }
       val matches = remember(rows, search) {
@@ -317,29 +325,6 @@ private fun RepositoryScope(sources: List<PullRequestSource>, selected: String?,
         FastMenuItem(name, selected == name, leading = { ProjectChip(name.substringAfterLast('/')) }) { pick(name) }
       }
     }
-  }
-}
-
-@Composable
-private fun Search(value: String, update: (String) -> Unit) {
-  val label = "Search pull requests"
-  Row(
-    Modifier.padding(horizontal = Fast.space.gutter, vertical = 8.dp).fillMaxWidth()
-      .background(Fast.colors.groupedCard, Fast.radius.fieldShape).heightIn(min = Fast.size.touch).padding(start = 12.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Icon(Glyphs.Search, Fast.colors.iconMuted, Fast.size.iconSmall)
-    BasicTextField(
-      value, update, Modifier.weight(1f).padding(12.dp).semantics { contentDescription = label },
-      textStyle = Fast.type.body.copy(color = Fast.colors.foreground), singleLine = true, cursorBrush = SolidColor(Fast.colors.primaryText),
-      decorationBox = { inner ->
-        Box {
-          if (value.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted, maxLines = 1)
-          inner()
-        }
-      },
-    )
-    if (value.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", { update("") })
   }
 }
 

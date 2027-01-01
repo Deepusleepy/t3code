@@ -1,9 +1,10 @@
 package dev.deepu.fast.app.ui
 
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.glassSurface
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -50,8 +51,7 @@ internal fun ReportScroll(core: T3Core, list: LazyListState) {
 
 @Composable
 internal fun Modifier.floatingControl() = shadow(4.dp, CircleShape)
-  .background(Fast.colors.dockedBarBg, CircleShape)
-  .border(Fast.size.hairline, Fast.colors.border, CircleShape)
+  .glassSurface(GlassStyle.Control, 50.dp, Fast.colors.dockedBarBg.copy(alpha = 1f))
   .clip(CircleShape)
 
 @Composable

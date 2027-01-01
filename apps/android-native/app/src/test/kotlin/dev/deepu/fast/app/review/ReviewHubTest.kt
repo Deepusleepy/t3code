@@ -4,10 +4,11 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.AppRig
-import dev.deepu.fast.app.pulls.Filter
+import dev.deepu.fast.core.pulls.PullsSort
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.HostStream
+import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.issues.IssueCategory
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.json.Json
@@ -40,7 +41,7 @@ class ReviewHubTest {
       }
     }
     state.issues = state.issues.copy(category = IssueCategory.Closed)
-    state.pullFilter = Filter.Merged
+    state.sort = PullsSort.Oldest
     state.kind = "Review"
     state.status = RunFilter.NeedsInput
     ReviewPeer.entries.forEachIndexed { index, peer ->
@@ -51,7 +52,7 @@ class ReviewHubTest {
       assertEquals(index + 1, state.current.scroll.firstVisibleItemIndex)
       assertEquals(index * 10, state.current.scroll.firstVisibleItemScrollOffset)
     }
-    assertEquals(Filter.Merged, state.pullFilter)
+    assertEquals(PullsSort.Oldest, state.sort)
     assertEquals(IssueCategory.Closed, state.issues.category)
     assertEquals("Review", state.kind)
     assertEquals(RunFilter.NeedsInput, state.status)
@@ -81,11 +82,50 @@ class ReviewHubTest {
     assertEquals(1, streams.count { it.open })
   }
 
+  @Test fun backFromLinkedThreadRestoresIssueAndFilteredListPosition() {
+    val thread = rig.pair("Fix scroll jump")
+    fun issue(number: Int) = """"tracker":"github","host":"github.com","scope":"garden/mobile","key":"$number",
+      "displayKey":"#$number","projectId":"p","projectTitle":"Mobile","title":"Regression $number",
+      "url":"https://github.com/garden/mobile/issues/$number","state":{"name":"Open","category":"open"},
+      "labels":[],"assignees":[],"commentCount":0"""
+    val rows = (1..20).joinToString(",") { "{${issue(it)}}" }
+    fun reply(json: String) = Reply.Success(Json.parseToJsonElement(json))
+    rig.host.onCall("issues.list") { reply("""{"entries":[$rows],"viewers":{},"nextCursors":{},"trackers":[],"errors":[]}""") }
+    rig.host.onCall("issues.detail") { reply("""{${issue(11)},"body":"Reproduction steps","comments":[]}""") }
+    rig.host.onCall("issues.linkedThreads") {
+      reply("""{"threads":[{"id":"${thread.threadId.value}","projectId":"p","title":"Investigate regression","settled":false}]}""")
+    }
+    rig.show()
+    rig.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("PRs").performClick()
+    compose.onNodeWithText("Pull requests").performClick()
+    compose.onNodeWithText("Issues").performClick()
+    rig.waitFor("Regression 1")
+    compose.onNodeWithContentDescription("Search issues").performClick()
+    compose.onNode(hasSetTextAction()).performTextInput("regression")
+    compose.onNodeWithContentDescription("Done searching").performClick()
+    compose.onNode(hasScrollToIndexAction()).performScrollToIndex(10)
+    val issue = compose.onNodeWithText("Regression 11")
+    val top = issue.getUnclippedBoundsInRoot().top
+    issue.performClick()
+    rig.waitFor("Reproduction steps")
+    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Investigate regression"))
+    compose.onNodeWithText("Investigate regression").performClick()
+    rig.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
+    compose.onNodeWithContentDescription("Back").performClick()
+    compose.onNodeWithContentDescription("Refresh issue").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Back").performClick()
+    compose.onNodeWithText("Issues").assertIsDisplayed()
+    compose.onNodeWithText("regression").assertIsDisplayed()
+    assertEquals(top, issue.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+  }
+
   @Test fun titleMenuAndSearchRoundTripThroughAllThreeRoots() {
     rig.pair()
-    compose.setContent {
-      FastThemeProvider { ReviewHub(rig.core, rig.core.environments.value) {} }
-    }
+    rig.show()
+    rig.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("PRs").performClick()
+    rig.waitFor("Pull requests")
     fun switch(from: String, to: String) {
       compose.onNodeWithContentDescription("Back").assertDoesNotExist()
       compose.onNodeWithText(from).performClick()

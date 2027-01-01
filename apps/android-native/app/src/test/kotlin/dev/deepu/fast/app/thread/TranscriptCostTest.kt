@@ -1,12 +1,13 @@
 package dev.deepu.fast.app.thread
 
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.glassSurface
 import android.view.View
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -68,7 +69,7 @@ class TranscriptCostTest {
     }.flatten()
 
   @Test
-  fun reusingChromeStillAllocatesOneSampleLayerPerNode() {
+  fun disabledGlassAllocatesNoSampleLayers() {
     val layers = mutableSetOf<GraphicsLayer>()
     compose.setContent {
       FastThemeProvider {
@@ -84,7 +85,7 @@ class TranscriptCostTest {
           ThreadChrome(top = {
             CompositionLocalProvider(LocalGraphicsContext provides counted) {
               Row {
-                val shared = Modifier.size(48.dp).chrome(CircleShape)
+                val shared = Modifier.size(48.dp).glassSurface(GlassStyle.Control, 50.dp)
                 Spacer(shared)
                 Spacer(shared)
               }
@@ -93,7 +94,7 @@ class TranscriptCostTest {
         }
       }
     }
-    compose.runOnIdle { assertEquals(2, layers.size) }
+    compose.runOnIdle { assertEquals(0, layers.size) }
   }
 
   @Test

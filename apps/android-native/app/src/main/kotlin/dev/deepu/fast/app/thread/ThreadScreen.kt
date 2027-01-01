@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.thread
 
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.prompt.PromptSuggestionSource
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.glassSurface
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -183,7 +187,7 @@ fun ThreadScreen(
   onPush: ((id: String) -> Route) -> Unit,
   onAnchorConsumed: () -> Unit = {},
   onClear: (() -> Unit)? = null,
-  promptSuggestion: String? = null,
+  promptSource: PromptSuggestionSource? = null,
   onSideChat: (ThreadRef, String) -> Unit = { ref, question -> core.addToDraft(ref, question); onOpenThread(ref) },
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
@@ -268,7 +272,7 @@ fun ThreadScreen(
             BottomPanels(
               model.requests, model.status, model.operations, model.queue, model.composer, stop, model.running, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
               modelName = model.header.model,
-              control = control, onUsage = usage, onClear = onClear, prompt = promptSuggestion,
+              control = control, onUsage = usage, onClear = onClear, promptSource = promptSource,
               onSide = onSide,
               onShowRunning = remember { { showsRunning = true } },
               attachments = facts?.abilities?.attachments == true,
@@ -289,13 +293,15 @@ fun ThreadScreen(
             core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
             topInset = top, bottomInset = bottom,
           )
+          if (location != null) LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
+        },
+        reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
+        overlays = { bottom ->
           Column(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom), horizontalAlignment = Alignment.CenterHorizontally) {
             if (location == null) ScrollToEndButton(transcript)
             ActionBar(core, Modifier.padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
           }
-          if (location != null) LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
         },
-        reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
       ) {
         fork?.let { ReplyFork(route.ref, it, live, { fork = null }, onOpenThread) }
         if (location == null) PresentedMark(handle, model, fronts)
@@ -364,7 +370,7 @@ fun ThreadScreen(
             onChanges = { workspace -> details = false; onPush { id -> Route.Changes(id, workspace) } },
             onTool = { details = false; menu = null; tool = it },
             onAgents = { showsRunning = true },
-            onHost = { onPush { Route.Host(it, env) } },
+            onHost = { details = false; menu = null; onPush { Route.Host(it, env) } },
             onModel = { control.open = true },
             onUsage = usage,
             onMenu = { details = false; menu = it },
@@ -533,10 +539,10 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    IconButton(Glyphs.ArrowLeft, "Back", onBack, Modifier.chrome(CircleShape))
+    IconButton(Glyphs.ArrowLeft, "Back", onBack, Modifier.glassSurface(GlassStyle.Control, 50.dp))
     Pressable(
       onDetails,
-      Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).widthIn(min = 48.dp).heightIn(min = theme.size.touch).chrome(CircleShape),
+      Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).widthIn(min = 48.dp).heightIn(min = theme.size.touch).glassSurface(GlassStyle.Control, 50.dp),
       label = "Open thread details for ${header.title}",
     ) {
       Column(Modifier.padding(horizontal = unit * 2), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -554,7 +560,7 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
         }
       }
     }
-    IconButton(Glyphs.Dots, "Thread actions", onActions, Modifier.chrome(CircleShape))
+    IconButton(Glyphs.Dots, "Thread actions", onActions, Modifier.glassSurface(GlassStyle.Control, 50.dp))
   }
 }
 
@@ -570,8 +576,7 @@ private fun ScrollToEndButton(handle: TranscriptHandle) {
           .padding(bottom = theme.space.panelGap)
           .size(theme.size.touch)
           .clip(CircleShape)
-          .background(theme.colors.floatingFill, CircleShape)
-          .border(theme.size.hairline, theme.colors.border, CircleShape),
+          .glassSurface(GlassStyle.Control, 50.dp),
     ) {
       Icon(Glyphs.ChevronDown, theme.colors.icon, theme.size.icon)
     }
@@ -596,7 +601,7 @@ private fun BottomPanels(
   control: LiveModelControl,
   onUsage: () -> Unit,
   onClear: (() -> Unit)?,
-  prompt: String?,
+  promptSource: PromptSuggestionSource?,
   onShowRunning: () -> Unit,
   onSide: (() -> Unit)?,
   attachments: Boolean,
@@ -655,7 +660,7 @@ private fun BottomPanels(
       val listsMax = if (hasCard && !split) maxPanel * theme.size.panelListsMaxShare else maxPanel
       val lists: @Composable () -> Unit = {
         if (hasLists) {
-          Column(Modifier.heightIn(max = listsMax).chrome(RoundedCornerShape(24.dp), 12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
+          Column(Modifier.heightIn(max = listsMax).clip(RoundedCornerShape(24.dp)).glassSurface(GlassStyle.Panel, 24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
             if (asking.isNotEmpty()) AskingChildren(asking, sharedMax, warm, onOpenThread)
             if (queued) {
               QueueView(
@@ -717,7 +722,7 @@ private fun BottomPanels(
           }
         } else if (inline != null) {
           key(inline.card.key) {
-            Column(Modifier.weight(1f, false).chrome(RoundedCornerShape(24.dp), 12.dp).padding(10.dp)) {
+            Column(Modifier.weight(1f, false).clip(RoundedCornerShape(24.dp)).glassSurface(GlassStyle.Panel, 24.dp).padding(10.dp)) {
               Txt(Words.approvalFrom(inline.child), Fast.type.labelMedium, Fast.colors.foregroundMuted)
               ApprovalBody(inline.card, inline.status, false, inline.requests::respond, inline.requests::retry, inline.requests::discard)
             }
@@ -761,12 +766,20 @@ private fun BottomPanels(
         }
       }
     }, { control.open = true }, onSide, clear = onClear, usage = onUsage,
-      pulls = { ProjectPulls(core, handle.ref) }, prompt = prompt)
+      pulls = { ProjectPulls(core, handle.ref) })
+    val suggestions = remember(promptSource, handle) { promptSource?.composer(scope, handle.ref.threadId) }
     Composer(
       text = field,
       claims = claims,
       composer = composer,
       offer = composer.offerFor(followUp),
+      suggestions = suggestions.takeIf { status == ThreadStatus.Current && card == null && stop == null && !queued },
+      draftEmpty = { field.text.isEmpty() && handle.images.value == HeldImages.NONE && handle.editing.value == null },
+      sendSuggestion = { text ->
+        val sent = handle.send(text, composer, offer = SendOffer.Send, keepsDraft = true)
+        if (sent != null) transcript.followNextAppend()
+        sent != null
+      },
       redirecting = redirecting,
       approvalKey = approval?.key,
       feedback = composer.offer == SendOffer.Redirect && approval?.takesFeedback == true,
@@ -799,7 +812,11 @@ private fun BottomPanels(
           }
         } else {
           transcript.followNextAppend()
-          handle.send(text, composer, images.images, offer)?.let { field.clearText() }
+          val suggested = suggestions?.suggestion?.value
+          handle.send(text, composer, images.images, offer)?.let {
+            if (suggested != null) suggestions.sentOverSuggestion(suggested.runId)
+            field.clearText()
+          }
         }
       },
       modelName = modelName,

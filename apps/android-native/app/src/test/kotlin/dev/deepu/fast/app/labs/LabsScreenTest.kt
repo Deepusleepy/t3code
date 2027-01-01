@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.labs
 
+import dev.deepu.fast.app.FastAppTheme
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -48,7 +49,7 @@ class LabsScreenTest {
     compose.setContent {
       FastThemeProvider(dark = true) {
         SideEffect { compositions++ }
-        LabsScreen(emptyList()) {}
+        FastAppTheme(systemDark = true) { LabsScreen(emptyList()) {} }
       }
     }
     compose.onNodeWithContentDescription("Back").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)

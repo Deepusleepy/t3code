@@ -18,8 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.deepu.fast.app.issues.rememberIssuesStore
-import dev.deepu.fast.app.pulls.Filter
-import dev.deepu.fast.app.pulls.rememberPullsStore
+import dev.deepu.fast.app.pulls.PullsTab
 import dev.deepu.fast.app.schedules.WorkflowList
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
@@ -54,9 +53,6 @@ internal class ReviewState(initial: ReviewPeer) {
   var peer by mutableStateOf(initial)
   private val lists = ReviewPeer.entries.associateWith { ReviewList() }
   val current get() = lists.getValue(peer)
-  var pullFilter by mutableStateOf(Filter.Open)
-  var authored by mutableStateOf(false)
-  var repository by mutableStateOf<String?>(null)
   var sort by mutableStateOf(PullsSort.Updated)
   var issues by mutableStateOf(IssueFilter())
   var status by mutableStateOf<RunFilter?>(null)
@@ -69,20 +65,17 @@ fun ReviewHub(
   computers: List<EnvironmentModel>,
   modifier: Modifier = Modifier,
   initial: ReviewPeer = ReviewPeer.Pulls,
+  shown: Boolean = true,
   openThread: (ThreadRef) -> Unit,
 ) {
   val state = remember(core, initial) { ReviewState(initial) }
   val scope = rememberCoroutineScope()
-  val pulls = rememberPullsStore(core)
   val issues = rememberIssuesStore(core)
+  if (!shown) return
   val workflows = remember(core) { core.workflowRuns(scope) }
-  if (state.peer == ReviewPeer.Pulls) LifecycleStartEffect(pulls) {
-    pulls.open()
-    onStopOrDispose { pulls.exit() }
-  }
   if (state.peer == ReviewPeer.Issues) LifecycleStartEffect(issues) {
     issues.open()
-    onStopOrDispose { issues.exit() }
+    onStopOrDispose { issues.pause() }
   }
   if (state.peer == ReviewPeer.Workflows) LifecycleStartEffect(workflows) {
     workflows.open()
@@ -90,7 +83,7 @@ fun ReviewHub(
   }
   Column(modifier.fillMaxSize().background(Fast.colors.screen).imePadding()) {
     when (state.peer) {
-      ReviewPeer.Pulls -> PullList(state, pulls, core, computers, openThread)
+      ReviewPeer.Pulls -> PullsTab(core, computers, state, openThread)
       ReviewPeer.Issues -> IssueList(state, issues, computers, openThread)
       ReviewPeer.Workflows -> WorkflowList(workflows, state)
     }
@@ -98,7 +91,9 @@ fun ReviewHub(
 }
 
 @Composable
-internal fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolean = true, back: (() -> Unit)? = null) {
+internal fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boolean = true, back: (() -> Unit)? = null,
+  query: String = state.current.query, onQuery: (String) -> Unit = { state.current.query = it },
+) {
   val peer = state.peer
   val list = state.current
   val label = "Search ${peer.title.lowercase()}"
@@ -108,18 +103,18 @@ internal fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boole
     if (list.searching) {
       val focus = remember { FocusRequester() }
       BackHandler { list.searching = false }
-      BasicTextField(list.query, { list.update { list.query = it.take(200) } },
+      BasicTextField(query, { list.update { onQuery(it.take(if (peer == ReviewPeer.Pulls) 2048 else 200)) } },
         Modifier.weight(1f).background(Fast.colors.groupedCard, CircleShape).padding(12.dp)
           .focusRequester(focus).semantics { contentDescription = label },
         singleLine = true, textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
         cursorBrush = SolidColor(Fast.colors.primaryText), decorationBox = { input ->
           Box {
-            if (list.query.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted, maxLines = 1)
+            if (query.isEmpty()) Txt(label, Fast.type.body, Fast.colors.foregroundMuted, maxLines = 1)
             input()
           }
         })
       LaunchedEffect(focus) { focus.requestFocus() }
-      if (list.query.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", { list.update { list.query = "" } })
+      if (query.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", { list.update { onQuery("") } })
       IconButton(Glyphs.Check, "Done searching", { list.searching = false })
     } else {
       if (back != null) IconButton(Glyphs.ArrowLeft, "Back", back)
@@ -146,10 +141,10 @@ internal fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boole
       IconButton(Glyphs.Search, label, { list.searching = true })
     }
   }
-  if (list.query.isNotBlank() && !list.searching) {
+  if (query.isNotBlank() && !list.searching) {
     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-      Txt(list.query, Fast.type.footnote, Fast.colors.foreground, Modifier.weight(1f), maxLines = 1)
-      IconButton(Glyphs.Close, "Clear search", { list.update { list.query = "" } })
+      Txt(query, Fast.type.footnote, Fast.colors.foreground, Modifier.weight(1f), maxLines = 1)
+      IconButton(Glyphs.Close, "Clear search", { list.update { onQuery("") } })
     }
   }
 }
@@ -158,7 +153,7 @@ internal fun ReviewHeader(state: ReviewState, refresh: () -> Unit, switch: Boole
 internal fun ReviewMenu(label: String, choices: @Composable ColumnScope.(() -> Unit) -> Unit) {
   var expanded by remember { mutableStateOf(false) }
   Box {
-    Pressable({ expanded = true }, Modifier.heightIn(min = 48.dp).clip(CircleShape)) {
+    Pressable({ expanded = true }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)) {
       Row(Modifier.background(Fast.colors.groupedCard, CircleShape).heightIn(min = 38.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground, maxLines = 1)

@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -21,6 +22,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.labs.FastLabsState
+import dev.deepu.fast.app.labs.LocalFastLabs
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.present.logicalProjectScopes
@@ -212,6 +215,24 @@ class PaletteSheetTest {
 
   private fun loadedPrefs() = TabLayoutPrefs().also {
     runBlocking { it.load(compose.activity.applicationContext) }
+  }
+
+  @Test fun disabledInboxFreesASlotAndReorderingSkipsIt() {
+    val prefs = loadedPrefs()
+    compose.setContent {
+      CompositionLocalProvider(LocalFastLabs provides FastLabsState(inboxEnabled = false)) {
+        FastThemeProvider { TabCustomizationSheet(true, prefs) {} }
+      }
+    }
+    compose.onNodeWithText("Inbox").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Move Pulls up").performClick()
+    assertEquals(TabDestination.Pulls, prefs.layout.visible.first())
+    assertTrue(TabDestination.Inbox in prefs.layout.visible)
+    compose.onNodeWithContentDescription("Show Issues in tab bar").assertIsEnabled().performClick()
+    compose.onNodeWithContentDescription("Show Schedules in tab bar").assertIsNotEnabled()
+    compose.onNodeWithText("Inbox").assertDoesNotExist()
+    assertEquals(listOf(TabDestination.Pulls, TabDestination.Chats, TabDestination.Usage, TabDestination.Settings, TabDestination.Issues),
+      loadedPrefs().layout.visible)
   }
 
   @Test fun moveHideOpenAndRestoreWithoutRepinningOnOpen() {

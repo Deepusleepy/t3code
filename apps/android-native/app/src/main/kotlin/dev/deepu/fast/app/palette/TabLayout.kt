@@ -15,15 +15,21 @@ internal data class TabLayout private constructor(val order: List<TabDestination
   val visible = order.filterNot { it in hidden }
   val moreDestinations = order.filter { it in hidden }
 
+  fun available(inboxEnabled: Boolean) =
+    if (inboxEnabled) this else TabLayout(order - TabDestination.Inbox, hidden - TabDestination.Inbox)
+
   fun canToggle(tab: TabDestination) =
     if (tab in hidden) visible.size < Capacity else !tab.required && visible.size > Minimum
 
-  fun setVisible(tab: TabDestination, show: Boolean): TabLayout {
-    if (show == (tab in visible) || !canToggle(tab)) return this
-    return TabLayout(order, if (show) hidden - tab else hidden + tab)
+  fun setVisible(tab: TabDestination, show: Boolean, inboxEnabled: Boolean = true): TabLayout {
+    val available = available(inboxEnabled)
+    if (tab !in available.order || show == (tab in visible) || !available.canToggle(tab)) return this
+    val next = if (show) hidden - tab else hidden + tab
+    return TabLayout(order, if (show && visible.size == Capacity) next + TabDestination.Inbox else next)
   }
 
-  fun move(tab: TabDestination, up: Boolean): TabLayout {
+  fun move(tab: TabDestination, up: Boolean, inboxEnabled: Boolean = true): TabLayout {
+    val visible = available(inboxEnabled).visible
     val index = visible.indexOf(tab)
     if (index < 0) return this
     val other = visible.getOrNull(if (up) index - 1 else index + 1) ?: return this

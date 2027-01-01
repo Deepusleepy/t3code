@@ -1,5 +1,14 @@
 package dev.deepu.fast.app
 
+import dev.deepu.fast.app.glass.GlassBackdropHost
+import dev.deepu.fast.app.labs.LabsHost
+import dev.deepu.fast.app.labs.LabsScreen
+import dev.deepu.fast.app.labs.LocalFastLabs
+import dev.deepu.fast.app.theme.DevicePreferences
+import dev.deepu.fast.app.theme.LocalLiquidGlassEnabled
+import dev.deepu.fast.core.projects.adminMachines
+import dev.deepu.fast.core.prompt.PromptSuggestionSource
+import dev.deepu.fast.core.prompt.promptSuggestions
 import dev.deepu.fast.app.palette.*
 import dev.deepu.fast.app.palette.PaletteEntry.Command
 import dev.deepu.fast.app.nav.AdminPage
@@ -97,7 +106,9 @@ import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
 import dev.deepu.fast.core.runtime.T3Core
 import java.util.UUID
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -106,7 +117,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
@@ -146,10 +156,15 @@ fun FastAppRoot(
 ) {
   val context = LocalContext.current.applicationContext
   val app = context as? FastApp
-  val prefs = if (app != null) app.preferences.collectAsState().value else produceState<AppPreferences?>(null, context) {
-    value = withContext(Dispatchers.IO) { AppPreferences(context) }
-  }.value
-  val appearance = prefs?.appearance?.state?.collectAsState()?.value
+  FastAppTheme(systemDark) {
+    val reset = if (app?.core === core) app::resetLocalData else core::reset
+    RootContent(core, pairings, shares, fronts, launches, automation, window, app, activeThread ?: app?.activeThread, reset)
+  }
+}
+
+@Composable
+internal fun FastAppTheme(systemDark: Boolean, content: @Composable () -> Unit) {
+  val appearance by DevicePreferences.get(LocalContext.current).appearance.state.collectAsState()
   FastThemeProvider(dark = systemDark, appearance = appearance) {
     val activityWindow = LocalActivity.current?.window
     if (activityWindow != null) {
@@ -163,9 +178,8 @@ fun FastAppRoot(
         controller.isAppearanceLightNavigationBars = light
       }
     }
-    Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-      val reset = if (app?.core === core) app::resetLocalData else core::reset
-      RootContent(core, pairings, shares, fronts, launches, automation, window, prefs, activeThread ?: app?.activeThread, reset)
+    CompositionLocalProvider(LocalFastLabs provides appearance.labs, LocalLiquidGlassEnabled provides appearance.liquidGlass) {
+      GlassBackdropHost(enabled = LocalLiquidGlassEnabled.current, modifier = Modifier.background(Fast.colors.screen), backdrop = { content() })
     }
   }
 }
@@ -179,7 +193,7 @@ private fun RootContent(
   launches: StateFlow<LaunchRequest>,
   automation: Boolean,
   window: ShareWindow,
-  preferences: AppPreferences?,
+  app: FastApp?,
   activeThread: MutableStateFlow<ThreadRef?>?,
   reset: suspend () -> Unit,
 ) {
@@ -193,6 +207,25 @@ private fun RootContent(
       StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { reset() } })
       return
     }
+  }
+  val labs = LocalFastLabs.current
+  val appearance = DevicePreferences.get(LocalContext.current).appearance
+  val sources = remember(core) { mutableMapOf<EnvironmentId, Pair<Job, PromptSuggestionSource>>() }
+  LaunchedEffect(core) {
+    core.environments.collect { hosts ->
+      sources.entries.removeAll { (id, entry) ->
+        val removed = hosts.none { it.id == id }
+        if (removed) entry.first.cancel()
+        removed
+      }
+    }
+  }
+  fun prompts(id: EnvironmentId): PromptSuggestionSource? {
+    if (core.environments.value.none { it.id == id }) return null
+    return sources.getOrPut(id) {
+      val job = Job(scope.coroutineContext.job)
+      job to core.promptSuggestions(scope + job, id)
+    }.second
   }
   val warm = remember(core) { WarmHandles(core) }
   val initial = remember { launches.value }
@@ -369,16 +402,16 @@ private fun RootContent(
   fun showTab(tab: RootTab) {
     while (stack.routes.size > 1) pop()
     val home = stack.top as? Route.Home ?: return
-    stack.change(home.copy(tab = tab))
+    stack.change(home.copy(tab = if (tab == RootTab.Inbox && !labs.inboxEnabled) RootTab.Chats else tab))
   }
   fun admin(page: AdminPage) = stack.push { Route.Admin(it, page) }
   fun command(action: Command) {
     when (action) {
-      Command.NewChat -> write(UUID.randomUUID().toString(), false)
+      Command.NewChat -> write(UUID.randomUUID().toString(), full = !labs.quickComposeEnabled)
       Command.CustomizeTabs -> editingTabs = true
       Command.Settings, Command.Appearance -> stack.push { Route.Settings(it, action == Command.Appearance) }
       Command.Connect -> stack.push { Route.Connect(it) }
-      Command.ToggleTheme -> preferences?.appearance?.let { it.set(it.state.value.copy(mode = if (dark) ThemeMode.Light else ThemeMode.Dark)) }
+      Command.ToggleTheme -> appearance.update { it.copy(mode = if (dark) ThemeMode.Light else ThemeMode.Dark) }
       Command.Chats, Command.Inbox, Command.Pulls, Command.Usage, Command.Issues, Command.Schedules -> showTab(RootTab.valueOf(action.name))
       Command.Workflows, Command.Access, Command.Mcp, Command.Providers, Command.Projects, Command.SourceControl -> admin(AdminPage.valueOf(action.name))
       Command.SwitchHost -> showTab(RootTab.Chats)
@@ -387,6 +420,9 @@ private fun RootContent(
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val currentHome = stack.top as? Route.Home
+  if (currentHome?.tab == RootTab.Inbox && !labs.inboxEnabled) {
+    LaunchedEffect(currentHome) { if (stack.top == currentHome) stack.change(currentHome.copy(tab = RootTab.Chats)) }
+  }
   if (currentHome != null && currentHome.tab != RootTab.Chats) {
     BackHandler { stack.change(currentHome.copy(tab = RootTab.Chats)) }
   }
@@ -463,6 +499,8 @@ private fun RootContent(
               onPush = stack::push,
               onOpenThread = openThread,
               onSideChat = ::openLink,
+              onClear = { command(Command.NewChat) },
+              promptSource = prompts(route.ref.environmentId),
             )
           is Route.Home, is Route.NewThread -> Unit
           is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
@@ -471,20 +509,24 @@ private fun RootContent(
           is Route.Connect -> ConnectDestination(core, pop)
           is Route.Terminal -> TerminalDestination(core, route, pop)
           is Route.Admin -> AdminDestination(core, route.page, pop)
+          is Route.Labs -> {
+            val machines by remember(core) { core.adminMachines() }.collectAsState(emptyList())
+            LabsScreen(machines.map { LabsHost(it, emptyMap()) }, pop)
+          }
           is Route.Settings ->
             SettingsScreen(
               core,
               onBack = pop,
               onOpenHost = { environment -> stack.push { id -> Route.Host(id, environment) } },
               onPair = { openPairing("") },
-              appearancePrefs = preferences?.appearance,
+              onLabs = { stack.push { Route.Labs(it) } },
               initialAppearance = route.appearance,
               onCustomize = { editingTabs = true },
               onAdmin = ::admin,
               onTab = ::showTab,
               layout = tabs.layout,
-              notificationPrefs = preferences?.notifications,
-              loadingPreferences = preferences == null,
+              notificationPrefs = app?.notifications?.collectAsState()?.value,
+              loadingPreferences = app != null,
               onReset = reset,
               onConnect = { stack.push { Route.Connect(it) } },
               onLicenses = { stack.push { id -> Route.Licenses(id) } },
@@ -496,6 +538,7 @@ private fun RootContent(
               onBack = pop,
               onPair = { address -> openPairing(address) },
               onForgotten = { if (stack.top == route) pop() },
+              promptSource = prompts(route.environment),
             )
           is Route.Licenses -> LicensesScreen(onBack = pop)
           is Route.Changes -> key(olderThreadConfirmed(core, route.workspace)) {

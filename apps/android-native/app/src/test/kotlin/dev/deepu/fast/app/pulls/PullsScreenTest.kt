@@ -72,7 +72,11 @@ class PullsScreenTest {
   }
 
   private fun click(text: String) = compose.onNodeWithText(text).performClick()
-  private fun filter(text: String) = compose.onNode(hasText(text) and isSelectable()).performScrollTo().performClick()
+  private fun statusMenu() = compose.onNode(hasText(store.state.value.search.status.label) and hasAnyAncestor(hasScrollAction()) and !hasAnyAncestor(hasScrollToIndexAction()))
+  private fun filter(text: String) {
+    if (text != "Filters") statusMenu().performClick()
+    compose.onNode(hasText(text) and isSelectable()).performScrollTo().performClick()
+  }
   private fun scroll(text: String) = compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
   private fun refresh() = compose.onNodeWithContentDescription("Refresh pull requests").performClick()
 
@@ -232,6 +236,7 @@ class PullsScreenTest {
     compose.onNodeWithText("Apply filters").performScrollTo().performClick()
     rig.waitFor("Improve search results")
     assertEquals("\"reviewing\"", rig.host.requestsFor(list).last().payload["involvement"].toString())
+    compose.onNodeWithContentDescription("Search pull requests").performClick()
     compose.onNodeWithContentDescription("Search pull requests").performTextInput("https://github.com/garden/mobile/pull/42")
     rig.waitFor("Open #42")
     click("Open #42")
@@ -248,7 +253,7 @@ class PullsScreenTest {
     compose.runOnIdle { visible = true }
     rig.waitFor("Ready for review")
     compose.onNodeWithContentDescription("Back").performClick()
-    compose.onNodeWithContentDescription("Search pull requests").assertTextContains("#12")
+    compose.onNode(hasText("#12") and !hasClickAction()).assertExists()
     compose.onNode(hasText("Filters") and isSelectable()).assertIsSelected()
   }
 
@@ -288,7 +293,7 @@ class PullsScreenTest {
     show(links = PullRequestCodec.threadLinks(other, """[{"host":"github.com","repository":"garden/mobile",
       "number":12,"source":"manual","url":"https://github.com/garden/mobile/pull/12"}]"""))
     rig.waitFor("Passing")
-    compose.onNode(hasText("All") and isSelectable()).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+    statusMenu().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
     compose.onNodeWithText("Draft").assertExists()
     compose.onNodeWithText("Pending").assertExists()
     compose.onNodeWithText("Review search").assertTextContains("Studio")
@@ -304,14 +309,16 @@ class PullsScreenTest {
     compose.onNodeWithText("Rejected").assertExists()
     compose.onNodeWithText("Released").assertDoesNotExist()
     filter("All")
+    compose.onNodeWithContentDescription("Search pull requests").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("#14")
     compose.onNodeWithText("Released").assertExists()
     compose.onNodeWithText("Design draft").assertDoesNotExist()
     compose.onNodeWithContentDescription("Clear search").performClick()
-    click("Pull requests")
+    compose.onNodeWithContentDescription("Done searching").performClick()
+    click("All computers")
     compose.onNode(hasText("Studio") and isSelectable()).performClick()
     compose.onNodeWithText("Improve search results").assertDoesNotExist()
-    click("Pull requests")
+    click("Studio")
     click("Laptop")
     compose.onNodeWithText("Review search").assertDoesNotExist()
     compose.onNodeWithText("Improve search results").assertExists()
@@ -375,6 +382,7 @@ class PullsScreenTest {
     compose.onNodeWithText("Improve search results").assertExists()
     compose.onNodeWithText("Search tools").assertDoesNotExist()
     compose.onNodeWithText("Search mirror").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Search pull requests").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("mirror")
     compose.onNodeWithText("No matches").assertExists()
     compose.onNodeWithContentDescription("Clear repository filter").performClick()

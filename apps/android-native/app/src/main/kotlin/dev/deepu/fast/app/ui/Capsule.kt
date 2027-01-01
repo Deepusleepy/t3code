@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.ui
 
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.glassSurface
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,7 +38,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.thread.chrome
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RunningKind
 import dev.deepu.fast.core.present.RunningWork
@@ -64,10 +65,9 @@ fun RunCapsule(stop: StopControl?, running: List<RunningWork>, waitsForUser: Boo
   if (stop == null && shown.isEmpty()) return
   val theme = Fast.theme
   val colors = theme.colors
-  val shape = CircleShape
   Row(
     modifier
-      .chrome(shape, 12.dp)
+      .glassSurface(GlassStyle.Panel, 50.dp)
       .heightIn(min = theme.size.touch),
     verticalAlignment = Alignment.CenterVertically,
   ) {

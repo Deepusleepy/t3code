@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.search
 
+import dev.deepu.fast.app.ui.floatingControl
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -153,7 +154,7 @@ fun ActiveFilters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeO
 
 @Composable
 private fun Pill(label: String, clear: () -> Unit) {
-  Pressable(clear, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape).background(Fast.colors.secondary), label = "Remove $label filter") {
+  Pressable(clear, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).floatingControl(), label = "Remove $label filter") {
     Row(Modifier.padding(horizontal = Fast.space.cardPad), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit)) {
       Txt(label, Fast.type.labelMedium, Fast.colors.secondaryForeground, maxLines = 1)
       Icon(Glyphs.Close, Fast.colors.icon, Fast.size.iconTiny)

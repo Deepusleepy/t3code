@@ -1,12 +1,21 @@
 package dev.deepu.fast.app.theme
 
+import dev.deepu.fast.app.FastAppTheme
+import dev.deepu.fast.app.glass.GlassEnvironment
+import dev.deepu.fast.app.glass.GlassTier
+import dev.deepu.fast.app.glass.LocalGlass
+import dev.deepu.fast.app.settings.AppearanceScreen
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.settings.AppearanceState
@@ -27,16 +36,22 @@ class AppearanceThemeTest {
   @Test
   fun appearanceControlsGlassWithoutChangingThePalette() {
     lateinit var theme: FastTheme
+    lateinit var glass: GlassEnvironment
+    val prefs = DevicePreferences.get(compose.activity).appearance
     compose.setContent {
-      FastThemeProvider(dark = true) {
+      FastAppTheme(systemDark = true) {
         theme = Fast.theme
-        LiquidGlassRow()
+        glass = LocalGlass.current
+        AppearanceScreen(prefs.state.collectAsState().value, prefs::update) {}
       }
     }
+    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Liquid Glass"))
     val row = compose.onNodeWithText("Liquid Glass")
     row.assertIsOn().performClick().assertIsOff()
     assertSame(DarkTheme, theme)
+    assertSame(GlassEnvironment.Default, glass)
     row.performClick().assertIsOn()
+    assertNotEquals(GlassTier.Off, glass.tier)
   }
 
   @Test

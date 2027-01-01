@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.home
 
+import dev.deepu.fast.app.theme.DevicePreferences
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyColumn
@@ -184,11 +185,12 @@ class HomeGroupingTest {
   }
 
   @Test
-  fun hiddenInboxAndEnabledIssuesKeepThreeDestinationsAndFixedSettings() {
+  fun hiddenInboxLeavesRoomForIssuesAndFixedSettings() {
     val layout = TabLayout.Default.setVisible(TabDestination.Inbox, false).setVisible(TabDestination.Issues, true)
     for (tab in RootTab.entries) {
       val dock = dockDestinations(layout, tab)
-      assertEquals(4, dock.size)
+      assertEquals(5, dock.size)
+      if (tab != RootTab.Schedules) assertTrue(TabDestination.Issues in dock)
       assertEquals(TabDestination.Settings, dock.last())
       assertTrue(TabDestination.Chats in dock)
       assertFalse(TabDestination.Inbox in dock)
@@ -240,21 +242,21 @@ class HomeGroupingTest {
     fun chats() = compose.onNodeWithContentDescription("Chats").fetchSemanticsNode().boundsInRoot
     app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().isNotEmpty() }
     val before = chats()
-    val prefs = compose.activity.getSharedPreferences("home", 0)
-    prefs.edit().putBoolean("inboxEnabled", false).apply()
+    val prefs = DevicePreferences.get(compose.activity).appearance
+    prefs.updateLabs { it.copy(inboxEnabled = false) }
     app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().isEmpty() && chats().width > before.width }
     compose.onNode(hasContentDescription("Inbox", substring = true)).assertDoesNotExist()
     assertTrue(chats().left < before.left)
-    prefs.edit().putBoolean("inboxEnabled", true).apply()
+    prefs.updateLabs { it.copy(inboxEnabled = true) }
     app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().size == 1 }
     assertEquals(before, chats())
     compose.onNode(inbox).performClick()
     app.waitFor("Waiting on you")
     compose.onNodeWithContentDescription("Chats").assertIsNotSelected()
-    compose.runOnUiThread { prefs.edit().putBoolean("inboxEnabled", false).apply() }
+    compose.runOnUiThread { prefs.updateLabs { it.copy(inboxEnabled = false) } }
     app.waitFor { compose.onAllNodes(inbox).fetchSemanticsNodes().isEmpty() }
-    compose.onNodeWithText("Waiting on you").assertIsDisplayed()
-    compose.onNodeWithContentDescription("Chats").assertIsNotSelected().performClick()
+    compose.onNodeWithText("Waiting on you").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Chats").assertIsSelected()
     app.waitFor("Needs you")
   }
 

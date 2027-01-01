@@ -3,7 +3,6 @@ package dev.deepu.fast.app
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
-import android.content.Context
 import dev.deepu.fast.app.cloud.ConnectController
 import dev.deepu.fast.app.cloud.connectController
 import dev.deepu.fast.app.images.ImagePrep
@@ -12,7 +11,8 @@ import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.notify.AttentionNotifier
 import dev.deepu.fast.app.notify.NotificationPrefs
 import dev.deepu.fast.app.pair.Pairings
-import dev.deepu.fast.app.settings.AppearancePrefs
+import dev.deepu.fast.app.diagnostics.LocalDiagnostics
+import dev.deepu.fast.app.theme.DevicePreferences
 import dev.deepu.fast.app.widget.WidgetSnapshotStore
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.runtime.MemoryPressure
@@ -29,14 +29,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class AppPreferences(context: Context) {
-  val appearance = AppearancePrefs(context)
-  val notifications = NotificationPrefs(context)
-}
-
 class FastApp : Application() {
   private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + reportFailure)
-  internal val preferences = MutableStateFlow<AppPreferences?>(null)
+  internal val notifications = MutableStateFlow<NotificationPrefs?>(null)
   internal val speech by lazy { dev.deepu.fast.app.speech.SpeechPrefs(this, io) }
   internal val activeThread = MutableStateFlow<ThreadRef?>(null)
   internal val transport by lazy { LazyTransport() }
@@ -90,7 +85,9 @@ class FastApp : Application() {
   internal val picturesInitialized get() = pictures.initialized
 
   override fun onCreate() {
+    LocalDiagnostics.install(this)
     super.onCreate()
+    DevicePreferences.get(this)
     val core = CoreFactory.create(this)
     this.core = core
     activities = StartedActivities { event ->
@@ -99,11 +96,11 @@ class FastApp : Application() {
     }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
     io.launch {
-      val prefs = AppPreferences(applicationContext)
-      preferences.value = prefs
       firstFrame.await()
+      val prefs = NotificationPrefs(applicationContext)
+      notifications.value = prefs
       WidgetSnapshotStore.observeIfPinned(this@FastApp)
-      AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.notifications.mode)
+      AttentionNotifier(this@FastApp).observe(core, activeThread, prefs.mode)
     }
     if (BuildConfig.DEFAULT_CLIENT == "real") {
       io.launch {

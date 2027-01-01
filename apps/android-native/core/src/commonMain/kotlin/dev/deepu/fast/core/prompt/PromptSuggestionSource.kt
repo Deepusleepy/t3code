@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RequestStatus
 import dev.deepu.fast.core.domain.Run
+import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.engine.EnvironmentEngine
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.StreamEnd
@@ -203,7 +204,8 @@ private fun EnvironmentEngine.promptActivity(session: SessionPort, thread: Threa
     val id = row.latestRunId ?: return@combine null
     val state = view.state?.takeIf { view.confirmedSession === identity }
     val pending = row.pendingRequest != null || state?.requests?.any { it.status == RequestStatus.Pending } == true
-    val latest = PromptRun(id, row.status, row.latestRunStartedAt, row.activeRunId != null || row.activityLive == true, pending)
+    val status = if (row.status == RunStatus.Idle) state?.runs?.get(id.value)?.status ?: row.status else row.status
+    val latest = PromptRun(id, status, row.latestRunStartedAt, row.activeRunId != null || row.activityLive == true, pending)
     PromptActivity(latest, state?.runs ?: RecordMap.empty())
   }.distinctUntilChanged())
 }

@@ -28,18 +28,17 @@ class ThemeTokensTest {
     val app = RuntimeEnvironment.getApplication()
     val frame = CompletableDeferred<Unit>()
     coroutineScope {
-      val prefs = ThemePrefs(app, this, frame)
-      assertTrue(prefs.state.value.liquidGlassEnabled)
-      prefs.update { it.copy(liquidGlassEnabled = false) }
+      val prefs = AppearancePrefs(app, this, frame)
+      assertTrue(prefs.state.value.liquidGlass)
+      prefs.update { it.copy(liquidGlass = false) }
       frame.complete(Unit)
     }
-    val appearance = AppearancePrefs(app)
-    appearance.set(appearance.state.value.copy(mode = ThemeMode.Dark))
-    assertFalse(coroutineScope { ThemePrefs(app, this, null) }.state.value.liquidGlassEnabled)
-    coroutineScope { ThemePrefs(app, this, null).update { it.copy(liquidGlassEnabled = true) } }
-    assertTrue(coroutineScope { ThemePrefs(app, this, null) }.state.value.liquidGlassEnabled)
-    assertEquals(ThemeMode.Dark, AppearancePrefs(app).state.value.mode)
-    assertFalse(app.getSharedPreferences("fastLabs", Context.MODE_PRIVATE).contains("liquidGlassEnabled"))
+    coroutineScope { AppearancePrefs(app, this).update { it.copy(mode = ThemeMode.Dark) } }
+    assertFalse(coroutineScope { AppearancePrefs(app, this, null) }.state.value.liquidGlass)
+    coroutineScope { AppearancePrefs(app, this, null).update { it.copy(liquidGlass = true) } }
+    assertTrue(coroutineScope { AppearancePrefs(app, this, null) }.state.value.liquidGlass)
+    assertEquals(ThemeMode.Dark, coroutineScope { AppearancePrefs(app, this) }.state.value.mode)
+    assertFalse(app.getSharedPreferences("fastLabs", Context.MODE_PRIVATE).contains("liquidGlass"))
   }
 
   @Test

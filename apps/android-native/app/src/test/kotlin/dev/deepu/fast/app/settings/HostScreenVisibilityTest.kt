@@ -29,6 +29,8 @@ class HostScreenVisibilityTest {
       app.waitFor(FakeWorld.LABEL)
       compose.onNodeWithText(FakeWorld.LABEL).performClick()
       compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Show on Home"))
+      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Suggest next prompt"))
+      compose.onNodeWithText("Suggest next prompt").assertIsNotEnabled()
       val switch = hasContentDescription("Show on Home") and isEnabled()
       app.waitFor { compose.onAllNodes(switch).fetchSemanticsNodes().isNotEmpty() }
       val toggle = compose.onNode(switch).performScrollTo().assertIsDisplayed()

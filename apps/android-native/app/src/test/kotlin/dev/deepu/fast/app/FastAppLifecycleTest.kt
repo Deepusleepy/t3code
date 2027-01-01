@@ -1,5 +1,7 @@
 package dev.deepu.fast.app
 
+import dev.deepu.fast.app.diagnostics.CrashCapture
+import dev.deepu.fast.app.diagnostics.LocalDiagnostics
 import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
@@ -59,6 +61,8 @@ class FastAppLifecycleTest {
   @Test
   @Config(application = FastApp::class)
   fun launchAndTextSharesNeverInitializePictures() {
+    assertEquals(true, Thread.getDefaultUncaughtExceptionHandler() is CrashCapture)
+    assertNull(LocalDiagnostics.preferencesMs)
     val fast = app as FastApp
     val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Shared")
     val screen = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
