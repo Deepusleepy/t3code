@@ -200,8 +200,8 @@ internal object LocalDiagnostics {
           val message = if (delete) "Couldn’t delete the crash report" else "Couldn’t save dismissal. This report may appear again."
           Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
         } else if (delete) onDeleted()
-        (view.parent as? ViewGroup)?.removeView(view)
       }
+      (view.parent as? ViewGroup)?.removeView(view)
     }
     view.setContent {
       FastThemeProvider(appearance = appearance) {

@@ -20,7 +20,7 @@ val benchBuild = providers.gradleProperty("benchBuild").orNull == "true"
 val composeMetrics = providers.gradleProperty("composeMetrics").isPresent
 val releaseBlocked = (defaultClient == "fake" || launchAutomation) && !benchBuild
 
-val verifyBeta5Acceptance = providers.gradleProperty("verifyBeta5Acceptance").getOrElse("false")
+val verifyBeta5Acceptance = providers.gradleProperty("verifyBeta5Acceptance").getOrElse("true")
 for (module in listOf(project, project(":core"))) {
   module.tasks.withType<Test>().configureEach {
     systemProperty("fast.verifyBeta5Acceptance", verifyBeta5Acceptance)

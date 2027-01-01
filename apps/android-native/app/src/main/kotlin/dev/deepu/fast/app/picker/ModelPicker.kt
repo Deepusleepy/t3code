@@ -11,6 +11,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -380,7 +381,9 @@ internal fun PickerBody(
         SubcomposeLayout { constraints ->
           val width = constraints.maxWidth
           val natural = Constraints.fixedWidth(width)
-          val group = if (canPin) subcompose("options", optionGroup).singleOrNull()?.measure(natural) else null
+          val group = if (canPin && term.isEmpty()) subcompose("options") {
+            Box(Modifier.verticalScroll(rememberScrollState())) { optionGroup() }
+          }.single().measure(natural.copy(maxHeight = constraints.maxHeight)) else null
           val optionHeight = group?.height ?: 0
           val pinned = canPin && optionHeight + G.pickerRowHeight.roundToPx() <= constraints.maxHeight
           val reserved = if (pinned) optionHeight else 0

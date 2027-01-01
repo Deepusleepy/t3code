@@ -101,38 +101,36 @@ private fun OptionMenu(
 ) {
   var open by remember { mutableStateOf(false) }
   val colors = Fast.colors
-  Box(Modifier.fillMaxWidth()) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).fastClickable(FastPressFeedback.Row, enabled) { open = true }
-      .padding(horizontal = 12.dp, vertical = 5.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-      Layout(modifier = Modifier.weight(1f), content = {
-        Txt(label, Fast.type.body.copy(fontSize = 16.sp), colors.foreground)
-        Txt(value, Fast.type.body.copy(fontSize = 15.sp), colors.glassMuted)
-      }) { children, constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val name = children[0].measure(loose)
-        val choice = children[1].measure(loose)
-        val stacked = name.width + choice.width + 8.dp.roundToPx() > constraints.maxWidth
-        val height = if (stacked) name.height + choice.height else maxOf(name.height, choice.height)
-        layout(constraints.maxWidth, height) {
-          name.placeRelative(0, if (stacked) 0 else (height - name.height) / 2)
-          choice.placeRelative(if (stacked) 0 else constraints.maxWidth - choice.width,
-            if (stacked) name.height else (height - choice.height) / 2)
-        }
+  Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).fastClickable(FastPressFeedback.Row, enabled) { open = true }
+    .padding(horizontal = 12.dp, vertical = 5.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+    Layout(modifier = Modifier.weight(1f), content = {
+      Txt(label, Fast.type.body.copy(fontSize = 16.sp), colors.foreground)
+      Txt(value, Fast.type.body.copy(fontSize = 15.sp), colors.glassMuted)
+    }) { children, constraints ->
+      val loose = constraints.copy(minWidth = 0, minHeight = 0)
+      val name = children[0].measure(loose)
+      val choice = children[1].measure(loose)
+      val stacked = name.width + choice.width + 8.dp.roundToPx() > constraints.maxWidth
+      val height = if (stacked) name.height + choice.height else maxOf(name.height, choice.height)
+      layout(constraints.maxWidth, height) {
+        name.placeRelative(0, if (stacked) 0 else (height - name.height) / 2)
+        choice.placeRelative(if (stacked) 0 else constraints.maxWidth - choice.width,
+          if (stacked) name.height else (height - choice.height) / 2)
       }
-      Icon(Chevrons, colors.glassMuted, 12.dp)
     }
-    FastMenu(open && enabled, { open = false }, fixedWidth = 276.dp) {
-      fun select(index: Int) {
-        open = false
-        if (index != selected) choose(index)
-      }
-      if (effort != null) EffortControl(effort, options, enabled) { value ->
-        val index = effort.options.indexOfFirst { it.id == (value as OptionValue.Text).text }
-        if (index >= 0) select(index)
-      }
-      labels.forEachIndexed { index, text ->
-        FastMenuItem(text, selected = selected == index) { select(index) }
-      }
+    Icon(Chevrons, colors.glassMuted, 12.dp)
+  }
+  FastMenu(open && enabled, { open = false }, fixedWidth = 276.dp) {
+    fun select(index: Int) {
+      open = false
+      if (index != selected) choose(index)
+    }
+    if (effort != null) EffortControl(effort, options, enabled) { value ->
+      val index = effort.options.indexOfFirst { it.id == (value as OptionValue.Text).text }
+      if (index >= 0) select(index)
+    }
+    labels.forEachIndexed { index, text ->
+      FastMenuItem(text, selected = selected == index) { select(index) }
     }
   }
 }

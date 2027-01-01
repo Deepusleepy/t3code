@@ -126,14 +126,15 @@ class ThemeTokensTest {
   }
 
   @Test
-  fun pressInkIsNeutralAndInvertsOnlyForStrongButtons() {
+  fun pressInkIsNeutralAndSelectionDoesNotAddAnOverlay() {
     for (dark in listOf(true, false)) {
       val ink = if (dark) Color.White else Color.Black
-      val inverse = if (dark) Color.Black else Color.White
-      assertEquals(ink.copy(alpha = if (dark) 0.098f else 0.073f), FastPress.Row.overlay(dark))
-      assertEquals(FastPress.Row.overlay(dark), FastPress.Split.overlay(dark))
-      assertEquals(ink.copy(alpha = if (dark) 0.14f else 0.09f), FastPress.Circle.overlay(dark))
-      assertEquals(inverse.copy(alpha = 0.19f), FastPress.Strong.overlay(dark))
+      assertEquals(ink.copy(alpha = if (dark) 0.05f else 0.04f), FastPress.Row.overlay(dark))
+      assertEquals(ink.copy(alpha = 0.08f), FastPress.Split.overlay(dark))
+      assertEquals(Color.Black.copy(alpha = 0.08f), FastPress.Strong.overlay(dark))
+      assertEquals(Color.Transparent, FastPress.Circle.overlay(dark))
+      assertEquals(Color.Transparent, FastPress.Outline.overlay(dark))
+      assertEquals(Color.Transparent, FastPress.Selection.overlay(dark))
     }
   }
 }

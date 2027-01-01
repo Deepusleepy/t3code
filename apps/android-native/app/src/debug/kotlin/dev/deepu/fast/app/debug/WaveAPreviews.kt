@@ -32,17 +32,15 @@ fun WaveAPreview(state: String, dark: Boolean, glass: Boolean) {
     val canvas = Fast.colors.screen
     val top = appBarTop() + 60.dp
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp
-    val search = remember(state) { HomeSearch().apply { open = state == "search_ime" } }
+    val search = remember(state) { HomeSearch().apply { open = state == "search_ime" || state == "b5_chats_search" } }
     CompositionLocalProvider(LocalChatStyles provides remember(type) { ChatStyles(type) }) {
       ProvideTicker(60000, running = false) {
         GlassBackdropHost(rememberGlassEnvironment(glass), Modifier.fillMaxSize().background(canvas),
-          backdropModifier = { Modifier.rootEdges(canvas, top, bottom + 70.dp, bottom + 42.dp) },
           backdrop = {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = if (state == "04_chats_shelves") top - 12.dp else top, bottom = bottom + 70.dp)) {
               if (inbox) SampleInbox() else SampleChats(state == "04_chats_shelves")
             }
           }) {
-          HeaderGuard(canvas, top, thread = false)
           ChatsHeader(inbox, null, search, true, {})
           if (!search.open) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)) {
             FloatingDock(TabLayout.Default, if (inbox) RootTab.Inbox else RootTab.Chats, true, 9, true, {}, {}, {}, {})
@@ -92,7 +90,7 @@ private fun SampleChats(shelves: Boolean) {
   if (shelves) {
     chat("Release notes generator", "docs", false, true, 6, RowStatus.Working)
     GroupHeading("Billing", null, 2, true, true, {}) {}
-    chat("Invoice PDF rendering", "billing-api", false, false, 21, compact = true)
+    chat("Invoice PDF rendering", "billing-api", true, false, 21, compact = true)
     chat("Stripe webhook retries", "billing-api", false, true, 32, compact = true)
     SectionHeading("Recent", 4)
     chat("Usage chart redesign", "web-dashboard", true, false, 121, unread = true)
@@ -107,14 +105,14 @@ private fun SampleChats(shelves: Boolean) {
     chat("Resume interrupted uploads", "mobile-app", true, false, 8, RowStatus.Approval)
     chat("Billing API main", "billing-api", false, true, 297, RowStatus.Working)
     GroupHeading("Android launch", "rocket", 3, true, true, {}) {}
-    chat("Performance-first app rebuild", "perf-app", false, false, 6, RowStatus.Input)
+    chat("Performance-first app rebuild", "perf-app", true, false, 6, RowStatus.Input)
     chat("Offline sync for the mobile app", "mobile-app", false, false, 20, unread = true)
     chat("Play Store release build", "mobile-app", false, true, 5, RowStatus.Working)
     SectionHeading("Working", 2)
     chat("Ingest pipeline", "ingest", true, false, 9, RowStatus.Working)
     chat("Release notes generator", "docs", false, true, 6, RowStatus.Working)
     GroupHeading("Billing", null, 2, true, true, {}) {}
-    chat("Invoice PDF rendering", "billing-api", false, false, 21, compact = true)
+    chat("Invoice PDF rendering", "billing-api", true, false, 21, compact = true)
     chat("Stripe webhook retries", "billing-api", false, true, 32, compact = true)
   }
 }

@@ -129,11 +129,10 @@ private class PressNode(private val source: InteractionSource, private val targe
             down = event.pressPosition
             animation?.cancel()
             animation = launch(start = CoroutineStart.UNDISPATCHED) {
-              val hold = if (target == FastPressFeedback.Row) 70 else 0
-              if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
-                delay(hold.toLong())
-                opacity.snapTo(1f)
-              } else opacity.animateTo(1f, tween(60, delayMillis = hold), initialVelocity = 0f)
+              opacity.snapTo(maxOf(opacity.value, .25f))
+              if (target == FastPressFeedback.Row) delay(70)
+              if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) opacity.snapTo(1f)
+              else opacity.animateTo(1f, tween(60), initialVelocity = 0f)
             }
           }
           is PressInteraction.Release -> if (event.press === press) {

@@ -525,7 +525,7 @@ fun ThreadScreen(
 }
 
 @Composable
-private fun ThreadTools(
+internal fun ThreadTools(
   core: T3Core,
   ref: ThreadRef,
   model: ThreadModel,

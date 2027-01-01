@@ -128,11 +128,12 @@ internal fun SettingsIndex(
   onBack: () -> Unit,
   connected: Boolean = false,
   pushed: Boolean = false,
+  initiallySearching: Boolean = false,
   action: (Setting) -> (() -> Unit)?,
 ) {
   val compact = LocalConfiguration.current.screenHeightDp < 600
   val field = rememberTextFieldState()
-  var searching by rememberSaveable { mutableStateOf(false) }
+  var searching by rememberSaveable { mutableStateOf(initiallySearching) }
   val progress = searchProgress(searching) { field.clearText() }
   val active = searching || progress.value > 0f
   val inboxEnabled = LocalFastLabs.current.inboxEnabled
@@ -179,10 +180,10 @@ internal fun SettingsIndex(
       if (searching) snapshotFlow { field.text }.drop(1).collect { results.scrollToItem(0) }
     }
     LazyColumn(
-      Modifier.fillMaxSize().imePadding(),
+      Modifier.fillMaxSize().padding(bottom = LocalDockPadding.current).consumeWindowInsets(PaddingValues(bottom = LocalDockPadding.current)).imePadding().navigationBarsPadding(),
       state = if (active) results else list,
       contentPadding = PaddingValues(Fast.space.gutter, top + 8.dp, Fast.space.gutter,
-        24.dp + maxOf(LocalDockPadding.current, WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())),
+        24.dp),
       verticalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp),
     ) {
       if (groups.isEmpty()) item(key = "empty", contentType = "empty") { Txt("No matching settings", Fast.type.body, Fast.colors.foregroundMuted) }

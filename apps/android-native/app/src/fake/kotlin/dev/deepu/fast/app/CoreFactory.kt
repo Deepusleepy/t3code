@@ -23,7 +23,12 @@ object CoreFactory {
     val scope = coreScope()
     val socketThread = fakeSocketThread()
     val host = FakeHost(socketThread).apply { keepsFrames = false }
-    val world = FakeWorld(host, socketThread).apply { files.writeDemo() }
+    val gib = 1024L * 1024 * 1024
+    val world = FakeWorld(host, socketThread, totalMemoryBytes = 24 * gib, availableMemoryBytes = 8 * gib).apply {
+      label = "MacBook Pro"
+      files.writeDemo()
+      work("thread-5", java.time.Instant.now().minusSeconds(38))
+    }
     val blobs = FileBlobs({ world.attachments.transport }, imageDir(app), File(dir, "image-cache"))
     return PairedBeforeReady(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, installedBuild(app), blobs = blobs)), world.pairingLink, scope)
   }

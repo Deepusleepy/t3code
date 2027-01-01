@@ -41,7 +41,9 @@ class FastPressTest {
           Row(Modifier.clip(CircleShape)) {
             for (index in 0..1) Box(Modifier.size(60.dp, 48.dp).testTag("$index").fastClickable(targets[index]) {})
           }
-          for (index in 2..3) Box(Modifier.size(60.dp, 48.dp).testTag("$index").fastClickable(targets[index]) {})
+          Box(Modifier.size(60.dp, 48.dp).testTag("2").fastClickable(FastPress.Circle) {},
+            contentAlignment = androidx.compose.ui.Alignment.Center) { Box(Modifier.size(20.dp).background(Color.White)) }
+          Box(Modifier.size(60.dp, 48.dp).testTag("3").fastClickable(FastPress.Row) {})
         }
       }
     }
@@ -63,9 +65,10 @@ class FastPressTest {
       node.performTouchInput { down(center) }
       val pressed = pixels()
       assertNotEquals(idle[index].first(), pressed[index].first())
-      if (index == 1) assertNotEquals(idle[index][1], pressed[index][1])
+      if (index == 2) org.junit.Assert.assertTrue(android.graphics.Color.red(pressed[index].first()) < 255)
+      if (index == 1 || index == 3) assertNotEquals(idle[index][1], pressed[index][1])
       else assertEquals(idle[index][1], pressed[index][1])
-      if (index == 0) assertNotEquals(idle[index].last(), pressed[index].last())
+      if (index == 0 || index == 3) assertNotEquals(idle[index].last(), pressed[index].last())
       else assertEquals(idle[index].last(), pressed[index].last())
       for (other in nodes.indices) if (other != index) assertEquals(idle[other], pressed[other])
       node.performTouchInput { moveTo(center + Offset(width * 0.3f, 0f)) }

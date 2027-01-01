@@ -84,9 +84,10 @@ internal fun ThreadDetailsPanel(
   val visible = visibleTools(core, ref, model.confirmedSession)
   val tools = visible.tools?.takeIf { it.identity === model.confirmedSession }
   val workspace = tools?.workspace(ref.threadId)?.takeUnless { header.workspace == ThreadWorkspace.WorktreeMissing || header.workspace == ThreadWorkspace.WorktreeComing }
+  var refresh by remember { mutableIntStateOf(0) }
   val active = visible.row?.activeRunId ?: model.stop?.takeUnless { it.leftBehind }?.run
   val details = key(tools, active, header.activeProviderThreadId) {
-    projection(tools, ref, header.activeProviderThreadId)
+    projection(tools, ref, header.activeProviderThreadId, refresh)
   }
   val links = remember(visible.row?.pullRequests, ref) {
     visible.row?.pullRequests?.let { raw ->
@@ -130,13 +131,16 @@ internal fun ThreadDetailsPanel(
     if (hasWork) DetailRow(PeopleGlyph, if (agents > 0) "Agents" else "Running now",
       if (agents > 0) "$agents running" else null, onClick = onAgents)
     sideChats()
-    val cpu by produceState<String?>(null, tools) {
+    val cpu by produceState<String?>(null, tools, refresh) {
       value = (tools?.resources() as? ToolResult.Ok)?.value?.let(DetailsWords::cpu)
     }
     var more by rememberSaveable { mutableStateOf(false) }
     if (visible.host.isNotBlank() || cpu != null) {
       SectionRule()
-      DetailRow(ComputerGlyph, visible.host.ifBlank { "Computer" }, cpu, onClick = onHost)
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { DetailRow(ComputerGlyph, visible.host.ifBlank { "Computer" }, cpu, onClick = onHost) }
+        if (tools != null) IconButton(Glyphs.Refresh, "Refresh details", { refresh++ }, iconSize = 18.dp)
+      }
     }
     SectionRule()
     val instance = header.selection?.instanceId ?: header.providerInstanceId
@@ -240,8 +244,8 @@ internal fun DetailRow(glyph: Glyph, label: String, value: String? = null, enabl
 private fun Detail(text: String) = Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted)
 
 @Composable
-private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?): ThreadDetails? {
-  val details by produceState<ThreadDetails?>(null, tools) {
+private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?, refresh: Int): ThreadDetails? {
+  val details by produceState<ThreadDetails?>(null, refresh) {
     if (tools == null) return@produceState
     var first = true
     tools.detailsRevisions(ref.threadId).collectLatest {

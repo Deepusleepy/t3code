@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -63,6 +64,7 @@ fun UsageScreen(
   bottom: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
   onBack: (() -> Unit)? = null,
   initialHost: EnvironmentId? = null,
+  limitsList: LazyListState = rememberLazyListState(),
 ) {
   if (!visible) return
   if (onBack != null) BackHandler(onBack = onBack)
@@ -98,7 +100,7 @@ fun UsageScreen(
     }
   }
   UsageContent(hosts, hostLabels, modifier, bottom, busy = busy, result = result,
-    onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, submit = ::submit)
+    onBack = onBack, initialHost = initialHost, actions = state.actions.keys, refresh = state.onRefresh, limitsList = limitsList, submit = ::submit)
 }
 
 @Composable
@@ -114,13 +116,13 @@ internal fun UsageContent(
   refresh: (() -> Unit)? = null,
   onBack: (() -> Unit)? = null,
   initialHost: EnvironmentId? = null,
+  limitsList: LazyListState = rememberLazyListState(),
   submit: (EnvironmentId, UsageAction) -> Unit = { _, _ -> },
 ) {
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   var metric by rememberSaveable(initial) { mutableStateOf(initial) }
   var days by rememberSaveable { mutableIntStateOf(30) }
   var selected by rememberSaveable(initialHost) { mutableStateOf(initialHost?.value) }
-  val limitsList = rememberLazyListState()
   val historyList = rememberLazyListState()
   val workspaces = remember(allHosts) {
     allHosts.flatMap { it.snapshot?.accounts.orEmpty() }.mapNotNull { it.workspaceId?.takeIf(String::isNotBlank) }.toSet()

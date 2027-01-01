@@ -4,6 +4,15 @@ import dev.deepu.fast.app.theme.AppearanceState
 import dev.deepu.fast.app.theme.Personalization
 import dev.deepu.fast.app.theme.NavigationOrder
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalDensity
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.usage.UsageState
+import dev.deepu.fast.app.usage.UsageScreen
+import dev.deepu.fast.core.domain.ToolResult
+import dev.deepu.fast.core.engine.SessionIdentity
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +47,44 @@ import kotlin.math.sin
 
 private val names = listOf("MacBook Pro", "Studio PC")
 private val computers = names.mapIndexed { index, name -> EnvironmentId("demo-$index") to name }.toMap()
+
+@Composable
+internal fun CompactUsage(session: SessionIdentity) {
+  val scope = rememberCoroutineScope()
+  val state = remember(scope) {
+    val samples = sampleHosts().associateBy { it.environment }
+    UsageState(UsageMonitor(scope) { id, _ -> ToolResult.Ok(requireNotNull(samples.getValue(id).snapshot), session) }, null)
+  }
+  val list = rememberLazyListState()
+  val density = LocalDensity.current
+  LaunchedEffect(state, session) {
+    state.monitor.setHosts(computers.keys.associateWith { session })
+    snapshotFlow { list.layoutInfo.totalItemsCount }.first { it >= 4 }
+    list.scrollToItem(0, with(density) { 82.dp.roundToPx() })
+  }
+  Box(Modifier.fillMaxSize()) {
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp
+    UsageScreen(state, hostLabels = computers, bottom = bottom + dev.deepu.fast.app.dock.DockHeight, limitsList = list)
+    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)) {
+      FloatingDock(TabLayout.Default, RootTab.Usage, true, 9, true, {}, {}, {}, {})
+    }
+  }
+}
+
+@Composable
+internal fun SettingsPreview(state: String, dark: Boolean, glass: Boolean, exit: () -> Unit) {
+  FastDesign.Theme(FastSurface.Settings, dark) {
+    WindowGlassHost(glass, Modifier.background(Fast.colors.screen)) {
+      PageBackdrop {
+        if (state == "b5_settings_search") {
+          SettingsIndex(TabLayout.Default, "System", computers.size, true, exit, connected = true, initiallySearching = true) { {} }
+        } else {
+          LabsScreen(labsHosts(), exit)
+        }
+      }
+    }
+  }
+}
 
 @Composable
 fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
@@ -146,17 +193,20 @@ private fun SampleDock(tabs: List<TabDestination>, active: TabDestination) {
 private fun SampleLabs() {
   var fast by remember { mutableStateOf(FastLabsState()) }
   var experiments by remember { mutableStateOf(ExperimentalState()) }
-  val hosts = computers.map { (id, name) ->
+  val hosts = labsHosts()
+  CompositionLocalProvider(LocalFastLabs provides fast) {
+    LabsContent(hosts, experiments, { fast = it(fast) }, { experiments = it(experiments) }) {}
+  }
+}
+
+@Composable
+private fun labsHosts() = computers.map { (id, name) ->
     val machine = AdminMachine(Owner(id, 1), name, true, true, true)
     LabsHost(machine, HostExperiment.entries.filterNot { it == HostExperiment.DeleteOldToolCalls }.associateWith { feature ->
       var checked by remember { mutableStateOf(feature == HostExperiment.ThreadGroups) }
       HostSetting(checked) { checked = it }
     })
   }
-  CompositionLocalProvider(LocalFastLabs provides fast) {
-    LabsContent(hosts, experiments, { fast = it(fast) }, { experiments = it(experiments) }) {}
-  }
-}
 
 private data class SampleProvider(val driver: String, val seed: Int, val scale: Int, val cents: Double)
 
