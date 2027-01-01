@@ -21,6 +21,7 @@ internal class HostThreads(
   private val live: Boolean,
   val countsUnsure: Boolean = false,
   private val asks: AskFollower = AskFollower(),
+  val departed: Set<String> = emptySet(),
 ) {
   val env: EnvironmentId = presenter.environment
 
@@ -134,8 +135,9 @@ internal class Inbox private constructor(
       if (seen.any { it.unloaded > 0 }) seen.associate { it.host.env to it.unloadedByProject } else emptyMap(),
       if (complete < settled.size) settled.subList(complete, settled.size) else emptyList(),
     )
-    val unmoved = !look.moved && shelf == model.shelf && complete == model.section(ThreadListSection.Settled).size
-    val shown = if (unmoved) model else ThreadListModel(Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows }, shelf, look.attention)
+    val departures = if (current.none { it.departed.isNotEmpty() }) emptyMap() else current.associate { it.env to it.departed }
+    val unmoved = !look.moved && shelf == model.shelf && complete == model.section(ThreadListSection.Settled).size && departures == model.departures
+    val shown = if (unmoved) model else ThreadListModel(Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows }, shelf, look.attention, departures)
     return Inbox(seen, look.sections, frontier, shown)
   }
 

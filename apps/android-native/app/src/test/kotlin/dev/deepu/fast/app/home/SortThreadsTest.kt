@@ -58,8 +58,12 @@ class SortThreadsTest {
 
   private fun top(title: String) = row(title).fetchSemanticsNode().boundsInRoot.top
 
-  private fun start() {
-    app.pair(TITLE)
+  private fun start(first: Boolean = false) {
+    val ref = app.pair(TITLE)
+    if (first) {
+      app.world.elsewhere(ref.threadId.value, "thread.active.reorder", "orderKey" to "a")
+      app.waitForCore { app.core.threads.value.rowOf(ref)?.activeOrderKey == "a" }
+    }
     app.show()
     app.waitFor(TITLE)
   }
@@ -127,7 +131,7 @@ class SortThreadsTest {
 
   @Test
   fun nothingMovesUnderAFingerUntilItLetsGo() {
-    start()
+    start(first = true)
     val other = app.refOf(OTHER)
     row(TITLE).performTouchInput { drag(-60.dp.toPx()) }
     compose.waitForIdle()
@@ -214,7 +218,7 @@ class SortThreadsTest {
   @Test
   @Config(sdk = [34], qualifiers = "w393dp-h420dp-xhdpi")
   fun theDockStaysFullSizeAndRetappingChatsReturnsToTheTop() {
-    start()
+    start(first = true)
     fun bar() = compose.onNode(hasContentDescription("Chats")).fetchSemanticsNode().boundsInRoot.height
     val full = bar()
     val before = top(TITLE)

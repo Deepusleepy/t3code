@@ -261,7 +261,7 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
         }
       }
       is ShellStreamValue.ThreadRemoved -> {
-        noteDeparture(value.threadId.value, Timestamp.None.takeIf { before?.olderSettled != null })
+        noteDeparture(value.threadId.value, Timestamp.None)
         if (value.deleted) parts.toEngine(EngineMessage.Deleted(value.threadId))
       }
       else -> Unit
@@ -354,7 +354,10 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
   }
 
   private fun publishThreads() {
-    threads = HostThreads(presenter, published.value.state, unsent, patches, subscription.isLive, countsUnsure && subscription.isLive, asks)
+    threads = HostThreads(
+      presenter, published.value.state, unsent, patches, subscription.isLive, countsUnsure && subscription.isLive, asks,
+      departed = if (subscription.isLive) departed.keys else emptySet(),
+    )
     parts.threadsChanged()
   }
 

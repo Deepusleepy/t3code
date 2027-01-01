@@ -188,7 +188,8 @@ fun UserBubble(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         when (delivery) {
-          Delivery.Sent -> {
+          Delivery.Sent, is Delivery.UnreadSteer -> {
+            if (delivery is Delivery.UnreadSteer && !delivery.continuesLabel) Txt("Unread", type.labelMedium, colors.primaryText, maxLines = 1)
             val time = remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
             Txt(time, type.labelMedium, colors.foregroundMuted, maxLines = 1)
             if (row.text.isNotBlank()) {

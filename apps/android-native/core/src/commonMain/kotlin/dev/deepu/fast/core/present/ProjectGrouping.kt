@@ -6,6 +6,17 @@ import dev.deepu.fast.core.ThreadRef
 
 enum class ProjectGroupingMode { Repository, RepositoryPath, Separate }
 
+private const val GROUPING_PREFIX = "\u0000grouping:"
+
+fun Set<String>.withGroupingMode(mode: ProjectGroupingMode): Set<String> = buildSet {
+  for (key in this@withGroupingMode) if (!key.startsWith(GROUPING_PREFIX)) add(key)
+  if (mode != ProjectGroupingMode.Repository) add(GROUPING_PREFIX + mode.name)
+}
+
+internal fun HomeOptions.groupingMode() = ProjectGroupingMode.entries.firstOrNull {
+  GROUPING_PREFIX + it.name in collapsedFolderKeys
+} ?: mode
+
 data class ProjectRef(val environmentId: EnvironmentId, val projectId: ProjectId)
 
 data class ProjectCheckout(
@@ -133,11 +144,12 @@ internal fun ProjectCatalog.scopes(
   environmentId: EnvironmentId?,
   folderSendTimes: Map<ThreadRef, Long>,
 ): List<LogicalProjectScope> {
+  val visibility = ThreadVisibility(disabledEnvironmentIds)
   val groups = HashMap<String, ScopeBuilder>()
   val index = ProjectIndex<ScopeBuilder>()
   for (project in checkouts) {
     val host = project.ref.environmentId
-    if (host.value in disabledEnvironmentIds || environmentId != null && environmentId != host) continue
+    if (!visibility.includes(host) || environmentId != null && environmentId != host) continue
     val key = project.folderKey(mode, spellings)
     val group = groups.getOrPut(key) { ScopeBuilder(key, project) }
     group.add(project)

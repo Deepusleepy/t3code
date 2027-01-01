@@ -231,6 +231,8 @@ internal fun FeedRow.withKey(key: String): FeedRow =
 sealed interface Delivery {
   data object Sent : Delivery
 
+  data class UnreadSteer(val continuesLabel: Boolean) : Delivery
+
   data object Failed : Delivery
 
   /** What the stored command will do, and to which reply. */

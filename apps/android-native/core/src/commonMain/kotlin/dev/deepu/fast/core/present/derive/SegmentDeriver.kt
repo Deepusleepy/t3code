@@ -22,6 +22,7 @@ import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.SubagentStatus
 import dev.deepu.fast.core.present.WorkAction
 import dev.deepu.fast.core.present.WorkEntry
+import dev.deepu.fast.core.present.continuesSteerLabel
 import dev.deepu.fast.core.domain.NoticeLevel as ItemNoticeLevel
 
 internal data class SegmentContext(
@@ -442,7 +443,7 @@ internal class SegmentDeriver(
       val entryRunId = entry.runId
       if (entry is MessageEntry && entryRunId != null && compactionItemRuns?.contains(entryRunId) == true && entry.isCompactionCommand) continue
       when (entry) {
-        is MessageEntry -> emitMessage(entry, foldKey)
+        is MessageEntry -> emitMessage(entry, foldKey, (source.getOrNull(index - 1) as? MessageEntry)?.user)
         is GroupEntry -> {
           val isActiveTail = isWorking && entry === activeTail && entryRunId == activeRunId
           val failedRun = entryRunId != null && entryRunId != activeRunId && failedRuns?.contains(entryRunId) == true
@@ -580,7 +581,7 @@ internal class SegmentDeriver(
     emit(row, null)
   }
 
-  private fun emitMessage(entry: MessageEntry, foldKey: String?) {
+  private fun emitMessage(entry: MessageEntry, foldKey: String?, previous: TurnItem.UserMessage?) {
     val user = entry.user
     if (user != null) {
       val messageId = user.messageId.value
@@ -590,9 +591,14 @@ internal class SegmentDeriver(
       user.modelSwitchTo?.let { emit(rows.divider("model-switch:$messageId", DividerKind.ModelSwitch, FeedLabel.SwitchedTo(it), false, false), foldKey) }
       if (moved) return
       val header = user.header
-      val delivery = if (header.status == ItemStatus.Failed) Delivery.Failed else Delivery.Sent
-      val attachments = if (user.attachments.isEmpty()) emptyList() else chipsOf(user)
       val authored = MessageAuthors.of(user)
+      val delivery = when {
+        header.status == ItemStatus.Failed -> Delivery.Failed
+        entry.isSteer && header.status == ItemStatus.Pending ->
+          Delivery.UnreadSteer(authored.author == null && previous != null && user.continuesSteerLabel(previous) && MessageAuthors.of(previous).author == null)
+        else -> Delivery.Sent
+      }
+      val attachments = if (user.attachments.isEmpty()) emptyList() else chipsOf(user)
       emit(rows.user(user.messageId, authored.text, attachments, header.startedAtMs ?: header.updatedAtMs ?: 0L, delivery, authored.author), foldKey)
       return
     }

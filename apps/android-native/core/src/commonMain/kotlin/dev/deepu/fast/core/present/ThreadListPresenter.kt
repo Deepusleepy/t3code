@@ -4,14 +4,23 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.InputIntent
+import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.present.derive.msOrNull
 
 internal val ThreadSummary.effectiveRequest get() = pendingRequest?.takeUnless { it.kind == RequestKind.AuthRefresh }
+
+private val TurnItem.UserMessage.steer: Boolean
+  get() = inputIntent == InputIntent.Steer || inputIntent == InputIntent.PromotedQueuedToSteer
+
+fun TurnItem.UserMessage.continuesSteerLabel(previous: TurnItem.UserMessage?): Boolean =
+  steer && previous != null && previous.steer && (header.status != ItemStatus.Pending || previous.header.status == ItemStatus.Pending)
 
 internal class ThreadListPresenter(val environment: EnvironmentId, private val environmentLabel: String?) {
   fun rowOf(summary: ThreadSummary, projectTitle: String, nowMs: Long): ThreadListRow = row(summary, projectTitle, false, nowMs, null)
@@ -62,21 +71,43 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
     val createdAt = thread.createdAt.msOrNull() ?: 0L
     val updatedAt = thread.updatedAt.msOrNull() ?: createdAt
     val unsettledAt = thread.unsettledAt.msOrNull() ?: 0L
+    val requestedAt = thread.latestRunRequestedAt.msOrNull()
+    val completedAt = thread.latestRunCompletedAt.msOrNull()
+    val returnedAt = maxOf(createdAt, unsettledAt, requestedAt ?: 0L, completedAt ?: 0L)
+    val authoredAt = thread.latestUserAuthoredMessageAt
+    val sentAt = if (authoredAt == null) requestedAt else authoredAt.msOrNull()
+    val humanSend = maxOf(createdAt, sentAt ?: 0L)
     val sortKey =
       when (section) {
         ThreadListSection.Pinned ->
-          thread.pinOrderKey?.let { "0$it\u0000${thread.id.value}" } ?: prefixedSortKey('0', Long.MAX_VALUE - (thread.pinnedAt.msOrNull() ?: 0L), thread.id.value)
-        ThreadListSection.Active ->
-          thread.activeOrderKey?.let { "0$it\u0000${thread.id.value}" } ?: prefixedSortKey('1', Long.MAX_VALUE - maxOf(createdAt, unsettledAt), thread.id.value)
-        ThreadListSection.Working -> sortKey(Long.MAX_VALUE - (thread.latestUserMessageAt.msOrNull() ?: updatedAt), thread.id.value)
-        ThreadListSection.Snoozed -> sortKey(snoozedUntil ?: 0L, thread.id.value)
-        ThreadListSection.Settled -> settledKey(settledAt ?: updatedAt, thread.id.value)
+          thread.pinOrderKey?.takeIf { it.isNotBlank() }?.let { "0$it\u0000${thread.id.value}" }
+            ?: prefixedSortKey('1', Long.MAX_VALUE - createdAt, thread.id.value)
+        ThreadListSection.Active -> sortKey(Long.MAX_VALUE - returnedAt, thread.id.value)
+        ThreadListSection.Working -> sortKey(Long.MAX_VALUE - humanSend, thread.id.value)
+        ThreadListSection.Snoozed -> sortKey(snoozedUntil ?: 0L, sortKey(Long.MAX_VALUE - (thread.snoozedAt.msOrNull() ?: 0L), thread.id.value))
+        ThreadListSection.Settled -> {
+          val latest = maxOf(
+            maxOf(thread.latestUserMessageAt.epochMs, thread.latestRunRequestedAt.epochMs),
+            maxOf(thread.latestRunStartedAt.epochMs, thread.latestRunCompletedAt.epochMs),
+          )
+          settledKey(settledAt ?: if (latest > Timestamp.MALFORMED) latest else updatedAt, thread.id.value)
+        }
         ThreadListSection.Unsent -> sortKey(createdAt, thread.id.value)
       }
     val unread = attention is Attention.Result || status == RowStatus.Done || status == RowStatus.Woke || (status == RowStatus.Failed && unseenFailure(thread))
     return ThreadListRow(
       ref = ref,
       attention = attention,
+      movedFrom = thread.movedFrom?.let { ThreadRef(it.environmentId ?: environment, it.threadId) }?.takeUnless { it == ref },
+      departedTo = thread.departedTo?.let { ThreadRef(it.environmentId ?: environment, it.threadId) },
+      createdAtEpochMs = createdAt,
+      humanSendAtEpochMs = if (authoredAt == null) thread.latestUserMessageAt.msOrNull() else authoredAt.msOrNull() ?: thread.createdAt.msOrNull(),
+      completedAtEpochMs = completedAt,
+      activeOrderKey = thread.activeOrderKey?.takeIf { it.isNotBlank() },
+      pinOrderKey = thread.pinOrderKey?.takeIf { it.isNotBlank() },
+      workingSendAtEpochMs = humanSend,
+      returnedAtEpochMs = returnedAt,
+      failed = thread.status == RunStatus.Failed || thread.latestRunPermissionDenied == true,
       section = section,
       sortKey = sortKey,
       title = thread.title,

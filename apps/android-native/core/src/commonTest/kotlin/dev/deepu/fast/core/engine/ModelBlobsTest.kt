@@ -194,6 +194,7 @@ class ModelBlobsTest {
         latestRunCompletedAtKnown = false,
         latestRunQuiet = true,
         movedFrom = dev.deepu.fast.core.domain.ThreadReference(ThreadId("old"), EnvironmentId("peer"), null),
+        departedTo = dev.deepu.fast.core.domain.ThreadReference(ThreadId("new"), EnvironmentId("destination"), null),
         lastResultAt = at(12),
         latestRunPermissionDenied = true,
         activityRunStartedAt = at(6),
@@ -242,7 +243,7 @@ class ModelBlobsTest {
       listOf(
         "ShellState" to 5,
         "Project" to 9,
-        "ThreadSummary" to 57,
+        "ThreadSummary" to 58,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },

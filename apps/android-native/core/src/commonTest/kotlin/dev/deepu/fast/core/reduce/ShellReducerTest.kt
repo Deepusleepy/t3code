@@ -1,6 +1,11 @@
 package dev.deepu.fast.core.reduce
 
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.domain.ShellLocation
+import dev.deepu.fast.core.domain.ThreadReference
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
@@ -136,5 +141,34 @@ class ShellReducerTest {
     val enriched = listed.after(refresh(same, listOf("/work/app")))
     assertEquals(ShellReduction.Unchanged, ShellReducer.reduce(enriched, refresh(same, listOf("/work/app"))))
     assertEquals(ShellReduction.Unchanged, ShellReducer.reduce(enriched, refresh(same, emptyList())))
+  }
+
+  @Test
+  fun onlyACompletedDepartureLinksTheSourceToItsDestination() {
+    fun handoff(state: String) = JsonObject(mapOf(
+      "state" to JsonPrimitive(state), "threadId" to JsonPrimitive("target"), "environmentId" to JsonPrimitive("away"),
+    ))
+    val moved = listed.after(shellValue("shell/thread-updated", "thread", "handoff", value = handoff("departed")))
+    assertEquals(ThreadReference(ThreadId("target"), EnvironmentId("away"), null), moved.threads["t1"]?.departedTo)
+    val pending = moved.after(shellValue("shell/thread-patched", "patch", "handoff", value = handoff("departing")))
+    assertNull(pending.threads["t1"]?.departedTo)
+  }
+
+  @Test
+  fun staleSnapshotsAndUpdatesKeepTheKnownMoveUntilArchiveOrDeletion() {
+    val source = ThreadReference(ThreadId("earlier"), EnvironmentId("other"), null)
+    val original = listed.threads["t1"]!!
+    val moved = original.copy(movedFrom = source)
+    val seen = listed.after(ShellStreamValue.ThreadUpdated(Seq(41), ShellLocation.Active, moved))
+    val stale = seen.after(ShellStreamValue.Snapshot(Seq(42), listed.projects, listed.threads, null))
+    assertEquals(source, stale.threads["t1"]?.movedFrom)
+    val refreshed = stale.after(ShellStreamValue.ThreadUpdated(Seq(43), ShellLocation.Active, original))
+    assertEquals(source, refreshed.threads["t1"]?.movedFrom)
+    val archived = refreshed.after(ShellStreamValue.ThreadUpdated(Seq(44), ShellLocation.Archive, original))
+    assertNull(archived.threads["t1"])
+    val deleted = refreshed.after(ShellStreamValue.ThreadRemoved(Seq(44), ShellLocation.Active, original.id, deleted = true))
+    assertNull(deleted.threads["t1"])
+    val replacement = original.copy(createdAt = Timestamp(123))
+    assertNull(refreshed.after(ShellStreamValue.ThreadUpdated(Seq(44), ShellLocation.Active, replacement)).threads["t1"]?.movedFrom)
   }
 }

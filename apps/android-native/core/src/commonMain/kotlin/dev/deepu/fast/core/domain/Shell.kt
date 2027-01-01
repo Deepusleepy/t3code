@@ -81,6 +81,7 @@ data class ThreadSummary(
   val lastResultAt: Timestamp = Timestamp.None,
   val latestRunPermissionDenied: Boolean? = null,
   val movedFrom: ThreadReference? = null,
+  val departedTo: ThreadReference? = null,
   val latestUserAuthoredMessageAt: Timestamp? = null,
   val pullRequests: String? = null,
   val limitRecovery: String? = null,

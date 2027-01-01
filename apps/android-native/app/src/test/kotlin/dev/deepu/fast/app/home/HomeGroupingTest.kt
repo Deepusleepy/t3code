@@ -57,7 +57,7 @@ internal class PairedProjects {
     socket.cancel()
   }
 
-  fun start(dir: File, groups: Boolean = false): T3Core {
+  fun start(dir: File, groups: Boolean = false, moved: Boolean = false): T3Core {
     fun host(url: String) = if ("away.t3.local" in url) remote else local
     val sockets = WireSocketFactory { url, headers, listener ->
       val host = host(url)
@@ -70,6 +70,12 @@ internal class PairedProjects {
             frame = frame.replace(
               """"workspaceRoot":"/work/project-$project"""",
               """"workspaceRoot":"/repo/$folder","repositoryIdentity":{"rootPath":"/repo","origin":{"canonicalKey":"example/repo","name":"Shared"}}""",
+            )
+          }
+          if (moved && host == remote) {
+            frame = frame.replace(
+              """"id":"thread-3","projectId"""",
+              """"id":"thread-3","movedFrom":{"environmentId":"${desk.environment}","threadId":"thread-2"},"projectId"""",
             )
           }
           if (groups) {
