@@ -82,6 +82,7 @@ data class ThreadMoves(
   private val observedFrom: Map<ThreadRef, ThreadRef> = emptyMap(),
   private val observedCreatedAt: Map<ThreadRef, Long> = emptyMap(),
   private val destinationProjects: Map<ThreadRef, ProjectRef> = emptyMap(),
+  private val staleMoves: Set<Pair<ThreadRef, ThreadRef>> = emptySet(),
 ) {
   internal fun observe(list: ThreadListModel, previous: ThreadMoves?): ThreadMoves {
     val known = previous?.observedFrom.orEmpty()
@@ -92,8 +93,9 @@ data class ThreadMoves(
     }
     var changes: MutableMap<ThreadRef, ThreadRef>? = null
     fun mutableLinks() = changes ?: prior.toMutableMap().also { changes = it }
+    var stale = previous?.staleMoves.orEmpty()
     fun observe(source: ThreadRef, destination: ThreadRef) {
-      if (source == destination || prior[destination] == source) return
+      if (source == destination || prior[destination] == source || (stale.isNotEmpty() && source to destination in stale)) return
       mutableLinks()[destination] = source
     }
     val rows = list.searchableRows
@@ -102,9 +104,9 @@ data class ThreadMoves(
       row.movedFrom?.let { observe(it, row.ref) }
     }
     val links = changes ?: prior
-    if (links.isEmpty() && departedTo.isEmpty()) return this
+    if (links.isEmpty() && departedTo.isEmpty() && stale.isEmpty()) return this
     val projects = previous?.destinationProjects.orEmpty().toMutableMap()
-    var departures = departedTo
+    var departures = if (stale.isEmpty()) departedTo else departedTo.filterNot { (source, destination) -> source to destination in stale }
     val destinations = departedTo.values.toSet()
     val sources = links.values.toSet()
     val createdAt = previous?.observedCreatedAt.orEmpty().toMutableMap()
@@ -114,13 +116,18 @@ data class ThreadMoves(
       if (row.ref !in links && row.ref !in sources && row.ref !in departedTo && row.ref !in destinations) continue
       val original = createdAt.getOrPut(row.ref) { row.createdAtEpochMs }
       if (original != row.createdAtEpochMs) {
-        mutableLinks().entries.removeAll { (destination, source) ->
-          (destination == row.ref && source != row.movedFrom) || (source == row.ref && destination != row.departedTo)
+        createdAt[row.ref] = row.createdAtEpochMs
+        fun evict(source: ThreadRef, destination: ThreadRef): Boolean {
+          if (destination != row.ref && source != row.ref) return false
+          if (source == row.movedFrom || destination == row.departedTo) return false
+          stale = stale + (source to destination)
+          return true
         }
-        departures = departures.filterNot { (source, destination) -> source == row.ref || destination == row.ref }
+        mutableLinks().entries.removeAll { (destination, source) -> evict(source, destination) }
+        departures = departures.filterNot { (source, destination) -> evict(source, destination) }
       }
     }
-    return copy(departedTo = departures, observedFrom = changes ?: prior, observedCreatedAt = createdAt, destinationProjects = projects)
+    return copy(departedTo = departures, observedFrom = changes ?: prior, observedCreatedAt = createdAt, destinationProjects = projects, staleMoves = stale)
   }
 
   internal fun visibility(list: ThreadListModel, options: HomeOptions, scope: () -> LogicalProjectScope?): ThreadVisibility {

@@ -427,7 +427,10 @@ class HomeOrganizationTest {
     assertEquals(listOf(destination), home.visibleList.rows)
     val missing = home.next(list = list(source))
     val replacement = destination.copy(createdAtEpochMs = 30, movedFrom = null)
-    assertEquals(listOf(source, replacement), missing.next(list = list(source, replacement)).visibleList.rows)
+    val updated = missing.next(list = list(source, replacement))
+    assertEquals(listOf(source, replacement), updated.visibleList.rows)
+    val last = row(cloud, "c").copy(movedFrom = replacement.ref)
+    assertEquals(listOf(source, last), updated.next(list = list(source, replacement, last)).visibleList.rows)
     val newSource = source.copy(createdAtEpochMs = 40)
     assertEquals(listOf(newSource, destination), home.next(list = list(newSource, destination)).visibleList.rows)
   }
