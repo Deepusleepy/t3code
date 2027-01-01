@@ -433,6 +433,21 @@ class HomeOrganizationTest {
   }
 
   @Test
+  fun reusedSourceWithItsOwnMoveStaysVisible() {
+    val source = row(mac, "a").copy(createdAtEpochMs = 10)
+    val destination = row(msi, "b").copy(movedFrom = source.ref)
+    val other = row(cloud, "c")
+    val options = HomeOptions(moves = ThreadMoves(mapOf(source.ref to destination.ref)))
+    val home = HomeOrganization(list(source, destination), projects, options = options)
+    assertEquals(listOf(destination), home.visibleList.rows)
+    val replacement = source.copy(createdAtEpochMs = 30, movedFrom = other.ref)
+    val updated = home.next(list = list(replacement, destination, other))
+    assertEquals(listOf(replacement, destination), updated.visibleList.rows)
+    val refreshed = updated.next(list = list(replacement, destination, other))
+    assertEquals(listOf(replacement, destination), refreshed.visibleList.rows)
+  }
+
+  @Test
   fun sourceSurvivesComputerAndCheckoutFiltersThatExcludeTheDestination() {
     val other = mac.copy(ref = mac.ref.copy(projectId = ProjectId("clone")))
     val source = row(mac, "source")
