@@ -46,7 +46,7 @@ internal fun Selection?.tapped(entry: Entry, patch: Patch, hunk: Hunk, side: Sid
 internal fun rememberPainter(): SourcePainter {
   val theme = Fast.theme
   val density = LocalDensity.current
-  return remember(theme, density) { SourcePainter(theme, density) }
+  return remember(theme, density) { SourcePainter(theme, density, diff = true) }
 }
 
 @Composable
@@ -63,15 +63,13 @@ internal fun CodeLine(painter: SourcePainter, entry: Entry, patch: Patch, hunk: 
     else -> Color.Transparent
   }
   val density = LocalDensity.current
+  val highlights = remember(patch, line.index) { changedWords(patch, hunk, line) }
+  val highlight = (if (line.old == null) colors.statusEmerald else colors.statusRose).copy(alpha = .23f)
   val sign = if (line.old == null) "+" else if (line.new == null) "−" else " "
   Row(Modifier.fillMaxWidth().background(fill).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-    for (column in Side.entries) {
-      val at = line.number(column)
-      if (at == null) continue
-      val modifier = Modifier.fastClickable(Press.Row) { choose(column, at) }.semantics { contentDescription = "$column line $at" }
-      Box(modifier.widthIn(min = if (line.old != null && line.new != null) 25.dp else 40.dp).heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
-        Txt(at.toString(), Fast.type.captionMono.copy(letterSpacing = 0.sp), colors.foregroundMuted)
-      }
+    Box(Modifier.widthIn(min = 40.dp).heightIn(min = 44.dp).fastClickable(Press.Row) { choose(side, number) }
+      .semantics { contentDescription = "$side line $number" }, contentAlignment = Alignment.Center) {
+      Txt(number.toString(), Fast.type.captionMono.copy(fontSize = 13.sp, letterSpacing = 0.sp), colors.foregroundMuted)
     }
     Txt(sign, Fast.type.captionMono.copy(letterSpacing = 0.sp), if (line.old == null) colors.statusDone else colors.statusRose, Modifier.padding(end = Fast.space.unit))
     var width by remember { mutableIntStateOf(0) }
@@ -86,6 +84,11 @@ internal fun CodeLine(painter: SourcePainter, entry: Entry, patch: Patch, hunk: 
         .semantics { contentDescription = "$side $number $sign ${patch.source.lines(line.index, line.index)}" }
         .drawBehind {
           val offset = entry.offset
+          val top = (size.height - painter.rowHeight) / 2
+          for (range in highlights) {
+            drawRect(highlight, androidx.compose.ui.geometry.Offset(range.first * painter.cell - offset, top),
+              androidx.compose.ui.geometry.Size((range.last + 1 - range.first) * painter.cell, painter.rowHeight.toFloat()))
+          }
           drawIntoCanvas {
             val canvas = it.nativeCanvas
             canvas.save()

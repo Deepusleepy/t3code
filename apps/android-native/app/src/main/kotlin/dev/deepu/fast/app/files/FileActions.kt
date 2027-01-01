@@ -60,7 +60,10 @@ internal fun sharedUri(context: Context, file: File): Uri {
   return provider.use { FileProvider.getUriForFile(context, authority, file) }
 }
 
+internal val FileContent.complete get() = this !is FileContent.Text || !partial
+
 private fun FileContent.writeTo(output: OutputStream) {
+  require(complete)
   when (this) {
     is FileContent.Text -> output.bufferedWriter().use { it.write(source.text) }
     is FileContent.Picture -> File(file).inputStream().use { it.copyTo(output) }
@@ -69,6 +72,7 @@ private fun FileContent.writeTo(output: OutputStream) {
 }
 
 internal suspend fun launchExternal(context: Context, source: FileContent, name: String, mime: String, share: Boolean) = withContext(Dispatchers.IO) {
+  require(source.complete)
   val target = sharedDirectory(context, "exports").resolve(safeName(name))
   var launched = false
   try {
@@ -118,7 +122,7 @@ internal fun rememberFileActions(name: String, source: FileContent?, mime: Strin
     if (uri != null) runAction {
       withContext(Dispatchers.IO) {
         require(uri.scheme == "content")
-        checkNotNull(snapshot)
+        check(checkNotNull(snapshot).complete)
         checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { snapshot.writeTo(it) }
       }
       tell(context, "File saved.")
@@ -129,6 +133,7 @@ internal fun rememberFileActions(name: String, source: FileContent?, mime: Strin
   }
   return FileActions({ launch(false) }, { launch(true) }, {
     runAction {
+      if (source?.complete != true) return@runAction
       saving = source
       save.launch(safeName(name))
     }

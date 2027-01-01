@@ -37,6 +37,19 @@ internal fun PullsDetail(
   val detail = view.detail
   val writeError = view.writeError
   val tab = view.tab
+  val target = view.target
+  val controls = view.controls
+  val enabled = target != null && !view.writing && !view.needsRefresh
+  var managing by remember(target) { mutableStateOf<Management?>(null) }
+  var method by remember(target) { mutableStateOf<PullMethod?>(null) }
+  var prompt by remember(ref) { mutableStateOf<String?>(null) }
+  val manage: (() -> Unit)? = if (enabled && (controls.actions.isNotEmpty() || controls.labels || controls.reviewers)) {
+    { method = null; managing = Management.Menu }
+  } else null
+  if (target != null) managing?.let { page ->
+    key(target, page) { ManagePull(store, view, target, page, method) { managing = null } }
+  }
+  if (onStartAgent != null) prompt?.let { AgentPrompt(view, it, onStartAgent) { prompt = null } }
   val overview = rememberLazyListState()
   val discussion = rememberLazyListState()
   var replies by remember(view.sent) { mutableStateOf(Replies()) }
@@ -78,7 +91,7 @@ internal fun PullsDetail(
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       if (detail != null) item("summary", "summary") {
-        PullSummary(detail.entry, detail.changedFiles) { store.tab(PullTab.Files) }
+        PullSummary(detail.entry, detail.changedFiles, manage) { store.tab(PullTab.Files) }
       }
       stickyHeader("tabs", "tabs") { tabs() }
       section(view, Detail, "Overview")
@@ -90,18 +103,29 @@ internal fun PullsDetail(
               (if (Checks in view.loading) 1 else 0) + (if (Checks in view.problems) 1 else 0)
             val index = overview.layoutInfo.totalItemsCount - rows - 1
             scope.launch { overview.animateScrollToItem(index.coerceAtLeast(0), -tabsHeight) }
-          }, { store.tab(PullTab.Discussion) }) {
-            PullActions(store, view, onStartAgent)
-          }
-        }
-        if (entry.labels.isNotEmpty()) item("labels", "labels") {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Heading("Labels")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              entry.labels.forEach { label -> Badge(label.name, projectMonogramColor(label.name)) }
+          }, { store.tab(PullTab.Discussion) }, view.activity?.let { activity ->
+            remember(activity) {
+              val approvals = activity.approvers.size
+              val comments = activity.commentCount
+              "$approvals approval${if (approvals == 1) "" else "s"} · $comments comment${if (comments == 1) "" else "s"}"
+            }
+          }, manage, ::refresh) {
+            if (PullAction.Merge in controls.actions) Box(Modifier.padding(15.dp)) {
+              MergeButton(controls.merge, enabled) { method = it; managing = Management.Merge }
             }
           }
         }
+        if (entry.labels.isNotEmpty() || controls.labels) item("labels", "labels") {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabelHeading(if (controls.labels && enabled) ({ managing = Management.Labels }) else null)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              entry.labels.forEach { label -> Badge(label.name, labelColor(label)) }
+            }
+          }
+        }
+      }
+      if (detail != null && onStartAgent != null) item("agents", "agents") {
+        AgentActions { prompt = it }
       }
       reviewActions(store, view)
       if (detail != null) item("overview", "overview") {

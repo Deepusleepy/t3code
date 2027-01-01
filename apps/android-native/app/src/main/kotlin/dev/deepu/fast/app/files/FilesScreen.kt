@@ -92,7 +92,7 @@ import dev.deepu.fast.core.files.treeRows
 import dev.deepu.fast.core.files.unreadProblem
 import dev.deepu.fast.core.runtime.T3Core
 
-private val INDENT = 18.dp
+private val INDENT = 24.dp
 private val KotlinFile = Glyph("M3 3h18l-9 9 9 9H3z", filled = true)
 
 /** One workspace's files as a tree, and by name once something is typed. */
@@ -147,8 +147,10 @@ internal fun FilesHeader(subtitle: String, query: TextFieldState, searching: Boo
   val reveal by animateFloatAsState(if (searching) 1f else 0f, FastMotion.spec(FastMotion.CONTROL), label = "File search")
   if (!searching && reveal == 0f) {
     ToolHeader("Files", subtitle, back, actionCount = 2) {
-      ToolButton(Glyphs.Refresh, "Refresh", refresh)
-      ToolButton(Glyphs.Search, "Search files", search)
+      Row(Modifier.size(96.dp, 44.dp).glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control, stretch = true).clip(CircleShape)) {
+        IconButton(Glyphs.Refresh, "Refresh", refresh, Modifier.weight(1f).height(44.dp))
+        IconButton(Glyphs.Search, "Search files", search, Modifier.weight(1f).height(44.dp))
+      }
     }
   } else {
     ToolBand(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).height(56.dp).padding(horizontal = 12.dp)) { band ->
@@ -179,7 +181,6 @@ private fun Tree(files: WorkspaceFiles, list: LazyListState, open: Set<String>, 
             EntryRow(
               row.entry,
               depth = row.depth,
-              first = index == 0, last = index == rows.lastIndex,
               isOpen = row.isOpen,
               onRest = {
                 if (!row.entry.isFolder) files.warm(path)
@@ -233,7 +234,7 @@ private fun Found(files: WorkspaceFiles, list: LazyListState, found: SearchModel
       val entry = found.entries[index]
       EntryRow(
         entry,
-        depth = null, first = index == 0, last = index == found.entries.lastIndex,
+        depth = null,
         isOpen = false,
         onRest = { if (!entry.isFolder) files.warm(entry.path) },
         onCancel = { if (!entry.isFolder) files.cool(entry.path) },
@@ -248,7 +249,7 @@ private fun Found(files: WorkspaceFiles, list: LazyListState, found: SearchModel
 
 /** One file or folder. With no [depth] it stands outside a tree and names the folder it is in. */
 @Composable
-internal fun EntryRow(entry: FileEntry, depth: Int?, first: Boolean, last: Boolean, isOpen: Boolean, onRest: () -> Unit, onCancel: () -> Unit, onTap: () -> Unit) {
+internal fun EntryRow(entry: FileEntry, depth: Int?, isOpen: Boolean, onRest: () -> Unit, onCancel: () -> Unit, onTap: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val rested by rememberUpdatedState(onRest)
@@ -256,7 +257,6 @@ internal fun EntryRow(entry: FileEntry, depth: Int?, first: Boolean, last: Boole
   Row(
     Modifier
       .fillMaxWidth()
-      .groupRow(first, last, 46.dp + INDENT * (depth ?: 0))
       .pointerInput(entry.path) { awaitEachGesture { awaitRest({ rested() }, { cancelled() }) } }
       .fastClickable(Press.Row, onClick = onTap)
       .semantics { if (entry.isFolder) contentDescription = if (isOpen) "${entry.name}, open folder" else "${entry.name}, folder" }

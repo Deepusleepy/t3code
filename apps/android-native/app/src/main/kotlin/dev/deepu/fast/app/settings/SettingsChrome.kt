@@ -56,8 +56,8 @@ internal fun SettingsHeader(
 
 @Composable
 internal fun GlassAction(glyph: Glyph, label: String, click: () -> Unit, enabled: Boolean = true) {
-  Box(Modifier.size(48.dp).semantics { contentDescription = label }.fastClickable(FastPressFeedback.Circle, enabled, click).padding(2.dp)
-    .glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control).clip(CircleShape), contentAlignment = Alignment.Center) {
+  Box(Modifier.size(44.dp).glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control).clip(CircleShape)
+    .semantics { contentDescription = label }.fastClickable(FastPressFeedback.Circle, enabled, click), contentAlignment = Alignment.Center) {
     Icon(glyph, if (enabled) Fast.colors.foreground else Fast.colors.foregroundMuted, if (glyph == Glyphs.ChevronLeft) 26.dp else 21.dp)
   }
 }
@@ -89,7 +89,7 @@ internal fun SettingRow(
     }
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
       Txt(title, Fast.type.body, Fast.colors.foreground)
-      if (subtitle != null) Txt(subtitle, Fast.type.label, Fast.colors.foregroundMuted)
+      if (subtitle != null) Txt(subtitle, Fast.type.footnote, Fast.colors.foregroundMuted)
     }
     if (value != null) Txt(value, Fast.type.inboxAction, Fast.colors.foregroundMuted, Modifier.padding(start = 6.dp), maxLines = 1)
     if (trailing != null) trailing()
@@ -105,6 +105,6 @@ internal fun SettingsGroupCard(
   Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
     if (header != null) Txt(header, Fast.type.section, Fast.colors.foregroundMuted, inset.semantics { heading() })
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(FastGeometry.groupRadius)).background(Fast.colors.card), content = content)
-    if (footer != null) Txt(footer, Fast.type.label, Fast.colors.foregroundMuted, inset)
+    if (footer != null) Txt(footer, Fast.type.footnote, Fast.colors.foregroundMuted, inset)
   }
 }

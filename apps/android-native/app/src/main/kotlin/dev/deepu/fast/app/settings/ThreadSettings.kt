@@ -150,7 +150,7 @@ internal fun LazyListScope.chatOptions(
   delivery: FollowUp,
   changeDelivery: (FollowUp) -> Unit,
 ) {
-  val inset = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)
+  val inset = Modifier.padding(horizontal = 16.dp).padding(bottom = 20.dp)
   item("delivery", "choice") {
     var choosing by rememberSaveable { mutableStateOf(false) }
     SettingsCard(inset, "While the agent is running", "Hold Send to choose how to deliver one follow-up.") {

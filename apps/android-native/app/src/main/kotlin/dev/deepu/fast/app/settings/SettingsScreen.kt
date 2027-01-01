@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.BuildConfig
+import dev.deepu.fast.app.ui.LocalHostLabels
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.diagnostics.DiagnosticActions
@@ -97,7 +98,8 @@ internal fun SettingsScreen(
   if (current == null) {
     index.SaveableStateProvider("index") {
       SettingsIndex(tabs.layout, appearance.mode.label, environments.size, notifications != null, onBack,
-        (LocalContext.current.applicationContext as? FastApp)?.connect?.signedInAs != null) { row ->
+        (LocalContext.current.applicationContext as? FastApp)?.connect?.signedInAs != null,
+        pushed = LocalHostLabels.current.isEmpty()) { row ->
         when (row) {
           Setting.Labs -> onLabs
           Setting.Account -> onConnect

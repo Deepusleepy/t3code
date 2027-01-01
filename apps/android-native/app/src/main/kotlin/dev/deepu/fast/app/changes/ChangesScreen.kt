@@ -41,7 +41,6 @@ fun ChangesScreen(core: T3Core, workspace: Workspace, initialScope: ChangeScope,
     val visible = visibleTools(core, workspace.ref)
     val tools = visible.tools
     val retry = { refresh += 1 }
-    BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding().imePadding()) {
       var progress by remember(scope, refresh) { mutableStateOf<String?>(null) }
       ToolHeader("Changes", progress ?: visible.host, onBack) {
@@ -102,7 +101,7 @@ private fun ScopeView(changes: Changes, scope: ChangeScope, select: (ChangeScope
     ChangeScope.Branch -> 2
   }
   ToolSegments(listOf(selected?.let { "Turn $it ▾" } ?: "Turn", "Uncommitted", "Branch"), index,
-    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), height = 50.dp) {
     when (it) {
       0 -> if (turns.isEmpty()) select(ChangeScope.Turn()) else chooseTurn = !chooseTurn
       1 -> select(ChangeScope.Uncommitted)

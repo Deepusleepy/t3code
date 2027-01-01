@@ -415,7 +415,7 @@ class UsageScreenTest {
     compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
-    compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("250 input").assertIsDisplayed()
     compose.onNodeWithText("$1.25 estimated cost").assertIsDisplayed()
   }
 
@@ -440,14 +440,14 @@ class UsageScreenTest {
       }
     }
     compose.onNodeWithText("Cost").performClick()
-    compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("250 input").assertIsDisplayed()
     compose.onNodeWithText("Account 10", substring = true).assertIsNotDisplayed()
     compose.runOnIdle { desktopReady.complete(Unit) }
-    compose.onNodeWithText("100 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("100 input").assertIsDisplayed()
     compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
     compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
-    compose.onNodeWithText("350 input · 0 output").assertIsDisplayed()
+    compose.onNodeWithText("350 input").assertIsDisplayed()
     compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
   }
 
@@ -470,7 +470,7 @@ class UsageScreenTest {
     compose.onNodeWithText("Tokens").performClick()
     compose.onNodeWithText("225 tokens").assertIsDisplayed()
     compose.onNodeWithText("7d").assertIsSelected().assertHeightIsAtLeast(48.dp)
-    compose.onNodeWithText("Tokens").assertHeightIsAtLeast(48.dp)
+    compose.onNodeWithText("Tokens").assertHeightIsAtLeast(44.dp)
     assertEquals(cost, bounds())
     compose.onNodeWithText("Cost").performClick()
     assertEquals(cost, bounds())

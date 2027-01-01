@@ -13,10 +13,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.app.usage.providerName
 import dev.deepu.fast.core.admin.*
+
+private val emailPattern = Regex("""([^\s<>,;@]+)@([^\s<>,;@]+)""")
+
+internal fun String.maskEmails() = emailPattern.replace(this) { match ->
+  "${match.groupValues[1].first()}***@${match.groupValues[2]}"
+}
+
+@Composable
+internal fun AccountIdentity(identity: String) {
+  val masked = remember(identity) { identity.maskEmails() }
+  var revealed by remember(identity) { mutableStateOf(false) }
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Txt(if (revealed) identity else masked, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.weight(1f, fill = false))
+    if (masked != identity) IconButton(Glyphs.Eye, if (revealed) "Hide email" else "Show email", { revealed = !revealed },
+      tint = if (revealed) Fast.colors.primaryText else Fast.colors.iconMuted, iconSize = 18.dp)
+  }
+}
 
 private class Confirmation(val row: AdminRow, val provider: AdminProvider, val remove: Boolean)
 
@@ -37,9 +55,9 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
           horizontalArrangement = Arrangement.spacedBy(12.dp)) {
           ProviderMark(first.driver)
           Column {
-            Txt(if (first.name == first.driver) providerName(first.driver) else first.name, Fast.type.bodyBold, Fast.colors.foreground)
+            Txt(if (first.name == first.driver) providerName(first.driver) else first.name.maskEmails(), Fast.type.bodyBold, Fast.colors.foreground)
             val identity = listOfNotNull(first.email ?: first.accountLabel, first.workspace).joinToString(" · ")
-            if (identity.isNotEmpty()) Txt(identity, Fast.type.footnote, Fast.colors.foregroundMuted)
+            if (identity.isNotEmpty()) AccountIdentity(identity)
           }
         }
         for ((row, provider) in hosts) {
@@ -63,7 +81,7 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
       reset -> "Reset"
       prompt.remove -> "Remove"
       else -> "Disable"
-    }, provider.name, prompt.row.host.label, when {
+    }, provider.name.maskEmails(), prompt.row.host.label.maskEmails(), when {
       reset -> "This restores the default provider settings."
       prompt.remove -> "This deletes the instance settings. The runtime stays installed."
       else -> "This instance won’t be available for new sessions until you enable it again."
@@ -82,7 +100,7 @@ private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: Admi
   val colors = Fast.colors
   Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Txt(row.host.label, Fast.type.bodyMedium, colors.foreground, Modifier.weight(1f))
+      Txt(row.host.label.maskEmails(), Fast.type.bodyMedium, colors.foreground, Modifier.weight(1f))
       val status = when {
         active != null -> active.phase
         provider.updating -> "updating"
@@ -99,7 +117,7 @@ private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: Admi
       "unauthenticated" -> "Signed out"
       else -> "Sign-in unknown"
     }
-    Txt(listOfNotNull(provider.id, provider.version, auth).joinToString(" · "), Fast.type.footnote, colors.foregroundMuted)
+    Txt(listOfNotNull(provider.id, provider.version, auth).joinToString(" · ").maskEmails(), Fast.type.footnote, colors.foregroundMuted)
     if (provider.installed && provider.canUpdate && provider.latest != null) {
       Txt("Update available · " + provider.latest, Fast.type.footnote, colors.primaryText)
     }

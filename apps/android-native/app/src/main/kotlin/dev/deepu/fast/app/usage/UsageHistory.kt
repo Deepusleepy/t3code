@@ -10,6 +10,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
@@ -18,7 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.settings.SettingDivider
-import dev.deepu.fast.app.settings.SettingsGroupCard
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.app.ui.*
@@ -45,7 +48,8 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
   item("summary", "summary") {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
       val counts = usage.totals.tokens
-      Txt("${tokens(counts.inputTokens)} input · ${tokens(counts.outputTokens)} output",
+      val input = "${tokens(counts.inputTokens)} input"
+      Txt(if (counts.outputTokens > 0) "$input · ${tokens(counts.outputTokens)} output" else input,
         Fast.type.labelTnum, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp), maxLines = 1)
       if (usage.totals.unpricedRecords > 0) Txt("Some usage has no price.", Fast.type.label, Fast.colors.warningForeground,
         Modifier.padding(horizontal = 16.dp).announceUsage())
@@ -53,8 +57,8 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
   }
   item("models", "heading") { Txt("By model", Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(start = 16.dp)) }
   items(usage.byModel.entries.toList(), key = { "model:${it.key.provider.length}:${it.key.provider}:${it.key.model}" }, contentType = { "model" }) { (model, totals) ->
-    SettingsGroupCard {
-      Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+    UsageCard {
+      Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
           Txt(model.model.displayLabel() ?: "Model", Fast.type.bodyMedium, Fast.colors.foreground, maxLines = 1)
           Txt(usageProvider(model.provider), Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
@@ -62,12 +66,12 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
         Txt(totals.amount(metric), Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.widthIn(max = 110.dp), maxLines = 1)
       }
       SettingDivider()
-      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val counts = totals.tokens
         Breakdown("Input", tokens(counts.inputTokens))
         Breakdown("Cached input", tokens(counts.cachedInputTokens))
         if (counts.cacheCreationTokens > 0) Breakdown("Cache writes", tokens(counts.cacheCreationTokens))
-        Breakdown("Output", tokens(counts.outputTokens))
+        if (counts.outputTokens > 0) Breakdown("Output", tokens(counts.outputTokens))
         if (counts.reasoningTokens > 0) Breakdown("Reasoning", tokens(counts.reasoningTokens))
         if (totals.price() != null) {
           if (metric == Metric.Cost) Breakdown("Cache savings", totals.copy(costUsd = totals.cacheSavingsUsd).price().orEmpty())
@@ -108,7 +112,8 @@ private val dateFormat = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 
 private class Series(val provider: String, val sessions: Long, val values: List<UsageTotals>)
 
-private val providerOrder = listOf("codex", "claude", "claudeAgent", "opencode", "antigravity")
+private val providerOrder = listOf("codex", "openai", "claude", "claudeAgent", "cursor", "grok", "opencode",
+  "antigravity", "agy", "pi", "githubCopilot", "muse")
 
 private fun AggregatedUsage.series(dates: List<LocalDate>): List<Series> = byProvider.keys.sortedBy {
   providerOrder.indexOf(it).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE
@@ -147,9 +152,9 @@ private fun Chart(usage: AggregatedUsage, metric: Metric, days: Int) {
     cost -> "$sessions · API estimate"
     else -> "Processed tokens · $sessions"
   }
-  SettingsGroupCard {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(top = 18.dp, bottom = 10.dp)) {
-      Txt(amount, Fast.type.title.copy(fontSize = if (empty) 22.sp else 36.sp, lineHeight = 43.sp, fontWeight = FontWeight.SemiBold),
+  UsageCard {
+    Column(Modifier.fillMaxWidth().padding(18.dp)) {
+      Txt(amount, Fast.type.title.copy(fontSize = if (empty) 22.sp else 40.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold),
         colors.foreground, Modifier.clearAndSetSemantics {
           text = AnnotatedString(when {
             empty -> amount
@@ -166,16 +171,27 @@ private fun Chart(usage: AggregatedUsage, metric: Metric, days: Int) {
         val bars = series.map { data ->
           providerColor(data.provider, colors.isDark) to data.values.map { (it.number(metric) / max * size.height).toFloat() }
         }
+        val radius = CornerRadius(minOf(3.dp.toPx(), width / 2))
+        val outline = Path()
+        for (index in dates.indices) {
+          val height = bars.sumOf { it.second[index].toDouble() }.toFloat()
+          if (height <= 0f) continue
+          val left = (index + .5f) * slot - width / 2
+          outline.addRoundRect(RoundRect(left, size.height - height, left + width, size.height,
+            topLeftCornerRadius = radius, topRightCornerRadius = radius))
+        }
         onDrawBehind {
-          for (index in dates.indices) {
-            var bottom = size.height
-            val left = (index + .5f) * slot - width / 2
-            for ((color, heights) in bars) {
-              val height = heights[index]
-              if (height <= 0f) continue
-              val top = bottom - height
-              drawRect(color, Offset(left, top), Size(width, height))
-              bottom = top
+          clipPath(outline) {
+            for (index in dates.indices) {
+              var bottom = size.height
+              val left = (index + .5f) * slot - width / 2
+              for ((color, heights) in bars) {
+                val height = heights[index]
+                if (height <= 0f) continue
+                val top = bottom - height
+                drawRect(color, Offset(left, top), Size(width, height))
+                bottom = top
+              }
             }
           }
         }
@@ -190,7 +206,7 @@ private fun Chart(usage: AggregatedUsage, metric: Metric, days: Int) {
         val share = if (cost && total.price() == null) "" else String.format(Locale.US, "%.0f%% · ", fraction * 100)
         val price = total.price() ?: "Unpriced"
         val tokens = total.tokens.totalTokens.compactTokens()
-        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           ProviderMark(data.provider, size = 20.dp)
           Column(Modifier.weight(1f)) {

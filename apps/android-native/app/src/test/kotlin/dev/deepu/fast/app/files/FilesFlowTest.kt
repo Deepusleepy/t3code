@@ -136,6 +136,20 @@ class FilesFlowTest {
   }
 
   @Test
+  fun truncatedTextKeepsPathAndLineActionsWithoutExportingThePreviewAsAFile() {
+    world.files.write("$ROOT/partial.txt", "a line of text\n".repeat(610_000))
+    core = pairedCore()
+    show("partial.txt")
+    waitFor("Only the first", substring = true)
+    compose.onNode(hasContentDescription("More")).performClick()
+    waitFor("Copy path")
+    waitFor("Go to line")
+    for (action in listOf("Copy file", "Share file", "Save a copy", "Open externally")) {
+      compose.onNode(hasText(action)).assertDoesNotExist()
+    }
+  }
+
+  @Test
   fun sharingATableUsesTheDisplayedRevisionWithoutAskingTheHostAgain() {
     Robolectric.setupContentProvider(FileProvider::class.java)
     val displayed = "Item\tPrice\r\n\"Thé\"\t2\r\n"

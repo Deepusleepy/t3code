@@ -3,6 +3,8 @@ package dev.deepu.fast.app.review
 import dev.deepu.fast.app.ui.PageBar
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +27,17 @@ import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.FastMenu
 import dev.deepu.fast.app.ui.FastMenuItem
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.FastSheet
+
+@Composable
+internal fun WorkspaceToolSheet(visible: Boolean, dismiss: () -> Unit, terminal: Boolean, content: @Composable ColumnScope.() -> Unit) {
+  val light = !Fast.colors.isDark
+  val dim = animateFloatAsState(if (visible && light) .18f else 0f, FastMotion.spec(FastMotion.CONTROL), label = "Workspace dim")
+  if (light && (visible || dim.value > 0f)) Spacer(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = dim.value) })
+  FastSheet(visible, dismiss, Modifier.fillMaxHeight(if (terminal) .80f else .57f)) {
+    content()
+  }
+}
 
 @Composable
 internal fun ToolButton(glyph: Glyph, label: String, onClick: () -> Unit, enabled: Boolean = true) {
@@ -80,13 +93,14 @@ internal fun DetailMore(refreshLabel: String, enabled: Boolean, refresh: () -> U
 }
 
 @Composable
-internal fun ToolSegments(labels: List<String>, index: Int, modifier: Modifier = Modifier, select: (Int) -> Unit) {
+internal fun ToolSegments(labels: List<String>, index: Int, modifier: Modifier = Modifier, height: Dp = 44.dp, select: (Int) -> Unit) {
   val colors = Fast.colors
   val offset = animateFloatAsState(index.toFloat(), FastMotion.spec(FastMotion.CONTROL), label = "Selection")
-  ToolBand(modifier.height(44.dp)) { band ->
-    Box(Modifier.fillMaxSize().then(band).glassSurface(GlassStyle.Control, 22.dp, colors.control, stretch = true).padding(3.dp)) {
+  ToolBand(modifier.height(height)) { band ->
+    Box(Modifier.fillMaxSize().then(band).glassSurface(GlassStyle.Control, height / 2, if (colors.isDark) colors.control else colors.surfaceTertiary, stretch = true).padding(3.dp)) {
       Spacer(Modifier.fillMaxHeight().fillMaxWidth(1f / labels.size).graphicsLayer { translationX = size.width * offset.value }
-        .background(if (colors.isDark) colors.surfaceTertiary else colors.card, CircleShape))
+        .background(if (colors.isDark) Color.White.copy(alpha = .15f) else Color.White, CircleShape)
+        .border(1.dp, colors.separator, CircleShape))
       Row(Modifier.fillMaxSize()) {
         labels.forEachIndexed { i, label ->
           Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).semantics { selected = i == index }

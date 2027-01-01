@@ -26,7 +26,6 @@ import dev.deepu.fast.app.design.FastSurface
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.glass.*
 import dev.deepu.fast.app.settings.SettingDivider
-import dev.deepu.fast.app.settings.SettingsGroupCard
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -174,7 +173,7 @@ internal fun UsageContent(
           }
           result?.let { item("action", "action") { Txt(it.displayLabel() ?: "Check usage for the latest status.", theme.type.footnoteMedium, theme.colors.foreground, Modifier.announceUsage()) } }
           items(notices, key = { "notice:${it.first.value}" }, contentType = { "notice" }) { (_, notice) ->
-            SettingsGroupCard {
+            UsageCard {
               Txt(notice, theme.type.footnote, theme.colors.warningForeground, Modifier.padding(theme.space.cardPad).announceUsage())
             }
           }
@@ -208,7 +207,7 @@ internal fun UsageContent(
           if (usage.accounts.isEmpty() && hosts.none { !it.snapshot?.summary?.accessRequests.isNullOrEmpty() }) item(key = "empty", contentType = "empty") {
             when {
               hosts.isEmpty() -> EmptyState("No computers paired", "Pair a computer to see usage and quotas.", Modifier.fillMaxWidth())
-              refreshing -> SettingsGroupCard {
+              refreshing -> UsageCard {
                 Column(Modifier.padding(theme.space.cardPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                   Txt("Checking usage…", theme.type.bodyMedium, theme.colors.foregroundMuted)
                   Spacer(Modifier.fillMaxWidth().height(6.dp).background(theme.colors.border, CircleShape))
@@ -253,7 +252,7 @@ private fun List<AccountUsage>.canPool(): Boolean {
 @Composable
 private fun QuotaPool(accounts: List<AccountUsage>, labels: Map<EnvironmentId, String>, clock: State<Long>) {
   val driver = accounts.first().account.driver
-  SettingsGroupCard {
+  UsageCard {
     QuotaHeading(driver, usageProvider(driver), "${accounts.size} accounts")
     accounts.first().account.limits.windows.forEachIndexed { index, window ->
       if (index > 0) SettingDivider(18.dp)
@@ -291,7 +290,7 @@ private fun QuotaCard(
   val colors = Fast.colors
   val type = Fast.type
   val limits = account.limits
-  SettingsGroupCard {
+  UsageCard {
     val personal = account.displayName?.lowercase() in listOf("personal", "work")
     QuotaHeading(account.driver, if (personal) usageProvider(account.driver) else title,
       if (personal) title.substringAfter(" · ") else computers)
@@ -299,7 +298,7 @@ private fun QuotaCard(
     if (limits.restricted) {
       val reason = if (limits.usageAccessDenied) "Usage access denied" else "Allow usage access on this computer."
       Txt(reason, type.footnote, colors.warningForeground, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp).announceUsage())
-      return@SettingsGroupCard
+      return@UsageCard
     }
     if (limits.probeFailed && limits.windows.isNotEmpty()) {
       Txt(
@@ -321,7 +320,7 @@ private fun QuotaCard(
     }
     if (limits.zeroSpendCap) {
       SettingDivider()
-      Txt("Spending limit set to $0", type.footnoteMedium, colors.dangerForeground, Modifier.padding(16.dp).announceUsage())
+      Txt("Spending limit set to $0", type.footnoteMedium, colors.dangerForeground, Modifier.padding(18.dp).announceUsage())
     }
     limits.resetCredits?.let {
       SettingDivider()
@@ -361,7 +360,7 @@ private fun QuotaRow(
     role = Role.Button
     val state = if (expanded) "Expanded" else "Collapsed"
     stateDescription = if (targetLabel != null && !expanded) "$state. $targetLabel" else state
-  }.fastClickable(FastPressFeedback.Row) { expanded = !expanded }.padding(horizontal = 18.dp, vertical = 15.dp),
+  }.fastClickable(FastPressFeedback.Row) { expanded = !expanded }.padding(horizontal = 18.dp, vertical = 18.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
       Txt(label, type.body, colors.foreground, Modifier.weight(1f))
@@ -375,8 +374,10 @@ private fun QuotaRow(
       drawRoundRect(color, size = size.copy(width = size.width * fraction), cornerRadius = radius)
       if (target != null) {
         val x = size.width * target.toFloat() / 100
-        drawLine(colors.foreground, androidx.compose.ui.geometry.Offset(x, -tick),
-          androidx.compose.ui.geometry.Offset(x, size.height + tick), tick)
+        val start = androidx.compose.ui.geometry.Offset(x, -tick * 1.5f)
+        val end = androidx.compose.ui.geometry.Offset(x, size.height + tick * 1.5f)
+        drawLine(colors.card, start, end, tick * 2.5f)
+        drawLine(colors.foreground, start, end, tick * 1.25f)
       }
     }
     if (window.blocked) Txt("Limit reached", type.label, colors.dangerForeground, Modifier.announceUsage())

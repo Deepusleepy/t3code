@@ -50,6 +50,9 @@ import dev.deepu.fast.app.olderThreadConfirmed
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Glyph
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.review.*
 import dev.deepu.fast.app.glass.*
@@ -178,8 +181,6 @@ fun TerminalScreen(
       var initialSize by remember { mutableStateOf<TerminalSize?>(null) }
       var viewer by remember { mutableStateOf<TerminalSession?>(null) }
       LaunchedEffect(Unit) {
-        selectedId = target.key.terminalId
-        selected = target.copy(launch = null)
         val session = if (canOperate) {
           val size = snapshotFlow { viewport }.filterNotNull().first()
           initialSize = size
@@ -187,6 +188,11 @@ fun TerminalScreen(
         } else host.observe(this, target.key)
         viewer = session
         try {
+          session.state.first { it.summary?.key == target.key }
+          if (selected == target) {
+            selectedId = target.key.terminalId
+            selected = target.copy(launch = null)
+          }
           awaitCancellation()
         } finally {
           session.detach()
@@ -209,7 +215,8 @@ fun TerminalScreen(
           if (listFailed) retry++
           val summary = viewer?.state?.value?.summary
           val next = when {
-            restart && summary != null -> TerminalLaunch(summary.cwd, summary.worktreePath, restartIfNotRunning = true)
+            summary == null -> selected.launch
+            restart -> TerminalLaunch(summary.cwd, summary.worktreePath, restartIfNotRunning = true)
             else -> null
           }
           open(target.key, next)
@@ -316,7 +323,7 @@ private fun TerminalView(
     }
   }
 
-  FastSheet(sheet, { sheet = false }) {
+  WorkspaceToolSheet(sheet, { sheet = false }, terminal = true) {
     ToolHeader(TerminalWords.Title, null, null, inset = false) {
       ToolButton(Glyphs.Close, "Dismiss sessions", { sheet = false })
     }
@@ -333,8 +340,10 @@ private fun TerminalView(
         }
       }
       if (onNew != null) item("new", "action") {
-        GroupedRow(TerminalWords.New, Modifier.groupRow(choices.isEmpty(), true), leading = { Icon(Glyphs.Plus, colors.primaryText, 22.dp) },
-          onClick = { sheet = false; onNew() })
+        TerminalAction(TerminalWords.New, Glyphs.Plus, colors.primaryText, Modifier.groupRow(choices.isEmpty(), true)) {
+          sheet = false
+          onNew()
+        }
       }
       item("actions", "actions") {
         SessionHeading(TerminalWords.Actions)
@@ -348,7 +357,7 @@ private fun TerminalView(
             onReconnect(restart)
           })
           if (session != null && canOperate && connected) {
-            GroupedRow(TerminalWords.Close, leading = { Icon(Glyphs.Close, colors.statusRose, 20.dp) }, onClick = {
+            TerminalAction(TerminalWords.Close, Glyphs.Close, colors.dangerForeground) {
               sheet = false
               scope.launch {
                 request {
@@ -356,10 +365,25 @@ private fun TerminalView(
                   onBack()
                 }
               }
-            })
+            }
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+internal fun TerminalAction(title: String, glyph: Glyph, tint: Color, modifier: Modifier = Modifier,
+  detail: String? = null, click: () -> Unit,
+) {
+  Row(modifier.fillMaxWidth().heightIn(min = if (detail == null) 56.dp else 68.dp)
+    .fastClickable(FastPressFeedback.Row, onClick = click).padding(horizontal = 18.dp, vertical = 10.dp),
+    Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+    Icon(glyph, tint, 22.dp)
+    Column(Modifier.weight(1f)) {
+      Txt(title, Fast.type.bodyMedium, tint)
+      if (detail != null) Txt(detail, Fast.type.footnote, Fast.colors.foregroundMuted)
     }
   }
 }

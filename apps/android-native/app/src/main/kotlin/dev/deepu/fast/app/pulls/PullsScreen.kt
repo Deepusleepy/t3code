@@ -277,7 +277,7 @@ internal fun PullsScreen(
           }
           source?.page?.errors?.let { errors ->
             itemsIndexed(errors, key = { index, _ -> "error:${host.id.value}:$index" }, contentType = { _, _ -> "banner" }) { _, error ->
-              Banner("${host.label} · ${source.projects[error.projectId] ?: error.projectId.value} · ${error.message}")
+              Banner("${host.label} · ${source.projects[error.projectId] ?: "Project"} · ${error.message}")
             }
           }
         }
@@ -308,17 +308,17 @@ internal fun PullsScreen(
             if ((checks?.actionRequired ?: 0) > 0) Banner("Workflow approvals required")
             row.linkedThreads.forEach { ref ->
               GroupedDivider()
-              val computer = if (scope == null) labels[ref.environmentId] ?: ref.environmentId.value else null
+              val computer = if (scope == null) labels[ref.environmentId] ?: "Computer" else null
               ThreadLink(ref, threadTitle(ref), onOpenThread, computer)
             }
           }
         }
         sources.forEach { source ->
           if (source.page.hasMore && source.online && !source.stale) item("more:${source.environment.value}", "more") {
-            val label = if (sources.size == 1) "Load more" else "Load more · ${labels[source.environment] ?: source.environment.value}"
+            val label = if (sources.size == 1) "Load more" else "Load more · ${labels[source.environment] ?: "Computer"}"
             FastButton(label, ButtonTone.Secondary, { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)
           } else if (source.page.truncated && !source.page.hasMore) item("limit:${source.environment.value}", "banner") {
-            Banner("${labels[source.environment] ?: source.environment.value} · Some pull requests aren’t shown.")
+            Banner("${labels[source.environment] ?: "Computer"} · Some pull requests aren’t shown.")
           }
         }
       }
@@ -372,7 +372,7 @@ internal fun Banner(message: String, modifier: Modifier = Modifier) {
 
 @Composable
 internal fun ThreadLink(ref: ThreadRef, title: String?, open: (EnvironmentId, ThreadId) -> Unit, computer: String? = null) {
-  GroupedRow(title?.takeIf { it.isNotBlank() } ?: "Linked thread · ${ref.threadId.value}",
+  GroupedRow(title?.takeIf { it.isNotBlank() } ?: "Linked thread",
     modifier = Modifier.fastClickable(Press.Row) { open(ref.environmentId, ref.threadId) },
     subtitle = computer,
     leading = { Icon(Glyphs.Message, Fast.colors.primaryText, Fast.size.iconSmall) },

@@ -185,8 +185,9 @@ class SettingsFlowTest {
     row("Appearance").assertHeightIsAtLeast(48.dp).performClick()
     compose.onNode(hasText("System")).assertIsSelected()
     row("Dark").performClick().assertIsSelected()
+    row("T3 Chat").assertExists()
     row("Material You").assertExists()
-    row("Violet").performClick().assertIsSelected()
+    row("Iris").performClick().assertIsSelected()
     row("System Sans").performClick().assertIsSelected()
     row("Large").performClick().assertIsSelected()
     val preview = row("Ready for review").assertIsDisplayed().fetchSemanticsNode()
@@ -197,7 +198,7 @@ class SettingsFlowTest {
     assertEquals(18.sp, style.fontSize)
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
     row("Appearance").assertTextContains("Dark").performClick()
-    row("Violet").assertIsSelected()
+    row("Iris").assertIsSelected()
     compose.onNode(hasContentDescription("Back")).performClick()
     row("About").performClick()
     row("Open source licenses").performClick()
@@ -267,7 +268,7 @@ class SettingsFlowTest {
     row("Open Android settings").assertHeightIsAtLeast(48.dp)
     compose.onNode(hasContentDescription("Back")).performClick()
     row("Appearance").performClick()
-    row("Ocean Blue").assertExists()
+    row("Ocean").assertExists()
     compose.onNode(hasText("Material You")).assertDoesNotExist()
   }
 

@@ -3,7 +3,6 @@ package dev.deepu.fast.app.settings
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import android.os.Build
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -18,18 +17,31 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.Txt
 
+private class PaletteTile(val palette: ThemePalette, val label: String, light: Long, accent: Long, dark: Long, nightAccent: Long) {
+  val samples = listOf(listOf(Color(accent), Color(light)), listOf(Color(nightAccent), Color(dark)))
+}
+
+private val paletteTiles = listOf(
+  PaletteTile(ThemePalette.Default, "T3 Code", 0xFFF2F2F4, 0xFF2F66F0, 0xFF0B0B0C, 0xFF5B8CFF),
+  PaletteTile(ThemePalette.Neutral, "T3 Chat", 0xFFFBF3FA, 0xFFB7377A, 0xFF211522, 0xFFFF90C9),
+  PaletteTile(ThemePalette.Grove, "Grove", 0xFFF3F7F5, 0xFF167548, 0xFF10221C, 0xFF66D39E),
+  PaletteTile(ThemePalette.Ocean, "Ocean", 0xFFF3F8FD, 0xFF146F9E, 0xFF101E2A, 0xFF75C5EC),
+  PaletteTile(ThemePalette.Ember, "Ember", 0xFFFFF7F2, 0xFFB34A1A, 0xFF281911, 0xFFFFA269),
+  PaletteTile(ThemePalette.Iris, "Iris", 0xFFFAF7FF, 0xFF7551AA, 0xFF20182C, 0xFFC0A0FA),
+  PaletteTile(ThemePalette.MaterialYou, "Material You", 0xFFFCF8FF, 0xFF65558F, 0xFF141218, 0xFFCFBCFF),
+)
+
 @Composable
 internal fun AppearanceScreen(appearance: AppearanceState, onChange: ((AppearanceState) -> AppearanceState) -> Unit, onBack: () -> Unit) {
   val inset = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)
   val palettes = remember {
-    ThemePalette.entries.filter { it != ThemePalette.MaterialYou || Build.VERSION.SDK_INT >= 31 }.chunked(2)
+    paletteTiles.filter { it.palette != ThemePalette.MaterialYou || Build.VERSION.SDK_INT >= 31 }.chunked(2)
   }
   SettingsPage("Appearance", null, onBack) {
     item("scheme", "scheme") {
@@ -52,17 +64,15 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: ((Appearanc
       SettingsCard(inset, "Themes") {
         Column(Modifier.selectableGroup().padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           for (pair in palettes) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (palette in pair) {
-              val active = palette == appearance.palette
-              ChoiceTile(if (palette == ThemePalette.Default) "T3 Code" else palette.label, active,
-                { onChange { it.copy(palette = palette) } }) {
-                Row(Modifier.height(64.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                  val context = LocalContext.current
-                  for (theme in listOf(LightTheme, DarkTheme)) {
-                    val colors = remember(theme, palette, context) { theme.colors.withPalette(palette, context) }
-                    val ring = if (active) Modifier.border(1.dp, Fast.colors.separator, CircleShape) else Modifier
-                    Spacer(ring.size(44.dp).padding(5.dp)
-                      .background(Brush.linearGradient(listOf(colors.primaryText, colors.screen)), CircleShape))
+            for (tile in pair) {
+              val active = tile.palette == appearance.palette
+              ChoiceTile(tile.label, active, { onChange { it.copy(palette = tile.palette) } }) {
+                Row(Modifier.height(68.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                  for (sample in tile.samples) {
+                    Spacer(Modifier.size(48.dp).clip(CircleShape).drawWithCache {
+                      val brush = Brush.linearGradient(sample, Offset(size.width * .16f, 0f), Offset(size.width * .84f, size.height))
+                      onDrawBehind { drawRect(brush) }
+                    })
                   }
                 }
               }
@@ -92,9 +102,9 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: ((Appearanc
 @Composable
 private fun RowScope.ChoiceTile(label: String, checked: Boolean, choose: () -> Unit, sample: @Composable () -> Unit) {
   val colors = Fast.colors
-  val shape = RoundedCornerShape(12.dp)
+  val shape = RoundedCornerShape(16.dp)
   Column(Modifier.weight(1f).clip(shape).background(if (checked) colors.surfaceTertiary else colors.cardAlt)
-    .then(if (checked) Modifier.border(1.dp, colors.separator, shape) else Modifier)
+    .then(if (checked) Modifier.border(2.dp, colors.primaryText, shape) else Modifier)
     .selectable(checked, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton, onClick = choose)
     .padding(horizontal = 6.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(5.dp)) {
