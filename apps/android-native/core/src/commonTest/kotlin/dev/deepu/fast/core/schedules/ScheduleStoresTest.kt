@@ -26,6 +26,7 @@ class ScheduleStoresTest {
     val lines = MutableSharedFlow<List<String>>(1)
     val requests = mutableListOf<Triple<Owner, String, JsonObject>>()
     var response = detail
+    var runReply = { """{"task":${task.replace(""""lastRunStatus":"never"""", """"lastRunStatus":"succeeded","runCount":1""")}}""" }
     var fail = false
     var block: CompletableDeferred<Unit>? = null
     var cancelled = false
@@ -48,7 +49,8 @@ class ScheduleStoresTest {
         "workflows.get" -> response
         "scheduledTasks.delete" -> """{"id":"t"}"""
         "scheduledTasks.setEnabled" -> """{"task":${task.replace("true", data.getValue("enabled").toString())}}"""
-        "scheduledTasks.runNow", "scheduledTasks.upsert" -> """{"task":$task}"""
+        "scheduledTasks.runNow" -> runReply()
+        "scheduledTasks.upsert" -> """{"task":$task}"""
         else -> "null"
       }
     }
@@ -209,12 +211,47 @@ class ScheduleStoresTest {
     }
     store.runNow(owner, saved.id)
     runCurrent()
+    assertEquals(1L, store.state.value.getValue(owner).data!!.tasks.single().runCount)
     store.delete(owner, saved.id)
     runCurrent()
     assertEquals(listOf("upsert","upsert","setEnabled","setEnabled","runNow","delete"),
       source.requests.map { assertEquals(owner, it.first); it.second.removePrefix("scheduledTasks.") })
     assertTrue(store.state.value.getValue(owner).data!!.tasks.isEmpty())
     assertEquals(saved, store.state.value.getValue(first.owner).data!!.tasks.single())
+    store.exit()
+  }
+
+  @Test fun serverFailuresAndMalformedHistoryRequireReviewEvenWithoutAPreviousCount() = runTest {
+    val source = Source()
+    val owner = first.owner
+    val store = SchedulesStore(backgroundScope, source, StandardTestDispatcher(testScheduler))
+    val events = source.events.getValue(owner)
+    val updated = task.replace(""""lastRunStatus":"never"""", """"lastRunStatus":"failed","runCount":1""")
+    val invalid = updated.replace(""""runCount":1""", """"runCount":-1""")
+    val failures = listOf(
+      { throw RequestRefused("Could not record schedule task run.") },
+      { """{"task":$task}""" },
+      { """{"task":$invalid}""" },
+    )
+    store.open()
+    for ((index, reply) in failures.withIndex()) {
+      events.emit("""{"tasks":[$task]}""")
+      runCurrent()
+      source.runReply = reply
+      assertNull(store.runNow(owner, "t"))
+      runCurrent()
+      assertNotNull(store.state.value.getValue(owner).actionError)
+      val check = assertNotNull(store.runNow(owner, "t"))
+      assertNull(check.count)
+      runCurrent()
+      store.acknowledge(owner, "t", check)
+      assertSame(check, store.runNow(owner, "t"))
+      runCurrent()
+      assertEquals(index + 1, source.requests.size)
+      events.emit("""{"tasks":[$updated]}""")
+      runCurrent()
+      store.acknowledge(owner, "t", check)
+    }
     store.exit()
   }
 

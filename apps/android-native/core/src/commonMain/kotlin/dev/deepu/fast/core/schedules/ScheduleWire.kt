@@ -112,6 +112,8 @@ data class ScheduledTask(
   val threadId: String?,
   val updatedAt: String,
   internal val workspace: String,
+  val runCount: Long? = null,
+  val lastRunAt: String? = null,
 )
 
 data class TaskList(val tasks: List<ScheduledTask> = emptyList(), val timeZone: String? = null)
@@ -147,6 +149,7 @@ private fun task(text: String): ScheduledTask? = with(Fields(text)) {
       raw("lastRunInProgress") == "true" -> "running"
       else -> status
     }, text("blockedByPolicy"), text("threadId"), required("updatedAt"), checkNotNull(raw("workspaceStrategy")),
+    raw("runCount")?.toLongOrNull()?.takeIf { it >= 0 }, text("lastRunAt"),
   )
 }
 

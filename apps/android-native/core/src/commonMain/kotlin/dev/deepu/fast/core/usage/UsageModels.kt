@@ -156,7 +156,9 @@ data class HostUsage(
   val refreshing: Boolean = false,
 )
 
-data class AccountUsage(val account: UsageAccount, val environments: Set<EnvironmentId>)
+data class CreditSource(val environment: EnvironmentId, val account: UsageAccount)
+
+data class AccountUsage(val account: UsageAccount, val environments: Set<EnvironmentId>, val creditSource: CreditSource? = null)
 
 data class AggregatedUsage(
   val hosts: List<HostUsage>,
@@ -166,4 +168,5 @@ data class AggregatedUsage(
   val byProvider: Map<String, UsageTotals>,
   val byModel: Map<UsageModel, UsageTotals>,
   val distinctSessions: Long,
+  val byDay: Map<String, UsageTotals> = emptyMap(),
 )

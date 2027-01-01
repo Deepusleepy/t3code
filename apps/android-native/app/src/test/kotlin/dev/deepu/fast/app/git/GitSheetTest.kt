@@ -1,11 +1,13 @@
 package dev.deepu.fast.app.git
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -31,11 +33,17 @@ class GitSheetTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
   private val announces = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
-  private val status = GitStatus(true, "main", true, true, 3, 1, true, 4, null, "/repo")
+  private val status = GitStatus(true, "main", true, true, 3, 1, true, 1, null, "/repo", files = listOf("change"))
+  private var draft by mutableStateOf(GitDraft())
   private val ready = GitState(
     status = status, canWrite = true, canSwitch = true,
     branches = listOf(GitBranch("main", false, true, "/repo"), GitBranch("origin/feature", true, false, null)),
   )
+
+  @Composable
+  private fun Content(state: GitState, search: (String) -> Unit = {}, submit: (GitAction, String?) -> Unit) {
+    GitContent(state.copy(draft = draft), {}, search, {}, submit, {}) { _, change -> draft = change(draft) }
+  }
 
   @Test
   fun defaultBranchConfirmationKeepsTheMessageAndCannotCarryAcrossCheckouts() {
@@ -44,7 +52,7 @@ class GitSheetTest {
     compose.setContent {
       FastThemeProvider(dark = false) {
         FastSheet(true, {}) {
-          GitContent(state, {}, {}, {}, { action, branch -> actions.add(action to branch) }, {})
+          Content(state) { action, branch -> actions.add(action to branch) }
         }
       }
     }
@@ -72,7 +80,7 @@ class GitSheetTest {
     compose.setContent {
       FastThemeProvider(dark = true) {
         FastSheet(true, {}) {
-          GitContent(state, {}, { state = state.copy(query = it) }, {}, { action, _ -> sent = action }, {})
+          Content(state, { state = state.copy(query = it) }) { action, _ -> sent = action }
         }
       }
     }
@@ -104,5 +112,81 @@ class GitSheetTest {
         }
       }
     }
+  }
+
+  @Test fun allFilesUseImplicitStagingForGeneratedAndManualCommits() {
+    val tree = status.copy(files = listOf("a", "b"), changedFiles = 2)
+    val actions = mutableListOf<GitAction>()
+    compose.setContent {
+      FastThemeProvider { Content(ready.copy(status = tree)) { action, _ -> actions.add(action) } }
+    }
+    compose.onNodeWithText("Generate message & commit…").performClick()
+    compose.onNodeWithText("Generate a message and commit 2 files to the default branch main?").assertIsDisplayed()
+    compose.onNodeWithText("Confirm commit").performClick()
+    compose.onNodeWithText("a").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+      .performClick().assertIsOff()
+    compose.onNodeWithText("Clear all").assertIsDisplayed()
+    compose.onNodeWithText("Select all").performClick()
+    compose.onNodeWithText("a").assertIsOn()
+    compose.onNodeWithContentDescription("Commit message").performTextInput("Resolve merge")
+    compose.onNodeWithText("Commit & Push").performScrollTo().performClick()
+    compose.onNodeWithText("Confirm push").performClick()
+    assertEquals(listOf<GitAction>(GitAction.Commit(null), GitAction.Commit("Resolve merge", push = true)), actions)
+  }
+
+  @Test fun reconnectPreservesExclusionsWithTheDraftAndBlocksAnIncompleteFileList() {
+    val tree = status.copy(files = listOf("a", "b"), changedFiles = 2, isDefault = false)
+    var state by mutableStateOf(ready.copy(status = tree))
+    var sent: GitAction? = null
+    compose.setContent {
+      FastThemeProvider { Content(state) { action, _ -> sent = action } }
+    }
+    compose.onNodeWithText("a").performClick()
+    compose.onNodeWithContentDescription("Commit message").performTextInput("Only b")
+    compose.runOnIdle { state = GitState(statusError = "Host offline") }
+    compose.onNodeWithText("Commit").assertDoesNotExist()
+    compose.runOnIdle { state = ready.copy(status = tree.copy(files = emptyList())) }
+    compose.onNodeWithText("Commit").assertIsNotEnabled()
+    compose.runOnIdle { state = ready.copy(status = tree) }
+    compose.onNodeWithText("a").assertIsOff()
+    compose.onNodeWithText("Commit").performScrollTo().performClick()
+    assertEquals(GitAction.Commit("Only b", paths = setOf("b")), sent)
+  }
+
+  @Test fun dirtyStatusWithoutFilesRequiresReviewEvenWithNoPriorExclusions() {
+    val state = ready.copy(status = status.copy(files = emptyList()))
+    compose.setContent {
+      FastThemeProvider {
+        Content(state) { _, _ -> error("Unreviewed commit") }
+      }
+    }
+    compose.onNodeWithText("Refresh to review your file selection before committing.").assertIsDisplayed()
+    compose.onNodeWithText("Generate message & commit…").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Commit message").performTextInput("Fix")
+    compose.onNodeWithText("Commit").assertIsNotEnabled()
+    compose.onNodeWithText("Commit & Push").assertIsNotEnabled()
+  }
+
+  @Test fun protectedBranchRequiresConfirmationForManualAndGeneratedSelections() {
+    val protected = status.copy(branch = "stable", isDefault = false, isProtected = true, changedFiles = 2, files = listOf("a", "b"))
+    val actions = mutableListOf<GitAction>()
+    compose.setContent {
+      FastThemeProvider { Content(ready.copy(status = protected)) { action, _ -> actions.add(action) } }
+    }
+    compose.onNodeWithText("Clear all").performClick()
+    compose.onNodeWithText("Generate message & commit…").assertIsNotEnabled()
+    compose.onNodeWithText("b").performClick().assertIsOn()
+    compose.onNodeWithText("Generate message & commit…").performClick()
+    compose.onNodeWithText("Generate a message and commit 1 file to the protected branch stable?").assertIsDisplayed()
+    assertTrue(actions.isEmpty())
+    compose.onNodeWithText("Confirm commit").performClick()
+    assertEquals(GitAction.Commit(null, paths = setOf("b")), actions.single())
+    compose.onNodeWithContentDescription("Commit message").performTextInput("fix")
+    compose.onNodeWithText("Commit").performScrollTo().performClick()
+    compose.onNodeWithText("Commit 1 file to the protected branch stable?").assertIsDisplayed()
+    compose.onNodeWithText("Cancel").performClick()
+    compose.onNodeWithText("Push").performScrollTo().performClick()
+    compose.onNodeWithText("Confirm push").performClick()
+    assertEquals(listOf(GitAction.Commit(null, paths = setOf("b")), GitAction.Push), actions)
   }
 }

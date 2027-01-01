@@ -2,7 +2,8 @@ package dev.deepu.fast.app.usage
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
@@ -14,7 +15,10 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.ToolResult
+import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.usage.*
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
@@ -87,14 +91,15 @@ class UsageScreenTest {
       shown.value = true
     }
     compose.onNodeWithText("Checking usage…").assertIsDisplayed()
-    compose.onNodeWithText("Refreshing…").assertIsNotEnabled()
+    compose.onNodeWithText("Refreshing…").assertIsDisplayed()
     compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
     compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
     compose.runOnIdle {
       assertEquals(1, requests)
       first.complete(Unit)
     }
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
     compose.runOnIdle {
       assertEquals(2, requests)
@@ -124,7 +129,7 @@ class UsageScreenTest {
     show {
       val reset = Timestamp(System.currentTimeMillis() + 90_000)
       val limits = account.limits.copy(
-        windows = listOf(quota.copy(resetsAt = reset, overageAllowed = true), QuotaWindow("s", "session", "Session", 105.0)),
+        windows = listOf(quota.copy(resetsAt = reset, windowDurationMins = 300, overageAllowed = true), QuotaWindow("s", "session", "Session", 105.0)),
         resetCredits = ResetCredits(2, Timestamp.None, null, emptyList()),
         zeroSpendCap = true,
       )
@@ -132,11 +137,16 @@ class UsageScreenTest {
     }
     compose.onNodeWithText("Codex · Pro").assertIsDisplayed()
     compose.onNodeWithText("Weekly").assertIsDisplayed()
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
-    compose.onNode(hasContentDescription("Weekly") and hasProgressBarRangeInfo(ProgressBarRangeInfo(0.8125f, 0f..1f))).assertIsDisplayed()
-    compose.onNode(hasContentDescription("Session") and hasProgressBarRangeInfo(ProgressBarRangeInfo(1f, 0f..1f))).assertIsDisplayed()
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+      .assert(SemanticsMatcher("Announces even pace") {
+        it.config[SemanticsProperties.StateDescription].startsWith("Collapsed. Even pace")
+      }).performClick().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+      .performClick()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+    compose.onNode(hasContentDescription("Weekly") and hasProgressBarRangeInfo(ProgressBarRangeInfo(0.1875f, 0f..1f))).assertIsDisplayed()
+    compose.onNode(hasContentDescription("Session") and hasProgressBarRangeInfo(ProgressBarRangeInfo(0f, 0f..1f))).assertIsDisplayed()
     compose.onNodeWithText("Limit reached").assertIsDisplayed()
-    compose.onNodeWithText("105% used").assertIsDisplayed()
+    compose.onNodeWithText("0% left").assertIsDisplayed()
     compose.onNodeWithText("Resets in 1m").assertIsDisplayed()
     compose.onNodeWithText("Overage allowed").assertIsDisplayed()
     compose.onNodeWithText("Spending limit set to $0").assertIsDisplayed()
@@ -152,7 +162,7 @@ class UsageScreenTest {
     compose.onNodeWithText("sam@example.com · Work").assertIsDisplayed()
     compose.onNodeWithText("Desktop · Laptop").assertIsDisplayed()
     compose.onNodeWithText("sam@example.com · Studio").assertIsDisplayed()
-    compose.onAllNodesWithText("81.25% used").assertCountEquals(2)
+    compose.onAllNodesWithText("18.75% left").assertCountEquals(2)
   }
 
   @Test
@@ -165,13 +175,16 @@ class UsageScreenTest {
         else -> ToolResult.Denied
       }
     }
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("Laptop · Usage may be out of date · Last updated", substring = true).assertIsDisplayed()
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
-    compose.onNodeWithText("81.25% used").assertDoesNotExist()
+    compose.onNodeWithText("18.75% left").assertDoesNotExist()
     assertEquals(3, calls)
   }
 
@@ -187,14 +200,16 @@ class UsageScreenTest {
         else -> snapshot(failed, restricted)
       }
     }
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("Quota may be out of date · Last checked", substring = true).assertIsDisplayed()
     compose.onNodeWithText("Last updated", substring = true).assertDoesNotExist()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
     compose.onNodeWithText("Quota may be out of date · Last checked", substring = true).assertIsDisplayed()
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
     compose.onNodeWithText("Last updated", substring = true).assertDoesNotExist()
   }
 
@@ -214,16 +229,20 @@ class UsageScreenTest {
       FastThemeProvider { UsageScreen(state) }
     }
     compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").assertIsNotEnabled()
+    compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
     compose.runOnIdle {
       assertEquals(0, requests)
       connected.value = true
     }
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
     compose.runOnIdle {
       assertEquals(2, requests)
       connected.value = false
     }
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").assertIsNotEnabled()
   }
 
@@ -239,11 +258,27 @@ class UsageScreenTest {
     }
     compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
     compose.onNodeWithText("out of date", substring = true).assertDoesNotExist()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
     compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
+  }
+
+  @Test fun liveProviderDecisionPreventsAStalePermissionWrite() {
+    rig.world.scopes += " providers:manage"
+    val env = rig.pair().environmentId
+    val session = checkNotNull(rig.core.shell(env)?.value?.confirmedSession)
+    val send = checkNotNull(rig.core.usageActions(env, session))
+    rig.host.onCall("server.getConfig") {
+      Reply.Success(Json.parseToJsonElement("""{"providers":[{"instanceId":"main","driver":"codex","enabled":true}],
+        "settings":{"providerInstances":{"main":{"driver":"codex","usageAccess":"denied"}}}}"""))
+    }
+    val message = runBlocking { send(UsageAction.Access("main", "codex", true)) }
+    assertEquals("Usage access has already been answered or the provider is unavailable.", message)
+    assertEquals(0, rig.host.requestsFor("server.updateSettings").size)
   }
 
   @Test
@@ -253,7 +288,7 @@ class UsageScreenTest {
     }
     compose.onNodeWithText("Usage access denied").assertIsDisplayed()
     compose.onNodeWithText("Claude").assertIsDisplayed()
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
   }
 
   @Test
@@ -264,6 +299,7 @@ class UsageScreenTest {
       FastThemeProvider { UsageScreen(UsageState(monitor, null)) }
     }
     compose.onNodeWithText("Pair a computer to see usage and quotas.").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").assertIsNotEnabled()
   }
 
@@ -271,6 +307,7 @@ class UsageScreenTest {
   fun pairedComputerWithNoReportsDoesNotShowPairingPrompt() {
     show { snapshot() }
     compose.onNodeWithText("No usage yet").assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").assertIsEnabled()
   }
 
@@ -284,9 +321,9 @@ class UsageScreenTest {
       if (it == laptop) snapshot(summary = summary) else snapshot(account)
     }
     compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
-    compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
+    compose.onNodeWithText("Usage access · Codex").assertIsDisplayed()
     compose.onNodeWithText("$0.00 estimated cost").assertDoesNotExist()
-    compose.onNodeWithText("81.25% used").assertIsDisplayed()
+    compose.onNodeWithText("18.75% left").assertIsDisplayed()
   }
 
   @Test
@@ -310,12 +347,14 @@ class UsageScreenTest {
         else -> yesterday
       })
     }
+    compose.onNodeWithText("Cost").performClick()
     compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
     compose.onNodeWithText("No usage in this period").assertDoesNotExist()
     compose.onNodeWithText("250 tokens").assertDoesNotExist()
     compose.onNodeWithText("30d").performClick()
     compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
     refreshed = true
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
     compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
@@ -342,14 +381,49 @@ class UsageScreenTest {
         snapshot(summary = summary(desktop, 100, today = true))
       }
     }
+    compose.onNodeWithText("Cost").performClick()
     compose.onNodeWithText("250 input · 0 output").assertIsDisplayed()
     compose.onNodeWithText("Workspace 9", substring = true).assertIsNotDisplayed()
     compose.runOnIdle { desktopReady.complete(Unit) }
     compose.onNodeWithText("100 input · 0 output").assertIsDisplayed()
     compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
+    compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Refresh").performClick()
     compose.onNodeWithText("350 input · 0 output").assertIsDisplayed()
     compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun costAndTokensKeepTheChartAndControlsFixedAndShowModelSavings() {
+    val totals = UsageTotals(TokenTotals(150, 50, outputTokens = 25), costUsd = 1.25, cacheSavingsUsd = 0.35)
+    val summary = UsageSummary(
+      6, checked, UsageRange("2026-03-02", "2026-03-31", "UTC"),
+      listOf(UsageBucket("2026-03-31", null, UsageModel("codex", "Model A"), null, totals, "modelPriced", 1, null)),
+      listOf(UsageSource("codex", "shared", "logs", "volume", null, "ok", 1, false)),
+    )
+    show { snapshot(summary = summary) }
+    compose.onNodeWithText("Limits").assertIsSelected()
+    compose.onNodeWithText("Cost").performClick()
+    compose.onNodeWithText("7d").performClick()
+    fun bounds() = listOf("Usage chart", "Last 7 days", "More").map {
+      compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot()
+    }
+    val cost = bounds()
+    compose.onNodeWithText("Tokens").performClick()
+    compose.onNodeWithText("225 tokens").assertIsDisplayed()
+    compose.onNodeWithText("7d").assertIsSelected().assertHeightIsAtLeast(48.dp)
+    compose.onNodeWithText("Tokens").assertHeightIsAtLeast(48.dp)
+    assertEquals(cost, bounds())
+    compose.onNodeWithText("Cost").performClick()
+    assertEquals(cost, bounds())
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Cache savings"))
+    for (label in listOf("Model A", "Input", "200", "Cached input", "50", "Output", "25", "Cache savings", "$0.35")) {
+      compose.onNodeWithText(label).assertIsDisplayed()
+    }
+    compose.onNodeWithText("Tokens").performClick()
+    compose.onNodeWithText("Cached input").assertIsDisplayed()
+    compose.onNodeWithText("Cache savings").assertDoesNotExist()
+    compose.onNodeWithText("$0.35").assertDoesNotExist()
   }
 
   @Test
@@ -368,7 +442,9 @@ class UsageScreenTest {
       calls++
       snapshot(summary = summary)
     }
-    compose.onNodeWithContentDescription("Last 7 days").assertIsSelected()
+    compose.onNodeWithText("Limits").assertIsSelected()
+    compose.onNodeWithText("Cost").performClick()
+    compose.onNodeWithContentDescription("Last 7 days").performClick().assertIsSelected()
     compose.onNodeWithText("200 input · 50 output").assertIsDisplayed()
     compose.onNodeWithText("$1.25 estimated cost").assertIsDisplayed()
     compose.onNodeWithContentDescription("Last 30 days").performClick().assertIsSelected()

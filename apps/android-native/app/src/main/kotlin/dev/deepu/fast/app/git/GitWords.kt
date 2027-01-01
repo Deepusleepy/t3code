@@ -35,7 +35,6 @@ internal object GitWords {
   const val remote = "Remote"
   const val local = "Local"
 
-  fun confirm(branch: String) = "Push to the default branch $branch?"
   fun ahead(count: Int) = "$count ahead"
   fun behind(count: Int) = "$count behind"
   fun changes(status: GitStatus): String {

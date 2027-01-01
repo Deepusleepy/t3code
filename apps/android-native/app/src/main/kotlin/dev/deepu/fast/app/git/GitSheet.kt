@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
@@ -33,7 +34,7 @@ fun GitSheet(store: GitStore, visible: Boolean, onDismissRequest: () -> Unit) {
   FastSheet(visible, onDismissRequest) {
     key(store) {
       val state by store.state.collectAsState()
-      GitContent(state, store::refresh, store::search, store::more, store::submit, onDismissRequest)
+      GitContent(state, store::refresh, store::search, store::more, store::submit, onDismissRequest, store::editDraft)
     }
   }
 }
@@ -46,29 +47,31 @@ internal fun GitContent(
   more: () -> Unit,
   submit: (GitAction, String?) -> Unit,
   dismiss: () -> Unit,
+  editDraft: (GitStatus, (GitDraft) -> GitDraft) -> Unit,
 ) {
   val status = state.status
   val branch = status?.branch
   val colors = Fast.colors
-  var message by rememberSaveable { mutableStateOf("") }
   var creating by rememberSaveable { mutableStateOf(false) }
   var name by rememberSaveable { mutableStateOf("") }
-  var pending by remember(branch) { mutableStateOf<GitAction?>(null) }
+  val draft = state.draft
+  val message = draft.message
+  val excluded = draft.excluded
+  val files = status?.files.orEmpty()
+  val paths = remember(files, excluded) { draft.paths(files) }
+  val selectedCount = paths?.size ?: files.size
+  var pending by remember(status) { mutableStateOf<GitAction?>(null) }
   val ready = state.ready && pending == null
   val switch = ready && state.canSwitch
-  val canCommit = ready && branch != null && status.dirty && validCommitMessage(message)
+  val canCommit = ready && branch != null && status.dirty && status.accepts(paths) && validCommitMessage(message)
   LaunchedEffect(state.result) {
-    when (state.result?.operation) {
-      GitOperation.Commit, GitOperation.CommitPush -> message = ""
-      GitOperation.Create -> {
-        creating = false
-        name = ""
-      }
-      else -> Unit
+    if (state.result?.operation == GitOperation.Create) {
+      creating = false
+      name = ""
     }
   }
-  fun push(action: GitAction) {
-    if (status?.isDefault == true) pending = action else submit(action, branch)
+  fun confirm(action: GitAction) {
+    if (status?.guarded == true || action is GitAction.Commit && action.message == null) pending = action else submit(action, branch)
   }
   Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(horizontal = 16.dp).semantics { paneTitle = GitWords.title }) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -83,10 +86,29 @@ internal fun GitContent(
     Column {
       val action = pending
       if (action != null && branch != null) {
-        Txt(GitWords.confirm(branch), Fast.type.bodyMedium, colors.foreground, Modifier.announce())
+        val commit = action as? GitAction.Commit
+        val pushing = action == GitAction.Push || commit?.push == true
+        val destination = when {
+          status.isProtected -> "the protected branch $branch"
+          status.isDefault -> "the default branch $branch"
+          else -> branch
+        }
+        val verb = when {
+          commit == null -> "Push"
+          commit.message == null -> "Generate a message and commit"
+          pushing -> "Commit and push"
+          else -> "Commit"
+        }
+        val count = commit?.let { it.paths?.size ?: files.size }
+        val selection = when (count) {
+          null -> ""
+          1 -> " 1 file"
+          else -> " $count files"
+        }
+        Txt("$verb$selection to $destination?", Fast.type.bodyMedium, colors.foreground, Modifier.announce())
         Row {
           Action(GitWords.cancel, true, Modifier.weight(1f)) { pending = null }
-          Action(GitWords.confirm, state.ready, Modifier.weight(1f)) {
+          Action(if (pushing) GitWords.confirm else "Confirm commit", state.ready, Modifier.weight(1f)) {
             pending = null
             submit(action, branch)
           }
@@ -123,21 +145,55 @@ internal fun GitContent(
             GroupedDivider()
             Row {
               Action(GitWords.pull, ready && branch != null && status.hasUpstream, Modifier.weight(1f)) { submit(GitAction.Pull, branch) }
-              Action(GitWords.push, ready && branch != null, Modifier.weight(1f)) { push(GitAction.Push) }
+              Action(GitWords.push, ready && branch != null, Modifier.weight(1f)) { confirm(GitAction.Push) }
             }
+          }
+        }
+      }
+      if (state.canWrite && status.dirty && branch != null && files.isNotEmpty()) {
+        item("selection", "selection") {
+          Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt("$selectedCount of ${files.size} for commit", Fast.type.footnoteMedium, colors.foreground, Modifier.weight(1f))
+            if (selectedCount < files.size) Action("Select all", ready) {
+              editDraft(status) { it.copy(excluded = it.excluded - files.toSet()) }
+            }
+            if (selectedCount > 0) Action("Clear all", ready) {
+              editDraft(status) { it.copy(excluded = it.excluded + files) }
+            }
+          }
+        }
+        items(files, key = { "file:$it" }, contentType = { "file" }) { path ->
+          val included = path !in excluded
+          Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(included, interactionSource = null, indication = FastPress, enabled = ready, role = Role.Checkbox) { checked ->
+              editDraft(status) { it.copy(excluded = if (checked) it.excluded - path else it.excluded + path) }
+            }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(path, Fast.type.footnote, colors.foreground, Modifier.weight(1f))
+            if (included) Icon(Glyphs.CheckCircle, colors.primaryText, 20.dp)
           }
         }
       }
       if (state.canWrite && status.dirty && branch != null) item("commit", contentType = "commit") {
         GroupedCard(Modifier.padding(top = 16.dp), header = GitWords.quickCommit) {
-          Field(GitWords.message, message, ready, multiline = true) { message = it }
+          Field(GitWords.message, message, ready, multiline = true) { text -> editDraft(status) { it.copy(message = text) } }
           val invalid = message.isNotBlank() && !validCommitMessage(message)
-          Txt(if (invalid) GitWords.invalidMessage else GitWords.commitScope, Fast.type.footnote,
+          val scope = when {
+            files.isEmpty() -> "Refresh to review your file selection before committing."
+            invalid -> GitWords.invalidMessage
+            paths == null -> GitWords.commitScope
+            else -> "Stages only selected files when you commit."
+          }
+          Txt(scope, Fast.type.footnote,
             if (invalid) colors.dangerForeground else colors.foregroundMuted, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).announce())
+          if (message.isBlank()) {
+            Action("Generate message & commit…", ready && status.accepts(paths), Modifier.fillMaxWidth()) {
+              confirm(GitAction.Commit(null, paths = paths))
+            }
+          }
           GroupedDivider()
           Row {
-            Action(GitWords.commit, canCommit, Modifier.weight(1f)) { submit(GitAction.Commit(message), branch) }
-            Action(GitWords.commitPush, canCommit, Modifier.weight(1f)) { push(GitAction.Commit(message, push = true)) }
+            Action(GitWords.commit, canCommit, Modifier.weight(1f)) { confirm(GitAction.Commit(message, paths = paths)) }
+            Action(GitWords.commitPush, canCommit, Modifier.weight(1f)) { confirm(GitAction.Commit(message, push = true, paths = paths)) }
           }
         }
       }

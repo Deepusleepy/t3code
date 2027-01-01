@@ -28,7 +28,14 @@ private val scheduleLabels = listOf("Once", "Interval", "Cron")
 private val days = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
 private data class Editor(val owner: Owner, val task: ScheduledTask? = null)
+private data class RunReview(val owner: Owner, val id: String, val check: RunCheck)
 private data class TaskRow(val page: HostPage<TaskList>, val task: ScheduledTask)
+
+private fun runTotal(count: Long?) = when (count) {
+  null -> "Unknown run count"
+  1L -> "1 run"
+  else -> "$count runs"
+}
 
 private fun String.localTime() = try {
   OffsetDateTime.parse(this).atZoneSameInstant(ZoneId.systemDefault())
@@ -61,6 +68,7 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
   val pages by store.state.collectAsState()
   var editor by remember(store) { mutableStateOf<Editor?>(null) }
   var deleting by remember(store) { mutableStateOf<Editor?>(null) }
+  var checking by remember(store) { mutableStateOf<RunReview?>(null) }
   val rows = remember(pages) {
     pages.values.flatMap { page -> page.data?.tasks.orEmpty().map { TaskRow(page, it) } }
       .sortedWith(compareByDescending<TaskRow> { it.task.draft.enabled }.thenBy { it.task.nextRunAt ?: "~" })
@@ -109,11 +117,40 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
           GroupedDivider()
           Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
             if (draft.schedule != Schedule.Webhook) {
-              Action("Run now", Modifier.weight(1f), active && task.lastStatus != "running") { store.runNow(host.owner, task.id) }
+              Action("Run now", Modifier.weight(1f), active && task.lastStatus != "running" && task.lastStatus != "queued") {
+                store.runNow(host.owner, task.id)?.let { checking = RunReview(host.owner, task.id, it) }
+              }
             }
             Action("Edit", Modifier.weight(1f), page.writable && draft.schedule != Schedule.Webhook) { editor = Editor(host.owner, task) }
             Action("Delete", Modifier.weight(1f), page.writable, danger = true) { deleting = Editor(host.owner, task) }
           }
+        }
+      }
+    }
+  }
+  checking?.let { (owner, id, prior) ->
+    val page = pages[owner]
+    val current = page?.data?.tasks?.find { it.id == id }
+    FormSheet("Check the previous run", { checking = null }) {
+      when {
+        page == null || !page.host.online -> Warning("Reconnect to check this task.")
+        page.loading -> SteppedShimmer("Checking task…", Fast.type.footnote)
+        page.problem != null -> Warning(page.problem)
+        current == null -> Warning("Task no longer listed.")
+        current.runCount == null -> Warning("Run history unavailable. Refresh before retrying.")
+        else -> {
+          Txt("The host didn’t confirm “${current.draft.title}”. Check its history before retrying to avoid starting it twice.",
+            Fast.type.body, Fast.colors.foreground)
+          Txt("Before · ${runTotal(prior.count)} · ${prior.status}", Fast.type.footnote, Fast.colors.foregroundMuted)
+          Txt("Now · ${runTotal(current.runCount)} · ${current.lastStatus}", Fast.type.footnoteMedium, Fast.colors.foreground)
+          current.lastRunAt?.let { Txt("Last run · ${it.localTime()}", Fast.type.footnote, Fast.colors.foreground) }
+          if (current.runCount != prior.count || current.lastRunAt != prior.lastRunAt || current.lastStatus != prior.status) {
+            Warning("Run history has changed. The previous request may have started this task.")
+          }
+          FastButton("I’ve checked the run", ButtonTone.Secondary, {
+            store.acknowledge(owner, id, prior)
+            checking = null
+          }, Modifier.fillMaxWidth(), page.writable)
         }
       }
     }

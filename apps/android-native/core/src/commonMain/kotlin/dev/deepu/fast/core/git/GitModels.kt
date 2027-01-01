@@ -11,7 +11,12 @@ data class GitStatus(
   val changedFiles: Int?,
   val stagedFiles: Int?,
   val root: String?,
-)
+  val files: List<String> = emptyList(),
+  val isProtected: Boolean = false,
+) {
+  val guarded get() = isDefault || isProtected
+  fun accepts(paths: Set<String>?) = files.isNotEmpty() && (paths == null || paths.isNotEmpty() && files.containsAll(paths))
+}
 
 data class GitBranch(val name: String, val remote: Boolean, val current: Boolean, val worktree: String?)
 
@@ -30,7 +35,7 @@ sealed interface GitAction {
     override val operation = GitOperation.Create
   }
 
-  data class Commit(val message: String, val push: Boolean = false) : GitAction {
+  data class Commit(val message: String?, val push: Boolean = false, val paths: Set<String>? = null) : GitAction {
     override val operation = if (push) GitOperation.CommitPush else GitOperation.Commit
   }
 
@@ -41,8 +46,17 @@ sealed interface GitAction {
 
 data class GitResult(val operation: GitOperation, val message: String, val prUrl: String? = null)
 
+data class GitDraft(val message: String = "", val excluded: Set<String> = emptySet()) {
+  fun paths(files: List<String>): Set<String>? {
+    if (files.isEmpty()) return emptySet()
+    if (files.none { it in excluded }) return null
+    return files.toSet() - excluded
+  }
+}
+
 data class GitState(
   val status: GitStatus? = null,
+  val draft: GitDraft = GitDraft(),
   val refreshing: Boolean = false,
   val statusError: String? = null,
   val query: String = "",

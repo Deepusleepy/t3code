@@ -19,13 +19,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-class UsageState(val monitor: UsageMonitor, val onRefresh: (() -> Unit)?)
+class UsageState(val monitor: UsageMonitor, val onRefresh: (() -> Unit)?) {
+  internal var actions: Map<EnvironmentId, suspend (UsageAction) -> String> = emptyMap()
+}
 
-/**
- * [fetch] reads server.getConfig ({}) and server.getUsageSummary (range, resolution = day,
- * ifRevision = previous?.revision) on one confirmed session. Decode with UsageCodec.accounts
- * and UsageCodec.summary(text, previous), returning ToolResult.Ok(snapshot, session).
- */
 @Composable
 fun rememberUsageState(
   core: T3Core,
@@ -38,7 +35,7 @@ fun rememberUsageState(
     UsageMonitor(scope) { environment, previous ->
       val zone = ZoneId.systemDefault()
       val today = LocalDate.now(zone)
-      val range = UsageRange(today.minusDays(29).toString(), today.toString(), zone.id)
+      val range = UsageRange(today.minusDays(89).toString(), today.toString(), zone.id)
       currentFetch.value(environment, range, previous?.takeIf { it.range == range && !it.filtered })
     }
   }
@@ -52,9 +49,14 @@ fun rememberUsageState(
   }
   LaunchedEffect(monitor, sessions) { monitor.setHosts(sessions) }
   val hasSession = sessions.values.any { it != null }
-  return remember(monitor, hasSession) {
-    if (hasSession) UsageState(monitor) { scope.launch { monitor.refresh() } }
-    else UsageState(monitor, null)
+  return remember(monitor, sessions) {
+    val state =
+      if (hasSession) UsageState(monitor) { scope.launch { monitor.refresh() } }
+      else UsageState(monitor, null)
+    state.actions = sessions.mapNotNull { (env, session) ->
+      session?.let { core.usageActions(env, it) }?.let { env to it }
+    }.toMap()
+    state
   }
 }
 

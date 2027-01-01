@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -15,13 +16,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.deepu.fast.app.review.*
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.schedules.*
 
-private val runLabels = listOf("Needs Input", "Running", "All")
+private val runLabels = listOf("Needs you", "Running", "All")
 
 @Composable
 fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
@@ -29,52 +31,118 @@ fun WorkflowRunsScreen(store: WorkflowRunsStore, onBack: (() -> Unit)? = null) {
     store.open()
     onStopOrDispose { store.exit() }
   }
+  val state = remember(store) { ReviewState(ReviewPeer.Workflows) }
+  Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding()) {
+    WorkflowList(store, state, standalone = true, onBack)
+  }
+}
+
+private val marker = Regex("""^(?:>\s*)*(?:[-*+]|\d+[.)])\s+""")
+
+internal fun workflowSummary(text: String) = text.lineSequence().firstOrNull { it.isNotBlank() }
+  ?.trim()?.replaceFirst(marker, "").orEmpty()
+
+internal fun RunRow.kind() = if (run.status == "paused") "Paused" else run.workflow
+
+internal data class AgentCounts(val live: Int, val total: Int)
+
+internal fun RunDetail.agentCounts(): AgentCounts {
+  val agents = steps.filter { it.kind == "agent" }.associateBy { it.referenceKey() }.values
+  val unfinished = agents.count { it.status == "queued" || it.status == "running" }
+  val live = when {
+    run.status == "running" -> maxOf(1, unfinished)
+    run.active -> unfinished
+    else -> 0
+  }
+  return AgentCounts(live, maxOf(1, agents.size))
+}
+
+private fun WorkflowStep.referenceKey() = environment to (thread?.value ?: name)
+
+@Composable
+internal fun WorkflowList(store: WorkflowRunsStore, state: ReviewState, standalone: Boolean = false, back: (() -> Unit)? = null) {
   val pages by store.state.collectAsState()
   val selected by store.selected.collectAsState()
-  var filter by remember(store) { mutableStateOf<RunFilter?>(null) }
-  val tab = filter ?: when {
+  val list = state.current
+  val tab = state.status ?: when {
     pages.values.any { it.data?.needsInput?.isNotEmpty() == true } -> RunFilter.NeedsInput
     pages.values.any { it.data?.runs?.any { run -> run.active } == true } -> RunFilter.Running
     else -> RunFilter.All
   }
-  val rows = remember(pages, tab) { pages.rows(tab) }
+  val scoped = remember(pages, list.computer) { pages.filterKeys { list.computer == null || it.env == list.computer } }
+  val candidates = remember(scoped, tab) { scoped.rows(tab) }
+  val kind = state.kind.takeIf { tab == RunFilter.NeedsInput }
+  val rows = remember(candidates, list.query, kind) {
+    val query = list.query.trim()
+    candidates.filter { row ->
+      (kind == null || row.kind() == kind) && with(row.run) {
+        query.isEmpty() || listOfNotNull(title, workflow, detail, subject, progress, id).any { it.contains(query, true) }
+      }
+    }
+  }
   val view = selected
   val page = pages[view?.owner]
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen).navigationBarsPadding()) {
-    if (view != null && page != null) {
-      key(view.owner, view.id) { RunTimeline(store, page, view) }
-    } else {
-      AppBar("Workflow runs", null, onBack) {
-        IconButton(Glyphs.Refresh, "Refresh", store::refresh)
+  if (view != null && page != null) {
+    key(view.owner, view.id) { RunTimeline(store, page, view) }
+  } else {
+    ReviewHeader(state, store::refresh, !standalone, back)
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+      Box(Modifier.weight(1f)) {
+        Segments(runLabels, tab.ordinal) { list.update { state.status = RunFilter.entries[it] } }
       }
-      Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Segments(runLabels, tab.ordinal) { filter = RunFilter.entries[it] }
-      }
-      key(tab) {
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          hostStatus(pages.values, rows.isEmpty(), when (tab) {
-            RunFilter.NeedsInput -> "No runs need your input."
-            RunFilter.Running -> "Nothing is running."
-            RunFilter.All -> "No workflow runs yet."
-          })
-          items(rows, key = { it.owner.gen.toString() + "/" + it.owner.env.value.length + "/" + it.owner.env.value + it.run.id },
-            contentType = { "run" }) { row ->
-            val host = pages.getValue(row.owner).host
-            val run = row.run
-            GroupedCard {
-              Column(Modifier.fillMaxWidth().tap { store.select(row.owner, run.id) }.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Txt(host.label + " · " + run.workflow, Fast.type.label, Fast.colors.foregroundMuted, Modifier.weight(1f), 1)
-                  Dot(if (row.needsInput || run.active) Fast.colors.primaryText else Fast.colors.foregroundMuted, 7.dp)
-                  Txt(if (row.needsInput && run.status != "paused") "Needs input" else run.status.replaceFirstChar { it.uppercase() },
-                    Fast.type.labelMedium, Fast.colors.foreground)
-                }
-                Txt(run.title.ifBlank { run.workflow }, Fast.type.bodyBold, Fast.colors.foreground, maxLines = 2)
-                (run.detail ?: run.subject ?: run.progress)?.let {
-                  Txt(it, Fast.type.footnote, Fast.colors.foregroundMuted, maxLines = 2)
-                }
+      var expanded by remember { mutableStateOf(false) }
+      Box {
+        val count = listOfNotNull(kind, list.computer).size
+        val label = if (count == 0) "Filter workflows" else "Filter workflows, $count active"
+        IconButton(Glyphs.Filters, label, { expanded = true })
+        if (count > 0) Txt(count.toString(), Fast.type.labelMedium, Fast.colors.primaryText, Modifier.align(Alignment.TopEnd))
+        FastMenu(expanded, { expanded = false }) {
+          if (count > 0) FastMenuItem("Reset filters") {
+            list.update { state.kind = null; list.computer = null }
+            expanded = false
+          }
+          if (tab == RunFilter.NeedsInput) {
+            val kinds = candidates.groupingBy { it.kind() }.eachCount()
+            FastMenuItem("All kinds · ${candidates.size}", kind == null) {
+              list.update { state.kind = null }
+              expanded = false
+            }
+            kinds.forEach { (name, number) ->
+              FastMenuItem("$name · $number", kind == name) {
+                list.update { state.kind = name }
+                expanded = false
               }
+            }
+            GroupedDivider()
+          }
+          ComputerOptions(list, pages.values.associate { it.host.owner.env to it.host.label }) { expanded = false }
+        }
+      }
+    }
+    val loading = pages.isEmpty() || pages.values.any { it.loading }
+    val scroll = if (rows.isEmpty() && loading) rememberLazyListState() else list.scroll
+    LazyColumn(state = scroll, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      hostStatus(scoped.values, rows.isEmpty(), if (list.query.isNotBlank() || kind != null) "No matching runs." else when (tab) {
+        RunFilter.NeedsInput -> "No runs need your input."
+        RunFilter.Running -> "Nothing is running."
+        RunFilter.All -> "No workflow runs yet."
+      })
+      items(rows, key = { it.owner.gen.toString() + "/" + it.owner.env.value.length + "/" + it.owner.env.value + it.run.id },
+        contentType = { "run" }) { row ->
+        val host = pages.getValue(row.owner).host
+        val run = row.run
+        GroupedCard {
+          Column(Modifier.fillMaxWidth().tap { store.select(row.owner, run.id) }.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Txt(host.label + " · " + run.workflow, Fast.type.label, Fast.colors.foregroundMuted, Modifier.weight(1f), 1)
+              Dot(if (row.needsInput || run.active) Fast.colors.primaryText else Fast.colors.foregroundMuted, 7.dp)
+              Txt(if (row.needsInput && run.status != "paused") "Needs input" else run.status.replaceFirstChar { it.uppercase() },
+                Fast.type.labelMedium, Fast.colors.foreground)
+            }
+            Txt(run.title.ifBlank { run.workflow }, Fast.type.bodyBold, Fast.colors.foreground, maxLines = 2)
+            (run.detail ?: run.subject ?: run.progress)?.let {
+              Txt(workflowSummary(it), Fast.type.footnote, Fast.colors.foregroundMuted, maxLines = 2)
             }
           }
         }
@@ -106,6 +174,11 @@ private fun RunTimeline(store: WorkflowRunsStore, page: HostPage<RunList>, view:
           Txt(run.title, Fast.type.titleBold, Fast.colors.foreground)
           Txt(listOfNotNull(run.status.replaceFirstChar { it.uppercase() }, run.detail).joinToString(" · "),
             Fast.type.body, Fast.colors.foregroundMuted)
+          if (detail != null) {
+            val counts = detail.agentCounts()
+            val label = if (counts.total == 1) "agent" else "agents"
+            Txt("${counts.total} $label · ${counts.live} active", Fast.type.footnoteMedium, Fast.colors.foregroundMuted)
+          }
           if (run.retired) Warning("This workflow version is unavailable.")
         }
       }

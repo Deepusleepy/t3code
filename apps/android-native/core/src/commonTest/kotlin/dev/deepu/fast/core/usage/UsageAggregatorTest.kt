@@ -2,6 +2,7 @@ package dev.deepu.fast.core.usage
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.lane.Outcome
 import kotlin.test.*
 
 class UsageAggregatorTest {
@@ -112,5 +113,75 @@ class UsageAggregatorTest {
     assertEquals(setOf(model, other.model), result.byModel.keys)
     assertEquals(8.0, result.totals.costUsd)
     assertEquals(2L, result.distinctSessions)
+  }
+
+  @Test fun paceUsesRemainingTimeAndFivePointToleranceOnlyForKnownWindows() {
+    val now = 1_800_000_000_000L
+    val half = window.copy(resetsAt = Timestamp(now + 150 * 60_000), windowDurationMins = 300)
+    assertEquals(50.0, half.evenRemaining(now))
+    assertEquals(Pace.Ahead, half.pace(now))
+    assertEquals(Pace.On, half.copy(usedPercent = 45.0).pace(now))
+    assertEquals(Pace.On, half.copy(usedPercent = 55.0).pace(now))
+    assertEquals(Pace.Ahead, half.copy(usedPercent = 55.1).pace(now))
+    assertEquals(Pace.Under, half.copy(usedPercent = 44.9).pace(now))
+    assertNull(half.pace(half.resetsAt.epochMs))
+    assertNull(half.copy(windowDurationMins = 0).pace(now))
+    assertNull(window.pace(now))
+  }
+
+  @Test fun perModelAndChartTotalsShareDeduplicationAndCachedSavings() {
+    val aggregate = UsageAggregator.aggregate(listOf(host(mac, usage = summary), host(msi, usage = summary)))
+    val total = aggregate.byModel.getValue(model)
+    assertEquals(total, aggregate.byDay.getValue(range.sinceDay))
+    assertEquals(15L, total.tokens.inputTokens)
+    assertEquals(3L, total.tokens.outputTokens)
+    assertEquals(5L, total.tokens.cachedInputTokens)
+    assertEquals(0.2, total.cacheSavingsUsd)
+  }
+
+  @Test fun creditsStayBoundToReportingHostAccountAndSelectedOption() {
+    val credits = ResetCredits(1, Timestamp.None, "weekly", emptyList())
+    val hub = account.copy(id = "shared", sourceId = "pool", limits = limits.copy(resetCredits = credits))
+    val row = UsageAggregator.aggregate(listOf(host(mac, account), host(msi, hub))).accounts.single()
+    assertEquals(CreditSource(msi, hub), row.creditSource)
+    assertEquals("""{"sourceId":"pool","accountId":"shared","creditId":"weekly"}""", UsageAction.Redeem(hub, "weekly").payload())
+    assertFailsWith<IllegalArgumentException> { UsageAction.Redeem(hub, null).payload() }
+    val direct = account.copy(limits = limits.copy(resetCredits = credits.copy(nextCreditId = null)))
+    assertEquals("""{"instanceId":"default"}""", UsageAction.Redeem(direct, null).payload())
+    assertFailsWith<IllegalArgumentException> { UsageAction.Redeem(direct.copy(fromReport = true), null).payload() }
+  }
+
+  @Test fun creditRefusalIsDistinctFromMissingOrMalformedConfirmation() {
+    assertContains(creditMessage(Outcome.Refused("Denied", null)), "refused")
+    assertContains(creditMessage(Outcome.Unconfirmed), "before retrying")
+    assertEquals(creditMessage(Outcome.Unconfirmed), creditMessage(Outcome.Unreadable("invalid")))
+  }
+
+  @Test fun failedLimitsRefreshAndGenericRedemptionErrorsMayFollowASuccessfulReset() {
+    val failures = listOf(
+      Outcome.Refused("ProviderSetupError", "The reset was applied, but Codex could not confirm the new limits. Refresh to check."),
+      Outcome.Refused("ProviderSetupError", null),
+      Outcome.Refused("Unknown", "Request failed"),
+    )
+    for (failure in failures) {
+      assertContains(creditMessage(failure), "Check limits before retrying")
+      assertFalse("refused" in creditMessage(failure))
+    }
+  }
+
+  @Test fun staleAccessPromptsCannotReplaceAnotherDevicesDecision() {
+    val access = UsageAction.Access("main", "codex", true)
+    for (answer in listOf("allowed", "denied")) {
+      val config = """{"settings":{"providerInstances":{"main":{"driver":"codex","usageAccess":"$answer"}}}}"""
+      assertNull(access.copy(allow = answer == "denied").payload(config))
+    }
+    assertNull(access.payload("""{"settings":{"providerInstances":{"main":{"enabled":false}}}}"""))
+  }
+
+  @Test fun accessAnswerPreservesExistingProviderSettingsAndRefusesChangedDriver() {
+    val config = """{"settings":{"providerInstances":{"main":{"driver":"codex","enabled":true,"config":{"path":"x"}}}}}"""
+    val access = UsageAction.Access("main", "codex", true)
+    assertContains(assertNotNull(access.payload(config)), """"enabled":true,"config":{"path":"x"},"usageAccess":"allowed"""")
+    assertFailsWith<IllegalArgumentException> { access.copy(driver = "other").payload(config) }
   }
 }

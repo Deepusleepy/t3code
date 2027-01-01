@@ -76,6 +76,8 @@ interface ScheduleSource {
 fun T3Core.schedules(scope: CoroutineScope) = SchedulesStore(scope, LiveSchedules(runtime as Registry, true))
 fun T3Core.workflowRuns(scope: CoroutineScope) = WorkflowRunsStore(scope, LiveSchedules(runtime as Registry, false))
 
+internal class RequestRefused(message: String) : Exception(message)
+
 internal class AccessDenied : Exception("Access denied")
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -162,7 +164,7 @@ private class LiveSchedules(private val core: Registry, tasks: Boolean) : Schedu
       is Outcome.Ok -> if (permitted()) result.value else throw AccessDenied()
       Outcome.NotPermitted -> throw AccessDenied()
       Outcome.Unconfirmed -> error("No confirmation. Refresh before retrying.")
-      is Outcome.Refused -> error(result.message ?: "Request refused")
+      is Outcome.Refused -> throw RequestRefused(result.message ?: "Request refused")
       else -> error("No response from host")
     }
   }

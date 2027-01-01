@@ -285,4 +285,91 @@ class GitStoreTest {
     assertContains(host.socket.last("vcs.listRefs"), """"refresh":true""")
     assertFalse("query" in host.socket.last("vcs.listRefs"))
   }
+
+  @Test fun reopeningAndRecreatingTheStoreOnReconnectKeepsTheReviewedCommit() = runTest {
+    val host = Host(this)
+    val target = workspace.copy(thread = ThreadId("reconnect"))
+    host.connect()
+    val first = host.storeFor(target)
+    val sheet = host.show(first)
+    val draft = GitDraft("Only b", setOf("a"))
+    val tree = assertNotNull(first.state.value.status)
+    first.editDraft(tree) { it.copy(excluded = setOf("a")) }
+    first.editDraft(tree) { it.copy(message = "Only b") }
+    sheet.cancelAndJoin()
+
+    val reopened = host.storeFor(target)
+    val observer = host.show(reopened)
+    assertEquals(draft, reopened.state.value.draft)
+    host.sessions.value = null
+    runCurrent()
+    observer.cancelAndJoin()
+    host.connect()
+    val other = host.storeFor(target.copy(environment = EnvironmentId("other")))
+    host.show(other).cancelAndJoin()
+    assertEquals(GitDraft(), other.state.value.draft)
+
+    val connected = host.storeFor(target)
+    host.show(connected)
+    val state = connected.state.value
+    assertEquals(draft, state.draft)
+    connected.submit(GitAction.Commit("All"), "topic")
+    assertContains(assertNotNull(connected.state.value.error), "Review")
+    val paths = state.draft.paths(assertNotNull(state.status).files)
+    host.submit(GitAction.Commit(state.draft.message, paths = paths), connected)
+    val tag = "git.runStackedAction"
+    val frame = host.socket.calls(tag).single()
+    assertContains(frame, """"filePaths":["b"]""")
+    assertContains(frame, """"commitMessage":"Only b"""")
+    host.socket.chunk("commit", """"kind":"action_finished","result":{"toast":{"title":"Committed"}}""")
+    host.socket.answer(tag, "null")
+    runCurrent()
+    assertEquals(draft.copy(message = ""), connected.state.value.draft)
+  }
+
+  @Test fun dirtyStatusWithoutAFileListRejectsImplicitStagingBeforeDispatch() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    host.store.refresh()
+    runCurrent()
+    host.socket.answer("vcs.refreshStatus", status.replace(""""files":""", """"filesOmitted":true,"files":"""))
+    runCurrent()
+    host.store.submit(GitAction.Commit(null), "topic")
+    assertContains(assertNotNull(host.store.state.value.error), "Review")
+    assertEquals(2, host.socket.calls("vcs.refreshStatus").size)
+    assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
+  }
+
+  @Test fun selectedFilesUseLiteralPathsAndOmitMessageForHostGeneration() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    assertEquals(listOf("a", "b"), host.store.state.value.status?.files)
+    host.submit(GitAction.Commit(null, paths = setOf("b")))
+    val frame = host.socket.last("git.runStackedAction")
+    assertContains(frame, """"filePaths":["b"]""")
+    assertContains(frame, """"expectedBranch":"topic"""")
+    assertFalse("commitMessage" in frame)
+  }
+
+  @Test fun emptyOrStaleSelectionAndNewProtectionNeverFallBackToCommittingEverything() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    for (paths in listOf(emptySet(), setOf("../outside"), setOf("gone"))) {
+      host.store.submit(GitAction.Commit("fix", paths = paths), "topic")
+    }
+    assertEquals(1, host.socket.calls("vcs.refreshStatus").size)
+    host.submit(GitAction.Commit("fix", paths = setOf("a")), latest = status.replace("\"a\"", "\"c\""))
+    assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    host.submit(GitAction.Commit("fix"), latest = status.replace("\"a\"", "\"c\""))
+    assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    host.submit(GitAction.Push, latest = status.replace("\"isRepo\":true", "\"isRepo\":true,\"isProtectedRef\":true"))
+    assertTrue(host.socket.calls("git.runStackedAction").isEmpty())
+  }
 }
