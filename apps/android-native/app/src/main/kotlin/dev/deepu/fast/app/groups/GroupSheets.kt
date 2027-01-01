@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.groups
 
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.groups.groupAccess
 import dev.deepu.fast.core.groups.groupMembers
 import dev.deepu.fast.core.groups.groupTargets
@@ -237,4 +239,24 @@ internal fun GroupDestination(core: T3Core, ref: ThreadRef, dismiss: () -> Unit)
   val thread = members.find { it.ref == ref }
   if (thread == null) androidx.compose.runtime.LaunchedEffect(ref) { dismiss() }
   else ThreadGroupSheet(thread, remember(members) { groupTargets(members) }, remember(core) { core.groupAccess() }, dismiss)
+}
+
+@Composable
+internal fun NewGroupSheet(core: T3Core, members: List<GroupMember>, dismiss: () -> Unit) {
+  var selected by remember { mutableStateOf(emptySet<ThreadRef>()) }
+  GroupSheet("New group", "Choose chats to include", remember(core) { core.groupAccess() }, dismiss) { controller ->
+    if (selected.isNotEmpty()) NameEditor("", "Create group") { name, _ ->
+      controller.create(name, members.filter { it.ref in selected })
+    }
+    if (members.isEmpty()) Txt("No available chats", Fast.type.body, Fast.colors.foregroundMuted)
+    GroupedCard {
+      for (member in members) key(member.ref) {
+        GroupedRow(member.title, subtitle = member.host, trailing = {
+          Icon(if (member.ref in selected) Glyphs.CheckCircle else Glyphs.Circle, Fast.colors.icon, 20.dp)
+        }) {
+          selected = if (member.ref in selected) selected - member.ref else selected + member.ref
+        }
+      }
+    }
+  }
 }

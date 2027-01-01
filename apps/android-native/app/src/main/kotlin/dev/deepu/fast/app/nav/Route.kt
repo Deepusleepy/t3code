@@ -13,7 +13,7 @@ sealed interface ThreadAnchor {
   data class Item(val id: ItemId) : ThreadAnchor
 }
 
-enum class RootTab(val key: String) { Chats("home"), Inbox("inbox"), Pulls("pulls"), Usage("usage"), Issues("issues"), Schedules("schedules") }
+enum class RootTab(val key: String) { Chats("home"), Inbox("inbox"), Pulls("pulls"), Usage("usage"), Issues("issues"), Schedules("schedules"), Settings("settings") }
 
 enum class AdminPage(val title: String) {
   Workflows("Workflow runs"), Access("Access & Devices"), Mcp("MCP servers"), Providers("Providers"),
@@ -80,7 +80,7 @@ sealed interface Route {
     fun encode(route: Route): List<String> =
       when (route) {
         is Pair -> listOfNotNull("pair", route.id, route.thread?.environmentId?.value, route.thread?.threadId?.value)
-        is Home -> listOfNotNull(route.tab.key, route.id, route.selected?.environmentId?.value, route.selected?.threadId?.value)
+        is Home -> listOfNotNull(if (route.tab == RootTab.Settings) "settings-tab" else route.tab.key, route.id, route.selected?.environmentId?.value, route.selected?.threadId?.value)
         is Connect -> listOf("connect", route.id)
         is Terminal -> listOf("terminal", route.id) + fieldsOf(route.workspace) + listOf(route.worktree.orEmpty(), route.terminalId.orEmpty())
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value) + when (val anchor = route.anchor) {
@@ -129,6 +129,7 @@ sealed interface Route {
         "unsupported" -> given.singleOrNull()?.let { Unsupported(id, it) }
         "host-not-paired" -> threadOf(given)?.let { HostNotPaired(id, it) }
         "archived" -> Archived(id)
+        "settings-tab" -> Home(id, RootTab.Settings, threadOf(given))
         "settings" -> Settings(id)
         "appearance" -> Settings(id, SettingsPage.Appearance)
         "computers" -> Settings(id, SettingsPage.Computers)

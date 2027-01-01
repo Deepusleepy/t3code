@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,14 +47,14 @@ fun ProjectChip(title: String, modifier: Modifier = Modifier, size: Dp = 20.dp) 
   val dark = Fast.colors.isDark
   val ink = remember(color, dark) { projectMonogramInk(color, dark) }
   val initial = remember(title) {
-    val name = title.trim().ifEmpty { "Project" }
-    name.substring(0, name.offsetByCodePoints(0, 1)).uppercase()
+    title.trim().split('-', '_', ' ', '.', '/').asSequence().filter { it.isNotBlank() }.take(2)
+      .joinToString("") { it.substring(0, it.offsetByCodePoints(0, 1)) }.uppercase().ifEmpty { "?" }
   }
   val shape = RoundedCornerShape(25)
   Box(
-    modifier.size(size).background(color.copy(alpha = 0.15f), shape).border(1.dp, color.copy(alpha = 0.36f), shape),
+    modifier.size(size).background(color.copy(alpha = 0.15f), shape),
     contentAlignment = Alignment.Center,
   ) {
-    Txt(initial, Fast.type.microBadge.copy(fontSize = (size.value * 0.58f).sp, lineHeight = (size.value * 0.7f).sp), ink, maxLines = 1)
+    Txt(initial, Fast.type.microBadge.copy(fontSize = (size.value * if (initial.length > 1) 0.45f else 0.58f).sp, lineHeight = (size.value * 0.7f).sp), ink, maxLines = 1)
   }
 }

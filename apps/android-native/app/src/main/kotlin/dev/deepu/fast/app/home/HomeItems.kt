@@ -13,7 +13,7 @@ sealed interface HomeItem {
     override val key = "divider:$label"
   }
 
-  data class Thread(val row: ThreadListRow, val slim: Boolean) : HomeItem {
+  data class Thread(val row: ThreadListRow, val slim: Boolean, val grouped: Boolean = false) : HomeItem {
     override val key = "thread:${row.ref.environmentId.value.length}:${row.ref.environmentId.value}/${row.ref.threadId.value}"
   }
 
@@ -67,9 +67,18 @@ internal fun homeItems(
   settledLimit: Int,
   home: HomeOrganization,
   remaining: Int,
+  preferences: RowPreferences = RowPreferences(),
 ): List<HomeItem> = buildList {
+  val ranks = preferences.order.withIndex().associate { it.value to it.index }
+  fun ordered(blocks: List<HomeBlock>) = if (ranks.isEmpty()) blocks else blocks.sortedBy { ranks[it.key] ?: Int.MAX_VALUE }
   for (section in sectionOrder) {
-    val blocks = home.section(section)
+    if (section == HomeSection.Working && !preferences.working) continue
+    val original = home.section(section)
+    val combined = if (section == HomeSection.Active && !preferences.working) original + home.section(HomeSection.Working) else original
+    val blocks = if (section == HomeSection.Active) {
+      val (groups, rows) = combined.partition { it is ThreadGroupBlock }
+      ordered(groups) + ordered(rows)
+    } else ordered(combined)
     val settled = section == HomeSection.Settled
     if (blocks.isEmpty() && !(settled && remaining > 0)) continue
     val slim = settled || section == HomeSection.Snoozed
@@ -98,7 +107,7 @@ internal fun homeItems(
         }
         is ThreadGroupBlock -> {
           add(HomeItem.Group(block))
-          for (index in 0 until minOf(slots, block.visibleMembers.size)) add(HomeItem.Thread(block.visibleMembers[index], slim))
+          for (index in 0 until minOf(slots, block.visibleMembers.size)) add(HomeItem.Thread(block.visibleMembers[index], slim, grouped = true))
         }
         is ProjectFolderBlock -> {
           add(HomeItem.Folder(block))

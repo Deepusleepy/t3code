@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.ui
 
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.app.design.FastGeometry
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -104,7 +107,13 @@ fun IconButton(
   enabled: Boolean = true,
   iconSize: Dp = Fast.size.icon,
 ) {
-  Pressable(onClick, modifier.size(Fast.size.touch).clip(CircleShape), enabled, label = label) { Icon(glyph, tint, iconSize) }
+  val button = if (LocalBarButtons.current) modifier.size(FastGeometry.toolbarCircle).floatingControl()
+    else modifier.size(Fast.size.touch).clip(CircleShape)
+  Box(
+    button.then(if (enabled) Modifier else Modifier.alpha(Fast.motion.disabledAlpha))
+      .fastClickable(FastPressFeedback.Circle, enabled, onClick).semantics { contentDescription = label },
+    contentAlignment = Alignment.Center,
+  ) { Icon(glyph, tint, iconSize) }
 }
 
 enum class ButtonTone { Primary, Secondary, Danger }

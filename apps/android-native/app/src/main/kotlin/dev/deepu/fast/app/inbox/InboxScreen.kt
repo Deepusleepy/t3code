@@ -16,6 +16,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.dock.tabContent
 import dev.deepu.fast.app.home.SectionHeading
 import dev.deepu.fast.app.home.groupRow
@@ -177,9 +179,9 @@ internal fun InboxScreen(
     }
     fun requests(title: String, requests: List<InboxRequest>) {
       if (requests.isEmpty()) return
-      item(title, "heading") { SectionHeading(title, requests.size) }
+      item(title, "heading") { SectionHeading(title, requests.size, first = notice == null && requests === items.waiting) }
       itemsIndexed(requests, key = { _, request -> request.key }, contentType = { _, _ -> "request" }) { index, request ->
-        Column(Modifier.groupRow(index == 0, index == requests.lastIndex)) {
+        Column(Modifier.groupRow(index == 0, index == requests.lastIndex, 40.dp)) {
           WaitingRequest(core, request, selected, active, open) {
             resultKey = null
             selection = it
@@ -192,16 +194,16 @@ internal fun InboxScreen(
       item(title, "heading") {
         SectionHeading(title, rows.size) {
           if (finished) Pressable({ batch.markSeen(core, rows, currentVisibility) }, Modifier.heightIn(min = 48.dp), enabled = !batch.sending) {
-            Txt(if (batch.sending) "Marking seen…" else "Mark all seen", Fast.type.footnoteMedium.copy(fontSize = 15.sp), Fast.colors.primaryText)
+            Txt(if (batch.sending) "Marking seen…" else "Mark all seen", Fast.type.inboxAction, Fast.colors.primaryText)
           }
         }
       }
       itemsIndexed(rows, key = { _, row -> row.resultKey() }, contentType = { _, _ -> "result" }) { index, row ->
         val key = row.resultKey()
         val expanded = key == resultKey
-        Column(Modifier.groupRow(index == 0, index == rows.lastIndex)) {
+        Column(Modifier.groupRow(index == 0, index == rows.lastIndex, 40.dp)) {
           val result = row.attention as Attention.Result
-          val summary = row.errorText?.takeIf { result.failed } ?: row.projectTitle
+          val summary = if (result.failed) row.errorText else row.projectTitle
           InboxTitle(row.displayTitle(), summary, result.at.epochMs, expanded, if (finished) Glyphs.Check else Glyphs.Refresh) {
             selection = null
             resultKey = if (expanded) null else key
@@ -224,9 +226,9 @@ internal fun InboxScreen(
     results("Finished", items.finished, true)
     if (batch.failed > 0) item("batch-error", "notice") { Txt("Couldn’t confirm ${batch.failed}. Check your connections and try again.", Fast.type.label, Fast.colors.dangerForeground) }
     if (entries.isNotEmpty()) {
-      item("pulls", "heading") { SectionHeading("Pull requests", entries.size) }
+      item("pulls", "heading") { SectionHeading("Actionable PRs", entries.size) }
       itemsIndexed(entries, key = { _, pair -> "pr:${pair.first.key}" }, contentType = { _, _ -> "pull" }) { index, (entry, reason) ->
-        Box(Modifier.groupRow(index == 0, index == entries.lastIndex)) {
+        Box(Modifier.groupRow(index == 0, index == entries.lastIndex, 40.dp)) {
           InboxTitle(entry.title, "#${entry.key.number} · $reason · ${entry.key.repository}", entry.updatedAt.epochMs, null, Glyphs.PullRequest) {
             pulls.select(entry.ref)
           }
@@ -239,15 +241,15 @@ internal fun InboxScreen(
 private fun ThreadListRow.resultKey() = "result:${ref.inboxKey()}"
 
 @Composable
-private fun InboxTitle(title: String, summary: String?, at: Long, expanded: Boolean?, glyph: Glyph, click: () -> Unit) {
-  Row(Modifier.fillMaxWidth().tap(onClick = click).semantics {
+internal fun InboxTitle(title: String, summary: String?, at: Long, expanded: Boolean?, glyph: Glyph, click: () -> Unit) {
+  Row(Modifier.fillMaxWidth().fastClickable(FastPressFeedback.Row, onClick = click).semantics {
     if (expanded != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
-  }.heightIn(min = 66.dp).padding(horizontal = 14.dp, vertical = 11.dp),
-    Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-    Icon(glyph, Fast.colors.iconMuted, 20.dp)
+  }.heightIn(min = 54.dp).padding(horizontal = 14.dp, vertical = 11.dp),
+    Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Icon(glyph, Fast.colors.iconMuted, 18.dp)
     Column(Modifier.weight(1f)) {
-      Txt(title, Fast.type.bodyMedium.copy(fontSize = 16.sp, lineHeight = 22.sp), Fast.colors.foreground, maxLines = 2)
-      if (!summary.isNullOrBlank() && summary != title) Txt(summary, Fast.type.label.copy(fontSize = 14.sp, lineHeight = 20.sp), Fast.colors.foregroundMuted, maxLines = if (expanded == true) Int.MAX_VALUE else 1)
+      Txt(title, Fast.type.inboxTitle, Fast.colors.foreground, maxLines = 2)
+      if (!summary.isNullOrBlank() && summary != title) Txt(summary, Fast.type.inboxMeta, Fast.colors.foregroundMuted, maxLines = if (expanded == true) Int.MAX_VALUE else 1)
     }
     if (at > 0) Txt(Format.relative(at, LocalTicker.current.coarse.value), Fast.type.labelTnum.copy(fontSize = 14.sp), Fast.colors.foregroundMuted)
     Icon(when (expanded) { true -> Glyphs.ChevronUp; false -> Glyphs.ChevronDown; null -> Glyphs.ChevronRight }, Fast.colors.iconMuted, 14.dp)
@@ -259,7 +261,7 @@ private fun RowScope.Action(text: String, primary: Boolean, enabled: Boolean = t
   val colors = Fast.colors
   Pressable(click, Modifier.weight(1f).clip(CircleShape).background(if (primary) colors.foreground else colors.cardAlt)
     .heightIn(min = 48.dp).padding(8.dp), enabled = enabled) {
-    Txt(text, Fast.type.footnoteMedium.copy(fontSize = 15.sp), if (primary) colors.screen else colors.foreground)
+    Txt(text, Fast.type.inboxAction, if (primary) colors.screen else colors.foreground)
   }
 }
 
@@ -297,7 +299,7 @@ internal fun WaitingRequest(
     else -> "Approval"
   }
   val who = signal.childTitle?.let { "$it · " }.orEmpty()
-  InboxTitle(who + label, row.displayTitle(), signal.at.epochMs, if (cardId == null) null else expanded,
+  InboxTitle(row.displayTitle(), who + label, signal.at.epochMs, if (cardId == null) null else expanded,
     if (signal.request?.kind == RequestKind.UserInput) Glyphs.HelpCircle else Glyphs.Shield) {
     if (cardId == null) open(signal.owner) else select(if (expanded) null else Selected(row.ref, signal.owner, cardId))
   }
@@ -305,7 +307,7 @@ internal fun WaitingRequest(
     Column(Modifier.padding(horizontal = 14.dp)) {
       RequestDetails(core, selected, signal.childTitle, select)
       Pressable({ open(signal.owner) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Txt("Open thread", Fast.type.footnoteMedium.copy(fontSize = 15.sp), Fast.colors.primaryText)
+        Txt("Open thread", Fast.type.inboxAction, Fast.colors.primaryText)
       }
     }
   }

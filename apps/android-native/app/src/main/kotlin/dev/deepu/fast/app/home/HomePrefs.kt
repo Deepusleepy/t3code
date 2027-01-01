@@ -21,7 +21,6 @@ internal suspend fun <T> observePreferences(
   read: (Map<String, *>) -> T,
   publish: (SharedPreferences, T) -> Unit,
 ) {
-  (context.applicationContext as? dev.deepu.fast.app.FastApp)?.firstFrame?.await()
   val changes = Channel<Unit>(Channel.CONFLATED)
   val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
     invalidate(key)
@@ -67,9 +66,26 @@ private fun Map<String, *>.keysFor(name: String): Set<String>? {
 private data class HomeSettings(
   val options: HomeOptions,
   val valid: Boolean,
+  val rows: RowPreferences,
+)
+
+internal data class RowPreferences(
+  val working: Boolean = true,
+  val computer: Boolean = true,
+  val provider: Boolean = true,
+  val order: List<String> = emptyList(),
 )
 
 internal class HomePrefs {
+  var rows by mutableStateOf(RowPreferences())
+    private set
+
+  fun update(next: RowPreferences) {
+    rows = next
+    store?.edit()?.putBoolean("working", next.working)?.putBoolean("computer", next.computer)
+      ?.putBoolean("provider", next.provider)?.putString("rowOrder", JSONArray(next.order).toString())?.apply()
+  }
+
   private var store by mutableStateOf<SharedPreferences?>(null)
   val loaded get() = store != null
   var visibilityKnown by mutableStateOf(false)
@@ -93,8 +109,12 @@ internal class HomePrefs {
       showAllFolderKeys = data.keysFor("expanded").orEmpty(),
       toggledGroupKeys = data.keysFor("groups").orEmpty(),
     )
-    HomeSettings(options, hidden != null)
-  }) { prefs, (next, valid) ->
+    HomeSettings(options, hidden != null, RowPreferences(
+      data["working"] != false, data["computer"] != false, data["provider"] != false,
+      data.keysFor("rowOrder").orEmpty().toList(),
+    ))
+  }) { prefs, (next, valid, rowOptions) ->
+    rows = rowOptions
     store = prefs
     options = next
     visibilityKnown = valid

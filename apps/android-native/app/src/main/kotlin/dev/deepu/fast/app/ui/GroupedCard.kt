@@ -2,6 +2,7 @@ package dev.deepu.fast.app.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -44,14 +45,14 @@ fun GroupedCard(
   val colors = Fast.colors
   Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
     if (header != null) Txt(header, Fast.type.footnoteMedium, colors.foregroundMuted, Modifier.padding(horizontal = 16.dp))
-    Column(Modifier.fillMaxWidth().clip(Fast.radius.cardShape).background(colors.groupedCard), content = content)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.card), content = content)
     if (footer != null) Txt(footer, Fast.type.caption, colors.foregroundMuted, Modifier.padding(horizontal = 16.dp))
   }
 }
 
 @Composable
 fun GroupedDivider() {
-  Spacer(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Fast.colors.border))
+  Spacer(Modifier.padding(start = 16.dp).fillMaxWidth().height(androidx.compose.ui.unit.Dp.Hairline).background(Fast.colors.separator))
 }
 
 @Composable

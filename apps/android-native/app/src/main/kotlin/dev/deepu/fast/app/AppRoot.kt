@@ -67,11 +67,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.deepu.fast.app.actions.ArchivedScreen
@@ -106,7 +103,9 @@ import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
-import dev.deepu.fast.app.ui.ScreenTransition
+import dev.deepu.fast.app.ui.ScreenStack
+import dev.deepu.fast.app.ui.PageBackdrop
+import dev.deepu.fast.app.home.rememberHomePrefs
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.unsupported.UnsupportedScreen
 import dev.deepu.fast.core.EnvironmentId
@@ -213,6 +212,8 @@ private fun RootContent(
   activeThread: MutableStateFlow<ThreadRef?>?,
   reset: suspend () -> Unit,
 ) {
+  val homePrefs = rememberHomePrefs()
+  val tabs = rememberTabLayoutPrefs()
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
@@ -372,7 +373,6 @@ private fun RootContent(
       if (stack.routes.none { it is Route.Pair }) pairings.leave()
     }
   }
-  val tabs = rememberTabLayoutPrefs()
   var editingTabs by rememberSaveable(stack.top.id) { mutableStateOf(false) }
   val dark = Fast.colors.isDark
   fun showTab(tab: RootTab) {
@@ -488,7 +488,6 @@ private fun RootContent(
     }
   }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-  BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val currentHome = stack.top as? Route.Home
   if (currentHome?.tab == RootTab.Inbox && !labs.inboxEnabled) {
     LaunchedEffect(currentHome) { if (stack.top == currentHome) stack.change(currentHome.copy(tab = RootTab.Chats)) }
@@ -542,6 +541,26 @@ private fun RootContent(
     }
     true
   }
+  @Composable
+  fun SettingsPage(page: Route.SettingsPage, back: () -> Unit) {
+    SettingsScreen(
+      core,
+      onBack = back,
+      onOpenHost = { environment -> stack.push { id -> Route.Host(id, environment) } },
+      onPair = { openPairing("") },
+      onLabs = { stack.push { Route.Labs(it) } },
+      initialPage = page,
+      onCustomize = { editingTabs = true },
+      onAdmin = ::admin,
+      onTab = ::showTab,
+      layout = tabs.layout,
+      notificationPrefs = app?.notifications?.collectAsState()?.value,
+      loadingPreferences = app != null,
+      onReset = reset,
+      onConnect = { stack.push { Route.Connect(it) } },
+      onLicenses = { stack.push { id -> Route.Licenses(id) } },
+    )
+  }
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors, LocalDestination provides destination) {
     Box(shortcuts.fillMaxSize().onFocusChanged { hasFocus = it.hasFocus }.focusRequester(focus).focusable()) {
       unavailable?.let { message ->
@@ -554,62 +573,50 @@ private fun RootContent(
         }
       }
       if (editingTabs) TabCustomizationSheet(true, tabs) { editingTabs = false }
-      val writing = stack.top as? Route.NewThread
-      val route = if (writing == null) stack.top else stack.routes.last { it !is Route.NewThread }
-      var covered by remember(writing?.id) { mutableStateOf(writing?.full == true) }
-      val isInSight = writing == null || !covered
       val home = stack.routes.first() as? Route.Home
       var homeBuilt by remember(home?.id) { mutableStateOf(false) }
-      if (home != null && (route == home && isInSight || paletteOpen)) homeBuilt = true
-      if (home != null && homeBuilt) {
-        key(home.id) {
-          holder.SaveableStateProvider(home.id) {
-            val shown = route == home && isInSight
-            Backstage(shown) {
-              ScreenTransition(shown, popping = true, animate = shown && stack.popping) {
-                PerfMarks.begin("screen_compose")
-                HomeScreen(
-                  core,
-                  shown && writing == null,
-                  warm,
-                  homeList,
-                  onOpen = openThread,
-                  tab = home.tab,
-                  layout = tabs.layout,
-                  onCommand = ::command,
-                  controls = controls,
-                  onStartAgent = { ref, path, prompt ->
-                    val draft = UUID.randomUUID().toString()
-                    core.prepareDraft(draft, DeepLink.NewChat(prompt), ref, path)
-                    write(draft, true)
-                  },
-                  selectedThread = stack.routes.lastOrNull { it is Route.Thread }?.within ?: home.selected,
-                  onTab = ::showTab,
-                  onSearchHit = { ref, anchor ->
-                    warm.press(ref)
-                    stack.push { id -> Route.Thread(id, ref, anchor) }
-                  },
-                  onOpenUnsupported = openUnsupported,
-                  onPair = { openPairing("") },
-                  onOpenArchived = { stack.push { id -> Route.Archived(id) } },
-                  unsent = unsent,
-                  onTryShareAgain = if (stuck) shares::tryAgain else null,
-                  onNewThread = { full -> write(UUID.randomUUID().toString(), full) },
-                  onSettings = { stack.push { id -> Route.Settings(id) } },
-                  onManageComputers = { stack.push { Route.Settings(it, Route.SettingsPage.Computers) } },
-                )
-                PerfMarks.end()
-              }
-            }
-          }
-        }
-      }
-      if (route != home && isInSight) ScreenTransition(route.id, stack.popping) {
+      if (home != null && (stack.top == home || paletteOpen)) homeBuilt = true
+      ScreenStack(stack.routes, pop, homeBuilt) { route, active ->
         holder.SaveableStateProvider(route.id) {
-          PerfMarks.begin("screen_compose")
           when (route) {
-            is Route.Pair ->
-              PairScreen(pairings, core.environments.collectAsState().value, routesOf = { core.host(it)?.model?.value }, onBack = if (stack.routes.size > 1) pop else null, onConnect = { stack.push { Route.Connect(it) } })
+            is Route.Home -> {
+              val home = route
+              val shown = active
+              PerfMarks.begin("screen_compose")
+              HomeScreen(
+                core,
+                shown,
+                warm,
+                homeList,
+                onOpen = openThread,
+                tab = home.tab,
+                layout = tabs.layout,
+                onCommand = ::command,
+                controls = controls,
+                onStartAgent = { ref, path, prompt ->
+                  val draft = UUID.randomUUID().toString()
+                  core.prepareDraft(draft, DeepLink.NewChat(prompt), ref, path)
+                  write(draft, true)
+                },
+                selectedThread = stack.routes.lastOrNull { it is Route.Thread }?.within ?: home.selected,
+                onTab = ::showTab,
+                onSearchHit = { ref, anchor ->
+                  warm.press(ref)
+                  stack.push { id -> Route.Thread(id, ref, anchor) }
+                },
+                onOpenUnsupported = openUnsupported,
+                onPair = { openPairing("") },
+                onOpenArchived = { stack.push { id -> Route.Archived(id) } },
+                unsent = unsent,
+                onTryShareAgain = if (stuck) shares::tryAgain else null,
+                onNewThread = { full -> write(UUID.randomUUID().toString(), full) },
+                onSettings = { showTab(RootTab.Settings) },
+                prefs = homePrefs,
+                settings = { SettingsPage(Route.SettingsPage.Index) { showTab(RootTab.Chats) } },
+                onManageComputers = { stack.push { Route.Settings(it, Route.SettingsPage.Computers) } },
+              )
+              PerfMarks.end()
+            }
             is Route.Thread ->
               ThreadScreen(
                 core,
@@ -627,72 +634,55 @@ private fun RootContent(
                 onClear = { command(Command.NewChat) },
                 promptSource = prompts(route.ref.environmentId),
               )
-            is Route.Home, is Route.NewThread -> Unit
-            is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
-            is Route.HostNotPaired -> HostNotPairedScreen(onPair = { openPairing("", route.thread) }, onBack = pop)
-            is Route.Archived -> ArchivedScreen(core, onBack = pop)
-            is Route.Connect -> ConnectDestination(core, pop)
-            is Route.Terminal -> TerminalDestination(core, route, pop)
-            is Route.Admin -> AdminDestination(core, route.page, pop)
-            is Route.Labs -> {
-              val machines by remember(core) { core.adminMachines() }.collectAsState(emptyList())
-              LabsScreen(machines.map { LabsHost(it, emptyMap()) }, pop)
-            }
-            is Route.Settings ->
-              SettingsScreen(
+            is Route.NewThread -> PageBackdrop {
+              val writing = route
+              NewThreadScreen(
                 core,
-                onBack = pop,
-                onOpenHost = { environment -> stack.push { id -> Route.Host(id, environment) } },
-                onPair = { openPairing("") },
-                onLabs = { stack.push { Route.Labs(it) } },
-                initialPage = route.page,
-                onCustomize = { editingTabs = true },
-                onAdmin = ::admin,
-                onTab = ::showTab,
-                layout = tabs.layout,
-                notificationPrefs = app?.notifications?.collectAsState()?.value,
-                loadingPreferences = app != null,
-                onReset = reset,
-                onConnect = { stack.push { Route.Connect(it) } },
-                onLicenses = { stack.push { id -> Route.Licenses(id) } },
+                writing,
+                isLeft = { stack.routes.none { it.id == writing.id } },
+                onTryShareAgain = if (stuck) shares::tryAgain else null,
+                onFull = { if (stack.top == writing) stack.change(writing.copy(full = true)) },
+                onCovered = {},
+                onDiscard = {
+                  unsent.discard(writing.draft)
+                  if (stack.top == writing) pop()
+                },
+                onBack = { if (stack.top.id == writing.id) pop() },
               )
-            is Route.Host ->
-              HostScreen(
-                core,
-                route.environment,
-                onBack = pop,
-                onPair = { address -> openPairing(address) },
-                onForgotten = { if (stack.top == route) pop() },
-                promptSource = prompts(route.environment),
-              )
-            is Route.Licenses -> LicensesScreen(onBack = pop)
-            is Route.Changes -> key(olderThreadConfirmed(core, route.workspace)) {
-              ChangesScreen(core, route.workspace, route.scope, onBack = pop, onQuoted = pop)
             }
-            is Route.Files -> FilesScreen(core, route, onOpen = { path -> stack.push { id -> Route.File(id, route.workspace, path, route.project) } }, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
-            is Route.File -> FileScreen(core, route, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
-          }
-          PerfMarks.end()
-        }
-      }
-      if (writing != null) {
-        key(writing.id) {
-          holder.SaveableStateProvider(writing.id) {
-            PerfMarks.begin("screen_compose")
-            NewThreadScreen(
-              core,
-              writing,
-              isLeft = { stack.routes.none { it.id == writing.id } },
-              onTryShareAgain = if (stuck) shares::tryAgain else null,
-              onFull = { if (stack.top == writing) stack.change(writing.copy(full = true)) },
-              onCovered = { covered = true },
-              onDiscard = {
-                unsent.discard(writing.draft)
-                if (stack.top == writing) pop()
-              },
-              onBack = { if (stack.top.id == writing.id) pop() },
-            )
-            PerfMarks.end()
+            else -> PageBackdrop {
+              when (route) {
+                is Route.Pair ->
+                  PairScreen(pairings, core.environments.collectAsState().value, routesOf = { core.host(it)?.model?.value }, onBack = if (stack.routes.size > 1) pop else null, onConnect = { stack.push { Route.Connect(it) } })
+                is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
+                is Route.HostNotPaired -> HostNotPairedScreen(onPair = { openPairing("", route.thread) }, onBack = pop)
+                is Route.Archived -> ArchivedScreen(core, onBack = pop)
+                is Route.Connect -> ConnectDestination(core, pop)
+                is Route.Terminal -> TerminalDestination(core, route, pop)
+                is Route.Admin -> AdminDestination(core, route.page, pop)
+                is Route.Labs -> {
+                  val machines by remember(core) { core.adminMachines() }.collectAsState(emptyList())
+                  LabsScreen(machines.map { LabsHost(it, emptyMap()) }, pop)
+                }
+                is Route.Settings -> SettingsPage(route.page, pop)
+                is Route.Host ->
+                  HostScreen(
+                    core,
+                    route.environment,
+                    onBack = pop,
+                    onPair = { address -> openPairing(address) },
+                    onForgotten = { if (stack.top == route) pop() },
+                    promptSource = prompts(route.environment),
+                  )
+                is Route.Licenses -> LicensesScreen(onBack = pop)
+                is Route.Changes -> key(olderThreadConfirmed(core, route.workspace)) {
+                  ChangesScreen(core, route.workspace, route.scope, onBack = pop, onQuoted = pop)
+                }
+                is Route.Files -> FilesScreen(core, route, onOpen = { path -> stack.push { id -> Route.File(id, route.workspace, path, route.project) } }, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
+                is Route.File -> FileScreen(core, route, onThread = leaveFiles, onMoved = { followFiles(route.workspace, it) }, onBack = pop)
+                else -> Unit
+              }
+            }
           }
         }
       }
@@ -703,18 +693,6 @@ private fun RootContent(
         }
       }
     }
-  }
-}
-
-/** Keeps [content] built and measured while not [shown], out of sight, reach and hearing. */
-@Composable
-private fun Backstage(shown: Boolean, content: @Composable () -> Unit) {
-  val focus = LocalFocusManager.current
-  var holdsFocus by remember { mutableStateOf(false) }
-  if (!shown) LaunchedEffect(Unit) { if (holdsFocus) focus.clearFocus() }
-  Layout(content, Modifier.onFocusChanged { holdsFocus = it.hasFocus }.then(if (shown) Modifier else Modifier.clearAndSetSemantics {})) { measurables, constraints ->
-    val screens = measurables.map { it.measure(constraints) }
-    layout(constraints.maxWidth, constraints.maxHeight) { if (shown) screens.forEach { it.place(0, 0) } }
   }
 }
 

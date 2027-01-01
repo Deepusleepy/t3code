@@ -1,8 +1,15 @@
 package dev.deepu.fast.app.home
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.Animatable
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -16,10 +23,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.glass.GlassBlurBand
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.search.HomeSearch
@@ -35,39 +40,26 @@ internal fun ChatsHeader(
   subtitle: String?,
   search: HomeSearch,
   shown: Boolean,
-  prefs: HomePrefs,
-  archive: () -> Unit,
-  pair: () -> Unit,
-  commands: () -> Unit,
-  modifier: Modifier,
-  filters: @Composable () -> Unit,
+  groups: () -> Unit,
+  modifier: Modifier = Modifier,
+  filters: @Composable () -> Unit = {},
 ) {
   val colors = Fast.colors
   val searching = !inbox && search.open
-  Column(modifier.statusBarsPadding().padding(horizontal = 16.dp)) {
+  Column(modifier.padding(top = appBarTop()).padding(horizontal = if (inbox) 20.dp else 16.dp)) {
     Box(Modifier.fillMaxWidth().heightIn(min = 60.dp), contentAlignment = Alignment.CenterEnd) {
       if (searching) {
         ChatSearch(search, shown)
       } else {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
-            Txt(if (inbox) "Inbox" else "Chats", Fast.type.titleBold.copy(fontSize = 24.sp, lineHeight = 26.4.sp, fontWeight = FontWeight(650)), colors.foreground, maxLines = 1)
+            Txt(if (inbox) "Inbox" else "Chats", Fast.type.title.copy(letterSpacing = (-0.035f).em), colors.foreground, maxLines = 1)
             if (subtitle != null) Txt(subtitle, Fast.type.label, colors.foregroundMuted, maxLines = 1)
           }
           if (!inbox) {
             GlassBlurBand(GlassStyle.Control) { band ->
-              Row(band, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                var menu by remember(shown) { mutableStateOf(false) }
-                Box {
-                  Control(Glyphs.Groups, "Groups and actions") { menu = true }
-                  FastMenu(menu, { menu = false }) {
-                    FastMenuItem("Group by project", prefs.options.foldersMode, prefs.loaded) { prefs.folders(!prefs.options.foldersMode); menu = false }
-                    FastMenuItem("Archived threads") { menu = false; archive() }
-                    FastMenuItem("Pair a host") { menu = false; pair() }
-                    FastMenuItem("Command palette") { menu = false; commands() }
-                  }
-                }
-                Control(Glyphs.Link, "Pair a host", pair)
+              Row(Modifier.offset(x = 2.dp).then(band), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                Control(Glyphs.Groups, "Groups and actions", groups)
                 Control(Glyphs.Filters, "Filter chats") { search.filters = true }
                 Control(Glyphs.Search, "Search chats") { search.open = true }
               }
@@ -82,9 +74,11 @@ internal fun ChatsHeader(
 
 @Composable
 private fun Control(glyph: Glyph, label: String, click: () -> Unit) {
-  Pressable(click, Modifier.size(48.dp), label = label) {
-    Box(Modifier.size(44.dp).floatingControl(), contentAlignment = Alignment.Center) {
-      Icon(glyph, Fast.colors.foreground, if (glyph == Glyphs.Groups) 16.dp else 21.dp)
+  val source = remember { MutableInteractionSource() }
+  Box(Modifier.size(48.dp).clickable(source, null, role = Role.Button, onClick = click)
+    .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+    Box(Modifier.size(44.dp).floatingControl().indication(source, FastPressFeedback.Circle), contentAlignment = Alignment.Center) {
+      Icon(glyph, Fast.colors.foreground, if (glyph == Glyphs.Groups) 16.dp else 22.dp)
     }
   }
 }
@@ -93,14 +87,16 @@ private fun Control(glyph: Glyph, label: String, click: () -> Unit) {
 private fun ChatSearch(search: HomeSearch, shown: Boolean) {
   val focus = remember { FocusRequester() }
   val manager = LocalFocusManager.current
-  var expanded by remember { mutableStateOf(false) }
-  val width by animateFloatAsState(if (expanded) 1f else 0.55f, tween(160), label = "Search width")
+  val progress = remember { Animatable(0f) }
   LaunchedEffect(Unit) {
-    expanded = true
     if (shown) focus.requestFocus()
+    progress.animateTo(1f, FastMotion.spec(FastMotion.CONTROL))
   }
   BackHandler(shown) { search.close() }
-  Row(Modifier.widthIn(min = 200.dp).fillMaxWidth(width), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+  Row(Modifier.fillMaxWidth().graphicsLayer {
+    alpha = progress.value
+    translationX = (1f - progress.value) * 32.dp.toPx()
+  }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
     Row(Modifier.weight(1f).heightIn(min = 48.dp).floatingControl(stretch = true).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
       BasicTextField(
         value = search.query,

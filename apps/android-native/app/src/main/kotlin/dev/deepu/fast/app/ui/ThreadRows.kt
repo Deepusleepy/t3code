@@ -1,6 +1,9 @@
 package dev.deepu.fast.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,22 +84,21 @@ const val WARM_AFTER_MS = 30L
 
 const val PENDING_ALPHA = 0.55f
 
-fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null): Modifier =
-  pointerInput(ref, warm, onOpen, onLongPress) {
+fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null, presses: MutableInteractionSource? = null): Modifier =
+  pointerInput(ref, warm, onOpen, onLongPress, presses) {
     detectTapGestures(
       onPress = {
+        val press = if (presses == null) null else PressInteraction.Press(it).also(presses::tryEmit)
         PerfMarks.touchDown(ref)
         warm.touchDown(ref)
         val released = withTimeoutOrNull(WARM_AFTER_MS) { tryAwaitRelease() }
-        if (released == null) {
-          val press = warm.press(ref)
-          if (!tryAwaitRelease()) {
-            warm.cancel(press)
-            warm.cancelTouch(ref)
-          }
-        } else if (!released) {
+        val handle = if (released == null) warm.press(ref) else null
+        val tapped = released ?: tryAwaitRelease()
+        if (!tapped) {
+          if (handle != null) warm.cancel(handle)
           warm.cancelTouch(ref)
         }
+        if (press != null) presses?.tryEmit(if (tapped) PressInteraction.Release(press) else PressInteraction.Cancel(press))
       },
       onLongPress =
         onLongPress?.let { menu ->
@@ -284,20 +286,21 @@ fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
 fun ShelfHeader(label: String, count: Int, expanded: Boolean, onToggle: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  val style = theme.type.labelMedium
+  val style = theme.type.chatRow
   Row(
     Modifier
       .fillMaxWidth()
-      .padding(top = theme.space.unit * 2)
+      .padding(horizontal = 16.dp)
       .heightIn(min = theme.size.touch)
       .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
       .tap(onClick = onToggle)
-      .padding(horizontal = theme.space.unit * 5),
+      .padding(horizontal = 14.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
+    Icon(if (label == "Snoozed") Glyphs.Clock else Glyphs.Archive, colors.iconMuted, 19.dp, strokeWidth = 1.65f)
     Txt(label, style, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
-    Txt(count.toString(), theme.type.labelMediumTnum, colors.foregroundMuted, maxLines = 1)
+    Txt(count.toString(), theme.type.inboxMeta, colors.foregroundMuted, maxLines = 1)
     Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.foregroundMuted, theme.size.iconTiny)
   }
 }
@@ -329,7 +332,7 @@ fun ShowMoreFooter(count: Int, loading: Boolean = false, failed: Boolean = false
       .fillMaxWidth()
       .heightIn(min = theme.size.touch)
       .then(if (loading) Modifier else Modifier.tap(onClick = onClick))
-      .padding(horizontal = theme.space.unit * 5),
+      .padding(horizontal = 14.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2.5f),
   ) {

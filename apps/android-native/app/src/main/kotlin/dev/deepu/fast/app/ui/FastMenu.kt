@@ -1,9 +1,16 @@
 package dev.deepu.fast.app.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.glass.*
+import dev.deepu.fast.app.design.FastGeometry as G
+import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -25,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,17 +75,17 @@ fun FastMenu(
   val position = remember { MenuPosition() }
   Popup(position, onDismissRequest, PopupProperties(focusable = true)) {
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(progress) { progress.animateTo(1f, tween(160)) }
-    val shape = Fast.radius.cardShape
+    LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.CONTROL)) }
+    val shape = PanelShape(G.menuOuter)
     Column(
       modifier.padding(8.dp).graphicsLayer {
         alpha = progress.value
         scaleX = 0.92f + 0.08f * progress.value
         scaleY = scaleX
         transformOrigin = position.pivot
-      }.shadow(6.dp, shape).background(Fast.colors.sheet).border(1.dp, Fast.colors.border, shape)
+      }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(shape)
         .widthIn(min = 192.dp, max = 320.dp).width(IntrinsicSize.Max)
-        .verticalScroll(rememberScrollState()).padding(4.dp),
+        .verticalScroll(rememberScrollState()).padding(6.dp),
       content = content,
     )
   }
@@ -94,18 +100,56 @@ fun FastMenuItem(
   onClick: () -> Unit,
 ) {
   val colors = Fast.colors
-  val tint = if (selected) colors.primaryText else colors.foreground
+  val tint = colors.foreground
   Pressable(
     onClick,
-    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(Fast.radius.fieldShape)
-      .background(if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+    Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(PanelShape(G.menuInner))
+      .background(if (selected) colors.foreground.copy(alpha = if (colors.isDark) 0.098f else 0.073f) else Color.Transparent)
       .semantics { this.selected = selected },
     enabled,
   ) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
       leading?.invoke()
-      Txt(label, Fast.type.footnoteMedium, tint, Modifier.weight(1f))
+      Txt(label, Fast.type.body.copy(fontSize = 15.sp, lineHeight = 20.sp), tint, Modifier.weight(1f), maxLines = 1)
       if (selected) Icon(Glyphs.Check, tint, 16.dp)
     }
+  }
+}
+
+@Composable
+internal fun AnchoredMenu(
+  width: Dp,
+  triggerEnd: Dp,
+  onDismiss: () -> Unit,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  BackHandler(onBack = onDismiss)
+  Box(Modifier.fillMaxSize().modalBarrier(onDismiss).navigationBarsPadding().imePadding()
+    .padding(top = appBarTop() + 58.dp, end = 16.dp, start = 16.dp, bottom = 12.dp)) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.CONTROL)) }
+    Column(
+      Modifier.align(Alignment.TopEnd).width(width).graphicsLayer {
+        transformOrigin = TransformOrigin(1f - (triggerEnd.toPx() / size.width).coerceIn(0f, 1f), 0f)
+        scaleX = 0.95f + 0.05f * progress.value
+        scaleY = scaleX
+        alpha = progress.value
+        translationY = -7.dp.toPx() * (1f - progress.value)
+      }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(PanelShape(G.menuOuter))
+        .semantics { dialog(); dismiss { onDismiss(); true } }
+        .modalBarrier().verticalScroll(rememberScrollState()).padding(6.dp),
+      content = content,
+    )
+  }
+}
+
+@Composable
+internal fun MenuHeading(title: String, divider: Boolean = false) {
+  if (divider) {
+    Spacer(Modifier.padding(horizontal = 6.dp, vertical = 4.dp).fillMaxWidth()
+      .height(Dp.Hairline).background(Fast.colors.separator))
+  }
+  Box(Modifier.heightIn(min = 32.dp).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+    Txt(title, Fast.type.labelMedium, Fast.colors.glassMuted)
   }
 }

@@ -39,3 +39,31 @@ internal fun PreviewToggle(block: ProjectFolderBlock, onToggle: () -> Unit) {
     Txt(if (block.canShowLess) "Show less" else "Show more", Fast.type.labelMedium, Fast.colors.primaryText)
   }
 }
+
+@Composable
+internal fun GroupHeading(
+  name: String,
+  icon: String?,
+  count: Int,
+  expanded: Boolean,
+  separated: Boolean,
+  manage: () -> Unit,
+  toggle: () -> Unit,
+) {
+  Row(
+    Modifier.padding(top = if (separated) 12.dp else 0.dp).groupRow(true, !expanded)
+      .fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Row(Modifier.weight(1f).heightIn(min = 48.dp).tap(onClick = toggle)
+      .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      GroupIcon(name, icon)
+      Txt(name, Fast.type.inboxAction, Fast.colors.foreground, Modifier.weight(1f), maxLines = 1)
+      Txt(count.toString(), Fast.type.meta, Fast.colors.foregroundMuted)
+    }
+    IconButton(Glyphs.Dots, "Manage group $name", manage, Modifier.size(36.dp), Fast.colors.iconMuted, iconSize = 18.dp)
+    IconButton(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, if (expanded) "Collapse $name" else "Expand $name",
+      toggle, Modifier.size(40.dp), Fast.colors.iconMuted, iconSize = 18.dp)
+  }
+}

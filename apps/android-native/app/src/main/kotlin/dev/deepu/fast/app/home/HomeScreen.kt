@@ -107,7 +107,15 @@ import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.ReportScroll
 import dev.deepu.fast.app.ui.ShelfHeader
 import dev.deepu.fast.app.ui.ShowMoreFooter
-import dev.deepu.fast.app.ui.SteppedShimmer
+import dev.deepu.fast.app.ui.TabTransition
+import dev.deepu.fast.app.ui.PageBackdrop
+import dev.deepu.fast.app.ui.appBarTop
+import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.app.ui.Pressable
+import dev.deepu.fast.app.design.FastSurface
+import dev.deepu.fast.app.theme.LocalFastTheme
+import dev.deepu.fast.app.theme.FastTheme
+import dev.deepu.fast.core.present.withGroupingMode
 import dev.deepu.fast.app.ui.displayTitle
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.usage.UsageTab
@@ -173,8 +181,21 @@ internal fun HomeScreen(
   controls: HomeControls = remember { HomeControls() },
   prefs: HomePrefs = rememberHomePrefs(),
   projectArtwork: (@Composable (ThreadListRow) -> Unit)? = null,
+  settings: @Composable () -> Unit = {},
 ) {
-  val theme = Fast.theme
+  val base = Fast.theme
+  val surface = when (tab) {
+    RootTab.Chats -> FastSurface.Chats
+    RootTab.Inbox -> FastSurface.Inbox
+    RootTab.Pulls -> FastSurface.Pulls
+    RootTab.Usage -> FastSurface.Usage
+    RootTab.Settings -> FastSurface.Settings
+    else -> FastSurface.Issues
+  }
+  val theme = remember(base, surface) {
+    val canvas = surface.canvas(base.colors.isDark)
+    FastTheme(base.colors.copy(screen = canvas, groupedCard = base.colors.card), { base.syntax }, base.type, base.space, base.radius, base.size, base.motion)
+  }
   val styles = remember(theme.type) { ChatStyles(theme.type) }
   val shownThreads = remember(core) { ShownThreads(core.threads) }
   val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -255,15 +276,18 @@ internal fun HomeScreen(
   val secondary = tab != RootTab.Chats && !inbox
   val searching = !secondary && !inbox && search.open
   val showChats = shown && tab == RootTab.Chats && !search.open
-  var selected by remember(showChats) { mutableStateOf(emptySet<ThreadRef>()) }
-  val selecting = selected.isNotEmpty()
-  if (selecting) BackHandler { selected = emptySet() }
+  var selected by remember { mutableStateOf(emptySet<ThreadRef>()) }
+  var selectMode by remember { mutableStateOf(false) }
+  val selecting = tab == RootTab.Chats && !search.open && (selectMode || selected.isNotEmpty())
+  if (shown && selecting) BackHandler { selected = emptySet(); selectMode = false }
+  var actionsMenu by remember(shown, tab) { mutableStateOf(false) }
+  var sheet by remember(shown, tab) { mutableStateOf<ChatAction?>(null) }
   if (showChats || shown && inbox) ReportScroll(core, if (inbox) inboxList else listState)
   LaunchedEffect(core, settledExpanded, settledLimit.intValue, showChats) {
     core.settledDemand(if (showChats && settledExpanded) settledLimit.intValue else 0)
   }
-  val items = remember(home, hosts, shelves.value, settledLimit.intValue, inbox, searching) {
-    if (inbox || searching) emptyList() else homeItems(list, shelves.value, settledLimit.intValue, home, list.shelf.remaining(home, hosts.map { it.id }))
+  val items = remember(home, hosts, shelves.value, settledLimit.intValue, prefs.rows) {
+    homeItems(list, shelves.value, settledLimit.intValue, home, list.shelf.remaining(home, hosts.map { it.id }), prefs.rows)
   }
   val anyTicking = remember(items) { items.any { it.ticks() } }
   val currentOpen by rememberUpdatedState(onOpen)
@@ -273,14 +297,16 @@ internal fun HomeScreen(
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   val density = LocalDensity.current
   val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-  val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+  val status = appBarTop()
   var headerHeight by remember { mutableIntStateOf(0) }
   var dockHeight by remember { mutableIntStateOf(0) }
   val top = with(density) { if (headerHeight == 0) status + 60.dp else headerHeight.toDp() }
   val bottom = with(density) { if (dockHeight == 0) nav + DockHeight + 8.dp else dockHeight.toDp() } + 12.dp
-  val pulls = if (shown && inbox && prefs.loaded) rememberPullsStore(core, storeKey = "inbox.pulls") else null
+  var visitedInbox by remember { mutableStateOf(false) }
+  if (inbox) visitedInbox = true
+  val pulls = if (visitedInbox && prefs.loaded) rememberPullsStore(core, storeKey = "inbox.pulls") else null
   val feed = pulls?.state?.collectAsStateWithLifecycle()?.value
-  val showingPull = feed?.inboxDetail(enabled) != null
+  val showingPull = inbox && feed?.inboxDetail(enabled) != null
   val inboxItems = rememberInboxItems(core, home.visibleList, enabled, visible = shown && inbox && prefs.loaded && !showingPull)
   val tabs = rememberSaveableStateHolder()
   val view = LocalView.current
@@ -297,137 +323,157 @@ internal fun HomeScreen(
     }
   }
   val backdrop = rememberGlassBackdrop()
-  CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalChatStyles provides styles, LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
+  val order = remember(dockLayout) { listOf(RootTab.Inbox.key) + dockLayout.visible.filter { it != TabDestination.Inbox && it != TabDestination.Settings }.map { it.id } + RootTab.Settings.key }
+  CompositionLocalProvider(LocalFastTheme provides theme, LocalGlassBackdrop provides backdrop, LocalChatStyles provides styles, LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
       Box(Modifier.fillMaxSize().background(theme.colors.screen).then(if (searching) Modifier.imePadding() else Modifier)) {
-        val mask = if (secondary || searching || showingPull) Modifier else Modifier.scrollEdgeMask(top, bottom, nav + 8.dp)
-        Backdrop(backdrop, modifier = mask, capture = shown) {
-          if (!prefs.loaded) {
-            Spacer(Modifier.fillMaxSize())
-          } else if (secondary) {
-            if (shown || tab == RootTab.Pulls) tabs.SaveableStateProvider(tab.key) {
-              val content = Modifier.tabContent().padding(bottom = bottom)
-              when (tab) {
-                RootTab.Pulls -> ReviewHub(core, environments, content, shown = shown, openThread = openThread, onStartAgent = onStartAgent)
-                RootTab.Usage -> UsageTab(core, environments, content)
-                RootTab.Issues -> {
-                  val uri = LocalUriHandler.current
-                  IssuesScreen(rememberIssuesStore(core), environments, { _, pull ->
-                    if (pull.url.startsWith("https://")) runCatching { uri.openUri(pull.url) }
-                  }, openThread, content)
+        TabTransition(tab, order) { page ->
+          val secondary = page != RootTab.Chats && page != RootTab.Inbox
+          val inbox = page == RootTab.Inbox
+          val searching = page == RootTab.Chats && search.open
+          val mask = if (secondary || searching || showingPull) Modifier else Modifier.scrollEdgeMask(top, bottom, nav + 8.dp)
+          val source = if (page == tab) backdrop else null
+          Backdrop(source, modifier = mask, background = theme.colors.screen) {
+            if (!prefs.loaded) {
+              Spacer(Modifier.fillMaxSize())
+            } else if (secondary) {
+              tabs.SaveableStateProvider(page.key) {
+                val content = Modifier.tabContent().padding(bottom = bottom)
+                PageBackdrop(content) {
+                when (page) {
+                  RootTab.Settings -> settings()
+                  RootTab.Pulls -> ReviewHub(core, environments, Modifier, shown = shown && page == tab, openThread = openThread, onStartAgent = onStartAgent)
+                  RootTab.Usage -> UsageTab(core, environments, Modifier)
+                  RootTab.Issues -> {
+                    val uri = LocalUriHandler.current
+                    IssuesScreen(rememberIssuesStore(core), environments, { _, pull ->
+                      if (pull.url.startsWith("https://")) runCatching { uri.openUri(pull.url) }
+                    }, openThread, Modifier)
+                  }
+                  RootTab.Schedules -> {
+                    ScheduledTasksScreen(remember(core) { core.schedules(scope) }, modifier = Modifier)
+                  }
+                  else -> Unit
                 }
-                RootTab.Schedules -> {
-                  ScheduledTasksScreen(remember(core) { core.schedules(scope) }, modifier = content)
                 }
-                else -> Unit
               }
-            }
-          } else if (inbox) {
-            if (pulls != null && feed != null) InboxScreen(core, inboxItems, home.visibility, pulls, feed, enabled, inboxList, batch, top, bottom, openThread, onStartAgent) { onTab(RootTab.Chats) }
-          } else if (searching) {
-            if (shown) Box(Modifier.padding(top = top, bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom))) {
-              SearchResults(core, search, list, hosts, home, onSearchHit)
-            }
-          } else if (items.isEmpty() && notStarted.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
-              if (enabled.isEmpty() && environments.isNotEmpty()) {
-                EmptyState("All computers are hidden", "Enable a computer in Settings to see its chats.", Modifier.align(Alignment.Center)) {
-                  FastButton("Manage computers", ButtonTone.Secondary, onManageComputers)
-                }
-              } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, shown, onPair, Modifier.align(Alignment.Center))
-              else EmptyState("No matching chats", listOfNotNull(home.selectedScope?.title, hosts.firstOrNull { it.id == computer }?.label).joinToString(" · "), Modifier.align(Alignment.Center)) {
-                FastButton("Reset filters", ButtonTone.Secondary, search::reset)
+            } else if (inbox) {
+              if (pulls != null && feed != null) InboxScreen(core, inboxItems, home.visibility, pulls, feed, enabled, inboxList, batch, top, bottom, openThread, onStartAgent) { onTab(RootTab.Chats) }
+            } else if (searching) {
+              if (shown) Box(Modifier.padding(top = top, bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom))) {
+                SearchResults(core, search, list, hosts, home, onSearchHit)
               }
-            }
-          } else {
-            LazyColumn(
-              state = listState,
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(top = top, bottom = bottom),
-            ) {
-              item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(theme.space.listTop)) }
-              unsentRows(notStarted, unsent, queue)
-              items(
-                items.size,
-                key = { items[it].key },
-                contentType = { index ->
-                  when (items[index]) {
-                    is HomeItem.Folder -> "folder"
-                    is HomeItem.Group -> "group"
-                    is HomeItem.Preview -> "preview"
-                    is HomeItem.Divider -> TYPE_DIVIDER
-                    is HomeItem.Thread -> TYPE_THREAD
-                    is HomeItem.Shelf -> TYPE_SHELF
-                    is HomeItem.ShowMore -> TYPE_MORE
+            } else if (items.isEmpty() && notStarted.isEmpty()) {
+              Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
+                if (enabled.isEmpty() && environments.isNotEmpty()) {
+                  EmptyState("All computers are hidden", "Enable a computer in Settings to see its chats.", Modifier.align(Alignment.Center)) {
+                    FastButton("Manage computers", ButtonTone.Secondary, onManageComputers)
                   }
-                },
-              ) { index ->
-                when (val item = items[index]) {
-                  is HomeItem.Divider -> SectionHeading(item.label, item.count)
-                  is HomeItem.Folder -> FolderHeader(item.block) { prefs.collapsed(currentHome.toggleFolderCollapse(item.block.scope.key)) }
-                  is HomeItem.Preview -> PreviewToggle(item.block) { prefs.expanded(currentHome.toggleFolderShowAll(item.block.scope.key)) }
-                  is HomeItem.Group -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                      ShelfHeader(item.block.name, item.block.members.size, !item.block.collapsed) {
-                        prefs.groups(options.toggledGroupKeys.toggleGroup(item.block.collapseKey))
+                } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, shown, onPair, Modifier.align(Alignment.Center))
+                else EmptyState("No matching chats", listOfNotNull(home.selectedScope?.title, hosts.firstOrNull { it.id == computer }?.label).joinToString(" · "), Modifier.align(Alignment.Center)) {
+                  FastButton("Reset filters", ButtonTone.Secondary, search::reset)
+                }
+              }
+            } else {
+              LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = top, bottom = bottom),
+              ) {
+                item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(0.dp)) }
+                unsentRows(notStarted, unsent, queue)
+                items(
+                  items.size,
+                  key = { items[it].key },
+                  contentType = { index ->
+                    when (items[index]) {
+                      is HomeItem.Folder -> "folder"
+                      is HomeItem.Group -> "group"
+                      is HomeItem.Preview -> "preview"
+                      is HomeItem.Divider -> TYPE_DIVIDER
+                      is HomeItem.Thread -> TYPE_THREAD
+                      is HomeItem.Shelf -> TYPE_SHELF
+                      is HomeItem.ShowMore -> TYPE_MORE
+                    }
+                  },
+                ) { index ->
+                  when (val item = items[index]) {
+                    is HomeItem.Divider -> SectionHeading(item.label, item.count, first = index == 0 && notStarted.isEmpty())
+                    is HomeItem.Folder -> FolderHeader(item.block) { prefs.collapsed(currentHome.toggleFolderCollapse(item.block.scope.key)) }
+                    is HomeItem.Preview -> PreviewToggle(item.block) { prefs.expanded(currentHome.toggleFolderShowAll(item.block.scope.key)) }
+                    is HomeItem.Group -> GroupHeading(
+                      item.block.name, item.block.icon, item.block.members.size, item.block.visibleMembers.isNotEmpty(),
+                      separated = items.getOrNull(index - 1) !is HomeItem.Divider,
+                      manage = { managing = groupTargets(core.groupMembers()).find { it.group.id == item.block.groupId } },
+                    ) { prefs.groups(options.toggledGroupKeys.toggleGroup(item.block.collapseKey)) }
+                    is HomeItem.Thread -> {
+                      val row = item.row
+                      val first = items.getOrNull(index - 1) !is HomeItem.Thread && !item.grouped
+                      val last = items.getOrNull(index + 1) !is HomeItem.Thread
+                      if (selecting) {
+                        SelectableThread(row, first, last, row.ref in selected) {
+                          selected = if (it) selected + row.ref else selected - row.ref
+                        }
+                      } else {
+                        val menuOnPress = if (row.onHost) openMenu else null
+                        val touch = remember(row, menuOnPress, act, swipes) {
+                          Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes)
+                        }
+                        ChatRow(row, warm, openThread, menuOnPress, touch, first, last, projectArtwork,
+                          item.slim, prefs.rows.computer, prefs.rows.provider)
                       }
                     }
-                    IconButton(Glyphs.Dots, "Manage group ${item.block.name}", {
-                      managing = groupTargets(core.groupMembers()).find { it.group.id == item.block.groupId }
-                    })
+                    is HomeItem.Shelf -> {
+                      val toggle = {
+                        if (item.section == HomeSection.Settled && item.expanded) settledLimit.intValue = SETTLED_FIRST_PAGE
+                        shelves.toggle(item.section.name)
+                        if (!item.expanded) scope.launch {
+                          listState.revealShelf(item.key, with(density) { (if (item.section == HomeSection.Working) 66.dp else 44.dp).roundToPx() }, item.count)
+                        }
+                      }
+                      if (item.section == HomeSection.Working) {
+                        SectionHeading("Working", item.count, first = index == 0, modifier = Modifier.tap(onClick = toggle)) {
+                          Icon(if (item.expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, Fast.colors.iconMuted, 16.dp)
+                        }
+                      } else {
+                        if (items.getOrNull(index - 1) !is HomeItem.Shelf) Spacer(Modifier.height(16.dp))
+                        ShelfHeader(item.section.name, item.count, item.expanded, toggle)
+                      }
+                    }
+                    is HomeItem.ShowMore ->
+                      ShowMoreFooter(item.count, loading = item.loading, failed = item.failed) {
+                        core.retryOlderSettled()
+                        if (!item.failed) {
+                          val loaded = list.section(ThreadListSection.Settled).size
+                          val base = if (computer == null && home.selectedScope == null && options.disabledEnvironmentIds.isEmpty()) settledLimit.intValue else maxOf(loaded, settledLimit.intValue)
+                          settledLimit.intValue = base + SETTLED_PAGE
+                        }
+                      }
                   }
-                  is HomeItem.Thread -> {
-                    val row = item.row
-                    val first = items.getOrNull(index - 1) !is HomeItem.Thread
-                    val last = items.getOrNull(index + 1) !is HomeItem.Thread
-                    if (selecting) {
-                      SelectableThread(row, first, last, row.ref in selected) {
-                        selected = if (it) selected + row.ref else selected - row.ref
-                      }
-                    } else {
-                      val menuOnPress = if (row.onHost) openMenu else null
-                      val touch = remember(row, menuOnPress, act, swipes) {
-                        Modifier.speaks(row, openThread, menuOnPress, act).swipes(row, swipes)
-                      }
-                      ChatRow(row, warm, openThread, menuOnPress, touch, first, last, projectArtwork)
-                    }
-                  }
-                  is HomeItem.Shelf ->
-                    ShelfHeader(item.section.name, item.count, item.expanded) {
-                      if (item.section == HomeSection.Settled && item.expanded) settledLimit.intValue = SETTLED_FIRST_PAGE
-                      shelves.toggle(item.section.name)
-                      if (!item.expanded) scope.launch {
-                        listState.revealShelf(item.key, with(density) { 66.dp.roundToPx() }, item.count)
-                      }
-                    }
-                  is HomeItem.ShowMore ->
-                    ShowMoreFooter(item.count, loading = item.loading, failed = item.failed) {
-                      core.retryOlderSettled()
-                      if (!item.failed) {
-                        val loaded = list.section(ThreadListSection.Settled).size
-                        val base = if (computer == null && home.selectedScope == null && options.disabledEnvironmentIds.isEmpty()) settledLimit.intValue else maxOf(loaded, settledLimit.intValue)
-                        settledLimit.intValue = base + SETTLED_PAGE
-                      }
-                    }
                 }
               }
             }
           }
+          if (!secondary && !showingPull) {
+            HeaderGuard(theme.colors.screen, top, thread = false)
+            ChatsHeader(inbox, linkSubtitle(enabled), search, shown && page == tab, { actionsMenu = true },
+              Modifier.onSizeChanged { if (page == tab) headerHeight = it.height },
+            ) { if (prefs.loaded) ActiveFilters(search, enabled, home) }
+          }
         }
-        if (!secondary) HeaderGuard(theme.colors.screen, top, thread = false)
-        if (!secondary) ChatsHeader(
-          inbox, linkSubtitle(enabled), search, shown, prefs, onOpenArchived, onPair, { palette = true },
-          Modifier.align(Alignment.TopCenter).onSizeChanged { headerHeight = it.height },
-        ) { if (prefs.loaded) ActiveFilters(search, enabled, home) }
         Column(
           Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { dockHeight = it.height }
             .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          if (selecting) {
+          if (selecting && selected.isEmpty()) {
+            Pressable({ selectMode = false }, Modifier.fillMaxWidth().height(58.dp).background(Fast.colors.card)) {
+              Txt("Cancel selection", Fast.type.bodyMedium, Fast.colors.primaryText)
+            }
+          } else if (selecting) {
             val visible = remember(items) { items.mapNotNull { (it as? HomeItem.Thread)?.row } }
             key(computer, search.projectKey, home.selectedScope?.key) {
-              ThreadSelectionBar(core, selected, visible, { selected = it })
+              ThreadSelectionBar(core, selected, visible, { selected = it; selectMode = false })
             }
           } else {
             if (shown && prefs.loaded) HomeBar(core, unsent, onTryShareAgain, Modifier.padding(horizontal = 12.dp), onOpenArchived)
@@ -453,7 +499,39 @@ internal fun HomeScreen(
         handoff?.let { HandoffSheet(core, it, { handoff = null }, { ref -> handoff = null; openThread(ref) }) }
         grouping?.let { GroupDestination(core, it) { grouping = null } }
         managing?.let { ManageGroupSheet(it, remember(core) { core.groupAccess() }) { managing = null } }
-        if (shown && prefs.loaded) Filters(search, enabled, home, prefs)
+        if (shown && prefs.loaded && tab == RootTab.Chats) Filters(search, enabled, home, options.foldersMode) { prefs.folders(!options.foldersMode) }
+        if (actionsMenu) {
+          val groups = remember(catalog.groups, home) {
+            catalog.groups.filterKeys { home.visibility.includes(it) }.values.distinctBy { it.groupId }
+          }
+          ChatActionsMenu(options.foldersMode, prefs.rows.working, groups, { actionsMenu = false }, { id ->
+            actionsMenu = false
+            managing = groupTargets(core.groupMembers()).find { it.group.id == id }
+          }) { action ->
+            actionsMenu = false
+            when (action) {
+              ChatAction.Select -> selectMode = true
+              ChatAction.Folders -> prefs.folders(!options.foldersMode)
+              ChatAction.Working -> prefs.update(prefs.rows.copy(working = !prefs.rows.working))
+              else -> sheet = action
+            }
+          }
+        }
+        when (sheet) {
+          ChatAction.Rows -> ThreadRowOptions(prefs, home.mode, { mode ->
+            search.projectKey = null
+            prefs.collapsed(options.collapsedFolderKeys.withGroupingMode(mode))
+          }, { sheet = null; onOpenArchived() }, { sheet = null; onPair() }, { sheet = null; palette = true }) { sheet = null }
+          ChatAction.Arrange -> ArrangeThreads(items, prefs) { sheet = null }
+          ChatAction.NewGroup -> {
+            val members = remember(home, core) {
+              home.visibleList.rows.filter { it.onHost && home.includes(it) && it.section != ThreadListSection.Settled }
+                .mapNotNull { row -> core.groupMembers(row.ref).firstOrNull { it.ref == row.ref } }
+            }
+            NewGroupSheet(core, members) { sheet = null }
+          }
+          else -> Unit
+        }
         val opened = menu
         val openedRow = opened?.let { list.rowOf(it.ref) }
         if (opened != null && openedRow == null) LaunchedEffect(opened) { menu = null }
@@ -543,7 +621,7 @@ private fun HomeEmpty(environments: List<EnvironmentModel>, shown: Boolean, onPa
         FastButton("Pair again", ButtonTone.Primary, onClick = onPair)
       }
     environments.any { it.link == LinkStatus.Connecting } ->
-      SteppedShimmer("Loading threads", Fast.type.bodyMedium, modifier, active = shown)
+      Txt("Connecting…", Fast.type.bodyMedium, Fast.colors.foregroundMuted, modifier)
     environments.none { it.link == LinkStatus.Online } ->
       EmptyState("Environment unavailable", "The saved environment is offline. Check that it is running and reachable.", modifier)
     else -> EmptyState("No threads yet", "Create a task to start a new coding runtime in one of your connected projects.", modifier)
