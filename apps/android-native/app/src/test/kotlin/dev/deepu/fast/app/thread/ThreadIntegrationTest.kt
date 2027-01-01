@@ -3,6 +3,14 @@ package dev.deepu.fast.app.thread
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.ui.CompositionCounts
+import dev.deepu.fast.app.ui.LocalCompositionCountsForTests
+import kotlinx.coroutines.channels.Channel
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
@@ -124,6 +132,49 @@ class ThreadIntegrationTest {
     rig.waitFor("Inbox")
     back()
     rig.waitFor("Chats")
+  }
+
+  @Test
+  fun streamingOnlyUpdatesTheTranscriptAndChangingThreadsClearsDetails() {
+    val tokens = Channel<Unit>(Channel.UNLIMITED)
+    val host = FakeHost(socketThread)
+    val world = FakeWorld(host, socketThread, pace = { tokens.receive() })
+    val core = T3Core(corePlatform(compose.activity.filesDir, InMemoryVault(), host, host, scope, { "test" }))
+    core.startInFront()
+    core.pairNow(world)
+    val selected = mutableStateOf(ThreadRef(EnvironmentId(world.environment), ThreadId("thread-2")))
+    val counts = CompositionCounts()
+    compose.setContent {
+      FastThemeProvider {
+        CompositionLocalProvider(LocalCompositionCountsForTests provides counts) {
+          ThreadScreen(core, remember { WarmHandles(core) }, Route.Thread("same", selected.value),
+            remember { mutableIntStateOf(0) }, null, {}, {}, {}, {}, {})
+        }
+      }
+    }
+    waitFor(hasTestTag(TEXT_BOX))
+    field.performTextInput("Stream this reply")
+    button("Send")
+    waitFor(hasContentDescription("Stop"))
+    val parts = listOf("ThreadChrome", "ThreadHeaderBar", "ConversationBar", "BottomPanels", "Composer")
+    tokens.trySend(Unit)
+    waitFor(hasText("Here is wha", substring = true))
+    compose.runOnIdle {
+      val view = compose.activity.window.decorView
+      val image = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+      view.draw(android.graphics.Canvas(image))
+      image.recycle()
+    }
+    val before = parts.associateWith { counts[it] }
+    assertTrue(before.values.all { it > 0 })
+    repeat(3) { tokens.trySend(Unit) }
+    waitFor(hasText("Here is what changed. The list now", substring = true))
+    assertEquals(before, parts.associateWith { counts[it] })
+    tap(title)
+    waitFor(hasContentDescription("Close details"))
+    compose.runOnIdle { selected.value = selected.value.copy(threadId = ThreadId("thread-3")) }
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
+    compose.onNodeWithText("Files").assertDoesNotExist()
   }
 
   private fun openReplyMenu() {

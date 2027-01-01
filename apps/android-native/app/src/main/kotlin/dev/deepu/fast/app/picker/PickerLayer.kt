@@ -13,7 +13,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dialog
@@ -41,7 +45,7 @@ internal fun PickerOverlay(layer: PickerLayer) {
 }
 
 @Composable
-internal fun DraftPickerHost(content: @Composable () -> Unit) {
+internal fun DraftPickerHost(quick: Boolean, content: @Composable () -> Unit) {
   val layer = remember { PickerLayer() }
   val source = rememberGlassBackdrop()
   CompositionLocalProvider(LocalPickerLayer provides layer, LocalGlassBackdrop provides source) {
@@ -49,10 +53,24 @@ internal fun DraftPickerHost(content: @Composable () -> Unit) {
       val picking = layer.overlay != null
       val underlay = if (picking) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
       Backdrop(source, modifier = underlay, capture = picking) {
-        FastSheetHost { content() }
+        val sheetLayer = if (quick && !Fast.colors.isDark) Modifier.graphicsLayer {
+          compositingStrategy = CompositingStrategy.Offscreen
+        } else Modifier
+        FastSheetHost(sheetLayer) { content() }
       }
       PickerOverlay(layer)
     }
+  }
+}
+
+@Composable
+internal fun Modifier.pickerShade(bottom: Dp): Modifier {
+  val colors = Fast.colors
+  val tint = colors.scrim.copy(alpha = if (colors.isDark) .28f else .15f)
+  return drawWithCache {
+    val edge = size.height - bottom.toPx()
+    val fade = Brush.verticalGradient(listOf(tint, tint.copy(alpha = 0f)), edge - 44.dp.toPx(), edge + 12.dp.toPx())
+    onDrawBehind { drawRect(fade) }
   }
 }
 
@@ -65,20 +83,19 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
   val done by rememberUpdatedState(finish)
   LaunchedEffect(closing) {
     progress.animateTo(if (closing) 0f else 1f,
-      FastMotion.spec(if (closing) FastMotion.CONTROL else FastMotion.LIST, exiting = closing))
+      FastMotion.spec(FastMotion.menu(!closing, if (closing) progress.value else 1f - progress.value), exiting = closing))
     if (closing) {
       closed = true
       done()
     }
   }
   val draw by rememberUpdatedState<@Composable () -> Unit> {
-    BackHandler { if (!closing) close() }
+    BackHandler(enabled = !closing, onBack = close)
     val bottom = with(LocalDensity.current) { layer?.composerHeight?.takeIf { it > 0 }?.toDp() ?: if (layer != null) 64.dp else 12.dp }
     Box(Modifier.fillMaxSize().semantics { dialog() }, contentAlignment = Alignment.BottomCenter) {
       Spacer(Modifier.fillMaxSize().clickable(null, null, enabled = !closing, onClick = close)
-        .padding(bottom = if (layer == null) 0.dp else bottom + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
         .graphicsLayer { alpha = progress.value }
-        .background(Fast.colors.scrim.copy(alpha = if (Fast.colors.isDark) .28f else .15f)))
+        .pickerShade(if (layer == null) 0.dp else bottom + WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()))
       Spacer(Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).height(44.dp)
         .semantics { contentDescription = PickerWords.CLOSE }
         .clickable(null, null, enabled = !closing, onClick = close))
@@ -97,7 +114,7 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
       onDispose { layer.overlay = null }
     }
   } else {
-    Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog({ if (!closing) close() }, DialogProperties(dismissOnBackPress = !closing, usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
       val window = (LocalView.current.parent as DialogWindowProvider).window
       SideEffect { window.setDimAmount(0f) }
       CompositionLocalProvider(LocalGlassBackdrop provides null) { draw() }

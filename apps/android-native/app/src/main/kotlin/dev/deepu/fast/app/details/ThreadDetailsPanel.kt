@@ -65,6 +65,7 @@ internal fun ThreadDetailsPanel(
   onHost: (() -> Unit)? = null,
   onModel: (() -> Unit)? = null,
   onUsage: (() -> Unit)? = null,
+  open: Boolean = true,
   progress: () -> Float = { 1f },
   sideChats: @Composable () -> Unit = {},
   quickActions: @Composable () -> Unit = {},
@@ -89,7 +90,7 @@ internal fun ThreadDetailsPanel(
     is QuestionCard -> request.prompts.firstOrNull()?.prompt
     else -> details?.runningStep(active)
   }
-  BackHandler(onBack = onDismiss)
+  BackHandler(enabled = open, onBack = onDismiss)
   DetailsFrame(progress, onDismiss, quickActions) {
     DetailsLead(lead ?: DetailsWords.status(model, visible.row), header.project, header.forDisplay().branch,
       if (request == null) null else onDismiss)
@@ -101,7 +102,7 @@ internal fun ThreadDetailsPanel(
     fun current() = workspace != null && tools?.workspace(ref.threadId) == workspace
     if (workspace != null) DetailRow(Glyphs.Folder, "Files") { if (current()) onOpenFiles() }
     if (workspace != null) DetailRow(Glyphs.Changes, "Changes") { if (current()) onOpenChanges(workspace) }
-    if (workspace != null && onGit != null) DetailRow(Glyphs.PullRequest, "Git", header.forDisplay().branch, onClick = onGit)
+    if (workspace != null && onGit != null) DetailRow(BranchGlyph, "Git", header.forDisplay().branch, onClick = onGit)
     val uri = LocalUriHandler.current
     var showLinks by rememberSaveable { mutableStateOf(false) }
     if (links.isNotEmpty()) DetailRow(Glyphs.PullRequest, "Pull requests", "${links.size} linked") { showLinks = !showLinks }
@@ -116,7 +117,7 @@ internal fun ThreadDetailsPanel(
     if (workspace != null && onTerminal != null && (tools.canOperateTerminal || tools.canReadTerminal)) {
       DetailRow(Glyphs.Terminal, "Terminal") { if (current()) onTerminal(workspace) }
     }
-    if (agents > 0) DetailRow(Glyphs.Robot, "Agents", "$agents running", onClick = onAgents)
+    if (agents > 0) DetailRow(PeopleGlyph, "Agents", "$agents running", onClick = onAgents)
     sideChats()
     SectionRule()
     if (workspace != null) DetailRow(Glyphs.Folder, "Workspace", workspace.root)
@@ -165,15 +166,22 @@ internal fun ThreadDetailsPanel(
   }
 }
 
+internal val PhoneGlyph = Glyph("M8 2h8q2 0 2 2v16q0 2 -2 2H8q-2 0 -2 -2V4q0 -2 2 -2Z M11 18.5h2")
+internal val PeopleGlyph = Glyph("M2 20v-1a6 5 0 0 1 6 -5h2a6 5 0 0 1 6 5v1 M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M16 3.5a4 4 0 0 1 0 7.5 M18 14a5 5 0 0 1 4 5v1")
+internal val UnpinGlyph = Glyph("M3 3l18 18 M14.5 4l5.5 5.5 M15 4.5l-3.5 3.5 M19.5 9.5l-3.5 3.5 M8.5 9.5L7 10l-1.5 1.5 7 7L14 17l.5 -1.5 M9 15l-4.5 4.5")
+
+@Composable
+internal fun RowScope.FooterDivider() {
+  Spacer(Modifier.align(Alignment.CenterVertically).width(Fast.size.hairline).height(16.dp).background(Fast.colors.separator))
+}
+
 internal val ComputerGlyph = Glyph("M5 4h14a1 1 0 0 1 1 1v11H4V5a1 1 0 0 1 1 -1 M2 19h20")
 internal val BranchGlyph = Glyph("M5 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M15 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M10 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M7 7q0 5 5 5q5 0 5 -5 M12 12v5")
 
 @Composable
 internal fun DetailsFrame(progress: () -> Float, dismiss: () -> Unit, footer: @Composable () -> Unit, body: @Composable ColumnScope.() -> Unit) {
   val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
-  val colors = Fast.colors
   Box(Modifier.fillMaxSize().modalBarrier(dismiss), contentAlignment = Alignment.TopCenter) {
-    Spacer(Modifier.fillMaxSize().graphicsLayer { alpha = progress() }.background(colors.scrim.copy(alpha = if (colors.isDark) .38f else .22f)))
     Column(Modifier.padding(top = top + 60.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
       .widthIn(max = G.titlePanelWidth).fillMaxWidth().graphicsLayer {
         val p = progress()
@@ -188,7 +196,6 @@ internal fun DetailsFrame(progress: () -> Float, dismiss: () -> Unit, footer: @C
       Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()), content = body)
       SectionRule()
       footer()
-      Spacer(Modifier.align(Alignment.CenterHorizontally).padding(top = 3.dp).size(30.dp, 3.dp).background(colors.foreground.copy(alpha = .27f), PanelShape(2.dp)))
     }
   }
 }
@@ -203,11 +210,10 @@ internal fun DetailsLead(text: String, project: String?, branch: String?, action
     if (project != null || branch != null) Row(Modifier.heightIn(min = 40.dp),
       Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
       if (project != null) {
-        ProjectChip(project, size = 16.dp)
+        Icon(Glyphs.Folder, colors.glassMuted, 17.dp)
         Txt(project, Fast.type.meta, colors.glassMuted, Modifier.weight(1f, false), maxLines = 1)
       }
-      if (branch != null) Row(Modifier.weight(1f, false).background(colors.foreground.copy(alpha = .045f), PanelShape(14.dp))
-        .padding(horizontal = 7.dp, vertical = 4.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+      if (branch != null) Row(Modifier.weight(1f, false), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
         Icon(BranchGlyph, colors.glassMuted, 15.dp)
         Txt(branch, Fast.type.meta, colors.glassMuted, maxLines = 1)
       }

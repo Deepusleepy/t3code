@@ -1,6 +1,7 @@
 package dev.deepu.fast.app.cloud
 
 import dev.deepu.fast.app.projects.*
+import dev.deepu.fast.app.pair.HiddenFromRecents
 import android.util.Patterns
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,6 +46,7 @@ import dev.deepu.fast.app.ui.Txt
 internal fun ConnectSignInSheet(controller: ConnectController) {
   val active = controller.login
   FastSheet(active != null, controller::dismissLogin) {
+    HiddenFromRecents()
     var lastForm by remember { mutableStateOf(active) }
     if (active != null) SideEffect { lastForm = active }
     val form = active ?: lastForm ?: return@FastSheet
@@ -125,7 +127,7 @@ private fun LoginField(factor: Factor?, controller: ConnectController) {
     cursorBrush = SolidColor(colors.primary),
     keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = ImeAction.Done, autoCorrectEnabled = false),
     keyboardActions = KeyboardActions(onDone = { submit() }),
-    visualTransformation = if (factor == Factor.Password || factor == Factor.Backup) PasswordVisualTransformation() else VisualTransformation.None,
+    visualTransformation = if (factor != null) PasswordVisualTransformation() else VisualTransformation.None,
     decorationBox = { field -> Box(Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) { field() } },
   )
   LaunchedEffect(focus) { focus.requestFocus() }

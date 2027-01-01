@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
@@ -237,7 +238,7 @@ private fun TextLines.window(from: Int, to: Int, colors: FastColors): AnnotatedS
 @Composable
 internal fun ApprovalEvidence(text: String, edit: Boolean) {
   val colors = Fast.colors
-  val code = Fast.type.footnoteMono
+  val code = Fast.type.footnoteMono.copy(fontSize = 14.sp, lineHeight = 21.sp)
   val evidence = androidx.compose.runtime.remember(text, edit, colors) {
     androidx.compose.ui.text.buildAnnotatedString {
       append(text)

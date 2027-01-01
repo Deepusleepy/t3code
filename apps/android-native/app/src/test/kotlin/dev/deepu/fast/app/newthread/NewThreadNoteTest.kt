@@ -43,6 +43,13 @@ class NewThreadNoteTest {
     assertEquals(null, noteOf(model(LaunchPhase.Editing, locked = false, blockers = setOf(StartBlocker.ImagesLoading))))
   }
 
+  @Test
+  fun hiddenComputersDoNotPromptPairingAgain() {
+    val draft = model(LaunchPhase.Editing, false, setOf(StartBlocker.NoHost)).copy(hosts = emptyList(), host = null)
+    assertEquals("Pair a host to start threads.", noteOf(draft)?.text)
+    assertEquals(HIDDEN_COMPUTERS, noteOf(draft, hiddenHosts = true)?.text)
+  }
+
   private fun model(phase: LaunchPhase, locked: Boolean, blockers: Set<StartBlocker>): NewThreadModel {
     val host = EnvironmentId("env")
     val project = ProjectPick.Existing(ProjectId("p"))

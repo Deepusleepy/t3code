@@ -3,7 +3,8 @@ package dev.deepu.fast.app.cloud
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.deepu.fast.app.ui.IconButton
-import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.pair.HiddenFromRecents
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -82,10 +83,16 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
   val firstComputer = remember(controller) { !controller.hasRoutes }
   val connected = controller.machines?.any { it.dial is CloudDial.Connected } == true
   LaunchedEffect(controller) { controller.restore() }
+  LaunchedEffect(controller, controller.requests) {
+    val expiry = controller.requests?.filter { it.status == "approved" }?.minOfOrNull { it.expiresAtMs }
+      ?: return@LaunchedEffect
+    delay(expiry - controller.nowMs())
+    controller.expireApprovals()
+  }
   LaunchedEffect(firstComputer, connected) {
     if (firstComputer && connected && controller.hasRoutes) onClose()
   }
-  BackHandler(onBack = onClose)
+  HiddenFromRecents()
   val account = controller.signedInAs
   val enabled = !controller.busy && !controller.signingOut && !controller.limited && !controller.cleanupFailed
   SettingsPage(ConnectWords.title, onClose, actions = {
@@ -114,7 +121,7 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
         else -> {
           ConnectAccount(account, !controller.signingOut, controller::signOut)
           controller.requests?.takeIf { it.isNotEmpty() }?.let { requests ->
-            SectionCard(header = "Pending host approval requests") {
+            SectionCard(header = "Computers waiting to join") {
               requests.forEachIndexed { index, request ->
                 if (index != 0) SectionDivider()
                 key(request.id) { RequestRow(request, enabled, controller) }
@@ -150,9 +157,8 @@ internal fun maskedAccount(account: String): String {
 internal fun ConnectAccount(account: String, enabled: Boolean, signOut: () -> Unit) {
   SectionCard(header = "Account") {
     AccountEmail(account)
-    SectionDivider()
-    SectionRow("Sign out", onClick = if (enabled) signOut else null)
   }
+  PillButton("Sign out", ButtonTone.Danger, signOut, Modifier.fillMaxWidth(), enabled)
 }
 
 @Composable
@@ -193,8 +199,11 @@ internal fun MachineRow(machine: Machine, enabled: Boolean, nowMs: () -> Long, c
         Txt(status, Fast.type.footnote, when (dial) {
           is CloudDial.Connected -> Fast.colors.statusDone
           is CloudDial.Revoked -> Fast.colors.dangerForeground
-          else -> Fast.colors.foregroundMuted
+          else -> if (machine.availability == Availability.Offline) Fast.colors.warningForeground else Fast.colors.foregroundMuted
         })
+        if (machine.availability == Availability.Offline && dial == null) {
+          Txt("Check that T3 Code is running on this computer.", Fast.type.caption, Fast.colors.foregroundMuted)
+        }
         if (machine.direct) Txt("Also paired directly", Fast.type.label, Fast.colors.foregroundMuted)
       }
       if (machine.link != null && dial !is CloudDial.Pending && dial !is CloudDial.Connected && dial !is CloudDial.Revoked) {
@@ -213,14 +222,17 @@ internal fun MachineRow(machine: Machine, enabled: Boolean, nowMs: () -> Long, c
 
 @Composable
 private fun ConnectButton(action: String, label: String, enabled: Boolean, connect: () -> Unit) {
-  PillButton(action, ButtonTone.Secondary, connect, Modifier.semantics { contentDescription = "$action · $label" }, enabled)
+  PillButton(action, ButtonTone.Secondary, connect, Modifier.width(if (action == "Check approval") 168.dp else 124.dp).semantics { contentDescription = "$action · $label" }, enabled)
 }
 
 @Composable
 private fun RequestRow(request: HostRequest, enabled: Boolean, controller: ConnectController) {
   Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Txt("Reported host name: ${request.hostName}", Fast.type.bodyMedium, Fast.colors.foreground)
-    Txt(request.environmentId.value, Fast.type.label, Fast.colors.foregroundMuted)
+    if (request.status == "approved") {
+      Txt("Approved. Waiting for the computer to finish linking.", Fast.type.footnote, Fast.colors.statusDone)
+      return@Column
+    }
     Verification(request.verificationCode, request.expiresAtMs, controller.nowMs, "Approve only if the code matches the one on this computer.") { valid ->
       if (valid) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val identity = "${request.hostName} · ${request.verificationCode}"

@@ -1,8 +1,16 @@
 package dev.deepu.fast.app.pair
 
-import android.app.Activity
-import android.os.Build
-import android.view.WindowManager
+import android.view.Window
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
+import java.util.WeakHashMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -28,8 +36,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -84,8 +90,17 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
         verticalArrangement = Arrangement.spacedBy(20.dp),
       ) {
         Form(pairings, environments, routesOf, scans)
-        if (onConnect != null && pairings.attempt == null && pairings.confirmation == null) {
-          PillButton("Sign in with T3 Connect", ButtonTone.Secondary, onConnect, Modifier.fillMaxWidth())
+        if (pairings.attempt == null && pairings.confirmation == null) {
+          val manual = scans && pairings.source == null && !pairings.typing && !pairings.unreachable && pairings.error == null
+          if (manual || onConnect != null) SectionCard {
+            if (manual) SectionRow("Enter pairing link", leading = {
+              Icon(Glyphs.Link, theme.colors.foregroundMuted, 19.dp)
+            }, onClick = { pairings.typing = true })
+            if (manual && onConnect != null) SectionDivider(43.dp)
+            if (onConnect != null) SectionRow("Sign in with T3 Connect", leading = {
+              Icon(Glyphs.Person, theme.colors.foregroundMuted, 19.dp)
+            }, onClick = onConnect)
+          }
         }
         if (pairings.source == null && pairings.attempt == null && pairings.confirmation == null && !pairings.unreachable) {
           ConnectionGuide(scans, pairings.typing || !pairings.isBlank)
@@ -130,18 +145,10 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
   }
   if (writes) {
     val pastedLink = remember(pairings) { splitsPastedLink(pairings) }
-    val addressFocus = remember { FocusRequester() }
-    if (!scans && pairings.isBlank && !pairings.typing) {
-      PillButton("Type it instead", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = {
-        pairings.typing = true
-        addressFocus.requestFocus()
-      })
-    }
     Labelled("Address") {
       Field(
         pairings.address,
         "http://192.168.1.20:3773",
-        modifier = Modifier.focusRequester(addressFocus),
         label = "Address",
         enabled = !busy,
         keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
@@ -172,10 +179,7 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
     Txt("Check that both devices are on the same Wi-Fi or Tailscale network. Try the computer’s local address with the same port.", type.footnote, colors.foregroundMuted)
   }
   if (recover) PillButton("Edit", ButtonTone.Primary, modifier = Modifier.fillMaxWidth(), onClick = pairings::edit)
-  if (!writes && !recover && pairings.source == null) {
-    PillButton("Type it instead", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
-    return
-  }
+  if (!writes && !recover && pairings.source == null) return
   PillButton(
     if (busy) "Pairing…" else "Pair",
     if (recover) ButtonTone.Secondary else ButtonTone.Primary,
@@ -196,33 +200,58 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
 
 @Composable
 private fun ConnectionGuide(scans: Boolean, editing: Boolean) {
-  SectionCard(footer = "Using a terminal? Run t3 up --lan, then t3 pair. For Tailscale, use t3 pair --tailscale.") {
-    SectionRow("1. Turn on Network access", subtitle = "On your computer, open T3 Code → Settings → Sharing & access and turn on Network access.")
+  SectionCard {
+    SectionRow("1. Turn on Network access", subtitle = "In T3 Code, open Settings → Sharing & access and turn on Network access.")
     SectionDivider()
-    SectionRow("2. Create a pairing link", subtitle = "Under Authorized clients → Create link, make a link for this phone.")
+    SectionRow("2. Create a pairing link", subtitle = "Choose Authorized clients → Create link for this phone.")
     SectionDivider()
-    val action = when {
-      editing -> "Paste"
-      scans -> "Scan the QR code or tap “Type it instead” and paste"
-      else -> "Tap “Type it instead” and paste"
-    }
+    val action = if (scans && !editing) "Scan the QR code or choose Enter pairing link and paste" else "Paste"
     SectionRow("3. Connect this phone", subtitle = "$action the link into Address. Check the computer’s address, then tap Pair.")
+  }
+  var expanded by rememberSaveable { mutableStateOf(false) }
+  SectionCard(footer = "Keep your pairing link private. Anyone with the link can use it to request access.") {
+    SectionRow("Pair from a terminal", leading = {
+      Icon(Glyphs.Terminal, Fast.colors.foregroundMuted, 19.dp)
+    }, trailing = {
+      Icon(if (expanded) Glyphs.ChevronUp else Glyphs.ChevronDown, Fast.colors.iconMuted, 17.dp)
+    }, onClick = { expanded = !expanded })
+    if (expanded) {
+      SectionDivider(43.dp)
+      Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Txt("On your computer, run", Fast.type.footnote, Fast.colors.foregroundMuted)
+        Command("t3 up --lan")
+        Command("t3 pair")
+        Txt("For Tailscale, use", Fast.type.footnote, Fast.colors.foregroundMuted)
+        Command("t3 pair --tailscale")
+      }
+    }
   }
 }
 
 @Composable
-private fun HiddenFromRecents() {
-  val activity = LocalActivity.current ?: return
-  DisposableEffect(activity) {
-    activity.showInRecents(false)
-    onDispose { activity.showInRecents(true) }
-  }
+private fun Command(command: String) {
+  Txt(command, Fast.type.footnoteMono, Fast.colors.foreground, Modifier.horizontalScroll(rememberScrollState()), maxLines = 1)
 }
 
-private fun Activity.showInRecents(shown: Boolean) {
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(shown)
-  else if (shown) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-  else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+private class SecureWindow(val inherited: Boolean, var owners: Int = 0)
+private val secured = WeakHashMap<Window, SecureWindow>()
+
+@Composable
+internal fun HiddenFromRecents() {
+  val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: LocalActivity.current?.window ?: return
+  DisposableEffect(window) {
+    val protection = secured.getOrPut(window) { SecureWindow(window.attributes.flags and FLAG_SECURE != 0) }
+    protection.owners++
+    window.addFlags(FLAG_SECURE)
+    onDispose {
+      protection.owners--
+      if (protection.owners == 0) window.decorView.post {
+        if (protection.owners == 0 && secured.remove(window) === protection && !protection.inherited) {
+          window.clearFlags(FLAG_SECURE)
+        }
+      }
+    }
+  }
 }
 
 @Composable
