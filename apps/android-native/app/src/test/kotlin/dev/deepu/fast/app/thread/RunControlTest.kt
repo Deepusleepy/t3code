@@ -7,25 +7,36 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.picker.PickerWords
 import dev.deepu.fast.app.ui.TEXT_BOX
+import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.string
+import java.io.File
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,7 +48,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -119,6 +129,75 @@ class RunControlTest {
   }
 
   @Test
+  fun requestNavigationKeepsTheSelectedQuestionAndAnswerWhenAnotherRequestResolves() {
+    open()
+    rig.world.askQuestions(thread, listOf("first" to "First task", "second" to "Second task"))
+    rig.waitFor("1 of 2")
+    tap("Next request")
+    rig.waitFor("Second task")
+    compose.onNode(hasText("api")).performClick()
+    compose.onNode(hasText("Next")).performClick()
+    rig.waitFor("Which branch?")
+    compose.onNode(hasText("Other answer")).performClick()
+    compose.onNode(hasContentDescription("Type your answer")).performTextInput("release")
+    tap("Collapse request")
+    rig.world.resolve(thread, "first")
+    rig.waitFor { !has("Next request") }
+    tap("Expand request")
+    compose.onNode(hasContentDescription("Type your answer")).assert(hasText("release"))
+    compose.onNode(hasText("Back")).performClick()
+    compose.onNode(hasText("api")).assertIsSelected()
+    assertTrue(sent("runtime-request.respond").isEmpty())
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w900dp-h540dp-land-xhdpi")
+  fun aLandscapeQuestionKeepsItsStepAndDraftAsTheQueueAppearsAndEmpties() {
+    open()
+    rig.world.askQuestions(thread, listOf("q" to "Release plan"))
+    rig.waitFor("Which targets?")
+    compose.onNode(hasText("api")).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
+    compose.onNode(hasText("Next")).performClick()
+    compose.onNode(hasText("Other answer")).performScrollTo().performClick()
+    val answer = compose.onNode(hasContentDescription("Type your answer"))
+    answer.performScrollTo().performTextInput("release")
+    rig.world.queue(thread, listOf("Publish later"), paused = false)
+    rig.waitFor { has("Take out of the queue") }
+    answer.assert(hasText("release"))
+    tap("Take out of the queue")
+    rig.waitFor { !has("Take out of the queue") }
+    answer.assert(hasText("release"))
+    compose.onNode(hasText("Submit answers")).performClick()
+    assertEquals("""{"targets":["api"],"branch":"release"}""", awaitSent("runtime-request.respond")["answers"].toString())
+  }
+
+  @Test
+  fun hiddenFeedbackCannotDisableDeclineOrSendAnOldDraft() {
+    open()
+    for ((id, draft) in listOf("first" to "Do not send", "second" to "")) {
+      rig.world.askOne(thread, "question-$id", "Which branch?")
+      rig.waitFor("Which branch?")
+      rig.world.ask(thread, listOf(id to "Deploy?"), feedback = true, sameRun = true)
+      tap("Next request")
+      rig.waitFor("Decline with feedback")
+      compose.onNode(hasText("Decline with feedback")).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
+      val field = compose.onNode(hasContentDescription("Feedback"))
+      field.performScrollTo()
+      if (draft.isNotEmpty()) field.performTextInput(draft)
+      rig.world.resolve(thread, "question-$id")
+      rig.waitFor("Type to decline and redirect")
+      field.assertDoesNotExist()
+      compose.onNode(hasText("Decline")).assertIsEnabled().performClick()
+      rig.waitFor { sent("runtime-request.respond").any { it.string("requestId") == id } }
+      val response = sent("runtime-request.respond").last()
+      assertEquals("decline", response.string("decision"))
+      assertEquals(null, response.string("feedback"))
+      rig.waitFor { !rig.shows("Decline") }
+      rig.world.complete(thread)
+    }
+  }
+
+  @Test
   fun aMessageToAWorkingAgentGoesToItUnlessThePersonAsksForLater() {
     open()
     rig.world.work(thread)
@@ -189,6 +268,39 @@ class RunControlTest {
     assertEquals("Update the README", awaitSent("queued-run.edit").string("text"))
     rig.waitFor("Update the README")
     box.assert(hasText("my own message"))
+  }
+
+  @Test
+  fun queuedModelAndOptionsSaveTogetherWithoutSwitchingTheThread() {
+    rig.world.codexCapabilities = Json.parseToJsonElement("""{"optionDescriptors":[{"id":"fast","label":"Fast","type":"boolean"}]}""").jsonObject
+    open()
+    rig.host.onCall("server.getConfig") {
+      val config = rig.world.config().toString().replace("\"slug\":\"gpt-5.3\"", "\"slug\":\"gpt-5.3\",\"capabilities\":${rig.world.codexCapabilities}")
+      Reply.Success(Json.parseToJsonElement(config))
+    }
+    rig.world.work(thread)
+    rig.world.queue(thread, listOf("Update the docs"), paused = false)
+    rig.waitFor("Update the docs")
+    box.performTextInput("Keep my draft")
+    compose.onNode(hasText("Update the docs")).performClick()
+    rig.waitFor("Editing a queued message")
+    val original = hasContentDescription("Model, GPT-5.4", ignoreCase = true)
+    compose.onNode(original).performClick()
+    rig.waitFor { shown(hasText("GPT-5.3") and isEnabled()) }
+    compose.onNode(hasText("GPT-5.3")).performClick()
+    rig.waitFor { shown(hasContentDescription("Model, GPT-5.3", ignoreCase = true)) }
+    tap("Fast")
+    rig.waitFor { has("Model, GPT-5.3, Fast mode, higher usage") }
+    tap(PickerWords.CLOSE)
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) }
+    box.performTextReplacement("Update the README")
+    tap("Save")
+    val change = awaitSent("queued-run.edit")
+    assertEquals("Update the README", change.string("text"))
+    assertEquals(Json.parseToJsonElement("""{"instanceId":"codex","model":"gpt-5.3","options":[{"id":"fast","value":true}]}"""), change["modelSelection"])
+    rig.waitFor { shown(original) }
+    box.assert(hasText("Keep my draft"))
+    assertTrue(sent("thread.model-selection.set").isEmpty())
   }
 
   @Test
@@ -312,12 +424,12 @@ class RunControlTest {
   fun theBoxTheCardAndStopStayOnTheScreenOverTheKeyboard() {
     open()
     rig.world.ask(thread, listOf("rq" to (1..40).joinToString("\n") { "line $it of a long command" }))
-    rig.waitFor("Allow")
+    rig.waitFor("Allow once")
     raiseKeyboard()
     compose.waitForIdle()
     val screen = compose.activity.resources.displayMetrics
     val free = screen.heightPixels - 330 * screen.density
-    for (part in listOf(hasTestTag(TEXT_BOX), hasContentDescription("Stop"))) {
+    for (part in listOf(hasTestTag(TEXT_BOX), hasContentDescription("Stop"), hasText("Allow once"), hasText("Decline"))) {
       val bounds = compose.onNode(part).fetchSemanticsNode().boundsInRoot
       assertTrue("$bounds of $free", bounds.top >= 0 && bounds.bottom <= free && bounds.height > 0)
     }

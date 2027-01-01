@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -28,8 +29,8 @@ import dev.deepu.fast.core.fakehost.HostStream
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
-import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.cancel
@@ -113,10 +114,49 @@ class ThreadIntegrationTest {
     assertTrue(text, text.startsWith("Keep this\n\nUncommitted"))
     assertEquals(1, text.split("Explain this").size - 1)
     assertEquals(1, text.split("Uncommitted").size - 1)
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     back()
     rig.waitFor("Inbox")
     back()
     rig.waitFor("Chats")
+  }
+
+  private fun openReplyMenu() {
+    rig.pair(title)
+    rig.show()
+    tap(title)
+    val message = SemanticsMatcher("Message actions") { it.config.getOrNull(SemanticsActions.OnLongClick)?.label == "Message actions" }
+    waitFor(message)
+    compose.onAllNodes(message).onLast().performSemanticsAction(SemanticsActions.OnLongClick)
+  }
+
+  @Test
+  fun addingACitationClosesTheMenuAndInsertsThePassageFromTheSheet() {
+    openReplyMenu()
+    tap("Add citation")
+    compose.onNodeWithText("Select a passage to cite").assertIsDisplayed()
+    compose.onNodeWithText("Copy message").assertDoesNotExist()
+    tap("Add citation")
+    compose.onNodeWithText("Select a passage to cite").assertDoesNotExist()
+    field.assert(hasText("[Assistant quote](t3-citation://v1/", substring = true))
+  }
+
+  @Test
+  fun aSubagentApprovalCanBeTappedWhileSelectingReplyText() {
+    openReplyMenu()
+    tap("Select text")
+    waitFor(hasContentDescription("Copy all"))
+    rig.world.nest("thread-4", "thread-2")
+    rig.world.ask("thread-4", listOf("child" to "Deploy to staging?"))
+    waitFor(hasText("Allow once"))
+    compose.onNodeWithText("Allow once").assertIsDisplayed().performTouchInput { click() }
+    rig.waitFor { "runtime-request.respond" in rig.committed() }
+    val response = synchronized(rig.world) { rig.world.ledger.committed.values.single { it.string("type") == "runtime-request.respond" } }
+    assertEquals("thread-4", response.string("threadId"))
+    assertEquals("child", response.string("requestId"))
+    compose.onNodeWithContentDescription("Copy all").assertIsDisplayed()
+    back()
+    compose.onNodeWithContentDescription("Copy all").assertDoesNotExist()
   }
 
   @Test
@@ -126,13 +166,13 @@ class ThreadIntegrationTest {
     tap(title)
     waitFor(hasTestTag(TEXT_BOX))
     field.performTextInput("Keep typing")
-    tap("gpt-5.4")
+    tap(hasContentDescription("Model, GPT-5.4", ignoreCase = true))
     tap("GPT-5.3")
     tap("Permissions")
     tap("Ask first")
     waitFor(hasText("Permissions") and hasText("Ask first") and isEnabled())
     button(PickerWords.CLOSE)
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && rig.shows("GPT-5.3") }
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
     field.assert(hasText("Keep typing"))
     assertEquals(listOf("thread.model-selection.set", "thread.runtime-mode.set"), rig.committed())
     assertTrue(rig.world.ledger.texts().isEmpty())
@@ -168,14 +208,14 @@ class ThreadIntegrationTest {
     waitFor(hasTestTag(TEXT_BOX))
     val shell = checkNotNull(core.shell(EnvironmentId("away")))
     assertNull(checkNotNull(shell.value.state).threads["thread-2"])
-    tap("gpt-5.4")
+    tap(hasContentDescription("Model, GPT-5.4", ignoreCase = true))
     assertNull(checkNotNull(shell.value.state).threads["thread-2"])
     tap("GPT-5.3")
     tap("Permissions")
     tap("Ask first")
     waitFor(hasText("Permissions") and hasText("Ask first") and isEnabled())
     button(PickerWords.CLOSE)
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && rig.shows("GPT-5.3") }
+    rig.waitFor { !rig.shows(PickerWords.OPTIONS) && compose.onAllNodes(hasContentDescription("Model, GPT-5.3", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
     val limits = "server.getProviderRuntimeModeLimits"
     assertTrue(remote.requestsFor(limits).any { it.payload.string("cwd") == "/work/project-site" })
     assertTrue(rig.host.requestsFor(limits).isEmpty())
@@ -188,6 +228,7 @@ class ThreadIntegrationTest {
     rig.waitFor("away.txt")
     back()
     waitFor(hasTestTag(TEXT_BOX))
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     tap(title)
     tap("Changes")
     rig.waitFor("Uncommitted")
@@ -197,7 +238,7 @@ class ThreadIntegrationTest {
     assertTrue(remote.requestsFor("review.getDiffPreview").isNotEmpty())
     assertTrue(rig.host.requestsFor("review.getDiffPreview").isEmpty())
     back()
-    waitFor(hasTestTag(TEXT_BOX))
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
     button("Thread actions")
     compose.onNodeWithText("Files").assertExists()
     tap("Changes")
@@ -229,7 +270,7 @@ class ThreadIntegrationTest {
       compose.setContent {
         FastThemeProvider { LiveModelControl(rememberLiveModelControl(rig.core, handle, resolveUnlisted = true), blocked = false) }
       }
-      tap("gpt-5.4")
+      tap(hasContentDescription("Model, GPT-5.4", ignoreCase = true))
       rig.waitFor(PickerWords.DISCONNECTED)
       val limits = "server.getProviderRuntimeModeLimits"
       assertTrue(rig.host.requestsFor(limits).isEmpty())
@@ -288,15 +329,18 @@ class ThreadIntegrationTest {
     field.performTextInput("Keep this draft")
     val details = "Open thread details for $title"
     compose.onNodeWithContentDescription(details).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
-    for ((trigger, action) in listOf(details to hasContentDescription("Close details"), "Thread actions" to hasContentDescription("Copy title"))) {
-      button(trigger)
-      waitFor(action)
-      val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
-      compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
-      compose.waitForIdle()
-      assertFalse(dialog.isShowing)
-      field.assert(hasText("Keep this draft"))
-    }
+    button(details)
+    waitFor(hasContentDescription("Close details"))
+    back()
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
+    field.assert(hasText("Keep this draft"))
+    button("Thread actions")
+    waitFor(hasContentDescription("Copy title"))
+    val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+    compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
+    compose.waitForIdle()
+    assertFalse(dialog.isShowing)
+    field.assert(hasText("Keep this draft"))
   }
 
   @Test

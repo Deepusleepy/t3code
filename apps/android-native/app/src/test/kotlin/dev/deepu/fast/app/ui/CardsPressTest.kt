@@ -13,6 +13,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
@@ -251,12 +252,12 @@ class CardsPressTest {
   fun aPressHeldWhileTheCardChangesAnswersNothing() {
     onHost { world.ask(THREAD, listOf("req-1" to "Run ls?")) }
     awaitNode(hasText("Run ls?"))
-    press(hasText("Allow"))
+    press(hasText("Allow once"))
     onHost { world.ask(THREAD, listOf("req-1" to "Run rm -rf build?")) }
     awaitNode(hasText("Run rm -rf build?"))
     release()
 
-    compose.onNode(hasText("Allow")).performClick()
+    compose.onNode(hasText("Allow once")).performClick()
     awaitSent(RESPOND)
     assertEquals(1, count(RESPOND), "the released press sent nothing ahead of the fresh tap")
   }
@@ -510,7 +511,7 @@ class CardsPressTest {
   fun everyCardIsReachableAndTheSelectionStaysWhenAnotherCardLeaves() {
     onHost { world.ask(THREAD, listOf("rq-waiting" to null, "rq-blank" to " ", "rq-deploy" to "Deploy to staging?")) }
     awaitNode(hasText("3 of 3"))
-    compose.onNode(hasText("Allow")).assertExists()
+    compose.onNode(hasText("Allow once")).assertExists()
 
     compose.onNode(hasContentDescription("Previous request")).performClick()
     awaitNode(hasText("2 of 3"))
@@ -522,11 +523,11 @@ class CardsPressTest {
 
     onHost { world.resolve(THREAD, "rq-waiting") }
     awaitNode(hasText("1 of 2"))
-    compose.onNode(hasText("Allow")).assertDoesNotExist()
+    compose.onNode(hasText("Allow once")).assertDoesNotExist()
 
     compose.onNode(hasContentDescription("Next request")).performClick()
     awaitNode(hasText("2 of 2"))
-    compose.onNode(hasText("Allow")).performClick()
+    compose.onNode(hasText("Allow once")).performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<String?>("rq-deploy"), synchronized(world) { world.ledger.committed.values.filter { it.string("type") == RESPOND }.map { it.string("requestId") } })
   }
@@ -544,24 +545,26 @@ class CardsPressTest {
     }
     awaitNode(hasText("Deploy to staging?"))
     compose.onNode(hasText("Run ls?")).assertDoesNotExist()
-    awaitNode(hasText("Allow"))
-    compose.onNode(hasText("Allow")).performClick()
+    awaitNode(hasText("Allow once"))
+    compose.onNode(hasText("Allow once")).performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<Pair<String?, String?>>(CHILD to "rq-new"), responses().map { it.string("threadId") to it.string("requestId") })
-    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow")).fetchSemanticsNodes().isEmpty() }
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow once")).fetchSemanticsNodes().isEmpty() }
   }
 
   @Test
   fun aSubagentsApprovalIsAnsweredWhileAReplyIsOpenInTheReader() {
-    awaitNode(hasContentDescription("Select text"))
-    compose.onAllNodes(hasContentDescription("Select text")).onLast().performClick()
+    val message = SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick) and !hasSetTextAction()
+    awaitNode(message)
+    compose.onAllNodes(message).onLast().performSemanticsAction(SemanticsActions.OnLongClick)
+    compose.onNode(hasText("Select text")).performClick()
     awaitNode(hasContentDescription("Copy all"))
     onHost {
       world.nest(CHILD, THREAD)
       world.ask(CHILD, listOf("rq-child" to "Deploy to staging?"))
     }
-    awaitNode(hasText("Allow"))
-    compose.onNode(hasText("Allow")).performClick()
+    awaitNode(hasText("Allow once"))
+    compose.onNode(hasText("Allow once")).performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<Pair<String?, String?>>(CHILD to "rq-child"), responses().map { it.string("threadId") to it.string("requestId") })
     compose.onNode(hasContentDescription("Copy all")).assertIsDisplayed()
@@ -583,15 +586,15 @@ class CardsPressTest {
 
     onHost { world.ask(THREAD, listOf("rq-own" to "Run ls?")) }
     awaitNode(hasText("From this thread"))
-    awaitNode(hasText("Allow"))
+    awaitNode(hasText("Allow once"))
     compose.onNode(hasText("Approval from", substring = true)).assertDoesNotExist()
-    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    compose.onNode(hasText("Allow once")).assertIsDisplayed().performClick()
     awaitSent(RESPOND)
     onHost { world.resolve(THREAD, "rq-own") }
 
     awaitNode(hasText("Approval from $CHILD_TITLE"))
-    awaitNode(hasText("Allow"))
-    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    awaitNode(hasText("Allow once"))
+    compose.onNode(hasText("Allow once")).assertIsDisplayed().performClick()
     compose.waitUntil(WAIT_MS) { count(RESPOND) == 2 }
     assertEquals(listOf<String?>("rq-own", "rq-later"), responses().map { it.string("requestId") })
   }
@@ -604,11 +607,11 @@ class CardsPressTest {
     }
     awaitNode(hasText("Decline"))
     onHost { world.resolveUnseen("rq-raced") }
-    compose.onNode(hasText("Decline")).performScrollTo().performClick()
+    compose.onNode(hasText("Decline")).assertIsDisplayed().performClick()
 
     val outcome = hasText("$CHILD_TITLE · Decision: Decline", substring = true)
     awaitNode(outcome)
-    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow")).fetchSemanticsNodes().isEmpty() }
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow once")).fetchSemanticsNodes().isEmpty() }
     awaitNode(hasText("Discard"))
     reopenTheScreen()
     compose.onNode(outcome).assertExists()
@@ -624,10 +627,10 @@ class CardsPressTest {
       world.nest(CHILD, THREAD)
       world.ask(CHILD, listOf("rq-lost" to "Run ls?"))
     }
-    awaitNode(hasText("Allow"))
+    awaitNode(hasText("Allow once"))
     onHost { world.revokeRead(CHILD) }
     host.onClientWrite = { if (RESPOND in it) host.killAll() }
-    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    compose.onNode(hasText("Allow once")).assertIsDisplayed().performClick()
     val line = hasText("$CHILD_TITLE · Decision: Allow", substring = true)
     awaitNode(line)
     compose.onNode(hasText("Dismiss")).performScrollTo().performClick()
@@ -676,15 +679,15 @@ class CardsPressTest {
       world.nest(CHILD, THREAD)
       world.ask(CHILD, listOf("rq-offline" to "Run ls?"))
     }
-    awaitNode(hasText("Allow"))
+    awaitNode(hasText("Allow once"))
     onHost {
       host.refuseUpgrades = UNAVAILABLE
       host.killAll()
     }
     awaitNode(hasText("Offline. You can answer once it reconnects."))
-    compose.onNode(hasText("Allow")).assertDoesNotExist()
+    compose.onNode(hasText("Allow once")).assertDoesNotExist()
     onHost { host.refuseUpgrades = null }
-    awaitNode(hasText("Allow"))
+    awaitNode(hasText("Allow once"))
   }
 
   @Test
@@ -701,13 +704,12 @@ class CardsPressTest {
       world.ask(CHILD, listOf("rq-reach" to "Run ls?"))
     }
     runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.operations.size == OPERATIONS && it.queue.messages.size == QUEUED } } }
-    awaitNode(hasText("Allow"))
+    awaitNode(hasText("Allow once"))
 
-    for (button in listOf(hasText("Allow"), hasText("Decline"))) {
-      compose.onNode(button).performScrollTo()
+    for (button in listOf(hasText("Allow once"), hasText("Decline"))) {
       assertFullyShown(button)
     }
-    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    compose.onNode(hasText("Allow once")).assertIsDisplayed().performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<String?>("rq-reach"), responses().map { it.string("requestId") })
   }
@@ -738,17 +740,15 @@ class CardsPressTest {
   fun answersOnACardOutliveAVisitToAnotherCard() {
     onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A", "rq-b" to "Card B")) }
     awaitNode(hasText("1 of 2"))
-    compose.onNode(hasText("Card A")).assertExists()
-    compose.onNode(hasText("web")).performScrollTo().performClick()
-    compose.onNode(cardField).performScrollTo().performTextInput("feature/x")
+    answerCardA()
 
     compose.onNode(hasContentDescription("Next request")).performClick()
     awaitNode(hasText("Card B"))
     compose.onNode(hasContentDescription("Previous request")).performClick()
-    awaitNode(hasText("Card A"))
+    awaitNode(hasText("Which branch?"))
     compose.onNode(cardField).assert(hasText("feature/x"))
 
-    compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
+    compose.onNode(hasText("Submit answers")).assertIsDisplayed().performClick()
     awaitSent(RESPOND)
     assertEquals(listOf("""{"targets":["web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
   }
@@ -769,13 +769,13 @@ class CardsPressTest {
     }
     awaitStatus { it != ThreadStatus.Current }
     compose.waitForIdle()
-    compose.onNode(hasText("Send feedback")).assertDoesNotExist()
+    compose.onNode(hasText("Decline")).assertDoesNotExist()
     onHost { host.refuseUpgrades = null }
     awaitStatus { it == ThreadStatus.Current }
-    awaitNode(hasText("Allow"))
+    awaitNode(hasText("Allow once"))
     compose.onNode(cardField).assert(hasText("use staging"))
 
-    compose.onNode(hasText("Send feedback")).performScrollTo().performClick()
+    compose.onNode(hasText("Decline")).performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<String?>("use staging"), responses().map { it.string("feedback") })
   }
@@ -786,10 +786,10 @@ class CardsPressTest {
     answerCardA(listOf("api", "web"))
 
     restoreOnAFreshCore()
-    awaitNode(hasText("Card A"))
+    awaitNode(hasText("Which branch?"))
     compose.onNode(cardField).assert(hasText("feature/x"))
 
-    compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
+    compose.onNode(hasText("Submit answers")).assertIsDisplayed().performClick()
     awaitSent(RESPOND)
     assertEquals(listOf("""{"targets":["api","web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
   }
@@ -804,10 +804,10 @@ class CardsPressTest {
     awaitStatus { it == ThreadStatus.Current }
     compose.waitForIdle()
     onHost { world.replayCard(THREAD, "rq-a") }
-    awaitNode(hasText("Card A"))
+    awaitNode(hasText("Which branch?"))
     compose.onNode(cardField).assert(hasText("feature/x"))
 
-    compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
+    compose.onNode(hasText("Submit answers")).assertIsDisplayed().performClick()
     awaitSent(RESPOND)
     assertEquals(listOf("""{"targets":["web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
   }
@@ -819,6 +819,10 @@ class CardsPressTest {
 
     restoreOnAFreshCore(whileAway = { onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A, reworded")) } })
     awaitNode(hasText("Card A, reworded"))
+    compose.onNode(hasText("web")).assertIsNotSelected()
+    compose.onNode(hasText("web")).performScrollTo().performClick()
+    compose.onNode(hasText("Next")).performClick()
+    compose.onNode(hasText("Other answer")).performScrollTo().performClick()
     compose.onNode(cardField).assert(hasText(""))
     compose.onNode(hasText("Submit answers")).assertIsNotEnabled()
   }
@@ -829,7 +833,7 @@ class CardsPressTest {
     awaitNode(hasText("Waiting for the host to send this request"))
     onHost { world.ask(THREAD, listOf("rq-deploy" to "Deploy to staging?")) }
     awaitNode(hasText("2 of 2"))
-    compose.onNode(hasText("Allow")).assertExists()
+    compose.onNode(hasText("Allow once")).assertExists()
   }
 
   @Test
@@ -862,10 +866,20 @@ class CardsPressTest {
     val answers = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("Card A"))).fetchSemanticsNode().boundsInWindow.height
     val screen = compose.onRoot().fetchSemanticsNode().size.height
     assertTrue(answers >= screen / 4f, "the answers get $answers of a $screen screen")
-    for (answer in listOf(hasText("api"), hasText("web"), hasText("develop"), cardField, hasText("Submit answers"))) {
+    fun reveal(answer: SemanticsMatcher) {
       compose.onNode(answer).performScrollTo()
       assertFullyShown(answer)
     }
+    reveal(hasText("api"))
+    reveal(hasText("web"))
+    compose.onNode(hasText("web")).performClick()
+    assertFullyShown(hasText("Next"))
+    compose.onNode(hasText("Next")).performClick()
+    reveal(hasText("develop"))
+    reveal(hasText("Other answer"))
+    compose.onNode(hasText("Other answer")).performClick()
+    reveal(cardField)
+    assertFullyShown(hasText("Submit answers"))
   }
 
   @Test
@@ -876,15 +890,14 @@ class CardsPressTest {
     runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.queue.messages.size == QUEUED && it.requests.isNotEmpty() } } }
     compose.waitForIdle()
 
-    compose.onNode(hasText("Allow")).performScrollTo()
-    assertFullyShown(hasText("Allow"))
+    assertFullyShown(hasText("Allow once"))
     compose.onNode(hasScrollToNodeAction() and hasAnyDescendant(hasContentDescription("Take out of the queue"))).performScrollTo().performScrollToNode(hasText("queued $QUEUED"))
     assertFullyShown(hasText("queued $QUEUED"))
     val last = compose.onNode(hasText("queued $QUEUED")).fetchSemanticsNode().boundsInRoot
     val inTheLastRow = SemanticsMatcher("in the last row") { kotlin.math.abs(it.boundsInRoot.center.y - last.center.y) < last.height / 4 }
     compose.onNode(hasContentDescription("Take out of the queue") and inTheLastRow).assertIsDisplayed().performClick()
     awaitSent(CANCEL_QUEUED)
-    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    compose.onNode(hasText("Allow once")).assertIsDisplayed().performClick()
     awaitSent(RESPOND)
   }
 
@@ -937,6 +950,8 @@ class CardsPressTest {
   private fun answerCardA(targets: List<String> = listOf("web")) {
     awaitNode(hasText("Card A"))
     for (target in targets) compose.onNode(hasText(target)).performScrollTo().performClick()
+    compose.onNode(hasText("Next")).performClick()
+    compose.onNode(hasText("Other answer")).performScrollTo().performClick()
     compose.onNode(cardField).performScrollTo().performTextInput("feature/x")
     compose.onNode(cardField).assert(hasText("feature/x"))
   }
