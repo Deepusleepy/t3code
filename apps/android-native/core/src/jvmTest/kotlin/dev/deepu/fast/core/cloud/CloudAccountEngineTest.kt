@@ -519,7 +519,7 @@ class CloudAccountEngineTest {
     val f = Fixture()
     val second = """{"response":{"status":"needs_second_factor","id":"sign","supported_second_factors":[{"strategy":"totp"}]}}"""
     f.enqueue(ok("""{"response":{"id":"client","sessions":[]}}""", "native"), ok(started),
-      ok(second), ok(complete, "new"), ok(restored), ok(mint()), ok(list))
+      ok(second), ok("""{"response":{"status":"complete","created_session_id":"sid","client":$session}}""", "new"), ok(restored), ok(mint()), ok(list))
     f.engine.begin("test@example.org")
     val challenge = assertIs<Challenge>(f.engine.verify("password", "a&b +="))
     assertEquals(setOf("totp"), challenge.strategies)

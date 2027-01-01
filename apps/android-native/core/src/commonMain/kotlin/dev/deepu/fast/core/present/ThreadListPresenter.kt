@@ -200,7 +200,11 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
     fun isSnoozed(thread: ThreadSummary, nowMs: Long, ask: ChildAsk?): Boolean = (thread.snoozedUntil.msOrNull() ?: 0) > nowMs && !raisedHand(thread, ask)
 
     fun isSettled(thread: ThreadSummary): Boolean =
-      thread.settledOverride == SettledOverride.Settled || thread.settledAt.isPresent
+      when (thread.settledOverride) {
+        SettledOverride.Settled -> true
+        SettledOverride.Active -> false
+        SettledOverride.Unknown, null -> thread.settledAt.isPresent
+      }
 
     private fun pendingQuestionAt(thread: ThreadSummary): Long? {
       val reqAt = if (thread.pendingRequest?.kind == RequestKind.UserInput) thread.pendingRequest.createdAt.msOrNull() else null

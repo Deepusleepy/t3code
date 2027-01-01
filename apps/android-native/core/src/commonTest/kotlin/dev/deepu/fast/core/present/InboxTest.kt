@@ -53,7 +53,14 @@ class InboxTest {
     inbox = inbox.next(listOf(children, desk), start)
     assertTrue(inbox.model.attention.isEmpty())
     assertEquals(listOf(parent.id, parent.id), inbox.model.rows.map { it.ref.threadId })
-    assertEquals(3, inbox.model.visible(ThreadVisibility(setOf("desk"))).attention.size)
+    val visibility = ThreadVisibility(setOf("desk"))
+    val restored = inbox.model.visible(visibility).attention
+    assertEquals(3, restored.size)
+    for (row in restored) {
+      assertEquals(row, inbox.model.rowOf(row.ref, visibility))
+      assertEquals(null, inbox.model.rowOf(row.ref, ThreadVisibility()))
+      assertEquals(null, inbox.model.rowOf(row.ref, ThreadVisibility(setOf("desk", "away"))))
+    }
     inbox = inbox.next(listOf(children, host("desk", parent.copy(archivedAt = Timestamp(start)))), start)
     assertEquals(3, inbox.model.attention.size)
     inbox = inbox.next(listOf(children, desk), start)

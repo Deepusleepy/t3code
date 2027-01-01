@@ -137,13 +137,13 @@ internal class ClerkClient(
     var wrapped: ClerkReply? = null
     reader.fields {
       when (it) {
-        "response" -> if (!readNull()) wrapped = ClerkReply().also { it.read(this) }
+        "response" -> if (!readNull()) wrapped = ClerkReply().also { it.read(this, wrapped = true) }
         "client" -> if (!readNull()) root.client = ClerkReply().also { it.read(this) }
         else -> root.readField(this, it)
       }
     }
     reader.expectEnd()
-    val reply = wrapped?.also { it.client = root.client } ?: root
+    val reply = wrapped?.also { if (root.client != null) it.client = root.client } ?: root
     if (path.isEmpty()) clientId = reply.id else reply.client?.id?.let { clientId = it }
     return reply
   }
@@ -175,7 +175,11 @@ private class ClerkReply {
     return "/sign_ins/${segment(id.required())}/${action}_${phase}_factor"
   }
 
-  fun read(r: JsonReader) = r.fields { readField(this, it) }
+  fun read(r: JsonReader, wrapped: Boolean = false): Unit = r.fields { field ->
+    if (wrapped && field == "client") {
+      if (!readNull()) client = ClerkReply().also { it.read(this) }
+    } else readField(this, field)
+  }
 
   fun readField(r: JsonReader, field: String): Unit = with(r) {
     when (field) {

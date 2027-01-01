@@ -143,7 +143,7 @@ internal class Inbox private constructor(
       if (complete < settled.size) settled.subList(complete, settled.size) else emptyList(),
     )
     val departures = if (current.none { it.departed.isNotEmpty() }) emptyMap() else current.associate { it.env to it.departed }
-    val underParent = buildMap {
+    val underParent = if (seen.none { it.delegated.isNotEmpty() }) emptyMap() else buildMap {
       for (source in seen) for ((id, parent) in source.delegated) {
         val env = parent.environmentId ?: source.host.env
         val host = current.firstOrNull { it.env == env } ?: continue

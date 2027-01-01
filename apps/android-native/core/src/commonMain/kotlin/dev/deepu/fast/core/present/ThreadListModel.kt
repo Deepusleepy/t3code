@@ -34,6 +34,11 @@ class ThreadListModel internal constructor(
 
   fun rowOf(ref: ThreadRef): ThreadListRow? = sections.firstNotNullOfOrNull { rows -> rows.firstOrNull { it.ref == ref } }
 
+  fun rowOf(ref: ThreadRef, visibility: ThreadVisibility): ThreadListRow? {
+    if (!visibility.includes(ref) || underParent[ref]?.let(visibility::includes) == true) return null
+    return allSections.firstNotNullOfOrNull { rows -> rows.firstOrNull { it.ref == ref } }
+  }
+
   fun visible(visibility: ThreadVisibility): ThreadListModel {
     if (visibility.unrestricted) return this
     val hidden = underParent.filterValues { visibility.includes(it) }.keys

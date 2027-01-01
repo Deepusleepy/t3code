@@ -320,7 +320,7 @@ internal fun HomeScreen(
               }
             }
           } else if (inbox) {
-            if (pulls != null && feed != null) InboxScreen(core, inboxItems, pulls, feed, enabled, inboxList, batch, top, bottom, openThread, onStartAgent) { onTab(RootTab.Chats) }
+            if (pulls != null && feed != null) InboxScreen(core, inboxItems, home.visibility, pulls, feed, enabled, inboxList, batch, top, bottom, openThread, onStartAgent) { onTab(RootTab.Chats) }
           } else if (searching) {
             if (shown) Box(Modifier.padding(top = top, bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom))) {
               SearchResults(core, search, list, hosts, home, onSearchHit)

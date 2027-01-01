@@ -68,7 +68,7 @@ internal class InboxBatch(private val scope: CoroutineScope) {
   var failed by mutableIntStateOf(0)
     private set
 
-  fun markSeen(core: T3Core, rows: List<ThreadListRow>) {
+  fun markSeen(core: T3Core, rows: List<ThreadListRow>, visibility: State<ThreadVisibility>) {
     if (sending) return
     sending = true
     failed = 0
@@ -76,7 +76,7 @@ internal class InboxBatch(private val scope: CoroutineScope) {
       try {
         for (row in rows) {
           val result = row.attention as? Attention.Result ?: continue
-          if (result.failed || core.threads.value.rowOf(row.ref)?.attention != result) continue
+          if (result.failed || core.threads.value.rowOf(row.ref, visibility.value)?.attention != result) continue
           if (core.shell(row.ref.environmentId)?.value?.confirmedSession == null) {
             failed++
             continue
@@ -105,6 +105,7 @@ internal fun PullRequestsState.inboxDetail(hosts: List<EnvironmentModel>) =
 internal fun InboxScreen(
   core: T3Core,
   items: InboxItems,
+  visibility: ThreadVisibility,
   pulls: PullRequestsStore,
   feed: PullRequestsState,
   hosts: List<EnvironmentModel>,
@@ -116,6 +117,7 @@ internal fun InboxScreen(
   onStartAgent: StartAgent? = null,
   back: () -> Unit,
 ) {
+  val currentVisibility = rememberUpdatedState(visibility)
   var selection by remember { mutableStateOf<Selected?>(null) }
   var resultKey by remember { mutableStateOf<String?>(null) }
   val actions by core.actions.collectAsStateWithLifecycle()
@@ -186,7 +188,7 @@ internal fun InboxScreen(
       if (rows.isEmpty()) return
       item(title, "heading") {
         SectionHeading(title, rows.size) {
-          if (finished) Pressable({ batch.markSeen(core, rows) }, Modifier.heightIn(min = 48.dp), enabled = !batch.sending) {
+          if (finished) Pressable({ batch.markSeen(core, rows, currentVisibility) }, Modifier.heightIn(min = 48.dp), enabled = !batch.sending) {
             Txt(if (batch.sending) "Marking seen…" else "Mark all seen", Fast.type.footnoteMedium.copy(fontSize = 15.sp), Fast.colors.primaryText)
           }
         }
@@ -203,10 +205,11 @@ internal fun InboxScreen(
           }
           if (expanded) Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp)) {
             Action("Open thread", false) { open(row.ref) }
-            if (finished) Action("Mark seen", true, !batch.sending) { core.perform(row.ref, ThreadCommand.MarkSeen(result)) }
-            else {
+            if (finished) Action("Mark seen", true, !batch.sending) {
+              if (core.threads.value.rowOf(row.ref, visibility)?.attention == result) core.perform(row.ref, ThreadCommand.MarkSeen(result))
+            } else {
               val retrying = result.run?.let { actions.retrySetup(row.ref, it)?.isUnderWay } == true
-              Retry(core, row, result, retrying)
+              Retry(core, row, result, retrying, visibility)
             }
           }
         }
@@ -258,12 +261,12 @@ private fun RowScope.Action(text: String, primary: Boolean, enabled: Boolean = t
 }
 
 @Composable
-private fun RowScope.Retry(core: T3Core, row: ThreadListRow, result: Attention.Result, retrying: Boolean) {
+private fun RowScope.Retry(core: T3Core, row: ThreadListRow, result: Attention.Result, retrying: Boolean, visibility: ThreadVisibility) {
   val handle = remember(core, row.ref) { Detail(core.thread(row.ref)) }.handle
   val model by handle.model.collectAsStateWithLifecycle()
   val setup = model.setup?.takeIf { result.failed && it.run == result.run && it.stage.canRetry }
   Action("Retry", true, model.status == ThreadStatus.Current && setup != null && !retrying) {
-    if (setup == null || handle.model.value !== model || core.threads.value.rowOf(row.ref)?.attention != result) return@Action
+    if (setup == null || handle.model.value !== model || core.threads.value.rowOf(row.ref, visibility)?.attention != result) return@Action
     val previous = core.actions.value.retrySetup(row.ref, setup.run)
     if (previous == null) core.perform(row.ref, ThreadCommand.RetrySetup(setup.run))
     else if (!previous.isUnderWay) core.retryAction(previous.id)

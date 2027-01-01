@@ -215,6 +215,12 @@ class ThreadListPresenterTest {
   }
 
   @Test
+  fun activeOverrideRestoresAttentionDespiteHistoricalSettledAt() {
+    val thread = shell.threads["t2"]!!.copy(settledOverride = SettledOverride.Active, settledAt = Timestamp(now))
+    assertTrue(ThreadListPresenter(env, "Dev").rowOf(thread, "", now).attention is Attention.Waiting)
+  }
+
+  @Test
   fun settlingSuppressesPendingRequestsFailuresAndUnvisitedCompletions() {
     val presenter = ThreadListPresenter(env, "Dev")
     val waiting = shell.threads["t2"]!!
@@ -223,8 +229,7 @@ class ThreadListPresenterTest {
     for (thread in listOf(waiting, completed, completed.copy(status = RunStatus.Failed))) {
       assertTrue(presenter.rowOf(thread, "", now).attention != null)
       for (settled in listOf(thread.copy(settledOverride = SettledOverride.Settled, settledAt = Timestamp.None),
-        thread.copy(settledOverride = null, settledAt = Timestamp(now)),
-        thread.copy(settledOverride = SettledOverride.Active, settledAt = Timestamp(now)))) {
+        thread.copy(settledOverride = null, settledAt = Timestamp(now)))) {
         val row = presenter.rowOf(settled, "", now)
         assertEquals(ThreadListSection.Settled, row.section)
         assertNull(row.attention)
