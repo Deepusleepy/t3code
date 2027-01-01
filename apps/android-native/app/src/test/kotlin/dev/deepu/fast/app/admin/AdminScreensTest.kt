@@ -12,6 +12,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.admin.*
 import java.io.File
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -94,7 +95,7 @@ class AdminScreensTest {
     compose.runOnIdle { assertTrue(calls.any { it.startsWith("Laptop server.updateSettings") && "\"enabled\":false" in it }) }
     compose.onNodeWithText("Edit").performClick()
     compose.onNodeWithText("FILES_KEY · Saved privately").assertExists()
-    compose.onNodeWithText("Cancel").performScrollTo().performClick()
+    compose.onNodeWithContentDescription("Back").performClick()
     compose.onNodeWithText("Add server").performClick()
     compose.onNodeWithText("URL").performClick()
     compose.onNodeWithContentDescription("Server name").performTextInput("search")
@@ -103,7 +104,7 @@ class AdminScreensTest {
     compose.runOnIdle { assertTrue(calls.any { it.startsWith("Laptop server.updateSettings") && "\"search\"" in it }) }
     compose.onNodeWithText("Remove").performClick()
     compose.onNodeWithText("Remove files?").assertIsDisplayed()
-    compose.onNodeWithText("Cancel").performClick()
+    compose.onNodeWithContentDescription("Close").performClick()
     compose.runOnIdle { assertTrue(calls.none { "\"files\":null" in it }) }
   }
 
@@ -130,21 +131,21 @@ class AdminScreensTest {
     show(true)
     compose.onNodeWithText("sam@example.org").assertDoesNotExist()
     compose.onNodeWithText("s***@example.org").assertIsDisplayed()
-    compose.onNodeWithContentDescription("Show email").performClick()
-    compose.onNodeWithText("sam@example.org").assertIsDisplayed()
-    compose.onNodeWithContentDescription("Hide email").performClick()
-    compose.onNodeWithText("sam@example.org").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Show email").assertDoesNotExist()
     renderBoth("providers")
     compose.onNodeWithText("Install").performClick()
     compose.onNodeWithText("Downloaded 50%").assertIsDisplayed()
     compose.onNodeWithText("Cancel").performClick()
     compose.onNodeWithText("Sign in").performClick()
-    compose.onNodeWithText("CODE-1234").assertIsDisplayed()
+    compose.onNodeWithText("CODE-1234", useUnmergedTree = true).assertDoesNotExist()
+    compose.onNodeWithText("Copy device code").performClick()
+    val clipboard = compose.activity.getSystemService(android.content.ClipboardManager::class.java)!!
+    assertEquals("CODE-1234", clipboard.primaryClip!!.getItemAt(0).text)
     compose.onNodeWithText("private", substring = true).assertDoesNotExist()
     compose.onNodeWithText("Cancel sign-in").performClick()
     compose.onAllNodesWithText("Disable")[0].performClick()
     compose.onNodeWithText("Disable Codex?").assertIsDisplayed()
-    compose.onNodeWithText("Cancel").performClick()
+    compose.onNodeWithContentDescription("Close").performClick()
     compose.runOnIdle {
       assertTrue(calls.any { it.startsWith("Laptop provider.install.cancel") })
       assertTrue(calls.any { it.startsWith("Studio provider.auth.cancel") })

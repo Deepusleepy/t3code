@@ -31,12 +31,7 @@ import dev.deepu.fast.app.ui.FastSheet
 
 @Composable
 internal fun WorkspaceToolSheet(visible: Boolean, dismiss: () -> Unit, terminal: Boolean, content: @Composable ColumnScope.() -> Unit) {
-  val light = !Fast.colors.isDark
-  val dim = animateFloatAsState(if (visible && light) .18f else 0f, FastMotion.spec(FastMotion.CONTROL), label = "Workspace dim")
-  if (light && (visible || dim.value > 0f)) Spacer(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = dim.value) })
-  FastSheet(visible, dismiss, Modifier.fillMaxHeight(if (terminal) .80f else .57f)) {
-    content()
-  }
+  FastSheet(visible, dismiss) { content() }
 }
 
 @Composable

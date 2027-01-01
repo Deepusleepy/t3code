@@ -364,7 +364,8 @@ class PairingFlowTest {
     address.performTextClearance()
     address.performTextInput(awayWorld.pairingLink.replace(FakeWorld.CODE, "replacement-code"))
     address.assertTextEquals(AWAY)
-    code.assertTextEquals("replacement-code")
+    code.assertTextEquals("•".repeat("replacement-code".length))
+    compose.runOnIdle { assertEquals("replacement-code", pairings.code.text.toString()) }
     address.performTextClearance()
     address.performTextInput(FakeWorld.ORIGIN)
     pressPair()
@@ -449,7 +450,8 @@ class PairingFlowTest {
   private fun pasteAndPair(to: FakeWorld = world) {
     compose.onNode(hasContentDescription("Address")).performScrollTo().performTextInput(to.pairingLink)
     compose.onNode(hasContentDescription("Address")).assertTextEquals(to.origin)
-    compose.onNode(hasContentDescription("Code")).assertTextEquals(FakeWorld.CODE)
+    compose.onNode(hasContentDescription("Code")).assertTextEquals("•".repeat(FakeWorld.CODE.length))
+    compose.runOnIdle { assertEquals(FakeWorld.CODE, pairings.code.text.toString()) }
     pressPair()
   }
 

@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.handoff
 
+import dev.deepu.fast.app.settings.displayPath
+import dev.deepu.fast.app.settings.PushedPage
+
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.design.fastClickable
@@ -45,7 +48,7 @@ fun HandoffSheet(core: T3Core, ref: ThreadRef, onDismiss: () -> Unit, onOpen: (T
         pairings.cancel()
         pairing = false
       }
-      FastSheet(true, close) {
+      PushedPage(close) {
         PairScreen(pairings, environments, { core.host(it)?.model?.value }, close)
       }
     } else {
@@ -70,12 +73,11 @@ internal fun HandoffSheet(
   connect: (EnvironmentId) -> Unit,
 ) {
   var foldersOpen by remember(state) { mutableStateOf(false) }
-  FastSheet(true, { if (foldersOpen) foldersOpen = false else onDismiss() }) {
+  val back = { if (foldersOpen) foldersOpen = false else onDismiss() }
+  PushedPage(back) {
     val colors = Fast.colors
     val type = Fast.type
-    PageHeader(if (foldersOpen) "Choose a folder" else "Move thread", {
-      if (foldersOpen) foldersOpen = false else onDismiss()
-    }, backLabel = if (foldersOpen) "Back" else "Close move sheet") {
+    dev.deepu.fast.app.settings.SettingsHeader(if (foldersOpen) "Choose a folder" else "Move thread", null, back) {
       if (state is HandoffState.Choosing && !foldersOpen) ToolbarButton(Glyphs.Refresh, "Refresh computers", refresh)
     }
     if (state is HandoffState.Choosing) {
@@ -118,7 +120,7 @@ internal fun HandoffSheet(
           }
           HandoffState.Cancelled -> Action("Choose another computer", refresh)
           is HandoffState.Departing ->
-            Txt("You can close this sheet. The move continues on the host.", type.footnote, colors.foregroundMuted)
+            Txt("You can leave this page. The move continues on the host.", type.footnote, colors.foregroundMuted)
           else -> Unit
         }
       }
@@ -144,7 +146,7 @@ private fun Picker(
     BackHandler { showFolders(false) }
     LazyColumn(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 16.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
       items(chosen.folders, key = { it.id.value }, contentType = { "folder" }) { item ->
-        Choice(item.title, item.path, item == selected, project = true) {
+        Choice(item.title, item.path.displayPath(), item == selected, project = true) {
           folder = item.id
           showFolders(false)
         }
@@ -188,7 +190,7 @@ private fun Picker(
           else Icon(Glyphs.Folder, colors.primaryText, 24.dp)
           Column(Modifier.weight(1f)) {
             Txt(selected?.title ?: "Choose a folder", type.bodyMedium, colors.foreground)
-            if (selected != null) Txt(selected.path, type.footnote, colors.foregroundMuted)
+            if (selected != null) Txt(selected.path.displayPath(), type.footnote, colors.foregroundMuted)
           }
           Icon(Glyphs.ChevronRight, colors.primaryText, 18.dp)
         }

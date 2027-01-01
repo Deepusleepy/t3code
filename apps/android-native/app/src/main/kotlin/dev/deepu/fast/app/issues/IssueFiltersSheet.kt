@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.issues
 
+import dev.deepu.fast.app.settings.DetailSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -8,7 +9,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
@@ -26,13 +26,9 @@ internal fun IssueFiltersSheet(filter: IssueFilter, pages: List<IssuePage>, appl
   fun cancel() {
     if (picker == null) close() else picker = null
   }
-  FastSheet(true, ::cancel) {
+  DetailSheet(picker?.name ?: "Issue filters", ::cancel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter).padding(bottom = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Txt(picker?.name ?: "Issue filters", Fast.type.bodyBold, Fast.colors.foreground, Modifier.weight(1f))
-        Pressable(::cancel, Modifier.heightIn(min = 48.dp)) { Txt("Cancel", Fast.type.footnoteBold, Fast.colors.primaryText) }
-      }
       val field = picker
       if (field != null) {
         FilterPicker(field, draft, pages, { draft = it }, { picker = null })

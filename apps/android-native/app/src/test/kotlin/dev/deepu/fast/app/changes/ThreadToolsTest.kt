@@ -132,6 +132,7 @@ class ThreadToolsTest {
   }
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun jumpingToAnOffscreenFileLoadsOnlyVisiblePatchesAndRefreshDropsSelection() {
     val ref = rig.pair()
     val tools = rig.core.tools(ref.environmentId)

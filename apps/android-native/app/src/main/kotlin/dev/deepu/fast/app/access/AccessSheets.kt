@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.access
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.projects.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.FastSwitch
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.ThreadId
@@ -89,17 +89,15 @@ internal fun AccessSheet(
   dismiss: () -> Unit,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  FastSheet(true, dismiss) {
+  DetailSheet(title, dismiss) {
     Column(
       Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Txt(title, Fast.type.titleBold, Fast.colors.foreground)
       Note(machine.name)
       machine.error?.let { Note(it, error = true) }
       if (machine.busy) Note("Waiting for the server…")
       content()
-      Action("Done", click = dismiss)
     }
   }
 }
@@ -125,8 +123,7 @@ internal fun PairingSheet(
       val ended = expired(secret.expiresAt)
       Note(expiry(secret.expiresAt, ended))
       if (!ended && !machine.busy) {
-        Txt(secret.code, Fast.type.bodyBold, Fast.colors.foreground)
-        Note("Save this code now. It won’t be shown again.")
+        Note("Copy this code now. It won’t be shown again.")
         Action("Copy code", ButtonTone.Primary) { onCopy(secret.code) }
         Action("Share link") { onShare(secret.url) }
       }
@@ -196,10 +193,9 @@ fun GuestShareSheet(
   }
   val machine = machines[thread.environmentId]
   if (machine == null) {
-    FastSheet(true, onDismiss) {
+    DetailSheet("Share with guest", onDismiss) {
       Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Note("Connect to this machine to share the conversation.")
-        Action("Done", click = onDismiss)
       }
     }
   } else key(thread) {

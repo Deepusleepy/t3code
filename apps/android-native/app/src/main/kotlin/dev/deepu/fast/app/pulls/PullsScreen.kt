@@ -1,14 +1,12 @@
 package dev.deepu.fast.app.pulls
+
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.design.FastPressFeedback as Press
-
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.app.views.SavedViewsBar
 import dev.deepu.fast.app.review.*
-import dev.deepu.fast.app.review.ReviewMenu
-import dev.deepu.fast.app.review.ReviewState
-import dev.deepu.fast.app.review.ReviewPeer
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -60,20 +58,18 @@ internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, hub: Revi
     key(computer.id) {
       val shell = core.shell(computer.id)?.collectAsStateWithLifecycle()?.value?.state
       val rows = shell?.threads
-      val local by produceState(emptyList<ThreadPullRequestLink>(), rows) {
+      val cache = remember(core, computer.id) { ThreadLinkCache() }
+      val local by produceState(emptyList<ThreadPullRequestLink>(), rows, cache) {
         value = withContext(Dispatchers.Default) {
-          buildList {
+          val raw = buildMap {
             rows?.forEach { row ->
-              val raw = row.pullRequests
-              if (raw != null && !row.archivedAt.isPresent && !row.deletedAt.isPresent && row.lineage.listed) {
-                try {
-                  addAll(PullRequestCodec.threadLinks(ThreadRef(computer.id, row.id), raw))
-                } catch (_: WireFault) {
-                  return@forEach
-                }
+              val links = row.pullRequests
+              if (links != null && !row.archivedAt.isPresent && !row.deletedAt.isPresent && row.lineage.listed) {
+                put(ThreadRef(computer.id, row.id), links)
               }
             }
           }
+          cache.links(raw)
         }
       }
       local
@@ -86,6 +82,22 @@ internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, hub: Revi
     }
   }
   PullsScreen(store, computers, links = links, threadTitle = core::threadTitle, comments = comments, hub = hub, onStartAgent = onStartAgent) { env, id -> open(ThreadRef(env, id)) }
+}
+
+private class ThreadLinkCache {
+  private var previous = emptyMap<ThreadRef, Pair<String, List<ThreadPullRequestLink>>>()
+
+  @Synchronized
+  fun links(rows: Map<ThreadRef, String>): List<ThreadPullRequestLink> {
+    previous = rows.mapValues { (ref, raw) ->
+      previous[ref]?.takeIf { it.first == raw } ?: (raw to try {
+        PullRequestCodec.threadLinks(ref, raw)
+      } catch (_: WireFault) {
+        emptyList()
+      })
+    }
+    return previous.values.flatMap { it.second }
+  }
 }
 
 internal class PullsModel : ViewModel() {
@@ -331,7 +343,7 @@ internal fun PullsScreen(
 private fun RepositoryScope(sources: List<PullRequestSource>, selected: String?, choose: (String?) -> Unit) {
   var showing by remember { mutableStateOf(false) }
   IconButton(Glyphs.Filters, "Filter by repository", { showing = true }, enabled = selected != null || sources.any { it.page.entries.isNotEmpty() })
-  FastSheet(showing, { showing = false }) {
+  DetailSheet("Repository", { showing = false }, showing) {
     val repositories = remember(sources) {
       sources.flatMap { source -> source.page.entries.map { it.key.repositoryKey } }.distinct().sorted()
     }

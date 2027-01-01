@@ -1,16 +1,15 @@
 package dev.deepu.fast.app.projects
 
 import androidx.compose.foundation.background
+import dev.deepu.fast.app.settings.SettingDivider
+import dev.deepu.fast.app.settings.SettingRow
+import dev.deepu.fast.app.settings.SettingsCard
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -94,21 +93,12 @@ internal fun SectionCard(
   modifier: Modifier = Modifier, header: String? = null, footer: String? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-    if (header != null) Txt(header, Fast.type.footnoteMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
-      Fast.colors.foregroundMuted, Modifier.padding(start = 12.dp).semantics { heading() })
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(FastGeometry.groupRadius))
-      .background(Fast.colors.card), content = content)
-    if (footer != null) Txt(footer, Fast.type.caption, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 12.dp))
-  }
+  SettingsCard(modifier, header, footer, content)
 }
 
 @Composable
 internal fun SectionDivider(inset: Dp = 14.dp) {
-  val color = Fast.colors.separator
-  Spacer(Modifier.fillMaxWidth().height(Fast.size.hairline).drawBehind {
-    drawLine(color, Offset(inset.toPx(), size.height / 2), Offset(size.width, size.height / 2), size.height)
-  })
+  SettingDivider(inset)
 }
 
 @Composable
@@ -116,18 +106,7 @@ internal fun SectionRow(
   title: String, modifier: Modifier = Modifier, subtitle: String? = null, value: String? = null,
   leading: (@Composable () -> Unit)? = null, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) {
-  Row(modifier.fillMaxWidth().heightIn(min = if (subtitle == null) 52.dp else 66.dp)
-    .then(if (onClick == null) Modifier else Modifier.fastClickable(FastPressFeedback.Row, onClick = onClick))
-    .padding(horizontal = 14.dp, vertical = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-    if (leading != null) Box(Modifier.size(19.dp), contentAlignment = Alignment.Center) { leading() }
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Txt(title, Fast.type.body.copy(fontSize = 16.sp, lineHeight = 20.sp), Fast.colors.foreground)
-      if (subtitle != null) Txt(subtitle, Fast.type.footnote.copy(fontSize = 13.sp, lineHeight = 17.sp), Fast.colors.foregroundMuted)
-    }
-    if (value != null) Txt(value, Fast.type.footnote, Fast.colors.foregroundMuted, maxLines = 1)
-    if (trailing != null) trailing()
-    else if (onClick != null) Icon(Glyphs.ChevronRight, Fast.colors.iconMuted, 17.dp)
-  }
+  SettingRow(title, modifier, subtitle, value, leading, trailing, onClick)
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.issues
 
+import dev.deepu.fast.app.settings.DetailSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8,7 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
@@ -25,20 +25,15 @@ internal fun IssueEditor(editor: Editor, view: IssueView, detail: IssueDetail, s
   var publicReply by rememberSaveable(view.ref, editor) { mutableStateOf(false) }
   val audiences = rememberSaveable(view.ref, editor) { detail.commentAudiences }
   val saving = IssueSection.Write in view.loading
-  FastSheet(true, { if (!saving) dismiss() }) {
+  val heading = when (editor) {
+    Editor.Edit -> "Edit issue"
+    Editor.State -> "Change state"
+    Editor.Comment -> "Add comment"
+    else -> editor.name
+  }
+  DetailSheet(heading, { if (!saving) dismiss() }) {
     Column(Modifier.padding(horizontal = Fast.space.gutter).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        val title = when (editor) {
-          Editor.Edit -> "Edit issue"
-          Editor.State -> "Change state"
-          Editor.Comment -> "Add comment"
-          else -> editor.name
-        }
-        Txt(title, Fast.type.bodyBold, Fast.colors.foreground, Modifier.weight(1f))
-        if (saving) SteppedShimmer("Saving…", Fast.type.footnote) else Pressable(dismiss, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-          Txt("Cancel", Fast.type.footnoteBold, Fast.colors.primaryText)
-        }
-      }
+      if (saving) SteppedShimmer("Saving…", Fast.type.footnote)
       if (!view.online) Notice("Reconnecting… Your draft is still here.")
       else if (!view.canWrite && !view.busy) Notice("Can’t confirm write access. Refresh the issue to try again.")
       view.problems[IssueSection.Write]?.let { Notice(it.words()) }

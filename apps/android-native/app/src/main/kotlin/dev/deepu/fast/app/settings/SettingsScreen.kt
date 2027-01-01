@@ -46,7 +46,6 @@ import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.notify.NotificationMode
 import dev.deepu.fast.app.notify.NotificationPrefs
-import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.speech.SpeechPreferences
 import dev.deepu.fast.app.theme.DevicePreferences
 import dev.deepu.fast.app.theme.Fast
@@ -93,7 +92,9 @@ internal fun SettingsScreen(
   })
   val environments by core.environments.collectAsStateWithLifecycle()
   val index = rememberSaveableStateHolder()
-  val back = { page = null }
+  val back = {
+    if (tabPage == null && initialPage != Route.SettingsPage.Index) onBack() else page = null
+  }
   BackHandler(page != null) { back() }
   fun admin(destination: AdminPage) = onAdmin?.let { open -> { open(destination) } }
   fun tab(destination: RootTab) = onTab?.let { open -> { open(destination) } }

@@ -1,6 +1,6 @@
 package dev.deepu.fast.app.projects
 
-import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.settings.EditorPage
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -66,8 +66,7 @@ fun WorkspaceDefaultsSheet(
     return
   }
 
-  ActionSheet("Workspace defaults", onDismiss) {
-    BackHandler(onBack = onBack)
+  EditorPage("Workspace defaults", onBack) {
     Txt(label, Fast.type.footnote, Fast.colors.foregroundMuted)
     SectionCard {
       SectionRow("Default model", subtitle = draft.model.description(), onClick = { choice = Choice.Model })

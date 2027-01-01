@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.admin
 
+import dev.deepu.fast.app.settings.EditorPage
+
 import dev.deepu.fast.app.settings.SettingsGroupCard
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -21,7 +23,7 @@ fun ClaudeAccountsSheet(row: AdminRow, store: AdminStore, onDismiss: () -> Unit)
     return
   }
   val enabled = row.writable && row.setup == null
-  AdminSheet("Claude accounts", onDismiss) {
+  EditorPage("Claude accounts", onDismiss) {
     Txt("On " + row.host.label.maskEmails() + " · Switching sets the default for new threads. Project defaults still apply.",
       Fast.type.footnote, Fast.colors.foregroundMuted)
     when {
@@ -70,7 +72,6 @@ fun ClaudeAccountsSheet(row: AdminRow, store: AdminStore, onDismiss: () -> Unit)
       if (row.claude.allowed && !row.claude.locked("providerInstances")) {
         FastButton("Add account", ButtonTone.Primary, { adding = true }, Modifier.fillMaxWidth(), enabled)
       }
-      FastButton("Done", ButtonTone.Secondary, onDismiss, Modifier.fillMaxWidth())
     }
   }
 }

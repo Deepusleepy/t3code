@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.ui.FastSheet
+
 import dev.deepu.fast.app.theme.LocalFastPalette
 import dev.deepu.fast.app.theme.ThemePalette
 import dev.deepu.fast.app.ui.PageBar
@@ -8,6 +10,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,8 +38,12 @@ internal val settingsCanvas @Composable get() = if (LocalFastPalette.current == 
 @Composable
 internal fun SettingsChrome(root: Boolean = false, content: @Composable BoxScope.() -> Unit) {
   val height = if (root) FastGeometry.rootHeader else FastGeometry.threadHeader
-  PageBar(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + height) {
-    Box(Modifier.statusBarsPadding().fillMaxWidth().height(height)
+  val density = LocalDensity.current
+  val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+  var measured by remember(height, density, top) { mutableStateOf(top + height) }
+  PageBar(measured) {
+    Box(Modifier.onSizeChanged { measured = with(density) { it.height.toDp() } }
+      .statusBarsPadding().fillMaxWidth().heightIn(min = height)
       .padding(horizontal = 14.dp), contentAlignment = Alignment.Center, content = content)
   }
 }
@@ -48,9 +57,9 @@ internal fun SettingsHeader(
       GlassAction(Glyphs.ChevronLeft, "Back", onBack)
     }
     Column(Modifier.padding(horizontal = 52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-      Txt(title, Fast.type.secondaryHeader.copy(fontWeight = FontWeight.SemiBold), Fast.colors.foreground,
-        Modifier.semantics { heading() }, maxLines = 1)
-      if (subtitle != null) Txt(subtitle, Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
+      Txt(title, Fast.type.secondaryHeader.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center), Fast.colors.foreground,
+        Modifier.semantics { heading() }, maxLines = 2)
+      if (subtitle != null) Txt(subtitle, Fast.type.label.copy(textAlign = TextAlign.Center), Fast.colors.foregroundMuted, maxLines = 2)
     }
     if (action != null) Box(Modifier.align(Alignment.CenterEnd)) { action() }
   }
@@ -58,8 +67,9 @@ internal fun SettingsHeader(
 
 @Composable
 internal fun GlassAction(glyph: Glyph, label: String, click: () -> Unit, enabled: Boolean = true) {
-  Box(Modifier.size(44.dp).glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control).clip(CircleShape)
-    .semantics { contentDescription = label }.fastClickable(FastPressFeedback.Circle, enabled, click), contentAlignment = Alignment.Center) {
+  Box(Modifier.size(48.dp).clip(CircleShape).semantics { contentDescription = label }
+    .fastClickable(FastPressFeedback.Circle, enabled, click).padding(2.dp)
+    .glassSurface(GlassStyle.Control, 22.dp, Fast.colors.control), contentAlignment = Alignment.Center) {
     Icon(glyph, if (enabled) Fast.colors.foreground else Fast.colors.foregroundMuted, if (glyph == Glyphs.ChevronLeft) 26.dp else 21.dp)
   }
 }
@@ -93,7 +103,7 @@ internal fun SettingRow(
       Txt(title, Fast.type.body, Fast.colors.foreground)
       if (subtitle != null) Txt(subtitle, Fast.type.footnote, Fast.colors.foregroundMuted)
     }
-    if (value != null) Txt(value, Fast.type.inboxAction, Fast.colors.foregroundMuted, Modifier.padding(start = 6.dp), maxLines = 1)
+    if (value != null) Txt(value, Fast.type.inboxAction, Fast.colors.foregroundMuted, Modifier.widthIn(max = 132.dp).padding(start = 6.dp))
     if (trailing != null) trailing()
     else if (onClick != null) Icon(Glyphs.ChevronRight, Fast.colors.foregroundTertiary, 17.dp, Modifier.padding(start = 5.dp))
   }
@@ -108,5 +118,20 @@ internal fun SettingsGroupCard(
     if (header != null) Txt(header, Fast.type.section, Fast.colors.foregroundMuted, inset.semantics { heading() })
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(FastGeometry.groupRadius)).background(Fast.colors.card), content = content)
     if (footer != null) Txt(footer, Fast.type.footnote, Fast.colors.foregroundMuted, inset)
+  }
+}
+
+@Composable
+internal fun DetailSheet(
+  title: String, close: () -> Unit, visible: Boolean = true,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  FastSheet(visible, close) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+      Txt(title, Fast.type.secondaryHeader, Fast.colors.foreground, Modifier.weight(1f).semantics { heading() }, maxLines = 2)
+      GlassAction(Glyphs.Close, "Close", close)
+    }
+    content()
   }
 }

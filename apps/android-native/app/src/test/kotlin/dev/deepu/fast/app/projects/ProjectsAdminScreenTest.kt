@@ -223,7 +223,8 @@ class ProjectsAdminScreenTest {
     click("Clone URL")
     sheet("Source control write permission required").assertExists()
     sheet("Clone repository").assertIsNotEnabled()
-    click("Cancel")
+    compose.onNode(hasContentDescription("Back") and hasAnyAncestor(isDialog())).performClick()
+    compose.onNode(hasContentDescription("Back") and hasAnyAncestor(isDialog())).performClick()
     compose.onNode(isDialog()).assertDoesNotExist()
     assertTrue(writes.isEmpty())
   }
@@ -261,9 +262,9 @@ class ProjectsAdminScreenTest {
     compose.onNodeWithText("Studio").assertDoesNotExist()
     click("Bloom")
     click("Remove project")
-    click("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
     sheet("Rename").assertExists()
-    click("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
     compose.onNodeWithText("Bloom").assertExists()
   }
 
@@ -274,7 +275,7 @@ class ProjectsAdminScreenTest {
     click("Studio")
     sheet("Archive").assertExists()
     sheet("Remove checkout").assertDoesNotExist()
-    click("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
     click("Garden")
     sheet("Rename").assertExists()
     sheet("Remove project").assertDoesNotExist()
@@ -362,13 +363,14 @@ class ProjectsAdminScreenTest {
   @Test fun devicePromptCanBeCancelled() {
     show(true)
     compose.onNodeWithText("Sign in").assertHeightIsAtLeast(48.dp).performClick()
-    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("ABC-123"))
-    compose.onNodeWithText("ABC-123").assertExists()
+    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Copy code and open browser"))
+    compose.onNodeWithText("ABC-123", useUnmergedTree = true).assertDoesNotExist()
     compose.onNodeWithText("Copy code and open browser").performScrollTo().performClick()
-    compose.onNodeWithText("Copy sign-in link").performScrollTo().performClick()
     val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)!!
+    assertEquals("ABC-123", clipboard.primaryClip!!.getItemAt(0).text)
+    compose.onNodeWithText("Copy sign-in link").performScrollTo().performClick()
     assertEquals("https://github.com/login/device", clipboard.primaryClip!!.getItemAt(0).text)
     compose.onNodeWithText("Cancel sign-in").performScrollTo().performClick()
-    compose.onNodeWithText("ABC-123").assertDoesNotExist()
+    compose.onNodeWithText("Copy code and open browser").assertDoesNotExist()
   }
 }

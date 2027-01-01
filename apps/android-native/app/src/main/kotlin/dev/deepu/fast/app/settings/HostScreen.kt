@@ -1,19 +1,20 @@
 package dev.deepu.fast.app.settings
 
-import dev.deepu.fast.app.peers.PeerLinksSheet
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.details.DetailsWords
+import dev.deepu.fast.app.ui.Pressable
+import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.peers.peerLinksStore
 import dev.deepu.fast.app.prompt.PromptSuggestionsSettingRow
 import dev.deepu.fast.core.prompt.PromptSuggestionSource
 import dev.deepu.fast.core.prompt.PromptSuggestionsState
 import dev.deepu.fast.core.prompt.promptSuggestions
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -46,10 +47,8 @@ import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.ForgetResult
 import dev.deepu.fast.core.runtime.HostHandle
 import dev.deepu.fast.core.runtime.HostModel
-import dev.deepu.fast.core.runtime.HostRoute
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.RouteEdit
-import dev.deepu.fast.core.runtime.RouteState
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.launch
 
@@ -109,125 +108,145 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   var peers by rememberSaveable(environment) { mutableStateOf(false) }
   if (peers) {
     val store = remember(core, environment) { core.peerLinksStore(scope, environment) }
-    PeerLinksSheet(store) { peers = false }
+    LinkedComputers(store) { peers = false }
+    return
+  }
+  val resources by produceState(emptyList<String>(), core, environment, model.link) {
+    value = emptyList()
+    if (model.link == LinkStatus.Online) {
+      val tools = core.tools(environment)
+      try {
+        value = (tools.resources() as? ToolResult.Ok)?.value?.let(DetailsWords::load).orEmpty()
+      } finally {
+        tools.close()
+      }
+    }
+  }
+  val source = promptSource ?: remember(core, environment) { core.promptSuggestions(scope, environment) }
+  val setting by source.setting.collectAsStateWithLifecycle(PromptSuggestionsState.Loading)
+  var removing by rememberSaveable(environment) { mutableStateOf(false) }
+  var adding by rememberSaveable(environment) { mutableStateOf(false) }
+  var address by remember(environment) { mutableStateOf<String?>(null) }
+  if (removing) DetailSheet("Remove computer?", { removing = false }) {
+    Block {
+      Txt("This removes cached threads, images and unsent messages from this phone. Threads on the computer and new drafts are kept.",
+        Fast.type.body, Fast.colors.foreground)
+      FastButton("Confirm removal", ButtonTone.Danger, { removing = false; forget() }, Modifier.fillMaxWidth(), !forgetting)
+    }
+  }
+  if (adding && host != null) DetailSheet("Add address", { adding = false }) {
+    AddRouteBlock(host, facts, handle)
+  }
+  address?.let { origin ->
+    DetailSheet("Connection address", { address = null }) {
+      Block(Modifier.verticalScroll(rememberScrollState())) {
+        androidx.compose.foundation.text.selection.SelectionContainer {
+          Txt(origin, Fast.type.footnoteMono, Fast.colors.foreground)
+        }
+        if (handle != null && host != null && host.routes.size > 1) {
+          ConfirmButton("Remove address", "Confirm removal", {
+            handle.removeRoute(origin)
+            address = null
+          }, Modifier.fillMaxWidth(), host.edit != RouteEdit.Checking)
+        }
+      }
+    }
   }
   SettingsPage(model.label, status.text, onBack) {
-    item(key = "status", contentType = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
-    section("Name")
-    item(key = "name", contentType = "name") { NameBlock(core, model) }
-    item(key = "home", contentType = "home") {
-      val enabled = prefs.allows(environment)
-      SettingsGroupCard(footer = HostWords.HIDDEN) {
-        SettingRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = {
-          FastSwitch(enabled, { prefs.enable(environment, it, environments) }, Modifier.semantics { contentDescription = HostWords.HOME }, enabled = prefs.loaded)
+    val inset = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+    item("status") {
+      SettingsCard(inset, "Status & resources", HostWords.session(model.session)) {
+        val online = status.tone == HostTone.Good
+        val color = if (online) Fast.colors.statusEmerald else Fast.colors.warningForeground
+        SettingRow("Connection", trailing = {
+          Txt(if (online) "Online" else if (model.link == LinkStatus.Connecting) "Connecting" else "Offline",
+            Fast.type.labelMedium, color, Modifier.background(color.copy(alpha = .12f), CircleShape).padding(10.dp, 5.dp))
         })
+        for (line in resources) {
+          val label = line.substringBefore(" · ")
+          if (label == "CPU" || label == "RAM") {
+            SettingDivider()
+            SettingRow(label, value = line.substringAfter(" · "))
+          }
+        }
+        if (model.link == LinkStatus.NeedsPairing || model.session is dev.deepu.fast.core.runtime.SessionModel.SignedOut) {
+          SettingDivider()
+          SettingRow("Pair again", onClick = { onPair(model.origin) })
+        } else if (handle != null && (model.link == LinkStatus.Offline || model.link == LinkStatus.Failed)) {
+          SettingDivider()
+          SettingRow("Reconnect", onClick = handle::reconnect)
+        }
       }
     }
-    item(key = "prompts", contentType = "prompts") {
-      val source = promptSource ?: remember(core, environment) { core.promptSuggestions(scope, environment) }
-      val setting by source.setting.collectAsStateWithLifecycle(PromptSuggestionsState.Loading)
-      SettingsGroupCard { PromptSuggestionsSettingRow(setting, { enabled -> scope.launch { source.update(enabled) } }) }
-    }
-    item(key = "peers") {
-      SettingsGroupCard { SettingRow("Linked computers", onClick = { peers = true }) }
-    }
-    section("Addresses")
-    if (handle == null || host == null) {
-      item(key = "no-routes", contentType = "no-routes") { Block { Txt(model.origin, Fast.type.footnoteMono, Fast.colors.foreground) } }
-    } else {
-      items(host.routes.size, key = { "route:${host.routes[it].origin}" }, contentType = { "route" }) { index ->
-        RouteRow(host.routes[index], host, handle)
-      }
-      item(key = "add-route", contentType = "add-route") { AddRouteBlock(host, facts, handle) }
-    }
-    section("About this computer")
-    item(key = "about", contentType = "about") { AboutBlock(model, facts) }
-    item(key = "forget", contentType = "forget") {
-      Block(Modifier.padding(top = Fast.space.unit * 4)) {
-        Txt(
-          "Forget removes this computer, its cached threads, its images and its unsent messages from this phone. A new thread you have not started yet keeps its text and photos and waits until you pick another computer. The computer keeps its threads.",
-          Fast.type.footnote,
-          Fast.colors.foregroundMuted,
-        )
-        ConfirmButton(
-          if (forgetting) "Forgetting…" else "Forget this computer",
-          "Tap again to forget",
-          enabled = !forgetting,
-          modifier = Modifier.fillMaxWidth(),
-          onConfirm = forget,
-        )
-        if (result == ForgetResult.Failed) Txt("This computer could not be removed, so it is still paired. Try again.", Fast.type.footnote, Fast.colors.dangerForeground)
-      }
-    }
-  }
-}
-
-@Composable
-private fun StatusBlock(model: EnvironmentModel, status: HostStatus, handle: HostHandle?, onPair: () -> Unit) {
-  val theme = Fast.theme
-  Block {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-      ToneDot(status.tone)
-      Txt(status.text, theme.type.bodyMedium, theme.colors.foreground)
-    }
-    Txt(HostWords.session(model.session), theme.type.footnote, theme.colors.foregroundMuted)
-    when (model.link) {
-      LinkStatus.NeedsPairing -> FastButton("Pair again", ButtonTone.Primary, onClick = onPair, modifier = Modifier.fillMaxWidth())
-      LinkStatus.Online, LinkStatus.Connecting -> Unit
-      LinkStatus.Offline, LinkStatus.Failed ->
-        if (handle != null) FastButton("Try now", ButtonTone.Secondary, onClick = handle::reconnect, modifier = Modifier.fillMaxWidth())
-    }
-  }
-}
-
-@Composable
-private fun NameBlock(core: T3Core, model: EnvironmentModel) {
-  val theme = Fast.theme
-  val nickname = model.label.takeIf { it != model.hostLabel }
-  val field = rememberTextFieldState(nickname.orEmpty())
-  Block {
-    Txt("A name for this computer on this phone only. The computer keeps its own name.", theme.type.footnote, theme.colors.foregroundMuted)
-    Field(field, model.hostLabel)
-    Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-      val typed = field.text.toString().trim()
-      FastButton("Save name", ButtonTone.Primary, enabled = typed.isNotEmpty() && typed != nickname, onClick = { core.rename(model.id, typed) })
-      if (nickname != null) {
-        FastButton(
-          "Use computer's name",
-          ButtonTone.Secondary,
-          onClick = {
+    item("name") {
+      SettingsCard(inset, "Display name") {
+        val nickname = model.label.takeIf { it != model.hostLabel }
+        val field = rememberTextFieldState(nickname.orEmpty())
+        val typed = field.text.toString().trim()
+        val changed = typed.isNotEmpty() && typed != nickname && typed != model.hostLabel
+        val save = { if (changed) core.rename(model.id, typed) }
+        Row(Modifier.fillMaxWidth().padding(10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+          Field(field, model.hostLabel, Modifier.weight(1f), label = "Display name", onKeyboardAction = save)
+          Pressable(save, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), enabled = changed) {
+            Txt("Save", Fast.type.bodyMedium, if (changed) Fast.colors.primaryText else Fast.colors.foregroundMuted)
+          }
+        }
+        if (nickname != null) {
+          SettingDivider()
+          SettingRow("Use computer's name", subtitle = model.hostLabel, onClick = {
             field.clearText()
             core.rename(model.id, null)
-          },
-        )
+          })
+        }
       }
     }
-  }
-}
-
-@Composable
-private fun RouteRow(route: HostRoute, host: HostModel, handle: HostHandle) {
-  val theme = Fast.theme
-  val parts = listOfNotNull(HostWords.kind(route.kind), HostWords.state(route.state), "paired address".takeIf { route.paired })
-  val tone =
-    when (route.state) {
-      RouteState.Active -> HostTone.Good
-      RouteState.Standby -> HostTone.Busy
-      RouteState.Unreachable -> HostTone.Warn
-      RouteState.WrongHost, RouteState.Blocked -> HostTone.Bad
+    item("preferences") {
+      val enabled = prefs.allows(environment)
+      SettingsCard(inset, "Preferences", if (enabled) null else HostWords.HIDDEN) {
+        SettingRow(HostWords.HOME, subtitle = HostWords.visibility(enabled), trailing = {
+          FastSwitch(enabled, { prefs.enable(environment, it, environments) },
+            Modifier.semantics { contentDescription = HostWords.HOME }, enabled = prefs.loaded)
+        })
+        SettingDivider()
+        PromptSuggestionsSettingRow(setting, { enabled -> scope.launch { source.update(enabled) } })
+      }
     }
-  Row(
-    Modifier.fillMaxWidth().padding(horizontal = theme.space.gutter, vertical = theme.space.unit * 2),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
-  ) {
-    ToneDot(tone)
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.space.unit)) {
-      Txt(route.origin, theme.type.footnoteMono, theme.colors.foreground, maxLines = 2)
-      Txt(parts.joinToString(" · "), theme.type.label, theme.colors.foregroundMuted, maxLines = 2)
+    item("connections") {
+      SettingsCard(inset, "Connections & linked computers") {
+        SettingRow("Linked computers", onClick = { peers = true })
+        if (host == null || host.routes.isEmpty()) {
+          SettingDivider()
+          SettingRow("Paired address", onClick = { address = model.origin })
+        } else {
+          for (route in host.routes) {
+            SettingDivider()
+            val kind = if (route.kind == dev.deepu.fast.core.runtime.RouteKind.Tunnel &&
+              android.net.Uri.parse(route.origin).host?.endsWith(".t3coderelay.com", true) == true)
+              "T3 Connect tunnel" else HostWords.kind(route.kind)
+            SettingRow("$kind · ${HostWords.state(route.state)}", onClick = { address = route.origin })
+          }
+          SettingDivider()
+          SettingRow("Add address", onClick = { adding = true })
+        }
+        if (host != null && HostWords.editFailed(host.edit) && !adding)
+          Txt(HostWords.edit(host.edit).orEmpty(), Fast.type.footnote, Fast.colors.dangerForeground, Modifier.padding(14.dp))
+      }
     }
-    if (host.routes.size > 1) {
-      FastButton("Remove", ButtonTone.Secondary, enabled = host.edit != RouteEdit.Checking, onClick = { handle.removeRoute(route.origin) })
+    item("about") {
+      var expanded by rememberSaveable { mutableStateOf(false) }
+      SettingsCard(inset, null) {
+        SettingRow("About this computer", onClick = { expanded = !expanded })
+        if (expanded) AboutBlock(model, facts)
+      }
+    }
+    item("remove") {
+      SettingsCard(inset, null) {
+        Pressable({ removing = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !forgetting) {
+          Txt(if (forgetting) "Removing…" else "Remove computer", Fast.type.bodyMedium, Fast.colors.dangerForeground)
+        }
+        if (result == ForgetResult.Failed) Txt("This computer could not be removed, so it is still paired. Try again.",
+          Fast.type.footnote, Fast.colors.dangerForeground, Modifier.padding(14.dp))
+      }
     }
   }
 }
@@ -239,7 +258,7 @@ private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle
   var asked by rememberSaveable { mutableStateOf(false) }
   val checking = host.edit == RouteEdit.Checking
   LaunchedEffect(host.edit, asked) { if (asked && host.edit == RouteEdit.Added) field.clearText() }
-  Block {
+  Block(Modifier.verticalScroll(rememberScrollState())) {
     Txt(
       "Add another address for this computer, such as its Tailscale name or a tunnel. The app uses the last one that worked and tries the others in order.",
       theme.type.footnote,
@@ -299,7 +318,9 @@ private fun AboutBlock(model: EnvironmentModel, facts: HostFacts?) {
       if (providers.isNotEmpty()) Fact("Providers", providers)
       Fact("Projects", facts.projects.size.toString())
     }
-    Fact("Computer ID", model.id.value)
+    var showId by remember { mutableStateOf(false) }
+    if (showId) Fact("Computer ID", model.id.value)
+    else SettingRow("Show computer ID", onClick = { showId = true })
   }
 }
 

@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.schedules
 
+import dev.deepu.fast.app.settings.EditorPage
+
 import dev.deepu.fast.app.review.ToolHeader
 import dev.deepu.fast.app.review.ToolButton
 import androidx.compose.foundation.background
@@ -94,7 +96,7 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
           Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
               Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Txt(host.label + " · " + (host.projects[draft.project] ?: draft.project.value), Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
+                Txt(host.label + " · " + (host.projects[draft.project] ?: "Project"), Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
                 Txt(draft.title, Fast.type.bodyBold, Fast.colors.foreground, maxLines = 2)
               }
               FastSwitch(draft.enabled, { store.enabled(host.owner, task.id, it) },
@@ -236,7 +238,7 @@ private fun TaskEditor(
   val projectId = project
   val ready = page.writable && title.isNotBlank() && prompt.isNotBlank() && timing != null &&
     projectId != null && selection != null && (bound || access != null) && (task == null || current != null)
-  FormSheet(if (task == null) "New task" else "Edit task", close) {
+  EditorPage(if (task == null) "New task" else "Edit task", close) {
     Input("Title", title) { title = it }
     Input("Prompt", prompt, false) { prompt = it }
     Segments(scheduleLabels, mode) { mode = it }

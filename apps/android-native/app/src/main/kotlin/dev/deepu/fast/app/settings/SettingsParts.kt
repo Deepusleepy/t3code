@@ -50,17 +50,22 @@ import dev.deepu.fast.app.ui.Dot
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
 
+private val homeDirectory = Regex("""(?i)^(?:[a-z]:)?[/\\](?:users|home)[/\\][^/\\]+(?=[/\\]|$)""")
+
+internal fun String.displayPath() = replaceFirst(homeDirectory, "~")
+
 @Composable
 fun SettingsPage(
   title: String,
   subtitle: String?,
   onBack: () -> Unit,
   state: LazyListState = rememberLazyListState(),
+  action: (@Composable () -> Unit)? = null,
   content: LazyListScope.() -> Unit,
 ) {
   val theme = Fast.theme
   Column(Modifier.fillMaxSize().background(settingsCanvas)) {
-    SettingsHeader(title = title, subtitle = subtitle, onBack = onBack)
+    SettingsHeader(title = title, subtitle = subtitle, onBack = onBack, action = action)
     LazyColumn(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       state = state,

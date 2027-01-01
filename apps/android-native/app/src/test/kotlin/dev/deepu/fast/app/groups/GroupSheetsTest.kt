@@ -109,7 +109,7 @@ class GroupSheetsTest {
 
   @Test fun closeHasAFullTouchTarget() {
     show(thread)
-    compose.onNodeWithText("Close").assertHasClickAction().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+    compose.onNodeWithContentDescription("Close").assertHasClickAction().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
     compose.waitForIdle()
     assertFalse(open.value)
   }
@@ -139,7 +139,8 @@ class GroupSheetsTest {
     compose.onNodeWithText("Updating group…").assert(polite)
     assertEquals(4, sent.size)
     capture("busy-light")
-    tap("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
+    compose.waitForIdle()
     assertFalse(open.value)
     pending!!.complete(DispatchOutcome.Accepted())
     compose.waitForIdle()

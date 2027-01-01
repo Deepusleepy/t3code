@@ -1,13 +1,12 @@
 package dev.deepu.fast.app.issues
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
@@ -29,7 +28,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
-import dev.deepu.fast.app.review.ReviewState
 import dev.deepu.fast.app.review.*
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.FastApp
@@ -292,7 +290,7 @@ private fun IssueFilters(
       scopeDraft = next
       update(next)
     }
-    FastSheet(projects, { projects = false }) {
+    DetailSheet("Project", { projects = false }, projects) {
       val choices = remember(titles) { titles.entries.sortedBy { it.value.lowercase() } }
       val scopes = remember(pages) {
         pages.flatMap { page ->
