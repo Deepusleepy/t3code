@@ -1,7 +1,9 @@
 package dev.deepu.fast.app.diagnostics
 
+import android.content.Context
 import android.os.Build
 import dev.deepu.fast.app.BuildConfig
+import dev.deepu.fast.app.R
 import dev.deepu.fast.core.actions.ActionFailure
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.auth.PairFailure
@@ -18,14 +20,14 @@ internal object DiagnosticExport {
     pairing.addLast(failure)
   }
 
-  fun summary(core: T3Core): String {
+  fun summary(context: Context, core: T3Core): String {
     val facts = core.facts.value
     return render(
       Build.MODEL, Build.VERSION.SDK_INT,
       core.environments.value.map { it.link to facts[it.id]?.serverVersion },
       core.actions.value.actions.mapNotNull { (it.phase as? ActionPhase.Failed)?.reason },
       synchronized(pairing) { pairing.toList() },
-      LocalDiagnostics.preferencesMs, LocalDiagnostics.firstFrameMs,
+      LocalDiagnostics.preferencesMs, LocalDiagnostics.firstFrameMs, context.getString(R.string.product_name),
     )
   }
 
@@ -37,13 +39,14 @@ internal object DiagnosticExport {
     pairingFailures: List<PairFailure>,
     preferencesMs: Long?,
     firstFrameMs: Long?,
+    productName: String,
   ): String = buildString {
     val channel = when {
       BuildConfig.APPLICATION_ID.endsWith(".beta") -> "beta"
       BuildConfig.DEBUG -> "debug"
       else -> "release"
     }
-    appendLine("Fast ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · $channel")
+    appendLine("$productName ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · $channel")
     appendLine("Android API $api · ${device.takeIf(model::matches) ?: "model withheld"}")
     appendLine("Computers: ${computers.size}")
     computers.forEachIndexed { index, (state, server) ->

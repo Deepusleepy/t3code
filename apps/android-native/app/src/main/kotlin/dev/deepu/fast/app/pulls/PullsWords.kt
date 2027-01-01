@@ -12,6 +12,7 @@ internal fun PullRequestEntry.matches(query: String): Boolean =
 internal fun PullRequestProblem.words() = when (this) {
   PullRequestProblem.Unconfirmed -> "Unconfirmed. Refresh before sending again."
   PullRequestProblem.Stale -> "The pull request or account changed. Refresh and review the latest changes before sending."
+  PullRequestProblem.Timeout -> "Loading pull requests timed out"
   PullRequestProblem.Offline -> "Computer offline"
   PullRequestProblem.Denied -> "Access denied"
   PullRequestProblem.Unsupported -> "Unavailable on this computer"

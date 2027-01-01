@@ -35,6 +35,7 @@ class DiagnosticActionsTest {
     compose.onNodeWithText("About").performClick()
     compose.onNodeWithText("Copy diagnostics").performClick()
     val summary = checkNotNull(copied())
+    assertTrue(summary.startsWith("Terce Code "))
     assertTrue(summary.contains("Computers: 1"))
     for (secret in listOf(FakeWorld.ORIGIN, FakeWorld.LABEL, FakeWorld.CODE, FakeWorld.TITLES.first())) {
       assertFalse(summary, secret in summary)
@@ -49,28 +50,29 @@ class DiagnosticActionsTest {
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun crashPromptDoesNothingUntilTheUserChoosesAnAction() {
     val activity = compose.activity
-    val crash = CrashFile(activity.noBackupFilesDir.resolve("test-crash"))
+    val crash = CrashFile(activity)
     crash.save(IllegalStateException("private chat"))
-    val report = checkNotNull(crash.read())
-    fun show() {
-      compose.runOnIdle { LocalDiagnostics.prompt(activity, crash, report, AppearanceState(mode = ThemeMode.Dark)) }
-      compose.onNodeWithText("Fast closed unexpectedly").assertExists()
-    }
-    show()
+    val report = checkNotNull(crash.report())
+    compose.runOnIdle { LocalDiagnostics.prompt(activity, crash, report, AppearanceState(mode = ThemeMode.Dark)) }
+    compose.onNodeWithText("Terce closed unexpectedly").assertExists()
     assertNull(shadowOf(activity).nextStartedActivity)
     assertNull(copied())
     compose.onNodeWithText("Copy").performClick()
     compose.waitForIdle()
-    assertEquals(report, copied())
-    assertFalse(report.contains("private chat"))
+    assertEquals(report.trace, copied())
+    assertFalse(report.trace.contains("private chat"))
     compose.onNodeWithText("Export").performClick()
     compose.waitForIdle()
     assertEquals(Intent.ACTION_CHOOSER, shadowOf(activity).nextStartedActivity.action)
     compose.onNodeWithContentDescription("Close").performClick()
     compose.onNodeWithText("Delete report").assertDoesNotExist()
-    assertEquals(report, crash.read())
-    show()
+    assertEquals(report, crash.report())
+    assertNull(crash.pending())
+    app.pair()
+    compose.setContent { DiagnosticActions(app.core) }
+    app.waitFor("Saved crash report")
+    compose.onNodeWithText("Saved crash report").performClick()
     compose.onNodeWithText("Delete report").performClick()
-    compose.waitUntil { crash.read() == null }
+    app.waitFor { crash.read() == null && !app.shows("Saved crash report") }
   }
 }
