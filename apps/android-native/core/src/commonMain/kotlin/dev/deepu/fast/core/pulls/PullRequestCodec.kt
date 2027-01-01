@@ -206,6 +206,9 @@ private class Details {
   var approvals: Int? = null
   var blocks: Boolean? = null
   var reviewers = emptyList<PullRequestActor>()
+  var workspaceRoot: String? = null
+  var headRepository: String? = null
+  val controls = ControlReader()
   var diff = false
   var capabilities = ReviewAccess()
   var viewer = ReviewAccess()
@@ -257,7 +260,11 @@ private fun JsonReader.entry(env: EnvironmentId, target: PullRequestRef? = null,
       "workflowApprovalsRequired" -> if (details != null) details.approvals = readIndex() else skipValue()
       "unresolvedThreadsBlockMerge" -> if (details != null) details.blocks = readBoolean() else skipValue()
       "reviewers" -> if (details != null) details.reviewers = items(512) { actor() } else skipValue()
-      "viewerPermissions" -> if (details != null) details.viewer = reviewAccess() else skipValue()
+      "workspaceRoot" -> if (details != null) details.workspaceRoot = id() else skipValue()
+      "headRepositoryNameWithOwner" -> if (details != null) details.headRepository = optionalId() else skipValue()
+      "autoMergeEnabled" -> if (details != null) details.controls.autoMerge = readBoolean() else skipValue()
+      "mergeCapabilities" -> if (details != null) details.controls.mergeCapabilities(this) else skipValue()
+      "viewerPermissions" -> if (details != null) details.viewer = reviewAccess(details.controls) else skipValue()
       "capabilities" -> if (details != null) {
         var comment = false
         fields {
@@ -265,7 +272,7 @@ private fun JsonReader.entry(env: EnvironmentId, target: PullRequestRef? = null,
             "diff" -> details.diff = readBoolean()
             "comment" -> comment = readBoolean()
             "review" -> details.capabilities = reviewAccess()
-            else -> skipValue()
+            else -> details.controls.read(this, it, false)
           }
         }
         details.capabilities = details.capabilities.copy(comment = comment)
@@ -430,7 +437,8 @@ object PullRequestCodec {
     PullRequestDetail(
       entry.copy(checksState = checks.summary.state), details.body ?: fail("missing body"), details.headSha,
       details.changedFiles, checks, details.blocks, details.reviewers, details.diff,
-      details.capabilities.allowedBy(details.viewer),
+      details.capabilities.allowedBy(details.viewer).let { if (entry.open) it else it.copy(verdicts = emptySet(), inline = false) },
+      details.controls.build(entry, details.approvals), details.workspaceRoot, details.headRepository,
     )
   }
 

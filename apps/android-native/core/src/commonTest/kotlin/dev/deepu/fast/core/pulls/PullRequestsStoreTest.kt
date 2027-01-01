@@ -3,6 +3,7 @@ package dev.deepu.fast.core.pulls
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.changes.Side
 import kotlin.test.*
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.*
@@ -18,6 +19,8 @@ class PullRequestsStoreTest {
     override val hosts = MutableStateFlow(initial.toList())
     val calls = mutableListOf<Pair<EnvironmentId, String>>()
     var list: suspend (EnvironmentId, String) -> String = { _, _ -> listJson }
+    var account = "account"
+    var viewed = """{"files":[],"truncated":false}"""
     var detail = detailJson
     var checks = """{"state":"open","checks":[{"name":"test","status":"success"}]}"""
     val writes = mutableListOf<Pair<String, String>>()
@@ -32,10 +35,13 @@ class PullRequestsStoreTest {
       return when (tag) {
         "pullRequests.list" -> list(owner.env, payload)
         "pullRequests.invalidate" -> "null"
+        "pullRequests.routing" -> """{"accountId":"$account","host":"github.com","viewer":"pat"}"""
+        "pullRequests.filesViewed" -> viewed
         "pullRequests.detail" -> detail
         "pullRequests.activity" -> activity()
         "pullRequests.checks" -> checks
         "pullRequests.linkedThreads" -> """{"threads":[{"id":"t","projectId":"p","title":"Review"}]}"""
+        "pullRequests.runAction", "pullRequests.setFilesViewed", "pullRequests.setLabels", "pullRequests.requestReviewers",
         "pullRequests.comment", "pullRequests.replyToThread", "pullRequests.submitReview", "pullRequests.setThreadResolution" -> {
           writes += tag to payload
           if (holdWrite) awaitCancellation()
@@ -75,6 +81,7 @@ class PullRequestsStoreTest {
       val (method, raw) = client.writes.last()
       assertEquals(action.method, method)
       val input = Json.parseToJsonElement(raw).jsonObject
+      assertEquals("account", input.getValue("expectedAccountId").jsonPrimitive.content)
       assertEquals("p", input.getValue("projectId").jsonPrimitive.content)
       assertEquals("org/repo", input.getValue("repository").jsonPrimitive.content)
       assertEquals(7, input.getValue("number").jsonPrimitive.int)
@@ -792,5 +799,180 @@ class PullRequestsStoreTest {
       runCurrent()
       assertEquals(updated, store.state.value.selected?.detail)
     }
+  }
+
+  private fun managing() = writable().apply {
+    val permissions = """"actions":["merge","draft","close","update-branch","enable-auto-merge","reopen","ready"],
+      "updateMethods":["rebase"],"labels":true"""
+    detail = detail.replace(""""isDraft":true""", """"isDraft":false""")
+      .replace(""""viewerPermissions":{""", """"viewerPermissions":{$permissions,"requestReviewers":true,""")
+      .replace(""""diff":true""", """"diff":true,$permissions,"mergeMethods":["merge","squash","rebase"],
+        "viewedFiles":"host","reviewers":{"request":true,"listCandidates":true}""")
+      .replace(""""reply":true""", """"reply":true,"inlineComment":true""")
+      .replaceFirst("{", """{"autoMergeEnabled":false,"mergeCapabilities":{"merge":true,"squash":true,"rebase":false},""")
+  }
+
+  @Test fun inlinePositionsPreserveRenamesSidesAndWhitespaceOnTheReviewedCommit() = runTest {
+    val client = managing()
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val view = store.state.value.selected!!
+    val pinned = assertNotNull(view.target)
+    fun note(old: Int?, new: Int?, side: Side) =
+      InlineComment(InlineAnchor(pinned, "new.kt", "old.kt", old, new, side), "  check \"here\"\n")
+    val notes = listOf(note(null, 5, Side.New), note(4, null, Side.Old), note(8, 9, Side.Old), note(8, 9, Side.New))
+    val review = PullWrite.Review(Verdict.RequestChanges, "sha", notes)
+    assertFalse(review.copy(headSha = "other").allowed(view))
+    assertFalse(review.allowed(view.copy(canWrite = false)))
+    assertFalse(review.allowed(view.copy(detail = view.detail!!.copy(accountId = "other"))))
+    store.write(target, review)
+    runCurrent()
+    val input = Json.parseToJsonElement(client.writes.single().second).jsonObject
+    assertEquals("sha", input.getValue("expectedHeadSha").jsonPrimitive.content)
+    assertEquals("account", input.getValue("expectedAccountId").jsonPrimitive.content)
+    val comments = input.getValue("comments").jsonArray
+    assertEquals(Json.parseToJsonElement("""[{"kind":"added","newLine":5},{"kind":"deleted","oldLine":4},
+      {"kind":"context","oldLine":8,"newLine":9,"side":"left"},{"kind":"context","oldLine":8,"newLine":9,"side":"right"}]"""),
+      JsonArray(comments.map { it.jsonObject.getValue("position") }))
+    comments.forEach {
+      assertEquals("old.kt", it.jsonObject.getValue("oldPath").jsonPrimitive.content)
+      assertEquals("new.kt", it.jsonObject.getValue("path").jsonPrimitive.content)
+      assertEquals(notes.first().body, it.jsonObject.getValue("body").jsonPrimitive.content)
+    }
+  }
+
+  @Test fun onlyPermittedMethodsAndStateTransitionsReachTheActionRpc() = runTest {
+    val client = managing()
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val view = store.state.value.selected!!
+    val pinned = assertNotNull(view.target)
+    val merge = PullWrite.Action(pinned, PullAction.Merge, PullMethod.Squash)
+    assertFalse(merge.copy(choice = PullMethod.Rebase).allowed(view))
+    assertFalse(merge.copy(choice = null).allowed(view))
+    assertFalse(merge.copy(target = pinned.copy(ref = target.copy(environment = msi))).allowed(view))
+    assertFalse(merge.allowed(view.copy(canWrite = false)))
+    assertFalse(PullWrite.Action(pinned, PullAction.Ready).allowed(view))
+    assertFalse(PullWrite.Action(pinned, PullAction.Reopen).allowed(view))
+    val actions = listOf(merge, PullWrite.Action(pinned, PullAction.UpdateBranch, PullMethod.Rebase),
+      PullWrite.Action(pinned, PullAction.EnableAutoMerge, PullMethod.Merge), PullWrite.Action(pinned, PullAction.Draft),
+      PullWrite.Action(pinned, PullAction.Close))
+    for (action in actions) {
+      store.write(target, action)
+      runCurrent()
+    }
+    assertEquals(actions.size, client.writes.size)
+    actions.zip(client.writes).forEach { (action, sent) ->
+      assertEquals("pullRequests.runAction", sent.first)
+      val input = Json.parseToJsonElement(sent.second).jsonObject
+      assertEquals(action.action.wire, input.getValue("action").jsonPrimitive.content)
+      assertEquals("sha", input.getValue("expectedHeadSha").jsonPrimitive.content)
+      assertEquals("account", input.getValue("expectedAccountId").jsonPrimitive.content)
+      assertEquals(action.choice?.wire, input[if (action.action == PullAction.UpdateBranch) "updateMethod" else "mergeMethod"]?.jsonPrimitive?.content)
+      assertFalse("body" in input)
+    }
+  }
+
+  @Test fun preflightRefusesChangedHeadAccountBaseAndRevokedViewerPermission() = runTest {
+    for (change in listOf("head", "account", "base", "permission")) {
+      val client = managing()
+      val store = store(client)
+      store.open()
+      store.select(target)
+      runCurrent()
+      val action = PullWrite.Action(store.state.value.selected!!.target!!, PullAction.Merge, PullMethod.Merge)
+      when (change) {
+        "head" -> client.detail = client.detail.replace("\"sha\"", "\"new\"")
+        "account" -> client.account = "another"
+        "base" -> client.detail = client.detail.replace("\"main\"", "\"release\"")
+        "permission" -> client.detail = client.detail.replaceFirst(""""actions":["merge",""", """"actions":[""")
+      }
+      store.write(target, action)
+      runCurrent()
+      assertTrue(client.writes.isEmpty())
+      assertEquals(if (change == "permission") PullRequestProblem.Denied else PullRequestProblem.Stale,
+        store.state.value.selected?.writeError)
+      store.close()
+    }
+  }
+
+  @Test fun lostMergeAndCloseResponsesNeverReplayOnReconnectOrRefresh() = runTest {
+    for (action in listOf(PullAction.Merge, PullAction.Close)) {
+      val client = managing()
+      val host = client.hosts.value.single()
+      val store = store(client)
+      store.open()
+      store.select(target)
+      runCurrent()
+      val write = PullWrite.Action(store.state.value.selected!!.target!!, action, PullMethod.Merge.takeIf { action == PullAction.Merge })
+      client.holdWrite = true
+      store.write(target, write)
+      runCurrent()
+      client.hosts.value = listOf(host.copy(online = false))
+      runCurrent()
+      client.holdWrite = false
+      client.hosts.value = listOf(host)
+      runCurrent()
+      assertEquals(PullRequestProblem.Unconfirmed, store.state.value.selected?.writeError)
+      store.write(target, write)
+      runCurrent()
+      store.refreshDetail()
+      runCurrent()
+      assertEquals(1, client.writes.size)
+      store.close()
+    }
+  }
+
+  @Test fun viewedFilesAndInlineDraftsAreScopedToOneReviewedHead() = runTest {
+    val client = managing()
+    val store = store(client) { """{"patch":"diff --git a/a b/a\n@@ -1 +1 @@\n-old\n+new\n"}""" }
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.files()
+    store.loadViewed()
+    runCurrent()
+    val pinned = store.state.value.selected!!.target!!
+    val anchor = InlineAnchor(pinned, "a", null, null, 1, Side.New)
+    store.inline(anchor, "draft")
+    store.inline(anchor, "edited")
+    assertEquals("edited", store.state.value.selected!!.inlineComments.single().body)
+    store.write(target, PullWrite.Viewed(pinned, "a", true))
+    runCurrent()
+    assertEquals(setOf("a"), store.state.value.selected?.viewed)
+    assertEquals(Json.parseToJsonElement("""[{"path":"a","viewed":true}]"""),
+      Json.parseToJsonElement(client.writes.single().second).jsonObject["files"])
+    client.detail = client.detail.replace("\"sha\"", "\"next\"")
+    store.refreshDetail()
+    runCurrent()
+    val refreshed = store.state.value.selected!!
+    assertNull(refreshed.viewed)
+    assertTrue(refreshed.inlineComments.isEmpty())
+    assertFalse(PullWrite.Viewed(pinned, "a", false).allowed(refreshed))
+  }
+
+  @Test fun labelAndTeamChangesUseHostIdsAndTheInverseOfTheCurrentState() = runTest {
+    val client = managing()
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val pinned = store.state.value.selected!!.target!!
+    val label = PullRequestCodec.candidates("""{"candidates":[{"name":"fix","isApplied":true}]}""", false).items.single()
+    val team = PullRequestCodec.candidates("""{"candidates":[{"login":"tools","kind":"team","id":"team-id","isRequested":false}]}""", true).items.single()
+    for (item in listOf(label, team)) {
+      store.write(target, PullWrite.Change(pinned, item))
+      runCurrent()
+    }
+    assertEquals(listOf("pullRequests.setLabels", "pullRequests.requestReviewers"), client.writes.map { it.first })
+    val (first, second) = client.writes.map { Json.parseToJsonElement(it.second).jsonObject }
+    assertEquals(JsonArray(listOf(JsonPrimitive("fix"))), first["labels"])
+    assertEquals(JsonPrimitive(false), first["applied"])
+    assertEquals(Json.parseToJsonElement("""[{"id":"team-id","kind":"team"}]"""), second["reviewers"])
+    assertEquals(JsonPrimitive(true), second["requested"])
   }
 }

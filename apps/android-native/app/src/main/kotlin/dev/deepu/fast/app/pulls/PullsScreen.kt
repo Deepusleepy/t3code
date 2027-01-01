@@ -40,7 +40,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, hub: ReviewState, open: (ThreadRef) -> Unit) {
+internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, hub: ReviewState, open: (ThreadRef) -> Unit,
+  onStartAgent: ((environment: EnvironmentId, projectPath: String?, prompt: String) -> Unit)? = null,
+) {
   val store = rememberPullsStore(core)
   val links = computers.flatMap { computer ->
     key(computer.id) {
@@ -71,7 +73,7 @@ internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, hub: Revi
       CommentPage(page, next)
     }
   }
-  PullsScreen(store, computers, links = links, threadTitle = core::threadTitle, comments = comments, hub = hub) { env, id -> open(ThreadRef(env, id)) }
+  PullsScreen(store, computers, links = links, threadTitle = core::threadTitle, comments = comments, hub = hub, onStartAgent = onStartAgent) { env, id -> open(ThreadRef(env, id)) }
 }
 
 internal class PullsModel : ViewModel() {
@@ -132,6 +134,7 @@ internal fun PullsScreen(
   threadTitle: (ThreadRef) -> String? = { null },
   comments: ThreadComments? = null,
   hub: ReviewState = remember(store) { ReviewState(ReviewPeer.Pulls) },
+  onStartAgent: ((environment: EnvironmentId, projectPath: String?, prompt: String) -> Unit)? = null,
   onOpenThread: (EnvironmentId, ThreadId) -> Unit,
 ) {
   LifecycleStartEffect(store) {
@@ -160,7 +163,7 @@ internal fun PullsScreen(
               if (snapshots[detail.entry.key] != observed) snapshots[detail.entry.key] = observed
             }
           }
-          PullsDetail(store, view, labels[view.ref.environment], comments, onOpenThread)
+          PullsDetail(store, view, labels[view.ref.environment], comments, onStartAgent, onOpenThread)
         }
         return@Column
       }

@@ -25,6 +25,7 @@ internal fun PullsDetail(
   view: PullRequestView,
   host: String?,
   comments: ThreadComments?,
+  onStartAgent: ((environment: EnvironmentId, projectPath: String?, prompt: String) -> Unit)? = null,
   open: (EnvironmentId, ThreadId) -> Unit,
 ) {
   val ref = view.ref
@@ -53,7 +54,10 @@ internal fun PullsDetail(
     FastButton("Resume draft", ButtonTone.Secondary, store::resumeDraft, Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter))
   } else if (view.draft != null) ReviewComposer(store, view, ::refresh)
   else if (view.draftStatus == DraftStatus.AlreadyPosted) WriteBanner("Already posted")
-  else if (writeError != null) WriteBanner(writeError.writeMessage())
+  else if (writeError != null) {
+    WriteBanner(writeError.writeMessage())
+    if (view.needsRefresh) FastButton("Refresh", ButtonTone.Secondary, ::refresh, Modifier.fillMaxWidth(), Detail !in view.loading)
+  }
   else if (view.writing) SteppedShimmer("Saving…", Fast.type.footnote)
   when (tab) {
     PullTab.Overview -> LazyColumn(
@@ -64,6 +68,7 @@ internal fun PullsDetail(
       reviewActions(store, view)
       if (detail != null) {
         val entry = detail.entry
+        item("manage") { PullActions(store, view, onStartAgent) }
         item("overview") {
           GroupedCard {
             PullHeader(entry, host ?: ref.environment.value, remember(detail.checks) { detail.checks.summary }, false)

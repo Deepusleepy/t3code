@@ -28,11 +28,35 @@ internal fun LazyListScope.reviewActions(store: PullRequestsStore, view: PullReq
       if (access.comment) FastButton("Add comment", ButtonTone.Secondary, { store.compose(PullWrite.Comment) },
         Modifier.weight(1f), !view.writing)
       val verdict = access.verdicts.firstOrNull()
-      if (verdict != null) FastButton("Review", ButtonTone.Secondary, {
-        store.compose(PullWrite.Review(verdict, view.detail?.headSha))
-      }, Modifier.weight(1f), !view.writing)
+      if (verdict != null) ReviewButton(store, view, verdict, Modifier.weight(1f))
     }
   }
+}
+
+@Composable
+internal fun ReviewButton(store: PullRequestsStore, view: PullRequestView, verdict: Verdict, modifier: Modifier) {
+  val comments = view.inlineComments
+  FastButton(if (comments.isEmpty()) "Review" else "Review (${comments.size})", ButtonTone.Secondary, {
+    store.compose(PullWrite.Review(verdict, view.detail?.headSha, comments))
+  }, modifier, !view.writing)
+}
+
+@Composable
+internal fun PullTextField(label: String, text: String, change: (String) -> Unit, enabled: Boolean = true) {
+  BasicTextField(
+    text, change, Modifier.fillMaxWidth().border(1.dp, Fast.colors.iconMuted, Fast.radius.buttonShape)
+      .padding(12.dp).semantics { contentDescription = label },
+    enabled = enabled, minLines = 3, maxLines = 7,
+    textStyle = Fast.type.body.copy(color = Fast.colors.foreground), cursorBrush = SolidColor(Fast.colors.primaryText),
+  )
+}
+
+@Composable
+internal fun TargetSummary(target: PullTarget) {
+  val key = target.ref.key
+  Txt("${key.repository} #${key.number}", Fast.type.titleBold, Fast.colors.foreground)
+  Txt("${target.headBranch} → ${target.baseBranch}", Fast.type.footnoteMono, Fast.colors.foreground)
+  Txt("@${target.viewer} · ${key.host} · ${target.headSha.take(10)}", Fast.type.footnote, Fast.colors.foregroundMuted)
 }
 
 internal fun PullRequestProblem.writeMessage() = if (this == PullRequestProblem.Failed)
@@ -52,13 +76,13 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
     PullWrite.Comment -> "Post comment"
     is PullWrite.Reply -> "Post reply"
     is PullWrite.Review -> "Submit review"
-    is PullWrite.Resolution -> return
+    else -> return
   }
   val close = { store.compose(null) }
   FastSheet(true, close) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Txt("${view.ref.key.repository} #${view.ref.key.number}", Fast.type.titleBold, Fast.colors.foreground)
+      view.draftTarget?.let { TargetSummary(it) }
       if (draft is PullWrite.Reply) {
         val thread = remember(view.activity, draft.thread) { view.activity?.thread(draft.thread) }
         if (thread != null) Heading(thread.heading())
@@ -67,22 +91,26 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           view.access.verdicts.forEach { verdict ->
             Pill(verdict.label, draft.verdict == verdict) {
-              store.compose(PullWrite.Review(verdict, view.detail?.headSha))
+              store.compose(draft.copy(verdict = verdict))
             }
           }
         }
       }
-      val optional = draft is PullWrite.Review && draft.verdict == Verdict.Approve
+      if (draft is PullWrite.Review && draft.comments.isNotEmpty()) {
+        Heading("Inline comments · ${draft.comments.size}")
+        draft.comments.forEach {
+          Txt(it.anchor.label, Fast.type.footnoteMono, Fast.colors.foregroundMuted)
+          Txt(it.body, Fast.type.body, Fast.colors.foreground, maxLines = 3)
+        }
+      }
+      val optional = draft is PullWrite.Review && (draft.verdict == Verdict.Approve || draft.comments.isNotEmpty())
       Txt(if (optional) "Message (optional)" else "Message", Fast.type.footnoteMedium, Fast.colors.foreground)
-      BasicTextField(
-        view.body, store::edit, Modifier.fillMaxWidth().border(1.dp, Fast.colors.iconMuted, Fast.radius.buttonShape)
-          .padding(12.dp).semantics { contentDescription = "Message" },
-        enabled = !view.writing, minLines = 3, maxLines = 7,
-        textStyle = Fast.type.body.copy(color = Fast.colors.foreground), cursorBrush = SolidColor(Fast.colors.primaryText),
-      )
+      PullTextField("Message", view.body, store::edit, !view.writing)
       val allowed = remember(draft, view.detail, view.activity, view.access) { draft.allowed(view) }
       val refreshing = PullRequestSection.Detail in view.loading || PullRequestSection.Activity in view.loading
-      if (!allowed && !refreshing) {
+      if (view.target != view.draftTarget && !refreshing) {
+        WriteBanner("This draft belongs to an earlier head or account. Cancel and review the latest changes.")
+      } else if (!allowed && !refreshing) {
         val issue = view.problems[PullRequestSection.Detail] ?: view.problems[PullRequestSection.Activity]
         WriteBanner(issue?.words() ?: "This review has changed. Check the latest details before posting.")
       }

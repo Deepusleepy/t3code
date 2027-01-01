@@ -126,6 +126,10 @@ data class PullRequestDetail(
   val reviewers: List<PullRequestActor>,
   val supportsDiff: Boolean,
   val access: ReviewAccess = ReviewAccess(),
+  val controls: PullControls = PullControls(),
+  val workspaceRoot: String? = null,
+  val headRepository: String? = null,
+  val accountId: String? = null,
 ) {
   internal fun withChecks(update: PullRequestChecks): PullRequestDetail {
     val previous = checks.observedAt

@@ -19,6 +19,11 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.changes.Omission
 import dev.deepu.fast.core.changes.Repository
 import dev.deepu.fast.core.changes.Revision
+import dev.deepu.fast.core.changes.Side
+import dev.deepu.fast.app.projects.SheetButton
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.selected
 import dev.deepu.fast.core.pulls.*
 import dev.deepu.fast.core.pulls.PullRequestSection.Files
 
@@ -49,7 +54,21 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
   val diff = view.diff
   val loading = Files in view.loading
   val problem = view.problems[Files]
+  val target = view.target
   val list = rememberLazyListState()
+  val viewed = view.viewed
+  val tracking = view.controls.viewed
+  var editing by remember(target) { mutableStateOf<InlineAnchor?>(null) }
+  val threads = remember(view.activity) {
+    view.activity?.reviewThreads.orEmpty().filter { !it.isOutdated && it.line != null }
+      .groupBy { LineKey(it.path, it.side, it.line) }
+  }
+  val drafts = remember(view.inlineComments) {
+    view.inlineComments.associateBy { LineKey(it.anchor.path, it.anchor.side, it.anchor.line) }
+  }
+  LaunchedEffect(target, tracking) {
+    if (tracking) store.loadViewed()
+  }
   val painter = rememberPainter()
   var selected by remember(diff) { mutableStateOf<Selection?>(null) }
   LaunchedEffect(diff, loading, problem, detail?.supportsDiff) {
@@ -72,6 +91,16 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
   if (diff == null) {
     if (problem != null && problem != PullRequestProblem.Unsupported) FastButton("Try again", ButtonTone.Secondary, { store.files() }, inset)
     return
+  }
+  if (tracking && PullRequestSection.Viewed in view.problems) {
+    FastButton("Reload viewed files", ButtonTone.Secondary, store::loadViewed, inset)
+  }
+  editing?.let { anchor ->
+    InlineEditor(anchor, view.inlineComments.find { it.anchor == anchor }?.body, view.access.inline && !view.writing,
+      { editing = null }, { store.inline(anchor, it) })
+  }
+  view.access.verdicts.firstOrNull()?.let { verdict ->
+    if (drafts.isNotEmpty()) ReviewButton(store, view, verdict, Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter))
   }
   val entries = remember(diff) {
     val entry = detail.entry
@@ -104,6 +133,16 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
           Icon(if (entry.folded) Glyphs.ChevronRight else Glyphs.ChevronDown, Fast.colors.iconMuted, Fast.size.iconSmall)
           Txt(file.label(), Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.weight(1f))
           Txt("+${file.info.additions} −${file.info.deletions}", Fast.type.labelTnum, Fast.colors.foregroundMuted)
+          if (tracking && target != null && viewed != null) {
+            val marked = path in viewed
+            Pressable({ store.write(view.ref, PullWrite.Viewed(target, path, !marked)) },
+              Modifier.heightIn(min = Fast.size.touch).semantics { this.selected = marked },
+              enabled = !view.writing && !view.needsRefresh && !loading,
+              label = if (marked) "Mark $path unviewed" else "Mark $path viewed") {
+              Txt(if (marked) "✓ Viewed" else "Viewed", Fast.type.footnoteMedium,
+                if (marked) Fast.colors.primaryText else Fast.colors.foregroundMuted, Modifier.padding(6.dp))
+            }
+          }
         }
       }
       if (entry.folded) return@forEachIndexed
@@ -117,8 +156,30 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
       } else patch.hunks.forEachIndexed { h, hunk ->
         item("hunk-$index-$h") { Txt(hunk.header, Fast.type.captionMono, Fast.colors.foregroundMuted, Modifier.padding(12.dp)) }
         items(hunk.lines.size, key = { "line-$index-$h-$it" }, contentType = { "line" }) { row ->
-          CodeLine(painter, entry, patch, hunk, hunk.lines[row], selected) { side, number ->
-            selected = selected.tapped(entry, patch, hunk, side, number)
+          val line = hunk.lines[row]
+          CodeLine(painter, entry, patch, hunk, line, selected) { side, number ->
+            if (view.access.inline && target != null && !view.writing && !loading && path.isNotBlank() &&
+              path == path.trim() && (patch.previous == null || patch.previous?.trim() == patch.previous)) {
+              editing = InlineAnchor(target, path, patch.previous, line.old, line.new, side)
+            } else selected = selected.tapped(entry, patch, hunk, side, number)
+          }
+          if (threads.isNotEmpty() || drafts.isNotEmpty()) for (side in Side.entries) {
+            val key = LineKey(path, side, line.number(side) ?: continue)
+            drafts[key]?.let { draft ->
+              Pressable({ editing = draft.anchor }, Modifier.fillMaxWidth(), enabled = !view.writing) {
+                Txt("Draft · $side · ${draft.body}", Fast.type.footnoteMedium, Fast.colors.primaryText,
+                  Modifier.fillMaxWidth().padding(12.dp), maxLines = 3)
+              }
+            }
+            threads[key]?.forEach { thread ->
+              Column(inset, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Txt("$side · ${thread.heading()}", Fast.type.footnoteMedium, Fast.colors.foregroundMuted)
+                thread.comments.firstOrNull()?.let { Comment(it) }
+                if (thread.commentCount > 1 || thread.nextCommentsCursor != null) {
+                  FastButton("View discussion", ButtonTone.Secondary, { store.tab(PullTab.Discussion) })
+                }
+              }
+            }
           }
         }
       }
@@ -128,6 +189,26 @@ internal fun PullFiles(store: PullRequestsStore, view: PullRequestView, pages: F
         FastButton("Next files", ButtonTone.Secondary, { go(FilePages.Slice(cursor)) },
           Modifier.fillMaxWidth().padding(Fast.space.gutter), !loading)
       }
+    }
+  }
+}
+
+private data class LineKey(val path: String?, val side: Side, val line: Int?)
+
+internal val InlineAnchor.label get() = "$path · $side line $line"
+
+@Composable
+private fun InlineEditor(anchor: InlineAnchor, previous: String?, enabled: Boolean, close: () -> Unit, save: (String?) -> Unit) {
+  var body by remember(anchor) { mutableStateOf(previous.orEmpty()) }
+  FastSheet(true, close) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Heading(if (previous == null) "Add inline comment" else "Edit inline comment")
+      Txt(anchor.label, Fast.type.footnoteMono, Fast.colors.foregroundMuted)
+      PullTextField("Inline comment", body, { if (it.length <= 65536) body = it }, enabled)
+      SheetButton("Save draft", { save(body); close() }, enabled = enabled && body.isNotBlank())
+      if (previous != null) SheetButton("Remove draft", { save(null); close() }, ButtonTone.Danger, enabled)
+      SheetButton("Cancel", close, ButtonTone.Secondary)
     }
   }
 }
