@@ -13,6 +13,11 @@ data class AdminHost(
   val connection: AdminConnection?,
   val canManage: Boolean,
   val canRead: Boolean = true,
+  val canOperate: Boolean = canManage,
+  val canWriteSettings: Boolean = false,
+  val canReadPeers: Boolean = false,
+  val canWritePeers: Boolean = false,
+  val canGrantFullAccess: Boolean = false,
 )
 
 data class AdminRow(
@@ -25,8 +30,9 @@ data class AdminRow(
   val setup: Setup? = null,
   val discoveryFailed: Boolean = false,
   val updateResult: ProviderUpdate? = null,
+  val claude: ClaudeSettings = ClaudeSettings(),
 ) {
-  val writable get() = host.canManage && host.canRead && host.connection != null &&
+  val writable get() = host.canManage && host.canOperate && host.canRead && host.connection != null &&
     !busy && (problem == null || problem == AdminProblem.Failed)
 }
 
@@ -123,6 +129,8 @@ data class AdminProvider(
   val latest: String?,
   val updating: Boolean,
   internal val instance: Map<String, String>?,
+  val canLogout: Boolean = false,
+  val models: List<String> = emptyList(),
 ) {
   val configured get() = instance != null
   val isDefault get() = driver == id

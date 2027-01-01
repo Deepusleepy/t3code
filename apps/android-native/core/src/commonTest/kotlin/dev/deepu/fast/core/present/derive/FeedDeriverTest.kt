@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ItemRef
 import dev.deepu.fast.core.domain.ItemStatus
+import dev.deepu.fast.core.domain.McpSignIn
 import dev.deepu.fast.core.domain.Page
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.ThreadState
@@ -174,6 +175,36 @@ class FeedDeriverTest {
     assertEquals(listOf(work("i2")), rows.filter { it.foldKey == folds[0].key }.map { it.key })
     assertEquals(listOf(work("i4")), rows.filter { it.foldKey == continued.key }.map { it.key })
     assertEquals(listOf("m1", folds[0].key, "m2", continued.key, "m3"), rows.visibleRows().map { it.key })
+  }
+
+  @Test
+  fun mcpNoticeRetainsTheProviderSessionAndSourceThread() {
+    val state = TypedFeed.inline("""
+      {"runs":[{"id":"r1","ordinal":1,"status":"running","startedAt":0}],"items":[
+        {"id":"i1","runId":"r1","type":"system_notice","message":"Sign in","providerThreadId":"pt","mcpSignIn":{"server":"docs","requested":true}},
+        {"id":"i2","runId":"r1","type":"system_notice","message":"Ready"}
+      ]}
+    """)
+    val deriver = FeedDeriver()
+    val notices = deriver.derive(state).visibleRows().filterIsInstance<NoticeRow>()
+    val target = McpSignIn(ThreadId("t1"), "pt", "docs", true)
+    assertEquals(target, notices.first().mcpSignIn)
+    assertNull(notices.last().mcpSignIn)
+    val notice = state.items["i1"] as TurnItem.SystemNotice
+    for (next in listOf(target.copy(providerThreadId = "other"), null)) {
+      val changed = state.copy(items = state.items.put("i1", notice.copy(mcpSignIn = next)))
+      assertEquals(next, assertIs<NoticeRow>(deriver.derive(changed).keyed(item("i1"))).mcpSignIn)
+    }
+  }
+
+  @Test
+  fun peerRequestStopsOfferingApprovalWhenAnswered() {
+    val deriver = FeedDeriver()
+    fun notice(status: String) = assertIs<NoticeRow>(deriver.derive(TypedFeed.inline("""
+      {"items":[{"id":"link","type":"link_request","reason":"Review changes","linkStatus":"$status","environmentId":"office"}]}
+    """)).keyed(item("link")))
+    assertEquals(EnvironmentId("office"), notice("pending").peerRequest?.environmentId)
+    assertNull(notice("linked").peerRequest)
   }
 
   @Test

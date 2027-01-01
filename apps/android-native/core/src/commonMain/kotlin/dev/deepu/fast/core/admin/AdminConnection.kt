@@ -1,5 +1,8 @@
 package dev.deepu.fast.core.admin
 
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.engine.*
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
@@ -20,7 +23,7 @@ interface AdminConnection {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-fun T3Core.adminStore(scope: CoroutineScope): AdminStore {
+internal fun T3Core.adminHosts(): Flow<List<AdminHost>> {
   val registry = runtime as Registry
   val hosts = environments.flatMapLatest { environments ->
     val engines = registry.engines.associateBy { it.owner.env }
@@ -32,12 +35,33 @@ fun T3Core.adminStore(scope: CoroutineScope): AdminStore {
         AdminHost(engine.owner, env.label,
           if (connected) LiveAdmin(engine, port, checkNotNull(session)) else null,
           engine.permissions.allows("providers:manage"),
-          engine.grantLease.isCurrent && engine.permissions.allows("orchestration:read"))
+          engine.grantLease.isCurrent && engine.permissions.allows("orchestration:read"),
+          canOperate = engine.permissions.allows("orchestration:operate"),
+          canWriteSettings = engine.permissions.allows("settings:write"),
+          canReadPeers = engine.permissions.allows("access:read"),
+          canWritePeers = engine.permissions.allows("access:write"),
+          canGrantFullAccess = engine.permissions.allows("source-control:write") && engine.permissions.allows("settings:write"))
       }
     }
     if (sources.isEmpty()) flowOf(emptyList()) else combine(sources) { it.toList() }
   }
-  return AdminStore(scope, hosts.distinctUntilChanged())
+  return hosts.distinctUntilChanged()
+}
+
+fun T3Core.adminStore(scope: CoroutineScope) = AdminStore(scope, adminHosts())
+
+internal fun T3Core.adminHost(environment: EnvironmentId) =
+  adminHosts().map { hosts -> hosts.find { it.owner.env == environment } }.distinctUntilChanged()
+
+internal fun AdminHost.liveThread(thread: ThreadId): Flow<ThreadState?> {
+  val live = connection as? LiveAdmin ?: return flowOf(null)
+  val views = live.engine.threadView(thread) ?: return flowOf(null)
+  return views.map { view ->
+    view.state?.takeIf {
+      view.source == ViewSource.Live && view.freshness == Freshness.Current && !it.isDeleted &&
+        it.meta.id == thread && view.confirmedSession === live.session.info.await().identity
+    }
+  }
 }
 
 private data class LiveAdmin(
@@ -47,7 +71,13 @@ private data class LiveAdmin(
 ) : AdminConnection {
   private fun allowed(method: String) = engine.grantLease.isCurrent && port.sessions.value === session &&
     !session.ended.isCompleted && engine.permissions.allows("orchestration:read") &&
-    (method == "server.getConfig" || engine.permissions.allows("providers:manage"))
+    when (method) {
+      "server.getConfig" -> true
+      "peerLinks.list" -> engine.permissions.allows("access:read")
+      "peerLinks.link", "peerLinks.pairClient", "peerLinks.pairLink", "peerLinks.answerRequest" ->
+        engine.permissions.allows("access:write") && engine.permissions.allows("orchestration:operate")
+      else -> engine.permissions.allows("providers:manage") && engine.permissions.allows("orchestration:operate")
+    }
 
   override suspend fun call(method: String, payload: String): String {
     val rpc = Rpc<String, String>(method, { json, out -> out.append(json) }) { it.readRaw() }

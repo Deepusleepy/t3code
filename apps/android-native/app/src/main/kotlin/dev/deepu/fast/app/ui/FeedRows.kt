@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -33,7 +34,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.admin.McpSignInAction
+import dev.deepu.fast.app.images.LocalImageHost
 import dev.deepu.fast.app.images.MessageImages
+import dev.deepu.fast.app.peers.PeerRequestAction
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
@@ -42,7 +47,9 @@ import dev.deepu.fast.app.theme.assistantMarkdown
 import dev.deepu.fast.app.thread.Reading
 import dev.deepu.fast.app.thread.TranscriptActions
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.admin.mcpSignInHost
 import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.peers.peerLinksStore
 import dev.deepu.fast.core.evidence.TextLines
 import dev.deepu.fast.core.markdown.InlineParser
 import dev.deepu.fast.core.markdown.MarkdownParser
@@ -575,6 +582,22 @@ fun Notice(row: NoticeRow) {
   ) {
     Icon(Glyphs.AlertCircle, color, theme.size.iconStatus)
     Txt(row.text, theme.type.labelMedium, color, Modifier.weight(1f))
+  }
+  val signIn = row.mcpSignIn
+  val request = row.peerRequest
+  val thread = signIn?.threadId ?: request?.threadId ?: return
+  val environment = LocalImageHost.current ?: return
+  val app = LocalContext.current.applicationContext as? FastApp ?: return
+  val ref = ThreadRef(environment, thread)
+  val active = app.activeThread.collectAsState().value
+  if (active != null && active != ref) return
+  key(ref, row.itemId) {
+    if (signIn != null && !signIn.providerThreadId.isNullOrBlank()) {
+      McpSignInAction(signIn) { app.core.mcpSignInHost(ref, row.itemId, signIn) }
+    }
+    if (request != null) {
+      PeerRequestAction(request) { scope -> app.core.peerLinksStore(scope, ref) }
+    }
   }
 }
 

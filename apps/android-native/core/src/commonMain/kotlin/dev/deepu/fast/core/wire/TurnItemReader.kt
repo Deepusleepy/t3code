@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.wire
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
@@ -24,6 +25,8 @@ import dev.deepu.fast.core.domain.InputIntent
 import dev.deepu.fast.core.domain.ItemHeader
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.domain.McpSignIn
+import dev.deepu.fast.core.domain.PeerRequest
 import dev.deepu.fast.core.domain.NoticeLevel
 import dev.deepu.fast.core.domain.Omission
 import dev.deepu.fast.core.domain.Question
@@ -55,6 +58,7 @@ internal abstract class ItemFields(val type: String) : KeyTable(type) {
     required("threadId")
     required("type")
     if (type != "subagent") skip("nativeItemRef")
+    if (type != "system_notice") skip("providerThreadId")
     skip(*SKIPPED_HEADER)
   }
 
@@ -75,7 +79,7 @@ internal abstract class ItemFields(val type: String) : KeyTable(type) {
     const val THREAD_ID = 13
     const val TYPE = 14
     const val HEADER_KEYS = 15
-    val SKIPPED_HEADER = arrayOf("providerThreadId", "toolIcon", "toolSource", "toolSurface")
+    val SKIPPED_HEADER = arrayOf("toolIcon", "toolSource", "toolSurface")
   }
 }
 
@@ -233,9 +237,13 @@ internal object SystemNoticeFields : ItemFields("system_notice") {
   val message = required("message")
   val level = key("level")
 
-  init {
-    skip("mcpSignIn")
-  }
+  val providerThreadId = key("providerThreadId")
+  val mcpSignIn = key("mcpSignIn")
+}
+
+private object McpSignInFields : KeyTable("mcpSignIn") {
+  val server = required("server")
+  val requested = key("requested")
 }
 
 internal object ErrorFields : ItemFields("error") {
@@ -294,11 +302,14 @@ internal object SecretRequestFields : ItemFields("secret_request") {
 internal object LinkRequestFields : ItemFields("link_request") {
   val reason = required("reason")
 
+  val environmentId = key("environmentId")
+  val linkStatus = key("linkStatus")
+  val requestedAccess = key("requestedAccess")
+  val hint = key("hint")
+  val url = key("url")
+
   init {
-    skip(
-      "environmentId", "failure", "hint", "label", "linkStatus", "linkedAccess", "linkedEnvironmentId", "linkedLabel", "requestedAccess",
-      "url",
-    )
+    skip("failure", "label", "linkedAccess", "linkedEnvironmentId", "linkedLabel")
   }
 }
 
@@ -937,13 +948,28 @@ internal class TurnItemReader(private val records: RecordReader) {
   private fun systemNotice(): TurnItem {
     var message = ""
     var level: NoticeLevel? = null
+    var providerThreadId: String? = null
+    var server: String? = null
+    var requested = false
     readVariant(SystemNoticeFields) { key ->
       when (key) {
+        SystemNoticeFields.providerThreadId -> providerThreadId = records.idOrNull()
+        SystemNoticeFields.mcpSignIn -> if (!reader.readNull()) {
+          reader.readMembers(McpSignInFields) { field ->
+            when (field) {
+              McpSignInFields.server -> server = reader.readString()
+              McpSignInFields.requested -> requested = reader.readBoolean()
+            }
+          }
+        }
         SystemNoticeFields.message -> message = reader.readString()
         SystemNoticeFields.level -> level = ItemTokens.level.readOrNull(reader)
       }
     }
-    return TurnItem.SystemNotice(header.build(), message, level)
+    val signIn = server?.takeIf { it.isNotBlank() && it.length <= 256 }?.let {
+      McpSignIn(ThreadId(checkNotNull(records.ownerOfLastRecord)), providerThreadId, it, requested)
+    }
+    return TurnItem.SystemNotice(header.build(), message, level, signIn)
   }
 
   private fun error(): TurnItem {
@@ -1014,8 +1040,27 @@ internal class TurnItemReader(private val records: RecordReader) {
 
   private fun linkRequest(): TurnItem {
     var reason = ""
-    readVariant(LinkRequestFields) { reason = reader.readString() }
-    return TurnItem.LinkRequest(header.build(), reason)
+    var target: String? = null
+    var access: String? = null
+    var hint: String? = null
+    var pending = false
+    var hasUrl = false
+    readVariant(LinkRequestFields) { key ->
+      when (key) {
+        LinkRequestFields.reason -> reason = reader.readString()
+        LinkRequestFields.environmentId -> target = records.idOrNull()
+        LinkRequestFields.requestedAccess -> access = reader.readStringOrNull()
+        LinkRequestFields.hint -> hint = reader.readStringOrNull()
+        LinkRequestFields.linkStatus -> pending = reader.readString() == "pending"
+        LinkRequestFields.url -> hasUrl = reader.readStringOrNull() != null
+      }
+    }
+    val item = header.build()
+    val request = if (!pending) null else PeerRequest(
+      ThreadId(checkNotNull(records.ownerOfLastRecord)), item.id, reason,
+      if (hasUrl) null else target?.let(::EnvironmentId), access, hint,
+    )
+    return TurnItem.LinkRequest(item, reason, request)
   }
 
   private fun feedbackRequest(): TurnItem {

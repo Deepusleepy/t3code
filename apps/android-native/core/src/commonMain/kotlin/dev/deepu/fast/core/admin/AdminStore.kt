@@ -95,6 +95,27 @@ class AdminStore(
     if (row.owns(provider) && provider.configured) mutate(row, AdminCodec.instance(provider, null))
   }
 
+  fun addClaudeAccount(row: AdminRow, name: String, folder: String) {
+    val payload = row.createClaudeAccount(name, folder) ?: return
+    mutate(row, payload)
+  }
+
+  fun switchClaudeAccount(row: AdminRow, provider: AdminProvider) {
+    if (!row.owns(provider)) return
+    val payload = row.switchClaudeDefault(provider) ?: return
+    mutate(row, payload)
+  }
+
+  fun logoutClaudeAccount(row: AdminRow, provider: AdminProvider) {
+    if (!row.writable || row.setup != null || !row.owns(provider) || !provider.supportsClaudeLogout) return
+    run(row, follow = true) { host, _ ->
+      val result = checkNotNull(host.connection).call("provider.auth.logout", AdminCodec.target(provider.id))
+      val auth = AdminCodec.auth(provider.id, result)
+      if (auth.phase != "idle") throw AdminFailure(AdminProblem.Failed)
+      snapshot(host)
+    }
+  }
+
   fun update(row: AdminRow, provider: AdminProvider) {
     if (!row.writable || row.setup != null || !row.owns(provider) || !provider.canUpdate || provider.updating) return
     run(row, follow = true) { host, _ ->

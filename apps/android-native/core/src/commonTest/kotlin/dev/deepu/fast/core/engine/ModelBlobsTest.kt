@@ -17,6 +17,7 @@ import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.LinkedSender
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.McpSignIn
 import dev.deepu.fast.core.domain.MessageRole
 import dev.deepu.fast.core.domain.MessageSender
 import dev.deepu.fast.core.domain.OlderSettled
@@ -81,6 +82,27 @@ class ModelBlobsTest {
     assertEquals(state.timeline, back.timeline, context)
     val paint = Residency.paintTail(state)
     assertSameThread(paint, ModelBlobs.thread.decode(ModelBlobs.thread.encode(paint)), "$context paint")
+  }
+
+  @Test
+  fun threadRequestsKeepTheirTargetsAndRejectTheOldLayout() {
+    val state = TypedFeed.inline(
+      """
+      {"items":[
+        {"id":"a","type":"system_notice","message":"Sign in","mcpSignIn":{"server":"repo","requested":true},"providerThreadId":"pt1"},
+        {"id":"b","type":"system_notice","message":"Other","mcpSignIn":{"server":"docs"}},
+        {"id":"c","type":"link_request","reason":"Review","linkStatus":"pending","environmentId":"remote","requestedAccess":"read-only"},
+        {"id":"d","type":"link_request","reason":"Old","linkStatus":"linked"}
+      ]}
+      """,
+    )
+    assertRoundTrips(state, "MCP and peer requests")
+    val restored = ModelBlobs.thread.decode(ModelBlobs.thread.encode(state))
+    assertEquals(McpSignIn(ThreadId("t1"), "pt1", "repo", true), (restored.items["a"] as TurnItem.SystemNotice).mcpSignIn)
+    assertEquals(McpSignIn(ThreadId("t1"), null, "docs"), (restored.items["b"] as TurnItem.SystemNotice).mcpSignIn)
+    assertEquals(EnvironmentId("remote"), (restored.items["c"] as TurnItem.LinkRequest).pending?.environmentId)
+    assertEquals(null, (restored.items["d"] as TurnItem.LinkRequest).pending)
+    assertFailsWith<BlobFormatException> { ModelBlobs.thread.decode(ThreadBlob.encode(state, 16)) }
   }
 
   private fun everyStep(name: String) {

@@ -17,6 +17,7 @@ import dev.deepu.fast.core.present.FeedLabels
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
+import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.SubagentStatus
@@ -702,8 +703,9 @@ internal class SegmentDeriver(
         is TurnItem.Fork -> rows.divider(key, DividerKind.Fork, activity.summary, false, false)
         is TurnItem.ThreadCreated -> rows.divider(key, DividerKind.Fork, activity.summary, false, false)
         is TurnItem.SystemNotice ->
-          rows.notice(
+          NoticeRow(
             key,
+            foldKey,
             activity.itemId,
             when (item.level) {
               ItemNoticeLevel.Info -> NoticeLevel.Info
@@ -711,7 +713,9 @@ internal class SegmentDeriver(
               else -> NoticeLevel.Warning
             },
             item.message,
+            item.mcpSignIn,
           )
+        is TurnItem.LinkRequest -> NoticeRow(key, foldKey, activity.itemId, NoticeLevel.Info, item.reason, peerRequest = item.pending)
         is TurnItem.Notification -> rows.notice(key, activity.itemId, if (item.outcome == "failed") NoticeLevel.Error else NoticeLevel.Info, item.summary)
         is TurnItem.ProposedPlan -> rows.plan(key, activity.itemId, item.markdown, item.streaming)
         is TurnItem.Error -> rows.error(key, activity.itemId, item.failureClass, item.message, item.header.updatedAtMs ?: item.header.createdAtMs)
@@ -862,7 +866,12 @@ internal class SegmentDeriver(
       val row = out[index]
       val foldKey = outFoldKeys[index]
       val hiddenCount = if (row is RunFoldRow && row.kind != FoldKind.Working) hiddenCounts?.get(row.key) ?: 0 else null
-      result.add(rows.finalize(row, foldKey, hiddenCount))
+      val prior = rows.finalize(row, foldKey, hiddenCount)
+      if (row is NoticeRow && prior is NoticeRow && (row.mcpSignIn != prior.mcpSignIn || row.peerRequest != prior.peerRequest)) {
+        result.add(row)
+      } else {
+        result.add(prior)
+      }
     }
     return result
   }

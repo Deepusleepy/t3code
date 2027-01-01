@@ -1,0 +1,143 @@
+package dev.deepu.fast.core.peers
+
+import dev.deepu.fast.core.*
+import dev.deepu.fast.core.admin.*
+import dev.deepu.fast.core.domain.PeerRequest
+import kotlin.test.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.*
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PeerLinksStoreTest {
+  private val request = PeerRequest(ThreadId("thread"), ItemId("item"), "Review")
+  private val pending = MutableStateFlow(listOf(request))
+  private val calls = mutableListOf<String>()
+  private var links = """{"links":[{"environmentId":"remote","label":"Studio","access":"full-access","status":"reachable","urls":["https://studio.example"]}]}"""
+  private var reply: suspend (String, String) -> String = { _, _ -> "null" }
+  private val connection = object : AdminConnection {
+    override suspend fun call(method: String, payload: String): String {
+      calls.add(method)
+      return if (method == "peerLinks.list") links else reply(method, payload)
+    }
+    override fun subscribe(method: String, payload: String) = emptyFlow<String>()
+  }
+  private val host = AdminHost(Owner(EnvironmentId("home"), 1), "Home", connection, false,
+    canOperate = true, canReadPeers = true, canWritePeers = true, canGrantFullAccess = true)
+  private val hosts = MutableStateFlow(host)
+  private fun TestScope.store() = PeerLinksStore(this, hosts, StandardTestDispatcher(testScheduler)) { pending }
+
+  @Test fun openObservesOnlyOnDemandAndApprovesExistingOnce() = runTest {
+    val store = store()
+    assertTrue(calls.isEmpty())
+    val old = store.open()
+    store.open()
+    store.exit(old)
+    runCurrent()
+    assertEquals(1, pending.subscriptionCount.value)
+    reply = { method, payload ->
+      assertEquals("peerLinks.answerRequest", method)
+      assertEquals("""{"threadId":"thread","turnItemId":"item","answer":{"type":"use-existing","environmentId":"remote"}}""", payload)
+      "null"
+    }
+    store.approve(request, store.state.value.links.single())
+    store.deny(request)
+    runCurrent()
+    assertTrue(store.state.value.requests.isEmpty())
+    assertEquals(1, calls.count { it == "peerLinks.answerRequest" })
+    store.exit()
+    runCurrent()
+    assertEquals(0, pending.subscriptionCount.value)
+    assertEquals(0, hosts.subscriptionCount.value)
+    assertEquals(PeerLinksState(), store.state.value)
+  }
+
+  @Test fun deniedOrStaleCardsCannotBeAnsweredAndDeclineHasNoCredential() = runTest {
+    hosts.value = host.copy(canOperate = false)
+    val store = store()
+    store.open()
+    runCurrent()
+    store.deny(request)
+    hosts.value = host
+    runCurrent()
+    store.deny(request.copy())
+    assertFalse(store.state.value.busy)
+    reply = { _, payload ->
+      assertEquals("""{"threadId":"thread","turnItemId":"item","answer":{"type":"decline"}}""", payload)
+      "null"
+    }
+    store.deny(request)
+    runCurrent()
+    assertEquals(1, calls.count { it == "peerLinks.answerRequest" })
+    store.exit()
+  }
+
+  @Test fun unconfirmedApprovalsDoNotRepeatOnRefreshOrReconnect() = runTest {
+    val store = store()
+    store.open()
+    runCurrent()
+    reply = { _, payload ->
+      val answer = payload.fields().child("answer")
+      assertEquals("link", answer.text("type"))
+      assertEquals("read-only", answer.text("access"))
+      assertEquals("test", answer.text("pairingCode"))
+      throw AdminFailure(AdminProblem.Unconfirmed)
+    }
+    store.approve(request, "https://studio.example", PeerAccess.Read, "test")
+    runCurrent()
+    assertEquals(AdminProblem.Unconfirmed, store.state.value.problem)
+    store.deny(request)
+    store.refresh()
+    runCurrent()
+    hosts.value = host.copy(connection = null)
+    runCurrent()
+    hosts.value = host
+    runCurrent()
+    assertEquals(1, calls.count { it == "peerLinks.answerRequest" })
+    store.exit()
+  }
+
+  @Test fun expiredPeerNeedsANewCodeAndAnIdentityBoundLink() = runTest {
+    links = links.replace("reachable", "expired")
+    val store = store()
+    store.open()
+    runCurrent()
+    val peer = store.state.value.links.single()
+    store.approve(request, peer)
+    store.relink(peer, " ")
+    assertEquals(listOf("peerLinks.list"), calls)
+    reply = { method, payload ->
+      assertEquals("peerLinks.link", method)
+      assertEquals("remote", payload.fields().text("expectedEnvironmentId"))
+      assertEquals("full-access", payload.fields().text("access"))
+      links = links.replace("expired", "reachable")
+      """{"environmentId":"remote","access":"full-access"}"""
+    }
+    store.relink(peer, "one-time")
+    runCurrent()
+    assertEquals(PeerStatus.Reachable, store.state.value.links.single().status)
+    assertFalse(store.state.value.toString().contains("one-time"))
+    store.exit()
+  }
+
+  @Test fun pairingRefusesWrongIdentitiesAndExitCancelsOutstandingWrites() = runTest {
+    val store = store()
+    store.open()
+    runCurrent()
+    val peer = store.state.value.links.single()
+    reply = { _, _ -> """{"type":"credential","environmentId":"wrong"}""" }
+    store.pairClient(peer) { _, _, _ -> fail() }
+    runCurrent()
+    assertEquals(AdminProblem.Invalid, store.state.value.problem)
+    store.refresh()
+    runCurrent()
+    var cancelled = false
+    reply = { _, _ -> try { awaitCancellation() } finally { cancelled = true } }
+    store.pairLink(store.state.value.links.single(), PeerAccess.Read) { _, _, _ -> fail() }
+    runCurrent()
+    store.exit()
+    runCurrent()
+    assertTrue(cancelled)
+    assertEquals(PeerLinksState(), store.state.value)
+  }
+}
