@@ -59,12 +59,8 @@ fun validHostPath(path: String, machine: AdminMachine? = null): Boolean {
   if (value.startsWith("~/")) return true
   val windows = value.windowsPath()
   if (!windows && !value.startsWith('/')) return false
-  val root = machine?.homeDirectory ?: machine?.scratch ?: return true
-  return when {
-    root.windowsPath() -> windows
-    root.startsWith('/') -> !windows
-    else -> true
-  }
+  val root = machine?.homeDirectory?.takeIf { it.isNotBlank() } ?: machine?.scratch
+  return windows == (root?.windowsPath() == true)
 }
 
 fun folderName(path: String) = path.trim().trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')

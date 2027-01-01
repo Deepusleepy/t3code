@@ -67,7 +67,8 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
           provider.models.map { ModelSelection(provider.instanceId, it.slug) }
         },
         grant.allows("source-control:write"), grant.allows("filesystem:read"),
-        live?.homeDirectory ?: live?.newProjectsRoot,
+        live?.homeDirectory?.takeIf { it.isNotBlank() } ?: live?.newProjectsRoot?.takeIf { it.isNotBlank() }
+          ?: live?.scratchRoot?.takeIf { it.isNotBlank() } ?: live?.projects?.firstOrNull()?.workspaceRoot,
       )
     }
   }.distinctUntilChanged()

@@ -13,6 +13,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 enum class PullRequestProblem { Offline, Denied, Unsupported, Malformed, Failed, Unconfirmed }
+enum class DraftStatus { Editing, CheckDiscussion, AlreadyPosted }
 enum class PullTab { Overview, Discussion, Files }
 enum class PullRequestSection { Detail, Activity, Threads, Files, Checks }
 
@@ -22,6 +23,7 @@ data class PullRequestView(
   val canWrite: Boolean = false,
   val writing: Boolean = false,
   val draft: PullWrite? = null,
+  val draftStatus: DraftStatus = DraftStatus.Editing,
   val body: String = "",
   val writeError: PullRequestProblem? = null,
   val sent: Int = 0,
@@ -35,7 +37,7 @@ data class PullRequestView(
   val needsRefresh get() = writeError == PullRequestProblem.Unconfirmed || writeError == PullRequestProblem.Failed ||
     writeError == PullRequestProblem.Malformed
   val access: ReviewAccess get() {
-    if (!canWrite || PullRequestSection.Detail in loading || PullRequestSection.Detail in problems) return ReviewAccess()
+    if (!canWrite || draftStatus == DraftStatus.CheckDiscussion || PullRequestSection.Detail in loading || PullRequestSection.Detail in problems) return ReviewAccess()
     val access = detail?.access ?: return ReviewAccess()
     return if (PullRequestSection.Activity in loading || PullRequestSection.Activity in problems)
       access.copy(reply = false, resolve = false) else access
@@ -139,6 +141,7 @@ class PullRequestsStore internal constructor(
   private val lists = mutableMapOf<EnvironmentId, Job>()
   private val sections = mutableMapOf<PullRequestSection, Job>()
   private var writing: Job? = null
+  private var submission: PullSubmission? = null
   private var opened = false
   private var closed = false
   private val observer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -312,6 +315,7 @@ class PullRequestsStore internal constructor(
     stopReads()
     writing?.cancel()
     writing = null
+    submission = null
     model.value = state.value.copy(selected = null)
   }
 
@@ -328,9 +332,25 @@ class PullRequestsStore internal constructor(
     return copy(detail = next, diff = null, loading = loading - PullRequestSection.Files, problems = problems - PullRequestSection.Files)
   }
 
+  private fun PullRequestView.withActivity(next: PullRequestActivity, refreshed: Boolean = false): PullRequestView {
+    val updated = copy(activity = next, writeError = if (refreshed) null else writeError)
+    val pending = submission ?: return updated
+    if (writing) return updated
+    val unchanged = draft == pending.action && body.trim() == pending.body.trim()
+    if (pending.posted(next, detail?.entry?.viewer)) {
+      submission = null
+      return updated.copy(
+        draft = if (unchanged) null else draft, body = if (unchanged) "" else body,
+        draftStatus = DraftStatus.AlreadyPosted, writeError = null, sent = sent + 1,
+      )
+    }
+    return if (refreshed && unchanged) updated.copy(tab = PullTab.Discussion, draftStatus = DraftStatus.CheckDiscussion)
+      else updated
+  }
+
   private fun loadDetail(ref: PullRequestRef) {
     read(PullRequestSection.Detail, { owner -> PullRequestCodec.detail(ref, client.request(owner, "pullRequests.detail", ref.payload())) }) { withDetail(it) }
-    read(PullRequestSection.Activity, { owner -> PullRequestCodec.activity(client.request(owner, "pullRequests.activity", ref.payload())) }) { copy(activity = it) }
+    read(PullRequestSection.Activity, { owner -> PullRequestCodec.activity(client.request(owner, "pullRequests.activity", ref.payload())) }) { withActivity(it) }
     read(PullRequestSection.Threads, { owner -> PullRequestCodec.linkedThreads(ref.environment, client.request(owner, "pullRequests.linkedThreads", ref.payload())) }) { copy(threads = it) }
   }
 
@@ -351,20 +371,29 @@ class PullRequestsStore internal constructor(
       val activity = PullRequestCodec.activity(client.request(owner, "pullRequests.activity", payload))
       detail to activity
     }) { (detail, activity) ->
-      copy(activity = activity, problems = problems - PullRequestSection.Activity, writeError = null).withDetail(detail)
+      copy(problems = problems - PullRequestSection.Activity).withDetail(detail).withActivity(activity, refreshed = true)
     }
+  }
+
+  fun resumeDraft() {
+    val view = state.value.selected ?: return
+    if (view.draftStatus != DraftStatus.CheckDiscussion) return
+    model.value = state.value.copy(selected = view.copy(draftStatus = DraftStatus.Editing))
   }
 
   fun compose(action: PullWrite?) {
     val view = state.value.selected ?: return
-    if (view.writing || action != null && !action.allowed(view)) return
+    if (view.writing || view.draftStatus == DraftStatus.CheckDiscussion || action != null && !action.allowed(view)) return
+    if (action == null) submission = null
     val body = if (view.draft is PullWrite.Review && action is PullWrite.Review) view.body else ""
-    model.value = state.value.copy(selected = view.copy(draft = action, body = body, writeError = view.writeError.takeIf { view.needsRefresh }))
+    model.value = state.value.copy(selected = view.copy(
+      draft = action, body = body, draftStatus = DraftStatus.Editing, writeError = view.writeError.takeIf { view.needsRefresh },
+    ))
   }
 
   fun edit(body: String) {
     val view = state.value.selected ?: return
-    if (!view.writing && view.draft != null && body.length <= 65536) {
+    if (!view.writing && view.draft != null && view.draftStatus != DraftStatus.CheckDiscussion && body.length <= 65536) {
       model.value = state.value.copy(selected = view.copy(body = body, writeError = view.writeError.takeIf { view.needsRefresh }))
     }
   }
@@ -374,13 +403,18 @@ class PullRequestsStore internal constructor(
     val host = hosts[ref.environment] ?: return
     if (!opened || view.ref != ref || view.writing || !host.online || !host.canWrite || !client.current(host.owner)) return
     if (view.needsRefresh || !action.validBody(body) || !action.allowed(view)) return
-    model.value = state.value.copy(selected = view.copy(writing = true, writeError = null))
+    if (view.draftStatus == DraftStatus.AlreadyPosted && view.draft == null && action !is PullWrite.Resolution) return
+    val page = state.value.sources.find { it.environment == ref.environment }?.page
+    val viewer = view.detail?.entry?.viewer ?: page?.entries?.find { it.ref == ref }?.viewer ?: page?.viewers?.get(ref.key.canonical.host)
+    submission = if (action is PullWrite.Resolution) null else PullSubmission(action, body, viewer, view.activity)
+    model.value = state.value.copy(selected = view.copy(writing = true, writeError = null, draftStatus = DraftStatus.Editing))
     writing = scope.launch {
       try {
         withContext(decode) { client.request(host.owner, action.method, action.payload(ref, body)) }
         ensureActive()
         if (!client.current(host.owner)) return@launch purge(ref.environment)
         val current = state.value.selected ?: return@launch
+        submission = null
         model.value = state.value.copy(selected = current.copy(writing = false, draft = null, body = "", sent = current.sent + 1))
         if (opened) {
           loadDetail(ref)

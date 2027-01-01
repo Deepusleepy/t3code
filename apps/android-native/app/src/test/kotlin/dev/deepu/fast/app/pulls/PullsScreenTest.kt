@@ -96,22 +96,56 @@ class PullsScreenTest {
     }, opened.map { Uri.decode(it) })
   }
 
-  @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  @Test fun unconfirmedCommentRequiresInlineRefreshAndKeepsTheDraft() {
+  private fun sendUnconfirmedComment() {
     rig.world.scopes += " source-control:write"
     details()
     rig.host.onCall("pullRequests.detail") {
-      success(entry.dropLast(1) + ""","body":"Search by repository","checks":[],
+      success(entry.dropLast(1) + ""","body":"Search by repository","viewer":"sam","checks":[],
         "capabilities":{"comment":true},"viewerPermissions":{"comment":true}}""")
     }
     rig.host.onCall("pullRequests.comment") { Reply.Die("Lost response") }
     show()
     open()
     click("Add comment")
-    val message = compose.onNodeWithContentDescription("Message")
-    message.performTextInput("Thanks")
+    compose.onNodeWithContentDescription("Message").performTextInput("Thanks")
     click("Post comment")
     rig.waitFor("Unconfirmed. Refresh before sending again.")
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun refreshClosesAnAlreadyPostedCommentWithoutOfferingToResend() {
+    sendUnconfirmedComment()
+    rig.host.onCall("pullRequests.activity") {
+      success("""{"comments":[{"id":"posted","author":{"login":"sam"},"body":"Thanks"}],
+        "commentCount":1,"commentsTruncated":false,"commits":[],"reviewThreads":[]}""")
+    }
+    compose.onNodeWithText("Refresh").performScrollTo().performClick()
+    rig.waitFor("Already posted")
+    compose.onNodeWithText("Post comment").assertDoesNotExist()
+    click("Discussion")
+    rig.waitFor("Thanks")
+    click("Add comment")
+    compose.onNodeWithContentDescription("Message").assertTextEquals("")
+    assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun refreshShowsDiscussionBeforeResumingAnUnconfirmedDraft() {
+    sendUnconfirmedComment()
+    compose.onNodeWithText("Refresh").performScrollTo().performClick()
+    rig.waitFor("Ready for review")
+    compose.onNodeWithText("Post comment").assertDoesNotExist()
+    compose.onNodeWithText("Add comment").assertDoesNotExist()
+    click("Resume draft")
+    compose.onNodeWithContentDescription("Message").assertTextContains("Thanks")
+    compose.onNodeWithText("Post comment").assertIsEnabled()
+    assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun unconfirmedCommentRequiresInlineRefreshAndKeepsTheDraft() {
+    sendUnconfirmedComment()
+    val message = compose.onNodeWithContentDescription("Message")
     message.performTextReplacement("Thanks again")
     compose.onNodeWithText("Post comment").assertIsNotEnabled()
     compose.onNodeWithText("Refresh").assertIsEnabled().performScrollTo().performClick()

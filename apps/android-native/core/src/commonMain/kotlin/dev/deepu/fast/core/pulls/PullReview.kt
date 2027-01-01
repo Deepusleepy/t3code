@@ -75,3 +75,30 @@ sealed class PullWrite(val method: String) {
     append('}')
   }
 }
+
+internal class PullSubmission(val action: PullWrite, val body: String, private val viewer: String?, previous: PullRequestActivity?) {
+  private fun candidates(activity: PullRequestActivity?) = when (action) {
+    is PullWrite.Reply -> activity?.thread(action.thread)?.comments
+    else -> activity?.comments
+  }.orEmpty()
+
+  private val existing = candidates(previous).mapTo(mutableSetOf()) { it.id }
+
+  fun posted(activity: PullRequestActivity, refreshedViewer: String?): Boolean {
+    val login = viewer ?: refreshedViewer ?: return false
+    val text = body.trim()
+    return candidates(activity).any { comment ->
+      comment.id !in existing && login.equals(comment.author?.login, true) && comment.body.trim() == text &&
+        when (action) {
+          PullWrite.Comment -> comment.kind == "issue-comment"
+          is PullWrite.Reply -> true
+          is PullWrite.Review -> comment.kind == "review" && comment.reviewState == when (action.verdict) {
+            Verdict.Approve -> "APPROVED"
+            Verdict.RequestChanges -> "CHANGES_REQUESTED"
+            Verdict.Comment -> "COMMENTED"
+          }
+          is PullWrite.Resolution -> false
+        }
+    }
+  }
+}

@@ -86,6 +86,7 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
         val issue = view.problems[PullRequestSection.Detail] ?: view.problems[PullRequestSection.Activity]
         WriteBanner(issue?.words() ?: "This review has changed. Check the latest details before posting.")
       }
+      if (view.draftStatus == DraftStatus.AlreadyPosted) WriteBanner("Already posted. Your edits are still here.")
       view.writeError?.let { WriteBanner(it.writeMessage()) }
       if (!allowed || view.needsRefresh) {
         SheetButton(if (refreshing) "Refreshing…" else "Refresh", refresh, ButtonTone.Secondary,

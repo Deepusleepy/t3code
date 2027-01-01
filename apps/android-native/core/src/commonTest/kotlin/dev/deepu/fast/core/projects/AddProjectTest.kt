@@ -78,7 +78,11 @@ class AddProjectTest {
       assertNotNull(AddProject.Folder(path).problem(posix))
       assertNotNull(AddProject.Clone("org/repo", path).problem(posix))
       assertNull(AddProject.Folder(path).problem(windows))
-      assertNull(AddProject.Folder(path).problem(computer))
+      assertNull(AddProject.Clone("org/repo", path).problem(windows))
+      assertNotNull(AddProject.Folder(path).problem(computer))
+      assertNotNull(AddProject.Clone("org/repo", path).problem(computer))
+      assertFalse(validHostPath(path))
+      assertFalse(validHostPath(path, computer.copy(homeDirectory = "unknown")))
     }
     assertNotNull(AddProject.Folder("/home/sam/work").problem(windows))
     assertNotNull(AddProject.Clone("org/repo", "/work").problem(windows))

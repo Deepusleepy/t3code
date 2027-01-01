@@ -48,7 +48,11 @@ internal fun PullsDetail(
   PillRow {
     PullTab.entries.forEach { option -> Pill(option.name, tab == option) { store.tab(option) } }
   }
-  if (view.draft != null) ReviewComposer(store, view, ::refresh)
+  if (view.draftStatus == DraftStatus.CheckDiscussion) {
+    WriteBanner("Check the discussion before sending again.")
+    FastButton("Resume draft", ButtonTone.Secondary, store::resumeDraft, Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter))
+  } else if (view.draft != null) ReviewComposer(store, view, ::refresh)
+  else if (view.draftStatus == DraftStatus.AlreadyPosted) WriteBanner("Already posted")
   else if (writeError != null) WriteBanner(writeError.writeMessage())
   else if (view.writing) SteppedShimmer("Saving…", Fast.type.footnote)
   when (tab) {

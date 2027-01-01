@@ -173,6 +173,79 @@ class PullRequestsStoreTest {
     assertEquals(2, client.writes.size)
   }
 
+  @Test fun refreshRecognizesTheSubmittedReviewWithoutDiscardingLaterEdits() = runTest {
+    for (verdict in Verdict.entries) {
+      val client = writable()
+      val host = client.hosts.value.single()
+      val store = store(client)
+      store.open()
+      store.select(target)
+      runCurrent()
+      val action = PullWrite.Review(verdict, "sha")
+      val body = if (verdict == Verdict.Approve) "" else "Please test"
+      store.compose(action)
+      store.edit(body)
+      client.holdWrite = true
+      store.write(target, action, body)
+      runCurrent()
+      client.hosts.value = listOf(host.copy(online = false))
+      runCurrent()
+      client.hosts.value = listOf(host)
+      runCurrent()
+      assertEquals(PullRequestProblem.Unconfirmed, store.state.value.selected?.writeError)
+      val state = when (verdict) {
+        Verdict.Approve -> "APPROVED"
+        Verdict.RequestChanges -> "CHANGES_REQUESTED"
+        Verdict.Comment -> "COMMENTED"
+      }
+      client.activity = { """{"comments":[{"id":"posted","kind":"review","reviewState":"$state","author":{"login":"Pat"},
+        "body":"$body"}],"commentCount":1,"commentsTruncated":false,"reviewThreads":[],"commits":[]}""" }
+      store.refreshDetail()
+      val edited = verdict == Verdict.Comment
+      if (edited) store.edit("More detail")
+      runCurrent()
+      val view = assertNotNull(store.state.value.selected)
+      assertEquals(DraftStatus.AlreadyPosted, view.draftStatus)
+      assertNull(view.writeError)
+      assertEquals(if (edited) action else null, view.draft)
+      assertEquals(if (edited) "More detail" else "", view.body)
+      if (!edited) store.write(target, action, body)
+      runCurrent()
+      assertEquals(1, client.writes.size)
+      store.close()
+    }
+  }
+
+  @Test fun refreshChecksOnlyNewRepliesInTheSelectedThreadByThisViewer() = runTest {
+    val client = writable()
+    val old = """{"id":"old","author":{"login":"pat"},"body":"Done"}"""
+    var replies = old
+    client.activity = { """{"comments":[],"commentCount":0,"commentsTruncated":false,"commits":[],"reviewThreads":[
+      {"id":"inline","comments":[$replies]},{"id":"other","comments":[{"id":"elsewhere","author":{"login":"pat"},"body":"Done"}]}]}""" }
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val action = PullWrite.Reply("inline")
+    store.compose(action)
+    store.edit("Done")
+    client.reject = true
+    store.write(target, action, "Done")
+    runCurrent()
+    replies = """$old,{"id":"new","author":{"login":"sam"},"body":"Done"}"""
+    store.refreshDetail()
+    runCurrent()
+    assertEquals(DraftStatus.CheckDiscussion, store.state.value.selected?.draftStatus)
+    store.write(target, action, "Done")
+    runCurrent()
+    assertEquals(1, client.writes.size)
+    replies += """,{"id":"mine","author":{"login":"pat"},"body":"Done"}"""
+    store.refreshDetail()
+    runCurrent()
+    assertEquals(DraftStatus.AlreadyPosted, store.state.value.selected?.draftStatus)
+    assertNull(store.state.value.selected?.draft)
+  }
+
   @Test fun failedCommentKeepsDraftAcrossVisitsAndCannotLeakToAReplacementHost() = runTest {
     val client = writable()
     client.reject = true
