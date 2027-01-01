@@ -21,7 +21,7 @@ class DiagnosticExportTest {
   @Test
   fun arbitraryDeviceAndServerFieldsNeverEnterTheReport() {
     for (secret in privateData) {
-      val report = DiagnosticExport.render(secret, 34, listOf(LinkStatus.Online to secret), emptyList(), emptyList(), null, null)
+      val report = DiagnosticExport.render(secret, 34, listOf(LinkStatus.Online to secret), emptyList(), emptyList(), null, null, "Terce Code")
       assertFalse(report, report.contains(secret))
       assertTrue(report, report.contains("model withheld"))
       assertTrue(report, report.contains("T3 Code unknown"))
@@ -32,9 +32,9 @@ class DiagnosticExportTest {
   fun keepsUsefulStructuredFieldsAndBoundsTheErrorHistory() {
     val report = DiagnosticExport.render(
       "Pixel 9 Pro", 35, listOf(LinkStatus.Online to "0.1.16", LinkStatus.Offline to null),
-      listOf(ActionFailure.NotSaved), List(9) { PairFailure.CodeRejected }, 26, 154,
+      listOf(ActionFailure.NotSaved), List(9) { PairFailure.CodeRejected }, 26, 154, "Terce Code",
     )
-    for (expected in listOf("Fast ", "debug", "API 35", "Pixel 9 Pro", "connected", "offline", "0.1.16", "ACTION_NOTSAVED", "26 ms", "154 ms")) {
+    for (expected in listOf("Terce Code ", "debug", "API 35", "Pixel 9 Pro", "connected", "offline", "0.1.16", "ACTION_NOTSAVED", "26 ms", "154 ms")) {
       assertTrue(report, expected in report)
     }
     assertEquals(5, Regex("PAIR_CODEREJECTED").findAll(report).count())
@@ -56,6 +56,27 @@ class DiagnosticExportTest {
     for (secret in privateData) assertFalse(trace, trace.contains(secret))
     file.delete()
     assertNull(file.read())
+  }
+
+  @Test
+  fun acknowledgingOneGenerationDoesNotHideAnIdenticalNewCrash() {
+    val target = folder.newFile()
+    target.writeText("Illegal state\n")
+    val crash = CrashFile(target)
+    crash.acknowledge(checkNotNull(crash.pending()))
+    assertNull(CrashFile(target).pending())
+    val error = IllegalStateException()
+    crash.save(error)
+    val first = checkNotNull(crash.pending())
+    crash.acknowledge(first)
+    assertNull(CrashFile(target).pending())
+    assertEquals(first.trace, crash.read())
+    crash.save(error)
+    val second = checkNotNull(CrashFile(target).pending())
+    assertEquals(first.trace, second.trace)
+    assertNotEquals(first.generation, second.generation)
+    crash.delete()
+    assertTrue(folder.root.listFiles()!!.isEmpty())
   }
 
   @Test

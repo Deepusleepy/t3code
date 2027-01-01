@@ -65,16 +65,13 @@ private val THUMB_CELL = 96.dp
 private val TRAY_CELL = 96.dp
 private const val MAX_FULL_EDGE = 4096
 
-/**
- * One image drawn from [path], cut to a square of [size]. [path] runs once per [key] when the picture is not already held. One
- * that could not be had shows a retry mark, and a tap on it tries again instead of calling [onTap]. When there was a file that
- * could not be decoded, the tap gives it to [onUnreadable] first, so only a tap replaces it and scrolling never does. A new
- * [key] in the same place is the same picture under a new name; another picture needs its own place.
- */
 @Composable
-fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier: Modifier = Modifier, onUnreadable: suspend () -> Unit = {}, path: suspend () -> String?) {
+fun ImageThumb(
+  key: String, size: Dp, label: String, onTap: () -> Unit, modifier: Modifier = Modifier,
+  onUnreadable: suspend () -> Unit = {}, maxHeight: Dp = size, path: suspend () -> String?,
+) {
   val pictures = LocalPictures.current
-  val edge = with(LocalDensity.current) { size.roundToPx().coerceIn(1, ImagePrep.THUMB_EDGE) }
+  val edge = with(LocalDensity.current) { maxHeight.roundToPx().coerceIn(1, ImagePrep.THUMB_EDGE) }
   var tries by remember(key) { mutableIntStateOf(0) }
   var failed by remember(key) { mutableStateOf(false) }
   var broken by remember(key) { mutableStateOf(false) }
@@ -82,6 +79,7 @@ fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier
     produceState(pictures?.cached(key), key, pictures, tries) {
       if (pictures == null) return@produceState
       value?.let { return@produceState pictures.rename(key, it) }
+      failed = false
       if (broken) onUnreadable()
       val file = path()
       value = file?.let { pictures.thumb(key, it, edge) }
@@ -89,11 +87,15 @@ fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier
       failed = value == null
     }
   val theme = Fast.theme
+  val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: 1f
+  val height = if (ratio < 1f) minOf(maxHeight, size / ratio) else size
+  val width = if (height > size) (height * ratio).coerceIn(minOf(size, 48.dp), size) else size
   Box(
-    modifier.size(size).clip(theme.radius.bubbleShape).background(theme.colors.subtle).tap { if (failed) tries++ else onTap() }.semantics { contentDescription = label },
+    modifier.size(width, height).clip(theme.radius.bubbleShape).background(theme.colors.subtle)
+      .tap { if (failed) tries++ else onTap() }.semantics { contentDescription = label },
     contentAlignment = Alignment.Center,
   ) {
-    bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
     if (failed) Icon(Glyphs.Refresh, theme.colors.foregroundMuted, theme.size.iconSmall)
     else if (bitmap == null && size >= THUMB_CELL) SteppedShimmer("Loading…", theme.type.caption)
   }
@@ -183,7 +185,7 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
       key(chip.place) {
         if (chip.isPicture) {
           val ref = chip.refIn(messageId)
-          ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = chip.place }, onUnreadable = { pictures.unreadable(host, ref) }) {
+          ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = chip.place }, maxHeight = 144.dp, onUnreadable = { pictures.unreadable(host, ref) }) {
             pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
           }
         } else AttachmentChip(messageId, chip)

@@ -385,6 +385,10 @@ class PullsScreenTest {
     rig.waitFor { rig.shows("No pull requests") || rig.shows("Laptop · forge.example unavailable") }
     compose.onNodeWithText("No pull requests").assertDoesNotExist()
     compose.onNodeWithText("Laptop · forge.example unavailable").assertExists()
+    rig.host.onCall(list) { page(entry) }
+    click("Retry")
+    rig.waitFor("Improve search results")
+    compose.onNodeWithText("Retry").assertDoesNotExist()
   }
 
   @Test fun unavailableProviderLeavesOtherRepositoriesAndPaginationUsable() {
