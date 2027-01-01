@@ -412,6 +412,15 @@ internal class ThreadActions(
       callOff(it, done, host.generation)
       return null
     }
+    return restore(done, host)
+  }
+
+  fun undoBulk(done: DoneAction): ActionId? {
+    val host = hostOf(done.ref.environmentId) ?: return null
+    return restore(done, host)
+  }
+
+  private fun restore(done: DoneAction, host: ActionHost): ActionId? {
     val after = done.after!!
     if (done.command is ThreadCommand.MarkSeen) {
       val current = listed(done.ref, host) ?: return null
@@ -420,7 +429,7 @@ internal class ThreadActions(
     val at = Timestamp(nowMs())
     val steps = stepsBack(done.before!!, after, at)
     if (steps.isEmpty()) return null
-    return start(done.ref, ThreadCommand.Undo(done.command), steps, Expects.of(after, done.seen!!, steps, at).copy(stamp = done.stamp), after, at, host, undoes = id)
+    return start(done.ref, ThreadCommand.Undo(done.command), steps, Expects.of(after, done.seen!!, steps, at).copy(stamp = done.stamp), after, at, host, undoes = done.id)
   }
 
   /** The row is back at once. When this device cannot write that down, the action would still go after a restart, so it stays under way and the Undo says that it failed. */
@@ -477,7 +486,7 @@ internal class ThreadActions(
       return
     }
     val row = listed(state.ref, host)
-    val expects = if (row == null) work.expects.copy(stamp = null) else Expects.of(row, Seen.of(row, askOf(state.ref, host)), work.steps, work.at)
+    val expects = if (work.expects.stamp != null || row == null) work.expects else Expects.of(row, Seen.of(row, askOf(state.ref, host)), work.steps, work.at)
     val fresh = work.copy(ids = work.ids.map { newId() }, expects = expects, undoes = null)
     val id = ActionId(newId())
     begin(state.copy(id = id, keptAs = id, phase = ActionPhase.Sending, commandId = fresh.ids.first(), work = fresh, begun = false), host, done = null)

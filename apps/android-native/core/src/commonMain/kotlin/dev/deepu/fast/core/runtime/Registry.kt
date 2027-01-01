@@ -5,6 +5,7 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionHost
 import dev.deepu.fast.core.actions.ActionId
+import dev.deepu.fast.core.actions.DoneAction
 import dev.deepu.fast.core.actions.ActionShelf
 import dev.deepu.fast.core.actions.ActionState
 import dev.deepu.fast.core.actions.ActionsModel
@@ -515,6 +516,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   override fun perform(ref: ThreadRef, command: ThreadCommand, choices: ThreadChoices?): ActionId? = threadActions.value.perform(ref, command, choices)
+
+  fun undoBulk(done: DoneAction): ActionId? = threadActions.value.undoBulk(done)
 
   override fun undo(id: ActionId): ActionId? = threadActions.value.undo(id)
 

@@ -2,7 +2,6 @@ package dev.deepu.fast.core.actions
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
@@ -56,9 +55,7 @@ class BulkThreadActions private constructor(
   suspend fun undo(result: BulkResult, progress: (BulkProgress) -> Unit = {}): BulkResult {
     require(result.canUndo)
     val targets = result.completed.filterValues { it != null }
-    val newest = core?.actions?.value?.done?.ref
-    val refs = if (newest != null && newest in targets) setOf(newest) + targets.keys else targets.keys
-    return execute(refs, result.command, null, targets, progress)
+    return execute(targets.keys, result.command, null, targets, progress)
   }
 
   private suspend fun execute(
@@ -158,16 +155,12 @@ private suspend fun T3Core.dispatchBulk(ref: ThreadRef, command: ThreadCommand, 
   } else shell(ref.environmentId)?.value?.state?.threads?.get(ref.threadId.value)
   val expected = done?.after ?: return null
   if (after == null || Placement.of(after) != Placement.of(expected) || after.lastVisitedAt != expected.lastVisitedAt) return null
-  return CoreUndo(this, ref, id, before, after)
+  return CoreUndo(this, done.copy(after = after, stamp = Stamp.of(after)))
 }
 
-private class CoreUndo(
-  private val core: T3Core,
-  private val ref: ThreadRef,
-  private val id: ActionId,
-  private val before: ThreadChoices,
-  private var after: ThreadSummary,
-) : BulkUndo {
+private class CoreUndo(private val core: T3Core, private val done: DoneAction) : BulkUndo {
+  private val ref = done.ref
+  private val after = checkNotNull(done.after)
   private var retry: FailedAction? = null
 
   fun checkArchive(handle: ArchivedHandle) {
@@ -177,53 +170,25 @@ private class CoreUndo(
 
   @OptIn(ExperimentalTime::class)
   override suspend fun undo() {
-    while (true) {
-      currentCoroutineContext().ensureActive()
-      val at = Timestamp(Clock.System.now().toEpochMilliseconds())
-      val steps = stepsBack(before.row, after, at)
-      if (steps.isEmpty()) return
-      check(core.shell(ref.environmentId)?.value?.confirmedSession != null)
-      val current = if (after.archivedAt.isPresent) null else checkNotNull(core.choices(ref))
-      if (current != null) {
-        val expects = Expects.of(after, before.seen, steps, at).copy(stamp = Stamp.of(after))
-        check(expects.standing(current.row, current.seen.childAsk, steps, false, at.epochMs) == Standing.Fits)
-        check(!before.seen.isBehind(current.seen) && after.lastVisitedAt == current.row.lastVisitedAt)
-      }
-      val failed = retry
-      val model = core.actions.value
-      val native = if (failed == null) model.done?.id == id else model.of(failed.id)?.command is ThreadCommand.Undo
-      val action = when {
-        failed != null -> core.retryBulk(failed)
-        native -> checkNotNull(core.undo(id))
-        else -> {
-          check(steps.none { it is Step.Place })
-          checkNotNull(core.perform(ref, steps.first().command(current), current))
-        }
-      }
-      try {
-        core.awaitBulk(action, current)
-      } catch (error: FailedAction) {
-        retry = error
-        throw error
-      }
-      retry = null
-      if (!native) core.dismissAction(action)
-      if (native || steps.size == 1) return
-      val next = checkNotNull(core.choices(ref)).row
-      check(Placement.of(next) == Placement.of(steps.first().on(after, at)))
-      after = next
+    currentCoroutineContext().ensureActive()
+    val at = Timestamp(Clock.System.now().toEpochMilliseconds())
+    val steps = stepsBack(checkNotNull(done.before), after, at)
+    if (steps.isEmpty()) return
+    check(core.shell(ref.environmentId)?.value?.confirmedSession != null)
+    val current = if (after.archivedAt.isPresent) null else checkNotNull(core.choices(ref))
+    if (current != null) {
+      val seen = checkNotNull(done.seen)
+      val expects = Expects.of(after, seen, steps, at).copy(stamp = done.stamp)
+      check(expects.standing(current.row, current.seen.childAsk, steps, false, at.epochMs) == Standing.Fits)
+      check(!seen.isBehind(current.seen) && after.lastVisitedAt == current.row.lastVisitedAt)
     }
-  }
-
-  private fun Step.command(current: ThreadChoices?) = when (this) {
-    is Step.Settle -> ThreadCommand.Settle
-    is Step.Unsettle -> ThreadCommand.Unsettle
-    is Step.Snooze -> ThreadCommand.Snooze(until.epochMs)
-    Step.Wake -> ThreadCommand.Wake
-    is Step.Pin -> ThreadCommand.Pin
-    Step.Unpin -> ThreadCommand.Unpin
-    Step.Unarchive -> ThreadCommand.Unarchive
-    is Step.Visit -> checkNotNull(current?.markSeen)
-    else -> error("Cannot restore this placement")
+    val action = retry?.let { core.retryBulk(it) } ?: checkNotNull((core.runtime as Registry).undoBulk(done))
+    try {
+      core.awaitBulk(action, current)
+      retry = null
+    } catch (error: FailedAction) {
+      retry = error
+      throw error
+    }
   }
 }
