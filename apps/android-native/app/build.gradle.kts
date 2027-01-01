@@ -169,6 +169,9 @@ val pruneReleaseBaselineProfile =
 
 androidComponents {
   onVariants(selector().withBuildType("release")) { variant ->
+    variant.packaging.dex.useLegacyPackaging.set(true)
+    variant.androidResources.noCompress.add("classes.dex")
+
     verifyReleaseHasNoPerfMarks.configure {
       mapping.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE))
     }
