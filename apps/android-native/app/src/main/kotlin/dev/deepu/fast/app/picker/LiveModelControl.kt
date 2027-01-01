@@ -3,20 +3,15 @@ package dev.deepu.fast.app.picker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.widget.Toast
-import androidx.compose.foundation.background
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.Pressable
-import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.engine.SessionIdentity
 import dev.deepu.fast.core.facts.HostFacts
@@ -41,6 +36,12 @@ class LiveModelControl(val core: T3Core, val handle: ThreadHandle, val resolveUn
   internal var composerStop by mutableStateOf<dev.deepu.fast.core.RunId?>(null)
   internal var swipe by mutableIntStateOf(0)
   internal var open by mutableStateOf(false)
+  internal var finishDictation: (() -> Unit)? = null
+
+  internal fun showPicker() {
+    finishDictation?.invoke()
+    open = true
+  }
   val switching = dev.deepu.fast.core.picker.switching(handle.ref)
   val blocked: Boolean get() = switchingNow(handle.ref)
 }
@@ -118,9 +119,8 @@ fun LiveModelControl(control: LiveModelControl, blocked: Boolean, running: Boole
       control.swipe = 0
     }
   }
-  val focus = LocalFocusManager.current
   Pressable(
-    { focus.clearFocus(); control.open = true },
+    control::showPicker,
     Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape),
     enabled = !blocked && step == 0,
     label = if (blocked) PickerWords.WAITING else modes.label(label),

@@ -41,7 +41,11 @@ internal fun ThreadChrome(
         Column(Modifier.onSizeChanged { headerHeight = it.height }, content = top)
         Box(Modifier.onSizeChanged { dock.intValue = it.height }, content = bottom)
         CompositionLocalProvider(LocalDockHeight provides dock) {
-          Box(Modifier.fillMaxSize()) { content(topInset, 8.dp) }
+          Box(Modifier.fillMaxSize()) {
+            content(topInset, 8.dp)
+            Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+              .background(colors.screen))
+          }
         }
         Box(Modifier.fillMaxSize()) { overlays(12.dp) }
         Spacer(Modifier.fillMaxSize().graphicsLayer { alpha = detailsProgress() }

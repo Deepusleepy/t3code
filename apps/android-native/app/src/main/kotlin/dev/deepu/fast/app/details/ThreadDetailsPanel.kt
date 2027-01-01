@@ -12,8 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,6 +76,7 @@ internal fun ThreadDetailsPanel(
   progress: () -> Float = { 1f },
   anchorBottom: Dp? = null,
   pull: Modifier = Modifier,
+  motion: DetailsMotion? = null,
   canStop: Boolean = false,
   sideChats: @Composable () -> Unit = {},
   quickActions: @Composable () -> Unit = {},
@@ -101,7 +102,7 @@ internal fun ThreadDetailsPanel(
     else -> details?.runningStep(active)
   }
   BackHandler(enabled = open, onBack = onDismiss)
-  DetailsFrame(progress, onDismiss, quickActions, anchorBottom, pull) {
+  DetailsFrame(progress, onDismiss, quickActions, anchorBottom, pull, motion) {
     DetailsLead(lead ?: DetailsWords.status(model, visible.row), header.project, header.forDisplay().branch,
       if (request == null) null else onDismiss)
     if (!header.family.takesMessages || header.workspace == ThreadWorkspace.WorktreeMissing) {
@@ -179,20 +180,22 @@ internal val BranchGlyph = Glyph("M5 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M15 5a2 2 0 
 @Composable
 internal fun DetailsFrame(
   progress: () -> Float, dismiss: () -> Unit, footer: @Composable () -> Unit,
-  anchorBottom: Dp? = null, pull: Modifier = Modifier, body: @Composable ColumnScope.() -> Unit,
+  anchorBottom: Dp? = null, pull: Modifier = Modifier, motion: DetailsMotion? = null, body: @Composable ColumnScope.() -> Unit,
 ) {
   val top = anchorBottom ?: (appBarTop() + 51.dp)
   Box(Modifier.fillMaxSize().modalBarrier(dismiss), contentAlignment = Alignment.TopCenter) {
     Column(Modifier.padding(top = top + 6.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
       .widthIn(max = G.titlePanelWidth).fillMaxWidth()
-      .drawWithContent { clipRect(bottom = size.height * progress()) { this@drawWithContent.drawContent() } }
+      .clipToBounds().onSizeChanged { motion?.measure(it.height) }
+      .graphicsLayer { translationY = -(1f - progress()) * size.height }
       .glassSurface(GlassStyle.TitlePanel, G.titlePanelRadius).clip(PanelShape(G.titlePanelRadius))
-      .modalBarrier().graphicsLayer { translationY = -8.dp.toPx() * (1f - progress()) }
+      .modalBarrier()
       .padding(horizontal = 9.dp).padding(bottom = 9.dp)) {
       Box(Modifier.fillMaxWidth().height(24.dp).then(pull), contentAlignment = Alignment.Center) {
         Spacer(Modifier.size(36.dp, 4.dp).background(Fast.colors.iconMuted, CircleShape))
       }
-      Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()), content = body)
+      val scroll = rememberScrollState()
+      Column(Modifier.weight(1f, false).then(motion?.body(scroll) ?: Modifier).verticalScroll(scroll), content = body)
       SectionRule()
       footer()
     }
