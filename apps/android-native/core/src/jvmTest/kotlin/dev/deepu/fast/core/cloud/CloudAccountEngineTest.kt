@@ -313,14 +313,15 @@ class CloudAccountEngineTest {
 
   @Test fun expiredDirectCredentialDoesNotSignOutConnect() = directRefusal("""{"credentialFailureReason":"session_expired"}""")
 
-  @Test fun revokedRefreshOnEstablishedDirectSessionFallsBackToConnect() =
+  @Test fun revokedHistoryRequestAutomaticallyFallsBackToLateConnect() =
     directRefusal("""{"credentialFailureReason":"session_revoked"}""", established = true)
 
   private fun directRefusal(body: String, established: Boolean = false) = runTest {
     val rig = CoreRig(this)
     var rejected = false
     rig.http = HttpTransport { request ->
-      if (request.url.endsWith("/oauth/token") && rig.host.connections.isNotEmpty()) {
+      val reject = if (established) request.url.contains("/history?cursor=cursor") else request.url.endsWith("/oauth/token")
+      if (reject && rig.host.connections.isNotEmpty()) {
         rejected = true
         HttpResponse(401, body)
       } else rig.host.execute(request)
@@ -328,21 +329,22 @@ class CloudAccountEngineTest {
     val core = rig.start()
     val id = rig.pair()
     rig.pass()
+    val direct = rig.host.connections.single { it.open }
+    assertTrue(direct.url.startsWith("ws://"))
     val f = Fixture()
     core.attachConnect(f.engine, f.approved(id))
     val routes = assertIs<HostRoutes>(core.host(id))
     if (established) {
-      routes.reconnect()
-      rig.pass()
-      assertTrue(rig.host.connections.single { it.open }.url.startsWith("ws://"))
-    }
-    rig.wallAheadMs += 3_600_000
-    if (established) {
+      assertTrue(direct.open)
       val failure = assertFailsWith<FillFailed> { routes.history(ThreadId("thread"), "cursor", OptInSet.None) }
       assertEquals(ConnectFailureKind.RouteRefused, assertIs<ConnectFailure>(failure.cause).kind)
+    } else {
+      rig.wallAheadMs += 3_600_000
+      core.network(NetworkEvent.Available)
     }
-    core.network(NetworkEvent.Available)
     rig.pass()
+    assertFalse(direct.open)
+    assertFalse(routes.unauthorized.isCompleted)
     assertTrue(rejected)
     val tunnel = rig.host.connections.single { it.open }
     assertTrue(tunnel.url.startsWith("wss://mac.example/"))

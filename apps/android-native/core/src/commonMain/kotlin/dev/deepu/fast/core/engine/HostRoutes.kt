@@ -11,6 +11,8 @@ import dev.deepu.fast.core.cloud.ConnectRoute
 import dev.deepu.fast.core.cloud.ConnectTunnel
 import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.cloud.reachableFromDevice
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.persist.connectOnly
@@ -103,6 +105,7 @@ internal class HostRoutes(
   private class Refusal(val times: Int, val untilMs: Long)
 
   private val refusals = MutableStateFlow(emptyMap<String, Refusal>())
+  private val failover = AtomicBoolean(false)
   private val dialing = AtomicReference<Attempt?>(null)
   private val held = AtomicReference<Won?>(null)
 
@@ -192,25 +195,25 @@ internal class HostRoutes(
     }
   }
 
-  fun activeHttp(session: SessionPort): Pair<Origin, dev.deepu.fast.core.net.HttpTransport>? {
+  fun activeHttp(session: SessionPort): Pair<Origin, HttpTransport>? {
     val winner = held.load()?.takeIf { it.session === session } ?: return null
-    return winner.origin to dev.deepu.fast.core.net.HttpTransport { request ->
+    return winner.origin to HttpTransport { request ->
       check(held.load() === winner && !session.ended.isCompleted)
       require(request.url.startsWith(winner.origin.value + "/"))
-      winner.verified.execute(request).also { check(held.load() === winner && !session.ended.isCompleted) }
+      winner.execute(request).also { check(held.load() === winner && !session.ended.isCompleted) }
     }
   }
 
   suspend fun diff(request: PullRequestDiffRequest): String {
     val winner = checkNotNull(held.load())
-    val response = winner.verified.execute(request.post(winner.origin).copy(maxResponseBytes = MAX_REPLY.toLong()))
+    val response = winner.execute(request.post(winner.origin).copy(maxResponseBytes = MAX_REPLY.toLong()))
     check(response.code == 200 && held.load() === winner && !winner.session.ended.isCompleted)
     return response.body
   }
 
   override suspend fun history(thread: ThreadId, cursor: String, optIns: OptInSet): String {
     val won = held.load() ?: throw FillFailed("No route")
-    return HttpFillPort(won.verified, won.origin).history(thread, cursor, optIns)
+    return HttpFillPort(won, won.origin).history(thread, cursor, optIns)
   }
 
   override suspend fun connect(ackWindow: Int, opened: (ask: (StreamAsk) -> Unit) -> Unit, claim: () -> Boolean): SessionPort {
@@ -238,7 +241,8 @@ internal class HostRoutes(
       val first = preferred
       val path = tunnel
       val saved = state.value.routes
-      if (connectOnly || saved.isEmpty()) {
+      val useTunnel = failover.exchange(false) && path != null
+      if (connectOnly || saved.isEmpty() || useTunnel) {
         if (path == null) throw ConnectFailure(ConnectFailureKind.Unreachable)
         dialTunnel(attempt, path, ackWindow, opened)
       } else if (saved.size == 1 && path == null) {
@@ -271,7 +275,17 @@ internal class HostRoutes(
     }
   }
 
-  private class Won(val attempt: Attempt, val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort, val tunnel: ConnectTunnel? = null)
+  private inner class Won(val attempt: Attempt, val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort, val tunnel: ConnectTunnel? = null) : HttpTransport {
+    override suspend fun execute(request: HttpRequest) =
+      try {
+        verified.execute(request)
+      } catch (failure: ConnectFailure) {
+        if (failure.kind == ConnectFailureKind.RouteRefused && tunnel == null && held.load() === this && failover.compareAndSet(false, true)) {
+          reconnect()
+        }
+        throw failure
+      }
+  }
 
   private fun valid(won: Won) = if (won.tunnel == null) isSaved(won.origin) else tunnel === won.tunnel
 
@@ -353,7 +367,7 @@ internal class HostRoutes(
     val failed =
       try {
         val won = untilOpen { isOpen ->
-          val verified = auth.route(origin, alternatives, hasTunnel = { alternatives && tunnel != null }) {
+          val verified = auth.route(origin, alternatives, hasTunnel = { tunnel != null }) {
             val winner = attempt.winner.load()
             isCurrent(attempt) && (winner == null || winner.origin == origin) && isSaved(origin)
           }
