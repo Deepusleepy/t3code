@@ -55,7 +55,7 @@ internal fun ChatsHeader(
           if (!inbox) {
             var menu by remember(shown) { mutableStateOf(false) }
             Box {
-              Control(Glyphs.Dots, "Groups and actions") { menu = true }
+              Control(Glyphs.Groups, "Groups and actions") { menu = true }
               FastMenu(menu, { menu = false }) {
                 FastMenuItem("Group by project", prefs.options.foldersMode, prefs.loaded) { prefs.folders(!prefs.options.foldersMode); menu = false }
                 FastMenuItem("Archived threads") { menu = false; archive() }
@@ -78,7 +78,7 @@ internal fun ChatsHeader(
 private fun Control(glyph: Glyph, label: String, click: () -> Unit) {
   Pressable(click, Modifier.size(48.dp), label = label) {
     Box(Modifier.size(44.dp).floatingControl(), contentAlignment = Alignment.Center) {
-      Icon(glyph, Fast.colors.foreground, 21.dp)
+      Icon(glyph, Fast.colors.foreground, if (glyph == Glyphs.Groups) 16.dp else 21.dp)
     }
   }
 }

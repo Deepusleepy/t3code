@@ -1,6 +1,7 @@
 package dev.deepu.fast.app.thread
 
 import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.PanelShape
 import dev.deepu.fast.app.glass.glassSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,7 +49,7 @@ internal fun ColumnScope.PinnedRequest(
     is QuestionCard -> if (card.prompts.all { it.requirement == Requirement.Optional }) "Optional question" else "Question"
     is WaitingCard -> "Waiting for details"
   }
-  Column(Modifier.weight(1f, fill = false).fillMaxWidth().glassSurface(GlassStyle.Panel, 24.dp).clip(RoundedCornerShape(24.dp)).padding(horizontal = 10.dp)) {
+  Column(Modifier.weight(1f, fill = false).fillMaxWidth().glassSurface(GlassStyle.Panel, 24.dp).clip(PanelShape(24.dp)).padding(horizontal = 10.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
       Txt(title, Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.weight(1f).padding(start = 4.dp), maxLines = 1)
       if (requests.size > 1) {

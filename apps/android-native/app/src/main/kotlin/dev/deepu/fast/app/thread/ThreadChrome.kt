@@ -6,7 +6,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.Dp
-import dev.deepu.fast.app.glass.Backdrop
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.rememberGlassBackdrop
 import dev.deepu.fast.app.theme.Fast
@@ -32,7 +31,7 @@ internal fun ThreadChrome(
         val dock = subcompose("dock", dockContent).single().measure(dockSpace)
         val feed = subcompose("feed") {
           Box(Modifier.fillMaxSize()) {
-            Backdrop(backdrop) { content(header.height.toDp(), dock.height.toDp()) }
+            content(header.height.toDp(), dock.height.toDp())
             overlays(dock.height.toDp())
           }
         }.single().measure(constraints)

@@ -3,8 +3,6 @@ package dev.deepu.fast.app.debug
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -14,19 +12,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastMotion
+import dev.deepu.fast.app.design.EffortSlider
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.glass.GlassStyle
-import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.glass.PanelShape
 import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.theme.Fast
@@ -146,7 +140,6 @@ private fun Mode(name: String, fast: Boolean, modifier: Modifier) {
 @Composable
 private fun Effort() {
   val colors = Fast.colors
-  val glass = LocalGlass.current.tier.capturesBackdrop
   val names = listOf("Low", "Medium", "High", "Max")
   var step by remember { mutableIntStateOf(2) }
   Column(Modifier.padding(horizontal = 10.dp, vertical = 9.dp), Arrangement.spacedBy(5.dp)) {
@@ -154,40 +147,10 @@ private fun Effort() {
       Txt("Effort", Fast.type.body, colors.foreground, Modifier.weight(1f))
       Txt(names[step], Fast.type.body, colors.glassMuted)
     }
-    Canvas(
-      Modifier.fillMaxWidth().height(32.dp).semantics {
-        contentDescription = "Effort"
-        progressBarRangeInfo = ProgressBarRangeInfo(step.toFloat(), 0f..3f, 2)
-        setProgress { step = it.roundToInt().coerceIn(0, 3); true }
-      }.pointerInput(Unit) {
-        awaitEachGesture {
-          var change = awaitFirstDown()
-          val inset = 16.dp.toPx()
-          while (change.pressed) {
-            step = (3f * (change.position.x - inset) / (size.width - inset * 2).coerceAtLeast(1f)).roundToInt().coerceIn(0, 3)
-            change.consume()
-            change = awaitPointerEvent().changes.first()
-          }
-        }
-      },
-    ) {
-      val half = 16.dp.toPx()
-      val interval = (size.width - 2 * half) / 3
-      val thumb = Offset(half + interval * step, center.y)
-      val start = Offset(half, center.y)
-      drawLine(colors.foreground.copy(alpha = 0.22f), start, Offset(size.width - half, center.y), 5.dp.toPx())
-      drawLine(colors.foreground, start, thumb, 5.dp.toPx())
-      repeat(4) { drawCircle(colors.glassMuted, 3.dp.toPx(), Offset(half + interval * it, center.y)) }
-      val origin = thumb - Offset(half, 12.dp.toPx())
-      val bounds = Size(2 * half, 24.dp.toPx())
-      val radius = CornerRadius(bounds.height / 2)
-      drawRoundRect(Color(0x33000000), origin + Offset(0f, 2.dp.toPx()), bounds, radius)
-      if (glass) {
-        val gradient = if (colors.isDark) listOf(Color(0x67FFFFFF), Color(0x24FFFFFF), Color(0x34FFFFFF))
-          else listOf(Color(0xCFFFFFFF), Color(0x8AFFFFFF), Color(0xA6FFFFFF))
-        drawRoundRect(Brush.verticalGradient(gradient), origin, bounds, radius)
-        drawRoundRect(Color(0xB3FFFFFF), origin, bounds, radius, style = Stroke(1.dp.toPx()))
-      } else drawRoundRect(Color.White, origin, bounds, radius)
-    }
+    EffortSlider(step, names.lastIndex, { step = it }, Modifier.fillMaxWidth().height(32.dp).semantics {
+      contentDescription = "Effort"
+      progressBarRangeInfo = ProgressBarRangeInfo(step.toFloat(), 0f..names.lastIndex.toFloat(), names.size - 2)
+      setProgress { step = it.roundToInt().coerceIn(0, names.lastIndex); true }
+    })
   }
 }

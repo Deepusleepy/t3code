@@ -300,7 +300,8 @@ internal fun HomeScreen(
   CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalChatStyles provides styles, LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
       Box(Modifier.fillMaxSize().background(theme.colors.screen).then(if (searching) Modifier.imePadding() else Modifier)) {
-        Backdrop(backdrop, capture = shown) {
+        val mask = if (secondary || searching || showingPull) Modifier else Modifier.scrollEdgeMask(top, bottom, nav + 8.dp)
+        Backdrop(backdrop, modifier = mask, capture = shown) {
           if (!prefs.loaded) {
             Spacer(Modifier.fillMaxSize())
           } else if (secondary) {
@@ -341,7 +342,7 @@ internal fun HomeScreen(
           } else {
             LazyColumn(
               state = listState,
-              modifier = Modifier.fillMaxSize().scrollEdgeMask(top - 12.dp, top + 6.dp),
+              modifier = Modifier.fillMaxSize(),
               contentPadding = PaddingValues(top = top, bottom = bottom),
             ) {
               item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(theme.space.listTop)) }
@@ -412,8 +413,8 @@ internal fun HomeScreen(
               }
             }
           }
-          if (!secondary) HeaderGuard(theme.colors.screen, status + 60.dp, thread = false)
         }
+        if (!secondary) HeaderGuard(theme.colors.screen, top, thread = false)
         if (!secondary) ChatsHeader(
           inbox, linkSubtitle(enabled), search, shown, prefs, onOpenArchived, onPair, { palette = true },
           Modifier.align(Alignment.TopCenter).onSizeChanged { headerHeight = it.height },

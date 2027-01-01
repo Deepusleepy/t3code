@@ -4,7 +4,11 @@ import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.prompt.PromptSuggestionSource
+import dev.deepu.fast.app.glass.Backdrop
+import dev.deepu.fast.app.glass.LocalGlass
+import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.PanelShape
 import dev.deepu.fast.app.glass.HeaderGuard
 import dev.deepu.fast.app.glass.scrollEdgeMask
 import dev.deepu.fast.app.glass.glassSurface
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -317,13 +322,17 @@ fun ThreadScreen(
           }
         },
         content = { top, bottom ->
-          if (model.rows.isEmpty()) ThreadEmpty(model.status, model.header.isLoaded, Modifier.align(Alignment.Center).padding(top = top, bottom = bottom))
-          val visible = location?.frozen ?: model
-          Transcript(
-            visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize().scrollEdgeMask(top - 12.dp, top + 6.dp),
-            core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
-            topInset = top, bottomInset = bottom,
-          )
+          val insets = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues()
+          val edge = Modifier.scrollEdgeMask(top, bottom + 6.dp, insets.calculateBottomPadding() + theme.space.composerBandBottom)
+          Backdrop(LocalGlassBackdrop.current, modifier = edge) {
+            if (model.rows.isEmpty()) ThreadEmpty(model.status, model.header.isLoaded, Modifier.align(Alignment.Center).padding(top = top, bottom = bottom))
+            val visible = location?.frozen ?: model
+            Transcript(
+              visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
+              core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
+              topInset = top, bottomInset = bottom,
+            )
+          }
           HeaderGuard(theme.colors.screen, top, thread = true, expanded = details)
           if (location != null) LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
         },
@@ -584,6 +593,7 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
         }
         if (!subtitle.isNullOrBlank()) {
           val color = when {
+            !theme.colors.isDark && LocalGlass.current.tier.capturesBackdrop && statusLabel == null -> theme.colors.glassMuted
             statusLabel == null || status == ThreadStatus.Offline || status == ThreadStatus.Paused -> theme.colors.foregroundMuted
             status in CATCHING_UP -> theme.colors.primaryText
             else -> theme.colors.dangerForeground
@@ -697,7 +707,7 @@ private fun BottomPanels(
       val listsMax = if (hasCard && !split) maxPanel * theme.size.panelListsMaxShare else maxPanel
       val lists: @Composable () -> Unit = {
         if (hasLists) {
-          Column(Modifier.heightIn(max = listsMax).glassSurface(GlassStyle.Panel, 24.dp).clip(RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
+          Column(Modifier.heightIn(max = listsMax).glassSurface(GlassStyle.Panel, 24.dp).clip(PanelShape(24.dp)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
             if (asking.isNotEmpty()) AskingChildren(asking, sharedMax, warm, onOpenThread)
             if (queued) {
               QueueView(
@@ -759,7 +769,7 @@ private fun BottomPanels(
           }
         } else if (inline != null) {
           key(inline.card.key) {
-            Column(Modifier.weight(1f, false).glassSurface(GlassStyle.Panel, 24.dp).clip(RoundedCornerShape(24.dp)).padding(10.dp)) {
+            Column(Modifier.weight(1f, false).glassSurface(GlassStyle.Panel, 24.dp).clip(PanelShape(24.dp)).padding(10.dp)) {
               Txt(Words.approvalFrom(inline.child), Fast.type.labelMedium, Fast.colors.foregroundMuted)
               ApprovalBody(inline.card, inline.status, false, inline.requests::respond, inline.requests::retry, inline.requests::discard)
             }

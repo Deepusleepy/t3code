@@ -37,12 +37,28 @@ private val titles = listOf(
 )
 
 @Composable
-internal fun PreviewFeed(chats: Boolean, scroll: LazyListState, top: Dp, bottom: Dp, modifier: Modifier) {
+internal fun PreviewFeed(chats: Boolean, scroll: LazyListState, top: Dp, bottom: Dp, modifier: Modifier, stress: Boolean) {
   LazyColumn(
     modifier, scroll, contentPadding = PaddingValues(top = top, bottom = bottom),
-    verticalArrangement = Arrangement.spacedBy(if (chats) 8.dp else 16.dp),
+    verticalArrangement = Arrangement.spacedBy(if (chats || stress) 8.dp else 16.dp),
   ) {
-    if (chats) {
+    if (stress) {
+      items(60) { index ->
+        val palette = when (index % 3) {
+          0 -> listOf(Color(0xFF182151), Color(0xFF683BB4))
+          1 -> listOf(Color(0xFF086167), Color(0xFF143977))
+          else -> listOf(Color(0xFF9D2C54), Color(0xFF4A227C))
+        }
+        Column(
+          Modifier.padding(horizontal = 10.dp).fillMaxWidth()
+            .background(Brush.horizontalGradient(palette), RoundedCornerShape(16.dp)).padding(12.dp),
+        ) {
+          Txt(titles[index % titles.size], Fast.type.chatRow, Color.White, maxLines = 1)
+          Txt("Sky · Violet 64%   Ridge · Indigo 82%   Glow · Coral 48%", Fast.type.meta, Color.White, maxLines = 1)
+          Txt("Layer ${index + 1}   #7762F4   #FF879E   #FFCF77   100%", Fast.type.code, Color.White, maxLines = 1)
+        }
+      }
+    } else if (chats) {
       items(12) { group ->
         Column(Modifier.padding(horizontal = G.rootInset)) {
           val name = listOf("Pinned", "Needs you", "Working", "Recent", "Yesterday").getOrElse(group) { "December ${31 - group}" }

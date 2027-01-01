@@ -17,7 +17,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.deepu.fast.app.dock.tabContent
-import dev.deepu.fast.app.glass.scrollEdgeMask
 import dev.deepu.fast.app.home.SectionHeading
 import dev.deepu.fast.app.home.groupRow
 import dev.deepu.fast.app.pulls.StartAgent
@@ -165,7 +164,10 @@ internal fun InboxScreen(
     stale > 0 -> "Some computers are offline · Activity may be incomplete"
     else -> null
   }
-  LazyColumn(Modifier.fillMaxSize().imePadding().scrollEdgeMask(top - 12.dp, top + 6.dp), state = state, contentPadding = PaddingValues(top = top, bottom = bottom)) {
+  LazyColumn(
+    Modifier.fillMaxSize().imePadding(),
+    state = state, contentPadding = PaddingValues(top = top, bottom = bottom),
+  ) {
     if (notice != null) item("notice", "notice") { Txt(notice, Fast.type.label, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp)) }
     if (items.waiting.isEmpty() && items.failed.isEmpty() && items.asked.isEmpty() && items.finished.isEmpty() && entries.isEmpty()) item("empty", "empty") {
       if (notice == null) EmptyState("Nothing waiting on you", "Approvals, questions and new results show up here.", Modifier.fillMaxWidth())

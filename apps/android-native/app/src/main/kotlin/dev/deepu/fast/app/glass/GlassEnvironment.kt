@@ -1,9 +1,13 @@
 package dev.deepu.fast.app.glass
 
 import android.app.UiModeManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,9 +34,12 @@ fun resolveGlassTier(
   sdk: Int,
   highContrast: Boolean = false,
   reducedTransparency: Boolean = false,
+  powerSave: Boolean = false,
+  thermalStatus: Int = PowerManager.THERMAL_STATUS_NONE,
 ): GlassTier = when {
   !enabled -> GlassTier.Off
-  sdk < 31 || highContrast || reducedTransparency -> GlassTier.Tier1Frosted
+  sdk < 31 || highContrast || reducedTransparency || powerSave ||
+    thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE -> GlassTier.Tier1Frosted
   sdk < 33 -> GlassTier.Tier2Blurred
   else -> GlassTier.Tier3Refractive
 }
@@ -58,12 +65,12 @@ fun rememberGlassEnvironment(enabled: Boolean, reducedTransparency: Boolean = fa
   val environment = remember(context) { GlassEnvironment(resolveGlassTier(true, Build.VERSION.SDK_INT)) }
   LaunchedEffect(environment) {
     (context.applicationContext as? FastApp)?.firstFrame?.await()
-    withContext(Dispatchers.IO) { context.observeAccessibility(environment) }
+    withContext(Dispatchers.IO) { context.observeGlassConditions(environment) }
   }
   return environment
 }
 
-private suspend fun Context.observeAccessibility(environment: GlassEnvironment) {
+private suspend fun Context.observeGlassConditions(environment: GlassEnvironment) {
   val changes = Channel<Unit>(Channel.CONFLATED)
   val observer = object : ContentObserver(null) {
     override fun onChange(selfChange: Boolean) {
@@ -72,9 +79,23 @@ private suspend fun Context.observeAccessibility(environment: GlassEnvironment) 
   }
   val contrastKey = "high_text_contrast_enabled"
   val transparencyKey = "accessibility_reduce_transparency"
+  val power = getSystemService(PowerManager::class.java)
   val mode = getSystemService(UiModeManager::class.java)
   val cleanup = mutableListOf<() -> Unit>()
   try {
+    if (power != null) {
+      val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+          changes.trySend(Unit)
+        }
+      }
+      registerReceiver(receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+      cleanup.add { unregisterReceiver(receiver) }
+      val listener = PowerManager.OnThermalStatusChangedListener { changes.trySend(Unit) }
+      runCatching { power.addThermalStatusListener(mainExecutor, listener) }.onSuccess {
+        cleanup.add { power.removeThermalStatusListener(listener) }
+      }
+    }
     contentResolver.registerContentObserver(Settings.Secure.getUriFor(contrastKey), false, observer)
     cleanup.add { contentResolver.unregisterContentObserver(observer) }
     contentResolver.registerContentObserver(Settings.System.getUriFor(transparencyKey), false, observer)
@@ -88,7 +109,11 @@ private suspend fun Context.observeAccessibility(environment: GlassEnvironment) 
       val highContrast = (Build.VERSION.SDK_INT >= 34 && mode != null && mode.contrast >= 0.5f) ||
         Settings.Secure.getInt(contentResolver, contrastKey, 0) == 1
       val reduced = Settings.System.getInt(contentResolver, transparencyKey, 0) == 1
-      environment.tier = resolveGlassTier(true, Build.VERSION.SDK_INT, highContrast, reduced)
+      environment.tier = resolveGlassTier(
+        true, Build.VERSION.SDK_INT, highContrast, reduced,
+        powerSave = power?.isPowerSaveMode == true,
+        thermalStatus = runCatching { power?.currentThermalStatus }.getOrNull() ?: PowerManager.THERMAL_STATUS_NONE,
+      )
     }
   } catch (_: SecurityException) {
     return

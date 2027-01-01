@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -42,20 +43,21 @@ fun GlassBackdropHost(
   backdrop: @Composable BoxScope.() -> Unit,
   chrome: (@Composable BoxScope.() -> Unit)? = null,
 ) {
-  GlassBackdropHost(rememberGlassEnvironment(enabled), modifier, backdrop, chrome)
+  GlassBackdropHost(rememberGlassEnvironment(enabled), modifier, backdrop = backdrop, chrome = chrome)
 }
 
 @Composable
 internal fun GlassBackdropHost(
   environment: GlassEnvironment,
   modifier: Modifier = Modifier,
+  backdropModifier: @Composable () -> Modifier = { Modifier },
   backdrop: @Composable BoxScope.() -> Unit,
   chrome: (@Composable BoxScope.() -> Unit)? = null,
 ) {
   val source = rememberGlassBackdrop(environment)
   CompositionLocalProvider(LocalGlass provides environment, LocalGlassBackdrop provides source) {
     FastSheetHost(modifier) { sheetVisible ->
-      Backdrop(source, capture = sheetVisible || chrome != null, content = backdrop)
+      Backdrop(source, modifier = backdropModifier(), capture = sheetVisible || chrome != null, content = backdrop)
       if (chrome != null) Box(Modifier.fillMaxSize(), content = chrome)
     }
   }
@@ -69,13 +71,18 @@ internal fun rememberGlassBackdrop(environment: GlassEnvironment = LocalGlass.cu
 }
 
 @Composable
-internal fun Backdrop(source: GlassBackdrop?, capture: Boolean = true, content: @Composable BoxScope.() -> Unit) {
-  val background = Fast.colors.screen
+internal fun Backdrop(
+  source: GlassBackdrop?,
+  modifier: Modifier = Modifier,
+  capture: Boolean = true,
+  background: Color = Fast.colors.screen,
+  content: @Composable BoxScope.() -> Unit,
+) {
   val layer = if (source != null && capture && LocalGlass.current.tier.capturesBackdrop) rememberGraphicsLayer() else null
   if (source != null) SideEffect { source.layer = layer }
-  val modifier = Modifier.fillMaxSize()
+  val bounds = modifier.fillMaxSize()
   Box(
-    if (layer == null || source == null) modifier else modifier
+    if (layer == null || source == null) bounds else bounds
       .onGloballyPositioned { source.origin = it.positionInRoot() }
       .drawWithContent {
         if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || layer.isReleased || size.minDimension < 2f) {
@@ -84,7 +91,7 @@ internal fun Backdrop(source: GlassBackdrop?, capture: Boolean = true, content: 
           source.recording = true
           try {
             layer.record {
-              drawRect(background)
+              if (background.alpha > 0f) drawRect(background)
               this@drawWithContent.drawContent()
             }
           } finally {

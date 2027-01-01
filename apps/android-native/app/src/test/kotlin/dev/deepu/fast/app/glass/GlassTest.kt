@@ -33,6 +33,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.layout
@@ -57,6 +58,8 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.theme.LightTheme
+import dev.deepu.fast.app.theme.ProviderIcons
 import dev.deepu.fast.app.ui.FastSheet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -87,31 +90,37 @@ class GlassTest {
   }
 
   @Test
-  fun fullResolutionRimAndTintOverNeutralBackdrops() {
+  fun fullResolutionRimAndReadableGlassInterior() {
     val image = Bitmap.createBitmap(176, 88, Bitmap.Config.ARGB_8888)
     val shader = RuntimeShader(GlassShader.replace("backdrop.eval(safe)", "sample(backdrop, safe)"))
     shader.setFloatUniform("resolution", floatArrayOf(176f, 88f))
     shader.setFloatUniform("cornerRadius", floatArrayOf(44f))
-    shader.setFloatUniform("padding", floatArrayOf(0f))
+    shader.setFloatUniform("thumb", floatArrayOf(0f))
     shader.setFloatUniform("dp", floatArrayOf(2f))
     shader.setFloatUniform("sheet", floatArrayOf(0f))
     shader.setFloatUniform("stretch", floatArrayOf(0f))
     val paint = Paint().apply { this.shader = shader }
+    val source = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    val clamp = android.graphics.Shader.TileMode.CLAMP
+    val canvas = object : Canvas(image) {
+      override fun isHardwareAccelerated() = true
+    }
+    fun render(color: Int) {
+      source.eraseColor(color)
+      shader.setInputShader("backdrop", android.graphics.BitmapShader(source, clamp, clamp))
+      canvas.drawPaint(paint)
+    }
     for (dark in listOf(true, false)) {
       shader.setFloatUniform("dark", floatArrayOf(if (dark) 1f else 0f))
       for (panel in listOf(true, false)) {
         shader.setFloatUniform("panel", floatArrayOf(if (panel) 1f else 0f))
         for (gray in listOf(0, 64, 255)) {
-          val source = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-          source.eraseColor(android.graphics.Color.rgb(gray, gray, gray))
-          val clamp = android.graphics.Shader.TileMode.CLAMP
-          shader.setInputShader("backdrop", android.graphics.BitmapShader(source, clamp, clamp))
-          object : Canvas(image) {
-            override fun isHardwareAccelerated() = true
-          }.drawPaint(paint)
+          render(android.graphics.Color.rgb(gray, gray, gray))
           fun red(x: Int, y: Int) = android.graphics.Color.red(image.getPixel(x, y))
           val expected = ((0.6f * gray + 0.126f * 255) * (if (dark) 1f else 1.32f)).coerceAtMost(255f)
-          assertEquals(expected * 0.85f + 0.15f * (if (dark) 37 else 255), red(88, 44).toFloat(), 1.1f)
+          val tinted = expected * 0.85f + 0.15f * (if (dark) 37 else 255)
+          val interior = if (panel || dark) tinted else maxOf(tinted, 0.86f * 255)
+          assertEquals(interior, red(88, 44).toFloat(), 1.1f)
           if (gray == 0) {
             assertTrue(red(88, 0) > red(88, 4) + 30)
             assertTrue(red(88, 0) > red(0, 44) + 30)
@@ -119,6 +128,15 @@ class GlassTest {
           }
         }
       }
+    }
+    shader.setFloatUniform("dark", floatArrayOf(0f))
+    shader.setFloatUniform("panel", floatArrayOf(0f))
+    shader.setFloatUniform("stretch", floatArrayOf(1f))
+    for (color in listOf(Color.Black, Color(0xFF141F4B), Color(0xFF6749AD), Color.Blue, Color.Red, Color.White)) {
+      render(color.toArgb())
+      val background = Color(image.getPixel(88, 44)).luminance() + 0.05f
+      assertTrue(background / (LightTheme.colors.glassMuted.luminance() + 0.05f) >= 5f)
+      assertTrue(background / (ProviderIcons.claudeOnLightGlass.luminance() + 0.05f) >= 3f)
     }
   }
 

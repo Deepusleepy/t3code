@@ -1,10 +1,12 @@
 package dev.deepu.fast.app.ui
 
 import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.glass.glassSurface
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -20,6 +22,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -67,14 +71,34 @@ private fun DockTab(tab: NavTab, active: Boolean, modifier: Modifier) {
   ) {
     Icon(if (active) tab.selectedGlyph else tab.glyph, if (active) colors.foreground else colors.dockedUnselected, 24.dp)
     if (tab.badge > 0) Txt(
-      if (tab.badge > 99) "99+" else tab.badge.toString(), Fast.type.microBadge, colors.primaryForeground,
-      Modifier.offset(11.dp, (-11).dp).background(colors.primary, CircleShape).padding(horizontal = 4.dp).clearAndSetSemantics {},
+      if (tab.badge > 99) "99+" else tab.badge.toString(), Fast.type.microBadge, Color.White,
+      Modifier.offset(10.dp, (-10).dp).background(Color(0xFFFF3B30), CircleShape).padding(horizontal = 4.dp).clearAndSetSemantics {},
       maxLines = 1,
     )
   }
 }
 
 internal fun rememberBarShrink() = 4.dp
+
+@Composable
+internal fun Modifier.dockSelection(fill: Color): Modifier {
+  val pill = background(fill, CircleShape)
+  if (!LocalGlass.current.tier.capturesBackdrop) return pill
+  val rim = if (Fast.colors.isDark) {
+    Brush.verticalGradient(0f to Color(0x73FFFFFF), 0.34f to Color.Transparent, 0.65f to Color.Transparent, 1f to Color(0x50FFFFFF))
+  } else {
+    Brush.verticalGradient(0f to Color.White, 0.48f to Color(0x1A4765A0), 1f to Color.White)
+  }
+  return pill.border(1.dp, rim, CircleShape)
+}
+
+@Composable
+internal fun NewThreadIcon(size: Dp) {
+  Box {
+    Icon(Glyphs.ComposeFrame, Fast.colors.foreground, size, strokeWidth = 1.65f)
+    Icon(Glyphs.ComposePencil, Fast.colors.foreground, size)
+  }
+}
 
 @Composable
 internal fun BottomNav(tabs: List<NavTab>, selected: Int, padding: Dp, modifier: Modifier = Modifier) {
@@ -84,7 +108,7 @@ internal fun BottomNav(tabs: List<NavTab>, selected: Int, padding: Dp, modifier:
       val position = animateFloatAsState(selected.toFloat(), tween(160), label = "Tab")
       Box(Modifier.fillMaxHeight().fillMaxWidth(1f / tabs.size)
         .graphicsLayer { translationX = position.value * size.width * direction }
-        .background(Fast.colors.foreground.copy(alpha = if (Fast.colors.isDark) 0.14f else 0.09f), CircleShape))
+        .dockSelection(Fast.colors.foreground.copy(alpha = if (Fast.colors.isDark) 0.14f else 0.09f)))
     }
     Row(Modifier.fillMaxSize()) {
       tabs.forEachIndexed { index, tab -> DockTab(tab, index == selected, Modifier.weight(1f).fillMaxHeight()) }
@@ -162,5 +186,5 @@ private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
     onClick = { open(!quick) }, modifier = circle.then(drag), label = "New thread",
     onLongClick = if (quick) ({ open(true) }) else null,
     longClickLabel = if (quick) "Hold or swipe up for the full page" else null,
-  ) { Icon(Glyphs.Pencil, Fast.colors.foreground, 24.dp) }
+  ) { NewThreadIcon(24.dp) }
 }

@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.glass
 
-import android.graphics.RenderEffect
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
@@ -14,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.CacheDrawModifierNode
 import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.draw.DrawResult
+import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -21,12 +21,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
@@ -56,7 +59,10 @@ fun Modifier.glassSurface(
     return background(solid.copy(alpha = 1f), shape).border(0.7.dp, Fast.colors.border, shape)
   }
   val outer = if (style == GlassStyle.QuietFrost) this else glassShadow(shape, style.panel, Fast.colors.isDark)
-  return outer then GlassSurfaceElement(style, radius, solid, sheet, stretch, shape)
+  val surface = outer then GlassSurfaceElement(style, radius, solid, sheet, stretch, shape)
+  return if (!Fast.colors.isDark && !style.panel && style != GlassStyle.QuietFrost) {
+    surface.innerShadow(shape, Shadow(radius = 6.dp, color = Color(0x1429395E)))
+  } else surface
 }
 
 internal data class GlassSurfaceElement(
@@ -137,21 +143,34 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     stroke: Stroke,
   ): DrawResult {
     val style = params.style
-    val padding = ceil(style.sigmaDp * density * 3f)
-    val crop = IntSize(ceil(size.width + 2 * padding).toInt(), ceil(size.height + 2 * padding).toInt())
+    val scale = 0.5f
+    val padding = ceil(style.sigmaDp * density * scale * 3f)
+    val crop = IntSize(ceil(size.width * scale + 2 * padding).toInt(), ceil(size.height * scale + 2 * padding).toInt())
+    val output = IntSize(ceil(size.width).toInt(), ceil(size.height).toInt())
     val refractive = tier == GlassTier.Tier3Refractive && Build.VERSION.SDK_INT >= 33 && GlassLens.available
     val sample by lazy(LazyThreadSafetyMode.NONE) {
-      val filtered = style.filteredBackdrop(density, dark)
-      val effect = if (refractive && Build.VERSION.SDK_INT >= 33) {
-        val radius = params.radius.toPx().coerceIn(0f, size.minDimension / 2f)
-        GlassLens.effect(filtered, size, radius, padding, density, style, dark, params.sheet, params.stretch)
-      } else filtered
       obtainGraphicsLayer().apply {
         clip = true
-        renderEffect = effect.asComposeRenderEffect()
+        renderEffect = style.filteredBackdrop(density * scale, dark, refractive).asComposeRenderEffect()
       }
     }
-    val background = currentValueOf(LocalFastTheme).colors.screen
+    val lens by lazy(LazyThreadSafetyMode.NONE) {
+      if (refractive && Build.VERSION.SDK_INT >= 33) {
+        val radius = params.radius.toPx().coerceIn(0f, size.minDimension / 2f)
+        val effect = GlassLens.effect(size, radius, density, style, dark, params.sheet, params.stretch)
+        obtainGraphicsLayer().apply {
+          clip = true
+          renderEffect = effect.asComposeRenderEffect()
+        }
+      } else null
+    }
+    fun DrawScope.upscale() {
+      scale(1f / scale, pivot = Offset.Zero) {
+        translate(-padding, -padding) { drawLayer(sample) }
+      }
+    }
+    val colors = currentValueOf(LocalFastTheme).colors
+    val background = if (style == GlassStyle.Thumb) colors.sheet else colors.screen
     val tint = (if (dark) Color(0xFF252527) else Color.White).copy(alpha = 0.15f)
     return onDrawBehind {
       clipPath(path) {
@@ -163,10 +182,16 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
           val delta = source.origin - origin
           sample.record(crop) {
             drawRect(background)
-            translate(padding + delta.x, padding + delta.y) { drawLayer(layer) }
+            translate(padding + delta.x * scale, padding + delta.y * scale) {
+              scale(scale, pivot = Offset.Zero) { drawLayer(layer) }
+            }
           }
-          translate(-padding, -padding) { drawLayer(sample) }
-          if (!refractive) {
+          val full = lens
+          if (full != null) {
+            full.record(output) { upscale() }
+            drawLayer(full)
+          } else {
+            upscale()
             drawRect(tint)
             drawPath(path, rim, style = stroke)
           }

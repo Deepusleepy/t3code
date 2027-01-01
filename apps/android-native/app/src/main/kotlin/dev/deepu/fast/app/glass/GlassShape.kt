@@ -2,7 +2,6 @@ package dev.deepu.fast.app.glass
 
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.dropShadow
-import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -51,8 +50,8 @@ internal fun Modifier.glassShadow(shape: Shape, panel: Boolean, dark: Boolean): 
     dropShadow(shape, Shadow(radius = blur.dp, color = Color(color), offset = DpOffset(0.dp, y.dp)))
   return when {
     panel && dark -> drop(2, 5, 0x44000000).drop(12, 32, 0x66000000)
-    panel -> drop(1, 4, 0x21222942).drop(10, 32, 0x30202747)
+    panel -> drop(1, 4, 0x19222942).drop(10, 32, 0x24202747)
     dark -> drop(2, 8, 0x22000000)
-    else -> drop(2, 9, 0x1C1E2539).innerShadow(shape, Shadow(radius = 6.dp, color = Color(0x1429395E)))
+    else -> drop(2, 9, 0x1C1E2539)
   }
 }

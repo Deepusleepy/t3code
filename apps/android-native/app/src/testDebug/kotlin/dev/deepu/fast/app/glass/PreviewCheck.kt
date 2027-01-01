@@ -26,7 +26,8 @@ class PreviewCheck {
   fun narrow() = render("narrow")
 
   private fun render(width: String) {
-    for (state in listOf("glass_lab", "chats_header", "thread_chrome")) {
+    val output = File("build/previews/glass").apply { mkdirs() }
+    for (state in listOf("glass_lab", "chats_header", "thread_chrome", "scrolled_headers")) {
       for (mode in listOf("light", "dark")) {
         for (glass in listOf(true, false)) {
           val intent = Intent().putExtra("mode", mode).putExtra("glass", glass).putExtra("state", state)
@@ -36,7 +37,7 @@ class PreviewCheck {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
             val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             view.draw(Canvas(image))
-            File("/data/tmp/fast-glass/$width-$state-$mode-$glass.png").outputStream().use {
+            File(output, "$width-$state-$mode-$glass.png").outputStream().use {
               image.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
           } finally {

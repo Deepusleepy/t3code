@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -77,6 +76,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.PanelShape
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.theme.Fast
@@ -222,7 +222,7 @@ fun FastSheet(
     val focus = remember { FocusRequester() }
     LaunchedEffect(active) { if (active) focus.requestFocus() }
     val colors = Fast.colors
-    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val shape = PanelShape(28.dp, sheet = true)
     Box(
       Modifier.fillMaxSize().semantics { if (active) dialog() }
         .onPreviewKeyEvent {

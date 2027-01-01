@@ -40,7 +40,9 @@ import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.theme.ProviderMark
+import dev.deepu.fast.app.ui.NewThreadIcon
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.dockSelection
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -64,15 +66,22 @@ class VisualParityActivity : ComponentActivity() {
 @Composable
 private fun Preview(state: String, glass: Boolean, exit: () -> Unit) {
   val chats = state == "chats_header"
-  val lab = !chats && state != "thread_chrome"
+  val stress = state == "scrolled_headers"
+  val lab = !chats && !stress && state != "thread_chrome"
+  val showDock = chats || lab || stress
   val canvas = Fast.colors.screen
   val insets = WindowInsets.safeDrawing.asPaddingValues()
   val top = insets.calculateTopPadding()
   val bottom = insets.calculateBottomPadding() + 8.dp
   val boundary = top + if (chats) G.rootHeader else G.threadHeader
+  val scrollOffset = when {
+    stress -> 28.dp
+    lab -> 37.dp
+    else -> 0.dp
+  }
   val scroll = rememberLazyListState(
     initialFirstVisibleItemIndex = 2,
-    initialFirstVisibleItemScrollOffset = with(LocalDensity.current) { if (lab) 37.dp.roundToPx() else 0 },
+    initialFirstVisibleItemScrollOffset = with(LocalDensity.current) { scrollOffset.roundToPx() },
   )
   val scope = rememberCoroutineScope()
   var expanded by remember { mutableStateOf(lab) }
@@ -87,16 +96,14 @@ private fun Preview(state: String, glass: Boolean, exit: () -> Unit) {
   BoxWithConstraints(Modifier.fillMaxSize().background(canvas).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
     val narrow = maxWidth <= 355.dp
     val dock = if (narrow) G.narrowDockHeight else G.dockHeight
-    val footer = bottom + (if (chats || lab) dock + G.dockGap else 0.dp) + (if (chats) 0.dp else G.composerHeight)
-    val fadeEnd = maxHeight - bottom + 8.dp
+    val footer = bottom + (if (showDock) dock + (if (chats) 0.dp else G.dockGap) else 0.dp) + (if (chats) 0.dp else G.composerHeight)
     val short = maxHeight - footer - boundary < 455.dp
-    GlassBackdropHost(glass, backdrop = {
-      PreviewFeed(
-        chats, scroll, boundary, footer + 16.dp,
-        Modifier.fillMaxSize().scrollEdgeMask(boundary - 12.dp, boundary + 6.dp, fadeEnd - 24.dp, fadeEnd),
-      )
+    GlassBackdropHost(
+      rememberGlassEnvironment(glass),
+      backdropModifier = { Modifier.scrollEdgeMask(boundary, footer + 8.dp, bottom) },
+      backdrop = { PreviewFeed(chats, scroll, boundary, footer + 16.dp, Modifier.fillMaxSize(), stress) },
+    ) {
       HeaderGuard(canvas, boundary, thread = !chats, expanded = expanded)
-    }) {
       Box(Modifier.fillMaxWidth().padding(top = top)) {
         if (chats) {
           ChatsHeader { scope.launch { scroll.scrollToItem(it) } }
@@ -117,7 +124,7 @@ private fun Preview(state: String, glass: Boolean, exit: () -> Unit) {
       }
       Column(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom), Arrangement.spacedBy(G.dockGap)) {
         if (!chats) Composer(model) { picker = !picker }
-        if (lab || chats) Dock(narrow, dock) { scope.launch { scroll.scrollToItem(it) } }
+        if (showDock) Dock(narrow, dock) { scope.launch { scroll.scrollToItem(it) } }
       }
     }
   }
@@ -125,11 +132,23 @@ private fun Preview(state: String, glass: Boolean, exit: () -> Unit) {
 
 @Composable
 private fun RoundButton(icon: Glyph, label: String, size: Dp = G.toolbarCircle, onClick: () -> Unit) {
+  RoundButton(label, size, onClick) {
+    val iconSize = when {
+      icon == Glyphs.Groups -> 16.dp
+      size > G.toolbarCircle -> 27.dp
+      else -> 23.dp
+    }
+    Icon(icon, Fast.colors.foreground, iconSize)
+  }
+}
+
+@Composable
+private fun RoundButton(label: String, size: Dp, onClick: () -> Unit, icon: @Composable () -> Unit) {
   Box(
     Modifier.size(size).glassSurface(GlassStyle.Control, size / 2, Fast.colors.control)
       .semantics { contentDescription = label }.fastClickable(Press.Circle, onClick = onClick),
     contentAlignment = Alignment.Center,
-  ) { Icon(icon, Fast.colors.foreground, if (size > G.toolbarCircle) 27.dp else 23.dp) }
+  ) { icon() }
 }
 
 @Composable
@@ -139,7 +158,7 @@ private fun ChatsHeader(jump: (Int) -> Unit) {
     Arrangement.spacedBy(G.headerGap), Alignment.CenterVertically,
   ) {
     Txt("Chats", FastDesign.rootTitle, Fast.colors.foreground, Modifier.weight(1f), maxLines = 1)
-    RoundButton(Glyphs.Folder, "Groups") { jump(0) }
+    RoundButton(Glyphs.Groups, "Groups") { jump(0) }
     RoundButton(Glyphs.Filters, "Filter") { jump(7) }
     RoundButton(Glyphs.Search, "Search") { jump(9) }
   }
@@ -204,7 +223,7 @@ private fun Composer(model: Int, toggle: () -> Unit) {
     }
     Txt("Ask anything", Fast.type.body, Fast.colors.glassMuted, Modifier.weight(1f), maxLines = 1)
     Box(Modifier.size(44.dp).semantics { contentDescription = "Choose model" }.fastClickable(Press.Circle, onClick = toggle), contentAlignment = Alignment.Center) {
-      ProviderMark(models[model].first, size = 22.dp)
+      ProviderMark(models[model].first, size = 22.dp, onGlass = LocalGlass.current.tier.capturesBackdrop)
     }
     Icon(Microphone, Fast.colors.foreground, 23.dp, Modifier.padding(10.dp))
   }
@@ -223,14 +242,14 @@ private fun Dock(narrow: Boolean, height: Dp, jump: (Int) -> Unit) {
   ) {
     Box {
       RoundButton(Glyphs.Inbox, "Inbox, 9 waiting", height) { index = -1; jump(4) }
-      Box(Modifier.align(Alignment.TopEnd).size(21.dp).background(Color(0xFFFF3B30), CircleShape), contentAlignment = Alignment.Center) {
+      Box(Modifier.align(Alignment.TopEnd).offset((-4).dp, 4.dp).size(19.dp).background(Color(0xFFFF3B30), CircleShape), contentAlignment = Alignment.Center) {
         Txt("9", Fast.type.section.copy(fontSize = 13.sp), Color.White)
       }
     }
     Box(Modifier.weight(1f).height(height).glassSurface(GlassStyle.Control, height / 2, Fast.colors.control, stretch = true).padding(G.capsulePadding)) {
       if (index >= 0) {
         Spacer(Modifier.fillMaxHeight().fillMaxWidth(0.25f)
-          .graphicsLayer { translationX = position.value * size.width }.background(Fast.colors.choice, CircleShape))
+          .graphicsLayer { translationX = position.value * size.width }.dockSelection(Fast.colors.choice))
       }
       Row(Modifier.fillMaxSize()) {
         tabs.forEachIndexed { i, tab ->
@@ -244,6 +263,6 @@ private fun Dock(narrow: Boolean, height: Dp, jump: (Int) -> Unit) {
         }
       }
     }
-    RoundButton(Glyphs.Plus, "New thread", height) { jump(0) }
+    RoundButton("New thread", height, { jump(0) }) { NewThreadIcon(27.dp) }
   }
 }

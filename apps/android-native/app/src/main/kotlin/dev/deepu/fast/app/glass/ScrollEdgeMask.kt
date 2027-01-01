@@ -6,38 +6,44 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.theme.Fast
 
 @Composable
 fun Modifier.scrollEdgeMask(
-  topFadeStart: Dp,
-  topFadeEnd: Dp,
-  bottomFadeStart: Dp = Dp.Infinity,
-  bottomFadeEnd: Dp = Dp.Infinity,
+  headerBottom: Dp,
+  bottomFadeStartInset: Dp,
+  bottomFadeEndInset: Dp,
 ): Modifier {
+  val canvas = Fast.colors.screen
   if (!LocalGlass.current.tier.capturesBackdrop) {
     return drawWithCache {
-      val top = (topFadeEnd - 6.dp).toPx()
-      val bottom = minOf(size.height, bottomFadeEnd.toPx())
+      val top = headerBottom.toPx()
+      val bottom = (size.height - bottomFadeStartInset.toPx()).coerceAtLeast(top)
       onDrawWithContent { clipRect(top = top, bottom = bottom) { this@onDrawWithContent.drawContent() } }
     }
   }
-  return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
-    val top = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), topFadeStart.toPx(), topFadeEnd.toPx())
-    val bottom = if (bottomFadeStart < bottomFadeEnd && bottomFadeStart.toPx() < size.height) {
-      Brush.verticalGradient(listOf(Color.Black, Color.Transparent), bottomFadeStart.toPx(), bottomFadeEnd.toPx())
-    } else null
+  return drawWithCache {
+    val clear = canvas.copy(alpha = 0f)
+    val topEnd = (headerBottom + 6.dp).toPx()
+    val top = Brush.verticalGradient(listOf(canvas, clear), (headerBottom - 12.dp).toPx(), topEnd)
+    val start = (size.height - bottomFadeStartInset.toPx()).coerceIn(0f, size.height)
+    val end = minOf(size.height - bottomFadeEndInset.toPx(), start + 26.dp.toPx()).coerceAtLeast(start + 1f)
+    val bottom = Brush.verticalGradient(
+      0f to clear, 0.5f to canvas.copy(alpha = 0.68f), 1f to canvas,
+      startY = start, endY = end,
+    )
     onDrawWithContent {
-      drawContent()
-      drawRect(top, blendMode = BlendMode.DstIn)
-      if (bottom != null) drawRect(bottom, blendMode = BlendMode.DstIn)
+      clipRect(bottom = end) { this@onDrawWithContent.drawContent() }
+      drawRect(top, size = Size(size.width, topEnd))
+      drawRect(bottom, topLeft = Offset(0f, start), size = Size(size.width, end - start))
     }
   }
 }
@@ -50,7 +56,7 @@ fun HeaderGuard(
   expanded: Boolean = false,
   usage: Boolean = false,
 ) {
-  if (thread && expanded) return
+  if (!LocalGlass.current.tier.capturesBackdrop || (thread && expanded)) return
   Spacer(Modifier.fillMaxWidth().height(headerBottom + 10.dp).drawWithCache {
     val vertical = Brush.verticalGradient((if (usage) 0.80f else 0.86f) to canvas, 1f to canvas.copy(alpha = 0f))
     val across = if (thread) {
