@@ -31,7 +31,13 @@ fun T3Core.git(workspace: Workspace, worktreePath: String?): GitStore? {
     val meta = engine.threadView(workspace.thread)?.value?.state?.meta ?: throw DispatchDenied()
     return meta.branch
   }
-  return GitStore(workspace, worktreePath, port.sessions, ::savedBranch) { scope ->
+  fun projectRoot(): String {
+    val shell = engine.shell.value.state ?: throw DispatchDenied()
+    val project = shell.threads[workspace.thread.value]?.projectId
+      ?: engine.threadView(workspace.thread)?.value?.state?.meta?.projectId ?: throw DispatchDenied()
+    return shell.projects[project.value]?.workspaceRoot ?: throw DispatchDenied()
+  }
+  return GitStore(workspace, worktreePath, port.sessions, ::savedBranch, ::projectRoot) { scope ->
     engine.grantLease.isCurrent && engine.permissions.allows(scope) && engine.mayRead(workspace.thread) &&
       registry.port(workspace.environment) === port &&
       (scope == READ || registry.tools(workspace.environment).let { tools ->
@@ -54,6 +60,9 @@ private typealias CheckoutKey = Pair<EnvironmentId, String>
 private data class DraftKey(val workspace: Workspace, val root: String, val branch: String?)
 private const val MAX_DRAFTS = 16
 private val drafts = MutableStateFlow(emptyMap<DraftKey, GitDraft>())
+private data class LinkKey(val workspace: Workspace, val worktree: String?, val sessions: StateFlow<SessionPort?>)
+private data class PendingLink(val created: CreatedWorktree, val expectedBranch: String?, val commandId: String)
+private val links = MutableStateFlow(emptyMap<LinkKey, PendingLink>())
 private val writes = MutableStateFlow(emptySet<CheckoutKey>())
 private val unconfirmed = MutableStateFlow(emptySet<CheckoutKey>())
 private val observers = MutableStateFlow(emptySet<GitStore>())
@@ -75,8 +84,18 @@ class GitStore internal constructor(
   private val worktree: String?,
   private val sessions: StateFlow<SessionPort?>,
   private val savedBranch: () -> String?,
+  private val projectRoot: () -> String,
   private val allowed: (String) -> Boolean,
 ) {
+  internal constructor(
+    workspace: Workspace,
+    worktree: String?,
+    sessions: StateFlow<SessionPort?>,
+    savedBranch: () -> String?,
+    allowed: (String) -> Boolean,
+  ) : this(workspace, worktree, sessions, savedBranch, { workspace.root }, allowed)
+
+  private val linkKey = LinkKey(workspace, worktree, sessions)
   private val model = MutableStateFlow(GitState())
   val state = model.asStateFlow()
   private var live: Connection? = null
@@ -123,7 +142,7 @@ class GitStore internal constructor(
         }
         coroutineScope {
           live = Connection(this, session)
-          model.value = GitState(query = state.value.query, error = interrupted)
+          model.value = GitState(query = state.value.query, error = interrupted, unlinked = links.value[linkKey]?.created)
           refresh()
           awaitCancellation()
         }
@@ -146,7 +165,7 @@ class GitStore internal constructor(
         val warning = UNCERTAIN.takeIf { checkout(status) in unconfirmed.value }
         model.update {
           val error = it.error?.takeUnless { message -> message == UNCERTAIN } ?: warning
-          it.copy(status = status, draft = draftFor(status), refreshing = false, canWrite = write, canSwitch = write && allowed(OPERATE), error = error)
+          it.copy(status = status, draft = draftFor(status), unlinked = links.value[linkKey]?.created, refreshing = false, canWrite = write, canSwitch = write && allowed(OPERATE), error = error)
         }
       } catch (e: Exception) {
         val error = e.problem()
@@ -187,6 +206,12 @@ class GitStore internal constructor(
     }
   }
 
+  fun dismissLink(target: CreatedWorktree) {
+    if (state.value.busy != null || checkout() in writes.value) return
+    links.update { if (it[linkKey]?.created == target) it - linkKey else it }
+    model.update { if (it.unlinked == target) it.copy(unlinked = null, error = null) else it }
+  }
+
   fun submit(action: GitAction, expectedBranch: String?) {
     val connection = live ?: return
     val before = state.value
@@ -194,6 +219,11 @@ class GitStore internal constructor(
     if (!before.ready || !connection.scope.isActive) return
     val problem = when {
       expectedBranch != status.branch -> BRANCH_CHANGED
+      action is GitAction.CreateWorktree && (expectedBranch == null || !validBranchName(action.name) || action.name == expectedBranch) -> "Enter a new branch name."
+      action is GitAction.CreateWorktree && linkKey in links.value -> "Link the existing worktree first."
+      action == GitAction.RetryLink && links.value[linkKey]?.created != before.unlinked -> "The worktree changed. Refresh Git."
+      action == GitAction.RetryLink && before.unlinked == null -> "No worktree to link."
+      action is GitAction.CreateWorktree || action == GitAction.RetryLink -> if (!before.canSwitch) "Worktree changes are not permitted." else null
       action is GitAction.Create && !validBranchName(action.name) -> "Enter a valid branch name."
       action is GitAction.Checkout && (action.branch.current || action.branch !in before.branches || action.branch.worktree != null) -> "Branch is unavailable."
       action is GitAction.Commit && action.message != null && !validCommitMessage(action.message) -> "Enter a commit message of up to 10,000 characters."
@@ -238,11 +268,15 @@ class GitStore internal constructor(
         unconfirmed.update { it - key }
         model.update { it.copy(result = result, query = if (action is GitAction.Create) "" else it.query) }
       } catch (e: Exception) {
+        val pending = links.value[linkKey]?.takeIf { action is GitAction.CreateWorktree || action == GitAction.RetryLink }
         val uncertain = when (e) {
           is CancellationException, is ConnectionLost, is ReplyTimeout, is WireFault, is Unconfirmed -> dispatched
           else -> false
         }
-        if (uncertain) {
+        if (pending != null) {
+          val message = if (e is CancellationException) "Link not confirmed." else e.problem()
+          model.update { it.copy(unlinked = pending.created, error = message) }
+        } else if (uncertain) {
           unconfirmed.update { it + key }
           model.update { it.copy(error = UNCERTAIN) }
         } else {
@@ -277,6 +311,20 @@ class GitStore internal constructor(
     suspend fun run(action: GitAction, branch: String?): GitResult {
       val op = action.operation
       return when (action) {
+        is GitAction.CreateWorktree -> {
+          val previous = savedBranch()
+          val payload = GitCodec.createWorktree(projectRoot(), requireNotNull(branch), action.name)
+          val created = session.guardedCall("vcs.createWorktree", payload, GitCodec::createdWorktree) {
+            valid(WRITE) && valid(OPERATE) && linkKey !in links.value
+          }
+          val pending = PendingLink(created, previous, newId())
+          links.update {
+            val kept = if (it.size < MAX_DRAFTS) it else it - it.keys.first()
+            kept + (linkKey to pending)
+          }
+          link(pending, op)
+        }
+        GitAction.RetryLink -> link(links.value[linkKey] ?: throw DispatchDenied(), op)
         is GitAction.Checkout, is GitAction.Create -> {
           if (!valid(OPERATE)) throw DispatchDenied()
           val create = action is GitAction.Create
@@ -297,6 +345,22 @@ class GitStore internal constructor(
         GitAction.CreatePr -> stacked("create_pr", op, requireNotNull(branch))
         is GitAction.Commit -> stacked(if (action.push) "commit_push" else "commit", op, requireNotNull(branch), action.message, action.paths)
       }
+    }
+
+    private suspend fun link(pending: PendingLink, op: GitOperation): GitResult {
+      val target = pending.created
+      val payload = GitCodec.metadata(workspace, worktree, pending.expectedBranch, target.branch, pending.commandId, target.path)
+      model.update { it.copy(progress = "Linking worktree…") }
+      try {
+        call("orchestration.dispatchCommand", payload, OPERATE, Dispatched::read)
+      } catch (e: RpcFailed) {
+        val retry = pending.copy(commandId = newId())
+        links.update { it + (linkKey to retry) }
+        throw e
+      }
+      links.update { it - linkKey }
+      model.update { it.copy(unlinked = null) }
+      return GitResult(op, "Thread linked to ${target.path}")
     }
 
     suspend fun stacked(action: String, op: GitOperation, branch: String, message: String? = null, paths: Set<String>? = null): GitResult {

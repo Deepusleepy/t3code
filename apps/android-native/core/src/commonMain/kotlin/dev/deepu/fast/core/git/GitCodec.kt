@@ -34,13 +34,39 @@ internal object GitCodec {
     append('}')
   }
 
-  fun metadata(workspace: Workspace, worktree: String?, expectedBranch: String?, branch: String?, id: String) = buildString {
+  fun createWorktree(root: String, base: String, name: String) =
+    """{"cwd":${quote(root)},"refName":${quote(base)},"newRefName":${quote(name)},"path":null}"""
+
+  fun createdWorktree(r: JsonReader): CreatedWorktree {
+    var created: CreatedWorktree? = null
+    r.fields { key ->
+      if (key != "worktree") r.skipValue() else {
+        var path: String? = null
+        var branch: String? = null
+        r.fields {
+          when (it) {
+            "path" -> path = r.readString()
+            "refName" -> branch = r.readString()
+            else -> r.skipValue()
+          }
+        }
+        created = CreatedWorktree(
+          path?.takeIf { it.isNotBlank() && '\u0000' !in it } ?: r.fail("Invalid worktree path"),
+          branch?.takeIf(::validBranchName) ?: r.fail("Invalid worktree branch"),
+        )
+      }
+    }
+    return created ?: r.fail("Missing worktree")
+  }
+
+  fun metadata(workspace: Workspace, worktree: String?, expectedBranch: String?, branch: String?, id: String, newPath: String? = null) = buildString {
     append("""{"type":"thread.metadata.update","commandId":""")
     quote(this, id)
     append(""","threadId":""")
     quote(this, workspace.thread.value)
     append(""","expectedWorktreePath":""").append(worktree?.let { quote(it) } ?: "null")
     append(""","expectedBranch":""").append(expectedBranch?.let { quote(it) } ?: "null")
+    if (newPath != null) append(""","worktreePath":""").append(quote(newPath))
     append(""","branch":""").append(branch?.let { quote(it) } ?: "null")
     append('}')
   }

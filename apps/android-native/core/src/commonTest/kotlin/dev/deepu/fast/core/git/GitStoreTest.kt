@@ -77,6 +77,119 @@ class GitStoreTest {
     }
   }
 
+  @Test fun worktreeUsesProjectRootAndLinksTheReturnedCheckoutWithOriginalGuards() = runTest {
+    val host = Host(this)
+    host.connect()
+    val store = GitStore(workspace, "/repo", host.sessions, { "saved" }, { "/project" }) { true }
+    host.show(store)
+    host.submit(GitAction.CreateWorktree("feature/test"), store)
+    val create = host.socket.last("vcs.createWorktree")
+    assertContains(create, """"cwd":"/project","refName":"topic","newRefName":"feature/test","path":null""")
+    host.socket.answer("vcs.createWorktree", """{"worktree":{"path":"/trees/new","refName":"actual"}}""")
+    runCurrent()
+    val update = host.socket.last("orchestration.dispatchCommand")
+    assertContains(update, """"threadId":"chat","expectedWorktreePath":"/repo","expectedBranch":"saved"""")
+    assertContains(update, """"worktreePath":"/trees/new","branch":"actual"""")
+    host.socket.answer("orchestration.dispatchCommand", """{"sequence":12}""")
+    runCurrent()
+    assertEquals(GitOperation.CreateWorktree, store.state.value.result?.operation)
+    assertNull(store.state.value.unlinked)
+  }
+
+  @Test fun failedLinkSurvivesReopeningAndRetriesWithFreshIdAndOriginalGuards() = runTest {
+    val host = Host(this)
+    host.connect()
+    val observer = host.show()
+    host.submit(GitAction.CreateWorktree("feature"))
+    val socket = host.socket
+    socket.answer("vcs.createWorktree", """{"worktree":{"path":"/trees/feature","refName":"feature"}}""")
+    runCurrent()
+    val tag = "orchestration.dispatchCommand"
+    val command = socket.last(tag).substringAfter("commandId")
+    socket.listener.onMessage("""{"_tag":"Exit","requestId":"${socket.id(tag)}","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"detail":"Access denied"}}]}}""")
+    runCurrent()
+    assertNotNull(host.store.state.value.error)
+    assertEquals("/trees/feature", host.store.state.value.unlinked?.path)
+    observer.cancelAndJoin()
+    val reopened = host.storeFor(workspace) { "concurrent" }
+    host.show(reopened)
+    assertEquals("feature", reopened.state.value.unlinked?.branch)
+    reopened.submit(GitAction.CreateWorktree("duplicate"), "topic")
+    assertNull(reopened.state.value.busy)
+    host.submit(GitAction.RetryLink, reopened)
+    assertEquals(1, socket.calls("vcs.createWorktree").size)
+    assertEquals(2, socket.calls(tag).size)
+    val retry = socket.last(tag).substringAfter("commandId")
+    assertNotEquals(command.substringBefore(','), retry.substringBefore(','))
+    assertEquals(command.substringAfter(','), retry.substringAfter(','))
+    socket.answer(tag, """{"sequence":13}""")
+    runCurrent()
+    assertNull(reopened.state.value.unlinked)
+    assertEquals(GitOperation.LinkWorktree, reopened.state.value.result?.operation)
+  }
+
+  @Test fun interruptedLinkReusesItsCommandIdAcrossReconnect() = runTest {
+    val host = Host(this)
+    host.connect()
+    host.show()
+    host.submit(GitAction.CreateWorktree("feature"))
+    val socket = host.socket
+    socket.answer("vcs.createWorktree", """{"worktree":{"path":"/trees/feature","refName":"feature"}}""")
+    runCurrent()
+    val tag = "orchestration.dispatchCommand"
+    val command = socket.last(tag).substringAfter("commandId")
+    host.sessions.value = null
+    runCurrent()
+    host.connect()
+    socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    assertEquals("/trees/feature", host.store.state.value.unlinked?.path)
+    host.submit(GitAction.RetryLink)
+    assertEquals(1, socket.calls("vcs.createWorktree").size)
+    assertEquals(2, socket.calls(tag).size)
+    assertEquals(command, socket.last(tag).substringAfter("commandId"))
+    socket.answer(tag, """{"sequence":14}""")
+    runCurrent()
+    assertNull(host.store.state.value.unlinked)
+  }
+
+  @Test fun losingOperateAfterCreationKeepsThePathUntilExplicitDismissal() = runTest {
+    val host = Host(this)
+    host.connect()
+    var operate = true
+    val store = GitStore(workspace, null, host.sessions, { "topic" }) { it != "orchestration:operate" || operate }
+    host.show(store)
+    host.submit(GitAction.CreateWorktree("feature"), store)
+    operate = false
+    host.socket.answer("vcs.createWorktree", """{"worktree":{"path":"/trees/feature","refName":"feature"}}""")
+    runCurrent()
+    assertTrue(host.socket.calls("orchestration.dispatchCommand").isEmpty())
+    val target = assertNotNull(store.state.value.unlinked)
+    assertEquals("/trees/feature", target.path)
+    store.dismissLink(target)
+    assertNull(store.state.value.unlinked)
+    assertTrue(host.socket.calls("vcs.removeWorktree").isEmpty())
+  }
+
+  @Test fun invalidNamesAndRevokedPermissionsCannotCreateWorktrees() = runTest {
+    val host = Host(this)
+    host.connect()
+    var revoked = ""
+    val store = GitStore(workspace, null, host.sessions, { "topic" }) { it != revoked }
+    host.show(store)
+    for (name in listOf("", "topic", "-option", "../foo", "a.lock", "x y")) {
+      store.submit(GitAction.CreateWorktree(name), "topic")
+      assertNull(store.state.value.busy)
+    }
+    store.submit(GitAction.CreateWorktree("feature"), "topic")
+    revoked = "orchestration:operate"
+    host.socket.answer("vcs.refreshStatus", status)
+    runCurrent()
+    assertNotNull(store.state.value.error)
+    assertTrue(host.socket.calls("vcs.createWorktree").isEmpty())
+    assertTrue(host.socket.calls("orchestration.dispatchCommand").isEmpty())
+  }
+
   @Test
   fun switchingGuardsTheSavedBranchAndInvalidatesOtherThreadsOnTheSameCheckout() = runTest {
     val host = Host(this)

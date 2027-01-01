@@ -45,6 +45,30 @@ class GitSheetTest {
     GitContent(state.copy(draft = draft), {}, search, {}, submit, {}) { _, change -> draft = change(draft) }
   }
 
+  @Test fun worktreeUsesValidatedBranchAndPartialSuccessOffersOnlyLinkRetry() {
+    var state by mutableStateOf(ready.copy(status = status.copy(dirty = false)))
+    val actions = mutableListOf<GitAction>()
+    compose.setContent {
+      FastThemeProvider(dark = true) {
+        Content(state) { action, _ -> actions.add(action) }
+      }
+    }
+    compose.onNodeWithText("Create branch").performClick()
+    val field = compose.onNodeWithContentDescription("New branch name")
+    val create = compose.onNodeWithText("Create worktree and link thread")
+    field.performTextReplacement("../bad")
+    create.assertIsNotEnabled()
+    field.performTextReplacement("feature/test")
+    create.performScrollTo().performClick()
+    compose.runOnIdle { state = state.copy(unlinked = CreatedWorktree("/repo/test", "feature/test")) }
+    compose.onNodeWithText("/repo/test").assertIsDisplayed()
+    create.assertDoesNotExist()
+    compose.onNodeWithText("Retry link").performClick()
+    assertEquals(listOf<GitAction>(GitAction.CreateWorktree("feature/test"), GitAction.RetryLink), actions)
+    compose.runOnIdle { state = state.copy(canSwitch = false) }
+    compose.onNodeWithText("Retry link").assertIsNotEnabled()
+  }
+
   @Test
   fun defaultBranchConfirmationKeepsTheMessageAndCannotCarryAcrossCheckouts() {
     var state by mutableStateOf(ready)

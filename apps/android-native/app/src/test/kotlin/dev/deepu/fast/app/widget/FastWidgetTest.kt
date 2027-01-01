@@ -1,15 +1,18 @@
 package dev.deepu.fast.app.widget
 
 import android.app.Application
+import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutManager
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.MainActivity
 import dev.deepu.fast.app.R
+import dev.deepu.fast.app.nav.AppShortcuts
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
@@ -20,6 +23,7 @@ import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.present.WaitingSignal
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -41,6 +45,49 @@ class FastWidgetTest {
   private val third = row("host b", "branch/#3", "Update docs")
   private val full get() = WidgetSnapshotStore.snapshot(1, listOf(first), listOf(second), emptyList(), listOf(first, third, row("other", "4", "Fourth")))
 
+  @Test fun launcherLimitsAndDeduplicatesEscapedTargetsAndClearsOnLogout() {
+    val manager = checkNotNull(app.getSystemService(ShortcutManager::class.java))
+    shadowOf(manager).setMaxShortcutCountPerActivity(5)
+    val publisher = AppShortcuts(app)
+    val hosts = setOf(first.ref.environmentId, second.ref.environmentId)
+    val rows = sequenceOf(first.copy(onHost = false), first, first, second, third.copy(title = "secret key"), row("host b", "four", "Fourth"))
+    assertTrue(publisher.update(hosts, rows))
+    val entries = manager.dynamicShortcuts.sortedBy { it.rank }
+    assertEquals(listOf("New Chat", "Review release", "Run checks", "Untitled thread"), entries.map { it.shortLabel })
+    assertTrue(LaunchRequest.from(entries.first().intent, 1).newChat)
+    assertEquals(listOf(first.ref, second.ref, third.ref), entries.drop(1).map { LaunchRequest.from(it.intent, 1).thread })
+    assertFalse(publisher.update(hosts, rows))
+    assertTrue(publisher.update(setOf(first.ref.environmentId), rows))
+    assertEquals(2, manager.dynamicShortcuts.size)
+    assertTrue(publisher.update(emptySet(), rows))
+    assertTrue(manager.dynamicShortcuts.isEmpty())
+    assertFalse(publisher.update(emptySet(), rows))
+  }
+
+  @Test fun unchangedDataKeepsItsOriginalAgeAcrossForegroundAndProviderRefreshes() {
+    val manager = AppWidgetManager.getInstance(app)
+    val widgets = shadowOf(manager)
+    widgets.bindAppWidgetId(1, ComponentName(app, FastWidgetProvider::class.java))
+    val start = 1_700_000_000_000L
+    assertTrue(WidgetSnapshotStore.publish(app, full.put("updatedAtEpochMs", start)))
+    val original = prefs.getString("snapshot", null)
+    assertFalse(WidgetSnapshotStore.publish(app, full.put("updatedAtEpochMs", start + 120_000)))
+    assertEquals(original, prefs.getString("snapshot", null))
+    fun refresh(age: Long): String {
+      runBlocking { WidgetSnapshotStore.refreshIfPinned(app, start + age) }
+      return widgets.getViewFor(1).label(R.id.widget_freshness)
+    }
+    assertTrue(refresh(120_000).startsWith("Updated 2m ago"))
+    assertTrue(refresh(1_800_000).startsWith("Updated 30m ago"))
+    assertEquals("Open to refresh", refresh(1_800_001))
+    WidgetSnapshotStore.refresh(app, manager, intArrayOf(1))
+    assertEquals(original, prefs.getString("snapshot", null))
+    assertEquals("Open to refresh", refresh(-1))
+    assertEquals("Open to refresh", inflate(JSONObject()).label(R.id.widget_freshness))
+    assertTrue(WidgetSnapshotStore.publish(app, full.put("activeCount", 5).put("updatedAtEpochMs", start + 2_000_000)))
+    assertEquals(start + 2_000_000, WidgetSnapshotStore.read(app).getLong("updatedAtEpochMs"))
+  }
+
   @Test
   fun roundTripKeepsOnlyTheFirstThreeDistinctTargetsAndDisplayFields() {
     WidgetSnapshotStore.publish(app, full)
@@ -49,7 +96,7 @@ class FastWidgetTest {
     assertFalse(stored.contains("private"))
     assertFalse(stored.contains("Fourth"))
     val snapshot = WidgetSnapshotStore.read(app)
-    assertEquals(setOf("needsAttentionCount", "activeCount", "threads"), snapshot.keys().asSequence().toSet())
+    assertEquals(setOf("needsAttentionCount", "activeCount", "threads", "updatedAtEpochMs"), snapshot.keys().asSequence().toSet())
     assertEquals(1, snapshot.getInt("needsAttentionCount"))
     assertEquals(4, snapshot.getInt("activeCount"))
     val threads = snapshot.getJSONArray("threads")
