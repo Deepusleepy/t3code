@@ -58,6 +58,10 @@ class UserStoreTest {
     user.selectConnect(replacement, "connect.new", 2)
     assertFailsWith<GrantRevoked> { user.selectConnect(original, null, null) }
     assertTrue(UserStore.selected(UserStore.connectSelections(driver, temp.paths.user), env, "connect.new", 2))
+    val stale = UserStore.connectSelections(driver, temp.paths.user)
+    user.selectConnect(replacement, "connect.new", 3)
+    UserStore.removeConnectSelections(driver, temp.paths.user, stale)
+    assertTrue(UserStore.selected(UserStore.connectSelections(driver, temp.paths.user), env, "connect.new", 3))
     user.selectConnect(replacement, null, null)
     assertTrue(UserStore.connectSelections(driver, temp.paths.user).isEmpty())
     storage.close()

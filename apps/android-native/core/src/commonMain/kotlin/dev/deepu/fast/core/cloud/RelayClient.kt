@@ -17,7 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.io.encoding.Base64
 
-data class CloudEnvironment(val id: EnvironmentId, val label: String, val origin: Origin, val linkedAtMs: Long, val hostOnly: Origin? = null)
+data class CloudEnvironment(val id: EnvironmentId, val label: String, val origin: Origin, val linkedAtMs: Long)
 data class CloudStatus(val online: Boolean, val origin: Origin, val checkedAtMs: Long)
 class HostRequest internal constructor(
   val account: CloudAccount,
@@ -76,7 +76,7 @@ internal class RelayClient(
     val label = record.label.required()
     val linkedAt = record.linkedAt.validTime()
     if (record.manual) null
-    else checkNotNull(record.origin).takeIf { it.reachableFromDevice(record.hostOnly) }?.let { CloudEnvironment(id, label, it, linkedAt, record.hostOnly) }
+    else checkNotNull(record.origin).takeIf { it.reachableFromDevice() }?.let { CloudEnvironment(id, label, it, linkedAt) }
   }.filterNotNull()
 
   suspend fun requests(): List<HostRequest> = bearer("client/host-requests").list("requests") { hostRequest() }
@@ -181,7 +181,7 @@ internal class RelayClient(
         val reader = JsonReader(post(HttpRequest("POST", url, headers, body, JSON)).body)
         val record = reader.record()
         reader.expectEnd()
-        check(record.id() == id && checkNotNull(record.origin).reachableFromDevice(record.hostOnly))
+        check(record.id() == id && checkNotNull(record.origin).reachableFromDevice())
         return record
       } catch (failure: CloudFailure) {
         if (failure.status != 401 || failure.reason != "invalid_bearer") throw failure
@@ -209,7 +209,6 @@ private class Record {
   var environmentId: String? = null
   var label: String? = null
   var origin: Origin? = null
-  var hostOnly: Origin? = null
   var manual = false
   var linkedAt = 0L
   var checkedAt = 0L
@@ -227,7 +226,6 @@ private fun JsonReader.record(): Record {
     when (it) {
       "environmentId" -> record.environmentId = readString()
       "label" -> record.label = readString()
-      "hostOnlyHttpBaseUrl" -> record.hostOnly = readStringOrNull()?.let(::routeAddress)
       "linkedAt" -> record.linkedAt = readTimestamp().epochMs
       "checkedAt" -> record.checkedAt = readTimestamp().epochMs
       "status" -> record.status = readString()

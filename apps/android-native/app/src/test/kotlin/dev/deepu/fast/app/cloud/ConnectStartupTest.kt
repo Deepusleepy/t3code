@@ -123,7 +123,11 @@ class ConnectStartupTest {
 
   private fun restoreSelected() {
     compose.runOnUiThread {
-      controller.start(clear = { UserStore.clearConnectSelections(driver, path) }) { UserStore.connectSelections(driver, path) }
+      controller.start(
+        clear = { UserStore.clearConnectSelections(driver, path) },
+        prune = { UserStore.removeConnectSelections(driver, path, it) },
+        read = { UserStore.connectSelections(driver, path) },
+      )
     }
   }
 
@@ -190,6 +194,37 @@ class ConnectStartupTest {
     assertTrue(core.connectRoutes().isEmpty())
     assertTrue(UserStore.connectSelections(driver, path).isEmpty())
     assertEquals(2, http.calls.count { it.url.endsWith("/away/connect") })
+  }
+
+  @Test fun removingAQueuedSelectionSkipsItsExchangeAndPrunesUnlinkedMarkers() {
+    start()
+    core.network(NetworkEvent.Unavailable)
+    select("desk")
+    select("away")
+    select("unlinked")
+    val entered = CompletableDeferred<Unit>()
+    val resume = CompletableDeferred<Unit>()
+    http.intercept = { url ->
+      when {
+        url.endsWith("/environments") -> http.twoComputers()
+        url.endsWith("/desk/connect") -> {
+          entered.complete(Unit)
+          resume.await()
+          null
+        }
+        else -> null
+      }
+    }
+    restoreSelected()
+    awaitMain { entered.isCompleted }
+    val selections = UserStore.connectSelections(driver, path)
+    assertEquals(2, selections.size)
+    UserStore.removeConnectSelections(driver, path, selections.filterKeys { ":away:" in it })
+    resume.complete(Unit)
+    awaitMain { !controller.busy }
+    assertEquals(listOf(id), attached)
+    assertTrue(http.calls.none { it.url.endsWith("/away/connect") })
+    assertEquals(1, UserStore.connectSelections(driver, path).size)
   }
 
   @Test fun forgetDuringExchangeCannotRecreateTheDirectHostAsConnectOnly() = withdrawSelection(direct = true)

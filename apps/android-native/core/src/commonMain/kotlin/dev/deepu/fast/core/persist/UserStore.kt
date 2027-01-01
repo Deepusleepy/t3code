@@ -177,6 +177,8 @@ internal class StoredUpload(val env: EnvironmentId, val id: String, val atMs: Lo
 
 internal class StoredImage(val image: LocalImage, val upload: StoredUpload?)
 
+internal class SelectionWithdrawn : kotlin.coroutines.cancellation.CancellationException()
+
 internal class NewControl(val id: OperationId, val thread: ThreadId, val commandId: String, val payload: String, val shown: Blob?, val createdAtMs: Long, val firstAttemptAtMs: Long?)
 
 /** A write through a grant the environment no longer has, because it was paired again or forgotten, or a user's write through a released grant. Nothing was written. */
@@ -263,7 +265,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       )
 
     private fun resumePrefix(env: EnvironmentId) = "resume:${env.value.length}:${env.value}:"
-    private fun resumeKey(env: EnvironmentId, marker: String) = resumePrefix(env) + marker
+    internal fun resumeKey(env: EnvironmentId, marker: String) = resumePrefix(env) + marker
 
     private fun <T> selections(driver: SQLiteDriver, path: String, block: (SQLiteConnection) -> T): T =
       driver.open(path).use { db ->
@@ -274,6 +276,20 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     fun clearConnectSelections(driver: SQLiteDriver, path: String) {
       selections(driver, path) { db ->
         db.prepare("DELETE FROM meta WHERE key GLOB 'resume:*'").use { it.step() }
+      }
+    }
+
+    fun removeConnectSelections(driver: SQLiteDriver, path: String, stale: Map<String, Long>) {
+      if (stale.isEmpty()) return
+      selections(driver, path) { db ->
+        db.prepare("DELETE FROM meta WHERE key GLOB 'resume:*' AND key = ? AND value = ?").use { delete ->
+          for ((key, value) in stale) {
+            delete.bindText(1, key)
+            delete.bindLong(2, value)
+            delete.step()
+            delete.reset()
+          }
+        }
       }
     }
 
@@ -536,9 +552,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     changingRegistrations { exec("UPDATE registrations SET nickname = ? WHERE env = ?", nickname, env.value) }
   }
 
-  internal suspend fun selectConnect(owner: Owner, marker: String?, linkedAt: Long?) = onStore {
+  internal suspend fun selectConnect(owner: Owner, marker: String?, linkedAt: Long?, resumeOnly: Boolean = false) = onStore {
     transaction {
       if (!registered(owner)) throw GrantRevoked(owner)
+      if (resumeOnly) {
+        val key = resumeKey(owner.env, checkNotNull(marker))
+        val selected = queryOne("SELECT value FROM meta WHERE key = ?", key) { it.getLong(0) }
+        if (selected == null || selected != 0L && selected != linkedAt) throw SelectionWithdrawn()
+      }
       removeSelection(owner.env)
       if (marker != null) exec("INSERT INTO meta(key, value) VALUES (?, ?)", resumeKey(owner.env, marker), checkNotNull(linkedAt))
     }

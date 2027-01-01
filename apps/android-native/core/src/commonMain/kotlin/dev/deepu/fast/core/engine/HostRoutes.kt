@@ -75,7 +75,7 @@ internal class HostRoutes(
   suspend fun setTunnel(next: ConnectTunnel?) = writes.withLock {
     val old = tunnel
     withContext(NonCancellable) {
-      store.selectConnect(owner, next?.marker, next?.route?.membership?.linkedAtMs)
+      store.selectConnect(owner, next?.marker, next?.route?.membership?.linkedAtMs, resumeOnly = next?.resumeOnly == true)
       tunnel = next
     }
     if (old != null && held.load()?.tunnel === old) networkChanged()
@@ -134,7 +134,7 @@ internal class HostRoutes(
 
   override fun addRoute(address: String) = edit {
     if (connectOnly) return@edit RouteEdit.InvalidAddress
-    val origin = routeAddress(address)?.takeIf { it.reachableFromDevice(tunnel?.hostOnly) } ?: return@edit RouteEdit.InvalidAddress
+    val origin = routeAddress(address)?.takeIf { it.reachableFromDevice() } ?: return@edit RouteEdit.InvalidAddress
     if (state.value.routes.any { it.origin == origin.value }) return@edit RouteEdit.Duplicate
     try {
       withTimeoutOrNull(5000) { auth.verify(origin) } ?: return@edit RouteEdit.Unreachable
@@ -237,8 +237,7 @@ internal class HostRoutes(
     try {
       val first = preferred
       val path = tunnel
-      val excluded = path?.hostOnly?.value
-      val saved = if (excluded == null) state.value.routes else state.value.routes.filterNot { it.origin == excluded }
+      val saved = state.value.routes
       if (connectOnly || saved.isEmpty()) {
         if (path == null) throw ConnectFailure(ConnectFailureKind.Unreachable)
         dialTunnel(attempt, path, ackWindow, opened)
@@ -354,7 +353,7 @@ internal class HostRoutes(
     val failed =
       try {
         val won = untilOpen { isOpen ->
-          val verified = auth.route(origin, alternatives) {
+          val verified = auth.route(origin, alternatives, hasTunnel = { alternatives && tunnel != null }) {
             val winner = attempt.winner.load()
             isCurrent(attempt) && (winner == null || winner.origin == origin) && isSaved(origin)
           }

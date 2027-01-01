@@ -19,8 +19,8 @@ internal class ConnectTunnel(
   private val transport: HttpTransport,
 ) {
   val marker get() = account.marker(route.id, checkNotNull(route.membership).accountId)
+  val resumeOnly = account.resuming(route.id)
   val first get() = account.tunnelFirst(route.id)
-  val hostOnly get() = account.hostOnly(route.id)
   fun networkChanged() = account.networkChanged(route.id)
 
   private suspend fun approved(current: () -> Boolean): CloudDial.Connected {
@@ -61,8 +61,9 @@ internal class ConnectTunnel(
       }
     }
 
-    override suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort =
-      try {
+    override suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort {
+      val generation = checkNotNull(account.networkGeneration(route.id))
+      return try {
         try {
           open(url, headers("GET", url))
         } catch (failure: ConnectFailure) {
@@ -75,8 +76,9 @@ internal class ConnectTunnel(
         }
       } catch (failure: ConnectFailure) {
         if (failure.kind == ConnectFailureKind.Unauthorized) account.revoke(access)
-        else if (current()) account.tunnelFailed(access)
+        else if (current()) account.tunnelFailed(access, generation)
         throw failure
       }
+    }
   }
 }

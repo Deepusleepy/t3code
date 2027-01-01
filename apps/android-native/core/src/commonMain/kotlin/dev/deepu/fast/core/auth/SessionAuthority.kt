@@ -93,13 +93,14 @@ internal class SessionAuthority(
 
   fun grantRefused(): Nothing = signedOut(SignOutReason.Refused)
 
-  suspend fun verify(target: Origin): Verified = signedRoute(target, false) { true }.also { it.confirmIdentity() }
+  suspend fun verify(target: Origin): Verified = signedRoute(target, false, { false }) { true }.also { it.confirmIdentity() }
 
-  fun route(target: Origin, alternatives: Boolean = false, valid: () -> Boolean = { true }): Verified = signedRoute(target, alternatives, valid)
+  fun route(target: Origin, alternatives: Boolean = false, hasTunnel: () -> Boolean = { false }, valid: () -> Boolean = { true }): Verified =
+    signedRoute(target, alternatives, hasTunnel, valid)
 
-  private fun signedRoute(target: Origin, alternatives: Boolean, valid: () -> Boolean): SignedRoute {
+  private fun signedRoute(target: Origin, alternatives: Boolean, hasTunnel: () -> Boolean, valid: () -> Boolean): SignedRoute {
     if (!origin.allows(target)) throw Downgrade()
-    return SignedRoute(target, alternatives, valid)
+    return SignedRoute(target, alternatives, hasTunnel, valid)
   }
 
   private enum class Identity { Unknown, Descriptor, Session }
@@ -107,6 +108,7 @@ internal class SessionAuthority(
   private inner class SignedRoute(
     private val target: Origin,
     private val alternatives: Boolean,
+    private val hasTunnel: () -> Boolean,
     private val valid: () -> Boolean,
   ) : Verified {
     override val unauthorized get() = this@SessionAuthority.unauthorized
@@ -139,6 +141,9 @@ internal class SessionAuthority(
     private suspend fun refused(reason: SignOutReason, renewalDenied: Boolean = false): Nothing {
       confirmIdentity()
       checkRoute()
+      if (identity != Identity.Session && (reason == SignOutReason.Revoked || reason == SignOutReason.Expired) && hasTunnel()) {
+        throw ConnectFailure(ConnectFailureKind.RouteRefused)
+      }
       if (alternatives && identity != Identity.Session && reason == SignOutReason.Refused) {
         throw ConnectFailure(if (renewalDenied) ConnectFailureKind.RouteRefused else ConnectFailureKind.Unreachable)
       }

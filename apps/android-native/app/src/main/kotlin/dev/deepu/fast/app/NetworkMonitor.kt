@@ -97,9 +97,12 @@ internal class NetworkMonitor(
       app.firstFrame.await()
       app.core.startup.first { it == Startup.Ready }
       val driver = AndroidSQLiteDriver()
-      app.connect.start(clear = { UserStore.clearConnectSelections(driver, app.getDatabasePath("user.db").path) }) {
-        UserStore.connectSelections(driver, app.getDatabasePath("user.db").path)
-      }
+      val path = app.getDatabasePath("user.db").path
+      app.connect.start(
+        clear = { UserStore.clearConnectSelections(driver, path) },
+        prune = { UserStore.removeConnectSelections(driver, path, it) },
+        read = { UserStore.connectSelections(driver, path) },
+      )
     }
   }
 
