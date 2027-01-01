@@ -6,7 +6,6 @@ import dev.deepu.fast.app.thread.LocalDraftTargets
 import dev.deepu.fast.app.home.rememberLaunchQueue
 import dev.deepu.fast.app.home.ResumeLaunches
 import dev.deepu.fast.app.design.FastSurface
-import dev.deepu.fast.app.home.ConnectionStatus
 import dev.deepu.fast.app.glass.GlassBackdropHost
 import dev.deepu.fast.app.labs.LabsHost
 import dev.deepu.fast.app.labs.LabsScreen
@@ -219,24 +218,19 @@ private fun RootContent(
   activeThread: MutableStateFlow<ThreadRef?>?,
   reset: suspend () -> Unit,
 ) {
-  val homePrefs = app?.homePrefs ?: rememberHomePrefs()
-  val tabs = rememberTabLayoutPrefs()
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
   when (val current = startup) {
     is Startup.Ready -> {}
-    Startup.Loading -> {
-      Box(Modifier.fillMaxSize().background(FastSurface.Chats.canvas(Fast.colors.isDark)), contentAlignment = Alignment.Center) {
-        ConnectionStatus("Loading chats…")
-      }
-      return
-    }
+    Startup.Loading -> return
     is Startup.Failed -> {
       StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { reset() } })
       return
     }
   }
+  val homePrefs = app?.homePrefs ?: rememberHomePrefs()
+  val tabs = rememberTabLayoutPrefs()
   val queue = rememberLaunchQueue()
   ResumeLaunches(core, queue, homePrefs)
   val labs = LocalFastLabs.current
@@ -281,7 +275,7 @@ private fun RootContent(
   val intakeContext = LocalContext.current
   val holder = rememberSaveableStateHolder()
   val replaceAll: (make: (String) -> Route) -> Unit = { make ->
-    stack.replaceAll(make).forEach(holder::removeState)
+    stack.replaceAll(make)
     pairings.leave()
   }
   val openThread: (ThreadRef) -> Unit = { ref ->
@@ -293,7 +287,6 @@ private fun RootContent(
     if (stack.pop()) {
       val home = stack.top as? Route.Home
       if (home != null && leaving is Route.Thread) stack.change(home.copy(selected = leaving.ref))
-      holder.removeState(leaving.id)
       if (stack.routes.none { it is Route.Pair }) pairings.leave()
     }
   }
@@ -593,7 +586,7 @@ private fun RootContent(
       val draft = stack.top as? Route.NewThread
       var covered by remember(draft?.id) { mutableStateOf(draft?.full != false) }
       CompositionLocalProvider(LocalDraftTargets provides remember(core) { DraftTargets() }) {
-        ScreenStack(stack.routes, pop, homeBuilt, covered) { route, active ->
+        ScreenStack(stack.routes, pop, homeBuilt, covered, onDiscard = holder::removeState) { route, active ->
           holder.SaveableStateProvider(route.id) {
             when (route) {
               is Route.Home -> {
@@ -623,6 +616,7 @@ private fun RootContent(
                   },
                   onOpenUnsupported = openUnsupported,
                   onPair = { openPairing("") },
+                  onPairAgain = { openPairing(it) },
                   onOpenArchived = { stack.push { id -> Route.Archived(id) } },
                   unsent = unsent,
                   onTryShareAgain = if (stuck) shares::tryAgain else null,

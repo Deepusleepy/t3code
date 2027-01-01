@@ -32,7 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import dev.deepu.fast.app.AppRig
 import dev.deepu.fast.app.theme.FastThemeProvider
-import dev.deepu.fast.app.theme.LightTheme
+import dev.deepu.fast.app.design.FastDesign
+import dev.deepu.fast.app.design.FastSurface
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListSection
 import org.junit.Assert.assertEquals
@@ -98,7 +99,7 @@ class SortThreadsTest {
     row(TITLE).performTouchInput { drag(-width * 0.55f) }
     val screen = drawn()
     val y = (bounds.top + bounds.height / 4).toInt()
-    val done = LightTheme.colors.statusDone.toArgb()
+    val done = FastDesign.colors(FastSurface.Chats, dark = false).statusDone.toArgb()
     assertEquals(done, screen.getPixel((bounds.right - bounds.width * 0.1f).toInt(), y))
     assertEquals(done, screen.getPixel((bounds.right - bounds.width * 0.4f).toInt(), y))
     assertTrue((0 until (bounds.width * 0.4f).toInt()).none { screen.getPixel(bounds.left.toInt() + it, y) == done })

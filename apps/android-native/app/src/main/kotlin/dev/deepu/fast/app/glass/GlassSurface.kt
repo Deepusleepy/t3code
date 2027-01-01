@@ -10,7 +10,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.CacheDrawModifierNode
 import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.draw.DrawResult
@@ -65,12 +64,8 @@ fun Modifier.glassSurface(
   }
   val outer = if (style == GlassStyle.QuietFrost) this else glassShadow(shape, style, Fast.colors.isDark)
   val surface = outer then GlassSurfaceElement(style, radius, solid, sheet, stretch, shape)
-  return if (!Fast.colors.isDark && !style.panel && style != GlassStyle.QuietFrost) {
-    surface.composed {
-      if (LocalGlass.current.tier == GlassTier.Tier2Blurred) {
-        innerShadow(shape, Shadow(radius = 6.dp, color = Color(0x1429395E)))
-      } else this
-    }
+  return if (!Fast.colors.isDark && !style.panel && style != GlassStyle.QuietFrost && LocalGlass.current.tier == GlassTier.Tier2Blurred) {
+    surface.innerShadow(shape, Shadow(radius = 6.dp, color = Color(0x1429395E)))
   } else surface
 }
 

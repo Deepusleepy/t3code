@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.search
 
 import dev.deepu.fast.app.ui.floatingControl
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -152,7 +154,9 @@ fun ActiveFilters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeO
 
 @Composable
 private fun Pill(label: String, clear: () -> Unit) {
-  Pressable(clear, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).floatingControl(), label = "Remove $label filter") {
+  Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).floatingControl()
+    .fastClickable(FastPressFeedback.Outline, onClick = clear).semantics { contentDescription = "Remove $label filter" },
+    contentAlignment = Alignment.Center) {
     Row(Modifier.padding(horizontal = Fast.space.cardPad), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit)) {
       Txt(label, Fast.type.labelMedium, Fast.colors.secondaryForeground, maxLines = 1)
       Icon(Glyphs.Close, Fast.colors.icon, Fast.size.iconTiny)
@@ -217,7 +221,7 @@ internal fun Filters(search: HomeSearch, hosts: List<EnvironmentModel>, home: Ho
         close()
       }
     }
-    FastMenuItem("Folders", folders, onClick = toggleFolders)
+    MenuToggle("Folders", folders, onClick = toggleFolders)
     FastMenuItem("Done", onClick = close)
   }
 }

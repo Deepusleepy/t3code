@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import dev.deepu.fast.app.design.PressTakeover
 import dev.deepu.fast.app.PerfMarks
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
@@ -61,11 +62,21 @@ val LocalHostLabels = staticCompositionLocalOf<Map<EnvironmentId, String>> { emp
 /** True while more than one host is paired, so a slim row names its host. */
 val LocalManyHosts = staticCompositionLocalOf { false }
 
+private val approval = Glyph(
+  "M12 2.5L20 5.5v6c0 5 -3.4 8.8 -8 10.3C7.4 20.3 4 16.5 4 11.5v-6z " +
+    "M11 8a1 1 0 0 1 2 0v5a1 1 0 0 1 -2 0z M11 16.3a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", true,
+)
+private val question = Glyph(
+  "M2.5 12a9.5 9.5 0 1 0 19 0a9.5 9.5 0 1 0 -19 0 " +
+    "M8.5 9.6a3.5 3.5 0 1 1 4.8 3.2q-.3 .2 -.3 1a1 1 0 0 1 -2 0q0 -2 1.6 -2.8a1.5 1.5 0 1 0 -2.1 -1.4a1 1 0 0 1 -2 0z " +
+    "M11 16.8a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", true,
+)
+
 fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
   when (this) {
     RowStatus.Connecting -> StatusLook(Glyphs.WifiOff, "Connecting", colors.foregroundMuted, false)
-    RowStatus.Approval -> StatusLook(Glyphs.Shield, "Approval", colors.warningForeground, false)
-    RowStatus.Input -> StatusLook(Glyphs.HelpCircle, "Input", colors.statusIndigo, false)
+    RowStatus.Approval -> StatusLook(approval, "Approval", colors.warningForeground, false)
+    RowStatus.Input -> StatusLook(question, "Input", colors.statusIndigo, false)
     RowStatus.NeedsYou -> StatusLook(Glyphs.Person, "Needs you", colors.statusIndigo, false)
     RowStatus.Request -> StatusLook(Glyphs.Person, "Request", colors.statusFuchsia, false)
     RowStatus.Preparing -> StatusLook(Glyphs.Working, "Setting up", if (busy) colors.busyStatusSky else colors.statusSky, true)
@@ -77,6 +88,8 @@ fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
     RowStatus.Woke -> StatusLook(Glyphs.Clock, "Woke", colors.statusSky, false)
     RowStatus.Idle -> null
   }
+
+internal fun rowElapsed(since: Long, now: Long) = Format.elapsed(since, now).removeSuffix(" 0s").removeSuffix(" 0m")
 
 private fun RowStatus.isBusy() = this == RowStatus.Preparing || this == RowStatus.Working || this == RowStatus.Waiting
 
@@ -103,6 +116,7 @@ fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) 
       onLongPress =
         onLongPress?.let { menu ->
           {
+            presses?.tryEmit(PressTakeover)
             warm.clear()
             warm.cancelTouch(ref)
             menu(ref)
@@ -159,7 +173,7 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
     val label =
       if (look.timed && since != null) {
         val now = LocalTicker.current.now.value
-        look.label + " " + Format.elapsed(since, now)
+        look.label + " " + rowElapsed(since, now)
       } else look.label
     Txt(label, type.labelBoldTnum, look.color, maxLines = 1)
   }

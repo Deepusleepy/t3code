@@ -15,7 +15,12 @@ import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.glass.Backdrop
 import dev.deepu.fast.app.glass.HeaderGuard
-import dev.deepu.fast.app.glass.scrollEdgeMask
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.rememberGlassBackdrop
 import dev.deepu.fast.app.labs.LocalFastLabs
@@ -121,7 +126,7 @@ import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.design.FastSurface
 import dev.deepu.fast.app.theme.LocalFastTheme
-import dev.deepu.fast.app.theme.FastTheme
+import dev.deepu.fast.app.design.FastDesign
 import dev.deepu.fast.core.present.withGroupingMode
 import dev.deepu.fast.app.ui.displayTitle
 import dev.deepu.fast.app.ui.stringSetSaver
@@ -139,6 +144,25 @@ import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
+
+internal fun Modifier.rootEdges(canvas: Color, header: Dp?, fadeStart: Dp, fadeEnd: Dp) = drawWithCache {
+  val clear = canvas.copy(alpha = 0f)
+  val topEnd = header?.let { (it + 6.dp).toPx() } ?: 0f
+  val top = header?.let {
+    Brush.verticalGradient(listOf(canvas, clear), startY = (it - 12.dp).toPx(), endY = topEnd)
+  }
+  val start = (size.height - fadeStart.toPx()).coerceAtLeast(0f)
+  val end = (size.height - fadeEnd.toPx()).coerceAtLeast(start + 1f)
+  val bottom = Brush.verticalGradient(
+    0f to clear, 0.2f to canvas.copy(alpha = 0.12f), 0.5f to canvas.copy(alpha = 0.55f),
+    0.8f to canvas.copy(alpha = 0.91f), 1f to canvas, startY = start, endY = end,
+  )
+  onDrawWithContent {
+    drawContent()
+    if (top != null) drawRect(top, size = Size(size.width, topEnd))
+    drawRect(bottom, Offset(0f, start), Size(size.width, size.height - start))
+  }
+}
 
 internal class HomeControls {
   val palette = mutableStateOf(false)
@@ -189,6 +213,7 @@ internal fun HomeScreen(
   prefs: HomePrefs = rememberHomePrefs(),
   queue: LaunchQueue = rememberLaunchQueue(),
   projectArtwork: (@Composable (ThreadListRow) -> Unit)? = null,
+  onPairAgain: (String) -> Unit = { onPair() },
   settings: @Composable () -> Unit = {},
 ) {
   val base = Fast.theme
@@ -200,10 +225,7 @@ internal fun HomeScreen(
     RootTab.Settings -> FastSurface.Settings
     else -> FastSurface.Issues
   }
-  val theme = remember(base, surface) {
-    val canvas = surface.canvas(base.colors.isDark)
-    FastTheme(base.colors.copy(screen = canvas, groupedCard = base.colors.card), { base.syntax }, base.type, base.space, base.radius, base.size, base.motion)
-  }
+  val theme = FastDesign.surfaceTheme(surface, base.colors.isDark)
   val styles = remember(theme.type) { ChatStyles(theme.type) }
   val shownThreads = remember(core) { ShownThreads(core.threads) }
   val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -219,7 +241,7 @@ internal fun HomeScreen(
   val batch = rememberInboxBatch()
   val search = rememberHomeSearch()
   val environments = core.environments.valueWhile(shown)
-  val options = remember(prefs.options, prefs.visibilityKnown, environments) {
+  val options = remember(prefs.options, prefs.loaded, prefs.visibilityKnown, environments) {
     prefs.displayOptions(environments)
   }
   val enabled = remember(environments, options.disabledEnvironmentIds) {
@@ -316,7 +338,7 @@ internal fun HomeScreen(
   val pulls = if (visitedInbox && prefs.loaded) rememberPullsStore(core, storeKey = "inbox.pulls") else null
   val feed = pulls?.state?.collectAsStateWithLifecycle()?.value
   val showingPull = inbox && feed?.inboxDetail(enabled) != null
-  val inboxItems = rememberInboxItems(core, home.visibleList, enabled, visible = shown && inbox && prefs.loaded && !showingPull)
+  val inboxItems = rememberInboxItems(core, home.visibleList, if (prefs.visibilityKnown) enabled else emptyList(), visible = shown && inbox && prefs.loaded && !showingPull)
   val tabs = rememberSaveableStateHolder()
   val view = LocalView.current
   val reselect: () -> Unit = {
@@ -332,7 +354,7 @@ internal fun HomeScreen(
     }
   }
   val backdrop = rememberGlassBackdrop()
-  val order = remember(dockLayout) { listOf(RootTab.Inbox.key) + dockLayout.visible.filter { it != TabDestination.Inbox && it != TabDestination.Settings }.map { it.id } + RootTab.Settings.key }
+  val order = remember(dockLayout) { listOf(RootTab.Inbox.key) + dockLayout.order.filter { it != TabDestination.Inbox && it != TabDestination.Settings }.map { it.id } + RootTab.Settings.key }
   CompositionLocalProvider(LocalFastTheme provides theme, LocalGlassBackdrop provides backdrop, LocalChatStyles provides styles, LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
       Box(Modifier.fillMaxSize().background(theme.colors.screen).then(if (searching) Modifier.imePadding() else Modifier)) {
@@ -340,11 +362,13 @@ internal fun HomeScreen(
           val secondary = page != RootTab.Chats && page != RootTab.Inbox
           val inbox = page == RootTab.Inbox
           val searching = page == RootTab.Chats && search.open
-          val mask = if (secondary || searching || showingPull) Modifier else Modifier.scrollEdgeMask(top, bottom, nav + 8.dp)
+          val reserved = secondary || searching || showingPull
+          val mask = if (reserved) Modifier.rootEdges(theme.colors.screen, null, bottom + 12.dp, bottom - 12.dp)
+            else Modifier.rootEdges(theme.colors.screen, top, bottom, bottom - 28.dp)
           val source = if (page == tab) backdrop else null
           if (secondary) {
             tabs.SaveableStateProvider(page.key) {
-              Box(Modifier.tabContent().padding(bottom = bottom)) {
+              Box(mask.tabContent().padding(bottom = bottom - 12.dp)) {
                 when (page) {
                   RootTab.Settings -> PageBackdrop { settings() }
                   RootTab.Pulls -> ReviewHub(core, environments, Modifier, shown = shown && page == tab, openThread = openThread, onStartAgent = onStartAgent)
@@ -366,7 +390,7 @@ internal fun HomeScreen(
             if (inbox) {
               if (pulls != null && feed != null) InboxScreen(core, inboxItems, home.visibility, pulls, feed, enabled, inboxList, batch, top, bottom, openThread, onStartAgent) { onTab(RootTab.Chats) }
             } else if (searching) {
-              if (shown) Box(Modifier.padding(top = top, bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom))) {
+              if (shown) Box(Modifier.padding(top = top, bottom = bottom - 12.dp).consumeWindowInsets(PaddingValues(bottom = bottom))) {
                 SearchResults(core, search, list, hosts, home, onSearchHit)
               }
             } else if (items.isEmpty() && notStarted.isEmpty()) {
@@ -377,7 +401,7 @@ internal fun HomeScreen(
                   EmptyState("All computers are hidden", "Enable a computer in Settings to see its chats.", Modifier.align(Alignment.Center)) {
                     FastButton("Manage computers", ButtonTone.Secondary, onManageComputers)
                   }
-                } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, onPair, Modifier.align(Alignment.Center))
+                } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, onPair, onPairAgain, onManageComputers, Modifier.align(Alignment.Center))
                 else EmptyState("No matching chats", listOfNotNull(home.selectedScope?.title, hosts.firstOrNull { it.id == computer }?.label).joinToString(" · "), Modifier.align(Alignment.Center)) {
                   FastButton("Reset filters", ButtonTone.Secondary, search::reset)
                 }
@@ -638,21 +662,30 @@ internal fun ConnectionStatus(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun HomeEmpty(environments: List<EnvironmentModel>, onPair: () -> Unit, modifier: Modifier) {
+private fun HomeEmpty(
+  environments: List<EnvironmentModel>,
+  onPair: () -> Unit,
+  onPairAgain: (String) -> Unit,
+  manage: () -> Unit,
+  modifier: Modifier,
+) {
+  val expired = environments.firstOrNull { it.link == LinkStatus.NeedsPairing }
   when {
     environments.isEmpty() ->
-      EmptyState("No environments connected", "Add an environment to load projects and start coding sessions.", modifier) {
-        FastButton("Add environment", ButtonTone.Primary, onClick = onPair)
+      EmptyState("No computers connected", "Pair a computer to see your projects and start a chat.", modifier) {
+        FastButton("Pair a computer", ButtonTone.Primary, onClick = onPair)
       }
-    environments.all { it.link == LinkStatus.NeedsPairing } ->
-      EmptyState("Sign-in expired", "Pair this environment again to load its threads.", modifier) {
-        FastButton("Pair again", ButtonTone.Primary, onClick = onPair)
+    expired != null && environments.none { it.link == LinkStatus.Online } ->
+      EmptyState("Sign-in expired", "Pair ${expired.label} again to load its chats.", modifier) {
+        FastButton("Pair again", ButtonTone.Primary, onClick = { onPairAgain(expired.origin) })
       }
     environments.any { it.link == LinkStatus.Connecting } ->
       ConnectionStatus("Connecting…", modifier)
     environments.none { it.link == LinkStatus.Online } ->
-      EmptyState("Environment unavailable", "The saved environment is offline. Check that it is running and reachable.", modifier)
-    else -> EmptyState("No threads yet", "Create a task to start a new coding runtime in one of your connected projects.", modifier)
+      EmptyState("Computer offline", "Check that your computer is running and connected to the network.", modifier) {
+        FastButton("Manage computers", ButtonTone.Secondary, manage)
+      }
+    else -> EmptyState("No chats yet", "Start a chat in one of your connected projects.", modifier)
   }
 }
 

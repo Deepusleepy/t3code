@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import dev.deepu.fast.app.FastApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -81,6 +82,7 @@ internal fun rememberTabLayoutPrefs(): TabLayoutPrefs {
   val context = LocalContext.current.applicationContext
   val prefs = remember(context) { TabLayoutPrefs() }
   LaunchedEffect(prefs) {
+    (context as? FastApp)?.firstFrame?.await()
     prefs.load(context)
   }
   return prefs

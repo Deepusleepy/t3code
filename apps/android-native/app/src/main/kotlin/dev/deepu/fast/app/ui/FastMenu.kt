@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.alpha
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.glass.*
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastMotion
@@ -32,8 +34,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.selected
@@ -76,15 +79,15 @@ fun FastMenu(
   val position = remember { MenuPosition() }
   Popup(position, onDismissRequest, PopupProperties(focusable = true)) {
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.CONTROL)) }
+    LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.LIST)) }
     val shape = PanelShape(G.menuOuter)
     Column(
       modifier.padding(8.dp).graphicsLayer {
         alpha = progress.value
-        scaleX = 0.92f + 0.08f * progress.value
+        scaleX = 0.95f + 0.05f * progress.value
         scaleY = scaleX
         transformOrigin = position.pivot
-      }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(shape.ambientShape)
+      }.glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(shape)
         .widthIn(min = 192.dp, max = 320.dp).width(IntrinsicSize.Max)
         .verticalScroll(rememberScrollState()).padding(6.dp),
       content = content,
@@ -100,20 +103,45 @@ fun FastMenuItem(
   leading: (@Composable () -> Unit)? = null,
   onClick: () -> Unit,
 ) {
+  MenuOption(label, selected, selected, enabled, leading, onClick)
+}
+
+@Composable
+internal fun MenuToggle(label: String, checked: Boolean, leading: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+  MenuOption(label, checked, false, true, leading, onClick)
+}
+
+private fun Modifier.clipMenu(shape: PanelShape) = drawWithCache {
+  val outline = shape.createOutline(size, layoutDirection, this) as Outline.Generic
+  onDrawWithContent { clipPath(outline.path) { this@onDrawWithContent.drawContent() } }
+}
+
+private val optionShape = PanelShape(G.menuInner)
+
+@Composable
+private fun MenuOption(
+  label: String,
+  checked: Boolean,
+  highlight: Boolean,
+  enabled: Boolean,
+  leading: (@Composable () -> Unit)?,
+  onClick: () -> Unit,
+) {
   val colors = Fast.colors
-  val tint = colors.foreground
-  Pressable(
-    onClick,
-    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(PanelShape(G.menuInner).ambientShape)
-      .background(if (selected) colors.foreground.copy(alpha = if (colors.isDark) 0.098f else 0.073f) else Color.Transparent)
-      .semantics { this.selected = selected },
-    enabled,
+  val type = Fast.type
+  val style = type.inboxAction.copy(lineHeight = type.meta.lineHeight, fontWeight = if (highlight) type.medium else type.regular)
+  Row(
+    Modifier.fillMaxWidth().heightIn(min = G.toolRowHeight).clipMenu(optionShape)
+      .then(if (highlight) Modifier.background(colors.choice) else Modifier)
+      .then(if (enabled) Modifier else Modifier.alpha(Fast.motion.disabledAlpha))
+      .semantics { selected = checked }
+      .fastClickable(FastPressFeedback.Outline, enabled, onClick)
+      .padding(horizontal = 16.dp, vertical = 4.dp),
+    Arrangement.spacedBy(11.dp), Alignment.CenterVertically,
   ) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
-      leading?.invoke()
-      Txt(label, Fast.type.body.copy(fontSize = 15.sp, lineHeight = 20.sp), tint, Modifier.weight(1f), maxLines = 1)
-      if (selected) Icon(Glyphs.Check, tint, 16.dp)
-    }
+    leading?.invoke()
+    Txt(label, style, colors.foreground, Modifier.weight(1f), maxLines = 1)
+    if (checked) Icon(Glyphs.Check, colors.foreground, 16.dp)
   }
 }
 
@@ -128,7 +156,7 @@ internal fun AnchoredMenu(
   Box(Modifier.fillMaxSize().modalBarrier(onDismiss).navigationBarsPadding().imePadding()
     .padding(top = appBarTop() + 58.dp, end = 16.dp, start = 16.dp, bottom = 12.dp)) {
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.CONTROL)) }
+    LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.LIST)) }
     Column(
       Modifier.align(Alignment.TopEnd).width(width).graphicsLayer {
         transformOrigin = TransformOrigin(1f - (triggerEnd.toPx() / size.width).coerceIn(0f, 1f), 0f)
@@ -136,7 +164,7 @@ internal fun AnchoredMenu(
         scaleY = scaleX
         alpha = progress.value
         translationY = -7.dp.toPx() * (1f - progress.value)
-      }.glassSurface(GlassStyle.Panel, G.menuOuter).clip(PanelShape(G.menuOuter).ambientShape)
+      }.glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(PanelShape(G.menuOuter))
         .semantics { dialog(); dismiss { onDismiss(); true } }
         .modalBarrier().verticalScroll(rememberScrollState()).padding(6.dp),
       content = content,

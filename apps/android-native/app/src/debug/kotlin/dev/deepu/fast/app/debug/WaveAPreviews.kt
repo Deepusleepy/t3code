@@ -12,7 +12,7 @@ import dev.deepu.fast.app.design.FastDesign
 import dev.deepu.fast.app.design.FastSurface
 import dev.deepu.fast.app.glass.*
 import dev.deepu.fast.app.home.*
-import dev.deepu.fast.app.inbox.InboxTitle
+import dev.deepu.fast.app.inbox.*
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.search.HomeSearch
@@ -36,9 +36,9 @@ fun WaveAPreview(state: String, dark: Boolean, glass: Boolean) {
     CompositionLocalProvider(LocalChatStyles provides remember(type) { ChatStyles(type) }) {
       ProvideTicker(60000, running = false) {
         GlassBackdropHost(rememberGlassEnvironment(glass), Modifier.fillMaxSize().background(canvas),
-          backdropModifier = { Modifier.scrollEdgeMask(top, bottom + 70.dp, bottom) },
+          backdropModifier = { Modifier.rootEdges(canvas, top, bottom + 70.dp, bottom + 42.dp) },
           backdrop = {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = top, bottom = bottom + 70.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = if (state == "04_chats_shelves") top - 12.dp else top, bottom = bottom + 70.dp)) {
               if (inbox) SampleInbox() else SampleChats(state == "04_chats_shelves")
             }
           }) {
@@ -123,22 +123,22 @@ private fun SampleChats(shelves: Boolean) {
 private fun SampleInbox() {
   val now = LocalTicker.current.coarse.value
   val requests = listOf("Sign in to GitHub" to Glyphs.Link, "Run sync queue tests" to Glyphs.Terminal,
-    "Edit 3 files" to Glyphs.Pencil, "Review a guest message" to Glyphs.Person,
-    "Read outside workspace" to Glyphs.Folder, "Link a machine" to Laptop,
+    "Edit 3 files" to Glyphs.ComposeFrame, "Review a guest message" to inboxPeople,
+    "Read outside workspace" to inboxFolder, "Link a machine" to Laptop,
     "Run pre-push hooks" to Glyphs.Terminal, "Answer 2 questions" to Glyphs.Message,
     "Benchmark ingest" to Glyphs.Terminal)
   val minutes = listOf(8, 6, 5, 3, 2, 2, 1, 1, 1)
   SectionHeading("Waiting on you", requests.size, first = true)
   requests.forEachIndexed { index, (title, glyph) ->
-    Box(Modifier.groupRow(index == 0, index == requests.lastIndex, 40.dp)) {
+    Box(Modifier.groupRow(index == 0, index == requests.lastIndex, inboxTextInset)) {
       InboxTitle(title, null, now - minutes[index] * 60000L, false, glyph) {}
     }
   }
   SectionHeading("Failed", 2)
-  Box(Modifier.groupRow(true, false, 40.dp)) {
-    InboxTitle("Audit retry policies by provider", "3 of 41 tests failed in RetryPolicyTest", now - 1200000, false, Glyphs.Refresh) {}
+  Box(Modifier.groupRow(true, false, inboxTextInset)) {
+    InboxTitle("Audit retry policies by provider", "3 of 41 tests failed in RetryPolicyTest", now - 1200000, false, inboxRetry) {}
   }
-  Box(Modifier.groupRow(false, true, 40.dp)) {
-    InboxTitle("Disk space cleanup audit", "The worker ran out of space", now - 1500000, false, Glyphs.Refresh) {}
+  Box(Modifier.groupRow(false, true, inboxTextInset)) {
+    InboxTitle("Disk space cleanup audit", "The worker ran out of space", now - 1500000, false, inboxRetry) {}
   }
 }

@@ -36,7 +36,7 @@ class FastApp : Application() {
   private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + reportFailure)
   internal val notifications = MutableStateFlow<NotificationPrefs?>(null)
   internal val speech by lazy { dev.deepu.fast.app.speech.SpeechPrefs(this, io) }
-  internal val homePrefs = HomePrefs()
+  internal val homePrefs by lazy(LazyThreadSafetyMode.NONE) { HomePrefs() }
   internal val activeThread = MutableStateFlow<ThreadRef?>(null)
   internal val transport by lazy { LazyTransport() }
   private var controller: ConnectController? = null
@@ -94,7 +94,6 @@ class FastApp : Application() {
   override fun onCreate() {
     LocalDiagnostics.install(this)
     super.onCreate()
-    io.launch(Dispatchers.Main.immediate) { homePrefs.observe(this@FastApp) }
     DevicePreferences.get(this)
     val core = CoreFactory.create(this)
     this.core = core
@@ -107,6 +106,8 @@ class FastApp : Application() {
       }
     }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
+    val prefs = homePrefs
+    io.launch { prefs.observe(this@FastApp) }
     io.launch {
       firstFrame.await()
       AppShortcuts.start(this@FastApp)

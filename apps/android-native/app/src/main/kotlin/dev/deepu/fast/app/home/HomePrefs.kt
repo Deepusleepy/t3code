@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.JsonReader
 import android.util.JsonToken
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.present.HomeOptions
@@ -114,17 +115,23 @@ internal class HomePrefs {
       data.keysFor("rowOrder").orEmpty().toList(),
     ))
   }) { prefs, (next, valid, rowOptions) ->
-    rows = rowOptions
-    store = prefs
-    options = next
-    visibilityKnown = valid
+    Snapshot.withMutableSnapshot {
+      rows = rowOptions
+      store = prefs
+      options = next
+      visibilityKnown = valid
+    }
   }
 
   fun displayOptions(hosts: List<EnvironmentModel>) =
     if (visibilityKnown) options else options.copy(disabledEnvironmentIds = disabled(hosts))
 
   fun disabled(hosts: List<EnvironmentModel>) =
-    if (visibilityKnown) options.disabledEnvironmentIds else hosts.mapTo(mutableSetOf()) { it.id.value }
+    when {
+      !loaded -> emptySet()
+      visibilityKnown -> options.disabledEnvironmentIds
+      else -> hosts.mapTo(mutableSetOf()) { it.id.value }
+    }
 
   fun allows(id: EnvironmentId?) = visibilityKnown && id != null && id.value !in options.disabledEnvironmentIds
 

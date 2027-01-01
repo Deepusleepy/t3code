@@ -12,7 +12,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import dev.deepu.fast.app.design.FastPressFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -52,10 +54,18 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
   val active = remember(views, selectedId, normalized) {
     views.find { it.id == selectedId } ?: views.find { it.scope == normalized }
   }
-  val managed = remember(views, managedId) { views.find { it.id == managedId } }
+  val currentManaged = remember(views, managedId) { views.find { it.id == managedId } }
   val modified = active != null && active.scope != normalized
   var editor by remember(issues) { mutableStateOf<Editor?>(null) }
-  var rejected by remember(editor) { mutableStateOf(false) }
+  var lastEditor by remember(issues) { mutableStateOf<Editor?>(null) }
+  var lastManaged by remember(issues) { mutableStateOf<SavedView?>(null) }
+  if (editor != null) SideEffect {
+    lastEditor = editor
+    lastManaged = currentManaged
+  }
+  val displayed = editor ?: lastEditor
+  val managed = if (editor == null) lastManaged else currentManaged
+  var rejected by remember(displayed) { mutableStateOf(false) }
   fun manage(view: SavedView) {
     managedId = view.id
     editor = Editor.Manage
@@ -85,9 +95,9 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
   FastSheet(editor != null, { editor = null }) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter).padding(bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      when (editor) {
+      when (displayed) {
         Editor.Save, Editor.Rename -> {
-          val existing = if (editor == Editor.Rename) managed ?: return@FastSheet else null
+          val existing = if (displayed == Editor.Rename) managed ?: return@FastSheet else null
           var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
           val error = store.nameError(name, current, existing?.id)
           Txt(if (existing == null) "Save current view" else "Rename view", Fast.type.bodyBold, Fast.colors.foreground)
@@ -143,10 +153,14 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
 
 @Composable
 private fun ViewChip(text: String, active: Boolean, click: () -> Unit, manage: (() -> Unit)? = null) {
-  Pressable(click, Modifier.heightIn(min = 48.dp).widthIn(max = 220.dp).semantics { selected = active },
-    onLongClick = manage, longClickLabel = if (manage == null) null else "Manage saved view") {
-    Txt(text, Fast.type.labelMedium, if (active) Fast.colors.primaryForeground else Fast.colors.primaryText,
-      Modifier.background(if (active) Fast.colors.primary else Fast.colors.groupedCard, CircleShape)
-        .padding(horizontal = 10.dp, vertical = 7.dp), maxLines = 1)
+  Box(
+    Modifier.widthIn(max = 220.dp).heightIn(min = 48.dp).padding(vertical = 5.dp).clip(CircleShape)
+      .background(if (active) Fast.colors.choice else Fast.colors.groupedCard)
+      .semantics { selected = active }
+      .pressTarget(FastPressFeedback.Outline, true, click, manage, if (manage == null) null else "Manage saved view")
+      .padding(horizontal = 10.dp, vertical = 7.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Txt(text, if (active) Fast.type.footnoteMedium else Fast.type.footnote, Fast.colors.foreground, maxLines = 1)
   }
 }

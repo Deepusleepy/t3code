@@ -5,7 +5,9 @@ import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.design.FastGeometry
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import dev.deepu.fast.app.design.PressInput
+import dev.deepu.fast.app.design.PressTakeover
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -70,7 +72,23 @@ internal fun Modifier.modalBarrier(onDismiss: (() -> Unit)? = null): Modifier =
   pointerInput(onDismiss) { detectTapGestures { onDismiss?.invoke() } }
 
 fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
-  clickable(interactionSource = null, indication = FastPress, enabled = enabled, onClick = onClick)
+  fastClickable(FastPressFeedback.Row, enabled, onClick)
+
+@Composable
+internal fun Modifier.pressTarget(
+  feedback: FastPressFeedback,
+  enabled: Boolean,
+  onClick: () -> Unit,
+  onLongClick: (() -> Unit)?,
+  longClickLabel: String?,
+): Modifier {
+  if (onLongClick == null) return fastClickable(feedback, enabled, onClick)
+  val presses = remember { MutableInteractionSource() }
+  return then(PressInput).combinedClickable(
+    interactionSource = presses, indication = feedback, enabled = enabled, role = Role.Button,
+    onLongClickLabel = longClickLabel, onLongClick = { presses.tryEmit(PressTakeover); onLongClick() }, onClick = onClick,
+  )
+}
 
 @Composable
 fun Pressable(
@@ -86,10 +104,7 @@ fun Pressable(
   Box(
     modifier
       .then(if (!enabled && fadeWhenDisabled) Modifier.alpha(Fast.motion.disabledAlpha) else Modifier)
-      .then(
-        if (onLongClick == null) Modifier.clickable(interactionSource = null, indication = FastPress, enabled = enabled, role = Role.Button, onClick = onClick)
-        else Modifier.combinedClickable(interactionSource = null, indication = FastPress, enabled = enabled, role = Role.Button, onLongClickLabel = longClickLabel, onLongClick = onLongClick, onClick = onClick)
-      )
+      .pressTarget(FastPressFeedback.Row, enabled, onClick, onLongClick, longClickLabel)
       .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
     contentAlignment = Alignment.Center,
   ) {
@@ -134,15 +149,13 @@ fun FastButton(
       ButtonTone.Danger -> colors.danger to colors.dangerForeground
     }
   val shape = Fast.radius.buttonShape
-  Pressable(
-    onClick = onClick,
-    enabled = enabled,
-    modifier =
-      modifier
-        .heightIn(min = Fast.size.buttonMinHeight)
-        .clip(shape)
-        .background(if (enabled) fill else fill.copy(alpha = fill.alpha * Fast.motion.disabledAlpha), shape)
-        .then(if (tone == ButtonTone.Secondary) Modifier.border(Fast.size.hairline, colors.secondaryBorder, shape) else Modifier),
+  Box(
+    modifier.heightIn(min = Fast.size.buttonMinHeight)
+      .then(if (enabled) Modifier else Modifier.alpha(Fast.motion.disabledAlpha))
+      .clip(shape).background(fill)
+      .then(if (tone == ButtonTone.Secondary) Modifier.border(Fast.size.hairline, colors.secondaryBorder, shape) else Modifier)
+      .fastClickable(FastPressFeedback.Outline, enabled, onClick),
+    contentAlignment = Alignment.Center,
   ) {
     Txt(label, Fast.type.footnoteMedium, text, Modifier.padding(horizontal = Fast.space.cardPad), maxLines = 1)
   }

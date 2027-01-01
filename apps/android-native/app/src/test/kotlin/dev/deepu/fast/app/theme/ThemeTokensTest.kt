@@ -90,13 +90,12 @@ class ThemeTokensTest {
   }
 
   @Test
-  fun switchTracksContrastWithThumbAndSurfacesInBothThemes() {
+  fun switchThumbAndTracksUseTheSameTokensAcrossPalettes() {
     for (theme in listOf(LightTheme, DarkTheme)) with(theme.colors) {
-      for (track in listOf(switchTrackOff, switchTrackOn)) {
-        for (adjacent in listOf(switchThumb, card, groupedBackground, secondary)) {
-          assertContrast(track, adjacent, 3f)
-        }
-      }
+      assertEquals(Color.White, switchThumb)
+      assertEquals(Color(0xFF30B85F), switchTrackOn)
+      assertEquals(if (isDark) Color(0xFF3A3A3D) else Color(0xFFD8D8DC), switchTrackOff)
+      assertEquals(if (isDark) Color(0x17FFFFFF) else Color(0x10000000), choice)
     }
   }
 

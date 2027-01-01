@@ -48,24 +48,24 @@ internal fun ChatActionsMenu(
 ) {
   AnchoredMenu(262.dp, 126.dp, dismiss) {
     @Composable
-    fun item(text: String, glyph: Glyph, target: ChatAction, checked: Boolean = false) {
-      FastMenuItem(text, selected = checked, leading = {
-        Icon(glyph, Fast.colors.glassMuted, 19.dp, strokeWidth = 1.65f)
-      }) { action(target) }
+    fun item(text: String, glyph: Glyph, target: ChatAction, checked: Boolean? = null) {
+      val icon: @Composable () -> Unit = { Icon(glyph, Fast.colors.glassMuted, 19.dp, strokeWidth = 1.65f) }
+      if (checked == null) FastMenuItem(text, leading = icon) { action(target) }
+      else MenuToggle(text, checked, icon) { action(target) }
     }
     item("Select threads", Glyphs.CheckCircle, ChatAction.Select)
     item("Arrange threads", Sort, ChatAction.Arrange)
     item("Group by project", Glyphs.Folder, ChatAction.Folders, folders)
     item("Working section", Glyphs.Working, ChatAction.Working, working)
     item("Thread rows", Sliders, ChatAction.Rows)
-    item("Command palette", Glyphs.Terminal, ChatAction.Commands)
-    item("Pair a host", Laptop, ChatAction.Pair)
-    item("Archived threads", Glyphs.Archive, ChatAction.Archive)
     MenuHeading("Groups", divider = true)
     for (group in groups) key(group.groupId) {
       FastMenuItem(group.name, leading = { GroupIcon(group.name, group.icon) }) { manage(group.groupId) }
     }
     item("New group…", Glyphs.Plus, ChatAction.NewGroup)
+    item("Pair a host", Laptop, ChatAction.Pair)
+    item("Command palette", Glyphs.Terminal, ChatAction.Commands)
+    item("Archived threads", Glyphs.Archive, ChatAction.Archive)
   }
 }
 

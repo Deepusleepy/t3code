@@ -5,7 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.em
+import dev.deepu.fast.app.design.FastDesign
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Animatable
 import dev.deepu.fast.app.design.FastPressFeedback
@@ -53,7 +53,7 @@ internal fun ChatsHeader(
       } else {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
-            Txt(if (inbox) "Inbox" else "Chats", Fast.type.title.copy(letterSpacing = (-0.035f).em), colors.foreground, maxLines = 1)
+            Txt(if (inbox) "Inbox" else "Chats", FastDesign.rootTitle, colors.foreground, maxLines = 1)
             if (subtitle != null) Txt(subtitle, Fast.type.label, colors.foregroundMuted, maxLines = 1)
           }
           if (!inbox) {

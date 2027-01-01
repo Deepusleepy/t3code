@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -36,9 +38,10 @@ class FastPressTest {
     compose.setContent {
       FastThemeProvider(dark = true) {
         Row(Modifier.background(Color.Black)) {
-          targets.forEachIndexed { index, target ->
-            Box(Modifier.size(60.dp, 48.dp).testTag("$index").fastClickable(target) {})
+          Row(Modifier.clip(CircleShape)) {
+            for (index in 0..1) Box(Modifier.size(60.dp, 48.dp).testTag("$index").fastClickable(targets[index]) {})
           }
+          for (index in 2..3) Box(Modifier.size(60.dp, 48.dp).testTag("$index").fastClickable(targets[index]) {})
         }
       }
     }
@@ -49,7 +52,7 @@ class FastPressTest {
       val image = createBitmap(view.width, view.height)
       view.draw(Canvas(image))
       bounds.map { rect ->
-        listOf(rect.center, rect.topLeft + Offset(1f, 1f)).map { image.getPixel(it.x.toInt(), it.y.toInt()) }
+        listOf(rect.center, rect.topLeft + Offset(1f, 1f), rect.topRight + Offset(-2f, 1f)).map { image.getPixel(it.x.toInt(), it.y.toInt()) }
       }
     }
     val idle = pixels()
@@ -57,7 +60,10 @@ class FastPressTest {
       node.performTouchInput { down(center) }
       val pressed = pixels()
       assertNotEquals(idle[index].first(), pressed[index].first())
-      assertEquals(idle[index].last(), pressed[index].last())
+      if (index == 1) assertNotEquals(idle[index][1], pressed[index][1])
+      else assertEquals(idle[index][1], pressed[index][1])
+      if (index == 0) assertNotEquals(idle[index].last(), pressed[index].last())
+      else assertEquals(idle[index].last(), pressed[index].last())
       for (other in nodes.indices) if (other != index) assertEquals(idle[other], pressed[other])
       node.performTouchInput { moveTo(center + Offset(width * 0.3f, 0f)) }
       assertEquals(idle, pixels())

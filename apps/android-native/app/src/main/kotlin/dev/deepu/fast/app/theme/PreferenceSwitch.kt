@@ -35,7 +35,6 @@ internal fun PreferenceSwitch(
 ) {
   val colors = Fast.colors
   val type = Fast.type
-  val progress = animateFloatAsState(if (checked) 1f else 0f, switchMotion, label = title)
   Row(
     Modifier.fillMaxWidth().heightIn(min = if (detail == null) 50.dp else FastGeometry.rowHeight)
       .alpha(if (enabled) 1f else Fast.motion.disabledAlpha)
@@ -49,10 +48,19 @@ internal fun PreferenceSwitch(
       Txt(title, type.body, colors.foreground)
       if (detail != null) Txt(detail, type.label, colors.foregroundMuted)
     }
-    Canvas(Modifier.size(48.dp, 28.dp)) {
-      val position = if (layoutDirection == LayoutDirection.Rtl) 1f - progress.value else progress.value
-      drawRoundRect(lerp(colors.switchTrackOff, colors.switchTrackOn, progress.value), cornerRadius = CornerRadius(size.height / 2))
-      drawCircle(colors.switchThumb, 11.dp.toPx(), Offset(14.dp.toPx() + position * 20.dp.toPx(), center.y))
-    }
+    SwitchTrack(checked)
+  }
+}
+
+@Composable
+internal fun SwitchTrack(checked: Boolean, compact: Boolean = false, modifier: Modifier = Modifier) {
+  val colors = Fast.colors
+  val progress = animateFloatAsState(if (checked) 1f else 0f, switchMotion, label = "Switch")
+  val width = if (compact) 42.dp else 48.dp
+  val height = if (compact) 26.dp else 28.dp
+  Canvas(modifier.size(width, height)) {
+    val position = if (layoutDirection == LayoutDirection.Rtl) 1f - progress.value else progress.value
+    drawRoundRect(lerp(colors.switchTrackOff, colors.switchTrackOn, progress.value), cornerRadius = CornerRadius(center.y))
+    drawCircle(colors.switchThumb, center.y - 3.dp.toPx(), Offset(center.y + position * (size.width - size.height), center.y))
   }
 }

@@ -15,7 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,10 +68,20 @@ internal fun Modifier.groupRow(first: Boolean, last: Boolean, divider: Dp = 46.d
     else -> middleRow
   }
   val line = Fast.colors.separator
-  return padding(horizontal = G.rootInset).clip(shape).background(Fast.colors.card)
-    .then(if (first) Modifier else Modifier.drawBehind {
-      drawLine(line, Offset(divider.toPx(), 0.5f), Offset(size.width, 0.5f), 1f)
-    })
+  val dark = Fast.colors.isDark
+  return padding(horizontal = G.rootInset).clip(shape).background(Fast.colors.card).drawWithCache {
+    val width = 0.65.dp.roundToPx().coerceAtLeast(1).toFloat()
+    val radius = G.groupRadius.toPx()
+    val top = if (first) 0f else -radius
+    val bottom = if (last) size.height else size.height + radius
+    val stroke = Stroke(width * 2)
+    onDrawBehind {
+      if (dark) drawRoundRect(
+        Color(0x10FFFFFF), Offset(0f, top), Size(size.width, bottom - top), CornerRadius(radius), style = stroke,
+      )
+      if (!first) drawLine(line, Offset(divider.toPx(), width / 2), Offset(size.width, width / 2), width)
+    }
+  }
 }
 
 @Composable
@@ -234,7 +248,7 @@ private fun RowTime(row: ThreadListRow, timed: Boolean) {
   val time = when {
     row.snoozedIndefinitely -> "∞"
     until != null -> Format.relative(now, until)
-    since != null && timed -> Format.elapsed(since, LocalTicker.current.now.value)
+    since != null && timed -> rowElapsed(since, LocalTicker.current.now.value)
     else -> Format.relative(row.settledAtEpochMs ?: row.updatedAtEpochMs, now)
   }
   Txt(time, LocalChatStyles.current.time, Fast.colors.foregroundMuted, maxLines = 1)
