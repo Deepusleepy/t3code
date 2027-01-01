@@ -233,8 +233,7 @@ internal fun SentBubble(row: UserMessageRow, expanded: Boolean, actions: Transcr
           if (blocks == null) Txt(row.text, theme.type.body, colors.userBubbleForeground)
           else MarkdownBlocks(blocks, markdown)
         }
-        if (row.attachments.any { it.isImage }) MessageImages(row.messageId.value, row.attachments, Modifier.padding(top = 4.dp))
-        for (file in row.attachments) if (!file.isImage) Txt(file.name, theme.type.label, colors.userBubbleForegroundMuted)
+        if (row.attachments.isNotEmpty()) MessageImages(row.messageId.value, row.attachments, Modifier.padding(top = 4.dp))
         if (collapsible) Pressable({ actions.onToggle(row.key) }, Modifier.align(Alignment.End).heightIn(min = theme.size.touch)) {
           Txt(if (expanded) "Show less" else "Show full message", theme.type.labelMedium, colors.userBubbleForegroundMuted)
         }

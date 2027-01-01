@@ -90,8 +90,8 @@ class Shares(private val core: T3Core, private val pictures: () -> Pictures?, pr
   }
 
   private suspend fun keep(share: Share) {
-    val images = pictures().takeIf { share.images.isNotEmpty() }
-    val sources = images?.sources(share.images).orEmpty()
+    val images = if (share.images.isEmpty()) null else pictures()
+    val sources = images?.sharedSources(share.images).orEmpty()
     var wait = FIRST_WAIT_MS
     var again = false
     while (true) {

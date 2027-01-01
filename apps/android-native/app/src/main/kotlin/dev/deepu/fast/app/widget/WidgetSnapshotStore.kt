@@ -3,9 +3,7 @@ package dev.deepu.fast.app.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
-import androidx.compose.runtime.snapshotFlow
 import dev.deepu.fast.app.FastApp
-import dev.deepu.fast.app.nav.AppShortcuts
 import dev.deepu.fast.app.nav.hasUnsafeCharacters
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.RowStatus
@@ -14,9 +12,7 @@ import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.runtime.Startup
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,7 +29,6 @@ internal object WidgetSnapshotStore {
 
   @Synchronized
   fun observeIfPinned(app: FastApp) {
-    if (app.firstFrame.isCompleted) AppShortcuts.start(app)
     app.observeWidgets(AppWidgetManager.getInstance(app).ids(app).isNotEmpty())
   }
 
@@ -44,13 +39,8 @@ internal object WidgetSnapshotStore {
 
   suspend fun observe(app: FastApp) {
     app.core.startup.first { it is Startup.Ready }
-    coroutineScope {
-      launch {
-        app.firstFrame.await()
-        snapshotFlow { app.activities.fronts.intValue }.collect { refreshIfPinned(app) }
-      }
-      app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
-    }
+    app.firstFrame.await()
+    app.core.threads.collect { publishIfPinned(app) { snapshot(app.core.threads.value) } }
   }
 
   @Synchronized

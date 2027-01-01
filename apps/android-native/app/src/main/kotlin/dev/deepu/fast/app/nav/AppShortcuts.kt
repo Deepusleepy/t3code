@@ -105,6 +105,10 @@ internal class AppShortcuts(private val context: Context) {
     private var observer: Job? = null
     private val sections = listOf(ThreadListSection.Working, ThreadListSection.Active, ThreadListSection.Pinned, ThreadListSection.Settled)
 
+    fun clear(app: FastApp) {
+      AppShortcuts(app).update(emptySet(), emptySequence())
+    }
+
     @Synchronized
     fun start(app: FastApp) {
       if (observer?.isActive == true) return

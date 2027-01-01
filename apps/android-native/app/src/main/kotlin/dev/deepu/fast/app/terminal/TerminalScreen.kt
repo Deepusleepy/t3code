@@ -122,7 +122,7 @@ internal fun TerminalDestination(core: T3Core, route: Route.Terminal, pop: () ->
       val approval = remember(views) { MutableStateFlow<SessionIdentity?>(null) }
       SideEffect { approval.value = shell?.confirmedSession.takeIf { access != null } }
       TerminalScreen(core, ThreadRef(environment, workspace.thread), workspace.root, mode, pop,
-        worktreePath = route.worktree, approval = approval, reconnecting = access == null)
+        worktreePath = route.worktree, terminalId = route.terminalId ?: "term-1", approval = approval, reconnecting = access == null)
     }
   }
 }

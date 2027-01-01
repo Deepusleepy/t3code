@@ -33,6 +33,21 @@ class SelectionBarTest {
 
   private fun click(label: String) = compose.onNodeWithText(label).performClick()
 
+  @Test fun homeSelectionTogglesRowsAndBackRestoresNavigation() {
+    rig.pair()
+    rig.show()
+    rig.waitFor("Fix scroll jump")
+    compose.onNodeWithText("Fix scroll jump").performTouchInput { longClick() }
+    click("Select threads")
+    rig.waitFor("1 selected")
+    compose.onAllNodes(isToggleable() and isOff())[0].performClick()
+    rig.waitFor("2 selected")
+    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    compose.onNodeWithText("2 selected").assertDoesNotExist()
+    click("Fix scroll jump")
+    rig.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
+  }
+
   @Test fun selectAllSnoozeRetryAndUndo() {
     val refs = List(3) { ThreadRef(EnvironmentId("home"), ThreadId("$it")) }
     val calls = mutableListOf<ThreadRef>()

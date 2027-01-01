@@ -65,6 +65,7 @@ internal fun ChatsHeader(
                 FastMenuItem("Command palette") { menu = false; commands() }
               }
             }
+            Control(Glyphs.Link, "Pair a host", pair)
             Control(Glyphs.Filters, "Filter chats") { search.filters = true }
             Control(Glyphs.Search, "Search chats") { search.open = true }
           }
@@ -119,6 +120,7 @@ private fun ChatSearch(search: HomeSearch, shown: Boolean) {
         focus.requestFocus()
       }, Modifier.size(48.dp))
     }
+    Control(Glyphs.Filters, "Filter chats") { search.filters = true }
     Pressable(search::close, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), label = "Close search") {
       Txt("Cancel", Fast.type.bodyMedium, Fast.colors.foreground)
     }

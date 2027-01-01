@@ -153,6 +153,10 @@ class FakeWorld(
     }
     host.onHttp(::http)
     host.onCall(CONFIG) { Reply.Success(config()) }
+    host.onCall("pullRequests.routing") { request ->
+      val hostName = request.payload.string("host") ?: return@onCall Reply.Fail(cause("InvalidRequest", "Missing host"))
+      Reply.Success(obj("host" to str(hostName), "accountId" to str("fake-$hostName"), "viewer" to str("sam")))
+    }
     host.onCall("server.getProviderRuntimeModeLimits") { Reply.Success(obj("limits" to modeLimits)) }
     host.onCall("server.updateSettings") { updateFavorites(it.payload) }
     host.onCall("server.getHostResources") {

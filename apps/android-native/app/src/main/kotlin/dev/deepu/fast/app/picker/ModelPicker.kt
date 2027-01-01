@@ -299,7 +299,9 @@ internal fun PickerBody(
         if (restricted && (message == null || message == PickerWords.NEXT_TURN)) Hint(PickerWords.SAME_PROVIDER)
         else if (message != null && (!compact || message != PickerWords.NEXT_TURN)) Hint(message)
         Column(Modifier.fillMaxWidth().heightIn(max = optionsHeight).clip(OptionShape).background(colors.groupedCard).verticalScroll(rememberScrollState())) {
-          Txt(title, theme.type.captionMedium, colors.foregroundMuted, Modifier.padding(start = 12.dp, top = 4.dp), maxLines = 1)
+          val description = if (selected != null && active != null) pick.usageModes(selected, active.driver).label(selected.shortName(active)) else null
+          Txt(title, theme.type.captionMedium, colors.foregroundMuted,
+            Modifier.padding(start = 12.dp, top = 4.dp).semantics { if (description != null) contentDescription = description }, maxLines = 1)
           PermissionMenu(target, modes, !queued && ready && pick != null, onPick)
           if (selected != null) {
             for (descriptor in selected.descriptors) {

@@ -73,13 +73,8 @@
       <intent-filter>
         <action android:name="android.intent.action.SEND" />
         <category android:name="android.intent.category.DEFAULT" />
-        <data android:mimeType="text/plain" />
-      </intent-filter>
-      <intent-filter>
-        <action android:name="android.intent.action.SEND" />
         <action android:name="android.intent.action.SEND_MULTIPLE" />
-        <category android:name="android.intent.category.DEFAULT" />
-        <data android:mimeType="image/*" />
+        <data android:mimeType="*/*" />
       </intent-filter>
       <intent-filter>
         <action android:name="android.intent.action.VIEW" />
@@ -88,6 +83,16 @@
         <data android:scheme="t3code" />
         <data android:host="pair" />
         <data android:host="threads" />
+        <data android:host="new" />
+        <data android:host="new-task" />
+        <data android:host="pull-requests" />
+        <data android:host="issues" />
+        <data android:host="workflows" />
+        <data android:host="terminal" />
+        <data android:host="files" />
+        <data android:host="settings" />
+        <data android:host="connect" />
+        <data android:host="connections" />
       </intent-filter>
     </activity>
   </application>

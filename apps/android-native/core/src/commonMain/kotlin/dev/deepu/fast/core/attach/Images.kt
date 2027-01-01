@@ -35,7 +35,7 @@ fun interface ImageSource {
 }
 
 /** The image at [index] of the share [share]. The store records which of them it holds. */
-internal class SharedImage(val share: String, val index: Int, source: ImageSource) : ImageSource by source
+internal class SharedImage(val share: String, val index: Int, val source: ImageSource) : ImageSource by source
 
 /** What became of one pick or share. [noRoom] did not fit in the message; [notKept] found no draft to go to or could not be saved; [unusable] could not be read or breaks [ImageRules]. */
 data class Intake(val added: Int, val noRoom: Int, val notKept: Int, val unusable: Int) {

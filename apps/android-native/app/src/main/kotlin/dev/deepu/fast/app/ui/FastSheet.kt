@@ -89,6 +89,9 @@ private class SheetHost(val view: View) {
 private val LocalSheetHost = compositionLocalOf<SheetHost?> { null }
 
 @Composable
+internal fun anySheetOpen() = LocalSheetHost.current?.entries?.isNotEmpty() == true
+
+@Composable
 fun FastSheetHost(modifier: Modifier = Modifier, content: @Composable (Boolean) -> Unit) {
   val view = LocalView.current
   val host = remember(view) { SheetHost(view) }
@@ -231,7 +234,8 @@ fun FastSheet(
             val p = measurable.measure(constraints)
             motion.height = p.height
             layout(p.width, p.height) {
-              p.place(0, ((offset.value + motion.drag) * p.height).roundToInt())
+              val position = if (offset.isRunning || motion.drag != 0f) offset.value + motion.drag else offset.targetValue
+              p.place(0, (position * p.height).roundToInt())
             }
           }
           .clip(shape).glassSurface(GlassStyle.Panel, 28.dp, colors.sheet, sheet = true)

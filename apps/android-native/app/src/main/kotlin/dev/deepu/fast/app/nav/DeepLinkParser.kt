@@ -30,6 +30,8 @@ sealed interface DeepLink {
   }
   data class PullRequest(val environment: EnvironmentId, val project: ProjectId, val repository: String, val number: Int, val host: String?) : DeepLink
   data class Issue(val environment: EnvironmentId, val project: ProjectId, val tracker: String, val scope: String, val key: String, val host: String?) : DeepLink
+  data object Settings : DeepLink
+  data object Connect : DeepLink
   data object Workflows : DeepLink
   data class WorkflowRun(val environment: EnvironmentId, val runId: String) : DeepLink
   data class Terminal(val ref: ThreadRef, val terminalId: String?) : DeepLink
@@ -74,6 +76,8 @@ object DeepLinkParser {
         if (PairingLinks.parse(value) !is PairingParse.Ok) return null
         DeepLink.Pairing(value)
       }
+      "settings" -> DeepLink.Settings.takeIf { parts.isEmpty() && query == null }
+      "connect" -> DeepLink.Connect.takeIf { parts.isEmpty() && query == null }
       "workflows" -> when {
         query != null -> null
         parts.isEmpty() -> DeepLink.Workflows

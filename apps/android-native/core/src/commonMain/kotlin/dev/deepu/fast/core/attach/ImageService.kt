@@ -173,13 +173,17 @@ internal class ImageService(
           var failed = false
           val image = prepared(source) { failed = true }
           left--
-          if (image != null && (ImageRules.accepts(image) || source is DocumentSource &&
-              image.width == 0 && image.height == 0 && source.limits.acceptsFile(image.name, image.mimeType, image.sizeBytes))) {
-            if (keep(image, source as? SharedImage, batch, current, slotOf)) {
-              added++
-              continue
+          val document = ((source as? SharedImage)?.source ?: source) as? DocumentSource
+          if (image != null && (ImageRules.accepts(image) || document != null &&
+              image.width == 0 && image.height == 0 && document.limits.acceptsFile(image.name, image.mimeType, image.sizeBytes))) {
+            when (keep(image, source as? SharedImage, batch, current, slotOf)) {
+              Kept.Yes -> {
+                added++
+                continue
+              }
+              Kept.Full -> if (source is SharedImage) unusable++ else notKept++
+              Kept.No -> notKept++
             }
-            notKept++
           } else {
             if (failed) notKept++ else unusable++
             change(batch) { it.prepared(1, current) }
@@ -197,13 +201,18 @@ internal class ImageService(
   private fun TrayState.prepared(count: Int, current: () -> Boolean): TrayState = if (current()) copy(preparing = (preparing - count).coerceAtLeast(0)) else this
 
   /** Puts [image] in the draft it is for now and stores it, so a clear or forget at any point also takes it. False when it is not kept. */
-  private suspend fun keep(image: PreparedImage, shared: SharedImage?, batch: Tray, current: () -> Boolean, slotOf: () -> ImageSlot?): Boolean {
+  private enum class Kept { Yes, Full, No }
+
+  private suspend fun keep(image: PreparedImage, shared: SharedImage?, batch: Tray, current: () -> Boolean, slotOf: () -> ImageSlot?): Kept {
     val local = LocalImage(ImageRules.LOCAL_PREFIX + newId(), image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath)
     var waiting = true
-    var stored = false
+    var stored = Kept.No
     locked { user ->
       val slot = slotOf() ?: return@locked
-      if (local.isDocument && !ImageRules.fitsOneMessage(user.images(slot) + local)) return@locked
+      if (local.isDocument && !ImageRules.fitsOneMessage(user.images(slot) + local)) {
+        stored = Kept.Full
+        return@locked
+      }
       val tray = if (slot == batch.slot) batch else trayOf(slot)
       var shown = false
       change(tray) { now ->
@@ -213,9 +222,9 @@ internal class ImageService(
       if (!shown) return@locked
       if (tray === batch) waiting = false
       try {
-        stored = user.addImage(slot, local, nowMs(), shared)
+        if (user.addImage(slot, local, nowMs(), shared)) stored = Kept.Yes
       } finally {
-        if (!stored) change(tray) { it.copy(loaded = it.loaded?.minus(local)) }
+        if (stored != Kept.Yes) change(tray) { it.copy(loaded = it.loaded?.minus(local)) }
       }
     }
     if (waiting) change(batch) { it.prepared(1, current) }

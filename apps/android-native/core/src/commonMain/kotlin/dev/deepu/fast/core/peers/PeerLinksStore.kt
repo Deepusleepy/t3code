@@ -19,9 +19,13 @@ data class PeerLinksState(
   val problem: AdminProblem? = null,
   val outcome: PeerAnswer? = null,
 ) {
+  val visibleProblem get() = problem.takeUnless { outcome == PeerAnswer.Failed }
   val canWrite get() = host != null && host.connection != null && host.canWritePeers &&
     !busy && (problem == null || problem == AdminProblem.Failed)
 }
+
+fun T3Core.peerLinksStore(scope: CoroutineScope, environment: EnvironmentId) =
+  PeerLinksStore(scope, adminHost(environment))
 
 fun T3Core.peerLinksStore(scope: CoroutineScope, ref: ThreadRef): PeerLinksStore {
   return PeerLinksStore(scope, adminHost(ref.environmentId)) { host ->

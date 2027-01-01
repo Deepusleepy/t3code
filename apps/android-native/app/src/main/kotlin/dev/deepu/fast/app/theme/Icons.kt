@@ -59,6 +59,7 @@ object Glyphs {
   val Shield =
     Glyph("M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3 M12 9v2 M12 15v.01")
   val Person = Glyph("M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0 M6 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2")
+  val Circle = Glyph("M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0")
   val CheckCircle = Glyph("M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0 M9 12l2 2l4 -4")
   val Clock = Glyph("M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0 M12 7v5l3 3")
   val Pin = Glyph("M15 4.5l-4 4l-4 1.5l-1.5 1.5l7 7l1.5 -1.5l1.5 -4l4 -4 M9 15l-4.5 4.5 M14.5 4l5.5 5.5")

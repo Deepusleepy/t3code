@@ -167,17 +167,7 @@ fun UserBubble(
             }
           }
         }
-        val files = row.attachments.filterNot { it.isImage }
-        if (row.attachments.size != files.size) MessageImages(row.messageId.value, row.attachments, Modifier.padding(top = if (row.text.isBlank()) 0.dp else space.unit * 2))
-        if (files.isNotEmpty()) {
-          Txt(
-            files.joinToString("  ") { it.name },
-            type.label,
-            colors.userBubbleForegroundMuted,
-            Modifier.padding(top = space.unit),
-            maxLines = 2,
-          )
-        }
+        if (row.attachments.isNotEmpty()) MessageImages(row.messageId.value, row.attachments, Modifier.padding(top = if (row.text.isBlank()) 0.dp else space.unit * 2))
         if (collapsible) {
           Txt(
             if (expanded) "Show less" else "Show full message",

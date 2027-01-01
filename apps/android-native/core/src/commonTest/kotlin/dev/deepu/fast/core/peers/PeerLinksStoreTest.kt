@@ -95,6 +95,7 @@ class PeerLinksStoreTest {
     val store = store()
     store.open()
     runCurrent()
+    links = "invalid"
     val other = request.copy(itemId = ItemId("next"))
     store.approve(request, store.state.value.links.single())
     runCurrent()
@@ -105,6 +106,8 @@ class PeerLinksStoreTest {
     feed.value = listOf(other.item(), request.item("failed"))
     runCurrent()
     assertEquals(PeerAnswer.Failed, store.state.value.outcome)
+    assertNotNull(store.state.value.problem)
+    assertNull(store.state.value.visibleProblem)
     assertEquals(listOf(other), store.state.value.requests)
     store.deny(request)
     assertEquals(1, calls.count { it == "peerLinks.answerRequest" })

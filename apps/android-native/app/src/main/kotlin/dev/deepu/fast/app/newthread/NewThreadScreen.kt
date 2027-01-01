@@ -87,9 +87,8 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.newthread.matchDraftProject
 import dev.deepu.fast.app.files.LineField
 import dev.deepu.fast.app.images.ImageTray
-import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.UnreadImages
-import dev.deepu.fast.app.images.rememberImagePicker
+import dev.deepu.fast.app.images.rememberAttachmentPicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.picker.ModelPicker
 import dev.deepu.fast.app.picker.PickerWords
@@ -383,20 +382,19 @@ private fun NewThreadContent(
           if (root != null && instance != null && host != null) core.draftCommands(host, root, instance) else null
         }
       }, onPicker)
-      NewThreadComposer(model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard, enqueue)
+      NewThreadComposer(core, model, field, handle, full, enabled, focus, onTryShareAgain, onPicker, onDiscard, enqueue)
     }
   }
 }
 
 @Composable
-private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
+private fun NewThreadComposer(core: T3Core, model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onPicker: () -> Unit, onDiscard: () -> Unit, enqueue: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val images = model.images
-  val pictures = LocalPictures.current
   val context = LocalContext.current
   val room = if (enabled && model.takesImages) (ImageRules.MAX_PER_MESSAGE - images.size - model.preparing).coerceAtLeast(0) else 0
-  val pick = rememberImagePicker(room) { uris -> pictures?.take(uris, handle::attach) }
+  val pick = model.host?.let { rememberAttachmentPicker(core, it, room, handle::attach) }
   val shape = theme.radius.fieldShape
   val holds = field.text.isNotBlank() || images.isNotEmpty()
   var givingUp by remember(model.phase) { mutableStateOf(false) }
@@ -450,7 +448,7 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
       val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
       if (full && model.phase != LaunchPhase.Starting && (holds || model.locked)) FastButton("Discard", ButtonTone.Secondary, onClick = onDiscard)
       if (model.locked && !unreadable && !model.phase.holdsDraft) FastButton(if (givingUp) "Edit anyway" else "Edit", ButtonTone.Secondary, onClick = { if (givingUp) handle.editAgain() else givingUp = true })
-      pick?.let { FastButton("Image", ButtonTone.Secondary, onClick = it) }
+      pick?.let { FastButton("Attach", ButtonTone.Secondary, onClick = it) }
       if (unreadable) {
         FastButton("Copy", ButtonTone.Primary, onClick = { copyToClipboard(context, model.text) }, modifier = Modifier.weight(1f))
       } else {
@@ -815,8 +813,8 @@ private fun blockerText(model: NewThreadModel): String? {
     StartBlocker.NoBase -> "Pick the branch the new worktree starts from."
     StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
     StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
-    StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."
-    StartBlocker.TooManyImages -> "A message holds 10 images. Remove some to start."
+    StartBlocker.ImagesTooLarge -> "Attachments exceed the 80 MiB photo or 100 MiB file limit. Remove some to start."
+    StartBlocker.TooManyImages -> "A message holds 100 attachments. Remove some to start."
     StartBlocker.MessageTooLong -> Words.MESSAGE_TOO_LONG
     StartBlocker.ImagesLoading, StartBlocker.EmptyMessage -> null
   }

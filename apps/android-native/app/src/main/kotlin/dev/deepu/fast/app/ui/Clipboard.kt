@@ -7,7 +7,8 @@ import android.content.Intent
 import android.os.PersistableBundle
 import android.provider.Settings
 import android.widget.Toast
-import androidx.core.content.FileProvider
+import dev.deepu.fast.app.files.safeName
+import dev.deepu.fast.app.files.sharedUri
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -54,14 +55,17 @@ suspend fun shareText(context: Context, text: String, name: String = "reply.md")
   if (text.length <= SHARE_CHARS) {
     send.putExtra(Intent.EXTRA_TEXT, text)
   } else {
-    val file =
+    val uri =
       try {
-        withContext(Dispatchers.IO) { newSharedFile(context, name).apply { writeText(text) } }
+        withContext(Dispatchers.IO) {
+          val file = newSharedFile(context, safeName(name))
+          file.writeText(text)
+          sharedUri(context, file)
+        }
       } catch (_: IOException) {
         Toast.makeText(context, "Too long to share as a message, and there was no room to make a file.", Toast.LENGTH_LONG).show()
         return
       }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
     send.putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).clipData = ClipData.newRawUri(null, uri)
     Toast.makeText(context, "Too long for a message, so it is shared as a file.", Toast.LENGTH_LONG).show()
   }

@@ -55,7 +55,7 @@ class PullsScreenTest {
     comments: ThreadComments? = null,
     links: List<ThreadPullRequestLink> = emptyList(),
     dark: Boolean = false,
-    agent: ((EnvironmentId, String?, String) -> Unit)? = null,
+    agent: StartAgent? = null,
   ) {
     rig.host.latencyMs = 0
     rig.host.onCall("pullRequests.routing") { success("""{"accountId":"account","host":"github.com","viewer":"sam"}""") }
@@ -709,10 +709,33 @@ class PullsScreenTest {
   }
 
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun reviewHubOpensAnEditableDraftInThePullCheckout() {
+    writable()
+    rig.host.onCall("pullRequests.routing") { success("""{"accountId":"account","host":"github.com","viewer":"sam"}""") }
+    rig.host.onCall("pullRequests.detail") {
+      success(entry.dropLast(1) + ""","body":"Search by repository","workspaceRoot":"/work/project-site","checks":[]}""")
+    }
+    rig.pair()
+    rig.show()
+    rig.waitFor("Fix scroll jump")
+    compose.onNodeWithContentDescription("PRs").performClick()
+    rig.waitFor("＋ Save view")
+    open()
+    scroll("Start agent")
+    click("Start agent")
+    compose.onNodeWithContentDescription("Prompt").performTextReplacement("Inspect search tests")
+    click("Continue")
+    rig.waitFor("New thread")
+    rig.waitFor("Marketing site")
+    compose.onNode(hasSetTextAction() and hasText("Inspect search tests")).performTextReplacement("Review before sending")
+    assertTrue(rig.committed().isEmpty())
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   @Test fun agentPromptKeepsTheSelectedProjectAndAllowsEditsBeforeHandoff() {
     writable()
     var result: Triple<EnvironmentId, String?, String>? = null
-    show(agent = { env, path, text -> result = Triple(env, path, text) })
+    show(agent = { env, path, text -> result = Triple(env.environment, path, text) })
     open()
     click("Start agent")
     val prompt = compose.onNodeWithContentDescription("Prompt")

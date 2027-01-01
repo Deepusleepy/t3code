@@ -46,6 +46,19 @@ class LaunchRequestTest {
   }
 
   @Test
+  fun documentStreamsStayInOrderWithoutDuplicatingClipDataOrReadingLocalFiles() {
+    val pdf = Uri.parse("content://docs/report")
+    val csv = Uri.parse("content://docs/totals")
+    val single = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, pdf)
+    assertEquals(listOf(pdf), LaunchRequest.from(single, 1).share?.images)
+    val multiple = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+      .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(csv, pdf, Uri.parse("file:///private"), csv))
+    assertEquals(listOf(csv, pdf), LaunchRequest.from(multiple, 2).share?.images)
+    val clip = Intent(Intent.ACTION_SEND).setType("text/csv").apply { clipData = android.content.ClipData.newRawUri("file", csv) }
+    assertEquals(listOf(csv), LaunchRequest.from(clip, 3).share?.images)
+  }
+
+  @Test
   fun aHugeShareIsCutAtIntakeAndSaysSo() {
     val request = share("a".repeat(LaunchRequest.SHARE_LIMIT - 1) + "\uD83D\uDE00" + "b".repeat(10_000))
     assertTrue(request.shareCut)

@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.pulls
 
+import dev.deepu.fast.app.nav.LocalDestination
+import dev.deepu.fast.app.nav.DeepLink
+import dev.deepu.fast.app.views.SavedViewsBar
 import dev.deepu.fast.app.review.ReviewHeader
 import dev.deepu.fast.app.review.ReviewMenu
 import dev.deepu.fast.app.review.ReviewState
@@ -41,9 +44,16 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, hub: ReviewState, open: (ThreadRef) -> Unit,
-  onStartAgent: ((environment: EnvironmentId, projectPath: String?, prompt: String) -> Unit)? = null,
+  onStartAgent: StartAgent? = null,
 ) {
   val store = rememberPullsStore(core)
+  val destination = LocalDestination.current
+  val pull = destination?.target as? DeepLink.PullRequest
+  if (pull != null) LaunchedEffect(pull, store) {
+    val key = PullRequestKey(pull.host ?: "github.com", pull.repository, pull.number)
+    store.select(PullRequestRef(pull.environment, pull.project, key))
+    destination.consume()
+  }
   val links = computers.flatMap { computer ->
     key(computer.id) {
       val shell = core.shell(computer.id)?.collectAsStateWithLifecycle()?.value?.state
@@ -134,7 +144,7 @@ internal fun PullsScreen(
   threadTitle: (ThreadRef) -> String? = { null },
   comments: ThreadComments? = null,
   hub: ReviewState = remember(store) { ReviewState(ReviewPeer.Pulls) },
-  onStartAgent: ((environment: EnvironmentId, projectPath: String?, prompt: String) -> Unit)? = null,
+  onStartAgent: StartAgent? = null,
   onOpenThread: (EnvironmentId, ThreadId) -> Unit,
 ) {
   LifecycleStartEffect(store) {
@@ -173,6 +183,7 @@ internal fun PullsScreen(
         list.requestScrollToItem(0)
       }
       ReviewHeader(hub, store::refresh, query = search, onQuery = { store.search(options.copy(text = it)) })
+      SavedViewsBar(options, { next -> hub.current.update { store.search(next) } })
       repository?.let { name ->
         Row(
           Modifier.padding(horizontal = Fast.space.gutter).background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(start = 12.dp),

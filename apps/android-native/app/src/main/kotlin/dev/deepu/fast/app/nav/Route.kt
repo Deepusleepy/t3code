@@ -52,11 +52,13 @@ sealed interface Route {
 
   data class Archived(override val id: String) : Route
 
-  data class Terminal(override val id: String, val workspace: Workspace, val worktree: String? = null) : Route
+  data class Terminal(override val id: String, val workspace: Workspace, val worktree: String? = null, val terminalId: String? = null) : Route
 
   data class Connect(override val id: String) : Route
 
-  data class Settings(override val id: String, val appearance: Boolean = false) : Route
+  enum class SettingsPage(val key: String) { Index("settings"), Appearance("appearance"), Computers("computers") }
+
+  data class Settings(override val id: String, val page: SettingsPage = SettingsPage.Index) : Route
 
   data class Admin(override val id: String, val page: AdminPage) : Route
 
@@ -80,7 +82,7 @@ sealed interface Route {
         is Pair -> listOfNotNull("pair", route.id, route.thread?.environmentId?.value, route.thread?.threadId?.value)
         is Home -> listOfNotNull(route.tab.key, route.id, route.selected?.environmentId?.value, route.selected?.threadId?.value)
         is Connect -> listOf("connect", route.id)
-        is Terminal -> listOf("terminal", route.id) + fieldsOf(route.workspace) + listOfNotNull(route.worktree)
+        is Terminal -> listOf("terminal", route.id) + fieldsOf(route.workspace) + listOf(route.worktree.orEmpty(), route.terminalId.orEmpty())
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value) + when (val anchor = route.anchor) {
           is ThreadAnchor.Message -> listOf("message", anchor.id.value)
           is ThreadAnchor.Item -> listOf("item", anchor.id.value)
@@ -90,7 +92,7 @@ sealed interface Route {
         is Unsupported -> listOf("unsupported", route.id, route.title)
         is HostNotPaired -> listOf("host-not-paired", route.id, route.thread.environmentId.value, route.thread.threadId.value)
         is Archived -> listOf("archived", route.id)
-        is Settings -> listOf(if (route.appearance) "appearance" else "settings", route.id)
+        is Settings -> listOf(route.page.key, route.id)
         is Admin -> listOf("admin", route.id, route.page.name)
         is Host -> listOf("host", route.id, route.environment.value)
         is Labs -> listOf("labs", route.id)
@@ -111,7 +113,8 @@ sealed interface Route {
       return when (fields[0]) {
         "pair" -> if (given.isEmpty()) Pair(id) else threadOf(given)?.let { Pair(id, it) }
         "connect" -> Connect(id)
-        "terminal" -> if (given.size in 3..4 && given.none(String::isBlank)) Terminal(id, workspaceOf(given), given.getOrNull(3)) else null
+        "terminal" -> if (given.size in 3..5 && given.take(3).none(String::isBlank))
+          Terminal(id, workspaceOf(given), given.getOrNull(3)?.ifEmpty { null }, given.getOrNull(4)?.ifEmpty { null }) else null
         "thread" -> {
           val anchor = when {
             given.size == 2 -> null
@@ -127,7 +130,8 @@ sealed interface Route {
         "host-not-paired" -> threadOf(given)?.let { HostNotPaired(id, it) }
         "archived" -> Archived(id)
         "settings" -> Settings(id)
-        "appearance" -> Settings(id, true)
+        "appearance" -> Settings(id, SettingsPage.Appearance)
+        "computers" -> Settings(id, SettingsPage.Computers)
         "admin" -> AdminPage.entries.find { it.name == given.singleOrNull() }?.let { Admin(id, it) }
         "host" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it)) }
         "labs" -> Labs(id)

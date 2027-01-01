@@ -12,9 +12,10 @@ import dev.deepu.fast.app.projects.SheetButton
 import dev.deepu.fast.app.projects.TextEntry
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.pulls.*
 import kotlinx.coroutines.CancellationException
+
+typealias StartAgent = (ref: PullRequestRef, projectPath: String?, prompt: String) -> Unit
 
 private const val MAX_PROMPT_LENGTH = 8_000
 
@@ -38,7 +39,7 @@ private val PullMethod.title get() = if (this == PullMethod.FastForward) "Fast-f
 internal fun PullActions(
   store: PullRequestsStore,
   view: PullRequestView,
-  onStartAgent: ((environment: EnvironmentId, projectPath: String?, prompt: String) -> Unit)?,
+  onStartAgent: StartAgent?,
 ) {
   val detail = view.detail ?: return
   val controls = view.controls
@@ -67,7 +68,7 @@ internal fun PullActions(
       PullTextField("Prompt", prompt, { prompt = it.take(MAX_PROMPT_LENGTH) })
       SheetButton("Continue", {
         close()
-        onStartAgent(view.ref.environment, detail.workspaceRoot, prompt)
+        onStartAgent(view.ref, detail.workspaceRoot, prompt)
       }, enabled = prompt.isNotBlank())
       SheetButton("Cancel", close, ButtonTone.Secondary)
     }

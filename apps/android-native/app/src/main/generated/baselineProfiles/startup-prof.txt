@@ -8796,7 +8796,6 @@ Ldev/deepu/fast/app/AppRootKt;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$4BohL01XWlDrY8CIjXtA2P4si7c(Ldev/deepu/fast/core/ThreadRef;Ldev/deepu/fast/app/LaunchRequest;)Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$5SRPl0TF4rJltzbymoyLUc7QWmQ(Landroidx/compose/runtime/State;)Z
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$NXgtpXm9_4wzd9K2KlSg-LiTAmc()Landroidx/compose/runtime/MutableState;
-SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$Q9mQsCZf2heg0K8Jhg_Ulax-mE0(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/core/ThreadRef;)Ldev/deepu/fast/app/nav/BackStack;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$X9FE3WwWPDKPKVRN-45Cs4OO2o4(Ldev/deepu/fast/app/newthread/ShareWindow;Ljava/lang/String;)Lkotlin/Unit;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$_o_ZrGjEg_F9xQqhPWzvHJ6qfDo()Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$aAGD_svf-5O4tIyjowYX8w8SulY(Landroidx/compose/runtime/MutableState;Landroidx/compose/ui/focus/FocusState;)Lkotlin/Unit;
@@ -8898,7 +8897,6 @@ SPLdev/deepu/fast/app/CoreFactory;-><init>()V
 SPLdev/deepu/fast/app/CoreFactory;->create(Landroid/app/Application;)Ldev/deepu/fast/core/runtime/T3Core;
 Ldev/deepu/fast/app/FastApp;
 SPLdev/deepu/fast/app/FastApp;->$r8$lambda$LWL1LywrR1UAX24UKu1koV3IQl4(Ldev/deepu/fast/app/FastApp;)Ldev/deepu/fast/app/images/Pictures;
-SPLdev/deepu/fast/app/FastApp;->$r8$lambda$V2iNaz6haKgcPutMSQEZeBU-C4o(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/core/runtime/AppLifecycle;)Lkotlin/Unit;
 SPLdev/deepu/fast/app/FastApp;->$r8$lambda$pUBe6OTUTIatBH8mFcLQyErzn9g(Ldev/deepu/fast/app/FastApp;)Ldev/deepu/fast/app/pair/Pairings;
 SPLdev/deepu/fast/app/FastApp;->$r8$lambda$x7d9i4KrUgip_uurI9f_VAkz5sE(Ldev/deepu/fast/app/FastApp;)Ldev/deepu/fast/app/newthread/Shares;
 SPLdev/deepu/fast/app/FastApp;-><clinit>()V
@@ -9186,8 +9184,6 @@ SPLdev/deepu/fast/app/home/HomeScreenKt$$ExternalSyntheticLambda8;-><init>(Lkotl
 Ldev/deepu/fast/app/home/HomeScreenKt$$ExternalSyntheticLambda9;
 SPLdev/deepu/fast/app/home/HomeScreenKt$$ExternalSyntheticLambda9;-><init>(Ldev/deepu/fast/app/theme/FastColors;Ldev/deepu/fast/app/theme/FastTheme;)V
 SPLdev/deepu/fast/app/home/HomeScreenKt$$ExternalSyntheticLambda9;->invoke(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
-Ldev/deepu/fast/app/home/HomeScreenKt$HomeScreen$3$1;
-SPLdev/deepu/fast/app/home/HomeScreenKt$HomeScreen$3$1;->create(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
 Ldev/deepu/fast/app/home/HomeScreenKt$WhenMappings;
 SPLdev/deepu/fast/app/home/HomeScreenKt$WhenMappings;-><clinit>()V
 Ldev/deepu/fast/app/home/OpenMenu;

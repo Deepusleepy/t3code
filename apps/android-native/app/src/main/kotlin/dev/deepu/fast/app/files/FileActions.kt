@@ -53,8 +53,12 @@ internal fun sharedDirectory(context: Context, purpose: String): File {
   return root.resolve(UUID.randomUUID().toString()).also { check(it.mkdirs()) }
 }
 
-internal fun sharedUri(context: Context, file: File): Uri =
-  FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
+internal fun sharedUri(context: Context, file: File): Uri {
+  val authority = "${context.packageName}.shared"
+  val provider = context.contentResolver.acquireContentProviderClient(authority)
+    ?: throw java.io.IOException("Sharing is unavailable")
+  return provider.use { FileProvider.getUriForFile(context, authority, file) }
+}
 
 private fun FileContent.writeTo(output: OutputStream) {
   when (this) {

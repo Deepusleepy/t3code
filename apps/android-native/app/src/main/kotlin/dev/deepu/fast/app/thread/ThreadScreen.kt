@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.thread
 
+import dev.deepu.fast.app.nav.LocalDestination
+import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.prompt.PromptSuggestionSource
 import dev.deepu.fast.app.glass.GlassStyle
@@ -77,8 +79,7 @@ import dev.deepu.fast.app.git.GitSheet
 import dev.deepu.fast.app.groups.GroupDestination
 import dev.deepu.fast.app.handoff.HandoffSheet
 import dev.deepu.fast.app.images.LocalImageHost
-import dev.deepu.fast.app.images.LocalPictures
-import dev.deepu.fast.app.images.rememberImagePicker
+import dev.deepu.fast.app.images.rememberAttachmentPicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.app.nav.WarmHandles
@@ -122,6 +123,7 @@ import dev.deepu.fast.app.ui.countComposition
 import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.opensThread
 import dev.deepu.fast.app.ui.stringSetSaver
+import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.app.usage.UsageTab
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
@@ -249,6 +251,33 @@ fun ThreadScreen(
   val context = LocalContext.current
   val is24Hour = remember(context, fronts.intValue) { android.text.format.DateFormat.is24HourFormat(context) }
   val files = rememberThreadFiles(core, route.ref, model.header, onPush)
+  val destination = LocalDestination.current
+  when (val target = destination?.target) {
+    is DeepLink.Thread -> if (target.ref == route.ref && target.prompt != null) LaunchedEffect(target) {
+      actions.insert?.invoke(target.prompt)
+      destination.consume()
+    }
+    is DeepLink.Terminal, is DeepLink.Files -> {
+      val ref = if (target is DeepLink.Terminal) target.ref else (target as DeepLink.Files).ref
+      if (ref == route.ref && model.confirmedSession != null) LaunchedEffect(target, model.confirmedSession) {
+        val tools = core.tools(env)
+        val workspace = try {
+          tools.takeIf { it.identity === model.confirmedSession }?.workspace(ref.threadId)
+        } finally {
+          tools.close()
+        }
+        val header = model.header
+        destination.consume()
+        when {
+          workspace == null -> android.widget.Toast.makeText(context, "Workspace unavailable", android.widget.Toast.LENGTH_SHORT).show()
+          target is DeepLink.Terminal -> onPush { Route.Terminal(it, workspace, header.worktreePath, target.terminalId) }
+          target is DeepLink.Files && target.path != null -> onPush { Route.File(it, workspace, target.path, header.project) }
+          else -> onPush { Route.Files(it, workspace, header.project, header.branch) }
+        }
+      }
+    }
+    else -> Unit
+  }
   CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId, LocalFileLinks provides files.openLink) {
     ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
       ThreadChrome(
@@ -556,7 +585,12 @@ private fun ThreadHeaderBar(header: ThreadHeader, status: ThreadStatus, hasConte
             status in CATCHING_UP -> theme.colors.primaryText
             else -> theme.colors.dangerForeground
           }
-          Txt(subtitle, theme.type.label, color, maxLines = 1)
+          if (header.workspace == ThreadWorkspace.WorktreeMissing && statusLabel == null) {
+            var expanded by remember { mutableStateOf(false) }
+            if (expanded) BackHandler { expanded = false }
+            Txt(if (expanded) Words.placeInFull(header.forDisplay(), null) else subtitle, theme.type.label, color,
+              Modifier.tap { expanded = !expanded }, maxLines = if (expanded) 5 else 1)
+          } else Txt(subtitle, theme.type.label, color, maxLines = 1)
         }
       }
     }
@@ -748,8 +782,7 @@ private fun BottomPanels(
       }
     }
     val images by handle.images.collectAsState()
-    val pictures = LocalPictures.current
-    val pick = rememberImagePicker(images.room) { uris -> pictures?.take(uris, handle::attach) }
+    val pick = rememberAttachmentPicker(core, handle.ref.environmentId, images.room, handle::attach)
     val followUp by core.followUp.collectAsState()
     val scope = rememberCoroutineScope()
     var redirecting by remember(handle) { mutableStateOf(false) }

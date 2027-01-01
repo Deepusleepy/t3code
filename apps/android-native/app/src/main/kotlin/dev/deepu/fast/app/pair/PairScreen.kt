@@ -79,7 +79,7 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesO
   }
   val theme = Fast.theme
   Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-    AppBar(title = "Connect a computer", subtitle = null, onBack = onBack)
+    AppBar(title = if (onConnect == null) "Pair a host" else "Connect a computer", subtitle = null, onBack = onBack)
     Box(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       contentAlignment = Alignment.TopCenter,

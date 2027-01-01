@@ -1,6 +1,13 @@
 package dev.deepu.fast.app
 
 import android.Manifest
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextReplacement
 import android.app.NotificationManager
 import android.content.ContextWrapper
 import android.content.Intent
@@ -103,6 +110,38 @@ class AppRootLaunchTest {
     val shares = noShares(core)
     compose.setContent { FastAppRoot(core, pairings, shares, mutableIntStateOf(0), launches) }
     return launches
+  }
+
+  @Test
+  @OptIn(ExperimentalTestApi::class)
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun linksAndKeyboardRespectDraftsTerminalAndThePalette() {
+    fun request(seq: Long, route: String) = LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse("t3code://$route")), seq)
+    fun shortcut(key: Key) = compose.onRoot().performKeyInput {
+      keyDown(Key.CtrlLeft)
+      pressKey(key)
+      keyUp(Key.CtrlLeft)
+    }
+    val launches = showPairedShell(request(1, "new?prompt=Check+logs&project=project-site"))
+    compose.waitUntil(WAIT_MS) { shows("Marketing site") && shows("Check logs") }
+    compose.onNode(hasSetTextAction() and hasText("Check logs")).performTextReplacement("Still editing")
+    back()
+    shortcut(Key.K)
+    val search = hasContentDescription("Search everything")
+    compose.onNode(search).assertExists()
+    shortcut(Key.N)
+    compose.onNode(search).assertExists()
+    back()
+    launches.value = request(2, "threads/${FakeWorld.ENVIRONMENT}/thread-2?prompt=Follow+up")
+    compose.waitUntil(WAIT_MS) { shows("Follow up") }
+    launches.value = request(3, "terminal/${FakeWorld.ENVIRONMENT}/thread-2?terminalId=console")
+    compose.waitUntil(WAIT_MS) { shows("Terminal") }
+    shortcut(Key.K)
+    compose.onNode(search).assertDoesNotExist()
+    back()
+    compose.waitUntil(WAIT_MS) { shows("Follow up") }
+    assertTrue(dispatched().isEmpty())
   }
 
   @Test

@@ -24,6 +24,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionFailure
@@ -37,7 +39,7 @@ import kotlinx.coroutines.delay
 
 /** One line about the newest thing done to a thread, with its Undo, or about what did not go through. [only] narrows it to one thread. */
 @Composable
-fun ActionBar(core: T3Core, modifier: Modifier = Modifier, only: ThreadRef? = null) {
+fun ActionBar(core: T3Core, modifier: Modifier = Modifier, only: ThreadRef? = null, onArchived: (() -> Unit)? = null) {
   val model by core.actions.collectAsState()
   val done = model.done?.takeIf { only == null || it.ref == only }
   if (done != null) {
@@ -48,7 +50,10 @@ fun ActionBar(core: T3Core, modifier: Modifier = Modifier, only: ThreadRef? = nu
         ActionWords.done(done.command, done.title, until, waits = model.of(done.id)?.phase == ActionPhase.Waiting)
       }
     HideAfterReading(core, done.id, hasButton = done.canUndo)
-    Bar(words, modifier) { if (done.canUndo) BarButton("Undo") { core.undo(done.id) } }
+    Bar(words, modifier) {
+      if (done.command == ThreadCommand.Archive && onArchived != null) IconButton(Glyphs.Archive, "Archived threads", onArchived)
+      if (done.canUndo) BarButton("Undo") { core.undo(done.id) }
+    }
     return
   }
   val action = model.worded(only).lastOrNull() ?: return

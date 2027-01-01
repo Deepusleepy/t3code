@@ -3,6 +3,7 @@ package dev.deepu.fast.app.settings
 import dev.deepu.fast.app.theme.DevicePreferences
 import dev.deepu.fast.app.nav.AdminPage
 import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.speech.SpeechPreferences
 import android.Manifest
@@ -71,7 +72,7 @@ internal fun SettingsScreen(
   notificationPrefs: NotificationPrefs? = null,
   loadingPreferences: Boolean = false,
   onConnect: (() -> Unit)? = null,
-  initialAppearance: Boolean = false,
+  initialPage: Route.SettingsPage = Route.SettingsPage.Index,
   onCustomize: (() -> Unit)? = null,
   onAdmin: ((AdminPage) -> Unit)? = null,
   onTab: ((RootTab) -> Unit)? = null,
@@ -81,7 +82,13 @@ internal fun SettingsScreen(
   val preferences = DevicePreferences.get(LocalContext.current).appearance
   val notifications = notificationPrefs ?: if (loadingPreferences) null else loadPreferences(::NotificationPrefs)
   val appearance = preferences.state.collectAsStateWithLifecycle().value
-  var page by rememberSaveable { mutableStateOf(if (initialAppearance) Setting.Appearance else null) }
+  var page by rememberSaveable {
+    mutableStateOf(when (initialPage) {
+      Route.SettingsPage.Index -> null
+      Route.SettingsPage.Appearance -> Setting.Appearance
+      Route.SettingsPage.Computers -> Setting.Computers
+    })
+  }
   val environments by core.environments.collectAsStateWithLifecycle()
   val index = rememberSaveableStateHolder()
   val back = { page = null }
