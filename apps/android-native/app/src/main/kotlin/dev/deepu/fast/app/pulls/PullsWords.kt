@@ -2,13 +2,7 @@ package dev.deepu.fast.app.pulls
 
 import dev.deepu.fast.core.pulls.*
 
-internal enum class Filter(val label: String, val state: PullsFilter, val exact: PullRequestState? = null) {
-  All("All", PullsFilter.All),
-  Open("Open", PullsFilter.Open),
-  NeedsReview("Needs review", PullsFilter.NeedsReview),
-  Merged("Merged", PullsFilter.MergedOrClosed, PullRequestState.Merged),
-  Closed("Closed", PullsFilter.MergedOrClosed, PullRequestState.Closed),
-}
+internal val PullStatus.label get() = if (this == PullStatus.NeedsReview) "Needs review" else name
 
 internal fun PullRequestEntry.matches(query: String): Boolean =
   query.isEmpty() || title.contains(query, true) || key.repositoryKey.contains(query, true) ||
@@ -16,6 +10,7 @@ internal fun PullRequestEntry.matches(query: String): Boolean =
     headBranch.contains(query, true)
 
 internal fun PullRequestProblem.words() = when (this) {
+  PullRequestProblem.Unconfirmed -> "Unconfirmed. Refresh before sending again."
   PullRequestProblem.Offline -> "Computer offline"
   PullRequestProblem.Denied -> "Access denied"
   PullRequestProblem.Unsupported -> "Unavailable on this computer"

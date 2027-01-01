@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.pulls
 
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -68,12 +73,36 @@ internal fun PullsTab(core: T3Core, computers: List<EnvironmentModel>, modifier:
   PullsScreen(store, computers, modifier, links, core::threadTitle, comments) { env, id -> open(ThreadRef(env, id)) }
 }
 
+internal class PullsModel : ViewModel() {
+  private var core: T3Core? = null
+  private var transport: PullRequestDiffTransport? = null
+  private var current: PullRequestsStore? = null
+
+  fun store(client: T3Core, diff: PullRequestDiffTransport?): PullRequestsStore {
+    if (client !== core || diff !== transport) {
+      current?.close()
+      core = client
+      transport = diff
+      current = client.pullRequests(viewModelScope, diff)
+    }
+    return checkNotNull(current)
+  }
+
+  override fun onCleared() { current?.close() }
+}
+
 @Composable
 fun rememberPullsStore(core: T3Core, diffTransport: PullRequestDiffTransport? = null): PullRequestsStore {
-  val scope = rememberCoroutineScope()
-  val store = remember(core, diffTransport) { core.pullRequests(scope, diffTransport) }
-  DisposableEffect(store) { onDispose(store::close) }
-  return store
+  val owner = LocalView.current.findViewTreeViewModelStoreOwner()
+  if (owner == null) {
+    val scope = rememberCoroutineScope()
+    val store = remember(core, diffTransport) { core.pullRequests(scope, diffTransport) }
+    DisposableEffect(store) { onDispose { store.close() } }
+    return store
+  }
+  return remember(owner, core, diffTransport) {
+    ViewModelProvider(owner)[PullsModel::class.java].store(core, diffTransport)
+  }
 }
 
 private data class Observation(val state: PullRequestState, val checks: CheckSummary)
@@ -104,11 +133,13 @@ fun PullsScreen(
   key(store) {
     val state by store.state.collectAsState()
     val labels = remember(computers) { computers.associate { it.id to it.label } }
-    var computer by remember { mutableStateOf<EnvironmentId?>(null) }
-    val scope = computer?.takeIf { it in labels }
-    var repository by remember { mutableStateOf<String?>(null) }
-    var filter by remember { mutableStateOf(Filter.Open) }
-    var search by remember { mutableStateOf("") }
+    val options = state.search
+    val scope = options.computer?.takeIf { it in labels }
+    val repository = options.repository
+    val filter = options.status
+    val search = options.text
+    val lookup = remember(search) { pullLookup(search) }
+    var filtering by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val snapshots = remember(state.sources) { mutableStateMapOf<PullRequestKey, Observation>() }
     val view = state.selected
@@ -127,7 +158,7 @@ fun PullsScreen(
       }
       val sources = remember(state.sources, scope) { state.sources.filter { scope == null || it.environment == scope } }
       fun chooseRepository(value: String?) {
-        repository = value
+        store.search(options.copy(repository = value))
         list.requestScrollToItem(0)
       }
       var choosing by remember { mutableStateOf(false) }
@@ -138,7 +169,7 @@ fun PullsScreen(
         }
         FastMenu(choosing, { choosing = false }) {
           fun choose(id: EnvironmentId?) {
-            computer = id
+            store.search(options.copy(computer = id))
             choosing = false
             list.requestScrollToItem(0)
           }
@@ -149,7 +180,7 @@ fun PullsScreen(
         }
       }
       Search(search) {
-        search = it.take(200)
+        store.search(options.copy(text = it.take(2048)))
         list.requestScrollToItem(0)
       }
       repository?.let { name ->
@@ -162,24 +193,39 @@ fun PullsScreen(
           IconButton(Glyphs.Close, "Clear repository filter", { chooseRepository(null) })
         }
       }
+      if (filtering) PullFiltersSheet(options, { filtering = false }) {
+        store.search(options.copy(filters = it, status = if (it.drafts && filter.exact != null) PullStatus.Open else filter))
+        filtering = false
+        list.requestScrollToItem(0)
+      }
       PillRow {
-        Filter.entries.forEach { option ->
+        Pill("Filters", options.filters != PullFilters(), compact = true) { filtering = true }
+        PullStatus.entries.forEach { option ->
           Pill(option.label, option == filter, compact = true) {
-            filter = option
+            store.search(options.copy(status = option))
             list.requestScrollToItem(0)
           }
         }
       }
       val observations = snapshots.toMap()
       val reconciled = remember(sources, observations) { sources.map { it.reconcile(observations) } }
-      val rows = remember(reconciled, filter, links, repository, scope) {
+      val rows = remember(reconciled, filter, links, repository, scope, options.filters, lookup) {
         val scopedLinks = if (scope == null) links else links.filter { it.thread.environmentId == scope }
-        PullRequestAggregator.rows(reconciled, PullRequestFilter(filter.state, repository = repository), scopedLinks)
-          .filter { filter.exact == null || filter.exact == it.entry.state }
+        PullRequestAggregator.rows(reconciled, PullRequestFilter(if (lookup != null) PullsFilter.All else filter.state, repository = repository), scopedLinks, options.filters)
+          .filter { lookup != null || filter.exact == null || filter.exact == it.entry.state }
       }
       val matches = remember(rows, search) {
         val query = search.trim()
-        if (query.isEmpty()) rows else rows.filter { it.entry.matches(query) }
+        when {
+          lookup != null -> rows.filter { lookup.matches(it.entry) }
+          query.isEmpty() -> rows
+          else -> rows.filter { it.entry.matches(query) }
+        }
+      }
+      val targets = remember(sources, lookup, repository, matches) {
+        if (lookup == null) emptyList() else sources.flatMap { it.lookups(lookup, repository) }
+          .filterNot { ref -> matches.any { it.entry.key == ref.key.canonical && it.online } }
+          .distinctBy { it.key.repositoryKey }
       }
       val hosts = computers.filter { scope == null || it.id == scope }
       val loading = state.loading.any { scope == null || scope == it }
@@ -199,32 +245,37 @@ fun PullsScreen(
             source?.stale == true -> "Refresh to load the latest changes"
             else -> null
           }
-          if (issue != null) item { Banner("${host.label} · $issue") }
+          if (issue != null) item(contentType = "banner") { Banner("${host.label} · $issue") }
           source?.page?.providers?.forEach { provider ->
-            if (!provider.configured) item { Banner("${host.label} · ${provider.host} unavailable") }
+            if (!provider.configured) item(contentType = "banner") { Banner("${host.label} · ${provider.host} unavailable") }
           }
           source?.page?.errors?.let { errors ->
-            items(errors) { error ->
+            items(errors, contentType = { "banner" }) { error ->
               Banner("${host.label} · ${source.projects[error.projectId] ?: error.projectId.value} · ${error.message}")
             }
           }
         }
-        if (loading) item { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
+        if (loading) item(contentType = "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
         val complete = sources.isNotEmpty() && sources.all { source ->
           source.online && !source.stale && source.page.errors.isEmpty() && source.page.providers.all { it.configured } &&
             !source.page.truncated && !source.page.hasMore
         }
-        if (matches.isEmpty() && !loading && (hosts.isEmpty() || complete)) {
-          item {
+        items(targets, key = { "lookup:" + it.key.repositoryKey }, contentType = { "lookup" }) { ref ->
+          GroupedCard {
+            GroupedRow("Open #${ref.key.number}", subtitle = ref.key.repositoryKey, onClick = { store.select(ref) })
+          }
+        }
+        if (targets.isEmpty() && matches.isEmpty() && !loading && (hosts.isEmpty() || complete)) {
+          item(contentType = "empty") {
             when {
               hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see pull requests.", Modifier.fillMaxWidth())
-              repository != null || search.isNotBlank() || rows.isEmpty() && sources.any { it.page.entries.isNotEmpty() } ->
+              options.filters != PullFilters() || repository != null || search.isNotBlank() || rows.isEmpty() && sources.any { it.page.entries.isNotEmpty() } ->
                 EmptyState("No matches", "Try another filter or search.", Modifier.fillMaxWidth())
               else -> EmptyState("No pull requests", "Refresh to check for new pull requests.", Modifier.fillMaxWidth())
             }
           }
         }
-        items(matches, key = { "${it.entry.key.repositoryKey}#${it.entry.key.number}" }) { row ->
+        items(matches, key = { "${it.entry.key.repositoryKey}#${it.entry.key.number}" }, contentType = { "pull" }) { row ->
           val host = row.sources.map { it.environment }.distinct().joinToString(" · ") { labels[it] ?: it.value }
           GroupedCard {
             PullHeader(row.entry, host, observations[row.entry.key]?.checks, row.stale, Modifier.tap(row.online) { store.select(row.entry.ref) })
@@ -236,10 +287,10 @@ fun PullsScreen(
           }
         }
         sources.forEach { source ->
-          if (source.page.hasMore && source.online && !source.stale) item {
+          if (source.page.hasMore && source.online && !source.stale) item(contentType = "more") {
             val label = if (sources.size == 1) "Load more" else "Load more · ${labels[source.environment] ?: source.environment.value}"
             FastButton(label, ButtonTone.Secondary, { store.more(source.environment) }, Modifier.fillMaxWidth(), source.environment !in state.loading)
-          } else if (source.page.truncated && !source.page.hasMore) item {
+          } else if (source.page.truncated && !source.page.hasMore) item(contentType = "banner") {
             Banner("${labels[source.environment] ?: source.environment.value} · Some pull requests aren’t shown.")
           }
         }
@@ -261,8 +312,8 @@ private fun RepositoryScope(sources: List<PullRequestSource>, selected: String?,
       showing = false
     }
     LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
-      item { FastMenuItem("All repositories", selected == null) { pick(null) } }
-      items(repositories, key = { it }) { name ->
+      item(contentType = "repository") { FastMenuItem("All repositories", selected == null) { pick(null) } }
+      items(repositories, key = { it }, contentType = { "repository" }) { name ->
         FastMenuItem(name, selected == name, leading = { ProjectChip(name.substringAfterLast('/')) }) { pick(name) }
       }
     }
@@ -349,6 +400,7 @@ internal fun PullHeader(entry: PullRequestEntry, host: String, summary: CheckSum
     Txt(entry.title, Fast.type.bodyBold, colors.foreground)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       Badge(entry.state.name, tint)
+      if (entry.mergeability == "conflicting") Badge("Conflicts", colors.statusRose)
       when (if (summary == null) entry.checksState else summary.state) {
         ChecksState.Passing -> Badge("Passing", colors.statusEmerald)
         ChecksState.Failing -> Badge("Failing", colors.statusRose)

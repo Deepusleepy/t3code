@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.projects
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -94,16 +93,18 @@ internal fun TextEntry(label: String, value: String, change: (String) -> Unit) {
 @Composable
 fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
   val state = store.visit(AdminPage.Projects)
+  var adding by remember(store) { mutableStateOf(false) }
   var selected by remember(store) { mutableStateOf<String?>(null) }
   var checkout by remember(store) { mutableStateOf<ProjectRef?>(null) }
   val rows = remember(state.projects) { state.projects.associateBy { it.ref } }
   AdminList("Projects", state, store, onBack) {
+    if (state.hosts.isNotEmpty()) item("add", contentType = "add") { SheetButton("Add project", { adding = true }) }
     items(
-      state.hosts.filter { it.error != null || !it.machine.online },
+      state.hosts.filter { it.error != null || it.notice != null || !it.machine.online },
       key = { "issue:" + it.machine.owner.env.value },
       contentType = { "issue" },
     ) {
-      GroupedCard { GroupedRow(it.machine.label, subtitle = if (it.machine.online) it.error else "Offline") }
+      GroupedCard { GroupedRow(it.machine.label, subtitle = if (it.machine.online) it.error ?: it.notice else "Offline") }
     }
     if (state.failures.isNotEmpty()) item("retry", contentType = "retry") {
       GroupedCard {
@@ -152,6 +153,7 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
       }
     }
   }
+  if (adding) AddProjectSheet(store, state, { adding = false })
   val groupKey = selected ?: return
   val group = state.groups.find { it.key == groupKey }
   val ref = checkout
@@ -200,8 +202,11 @@ private fun ProjectSheet(
     store.change(targets, change)
     close()
   }
+  fun back() {
+    if (panel == Panel.Actions) close() else panel = Panel.Actions
+  }
   if (panel == Panel.Defaults && host != null) {
-    WorkspaceDefaultsSheet(host, single.ref.projectId, close, onBack = { panel = Panel.Actions }) { before, after ->
+    WorkspaceDefaultsSheet(host, single.ref.projectId, ::back) { before, after ->
       store.save(host.machine.owner, single.ref.projectId, before, after)
       close()
     }
@@ -211,8 +216,7 @@ private fun ProjectSheet(
     Panel.Remove -> "$remove?"
     Panel.Rename -> "Rename project"
     else -> title
-  }, close) {
-    BackHandler(enabled = panel != Panel.Actions) { panel = Panel.Actions }
+  }, ::back) {
     val summary = if (single == null) targets.joinToString(" · ") { state.host(it).machine.label }
       else host?.machine?.label + " · " + single.workspacePath
     Txt(summary, Fast.type.footnote, Fast.colors.foregroundMuted)

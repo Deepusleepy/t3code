@@ -1,23 +1,29 @@
 package dev.deepu.fast.core.projects
 
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.admin.elements
 import dev.deepu.fast.core.domain.ModelSelection
+import dev.deepu.fast.core.engine.StreamEnd
+import dev.deepu.fast.core.engine.StreamSink
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
-import dev.deepu.fast.core.newthread.checkout
 import dev.deepu.fast.core.net.ReplyTimeout
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
+import dev.deepu.fast.core.newthread.checkout
 import dev.deepu.fast.core.present.ProjectCheckout
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.wire.JsonReader
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 
 data class AdminMachine(
   val owner: Owner,
@@ -27,10 +33,14 @@ data class AdminMachine(
   val settingsWrite: Boolean,
   val scratch: String? = null,
   val models: List<ModelSelection> = emptyList(),
+  val sourceWrite: Boolean = false,
+  val filesRead: Boolean = false,
+  val homeDirectory: String? = null,
 )
 
 interface ProjectAdminClient {
   val machines: Flow<List<AdminMachine>>
+  fun clones(owner: Owner): Flow<String> = emptyFlow()
   fun cached(machine: AdminMachine): List<ProjectCheckout> = emptyList()
   suspend fun request(owner: Owner, method: String, payload: String): String
 }
@@ -48,13 +58,17 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
       val owner = registry.engines.find { it.owner.env == host.id }?.owner ?: return@mapNotNull null
       val grant = engine(owner)?.permissions ?: return@mapNotNull null
       val config = facts[host.id]
+      val live = config?.takeIf { it.live && it.confirmedSession === registry.tools(host.id).identity }
       AdminMachine(
         owner, host.label, host.link == LinkStatus.Online,
         grant.allows("orchestration:operate"), grant.allows("settings:write"),
-        config?.takeIf { it.live && it.confirmedSession === registry.tools(host.id).identity }?.scratchRoot,
+        live?.scratchRoot,
         config?.providers.orEmpty().filter { it.usable }.flatMap { provider ->
           provider.models.map { ModelSelection(provider.instanceId, it.slug) }
         },
+        grant.allows("source-control:write"), grant.allows("filesystem:read"),
+        live?.homeDirectory?.takeIf { it.isNotBlank() } ?: live?.newProjectsRoot?.takeIf { it.isNotBlank() }
+          ?: live?.scratchRoot?.takeIf { it.isNotBlank() } ?: live?.projects?.firstOrNull()?.workspaceRoot,
       )
     }
   }.distinctUntilChanged()
@@ -66,17 +80,43 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
     }
   }
 
+  override fun clones(owner: Owner) = flow {
+    val port = registry.port(owner.env) ?: return@flow
+    val session = port.sessions.value ?: return@flow
+    if (engine(owner) == null) return@flow
+    val chunks = Channel<String>(Channel.BUFFERED)
+    val handle = session.subscribe("subscribeProjectClones", "{}", object : StreamSink {
+      override fun chunk(text: String, start: Int, end: Int) {
+        if (!chunks.trySend(text.substring(start, end)).isSuccess) chunks.close()
+      }
+      override fun ended(end: StreamEnd) { chunks.close() }
+    })
+    try {
+      for (chunk in chunks) {
+        if (engine(owner) == null || port.sessions.value !== session) return@flow
+        chunk.elements().forEach { emit(it) }
+        handle.caughtUp()
+        handle.ack()
+      }
+    } finally {
+      handle.cancel()
+      chunks.cancel()
+    }
+  }
+
   override suspend fun request(owner: Owner, method: String, payload: String): String {
     val port = registry.port(owner.env) ?: throw AdminFailure("Offline")
     val session = port.sessions.value ?: throw AdminFailure("Offline")
     val scope = when (method) {
-      "projects.mutate" -> "orchestration:operate"
+      "filesystem.browse" -> "filesystem:read"
+      "projectClone.start" -> "source-control:write"
+      "projects.createNew", "projects.mutate" -> "orchestration:operate"
       "server.updateSettings", "sourceControl.signInStart", "sourceControl.signInWait", "sourceControl.signInCancel" -> "settings:write"
       else -> "orchestration:read"
     }
-    fun valid() = engine(owner)?.permissions?.allows(scope) == true && port.sessions.value === session && !session.ended.isCompleted
+    val context = currentCoroutineContext()
+    fun valid() = context.isActive && engine(owner)?.permissions?.allows(scope) == true && port.sessions.value === session && !session.ended.isCompleted
     if (method == "sourceControl.signInWait") {
-      val context = currentCoroutineContext()
       while (valid()) {
         context.ensureActive()
         try {
@@ -90,7 +130,10 @@ private class LiveAdminClient(private val registry: Registry) : ProjectAdminClie
       context.ensureActive()
       throw AdminFailure("Connection changed")
     }
-    val rpc = Rpc<String, String>(method, { input, out -> out.append(input) }, JsonReader::readRaw)
+    val rpc = Rpc<String, String>(method, { input, out -> out.append(input) }) { reader ->
+      if (method == "filesystem.browse") reader.checkBrowseSize()
+      reader.readRaw()
+    }
     return when (val answer = port.callOn(session, rpc, payload, ::valid)) {
       is Outcome.Ok -> if (valid()) answer.value else throw AdminFailure("Connection changed")
       Outcome.Offline -> throw AdminFailure("Offline")

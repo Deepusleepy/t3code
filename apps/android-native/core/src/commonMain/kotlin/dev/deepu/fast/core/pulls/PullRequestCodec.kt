@@ -207,6 +207,8 @@ private class Details {
   var blocks: Boolean? = null
   var reviewers = emptyList<PullRequestActor>()
   var diff = false
+  var capabilities = ReviewAccess()
+  var viewer = ReviewAccess()
 }
 
 private fun JsonReader.entry(env: EnvironmentId, target: PullRequestRef? = null, details: Details? = null): PullRequestEntry {
@@ -255,7 +257,19 @@ private fun JsonReader.entry(env: EnvironmentId, target: PullRequestRef? = null,
       "workflowApprovalsRequired" -> if (details != null) details.approvals = readIndex() else skipValue()
       "unresolvedThreadsBlockMerge" -> if (details != null) details.blocks = readBoolean() else skipValue()
       "reviewers" -> if (details != null) details.reviewers = items(512) { actor() } else skipValue()
-      "capabilities" -> if (details != null) fields { if (it == "diff") details.diff = readBoolean() else skipValue() } else skipValue()
+      "viewerPermissions" -> if (details != null) details.viewer = reviewAccess() else skipValue()
+      "capabilities" -> if (details != null) {
+        var comment = false
+        fields {
+          when (it) {
+            "diff" -> details.diff = readBoolean()
+            "comment" -> comment = readBoolean()
+            "review" -> details.capabilities = reviewAccess()
+            else -> skipValue()
+          }
+        }
+        details.capabilities = details.capabilities.copy(comment = comment)
+      } else skipValue()
       else -> summary.read(this, field)
     }
   }
@@ -306,6 +320,7 @@ private fun JsonReader.conversation(): PullRequestReviewThread {
   var line: Int? = null
   var side = Side.New
   var resolved = false
+  var canResolve = true
   var outdated = false
   var comments = emptyList<PullRequestComment>()
   var count: Int? = null
@@ -321,6 +336,7 @@ private fun JsonReader.conversation(): PullRequestReviewThread {
         else -> fail("unknown diff side")
       }
       "isResolved" -> resolved = readBoolean()
+      "canResolve" -> canResolve = readBoolean()
       "isOutdated" -> outdated = readBoolean()
       "comments" -> comments = items(2048) { comment(true) }
       "commentCount" -> count = readIndex()
@@ -328,7 +344,7 @@ private fun JsonReader.conversation(): PullRequestReviewThread {
       else -> skipValue()
     }
   }
-  return PullRequestReviewThread(identifier ?: fail("missing thread"), path, line, side, resolved, outdated, comments, count ?: comments.size, next)
+  return PullRequestReviewThread(identifier ?: fail("missing thread"), path, line, side, resolved, outdated, comments, count ?: comments.size, next, canResolve)
 }
 
 private fun JsonReader.linked(env: EnvironmentId): LinkedThread {
@@ -414,6 +430,7 @@ object PullRequestCodec {
     PullRequestDetail(
       entry.copy(checksState = checks.summary.state), details.body ?: fail("missing body"), details.headSha,
       details.changedFiles, checks, details.blocks, details.reviewers, details.diff,
+      details.capabilities.allowedBy(details.viewer),
     )
   }
 

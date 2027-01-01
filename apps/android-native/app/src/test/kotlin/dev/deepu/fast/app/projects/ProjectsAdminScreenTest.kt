@@ -18,7 +18,10 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.projects.*
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.*
@@ -42,6 +45,7 @@ class ProjectsAdminScreenTest {
   private var dark by mutableStateOf(false)
   private val stamp = "\"2026-12-01T08:22:00.000Z\""
   private var patch = ""
+  private val creation = CompletableDeferred<Unit>()
   private val writes = mutableListOf<Owner>()
 
   private fun snapshot(machine: String): String {
@@ -75,6 +79,11 @@ class ProjectsAdminScreenTest {
           val settings = Json.parseToJsonElement(request(owner, "server.getSettings", "{}")).jsonObject
           val changed = Json.parseToJsonElement(payload).jsonObject.getValue("patch").jsonObject
           JsonObject(settings + changed).toString()
+        }
+        "projects.createNew" -> {
+          writes.add(owner)
+          withContext(NonCancellable) { creation.await() }
+          """{"projectId":"late","workspaceRoot":"/work/late"}"""
         }
         "projects.mutate" -> {
           writes.add(owner)
@@ -123,6 +132,98 @@ class ProjectsAdminScreenTest {
     }
   }
 
+  @Test fun firstProjectCanBeBrowsedCreatedAndClonedOnThePairedHost() {
+    rig.host.latencyMs = 0
+    rig.world.scopes += " source-control:write"
+    rig.host.onCall("orchestration.getArchivedShellSnapshot") { Reply.Success(Json.parseToJsonElement("""{"snapshotSequence":1,"projects":[]}""")) }
+    rig.host.onCall("server.getSettings") { Reply.Success(Json.parseToJsonElement("{}")) }
+    rig.host.onCall("filesystem.browse") {
+      val path = if (it.payload.getValue("partialPath").jsonPrimitive.content == "~/") "/work" else "/work/Garden"
+      Reply.Success(Json.parseToJsonElement("""{"parentPath":"$path","entries":[{"name":"Garden","fullPath":"/work/Garden"}]}"""))
+    }
+    rig.host.onCall("projects.mutate") {
+      Reply.Success(JsonObject(it.payload + ("id" to it.payload.getValue("projectId"))))
+    }
+    rig.host.onCall("projects.createNew") {
+      Reply.Success(Json.parseToJsonElement("""{"projectId":"new","workspaceRoot":"/work/bloom"}"""))
+    }
+    rig.host.onStream("subscribeProjectClones") {
+      it.emit(Json.parseToJsonElement("""[{"projectId":"tea","phase":"running"}]"""))
+      it.emit(Json.parseToJsonElement("""[{"projectId":"tea","phase":"failed"}]"""))
+    }
+    rig.host.onCall("projectClone.start") {
+      Reply.Success(Json.parseToJsonElement("""{"projectId":"tea","cwd":"/work/tea","remoteUrl":"https://gitea.com/gitea/tea","repository":null}"""))
+    }
+    rig.pair()
+    compose.setContent {
+      val scope = rememberCoroutineScope()
+      val store = remember { rig.core.projectAdmin(scope) }
+      FastThemeProvider(dark) { ProjectsAdminScreen(store) {} }
+    }
+    rig.waitFor("No projects")
+    capture("empty")
+    click("Add project")
+    sheet("Add folder").assertIsNotEnabled()
+    sheet("Browse folders").performScrollTo().assertIsDisplayed().performClick()
+    rig.waitFor { rig.shows("Garden") || rig.shows("Couldn’t open this folder", substring = true) }
+    sheet("Garden").assertExists()
+    click("Garden")
+    rig.waitFor("/work/Garden")
+    click("Use this folder")
+    click("Add folder")
+    rig.waitFor("Active projects")
+    click("Add project")
+    click("New")
+    compose.onNodeWithContentDescription("Project name").performTextInput("Bloom")
+    click("Create project")
+    rig.waitFor("Bloom")
+    click("Add project")
+    click("Clone")
+    compose.onNodeWithContentDescription("Git repository URL").performTextInput("https://gitea.com/gitea/tea/milestone/42")
+    compose.onNodeWithContentDescription("Parent folder").performTextInput("/work")
+    sheet("Clone into /work/tea").assertExists()
+    capture("clone", true)
+    sheet("Clone repository").performScrollTo().performClick()
+    rig.waitFor { rig.host.requestsFor("projectClone.start").isNotEmpty() }
+    val request = rig.host.requestsFor("projectClone.start").single().payload
+    assertEquals("https://gitea.com/gitea/tea", request.getValue("remoteUrl").jsonPrimitive.content)
+    assertEquals("/work/tea", request.getValue("destinationPath").jsonPrimitive.content)
+    rig.waitFor("Clone failed. Check the URL and host credentials, then clone again.")
+    compose.onNodeWithContentDescription("Refresh").assertIsEnabled()
+  }
+
+  @Test fun cancellingCreationDoesNotCloseAReopenedSheetWhenTheHostReplies() {
+    show()
+    click("Add project")
+    sheet("Folder").assertIsSelected()
+    click("New")
+    sheet("New").assertIsSelected()
+    compose.onNodeWithContentDescription("Project name").performTextInput("Late")
+    click("Create project")
+    sheet("Working…").assertExists()
+    click("Cancel")
+    click("Add project")
+    compose.onNodeWithContentDescription("Folder path").performTextInput("/work/next")
+    compose.runOnIdle { creation.complete(Unit) }
+    sheet("Add folder").assertIsEnabled()
+    compose.onNodeWithContentDescription("Folder path").assertTextContains("/work/next")
+    assertEquals(1, writes.size)
+  }
+
+  @Test fun noWritesOrBrowsingWhenTheComputerOnlyAllowsReadingProjects() {
+    client.machines.value = listOf(client.machines.value.first().copy(operate = false))
+    show()
+    click("Add project")
+    sheet("Project management permission required").assertExists()
+    compose.onNodeWithText("Browse folders").assertDoesNotExist()
+    click("Clone")
+    sheet("Source control write permission required").assertExists()
+    sheet("Clone repository").assertIsNotEnabled()
+    click("Cancel")
+    compose.onNode(isDialog()).assertDoesNotExist()
+    assertTrue(writes.isEmpty())
+  }
+
   @Test fun readsPinnedAndArchivedProjectsThroughThePairedRegistry() {
     rig.host.onCall("orchestration.getArchivedShellSnapshot") { Reply.Success(Json.parseToJsonElement(snapshot("Laptop"))) }
     rig.host.onCall("server.getSettings") { Reply.Success(Json.parseToJsonElement("{}")) }
@@ -156,6 +257,8 @@ class ProjectsAdminScreenTest {
     compose.onNodeWithText("Studio").assertDoesNotExist()
     click("Bloom")
     click("Remove project")
+    click("Cancel")
+    sheet("Rename").assertExists()
     click("Cancel")
     compose.onNodeWithText("Bloom").assertExists()
   }

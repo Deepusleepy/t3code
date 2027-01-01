@@ -4,6 +4,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ProjectId
 import kotlin.test.*
+import kotlinx.serialization.json.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -19,6 +20,9 @@ class PullRequestsStoreTest {
     var list: suspend (EnvironmentId, String) -> String = { _, _ -> listJson }
     var detail = detailJson
     var checks = """{"state":"open","checks":[{"name":"test","status":"success"}]}"""
+    val writes = mutableListOf<Pair<String, String>>()
+    var reject = false
+    var holdWrite = false
     var current = true
     var activity: suspend () -> String = { """{"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]}""" }
     override fun current(owner: Owner) = current && hosts.value.any { it.owner == owner }
@@ -32,6 +36,12 @@ class PullRequestsStoreTest {
         "pullRequests.activity" -> activity()
         "pullRequests.checks" -> checks
         "pullRequests.linkedThreads" -> """{"threads":[{"id":"t","projectId":"p","title":"Review"}]}"""
+        "pullRequests.comment", "pullRequests.replyToThread", "pullRequests.submitReview", "pullRequests.setThreadResolution" -> {
+          writes += tag to payload
+          if (holdWrite) awaitCancellation()
+          if (reject) error("denied")
+          "null"
+        }
         else -> error("unexpected RPC")
       }
     }
@@ -39,6 +49,322 @@ class PullRequestsStoreTest {
 
   private fun TestScope.store(client: Client, diff: PullRequestDiffTransport? = null) =
     PullRequestsStore(backgroundScope, client, diff, StandardTestDispatcher(testScheduler))
+
+  private fun writable() = Client(laptop.copy(canWrite = true)).apply {
+    detail = detailJson.replace(""""diff":true""", """"diff":true,"comment":true,"review":{"reply":true,"resolve":true,
+      "verdicts":["comment","approve","request-changes","future"]}""").replaceFirst("{", """{"viewerPermissions":{
+      "comment":true,"resolve":true,"verdicts":["comment","approve","request-changes"]},""")
+    activity = { """{"comments":[],"commentCount":0,"commentsTruncated":false,"commits":[],"reviewThreads":[
+      {"id":"inline","path":"Main.kt","line":2,"comments":[],"isResolved":false},
+      {"id":"locked","path":"Other.kt","comments":[],"canResolve":false}],
+      "overviewThreads":[{"id":"done","isResolved":true,"comments":[]}]}""" }
+  }
+
+  @Test fun reviewWritesUseTheSelectedHostHeadAndThreadAndRefreshOnce() = runTest {
+    val client = writable()
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val actions = listOf(PullWrite.Comment, PullWrite.Reply("inline"), PullWrite.Resolution("inline", true),
+      PullWrite.Resolution("done", false)) + Verdict.entries.map { PullWrite.Review(it, "sha") }
+    for (action in actions) {
+      val body = if (action is PullWrite.Review && action.verdict == Verdict.Approve) "" else "Fix \"this\"\nplease"
+      repeat(2) { store.write(target, action, body) }
+      runCurrent()
+      val (method, raw) = client.writes.last()
+      assertEquals(action.method, method)
+      val input = Json.parseToJsonElement(raw).jsonObject
+      assertEquals("p", input.getValue("projectId").jsonPrimitive.content)
+      assertEquals("org/repo", input.getValue("repository").jsonPrimitive.content)
+      assertEquals(7, input.getValue("number").jsonPrimitive.int)
+      if (action !is PullWrite.Resolution) assertEquals(body, input.getValue("body").jsonPrimitive.content)
+      when (action) {
+        is PullWrite.Review -> {
+          assertEquals("sha", input.getValue("expectedHeadSha").jsonPrimitive.content)
+          assertEquals(action.verdict.wire, input.getValue("verdict").jsonPrimitive.content)
+          assertTrue(input.getValue("comments").jsonArray.isEmpty())
+        }
+        is PullWrite.Resolution -> {
+          assertEquals(action.thread, input.getValue("threadId").jsonPrimitive.content)
+          assertEquals(action.resolved, input.getValue("resolved").jsonPrimitive.boolean)
+          assertFalse("body" in input)
+        }
+        is PullWrite.Reply -> assertEquals("inline", input.getValue("threadId").jsonPrimitive.content)
+        else -> Unit
+      }
+    }
+    assertEquals(actions.size, client.writes.size)
+    assertEquals(actions.size + 1, client.calls.count { it.second == "pullRequests.activity" })
+  }
+
+  @Test fun rejectsMissingOrRevokedPermissionsStaleHeadsAndInvalidBodies() = runTest {
+    val client = writable()
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.write(target, PullWrite.Comment, "  ")
+    store.write(target, PullWrite.Comment, "x".repeat(65537))
+    store.write(target, PullWrite.Reply("missing"), "body")
+    store.write(target, PullWrite.Resolution("locked", true))
+    store.write(target, PullWrite.Resolution("inline", false))
+    store.write(target, PullWrite.Review(Verdict.Approve, "old"))
+    store.write(target, PullWrite.Review(Verdict.RequestChanges, "sha"))
+    client.detail = client.detail.replaceFirst(""""comment":true""", """"comment":false""")
+      .replaceFirst(""""verdicts":["comment","approve","request-changes"]""", """"verdicts":["comment"]""")
+    store.refreshDetail()
+    runCurrent()
+    store.write(target, PullWrite.Review(Verdict.Approve, "sha"))
+    store.write(target, PullWrite.Comment, "hello")
+    store.write(target, PullWrite.Reply("inline"), "hello")
+    client.hosts.value = listOf(laptop)
+    runCurrent()
+    store.write(target, PullWrite.Resolution("inline", true))
+    runCurrent()
+    assertTrue(client.writes.isEmpty())
+    assertFalse(store.state.value.selected!!.writing)
+  }
+
+  @Test fun uncertainReviewCannotBeResentUntilDetailAndActivityRefreshSuccessfully() = runTest {
+    val client = writable()
+    val host = client.hosts.value.single()
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val action = PullWrite.Review(Verdict.Comment, "sha")
+    store.compose(action)
+    store.edit("First")
+    client.holdWrite = true
+    store.write(target, action, "First")
+    runCurrent()
+    client.hosts.value = listOf(host.copy(online = false))
+    runCurrent()
+    client.holdWrite = false
+    client.hosts.value = listOf(host)
+    runCurrent()
+    val retry = action.copy(verdict = Verdict.RequestChanges)
+    store.compose(retry)
+    store.edit("Revised")
+    store.write(target, retry, "Revised")
+    runCurrent()
+    assertEquals(PullRequestProblem.Unconfirmed, store.state.value.selected?.writeError)
+    assertEquals(1, client.writes.size)
+    val activity = client.activity
+    client.activity = { "[]" }
+    store.refreshDetail()
+    runCurrent()
+    assertTrue(store.state.value.selected!!.needsRefresh)
+    store.write(target, retry, "Revised")
+    runCurrent()
+    assertEquals(1, client.writes.size)
+    client.activity = activity
+    store.refreshDetail()
+    store.write(target, retry, "Revised")
+    runCurrent()
+    val view = assertNotNull(store.state.value.selected)
+    assertEquals(1, client.writes.size)
+    assertEquals(retry, view.draft)
+    assertEquals("Revised", view.body)
+    assertNull(view.writeError)
+    assertEquals(DraftStatus.CheckDiscussion, view.draftStatus)
+    store.write(target, retry, view.body)
+    runCurrent()
+    assertEquals(1, client.writes.size)
+    store.resumeDraft()
+    store.write(target, retry, view.body)
+    runCurrent()
+    assertEquals(2, client.writes.size)
+  }
+
+  @Test fun olderIdenticalCommentCannotConfirmSubmissionWithoutInitialActivity() = runTest {
+    val client = writable()
+    client.activity = { awaitCancellation() }
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    assertNull(store.state.value.selected?.activity)
+    store.compose(PullWrite.Comment)
+    store.edit("Thanks")
+    client.holdWrite = true
+    store.write(target, PullWrite.Comment, "Thanks")
+    runCurrent()
+    val host = client.hosts.value.single()
+    client.hosts.value = listOf(host.copy(online = false))
+    runCurrent()
+    client.hosts.value = listOf(host)
+    runCurrent()
+    assertEquals(PullRequestProblem.Unconfirmed, store.state.value.selected?.writeError)
+    client.activity = { """{"comments":[{"id":"older","kind":"issue-comment","author":{"login":"pat"},"body":"Thanks"}],
+      "commentCount":1,"commentsTruncated":false,"reviewThreads":[],"commits":[]}""" }
+    store.refreshDetail()
+    runCurrent()
+    val view = assertNotNull(store.state.value.selected)
+    assertEquals(DraftStatus.CheckDiscussion, view.draftStatus)
+    assertEquals(PullWrite.Comment, view.draft)
+    assertEquals("Thanks", view.body)
+    assertEquals(0, view.sent)
+  }
+
+  @Test fun refreshRecognizesTheSubmittedReviewWithoutDiscardingLaterEdits() = runTest {
+    for (verdict in Verdict.entries) {
+      val client = writable()
+      val host = client.hosts.value.single()
+      val store = store(client)
+      store.open()
+      store.select(target)
+      runCurrent()
+      val action = PullWrite.Review(verdict, "sha")
+      val body = if (verdict == Verdict.Approve) "" else "Please test"
+      store.compose(action)
+      store.edit(body)
+      client.holdWrite = true
+      store.write(target, action, body)
+      runCurrent()
+      client.hosts.value = listOf(host.copy(online = false))
+      runCurrent()
+      client.hosts.value = listOf(host)
+      runCurrent()
+      assertEquals(PullRequestProblem.Unconfirmed, store.state.value.selected?.writeError)
+      val state = when (verdict) {
+        Verdict.Approve -> "APPROVED"
+        Verdict.RequestChanges -> "CHANGES_REQUESTED"
+        Verdict.Comment -> "COMMENTED"
+      }
+      client.activity = { """{"comments":[{"id":"posted","kind":"review","reviewState":"$state","author":{"login":"Pat"},
+        "body":"$body"}],"commentCount":1,"commentsTruncated":false,"reviewThreads":[],"commits":[]}""" }
+      store.refreshDetail()
+      val edited = verdict == Verdict.Comment
+      if (edited) store.edit("More detail")
+      runCurrent()
+      val view = assertNotNull(store.state.value.selected)
+      assertEquals(DraftStatus.AlreadyPosted, view.draftStatus)
+      assertNull(view.writeError)
+      assertEquals(if (edited) action else null, view.draft)
+      assertEquals(if (edited) "More detail" else "", view.body)
+      if (!edited) store.write(target, action, body)
+      runCurrent()
+      assertEquals(1, client.writes.size)
+      store.close()
+    }
+  }
+
+  @Test fun refreshChecksOnlyNewRepliesInTheSelectedThreadByThisViewer() = runTest {
+    val client = writable()
+    val old = """{"id":"old","author":{"login":"pat"},"body":"Done"}"""
+    var replies = old
+    client.activity = { """{"comments":[],"commentCount":0,"commentsTruncated":false,"commits":[],"reviewThreads":[
+      {"id":"inline","comments":[$replies]},{"id":"other","comments":[{"id":"elsewhere","author":{"login":"pat"},"body":"Done"}]}]}""" }
+    val store = store(client)
+    store.open()
+    store.select(target)
+    runCurrent()
+    val action = PullWrite.Reply("inline")
+    store.compose(action)
+    store.edit("Done")
+    client.reject = true
+    store.write(target, action, "Done")
+    runCurrent()
+    replies = """$old,{"id":"new","author":{"login":"sam"},"body":"Done"}"""
+    store.refreshDetail()
+    runCurrent()
+    assertEquals(DraftStatus.CheckDiscussion, store.state.value.selected?.draftStatus)
+    store.write(target, action, "Done")
+    runCurrent()
+    assertEquals(1, client.writes.size)
+    replies += """,{"id":"mine","author":{"login":"pat"},"body":"Done"}"""
+    store.refreshDetail()
+    runCurrent()
+    assertEquals(DraftStatus.AlreadyPosted, store.state.value.selected?.draftStatus)
+    assertNull(store.state.value.selected?.draft)
+  }
+
+  @Test fun failedCommentKeepsDraftAcrossVisitsAndCannotLeakToAReplacementHost() = runTest {
+    val client = writable()
+    client.reject = true
+    val store = store(client)
+    store.open()
+    val options = PullSearch("#7", PullStatus.All, mac, key.repositoryKey, PullFilters(PullInvolvement.Author))
+    store.search(options)
+    store.select(target)
+    store.tab(PullTab.Discussion)
+    runCurrent()
+    store.compose(PullWrite.Comment)
+    store.edit("hello")
+    store.write(target, PullWrite.Comment, "hello")
+    runCurrent()
+    assertEquals(PullRequestProblem.Failed, store.state.value.selected?.writeError)
+    store.exit()
+    store.open()
+    runCurrent()
+    assertEquals(PullTab.Discussion, store.state.value.selected?.tab)
+    assertEquals("hello", store.state.value.selected?.body)
+    assertEquals(options, store.state.value.search)
+    client.hosts.value = listOf(laptop.copy(online = false, canWrite = true))
+    runCurrent()
+    assertFalse(store.state.value.selected!!.access.comment)
+    client.hosts.value = listOf(laptop.copy(canWrite = true))
+    runCurrent()
+    assertTrue(store.state.value.selected!!.access.comment)
+    assertEquals("hello", store.state.value.selected?.body)
+    assertEquals(1, client.writes.size)
+    client.hosts.value = listOf(laptop.copy(owner = Owner(mac, 2)))
+    runCurrent()
+    assertNull(store.state.value.selected)
+  }
+
+  @Test fun forgejoInvolvementFiltersEachComputersViewerBeforeCombiningRows() = runTest {
+    val client = Client(laptop, desktop)
+    val forge = listJson.replace("github.com", "codeberg.org", ignoreCase = true).replace("github", "forgejo")
+    client.list = { env, _ ->
+      if (env == mac) forge.replace("\"pat\"", "\"sam\"").replace("\"viewerReviewRequested\":true", "\"viewerReviewRequested\":false")
+      else forge
+    }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    assertEquals(2, store.state.value.rows().single().sources.size)
+    for (involvement in listOf(PullInvolvement.Author, PullInvolvement.Reviewer)) {
+      store.search(PullSearch(filters = PullFilters(involvement)))
+      runCurrent()
+      val row = store.state.value.rows().single()
+      assertEquals(msi, row.sources.single().environment)
+      assertEquals("pat", row.entry.viewer)
+      assertTrue(store.state.value.rows(PullRequestFilter(computer = mac)).isEmpty())
+    }
+    val entry = store.state.value.rows().single().entry
+    assertFalse(PullFilters(PullInvolvement.Author).matches(entry.copy(viewer = null)))
+    assertTrue(PullFilters(PullInvolvement.Reviewer).matches(entry.copy(viewer = null)))
+  }
+
+  @Test fun filtersUseOnlySupportedWireQualifiersAndExactLookupFindsUnlistedNumbers() = runTest {
+    val client = Client(laptop)
+    val requests = mutableListOf<String>()
+    client.list = { _, payload -> requests.add(payload); listJson }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    store.search(PullSearch(filters = PullFilters(PullInvolvement.Reviewer, true, ChecksState.Failing, "bug")))
+    runCurrent()
+    val input = Json.parseToJsonElement(requests.last()).jsonObject
+    assertEquals("reviewing", input.getValue("involvement").jsonPrimitive.content)
+    assertEquals(Json.parseToJsonElement("""{"draft":"only","checks":"failing","labels":[["bug"]]}"""), input["filters"])
+    val source = store.state.value.sources.single()
+    val entry = source.page.entries.single()
+    assertTrue(PullFilters(drafts = true, checks = ChecksState.Pending, label = "Bug").matches(entry))
+    assertFalse(PullFilters(checks = ChecksState.Failing).matches(entry))
+    assertFalse(PullFilters(label = "feature").matches(entry))
+    assertFalse(PullFilters(checks = ChecksState.Pending).parameters().contains("pending"))
+    for (query in listOf("https://github.com/org/repo/pull/72/files#x", "#72", "72")) {
+      val lookup = assertNotNull(pullLookup(query))
+      assertFalse(lookup.matches(entry))
+      assertEquals(72, source.lookups(lookup, null).single().key.number)
+    }
+    assertTrue(source.lookups(pullLookup("https://other.example/org/repo/pulls/7")!!, null).isEmpty())
+    assertNull(pullLookup("#0"))
+  }
 
   @Test fun noStartupTrafficAndRefreshOnlyContactsOnlineHosts() = runTest {
     val client = Client(laptop, desktop)
@@ -245,6 +571,44 @@ class PullRequestsStoreTest {
     assertEquals(ProjectId("other"), store.state.value.sources.single().page.errors.single().projectId)
   }
 
+  @Test fun headChangeDropsLoadedFilesAndCancelsLatePagesWithoutRetargetingApproval() = runTest {
+    val client = writable()
+    val release = CompletableDeferred<Unit>()
+    val store = store(client) {
+      if (it.cursor != null) withContext(NonCancellable) { release.await() }
+      """{"patch":"","nextCursor":"more"}"""
+    }
+    store.open()
+    store.select(target)
+    runCurrent()
+    store.files()
+    runCurrent()
+    val original = assertNotNull(store.state.value.selected?.diff)
+    store.refreshDetail()
+    runCurrent()
+    assertSame(original, store.state.value.selected?.diff)
+    store.files(cursor = "more")
+    runCurrent()
+    assertTrue(PullRequestSection.Files in store.state.value.selected!!.loading)
+    val approval = PullWrite.Review(Verdict.Approve, "sha")
+    store.compose(approval)
+    store.edit("Reviewed")
+    client.detail = client.detail.replace("\"sha\"", "\"next\"")
+    store.refreshDetail()
+    runCurrent()
+    release.complete(Unit)
+    runCurrent()
+    val view = assertNotNull(store.state.value.selected)
+    assertEquals("next", view.detail?.headSha)
+    assertNull(view.diff)
+    assertFalse(PullRequestSection.Files in view.loading)
+    assertEquals("Reviewed", view.body)
+    assertFalse(approval.allowed(view))
+    store.write(target, approval)
+    runCurrent()
+    assertTrue(client.writes.isEmpty())
+  }
+
   @Test fun firstPageFileCapabilitySurvivesContinuationOnlyForThatSelection() = runTest {
     val store = store(Client(laptop)) {
       if (it.cursor == null) """{"patch":"","nextCursor":"next","withheldFilesReadable":true}"""
@@ -354,7 +718,7 @@ class PullRequestsStoreTest {
     assertTrue(store.state.value.rows().none { it.stale })
   }
 
-  @Test fun loadingMoreAfterReconnectCannotCertifyCachedRows() = runTest {
+  @Test fun reconnectReloadsTheFirstPageBeforeContinuing() = runTest {
     val client = Client(laptop)
     client.list = { _, input -> if ("cursors" in input) page(2..2) else page(1..1, "next") }
     val store = store(client)
@@ -366,7 +730,9 @@ class PullRequestsStoreTest {
     runCurrent()
     store.more(mac)
     runCurrent()
-    assertTrue(store.state.value.rows().first { it.entry.key.number == 1 }.stale)
+    assertEquals(3, client.calls.count { it.second == "pullRequests.list" })
+    assertEquals(setOf(1, 2), store.state.value.rows().map { it.entry.key.number }.toSet())
+    assertFalse(store.state.value.rows().any { it.stale })
   }
 
   @Test fun onlyCompleteEmptyListsCanClearAPreviousPage() = runTest {

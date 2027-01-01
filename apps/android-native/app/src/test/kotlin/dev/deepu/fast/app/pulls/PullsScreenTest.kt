@@ -1,6 +1,9 @@
 package dev.deepu.fast.app.pulls
 
+import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -59,8 +62,9 @@ class PullsScreenTest {
     val computers = listOf(host, host.copy(id = other.environmentId, label = "Studio", link = LinkStatus.Offline))
     compose.setContent {
       FastThemeProvider(dark) {
+        if (!visible) return@FastThemeProvider
         store = rememberPullsStore(rig.core, diff)
-        if (visible) PullsScreen(store, computers, links = links, threadTitle = { "Review search" }, comments = comments) { env, id ->
+        PullsScreen(store, computers, links = links, threadTitle = { "Review search" }, comments = comments) { env, id ->
           opened = ThreadRef(env, id)
         }
       }
@@ -72,7 +76,183 @@ class PullsScreenTest {
   private fun scroll(text: String) = compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
   private fun refresh() = compose.onNodeWithContentDescription("Refresh pull requests").performClick()
 
-  @Test fun onlyVisibleVisitsReadAndLeavingCancelsAnOpenSelection() {
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun assignedAndMentionedOpenOnlyTheSelectedGitHubRepository() {
+    val opened = mutableListOf<String>()
+    val browser = object : UriHandler {
+      override fun openUri(uri: String) { opened.add(uri) }
+    }
+    compose.setContent {
+      FastThemeProvider {
+        CompositionLocalProvider(LocalUriHandler provides browser) {
+          PullFiltersSheet(PullSearch(repository = "github.com/garden/mobile"), {}) {}
+        }
+      }
+    }
+    click("Drafts only")
+    for (label in listOf("Assigned", "Mentioned")) compose.onNodeWithText(label).performScrollTo().performClick()
+    assertEquals(listOf("assignee", "mentions").map {
+      "https://github.com/pulls?q=is:pr $it:@me repo:garden/mobile is:open draft:true"
+    }, opened.map { Uri.decode(it) })
+  }
+
+  private fun sendUnconfirmedComment() {
+    rig.world.scopes += " source-control:write"
+    details()
+    rig.host.onCall("pullRequests.detail") {
+      success(entry.dropLast(1) + ""","body":"Search by repository","viewer":"sam","checks":[],
+        "capabilities":{"comment":true},"viewerPermissions":{"comment":true}}""")
+    }
+    rig.host.onCall("pullRequests.comment") { Reply.Die("Lost response") }
+    show()
+    open()
+    click("Add comment")
+    compose.onNodeWithContentDescription("Message").performTextInput("Thanks")
+    click("Post comment")
+    rig.waitFor("Unconfirmed. Refresh before sending again.")
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun refreshClosesAnAlreadyPostedCommentWithoutOfferingToResend() {
+    sendUnconfirmedComment()
+    rig.host.onCall("pullRequests.activity") {
+      success("""{"comments":[{"id":"posted","author":{"login":"sam"},"body":"Thanks"}],
+        "commentCount":1,"commentsTruncated":false,"commits":[],"reviewThreads":[]}""")
+    }
+    compose.onNodeWithText("Refresh").performScrollTo().performClick()
+    rig.waitFor("Already posted")
+    compose.onNodeWithText("Post comment").assertDoesNotExist()
+    click("Discussion")
+    rig.waitFor("Thanks")
+    click("Add comment")
+    compose.onNodeWithContentDescription("Message").assertTextEquals("")
+    assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun refreshShowsDiscussionBeforeResumingAnUnconfirmedDraft() {
+    sendUnconfirmedComment()
+    compose.onNodeWithText("Refresh").performScrollTo().performClick()
+    rig.waitFor("Ready for review")
+    compose.onNodeWithText("Post comment").assertDoesNotExist()
+    compose.onNodeWithText("Add comment").assertDoesNotExist()
+    click("Resume draft")
+    compose.onNodeWithContentDescription("Message").assertTextContains("Thanks")
+    compose.onNodeWithText("Post comment").assertIsEnabled()
+    assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun viewPrPreservesAnEditedUnconfirmedCommentAndStillRequiresRefresh() {
+    sendUnconfirmedComment()
+    val message = compose.onNodeWithContentDescription("Message")
+    message.performTextReplacement("Updated")
+    compose.onNodeWithText("View PR").performScrollTo().performClick()
+    rig.waitFor("Ready for review")
+    click("Resume draft")
+    message.assertTextContains("Updated")
+    compose.onNodeWithText("Post comment").assertIsNotEnabled()
+    assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun unconfirmedCommentRequiresInlineRefreshAndKeepsTheDraft() {
+    sendUnconfirmedComment()
+    val message = compose.onNodeWithContentDescription("Message")
+    message.performTextReplacement("Thanks again")
+    compose.onNodeWithText("Post comment").assertIsNotEnabled()
+    compose.onNodeWithText("Refresh").assertIsEnabled().performScrollTo().performClick()
+    rig.waitFor("Ready for review")
+    compose.onNodeWithText("Post comment").assertDoesNotExist()
+    click("Resume draft")
+    message.assertTextContains("Thanks again")
+    compose.onNodeWithText("Post comment").assertIsEnabled()
+    assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+    assertEquals(2, rig.host.requestsFor("pullRequests.activity").size)
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun reviewActionsPostAgainstTheSelectedThreadAndRefreshPermissions() {
+    rig.world.scopes += " source-control:write"
+    details()
+    rig.host.onCall("pullRequests.detail") {
+      success(entry.dropLast(1) + ""","body":"Search by repository","headSha":"head","mergeability":"conflicting","checks":[],
+        "capabilities":{"comment":true,"review":{"reply":true,"resolve":true,"verdicts":["comment","approve","request-changes"]}},
+        "viewerPermissions":{"comment":true,"resolve":true,"verdicts":["comment","approve","request-changes"]}}""")
+    }
+    rig.host.onCall("pullRequests.activity") {
+      val resolved = rig.host.requestsFor("pullRequests.setThreadResolution").size == 1
+      success("""{"comments":[],"commentCount":0,"commentsTruncated":false,"commits":[],"reviewThreads":[
+        {"id":"inline","path":"Main.kt","line":2,"isResolved":$resolved,"comments":[{"id":"c","body":"Why?"}]}]}""")
+    }
+    listOf("comment", "submitReview", "replyToThread", "setThreadResolution").forEach { method ->
+      rig.host.onCall("pullRequests.$method") { success("null") }
+    }
+    show(dark = true)
+    open()
+    compose.onNodeWithText("Conflicts").assertExists()
+    click("Add comment")
+    compose.onNodeWithText("Post comment").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Message").performTextInput("Thanks")
+    click("Post comment")
+    rig.waitFor { rig.host.requestsFor("pullRequests.comment").size == 1 && rig.shows("Review") }
+    click("Review")
+    click("Request changes")
+    compose.onNodeWithText("Submit review").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Message").performTextInput("Please cover this case")
+    click("Submit review")
+    rig.waitFor { rig.host.requestsFor("pullRequests.submitReview").size == 1 && rig.shows("Review") }
+    val review = rig.host.requestsFor("pullRequests.submitReview").single().payload
+    assertEquals("\"request-changes\"", review["verdict"].toString())
+    assertEquals("\"head\"", review["expectedHeadSha"].toString())
+    click("Discussion")
+    rig.waitFor("Reply")
+    click("Reply")
+    compose.onNodeWithContentDescription("Message").performTextInput("Fixed")
+    click("Post reply")
+    rig.waitFor { rig.host.requestsFor("pullRequests.replyToThread").size == 1 && rig.shows("Resolve") }
+    assertEquals("\"inline\"", rig.host.requestsFor("pullRequests.replyToThread").single().payload["threadId"].toString())
+    click("Resolve")
+    rig.waitFor("Reopen")
+    click("Reopen")
+    rig.waitFor("Resolve")
+    assertEquals(listOf("true", "false"), rig.host.requestsFor("pullRequests.setThreadResolution").map { it.payload["resolved"].toString() })
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun filterSheetAndDirectLookupSurviveRemovingTheEntireTab() {
+    details()
+    rig.host.onCall(list) { page(entry.dropLast(1) + ""","labels":[{"name":"bug"}]}""") }
+    show()
+    rig.waitFor("Improve search results")
+    filter("Filters")
+    compose.onNode(hasText("Reviewer") and isSelectable()).performClick()
+    compose.onNode(hasText("Passing") and isSelectable()).performClick()
+    compose.onNodeWithContentDescription("Label").performTextInput("bug")
+    compose.onNodeWithText("Apply filters").performScrollTo().performClick()
+    rig.waitFor("Improve search results")
+    assertEquals("\"reviewing\"", rig.host.requestsFor(list).last().payload["involvement"].toString())
+    compose.onNodeWithContentDescription("Search pull requests").performTextInput("https://github.com/garden/mobile/pull/42")
+    rig.waitFor("Open #42")
+    click("Open #42")
+    rig.waitFor { rig.host.requestsFor("pullRequests.detail").isNotEmpty() }
+    assertEquals("42", rig.host.requestsFor("pullRequests.detail").single().payload["number"].toString())
+    compose.onNodeWithContentDescription("Back").performClick()
+    compose.onNodeWithContentDescription("Clear search").performClick()
+    compose.onNodeWithContentDescription("Search pull requests").performTextInput("#12")
+    open()
+    click("Discussion")
+    rig.waitFor("Ready for review")
+    compose.runOnIdle { visible = false }
+    compose.waitForIdle()
+    compose.runOnIdle { visible = true }
+    rig.waitFor("Ready for review")
+    compose.onNodeWithContentDescription("Back").performClick()
+    compose.onNodeWithContentDescription("Search pull requests").assertTextContains("#12")
+    compose.onNode(hasText("Filters") and isSelectable()).assertIsSelected()
+  }
+
+  @Test fun onlyVisibleVisitsReadAndLeavingCancelsPendingReads() {
     visible = false
     rig.host.onCall(list) { page(entry) }
     rig.host.onCall("pullRequests.detail") { Reply.Silent }
@@ -86,12 +266,15 @@ class PullsScreenTest {
     rig.waitFor("Loading overview…")
     compose.runOnIdle { visible = false }
     compose.runOnIdle {
-      assertNull(store.state.value.selected)
+      assertEquals(12, store.state.value.selected?.ref?.key?.number)
+      assertTrue(store.state.value.selected!!.loading.isEmpty())
       assertEquals(1, store.state.value.sources.size)
       assertEquals(1, rig.host.requestsFor(list).size)
       rig.host.onCall(list) { page(entry.replace("Improve search results", "New on return")) }
       visible = true
     }
+    rig.waitFor("Loading overview…")
+    compose.onNodeWithContentDescription("Back").performClick()
     rig.waitFor("New on return")
     assertEquals(2, rig.host.requestsFor(list).size)
   }

@@ -50,12 +50,13 @@ object PullRequestAggregator {
     sources: List<PullRequestSource>,
     filter: PullRequestFilter = PullRequestFilter(),
     links: List<ThreadPullRequestLink> = emptyList(),
+    filters: PullFilters = PullFilters(),
   ): List<PullRequestRow> {
     val selected = sources.filter { filter.computer == null || it.environment == filter.computer }
     val byKey = links.asSequence().filter { it.source != "stack-dismissed" }
       .groupBy { it.key.canonical }
     val coverage = coverage(selected)
-    val scoped = filter.authored || filter.state == PullsFilter.NeedsReview
+    val scoped = filter.authored || filter.state == PullsFilter.NeedsReview || filters.involvement != PullInvolvement.All
     val groups = mutableMapOf<PullRequestKey, MutableList<Candidate>>()
     for (source in selected) {
       val failed = source.page.errors.mapTo(mutableSetOf()) { it.projectId }
@@ -67,7 +68,7 @@ object PullRequestAggregator {
         val stale = source.stale || !source.online || entry.ref.projectId in failed
         val covered = coverage[key.repositoryKey]
         if (stale && covered != null && (!scoped || viewer?.lowercase() in covered)) continue
-        if (!filter.matches(entry)) continue
+        if (!filter.matches(entry) || !filters.matches(entry)) continue
         groups.getOrPut(key) { mutableListOf() }.add(Candidate(entry, source.online, stale))
       }
     }
