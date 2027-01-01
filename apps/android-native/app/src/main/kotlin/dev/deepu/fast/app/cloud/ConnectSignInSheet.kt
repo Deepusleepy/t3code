@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.cloud
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.pair.HiddenFromRecents
 import android.util.Patterns
@@ -39,24 +40,22 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
-import dev.deepu.fast.app.ui.FastSheet
 import dev.deepu.fast.app.ui.Txt
 
 @Composable
 internal fun ConnectSignInSheet(controller: ConnectController) {
   val active = controller.login
-  FastSheet(active != null, controller::dismissLogin) {
+  DetailSheet("Sign in to T3 Connect", controller::dismissLogin, active != null) {
     HiddenFromRecents()
     var lastForm by remember { mutableStateOf(active) }
     if (active != null) SideEffect { lastForm = active }
-    val form = active ?: lastForm ?: return@FastSheet
+    val form = active ?: lastForm ?: return@DetailSheet
     val factor = form.factor
     val enabled = controller.login != null && !controller.busy && !controller.limited
     Column(
       Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Txt("Sign in to T3 Connect", Fast.type.titleBold, Fast.colors.foreground)
       if (form.email.isNotEmpty()) {
         AccountEmail(form.email, when {
           factor != Factor.Email -> ""
@@ -83,7 +82,6 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
       if (form.email.isNotEmpty()) {
         PillButton("Change email", ButtonTone.Secondary, controller::editEmail, Modifier.fillMaxWidth(), active != null && !controller.busy)
       }
-      PillButton("Cancel", ButtonTone.Secondary, controller::dismissLogin, Modifier.fillMaxWidth(), active != null)
     }
   }
 }

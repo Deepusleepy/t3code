@@ -30,7 +30,6 @@ import dev.deepu.fast.app.glass.PanelShape
 import dev.deepu.fast.app.glass.HeaderGuard
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.glass.glassSurface
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -40,13 +39,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
@@ -121,11 +118,9 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.ApprovalCardView
 import dev.deepu.fast.app.ui.AskingChildren
 import dev.deepu.fast.app.ui.AuthorLine
-import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ChildAnswerLine
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
-import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.MutableSetHolder
@@ -146,11 +141,16 @@ import dev.deepu.fast.app.ui.WaitingCardView
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.appBarTop
 import dev.deepu.fast.app.ui.countComposition
-import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.opensThread
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.app.nav.RootTab
+import dev.deepu.fast.app.nav.BackStack
+import dev.deepu.fast.app.ui.ScreenStack
+import dev.deepu.fast.app.projects.SettingsPage
+import dev.deepu.fast.app.design.FastSurface
 import dev.deepu.fast.app.usage.UsageTab
+import androidx.compose.foundation.layout.navigationBarsPadding
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
@@ -259,8 +259,16 @@ fun ThreadScreen(
   val control = rememberLiveModelControl(core, handle, resolveUnlisted = true)
   val focusManager = LocalFocusManager.current
   var fork by remember(handle) { mutableStateOf<Pair<ForkPoint.Reply, String>?>(null) }
-  var showsUsage by rememberSaveable(route.id) { mutableStateOf(false) }
-  val usage = { focusManager.clearFocus(); showsUsage = true }
+  fun closeDetails() {
+    details = false
+    menu = null
+  }
+  val pages = rememberSaveable(route.id, route.ref, saver = BackStack.Saver) { BackStack(listOf(route), 1L) }
+  val usage = {
+    closeDetails()
+    focusManager.clearFocus()
+    pages.push { Route.Home("usage-$it", RootTab.Usage) }
+  }
   var showsRunning by remember(handle) { mutableStateOf(false) }
   var tool by remember(handle) { mutableStateOf<ThreadTool?>(null) }
   val scope = rememberCoroutineScope()
@@ -286,7 +294,7 @@ fun ThreadScreen(
         author = { author -> authorLine(core, route.ref.environmentId, author) },
         evidence = handle::evidence,
         onRead = { reading = it },
-        covered = { reading != null || details || showsUsage },
+        covered = { reading != null || details },
         thread = route.ref,
         insert = { words ->
           field.setTextAndPlaceCursorAtEnd(listOf(field.text.toString(), words).filter { it.isNotBlank() }.joinToString("\n\n"))
@@ -329,177 +337,180 @@ fun ThreadScreen(
     }
     else -> Unit
   }
-  CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId, LocalFileLinks provides files.openLink) {
-    ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
-      ThreadChrome(
-        detailsProgress = { panel.value },
-        top = {
-          val header = model.header
-          val request = model.requests.firstOrNull { it.answerable }
-          val subtitle = statusWords(model.status, model.rows.isNotEmpty()) ?: when {
-            header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header.forDisplay(), null)
-            header.family.parent != null -> header.family.parent?.let(Words::parentOf)
-            request is ApprovalCard -> "Approval needed"
-            request is QuestionCard && request.prompts.any { it.requirement == dev.deepu.fast.core.present.Requirement.Required } -> "Question"
-            model.stop != null -> "Working"
-            else -> null
-          }
-          ThreadHeaderBar(header.title, subtitle, { panel.value }, details, onBack,
-            onDetails = { focusManager.clearFocus(); details = !details },
-            onActions = { menu = MenuStep.Choose },
-            startedAt = model.stop?.startedAtEpochMs?.takeIf { subtitle == "Working" },
-          )
-          ConversationBar(core, route.ref, model, live, onSide, tool, { tool = it }, onOpenThread, onSideChat)
-        },
-        bottom = {
-          val dock by handle.modelSlice { a, b ->
-            a.composer == b.composer && a.requests == b.requests && a.status == b.status &&
-              a.operations == b.operations && a.queue == b.queue && a.stop == b.stop &&
-              a.running == b.running && a.setup == b.setup && a.header.model == b.header.model &&
-              a.header.family == b.header.family
-          }
-          Column {
-            if (autoSend != null) InitialMessage(autoSend, onAutoSendConsumed) {
-              val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
-              val offer = ready.composer.messageOffer(core.followUp.value)
-              val sent = handle.send(autoSend, ready.composer, offer = offer, keepsDraft = true)
-              if (sent != null) transcript.followNextAppend()
-              sent
+  val pop = { pages.pop(); Unit }
+  ScreenStack(pages.routes, pop, showHome = false, covered = true) { page, active ->
+    if (page is Route.Home) {
+      val computers by core.environments.collectAsStateWithLifecycle()
+      val host = computers.filter { it.id == env }
+      SettingsPage(host.firstOrNull()?.label, pop, FastSurface.Usage) {
+        UsageTab(core, host, Modifier.navigationBarsPadding())
+      }
+      return@ScreenStack
+    }
+    CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId, LocalFileLinks provides files.openLink) {
+      ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
+        ThreadChrome(
+          detailsProgress = { panel.value },
+          top = {
+            val header = model.header
+            val request = model.requests.firstOrNull { it.answerable }
+            val subtitle = statusWords(model.status, model.rows.isNotEmpty()) ?: when {
+              header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header.forDisplay(), null)
+              header.family.parent != null -> header.family.parent?.let(Words::parentOf)
+              request is ApprovalCard -> "Approval needed"
+              request is QuestionCard && request.prompts.any { it.requirement == dev.deepu.fast.core.present.Requirement.Required } -> "Question"
+              model.stop != null -> "Working"
+              else -> null
             }
-            val stop = dock.stop?.takeIf { dock.status == ThreadStatus.Current }
-            BottomPanels(
-              dock.requests, dock.status, dock.operations, dock.queue, dock.composer, stop, dock.running, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
-              modelName = dock.header.model,
-              control = control, onUsage = usage, onClear = onClear, promptSource = promptSource,
-              onSide = onSide,
-              onShowRunning = remember(handle) { { showsRunning = true } },
-              attachments = facts?.abilities?.attachments == true,
-              family = dock.header.family,
-              core = core,
-              warm = warm,
-              author = actions.author,
-              onOpenThread = onOpenThread,
-              setup = dock.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, handle, setup, maxHeight, modifier) } },
+            ThreadHeaderBar(header.title, subtitle, { panel.value }, details, onBack,
+              onDetails = { focusManager.clearFocus(); details = !details },
+              onActions = { menu = MenuStep.Choose },
+              startedAt = model.stop?.startedAtEpochMs?.takeIf { subtitle == "Working" },
             )
-          }
-        },
-        content = { top, bottom ->
-          val feed by handle.modelSlice { a, b ->
-            a.rows === b.rows && a.older == b.older && a.status == b.status && a.header.isLoaded == b.header.isLoaded
-          }
-          val insets = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues()
-          val edge = Modifier.threadScrollFade(top, insets.calculateBottomPadding())
-          Backdrop(LocalGlassBackdrop.current, modifier = edge) {
-            if (feed.rows.isEmpty()) ThreadEmpty(feed.status, feed.header.isLoaded, Modifier.align(Alignment.Center).padding(top = top, bottom = bottom))
-            val visible = location?.frozen ?: feed
-            Transcript(
-              visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
-              core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
-              topInset = top, bottomInset = bottom,
-              showActions = ChatOption.Actions in personalization.chat,
-              lastMessage = ChatOption.LastMessage in personalization.chat,
-            )
-          }
-          HeaderGuard(theme.colors.screen, top, thread = true, expanded = details)
-          if (location != null) LocationNotice(location, feed.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
-        },
-        reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
-        overlays = { bottom ->
-          Column(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (location == null) ScrollToEndButton(transcript)
-            ActionBar(core, Modifier.padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
-          }
-        },
-      ) {
-        fork?.let { ReplyFork(route.ref, it, live, { fork = null }, onOpenThread) }
-        if (showsRunning) {
-          val work by handle.modelSlice { a, b -> a.stop == b.stop && a.running == b.running && a.status == b.status }
-          RunningSheet(
-            work.stop?.takeIf { work.status == ThreadStatus.Current }, work.running,
-            threadOf = { work -> work.thread?.let { ThreadRef(route.ref.environmentId, it) } },
-            warm = warm,
-            onOpenThread = { ref ->
-              showsRunning = false
-              onOpenThread(ref)
-            },
-            onStop = { handle.act(ThreadAction.Stop(it)) },
-            onClose = { showsRunning = false },
-            stopAgent = { work ->
-              val target = live?.stopTarget(work)
-              if (target == null) null else ({
-                scope.launch { if (!live.stop(target, UUID.randomUUID().toString())) android.widget.Toast.makeText(context, "Couldn’t confirm stop", android.widget.Toast.LENGTH_SHORT).show() }
-                Unit
-              })
-            },
-          )
-        }
-        val dismiss = { tool = null }
-        when (tool) {
-          ThreadTool.Handoff -> HandoffSheet(core, route.ref, dismiss) { dismiss(); onOpenThread(it) }
-          ThreadTool.Group -> GroupDestination(core, route.ref, dismiss)
-          ThreadTool.Share -> AccessDestination(core, dismiss, route.ref, model.header.title)
-          ThreadTool.Git -> {
-            val store = remember(handle, model.confirmedSession, model.header.worktreePath) {
-              val tools = core.tools(route.ref.environmentId)
-              try {
-                tools.workspace(route.ref.threadId)?.let { core.git(it, model.header.worktreePath) }
-              } finally {
-                tools.close()
+            ConversationBar(core, route.ref, model, live, onSide, tool, { tool = it }, onOpenThread, onSideChat)
+          },
+          bottom = {
+            val dock by handle.modelSlice { a, b ->
+              a.composer == b.composer && a.requests == b.requests && a.status == b.status &&
+                a.operations == b.operations && a.queue == b.queue && a.stop == b.stop &&
+                a.running == b.running && a.setup == b.setup && a.header.model == b.header.model &&
+                a.header.family == b.header.family
+            }
+            Column {
+              if (autoSend != null) InitialMessage(autoSend, onAutoSendConsumed) {
+                val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
+                val offer = ready.composer.messageOffer(core.followUp.value)
+                val sent = handle.send(autoSend, ready.composer, offer = offer, keepsDraft = true)
+                if (sent != null) transcript.followNextAppend()
+                sent
               }
+              val stop = dock.stop?.takeIf { dock.status == ThreadStatus.Current }
+              BottomPanels(
+                dock.requests, dock.status, dock.operations, dock.queue, dock.composer, stop, dock.running, forceStopOffer(core, route.ref, stop), handle, field, open.claims, transcript,
+                modelName = dock.header.model,
+                control = control, onUsage = usage, onClear = onClear, promptSource = promptSource,
+                onSide = onSide,
+                onShowRunning = remember(handle) { { showsRunning = true } },
+                attachments = facts?.abilities?.attachments == true,
+                family = dock.header.family,
+                core = core,
+                warm = warm,
+                author = actions.author,
+                onOpenThread = onOpenThread,
+                setup = dock.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, handle, setup, maxHeight, modifier) } },
+              )
             }
-            if (store != null) GitSheet(store, true, dismiss)
-            else LaunchedEffect(Unit) {
-              android.widget.Toast.makeText(context, "Workspace unavailable", android.widget.Toast.LENGTH_SHORT).show()
-              dismiss()
+          },
+          content = { top, bottom ->
+            val feed by handle.modelSlice { a, b ->
+              a.rows === b.rows && a.older == b.older && a.status == b.status && a.header.isLoaded == b.header.isLoaded
             }
+            val edge = Modifier.threadScrollFade(top, bottom)
+            Backdrop(LocalGlassBackdrop.current, modifier = edge) {
+              if (feed.rows.isEmpty()) ThreadEmpty(feed.status, feed.header.isLoaded, Modifier.align(Alignment.Center).padding(top = top, bottom = bottom))
+              val visible = location?.frozen ?: feed
+              Transcript(
+                visible.rows, visible.older, expanded.value, actions, transcript, Modifier.fillMaxSize(),
+                core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
+                topInset = top, bottomInset = bottom,
+                showActions = ChatOption.Actions in personalization.chat,
+                lastMessage = ChatOption.LastMessage in personalization.chat,
+              )
+            }
+            HeaderGuard(theme.colors.screen, top, thread = true, expanded = details)
+            if (location != null) LocationNotice(location, feed.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
+          },
+          reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
+          overlays = { bottom ->
+            Column(Modifier.align(Alignment.BottomEnd).padding(bottom = bottom), horizontalAlignment = Alignment.End) {
+              if (location == null) ScrollToEndButton(transcript)
+              ActionBar(core, Modifier.padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
+            }
+          },
+        ) {
+          fork?.let { ReplyFork(route.ref, it, live, { fork = null }, onOpenThread) }
+          if (showsRunning) {
+            val work by handle.modelSlice { a, b -> a.stop == b.stop && a.running == b.running && a.status == b.status }
+            RunningSheet(
+              work.stop?.takeIf { work.status == ThreadStatus.Current }, work.running,
+              threadOf = { work -> work.thread?.let { ThreadRef(route.ref.environmentId, it) } },
+              warm = warm,
+              onOpenThread = { ref ->
+                showsRunning = false
+                onOpenThread(ref)
+              },
+              onStop = { handle.act(ThreadAction.Stop(it)) },
+              onClose = { showsRunning = false },
+              stopAgent = { work ->
+                val target = live?.stopTarget(work)
+                if (target == null) null else ({
+                  scope.launch { if (!live.stop(target, UUID.randomUUID().toString())) android.widget.Toast.makeText(context, "Couldn’t confirm stop", android.widget.Toast.LENGTH_SHORT).show() }
+                  Unit
+                })
+              },
+            )
           }
-          else -> Unit
-        }
-        if (details || mounted || menu != null) {
-          val toolsModel by handle.modelSlice { a, b ->
-            a.header == b.header && a.confirmedSession === b.confirmedSession && a.status == b.status &&
-              a.requests == b.requests && a.stop == b.stop && a.running == b.running
-          }
-          ThreadTools(
-            core, route.ref, toolsModel, menu, details, { panel.value },
-            sideChats = { ConversationLinks(core, route.ref, toolsModel.header, onSide, onOpenThread) },
-            onFiles = {
-              val header = toolsModel.header
-              if (header.projectRoot != null || header.worktreePath != null || header.workspace != ThreadWorkspace.Checkout) {
-                files.browse()
-              } else {
+          val dismiss = { tool = null }
+          when (tool) {
+            ThreadTool.Handoff -> HandoffSheet(core, route.ref, dismiss) { dismiss(); onOpenThread(it) }
+            ThreadTool.Group -> GroupDestination(core, route.ref, dismiss)
+            ThreadTool.Share -> AccessDestination(core, dismiss, route.ref, model.header.title)
+            ThreadTool.Git -> {
+              val store = remember(handle, model.confirmedSession, model.header.worktreePath) {
                 val tools = core.tools(route.ref.environmentId)
-                val workspace = try {
-                  tools.takeIf { it.identity === toolsModel.confirmedSession }?.workspace(route.ref.threadId)
+                try {
+                  tools.workspace(route.ref.threadId)?.let { core.git(it, model.header.worktreePath) }
                 } finally {
                   tools.close()
                 }
-                if (workspace != null) onPush { id -> Route.Files(id, workspace, header.project, header.branch) }
-                else files.browse()
               }
-            },
-            onTerminal = { workspace -> onPush { id -> Route.Terminal(id, workspace, toolsModel.header.worktreePath) } },
-            onChanges = { workspace -> onPush { id -> Route.Changes(id, workspace) } },
-            onTool = { details = false; menu = null; tool = it },
-            onAgents = { showsRunning = true },
-            onHost = { menu = null; onPush { Route.Host(it, env) } },
-            onModel = { control.open = true },
-            onUsage = usage,
-            onMenu = { details = false; menu = it },
-            onLeave = onLeave,
-            onClose = { details = false; menu = null },
-          )
-        }
-        if (visible && location == null && reading == null && !details && !mounted && menu == null &&
-          !showsUsage && !showsRunning && tool == null && fork == null && !control.open) {
-          PresentedMark(handle, fronts)
-        }
-        if (showsUsage) {
-          BackHandler { showsUsage = false }
-          val computers by core.environments.collectAsStateWithLifecycle()
-          Column(Modifier.fillMaxSize().background(theme.colors.screen).modalBarrier().navigationBarsPadding()) {
-            UsageTab(core, computers.filter { it.id == env }, Modifier.weight(1f))
-            FastButton("Back to thread", ButtonTone.Secondary, { showsUsage = false }, Modifier.fillMaxWidth().padding(12.dp))
+              if (store != null) GitSheet(store, true, dismiss)
+              else LaunchedEffect(Unit) {
+                android.widget.Toast.makeText(context, "Workspace unavailable", android.widget.Toast.LENGTH_SHORT).show()
+                dismiss()
+              }
+            }
+            else -> Unit
+          }
+          if (details || mounted || menu != null) {
+            val toolsModel by handle.modelSlice { a, b ->
+              a.header == b.header && a.confirmedSession === b.confirmedSession && a.status == b.status &&
+                a.requests == b.requests && a.stop == b.stop && a.running == b.running
+            }
+            ThreadTools(
+              core, route.ref, toolsModel, menu, details, { panel.value },
+              sideChats = { ConversationLinks(core, route.ref, toolsModel.header, onSide, onOpenThread) },
+              onFiles = {
+                closeDetails()
+                val header = toolsModel.header
+                if (header.projectRoot != null || header.worktreePath != null || header.workspace != ThreadWorkspace.Checkout) {
+                  files.browse()
+                } else {
+                  val tools = core.tools(route.ref.environmentId)
+                  val workspace = try {
+                    tools.takeIf { it.identity === toolsModel.confirmedSession }?.workspace(route.ref.threadId)
+                  } finally {
+                    tools.close()
+                  }
+                  if (workspace != null) onPush { id -> Route.Files(id, workspace, header.project, header.branch) }
+                  else files.browse()
+                }
+              },
+              onTerminal = { workspace -> closeDetails(); onPush { id -> Route.Terminal(id, workspace, toolsModel.header.worktreePath) } },
+              onChanges = { workspace -> closeDetails(); onPush { id -> Route.Changes(id, workspace) } },
+              onTool = { closeDetails(); tool = it },
+              onAgents = { closeDetails(); showsRunning = true },
+              onHost = { closeDetails(); onPush { Route.Host(it, env) } },
+              onModel = { closeDetails(); control.open = true },
+              onUsage = usage,
+              onMenu = { details = false; menu = it },
+              onLeave = onLeave,
+              onClose = ::closeDetails,
+            )
+          }
+          if (active && visible && location == null && reading == null && !details && !mounted && menu == null &&
+            !showsRunning && tool == null && fork == null && !control.open) {
+            PresentedMark(handle, fronts)
           }
         }
       }
@@ -668,7 +679,7 @@ private fun ScrollToEndButton(handle: TranscriptHandle) {
       label = "Scroll to latest",
       modifier =
         Modifier
-          .padding(bottom = theme.space.panelGap)
+          .padding(end = theme.space.gutter)
           .size(theme.size.touch)
           .clip(CircleShape)
           .glassSurface(GlassStyle.Control, 50.dp),
@@ -843,7 +854,8 @@ private fun BottomPanels(
       }
     }
     val images by handle.images.collectAsStateWithLifecycle()
-    val pick = rememberAttachmentPicker(core, handle.ref.environmentId, images.room, handle::attach)
+    val pick = rememberAttachmentPicker(core, handle.ref.environmentId, handle.ref.threadId.value, images.room,
+      images.stored != dev.deepu.fast.core.attach.StoredRead.Reading, handle::attach)
     val followUp by core.followUp.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var redirecting by remember(handle) { mutableStateOf(false) }

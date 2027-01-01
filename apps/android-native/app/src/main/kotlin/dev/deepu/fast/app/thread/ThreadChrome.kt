@@ -6,13 +6,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.dp
-import dev.deepu.fast.app.glass.LocalGlass
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.rememberGlassBackdrop
@@ -32,37 +32,39 @@ internal fun ThreadChrome(
 ) {
   dev.deepu.fast.app.ui.countComposition("ThreadChrome")
   val backdrop = rememberGlassBackdrop()
-  val headerContent: @Composable () -> Unit = remember(top) { { Column(content = top) } }
-  val dockContent: @Composable () -> Unit = remember(bottom) { { Box(content = bottom) } }
   val picker = remember { PickerLayer() }
+  val dock = remember { mutableIntStateOf(0) }
+  var headerHeight by remember { mutableIntStateOf(0) }
+  val topInset = with(LocalDensity.current) { headerHeight.toDp() + 16.dp }
+  val colors = Fast.colors
   CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalPickerLayer provides picker) {
-    Box(Modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-      SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
+    Box(Modifier.fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+      Layout(modifier = Modifier.fillMaxSize(), content = {
+        Column(Modifier.onSizeChanged { headerHeight = it.height }, content = top)
+        Box(Modifier.onSizeChanged { dock.intValue = it.height }, content = bottom)
+        CompositionLocalProvider(LocalDockHeight provides dock) {
+          Box(Modifier.fillMaxSize()) { content(topInset, 8.dp) }
+        }
+        Box(Modifier.fillMaxSize()) { overlays(12.dp) }
+        Spacer(Modifier.fillMaxSize().graphicsLayer { alpha = detailsProgress() }
+          .background(colors.scrim.copy(alpha = if (colors.isDark) .38f else .20f)))
+        reader()
+      }) { children, constraints ->
         val loose = constraints.copy(minHeight = 0)
-        val header = subcompose("header", headerContent).single().measure(loose)
+        val header = children[0].measure(loose)
         val dockSpace = if (constraints.maxHeight > constraints.maxWidth) loose.copy(maxHeight = constraints.maxHeight - header.height) else loose
-        val dock = subcompose("dock", dockContent).single().measure(dockSpace)
-        val feed = subcompose("feed") {
-          val blur = LocalGlass.current.tier.capturesBackdrop
-          Box(Modifier.fillMaxSize().graphicsLayer {
-            val radius = 5.dp.toPx() * detailsProgress()
-            renderEffect = if (blur && radius > 0f) BlurEffect(radius, radius, TileMode.Clamp) else null
-          }) {
-            content(header.height.toDp() + 16.dp, dock.height.toDp())
-            overlays(dock.height.toDp())
-          }
-        }.single().measure(constraints)
-        val shade = subcompose("detailsShade") {
-          val colors = Fast.colors
-          Spacer(Modifier.fillMaxSize().graphicsLayer { alpha = detailsProgress() }
-            .background(colors.scrim.copy(alpha = if (colors.isDark) .38f else .20f)))
-        }.single().measure(constraints)
-        val reading = subcompose("reader", reader).singleOrNull()?.measure(loose.copy(maxHeight = constraints.maxHeight - dock.height))
+        val controls = children[1].measure(dockSpace)
+        val available = constraints.maxHeight - controls.height
+        val feed = children[2].measure(constraints)
+        val floating = children[3].measure(loose.copy(maxHeight = available))
+        val shade = children[4].measure(constraints)
+        val reading = children.getOrNull(5)?.measure(loose.copy(maxHeight = available))
         layout(constraints.maxWidth, constraints.maxHeight) {
           feed.place(0, 0)
-          dock.place(0, constraints.maxHeight - dock.height, 1f)
-          shade.place(0, 0, 2f)
-          (reading ?: header).place(0, 0, 3f)
+          floating.place(0, 0)
+          controls.place(0, available)
+          shade.place(0, 0)
+          (reading ?: header).place(0, 0)
         }
       }
       dialogs()
@@ -71,18 +73,24 @@ internal fun ThreadChrome(
   }
 }
 
+private val noDock = mutableIntStateOf(0)
+internal val LocalDockHeight = staticCompositionLocalOf<IntState> { noDock }
+
 @Composable
 internal fun Modifier.threadScrollFade(top: Dp, bottom: Dp): Modifier {
   val canvas = Fast.colors.screen
+  val dock = LocalDockHeight.current
   return drawWithCache {
     val clear = canvas.copy(alpha = 0f)
     val upper = Brush.verticalGradient(listOf(canvas, clear), top.toPx(), (top + 12.dp).toPx())
-    val end = size.height - bottom.toPx()
-    val lower = Brush.verticalGradient(listOf(clear, canvas), end - 8.dp.toPx(), end)
+    val end = (size.height - dock.intValue - bottom.toPx()).coerceAtLeast(0f)
+    val lower = Brush.verticalGradient(listOf(clear, canvas), end - 16.dp.toPx(), end)
     onDrawWithContent {
-      drawContent()
-      drawRect(upper)
-      drawRect(lower)
+      clipRect(bottom = end) {
+        this@onDrawWithContent.drawContent()
+        drawRect(upper)
+        drawRect(lower)
+      }
     }
   }
 }

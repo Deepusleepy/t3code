@@ -312,7 +312,7 @@ class SettingsFlowTest {
     app.waitFor { app.shows("Connected", substring = true) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     compose.onAllNodes(hasSetTextAction())[0].performTextInput("Desk")
-    compose.onNode(hasText("Save name")).performClick()
+    compose.onNode(hasText("Save")).performClick()
     app.waitFor { app.core.environments.value.single().label == "Desk" }
     compose.onNode(hasText("Use computer's name")).assertExists()
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
@@ -332,13 +332,14 @@ class SettingsFlowTest {
     app.waitFor(FakeWorld.LABEL)
     compose.onNodeWithText(FakeWorld.LABEL).performClick()
     row("Linked computers").performClick()
-    app.waitFor("Done")
-    compose.onNodeWithText("Done").performClick()
-    compose.onNodeWithText("Done").assertDoesNotExist()
+    app.waitFor("Linked computers")
+    compose.onNodeWithContentDescription("Back").performClick()
     row("Linked computers").assertIsDisplayed()
   }
 
   @Test
+  @Config(qualifiers = "w360dp-h800dp-xhdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun forgettingTheOnlyHostTakesItOffThisPhone() {
     app.pair()
     app.show()
@@ -346,14 +347,15 @@ class SettingsFlowTest {
     row("Environments").performClick()
     app.waitFor(FakeWorld.LABEL)
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
-    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this computer"))
-    compose.onNode(hasText("Forget this computer")).performClick()
-    compose.onNode(hasText("Tap again to forget")).performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Remove computer"))
+    compose.onNode(hasText("Remove computer")).performClick()
+    compose.onNode(hasText("Confirm removal")).assertIsDisplayed().performClick()
     app.waitFor { app.shows("No computers yet", substring = true) }
     assertEquals(emptyList<Any>(), app.core.environments.value)
   }
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun aForgetThatFailsSaysSoAndItsLeftoversAreFinishedWithoutForgettingAgain() {
     val results = ArrayDeque(listOf(ForgetResult.Failed, ForgetResult.Unfinished))
     val finishes = ArrayDeque(listOf(false, true))
@@ -375,9 +377,9 @@ class SettingsFlowTest {
     app.waitFor(FakeWorld.LABEL)
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     val forget = {
-      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this computer"))
-      compose.onNode(hasText("Forget this computer")).performClick()
-      compose.onNode(hasText("Tap again to forget")).performClick()
+      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Remove computer"))
+      compose.onNode(hasText("Remove computer")).performClick()
+      compose.onNode(hasText("Confirm removal")).assertIsDisplayed().performClick()
     }
     forget()
     app.waitFor { app.shows("could not be removed", substring = true) }

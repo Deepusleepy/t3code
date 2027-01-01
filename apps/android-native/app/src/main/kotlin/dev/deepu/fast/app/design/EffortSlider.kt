@@ -29,7 +29,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun EffortSlider(step: Int, last: Int, select: (Int) -> Unit, modifier: Modifier) {
   val colors = Fast.colors
-  val track = rememberGlassBackdrop()
+  val track = rememberGlassBackdrop(isolated = true)
   val onSelect = rememberUpdatedState(select)
   val width = 32.dp
   BoxWithConstraints(

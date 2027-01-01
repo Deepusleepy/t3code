@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.admin
 
+import dev.deepu.fast.app.settings.displayPath
+import dev.deepu.fast.app.settings.EditorPage
+
 import dev.deepu.fast.app.settings.SettingDivider
 import dev.deepu.fast.app.settings.SettingsGroupCard
 import dev.deepu.fast.app.settings.SettingRow
@@ -46,7 +49,7 @@ fun McpServersScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (
               FastSwitch(server.enabled, { store.save(row, server.copy(enabled = it), server) },
                 Modifier.semantics { contentDescription = server.name + " enabled" }, enabled = row.writable)
             }
-            Txt(server.summary, Fast.type.footnoteMono, Fast.colors.foreground)
+            Txt(server.summary.displayPath(), Fast.type.footnoteMono, Fast.colors.foreground)
             if (server.variables.isNotEmpty()) {
               val keys = server.variables.joinToString { it.name }
               Txt(if (server.type == Transport.Command) "Environment · $keys" else "Headers · $keys",
@@ -62,7 +65,7 @@ fun McpServersScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (
           SettingDivider()
           SettingRow(agent.name, subtitle = agent.source + " · " + when {
             agent.legacySse -> "Legacy SSE is unsupported"
-            else -> agent.summary ?: "Managed by agent"
+            else -> agent.summary?.displayPath() ?: "Managed by agent"
           })
         }
       }
@@ -104,7 +107,7 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
     original == null && row.servers.any { it.name == draft.name } -> "This computer already has a server with that name."
     else -> draft.validation()
   }
-  AdminSheet(if (original == null) "Add MCP server" else "Edit " + original.name, dismiss) {
+  EditorPage(if (original == null) "Add MCP server" else "Edit " + original.name, dismiss) {
     Txt(row.host.label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted)
     if (original == null) AdminInput("Server name", name) { name = it }
     AdminChoices(listOf("Command", "URL"), type.ordinal) { type = Transport.entries[it] }
@@ -141,10 +144,7 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
     }
     FastButton(if (stdio) "Add variable" else "Add header", ButtonTone.Secondary, { variables.add(McpVariable("")) })
     if (validate && issue != null) Txt(issue, Fast.type.footnote, Fast.colors.dangerForeground)
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      FastButton("Cancel", ButtonTone.Secondary, dismiss, Modifier.weight(1f))
-      FastButton("Save", ButtonTone.Primary, { if (issue == null) submit(draft) else validate = true }, Modifier.weight(1f))
-    }
+    FastButton("Save", ButtonTone.Primary, { if (issue == null) submit(draft) else validate = true }, Modifier.fillMaxWidth())
   }
 }
 

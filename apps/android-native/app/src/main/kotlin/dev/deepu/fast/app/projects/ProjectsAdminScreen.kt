@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.projects
 
+import dev.deepu.fast.app.settings.displayPath
+import dev.deepu.fast.app.settings.DetailSheet
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -56,14 +59,12 @@ internal fun AdminList(
 
 @Composable
 internal fun ActionSheet(title: String, close: () -> Unit, body: @Composable ColumnScope.() -> Unit) {
-  FastSheet(true, close) {
+  DetailSheet(title, close) {
     Column(
       Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Txt(title, Fast.type.titleBold, Fast.colors.foreground)
       body()
-      SheetButton("Cancel", close, ButtonTone.Secondary)
     }
   }
 }
@@ -109,7 +110,7 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
         for (failure in state.failures) {
           val label = state.hosts.find { it.machine.owner == failure.owner }?.machine?.label ?: continue
           val hint = if (failure.canRetry) "" else " · Open the project to confirm removal again."
-          SectionRow(label, subtitle = failure.path + " · " + failure.reason + hint)
+          SectionRow(label, subtitle = failure.path.displayPath() + " · " + failure.reason + hint)
         }
         if (state.failures.any { it.canRetry }) {
           SectionDivider()
@@ -144,7 +145,7 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
               member.archived && !archived -> " · Archived"
               else -> ""
             }
-            SectionRow(machine.label + status, subtitle = member.workspacePath,
+            SectionRow(machine.label + status, subtitle = member.workspacePath?.displayPath(),
               leading = { Icon(computerIcon(machine.label), Fast.colors.iconMuted, 18.dp) },
               onClick = { selected = group.key; checkout = ref })
           }
@@ -217,7 +218,7 @@ private fun ProjectSheet(
     else -> title
   }, ::back) {
     val summary = if (single == null) targets.joinToString(" · ") { state.host(it).machine.label }
-      else host?.machine?.label + " · " + single.workspacePath
+      else listOfNotNull(host?.machine?.label, single.workspacePath?.displayPath()).joinToString(" · ")
     Txt(summary, Fast.type.footnote, Fast.colors.foregroundMuted)
     when (panel) {
       Panel.Actions -> {
@@ -250,7 +251,7 @@ private fun ProjectSheet(
         Txt("This permanently deletes all conversations in the selected checkouts, including archived ones. Files stay on disk.",
           Fast.type.body, Fast.colors.foreground)
         targets.forEach { ref ->
-          Txt(state.host(ref).machine.label + " · " + state.projects.first { it.ref == ref }.workspacePath,
+          Txt(listOfNotNull(state.host(ref).machine.label, state.projects.first { it.ref == ref }.workspacePath?.displayPath()).joinToString(" · "),
             Fast.type.footnote, Fast.colors.foreground)
         }
         SheetButton("Delete conversations and remove", { apply(ProjectChange.Remove) }, ButtonTone.Danger, available && removable)

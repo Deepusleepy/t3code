@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.pulls
 
+import dev.deepu.fast.app.settings.DetailSheet
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,21 +52,19 @@ internal fun AgentPrompt(view: PullRequestView, intent: String, onStartAgent: St
       }
       mutableStateOf(("$intent · ${entry.ref.key.repository} #${entry.ref.key.number} (${entry.title}).\n${entry.url}\n$instruction").take(MAX_PROMPT_LENGTH))
     }
-    PullSheet(close) {
-      Heading("Start agent")
+    PullSheet("Start agent", close) {
       PullTextField("Prompt", prompt, { prompt = it.take(MAX_PROMPT_LENGTH) })
       SheetButton("Continue", {
         close()
         onStartAgent(view.ref, detail.workspaceRoot, prompt)
       }, enabled = prompt.isNotBlank())
-      SheetButton("Cancel", close, ButtonTone.Secondary)
     }
   }
 }
 
 @Composable
-private fun PullSheet(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-  FastSheet(true, close) {
+private fun PullSheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+  DetailSheet(title, close) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
   }
@@ -85,7 +85,7 @@ internal fun ManagePull(store: PullRequestsStore, view: PullRequestView, target:
     CandidateSheet(store, target, picker, { reviewers = null }) { candidate = it }
     return
   }
-  PullSheet(close) {
+  PullSheet("Manage pull request", close) {
     TargetSummary(target)
     when {
       selected != null -> {
@@ -132,7 +132,6 @@ internal fun ManagePull(store: PullRequestsStore, view: PullRequestView, target:
         if (controls.reviewers) SheetButton("Edit reviewers", { reviewers = true }, ButtonTone.Secondary)
       }
     }
-    SheetButton("Cancel", close, ButtonTone.Secondary)
   }
 }
 
@@ -162,9 +161,8 @@ private fun CandidateSheet(
       failed = true
     }
   }
-  FastSheet(true, close) {
+  DetailSheet(if (reviewers) "Edit reviewers" else "Edit labels", close) {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Heading(if (reviewers) "Edit reviewers" else "Edit labels")
       val page = options
       when {
         failed -> Banner("Couldn’t load choices. Refresh the pull request and try again.")
@@ -181,7 +179,6 @@ private fun CandidateSheet(
           }
         }
       }
-      SheetButton("Cancel", close, ButtonTone.Secondary)
-    }
+      }
   }
 }

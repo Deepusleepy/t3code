@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.review
 
+import dev.deepu.fast.app.settings.PushedPage
+
 import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import androidx.activity.compose.BackHandler
@@ -175,8 +177,17 @@ internal fun ReviewPage(
   query: String = state.current.query, onQuery: (String) -> Unit = { state.current.query = it },
   filters: @Composable () -> Unit, content: @Composable (Dp) -> Unit,
 ) {
-  val peer = state.peer
   val list = state.current
+  val page = @Composable { ReviewBody(state, refresh, switch, back, query, onQuery, filters, content) }
+  if (list.searching) PushedPage({ list.searching = false }) { page() } else page()
+}
+
+@Composable
+private fun ReviewBody(
+  state: ReviewState, refresh: () -> Unit, switch: Boolean, back: (() -> Unit)?,
+  query: String, onQuery: (String) -> Unit, filters: @Composable () -> Unit, content: @Composable (Dp) -> Unit,
+) {
+  val peer = state.peer
   val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
   val boundary = top + G.rootHeader + if (peer == ReviewPeer.Workflows) 46.dp else 50.dp
   var choosing by remember(peer) { mutableStateOf(false) }
@@ -291,10 +302,8 @@ internal fun FilterBar(views: @Composable () -> Unit, content: @Composable RowSc
       content()
     }
   }
-  FastSheet(showing, { showing = false }) {
-    Txt("Views", Fast.type.headlineBold, Fast.colors.foreground, Modifier.padding(horizontal = 16.dp))
-    saved.SaveableStateProvider("views") { views() }
-    FastMenuItem("Done") { showing = false }
+  if (showing) saved.SaveableStateProvider("views") {
+    CompositionLocalProvider(dev.deepu.fast.app.views.LocalCloseViews provides { showing = false }) { views() }
   }
 }
 

@@ -52,7 +52,10 @@ class FastPressTest {
       val image = createBitmap(view.width, view.height)
       view.draw(Canvas(image))
       bounds.map { rect ->
-        listOf(rect.center, rect.topLeft + Offset(1f, 1f), rect.topRight + Offset(-2f, 1f)).map { image.getPixel(it.x.toInt(), it.y.toInt()) }
+        val inset = rect.height * 0.06f
+        listOf(rect.center, rect.topLeft + Offset(inset, inset), rect.topRight + Offset(-inset, inset)).map {
+          image.getPixel(it.x.toInt(), it.y.toInt())
+        }
       }
     }
     val idle = pixels()

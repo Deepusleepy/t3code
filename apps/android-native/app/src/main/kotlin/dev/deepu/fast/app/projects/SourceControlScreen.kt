@@ -89,16 +89,15 @@ private fun DeviceSignIn(prompt: DevicePrompt, cancel: () -> Unit) {
   var failed by remember(prompt) { mutableStateOf(false) }
   SectionCard {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Txt("Enter this code by $expiry", Fast.type.bodyMedium, Fast.colors.foreground)
-      Txt(prompt.code, Fast.type.titleBold, Fast.colors.foreground)
-      Txt(prompt.verificationUri, Fast.type.footnote, Fast.colors.foregroundMuted)
+      Txt("Paste the device code in your browser by $expiry", Fast.type.bodyMedium, Fast.colors.foreground)
+      Txt(dev.deepu.fast.core.admin.publicAddress(prompt.verificationUri), Fast.type.footnote, Fast.colors.foregroundMuted)
       SheetButton("Copy code and open browser", {
         copyToClipboard(context, prompt.code, sensitive = true)
         failed = runCatching { browser.openUri(prompt.verificationUri) }.isFailure
       })
       if (failed) {
         Txt("Open the address above in a browser.", Fast.type.footnote, Fast.colors.foreground)
-        SheetButton("Copy sign-in link", { copyToClipboard(context, prompt.verificationUri) }, ButtonTone.Secondary)
+        SheetButton("Copy sign-in link", { copyToClipboard(context, prompt.verificationUri, sensitive = true) }, ButtonTone.Secondary)
       }
       SheetButton("Cancel sign-in", cancel, ButtonTone.Secondary)
     }

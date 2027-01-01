@@ -89,12 +89,11 @@ private fun GitContent(
   fun confirm(action: GitAction) {
     if (status?.guarded == true || action is GitAction.Commit && action.message == null) pending = action else submit(action, branch)
   }
-  Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(horizontal = 16.dp).semantics { paneTitle = GitWords.title }) {
+  Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().navigationBarsPadding().padding(horizontal = 16.dp).semantics { paneTitle = GitWords.title }) {
     val summary = status?.let { listOfNotNull(it.changedFiles?.let { count -> "$count changed" },
       if (it.behind > 0) GitWords.behind(it.behind) else null).joinToString(" · ") }
-    ToolHeader(branch ?: GitWords.title, summary, null, actionCount = 2, inset = false) {
+    ToolHeader(branch ?: GitWords.title, summary, dismiss) {
       ToolButton(Glyphs.Refresh, GitWords.refresh, refresh, state.busy == null && !state.refreshing)
-      ToolButton(Glyphs.Close, GitWords.close, dismiss)
     }
     Column {
       val action = pending

@@ -146,7 +146,7 @@ class SavedViewsTest {
     save("Two")
     compose.onNodeWithText("One").performTouchInput { longClick() }
     compose.onNodeWithText("Update saved view").assertDoesNotExist()
-    click("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
     compose.onNodeWithText("Two").assertIsSelected()
     compose.runOnIdle { current = current.copy(text = "draft") }
     compose.onNodeWithText("One").performTouchInput { longClick() }

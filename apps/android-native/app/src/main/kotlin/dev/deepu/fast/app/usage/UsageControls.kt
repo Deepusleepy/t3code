@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.design.*
 import dev.deepu.fast.app.glass.*
+import dev.deepu.fast.app.settings.GlassAction
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
@@ -42,16 +43,22 @@ private val sliders = Glyph("M3 6h5 M12 6h9 M3 12h11 M18 12h3 M3 18h3 M10 18h11 
 @Composable
 internal fun UsageHeader(
   computers: Map<EnvironmentId, String>, selected: EnvironmentId?, choose: (EnvironmentId?) -> Unit,
-  busy: Boolean, refreshing: Boolean, refresh: (() -> Unit)?,
+  busy: Boolean, refreshing: Boolean, refresh: (() -> Unit)?, onBack: (() -> Unit)? = null,
 ) {
   val colors = Fast.colors
   var more by remember { mutableStateOf(false) }
   var filter by remember { mutableStateOf(false) }
-  Row(Modifier.fillMaxWidth().height(FastGeometry.rootHeader).padding(horizontal = 20.dp),
-    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    Txt("Usage", FastDesign.rootTitle, colors.foreground, Modifier.weight(1f).semantics { heading() }, maxLines = 1)
-    if (busy || refreshing) Txt(if (busy) "Updating…" else "Refreshing…", Fast.type.label, colors.foregroundMuted, maxLines = 1)
-    Row(Modifier.size(96.dp, 44.dp).glassSurface(GlassStyle.Control, 22.dp, colors.control, stretch = true).clip(CircleShape)) {
+  Box(Modifier.fillMaxWidth().height(FastGeometry.rootHeader).padding(horizontal = if (onBack == null) 20.dp else 14.dp),
+    contentAlignment = Alignment.Center) {
+    if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) {
+      GlassAction(Glyphs.ChevronLeft, "Back", onBack)
+    }
+    val title = if (onBack == null) Modifier.align(Alignment.CenterStart).padding(end = 104.dp)
+      else Modifier.padding(horizontal = 100.dp)
+    Txt("Usage", if (onBack == null) FastDesign.rootTitle else Fast.type.secondaryHeader, colors.foreground,
+      title.semantics { heading() }, maxLines = 1)
+    Row(Modifier.align(Alignment.CenterEnd).size(96.dp, 44.dp)
+      .glassSurface(GlassStyle.Control, 22.dp, colors.control, stretch = true).clip(CircleShape)) {
       Box(Modifier.weight(1f).fillMaxHeight().fastClickable(FastPressFeedback.Split) { filter = true }
         .semantics { contentDescription = "Filter computers" }, contentAlignment = Alignment.Center) {
         Icon(sliders, if (selected == null) colors.foreground else colors.primaryText, 20.dp, strokeWidth = 1.6f)
@@ -83,7 +90,7 @@ internal fun UsageMetrics(metric: Metric, choose: (Metric) -> Unit) {
     .padding(4.dp), contentAlignment = Alignment.CenterStart) {
     Spacer(Modifier.fillMaxWidth(1f / 3).height(44.dp)
       .graphicsLayer { translationX = size.width * position.value * direction }
-      .background(Color.White.copy(alpha = if (colors.isDark) .10f else .90f), CircleShape)
+      .background(Color.White.copy(alpha = if (colors.isDark) .23f else 1f), CircleShape)
       .border(1.dp, colors.foreground.copy(alpha = .10f), CircleShape))
     Row(Modifier.fillMaxWidth().selectableGroup()) {
       Metric.entries.forEach { option ->

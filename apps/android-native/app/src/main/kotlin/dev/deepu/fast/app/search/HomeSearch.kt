@@ -301,7 +301,13 @@ fun SearchResults(
     missing > 0 -> "Partial results · $missing unavailable"
     else -> null
   }
-  LazyColumn(Modifier.fillMaxSize().imePadding().navigationBarsPadding(), state = search.results, contentPadding = PaddingValues(theme.space.gutter), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+  val inset = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues().calculateBottomPadding()
+  val gutter = theme.space.gutter
+  LazyColumn(
+    Modifier.fillMaxSize(), state = search.results,
+    contentPadding = PaddingValues(gutter, gutter, gutter, gutter + inset),
+    verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
+  ) {
     if (query.isEmpty()) {
       if (search.recent.isNotEmpty()) {
         item {

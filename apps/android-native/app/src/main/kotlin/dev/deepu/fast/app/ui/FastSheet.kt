@@ -1,6 +1,10 @@
 package dev.deepu.fast.app.ui
 
 import android.animation.ValueAnimator
+import android.view.Window
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import androidx.activity.compose.LocalActivity
+import androidx.compose.ui.window.SecureFlagPolicy
 import android.view.KeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import android.view.View
@@ -61,7 +65,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -80,12 +86,13 @@ import dev.deepu.fast.app.glass.PanelShape
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.theme.Fast
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 private class SheetHost(val view: View) {
   val entries = mutableStateListOf<@Composable (Boolean) -> Unit>()
+  var secureSheets = 0
+  var inheritedSecure = false
 }
 
 private val LocalSheetHost = compositionLocalOf<SheetHost?> { null }
@@ -115,17 +122,10 @@ fun FastSheetHost(modifier: Modifier = Modifier, content: @Composable (Boolean) 
 }
 
 @Composable
-private fun SheetWindow(visible: Boolean, dismiss: () -> Unit, content: @Composable (Boolean) -> Unit) {
+internal fun HostedOverlay(visible: Boolean, dismiss: () -> Unit, secure: Boolean = false, content: @Composable (Boolean) -> Unit) {
   val host = LocalSheetHost.current
   if (host == null || host.view !== LocalView.current) {
-    Dialog(
-      onDismissRequest = { if (visible) dismiss() },
-      properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-      val window = (LocalView.current.parent as DialogWindowProvider).window
-      SideEffect { window.setDimAmount(0f) }
-      CompositionLocalProvider(LocalGlassBackdrop provides null) { content(true) }
-    }
+    SheetWindow(visible, dismiss, secure, content)
     return
   }
   val locals = currentCompositionLocalContext
@@ -133,8 +133,15 @@ private fun SheetWindow(visible: Boolean, dismiss: () -> Unit, content: @Composa
     val source = LocalGlassBackdrop.current
     CompositionLocalProvider(locals) {
       CompositionLocalProvider(LocalGlassBackdrop provides source) {
-        BackHandler(enabled = top && visible, onBack = dismiss)
-        content(top)
+        val window = sheetWindow()
+        val inheritedSecure = window != null && window.attributes.flags and FLAG_SECURE != 0
+        if (secure && window == null || !secure && inheritedSecure) {
+          SheetWindow(visible, dismiss, true, content)
+        } else {
+          if (secure && window != null) SecureWindow(host, window)
+          BackHandler(enabled = top && visible, onBack = dismiss)
+          content(top)
+        }
       }
     }
   }
@@ -142,6 +149,37 @@ private fun SheetWindow(visible: Boolean, dismiss: () -> Unit, content: @Composa
     val entry: @Composable (Boolean) -> Unit = { render(it) }
     host.entries.add(entry)
     onDispose { host.entries.remove(entry) }
+  }
+}
+
+@Composable
+private fun sheetWindow() = (LocalView.current.parent as? DialogWindowProvider)?.window ?: LocalActivity.current?.window
+
+@Composable
+private fun SecureWindow(host: SheetHost, window: Window) {
+  DisposableEffect(host, window) {
+    if (host.secureSheets++ == 0) {
+      host.inheritedSecure = window.attributes.flags and FLAG_SECURE != 0
+      window.addFlags(FLAG_SECURE)
+    }
+    onDispose {
+      if (--host.secureSheets == 0 && !host.inheritedSecure) window.clearFlags(FLAG_SECURE)
+    }
+  }
+}
+
+@Composable
+private fun SheetWindow(visible: Boolean, dismiss: () -> Unit, secure: Boolean, content: @Composable (Boolean) -> Unit) {
+  Dialog(
+    onDismissRequest = { if (visible) dismiss() },
+    properties = DialogProperties(
+      usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+      securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+    ),
+  ) {
+    val window = sheetWindow()
+    SideEffect { window?.setDimAmount(0f) }
+    CompositionLocalProvider(LocalGlassBackdrop provides null) { content(true) }
   }
 }
 
@@ -155,6 +193,7 @@ private class SheetMotion(
   var completedDrags by mutableIntStateOf(0)
   var height = 0
   var pointerDown = false
+  var initialVelocity = 0f
 
   fun move(delta: Float): Float {
     if (height == 0) return 0f
@@ -170,6 +209,7 @@ private class SheetMotion(
   }
 
   fun release(velocity: Float) {
+    initialVelocity = if (height > 0) velocity / height else 0f
     settle()
     if (velocity > fling || (velocity > -fling && offset.value + drag > 0.35f)) dismiss()
   }
@@ -196,6 +236,7 @@ fun FastSheet(
   visible: Boolean,
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
+  secure: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   var mounted by remember { mutableStateOf(false) }
@@ -212,15 +253,18 @@ fun FastSheet(
       motion.drag = 0f
       offset.snapTo(target)
     } else {
+      val velocity = if (motion.drag != 0f) motion.initialVelocity else offset.velocity
+      motion.initialVelocity = 0f
       offset.snapTo((offset.value + motion.drag).coerceIn(0f, 1f))
       motion.drag = 0f
-      offset.animateTo(target, FastMotion.spec(if (visible) FastMotion.LIST else FastMotion.CONTROL, exiting = !visible))
+      offset.animateTo(target, FastMotion.spec(FastMotion.NAV), initialVelocity = velocity)
     }
     if (!visible) mounted = false
   }
-  SheetWindow(visible, onDismissRequest) { active ->
+  HostedOverlay(visible, onDismissRequest, secure) { active ->
     val focus = remember { FocusRequester() }
-    LaunchedEffect(active) { if (active) focus.requestFocus() }
+    val input = LocalInputModeManager.current
+    LaunchedEffect(active) { if (active && input.inputMode == InputMode.Keyboard) focus.requestFocus() }
     val colors = Fast.colors
     val shape = PanelShape(28.dp, sheet = true)
     Box(
@@ -237,20 +281,14 @@ fun FastSheet(
       contentAlignment = Alignment.BottomCenter,
     ) {
       Spacer(
-        Modifier.fillMaxSize().graphicsLayer { alpha = 1f - offset.value - motion.drag }
+        Modifier.fillMaxSize().graphicsLayer { alpha = (1f - offset.value - motion.drag).coerceIn(0f, 1f) }
           .background(colors.scrim).clearAndSetSemantics {}
           .clickable(interactionSource = null, indication = null, enabled = visible, onClick = onDismissRequest),
       )
       Column(
         modifier.statusBarsPadding().widthIn(max = 640.dp).fillMaxWidth()
-          .layout { measurable, constraints ->
-            val p = measurable.measure(constraints)
-            motion.height = p.height
-            layout(p.width, p.height) {
-              val position = if (offset.isRunning || motion.drag != 0f) offset.value + motion.drag else offset.targetValue
-              p.place(0, (position * p.height).roundToInt())
-            }
-          }
+          .onSizeChanged { motion.height = it.height }
+          .graphicsLayer { translationY = (offset.value + motion.drag).coerceIn(0f, 1f) * size.height }
           .glassSurface(GlassStyle.Panel, 28.dp, colors.sheet, sheet = true).clip(shape)
           .focusRequester(focus).focusable(active)
           .semantics {

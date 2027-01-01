@@ -45,7 +45,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -211,6 +210,7 @@ internal fun HomeScreen(
   folderSendTimes: Map<ThreadRef, Long>? = null,
   selectedThread: ThreadRef? = null,
   layout: TabLayout = TabLayout.Default,
+  restoringConnect: Boolean = false,
   onCommand: (Command) -> Unit = {},
   onStartAgent: StartAgent? = null,
   controls: HomeControls = remember { HomeControls() },
@@ -251,6 +251,7 @@ internal fun HomeScreen(
   val enabled = remember(environments, options.disabledEnvironmentIds) {
     environments.filterNot { it.id.value in options.disabledEnvironmentIds }
   }
+  val reconnecting = restoringConnect && environments.isEmpty()
   val computer = search.computer?.takeIf { id -> enabled.any { it.id == id } }
   val hosts = remember(enabled, computer) { enabled.filter { computer == null || it.id == computer } }
   val catalog = rememberCatalog(core, environments, hosts, shown)
@@ -364,7 +365,7 @@ internal fun HomeScreen(
   val order = remember(dockLayout) { listOf(RootTab.Inbox.key) + dockLayout.order.filter { it != TabDestination.Inbox && it != TabDestination.Settings }.map { it.id } + RootTab.Settings.key }
   CompositionLocalProvider(LocalFastTheme provides theme, LocalGlassBackdrop provides backdrop, LocalChatStyles provides styles, LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
-      Box(Modifier.fillMaxSize().background(theme.colors.screen).then(if (searching) Modifier.imePadding() else Modifier)) {
+      Box(Modifier.fillMaxSize().background(theme.colors.screen)) {
         TabTransition(tab, order) { page ->
           val secondary = page != RootTab.Chats && page != RootTab.Inbox
           val inbox = page == RootTab.Inbox
@@ -372,7 +373,9 @@ internal fun HomeScreen(
           val mask = when {
             page == RootTab.Settings && settingsPage.value != null -> Modifier
             secondary -> Modifier.dockEdges(theme.colors.screen, bottom - 12.dp)
-            searching || showingPull -> Modifier.rootEdges(theme.colors.screen, null, bottom + 12.dp, bottom - 12.dp)
+            searching -> Modifier
+            inbox && !showingPull -> Modifier.rootEdges(theme.colors.screen, top, bottom + 20.dp, bottom - 12.dp)
+            showingPull -> Modifier.rootEdges(theme.colors.screen, null, bottom + 12.dp, bottom - 12.dp)
             else -> Modifier.rootEdges(theme.colors.screen, top, bottom, bottom - 28.dp)
           }
           val source = if (page == tab) backdrop else null
@@ -400,14 +403,13 @@ internal fun HomeScreen(
             if (inbox) {
               if (pulls != null && feed != null) InboxScreen(core, inboxItems, home.visibility, pulls, feed, enabled, inboxList, batch, top, bottom, openThread, onStartAgent) { onTab(RootTab.Chats) }
             } else if (searching) {
-              if (shown) Box(Modifier.padding(top = top, bottom = bottom - 12.dp).consumeWindowInsets(PaddingValues(bottom = bottom))) {
+              if (shown) Box(Modifier.padding(top = top)) {
                 SearchResults(core, search, list, hosts, home, onSearchHit)
               }
             } else if (items.isEmpty() && notStarted.isEmpty()) {
               Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
-                if (!prefs.loaded) {
-                  ConnectionStatus("Loading chats…", Modifier.align(Alignment.Center))
-                } else if (enabled.isEmpty() && environments.isNotEmpty()) {
+                if (!prefs.loaded || reconnecting) Unit
+                else if (enabled.isEmpty() && environments.isNotEmpty()) {
                   EmptyState("All computers are hidden", "Enable a computer in Settings to see its chats.", Modifier.align(Alignment.Center)) {
                     FastButton("Manage computers", ButtonTone.Secondary, onManageComputers)
                   }
@@ -503,12 +505,12 @@ internal fun HomeScreen(
           }
           if (!secondary && !showingPull) {
             HeaderGuard(theme.colors.screen, top, thread = false)
-            ChatsHeader(inbox, linkSubtitle(enabled), search, shown && page == tab, { actionsMenu = true },
+            ChatsHeader(inbox, if (reconnecting) "Reconnecting…" else linkSubtitle(enabled), search, shown && page == tab, { actionsMenu = true },
               Modifier.onSizeChanged { if (page == tab) headerHeight = it.height },
             ) { if (prefs.loaded) ActiveFilters(search, enabled, home) }
           }
         }
-        if (tab != RootTab.Settings || settingsPage.value == null) Column(
+        if (!searching && (tab != RootTab.Settings || settingsPage.value == null)) Column(
           Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { dockHeight = it.height }
             .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),

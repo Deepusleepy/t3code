@@ -1,6 +1,6 @@
 package dev.deepu.fast.app.issues
 
-import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.settings.PushedPage
 import dev.deepu.fast.app.review.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -31,8 +31,7 @@ fun IssueDetailScreen(
   computer: String?,
   onOpenPull: (IssueRef, IssueReference) -> Unit,
   onOpenThread: (ThreadRef) -> Unit,
-) {
-  BackHandler(onBack = store::dismiss)
+) = PushedPage(store::dismiss) {
   val detail = view.detail
   var editor by rememberSaveable(view.ref, view.saved, stateSaver = draftEditor) { mutableStateOf<Editor?>(null) }
   fun action(field: Editor, permission: String): (() -> Unit)? {

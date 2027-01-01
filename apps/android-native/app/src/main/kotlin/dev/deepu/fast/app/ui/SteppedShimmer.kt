@@ -11,13 +11,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.graphics.LinearGradientShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
@@ -36,8 +39,15 @@ private const val STEPS = 12
 private const val STEP_MS = 112L
 private const val PAUSE_MS = 1450L
 
-private fun View.motionEnabled() = callbackFlow {
-  val resolver = context.contentResolver
+private object AnimatorScale {
+  private var shared: kotlinx.coroutines.flow.StateFlow<Boolean>? = null
+
+  fun observe(view: View) = shared ?: motionEnabled(view.context.applicationContext.contentResolver)
+    .stateIn(CoroutineScope(Dispatchers.Main.immediate), SharingStarted.WhileSubscribed(), false)
+    .also { shared = it }
+}
+
+private fun motionEnabled(resolver: android.content.ContentResolver) = callbackFlow {
   val setting = Settings.Global.ANIMATOR_DURATION_SCALE
   fun publish() {
     trySend(Settings.Global.getFloat(resolver, setting, 1f) > 0f)
@@ -63,7 +73,7 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
   val step = remember { mutableIntStateOf(0) }
   LaunchedEffect(view, window, lifecycle) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-      view.motionEnabled().combine(snapshotFlow { window.isWindowFocused }) { enabled, focused ->
+      AnimatorScale.observe(view).combine(snapshotFlow { window.isWindowFocused }) { enabled, focused ->
         enabled && focused
       }.distinctUntilChanged().collectLatest { running ->
         if (!running) return@collectLatest
@@ -83,24 +93,19 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
       }
     }
   }
-  Txt(
-    text, style, colors.foregroundMuted,
-    modifier.graphicsLayer {
-      compositingStrategy = if (step.intValue == 0) CompositingStrategy.Auto else CompositingStrategy.Offscreen
-    }.drawWithCache {
-      val width = size.width * 0.65f
-      val clear = colors.foreground.copy(alpha = 0f)
-      val band = Brush.horizontalGradient(listOf(clear, colors.foreground, colors.foreground, clear), endX = width)
-      val bounds = Size(width, size.height)
-      onDrawWithContent {
-        drawContent()
-        val index = step.intValue
-        if (index != 0) {
-          val x = (size.width + width) * index / (STEPS + 1) - width
-          translate(left = x) { drawRect(band, size = bounds, blendMode = BlendMode.SrcAtop) }
-        }
+  val index = step.intValue
+  val ink = remember(index, colors, style) {
+    if (index == 0) style.copy(color = colors.foregroundMuted)
+    else style.copy(brush = object : ShaderBrush() {
+      override fun createShader(size: Size): androidx.compose.ui.graphics.Shader {
+        val width = size.width * 0.65f
+        val x = (size.width + width) * index / (STEPS + 1) - width
+        return LinearGradientShader(
+          Offset(x, 0f), Offset(x + width, 0f),
+          listOf(colors.foregroundMuted, colors.foreground, colors.foreground, colors.foregroundMuted),
+        )
       }
-    },
-    maxLines,
-  )
+    })
+  }
+  BasicText(text, modifier, style = ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }

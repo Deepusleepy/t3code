@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.schedules
 
+import dev.deepu.fast.app.settings.DetailSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -8,7 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
@@ -67,13 +67,9 @@ internal fun Input(label: String, value: String, singleLine: Boolean = true, onC
 
 @Composable
 internal fun FormSheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-  FastSheet(true, close) {
+  DetailSheet(title, close) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Txt(title, Fast.type.headlineBold, Fast.colors.foreground, Modifier.weight(1f))
-        Action("Close", onClick = close)
-      }
       content()
     }
   }

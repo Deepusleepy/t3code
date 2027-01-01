@@ -1,7 +1,11 @@
 package dev.deepu.fast.app.picker
 
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
@@ -28,13 +32,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.drawBehind
 import dev.deepu.fast.app.design.FastMotion
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
@@ -107,7 +108,7 @@ internal fun ModelPicker(
     var closeAfterSave by remember { mutableStateOf(false) }
     val tools = remember { core.tools(environment) }
     DisposableEffect(tools) { onDispose { tools.close() } }
-    var facts by remember { mutableStateOf<HostFacts?>(null) }
+    var facts by remember { mutableStateOf(core.facts.value[environment]) }
     var issue by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<RunSettings?>(null) }
     var writing by remember { mutableStateOf(false) }
@@ -127,8 +128,8 @@ internal fun ModelPicker(
     val provider = providers.provider(target.model)
     val folder = root ?: catalog?.scratchRoot?.takeUnless { live }
     var limitsReply by remember(provider?.instanceId, folder) { mutableStateOf<ToolResult<List<RuntimeLimit>>?>(null) }
-    LaunchedEffect(tools, provider?.instanceId, folder) {
-      if (provider == null || !provider.usable || folder.isNullOrBlank()) return@LaunchedEffect
+    LaunchedEffect(tools, available, provider?.instanceId, folder) {
+      if (!available || provider == null || !provider.usable || folder.isNullOrBlank()) return@LaunchedEffect
       limitsReply = tools.runtimeLimits(provider.instanceId, folder)
     }
     val limits = when (val reply = limitsReply) {
@@ -138,7 +139,7 @@ internal fun ModelPicker(
     }
     val modes = if (limits == null) emptyList() else runtimeChoices(provider, catalog?.maxRuntime, limits)
     val drift = current != base && !applying
-    val ready = available && !closing && !applying && !writing && !drift && catalog != null
+    val ready = available && !closing && !applying && !writing && !drift && catalog != null && catalog.confirmedSession === session
     val selected = target.model
     val blocked = running && selected?.instanceId != base.model?.instanceId
     val validModel = provider?.usable == true && selected != null && provider.modelFor(selected.model) != null
@@ -242,6 +243,7 @@ internal fun PickerBody(
   queued: Boolean = false,
 ) {
   val colors = Fast.colors
+  val providers = remember(providers) { providers.filter { it.enabled } }
   val pick = target.model
   val active = providers.provider(pick)
   val selected = pick?.let { active?.modelFor(it.model) }
@@ -269,9 +271,11 @@ internal fun PickerBody(
   val options = remember(pick, selected, active) {
     if (selected != null && active != null) pick.explicitOptions(selected, active.driver) else emptyList()
   }
-  val title = if (group != active && pick != null) {
-    "${PickerWords.OPTIONS} · ${if (selected != null && active != null) selected.shortName(active) else pick.model}"
-  } else PickerWords.OPTIONS
+  val descriptors = remember(selected, active) {
+    val allOptions = selected?.descriptors.orEmpty()
+    val tier = active?.driver == "codex" && allOptions.any { it.id == "serviceTier" && it.options.isNotEmpty() }
+    allOptions.filterNot { tier && it.id == "fastMode" || it.type == OptionType.Select && it.options.isEmpty() }
+  }
   fun RowModel.visible(id: String?) = when {
     term.isNotEmpty() -> term in search
     id == null -> key in favorites
@@ -284,90 +288,125 @@ internal fun PickerBody(
     group != null && !group.usable -> group.unavailableReason ?: PickerWords.UNAVAILABLE
     else -> null
   }
-  BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 559.dp)
-    .glassSurface(GlassStyle.Panel, G.pickerRadius).clip(PanelShape(G.pickerRadius))
-    .modalBarrier().padding(G.pickerPadding).semantics { paneTitle = PickerWords.MODEL }) {
-    val compact = maxHeight < 370.dp
-    val permissions = remember(pick?.instanceId, pick?.model, modes) { PermissionMenuState() }
-    Column(Modifier.fillMaxSize().onGloballyPositioned { permissions.panelTop = it.positionInRoot().y }) {
-      Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (!searching) {
-          Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            Tab(PickerWords.FAVORITES, tab == null, { browse(null) }) {
-              Icon(FilledStar, colors.foreground, 17.dp)
-            }
-            for (provider in providers) {
-              val siblings = peers.getValue(provider.driver)
-              val multiple = siblings.size > 1
-              val label = if (multiple) "${provider.label}, ${provider.instanceId}" else provider.label
-              Tab(label, provider == group, { browse(provider.instanceId) }) {
-                ProviderMark(provider.driver, size = 19.dp, account = if (multiple) (siblings.indexOf(provider) + 1).toString() else null)
-              }
-            }
-          }
-        }
-        val input = remember { FocusRequester() }
-        BasicTextField(
-          query, { query = it; searching = true }, singleLine = true, textStyle = Fast.theme.composerTextStyle,
-          cursorBrush = Fast.theme.cursorBrush,
-          modifier = (if (searching) Modifier.weight(1f).clip(OptionShape).background(colors.choice) else Modifier.width(42.dp))
-            .height(44.dp).focusRequester(input).onFocusChanged { if (it.isFocused) searching = true }
-            .semantics { contentDescription = PickerWords.SEARCH },
-          decorationBox = { inner ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { Icon(Glyphs.Search, colors.glassMuted, 21.dp) }
-              Box(Modifier.weight(1f)) {
-                if (query.isEmpty() && searching) Txt(PickerWords.SEARCH, Fast.type.body, colors.foregroundMuted, maxLines = 1)
-                inner()
-              }
-            }
-          },
-        )
-        if (searching) IconButton(Glyphs.Close, PickerWords.CLEAR, { browse(tab) }, Modifier.size(44.dp), iconSize = 18.dp)
-        if (onCancel != null) IconButton(Glyphs.ArrowBackUp, PickerWords.CANCEL, onCancel, Modifier.size(44.dp))
-        else if (note != null && !restricted) IconButton(Refresh, PickerWords.REFRESH, onRefresh, Modifier.size(44.dp), enabled = pending == null)
-      }
-      if (!compact || note != null) Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 24.dp else 40.dp).padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        if (note != null) Txt(note, Fast.type.meta, colors.glassMuted, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
-        else {
-          Txt(if (term.isNotEmpty()) "All providers" else group?.label ?: PickerWords.FAVORITES,
-            Fast.type.captionMedium, colors.glassMuted, Modifier.weight(1f), maxLines = 1)
-          if (term.isEmpty()) Txt("Swipe to switch providers", Fast.type.caption, colors.glassMuted, maxLines = 1)
-        }
-      }
-      ProviderPages(tabs, tab, term.isNotEmpty(), ::browse, Modifier.fillMaxWidth().weight(1f)) { id ->
-        val rows = remember(all, id, favorites, term) {
-          all.filter { it.visible(id) }
-        }
-        val list = rememberLazyListState()
-        if (term.isNotEmpty()) LaunchedEffect(term) { list.scrollToItem(0) }
-        LazyColumn(Modifier.fillMaxSize(), state = list) {
-          items(rows.size, key = { rows[it].id }, contentType = { "model" }) { index ->
-            val model = rows[index]
-            val chosen = confirmedProvider == model.provider && checked == model.row
-            val favorite = model.key in favorites
-            val allowed = model.provider.usable && (!running || confirmedProvider == model.provider)
-            ModelRow(model, chosen, favorite, model.key == pending, ready && allowed, ready && pending == null,
-              { onFavorite(model.key, !favorite) }) {
-              focus.clearFocus()
-              if (model.provider != active || model.row != selected) {
-                val next = if (chosen) confirmed.model else model.provider.pick(model.row, pick?.copy(options = options))
-                onPick(target.copy(model = next))
-              }
-            }
-          }
-          if (rows.isEmpty() && ready) item(key = "empty", contentType = "hint") {
-            Hint(when { term.isNotEmpty() -> PickerWords.NO_RESULTS; id == null -> PickerWords.EMPTY; else -> PickerWords.NONE })
-          }
-        }
-      }
-      Txt(title, Fast.type.captionMedium, colors.glassMuted,
-        Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = if (compact) 3.dp else 8.dp), maxLines = 1)
-      PickerOptions(target, selected, active, options, modes, ready, queued, onPick, permissions,
-        Modifier.heightIn(max = (this@BoxWithConstraints.maxHeight * .43f).coerceAtLeast(48.dp)))
+  val maxRows = remember(all) { all.groupingBy { it.provider.instanceId }.eachCount().values.maxOrNull() ?: 0 }
+  val panelHeight = (112.dp + G.pickerRowHeight * maxRows).coerceIn(360.dp, 559.dp)
+  val card = Modifier.fillMaxWidth().heightIn(max = panelHeight).clip(PanelShape(G.pickerRadius))
+    .background(colors.sheet.copy(alpha = 1f)).modalBarrier().semantics { paneTitle = PickerWords.MODEL }
+    .padding(G.pickerPadding)
+  if (providers.isEmpty()) {
+    Row(card.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+      Box(Modifier.weight(1f)) { Hint(note ?: PickerWords.NONE) }
+      IconButton(Refresh, PickerWords.REFRESH, onRefresh, Modifier.size(44.dp))
     }
-    PermissionsPopover(permissions, modes, target.runtime) { if (ready && !queued) onPick(target.copy(runtime = it)) }
+    return
+  }
+  var editing by remember { mutableStateOf(false) }
+  BackHandler(enabled = editing) { editing = false }
+  val position = remember(tabs) { mutableFloatStateOf(Float.NaN) }
+  var swipeCount by remember { mutableIntStateOf(0) }
+  val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+  Crossfade(editing, card, animationSpec = FastMotion.spec(FastMotion.CONTROL), label = "Model options") { optionsPage ->
+    if (optionsPage) {
+      Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+          Row(Modifier.fillMaxHeight().clip(CircleShape).fastClickable(FastPressFeedback.Row) { editing = false }
+            .padding(horizontal = 8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            Icon(Glyphs.ChevronLeft, colors.foreground, 18.dp)
+            Txt("Models", Fast.type.bodyMedium, colors.foreground)
+          }
+          Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterEnd) {
+            Txt(selected?.shortLabel ?: selected?.label ?: PickerWords.OPTIONS, Fast.type.footnoteMedium, colors.glassMuted, maxLines = 1)
+          }
+          if (onCancel != null) IconButton(Glyphs.ArrowBackUp, PickerWords.CANCEL, onCancel, Modifier.size(44.dp))
+        }
+        if (note != null) Hint(note)
+        PickerOptions(target, descriptors, options, modes, ready, queued, onPick)
+      }
+      return@Crossfade
+    }
+    pages.SaveableStateProvider("models") {
+      Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+          if (!searching) {
+            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState()), contentAlignment = Alignment.CenterStart) {
+              val animated = key(swipeCount) {
+                animateFloatAsState(tabs.indexOf(tab).toFloat(), spring(dampingRatio = .86f, stiffness = 420f), label = "Provider")
+              }
+              val sign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+              Spacer(Modifier.size(48.dp, 36.dp).graphicsLayer {
+                val index = position.floatValue.takeUnless { it.isNaN() } ?: animated.value
+                translationX = sign * index.coerceIn(0f, tabs.lastIndex.toFloat()) * 48.dp.toPx()
+              }.glassSurface(GlassStyle.Control, 18.dp, colors.control).background(colors.choice, CircleShape))
+              Row {
+                Tab(PickerWords.FAVORITES, tab == null, { browse(null) }) {
+                  Icon(FilledStar, colors.foreground, 17.dp)
+                }
+                for (provider in providers) {
+                  val siblings = peers.getValue(provider.driver)
+                  val multiple = siblings.size > 1
+                  val label = if (multiple) "${provider.label}, ${provider.instanceId}" else provider.label
+                  Tab(label, provider == group, { browse(provider.instanceId) }) {
+                    ProviderMark(provider.driver, size = 19.dp, account = if (multiple) (siblings.indexOf(provider) + 1).toString() else null)
+                  }
+                }
+              }
+            }
+          }
+          val input = remember { FocusRequester() }
+          BasicTextField(
+            query, { query = it; searching = true }, singleLine = true, textStyle = Fast.theme.composerTextStyle,
+            cursorBrush = Fast.theme.cursorBrush,
+            modifier = (if (searching) Modifier.weight(1f).clip(OptionShape).background(colors.choice) else Modifier.width(42.dp))
+              .height(44.dp).focusRequester(input).onFocusChanged { if (it.isFocused) searching = true }
+              .semantics { contentDescription = PickerWords.SEARCH },
+            decorationBox = { inner ->
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { Icon(Glyphs.Search, colors.glassMuted, 21.dp) }
+                Box(Modifier.weight(1f)) {
+                  if (query.isEmpty() && searching) Txt(PickerWords.SEARCH, Fast.type.body, colors.foregroundMuted, maxLines = 1)
+                  inner()
+                }
+              }
+            },
+          )
+          if (searching) IconButton(Glyphs.Close, PickerWords.CLEAR, { browse(tab) }, Modifier.size(44.dp), iconSize = 18.dp)
+          if (onCancel != null) IconButton(Glyphs.ArrowBackUp, PickerWords.CANCEL, onCancel, Modifier.size(44.dp))
+          else if (note != null && !restricted) IconButton(Refresh, PickerWords.REFRESH, onRefresh, Modifier.size(44.dp), enabled = pending == null)
+        }
+        if (note != null) Txt(note, Fast.type.meta, colors.glassMuted,
+          Modifier.padding(horizontal = 10.dp, vertical = 3.dp).semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
+        ProviderPages(tabs, tab, term.isNotEmpty(), { swipeCount++; browse(it) }, Modifier.fillMaxWidth().weight(1f), position) { id ->
+          val rows = remember(all, id, favorites, term) {
+            all.filter { it.visible(id) }
+          }
+          val list = rememberLazyListState()
+          if (term.isNotEmpty()) LaunchedEffect(term) { list.scrollToItem(0) }
+          LazyColumn(Modifier.fillMaxSize(), state = list) {
+            items(rows.size, key = { rows[it].id }, contentType = { "model" }) { index ->
+              val model = rows[index]
+              val chosen = confirmedProvider == model.provider && checked == model.row
+              val favorite = model.key in favorites
+              val allowed = model.provider.usable && (!running || confirmedProvider == model.provider)
+              ModelRow(model, chosen, favorite, model.key == pending, ready && allowed, ready && pending == null,
+                { onFavorite(model.key, !favorite) }) {
+                focus.clearFocus()
+                if (model.provider != active || model.row != selected) {
+                  val next = if (chosen) confirmed.model else model.provider.pick(model.row, pick?.copy(options = options))
+                  onPick(target.copy(model = next))
+                }
+              }
+            }
+            if (rows.isEmpty() && ready) item(key = "empty", contentType = "hint") {
+              Hint(when { term.isNotEmpty() -> PickerWords.NO_RESULTS; id == null -> PickerWords.EMPTY; else -> PickerWords.NONE })
+            }
+          }
+        }
+        OptionsStrip(descriptors, options, target.runtime, ready && modes.isNotEmpty()) {
+          focus.clearFocus()
+          editing = true
+        }
+      }
+    }
   }
 }
 
@@ -421,8 +460,7 @@ private fun ModelRow(
 private fun Tab(label: String, chosen: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
   val reveal = remember { BringIntoViewRequester() }
   LaunchedEffect(chosen, label) { if (chosen) reveal.bringIntoView() }
-  Box(Modifier.size(44.dp).bringIntoViewRequester(reveal).clip(CircleShape)
-    .background(if (chosen) Fast.colors.foreground.copy(alpha = .14f) else Color.Transparent)
+  Box(Modifier.size(48.dp, 44.dp).bringIntoViewRequester(reveal).clip(CircleShape)
     .clickable(interactionSource = null, indication = FastPressFeedback.Circle, role = Role.Tab, onClick = onClick)
     .semantics { selected = chosen; contentDescription = label }, contentAlignment = Alignment.Center) { content() }
 }
@@ -451,55 +489,6 @@ internal fun ModelPick.explicitOptions(row: ModelFacts, driver: String): List<Mo
         choice?.let { ModelOption(descriptor.id, OptionValue.Text(it.id)) }
       }
     }
-  }
-}
-
-@Composable
-internal fun ProviderOption(option: OptionDescriptor, options: List<ModelOption>, ready: Boolean, onChange: (OptionValue) -> Unit) {
-  val value = options.lastOrNull { it.id == option.id }?.value ?: option.currentValue
-  when (option.type) {
-    OptionType.Boolean -> GroupedRow(option.label, trailing = {
-      PickerSwitch((value as? OptionValue.Flag)?.enabled == true, { onChange(OptionValue.Flag(it)) },
-        Modifier.semantics { contentDescription = option.label }, enabled = ready)
-    })
-    OptionType.Select -> {
-      val id = (value as? OptionValue.Text)?.text ?: option.options.firstOrNull { it.isDefault }?.id
-      val label = option.options.firstOrNull { it.id == id }?.label ?: id ?: PickerWords.DEFAULT
-      val fast = option.options.firstOrNull { it.id == "priority" || it.id == "fast" }
-      val standard = option.options.firstOrNull { it.id == "default" || it.id == "standard" }
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-          ChoiceMenu(option.label, label, ready) { close ->
-            for (choice in option.options) FastMenuItem(choice.label, choice.id == id) {
-              close()
-              onChange(OptionValue.Text(choice.id))
-            }
-          }
-        }
-        if (option.id == "serviceTier" && fast != null && standard != null) {
-          Icon(Bolt, if (id == fast.id) Fast.colors.warningForeground else Fast.colors.foreground, 16.dp)
-          PickerSwitch(id == fast.id, { onChange(OptionValue.Text(if (it) fast.id else standard.id)) },
-            Modifier.semantics { contentDescription = fast.label }, enabled = ready)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-internal fun ChoiceMenu(title: String, value: String, enabled: Boolean, height: androidx.compose.ui.unit.Dp = 48.dp, items: @Composable ColumnScope.(() -> Unit) -> Unit) {
-  var open by remember { mutableStateOf(false) }
-  Box {
-    Pressable({ open = true }, Modifier.fillMaxWidth().heightIn(min = height), enabled) {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        Txt(title, Fast.type.footnoteMedium, Fast.colors.foreground, Modifier.weight(1f), maxLines = 2)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-          Txt(value, Fast.type.footnote, Fast.colors.foregroundMuted, maxLines = 2)
-        }
-        Icon(Glyphs.ChevronDown, Fast.colors.iconMuted, 14.dp)
-      }
-    }
-    FastMenu(open && enabled, { open = false }) { items { open = false } }
   }
 }
 

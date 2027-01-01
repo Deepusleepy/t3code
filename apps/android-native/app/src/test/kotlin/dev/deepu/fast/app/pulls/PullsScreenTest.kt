@@ -723,7 +723,7 @@ class PullsScreenTest {
       assertTrue(rig.host.requestsFor("pullRequests.runAction").isEmpty())
     }
     chooseMerge()
-    click("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
     chooseMerge()
     head.set("second")
     click("Confirm merge pull request")
@@ -815,7 +815,7 @@ class PullsScreenTest {
       compose.onNodeWithContentDescription("Manage PR").performClick()
       compose.onNodeWithText(menu).performScrollTo().performClick()
       rig.waitFor(option)
-      click("Cancel")
+      compose.onNodeWithContentDescription("Close").performClick()
       compose.onNodeWithText(menu).performScrollTo().performClick()
       rig.waitFor(option)
       click(option)

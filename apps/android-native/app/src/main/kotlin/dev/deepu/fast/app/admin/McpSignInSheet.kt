@@ -81,6 +81,5 @@ fun McpSignInSheet(controller: McpSignInController, reconnecting: Boolean, onDis
     }
     if (message != null) Txt(message, Fast.type.footnote,
       if (reconnecting) Fast.colors.foregroundMuted else Fast.colors.dangerForeground)
-    FastButton("Cancel", ButtonTone.Secondary, close, Modifier.fillMaxWidth())
   }
 }

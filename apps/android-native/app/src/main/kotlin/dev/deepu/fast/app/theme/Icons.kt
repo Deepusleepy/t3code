@@ -112,22 +112,26 @@ object Glyphs {
   val Queue = Glyph("M11 6h9 M11 12h9 M12 18h8 M4 16a2 2 0 1 1 4 0c0 .59 -.5 1 -1 1.5l-3 2.5h4 M6 10v-6l-2 2")
 }
 
-private val standardStroke = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+private val strokes = android.util.SparseArray<Stroke>()
+
+private fun glyphStroke(width: Float): Stroke {
+  val key = width.toBits()
+  return strokes[key] ?: Stroke(width = width, cap = StrokeCap.Round, join = StrokeJoin.Round).also { strokes.put(key, it) }
+}
 
 @Composable
 fun Icon(glyph: Glyph, tint: Color, size: Dp, modifier: Modifier = Modifier, strokeWidth: Float = 2f) {
-  Spacer(modifier.size(size).drawBehind { drawGlyph(glyph, tint, this.size.width, strokeWidth) })
+  val style = if (glyph.filled) Fill else glyphStroke(strokeWidth)
+  Spacer(modifier.size(size).drawBehind { drawGlyph(glyph, tint, this.size.width, style) })
 }
 
 fun DrawScope.drawGlyph(glyph: Glyph, tint: Color, width: Float, strokeWidth: Float = 2f) {
+  drawGlyph(glyph, tint, width, if (glyph.filled) Fill else glyphStroke(strokeWidth))
+}
+
+private fun DrawScope.drawGlyph(glyph: Glyph, tint: Color, width: Float, style: androidx.compose.ui.graphics.drawscope.DrawStyle) {
   val factor = width / 24f
   scale(factor, factor, pivot = Offset.Zero) {
-    val style =
-      when {
-        glyph.filled -> Fill
-        strokeWidth == 2f -> standardStroke
-        else -> Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-      }
     drawPath(glyph.path, tint, style = style)
   }
 }

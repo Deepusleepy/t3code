@@ -1,10 +1,10 @@
 package dev.deepu.fast.app.files
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.thread.LocalDraftTargets
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,12 +15,9 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -62,7 +59,6 @@ import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.app.ui.shareText
-import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.files.DelimitedTable
 import dev.deepu.fast.core.files.FileContent
@@ -410,16 +406,9 @@ private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Uni
   val theme = Fast.theme
   val colors = theme.colors
   var isChoosingLine by remember { mutableStateOf(false) }
-  BackHandler(onBack = onClose)
-  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = 0.6f)).modalBarrier(onClose), contentAlignment = Alignment.BottomCenter) {
+  DetailSheet(if (isChoosingLine) "Go to line" else "File actions", onClose) {
     Column(
-      Modifier
-        .widthIn(max = theme.size.readableMaxWidth)
-        .fillMaxWidth()
-        .modalBarrier()
-        .background(colors.card, theme.radius.cardShape)
-        .border(theme.size.hairline, colors.border, theme.radius.cardShape)
-        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+      Modifier.fillMaxWidth()
         .verticalScroll(rememberScrollState())
         .padding(theme.space.cardPad),
       verticalArrangement = Arrangement.spacedBy(theme.space.unit),

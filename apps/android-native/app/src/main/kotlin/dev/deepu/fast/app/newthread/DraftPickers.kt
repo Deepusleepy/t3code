@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.files.*
+import dev.deepu.fast.app.details.workspaceLabel
 import dev.deepu.fast.app.home.checkouts
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.theme.Fast
@@ -141,7 +142,12 @@ private fun ColumnScope.ProjectPicker(
         }
       }
       host to remember(projects, host.label, term) {
+        val names = projects.groupingBy { it.title.lowercase() }.eachCount()
         projects.filter { host.label.contains(term, true) || it.title.contains(term, true) || it.path?.contains(term, true) == true }
+          .map { project ->
+            val duplicate = names.getValue(project.title.lowercase()) > 1
+            project.copy(path = if (duplicate) project.path?.let(::workspaceLabel) else null)
+          }
       }
     }
   }

@@ -178,7 +178,7 @@ internal fun InboxScreen(
   }
   LazyColumn(
     Modifier.fillMaxSize().imePadding(),
-    state = state, contentPadding = PaddingValues(top = top, bottom = bottom),
+    state = state, contentPadding = PaddingValues(top = top, bottom = bottom + 28.dp),
   ) {
     if (notice != null) item("notice", "notice") { Txt(notice, Fast.type.label, Fast.colors.foregroundMuted, Modifier.padding(horizontal = 16.dp)) }
     if (items.waiting.isEmpty() && items.failed.isEmpty() && items.asked.isEmpty() && items.finished.isEmpty() && entries.isEmpty()) item("empty", "empty") {

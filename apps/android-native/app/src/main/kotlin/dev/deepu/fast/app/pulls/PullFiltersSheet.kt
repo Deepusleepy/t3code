@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.pulls
 
+import dev.deepu.fast.app.settings.DetailSheet
+
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -43,10 +45,9 @@ internal fun PullFiltersSheet(search: PullSearch, close: () -> Unit, scopes: @Co
     })
     failed = runCatching { uri.openUri("https://github.com/pulls?q=$query") }.isFailure
   }
-  FastSheet(true, close) {
+  DetailSheet("Filter pull requests", close) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Txt("Filter pull requests", Fast.type.titleBold, Fast.colors.foreground)
       scopes()
       Heading("Involvement")
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -217,11 +217,7 @@ class ConnectScreenTest {
     await("Desktop")
     compose.onNodeWithText("a***@example.org").assertIsDisplayed()
     compose.onNodeWithText("alex@example.org", substring = true).assertDoesNotExist()
-    compose.onNodeWithContentDescription("Show email").performClick()
-    compose.onNodeWithText("alex@example.org").assertIsDisplayed()
-    compose.onNodeWithContentDescription("Hide email").performClick()
-    compose.onNodeWithText("a***@example.org").assertIsDisplayed()
-    compose.onNodeWithText("alex@example.org", substring = true).assertDoesNotExist()
+    compose.onNodeWithContentDescription("Show email").assertDoesNotExist()
   }
 
   @Test fun passwordThenAuthenticator() = passwordChallenge(backup = false)
@@ -338,7 +334,7 @@ class ConnectScreenTest {
     tap("Sign in")
     submit("Email address", "alex@example.org")
     await("Send email code")
-    tap("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
     settle()
     val before = http.calls.size
     assertEquals(null, runBlocking(Dispatchers.IO) { newEngine().restore() })
@@ -556,7 +552,7 @@ class ConnectScreenTest {
     await("Send email code")
     tap("Send email code")
     awaitMain { started.isCompleted }
-    tap("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
     settle()
     assertTrue(cancelled.isCompleted)
     tap("Sign in")
@@ -576,7 +572,7 @@ class ConnectScreenTest {
     await(warning)
     tap("Change email")
     compose.onNodeWithText(warning).assertIsDisplayed()
-    tap("Cancel")
+    compose.onNodeWithContentDescription("Close").performClick()
     await(warning)
     compose.onNodeWithText("Sign in").assertIsNotEnabled()
   }

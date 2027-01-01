@@ -1,9 +1,9 @@
 package dev.deepu.fast.app.changes
 
+import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.thread.LocalDraftTargets
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
-import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.*
@@ -125,13 +125,8 @@ private fun ScopeView(changes: Changes, scope: ChangeScope, select: (ChangeScope
 
 @Composable
 private fun Picker(title: String, count: Int, label: (Int) -> String, close: () -> Unit, pick: (Int) -> Unit) {
-  BackHandler(onBack = close)
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen).modalBarrier().padding(horizontal = Fast.space.gutter)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Txt(title, Fast.type.headlineBold, Fast.colors.foreground, Modifier.weight(1f))
-      IconButton(Glyphs.Close, "Close", close)
-    }
-    LazyColumn {
+  DetailSheet(title, close) {
+    LazyColumn(Modifier.padding(horizontal = Fast.space.gutter)) {
       items(count, key = { it }, contentType = { "choice" }) { i ->
         Txt(label(i), Fast.type.footnote, Fast.colors.foreground, Modifier.fillMaxWidth().fastClickable(Press.Row) { pick(i) }.heightIn(min = Fast.size.touch).padding(vertical = Fast.space.unit * 3))
       }

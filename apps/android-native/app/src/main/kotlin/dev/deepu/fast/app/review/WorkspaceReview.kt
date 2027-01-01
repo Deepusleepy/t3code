@@ -1,6 +1,6 @@
 package dev.deepu.fast.app.review
 
-import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.settings.DetailSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,8 +25,6 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.*
 import dev.deepu.fast.core.outbox.CommandWire
-import dev.deepu.fast.core.present.RunningKind
-import dev.deepu.fast.core.present.RunningWork
 import dev.deepu.fast.core.pulls.*
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.sidechat.*
@@ -115,9 +113,8 @@ internal fun LinkedPullsScreen(core: T3Core, ref: ThreadRef, thread: ThreadSumma
     }
     val selected = state.selected
     val detail = selected?.detail
-    FastSheet(true, { if (!busy) adding = false }) {
+    DetailSheet("Link pull request", { if (!busy) adding = false }) {
       Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
-        Txt("Link pull request", Fast.type.headlineBold, Fast.colors.foreground)
         IssueField(input, "URL or number", Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)) {
           input = it.take(2048)
           store.dismiss()
@@ -137,7 +134,6 @@ internal fun LinkedPullsScreen(core: T3Core, ref: ThreadRef, thread: ThreadSumma
           targets.isEmpty() && input.isNotBlank() -> Txt("No matching pull request in this project.", Fast.type.body, Fast.colors.foregroundMuted)
           else -> targets.forEach { target -> FastMenuItem("${target.key.repository} #${target.key.number}") { store.select(target) } }
         }
-        FastButton("Cancel", ButtonTone.Secondary, { adding = false }, Modifier.fillMaxWidth(), !busy)
       }
     }
   }
@@ -248,7 +244,7 @@ internal fun AgentsScreen(title: String, agents: List<WorkspaceAgent>, back: () 
   }
   val target = confirm
   val current = agents.firstOrNull { it.target == target && it.status == "Running" }
-  if (target != null && current != null && live != null) FastSheet(true, { confirm = null }) {
+  if (target != null && current != null && live != null) DetailSheet("Stop agent?", { confirm = null }) {
     Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
       Txt("Stop ${current.title}?", Fast.type.headlineBold, Fast.colors.foreground)
       FastButton("Stop agent", ButtonTone.Danger, {
@@ -259,7 +255,6 @@ internal fun AgentsScreen(title: String, agents: List<WorkspaceAgent>, back: () 
           finally { stopping = false }
         }
       }, Modifier.fillMaxWidth())
-      FastButton("Cancel", ButtonTone.Secondary, { confirm = null }, Modifier.fillMaxWidth())
     }
   }
 }

@@ -23,7 +23,13 @@ class ThreadDetailsPanelTest {
   private val rig = AppRig(compose)
   @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(rig)
 
-  @Test fun footerIsFixedAndTheMenuRestoresItsScrollAfterVisitingUsage() {
+  @Test fun workspaceLabelsOmitTheAccountOnEachHost() {
+    assertEquals("Developer/Projects/site", workspaceLabel("/Users/person/Developer/Projects/site/"))
+    assertEquals("Projects/site", workspaceLabel("""C:\Users\person\Projects\site"""))
+    assertEquals("work/app", workspaceLabel("/home/person/work/app"))
+  }
+
+  @Test fun footerIsFixedAndUsageReturnsDirectlyToTheThread() {
     val title = "Fix scroll jump"
     rig.pair(title)
     rig.show()
@@ -38,14 +44,19 @@ class ThreadDetailsPanelTest {
     for (cell in cells) assertEquals(cells.first().width, cell.width, 1f)
     val usage = compose.onNodeWithText("Usage")
     usage.assertHeightIsAtLeast(48.dp).performScrollTo()
-    val top = usage.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+    usage.assertIsDisplayed()
     assertEquals(cells.last(), compose.onNodeWithText("Pin").fetchSemanticsNode().boundsInRoot)
     usage.performClick()
-    rig.waitFor("Back to thread")
-    compose.onAllNodesWithText("Usage").assertCountEquals(2)
+    compose.onNodeWithContentDescription("Filter computers").assertIsDisplayed()
+    compose.onNodeWithText("Back to thread").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
+    compose.onNodeWithTag(TEXT_BOX).assertIsDisplayed()
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
+    compose.onNodeWithText(title).performClick()
+    compose.onNodeWithText("Provider limits").performScrollTo().performClick()
+    compose.onNodeWithContentDescription("Filter computers").assertIsDisplayed()
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
-    rig.waitFor("Usage")
-    compose.onNodeWithContentDescription("Close details").assertExists()
-    assertEquals(top, usage.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+    compose.onNodeWithTag(TEXT_BOX).assertIsDisplayed()
+    compose.onNodeWithContentDescription("Close details").assertDoesNotExist()
   }
 }

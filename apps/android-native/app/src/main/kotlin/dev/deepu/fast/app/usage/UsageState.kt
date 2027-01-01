@@ -1,11 +1,17 @@
 package dev.deepu.fast.app.usage
 
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
+import dev.deepu.fast.core.engine.SessionIdentity
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.ToolResult
@@ -19,6 +25,29 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private fun usageRange(): UsageRange {
+  val zone = ZoneId.systemDefault()
+  val today = LocalDate.now(zone)
+  return UsageRange(today.minusDays(89).toString(), today.toString(), zone.id)
+}
+
+internal class UsageModel : ViewModel() {
+  private var core: T3Core? = null
+  private var sessions: Map<EnvironmentId, SessionIdentity?> = emptyMap()
+  private var range: UsageRange? = null
+  private var current: UsageMonitor? = null
+
+  fun get(client: T3Core, hosts: Map<EnvironmentId, SessionIdentity?>, period: UsageRange, create: () -> UsageMonitor): UsageMonitor {
+    if (client !== core || hosts != sessions || range != period) {
+      core = client
+      sessions = hosts
+      range = period
+      current = create()
+    }
+    return checkNotNull(current)
+  }
+}
+
 class UsageState(val monitor: UsageMonitor, val onRefresh: (() -> Unit)?) {
   internal var actions: Map<EnvironmentId, suspend (UsageAction) -> String> = emptyMap()
 }
@@ -30,15 +59,6 @@ fun rememberUsageState(
   fetch: suspend (EnvironmentId, UsageRange, UsageSummary?) -> ToolResult<UsageSnapshot>,
 ): UsageState {
   val scope = rememberCoroutineScope()
-  val currentFetch = rememberUpdatedState(fetch)
-  val monitor = remember(core) {
-    UsageMonitor(scope) { environment, previous ->
-      val zone = ZoneId.systemDefault()
-      val today = LocalDate.now(zone)
-      val range = UsageRange(today.minusDays(89).toString(), today.toString(), zone.id)
-      currentFetch.value(environment, range, previous?.takeIf { it.range == range && !it.filtered })
-    }
-  }
   val sessions = environments.associate { host ->
     host.id to key(host.id) {
       core.shell(host.id)?.let { shell ->
@@ -46,6 +66,18 @@ fun rememberUsageState(
           .collectAsStateWithLifecycle(shell.value.confirmedSession).value
       }
     }
+  }
+  val owner = LocalView.current.findViewTreeViewModelStoreOwner()
+  val holder = remember(owner) { owner?.let { ViewModelProvider(it)[UsageModel::class.java] } }
+  val range = usageRange()
+  val monitor = remember(core, holder, sessions, range) {
+    val create = {
+      UsageMonitor(holder?.viewModelScope ?: scope) { environment, previous ->
+        val current = usageRange()
+        fetch(environment, current, previous?.takeIf { it.range == current && !it.filtered })
+      }
+    }
+    holder?.get(core, sessions, range, create) ?: create()
   }
   LaunchedEffect(monitor, sessions) { monitor.setHosts(sessions) }
   val hasSession = sessions.values.any { it != null }

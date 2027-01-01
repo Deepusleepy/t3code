@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.newthread
 
 import dev.deepu.fast.app.picker.DraftPickerHost
+import dev.deepu.fast.app.picker.composerAnchor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.runtime.derivedStateOf
 import android.content.Context
 import android.content.SharedPreferences
@@ -116,7 +118,6 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   var choices by remember(handle) { mutableStateOf<SharedPreferences?>(null) }
   var needsProject by remember(handle) { mutableStateOf(false) }
   LaunchedEffect(handle) {
-    (context.applicationContext as? dev.deepu.fast.app.FastApp)?.firstFrame?.await()
     val (store, pending) = withContext(Dispatchers.IO) {
       val store = context.getSharedPreferences("pending-project", Context.MODE_PRIVATE)
       store to (store.all[handle.draft] ?: false)
@@ -141,8 +142,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
       }
     }
   }
-  val model = remember(live, disabled, requireChoice, loaded) {
-    if (!loaded) return@remember live.copy(hosts = emptyList(), host = null, projects = emptyList(), project = null, blockers = setOf(StartBlocker.NoHost))
+  val model = remember(live, disabled, requireChoice) {
     if (disabled.isEmpty() && !requireChoice) return@remember live
     val hidden = live.host?.value in disabled
     val allowed = live.hosts.filterNot { it.id.value in disabled }
@@ -214,10 +214,14 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
   val host = model.host
   val destination = model.projects.firstOrNull { it.pick == model.project }
   var choosing by remember(handle, host, destination) { mutableStateOf(false) }
+  val focusManager = LocalFocusManager.current
   DraftPickerHost(quick = !full) {
     FastDesign.Theme(FastSurface.NewThread, Fast.colors.isDark) {
-      NewThreadContent(core, model, loaded && live.hosts.isNotEmpty() && model.hosts.isEmpty(), field, handle, full, beganQuick, focus, onTryShareAgain, onFull, { leave(onDiscard) }, onBack, quickExit, pickHost, pickProject, enqueue) {
-        if (model.project != null) choosing = true
+      NewThreadContent(core, model, loaded, loaded && live.hosts.isNotEmpty() && model.hosts.isEmpty(), field, handle, full, beganQuick, focus, onTryShareAgain, onFull, { leave(onDiscard) }, onBack, quickExit, pickHost, pickProject, enqueue) {
+        if (model.project != null) {
+          focusManager.clearFocus()
+          choosing = true
+        }
       }
     }
     if (choosing && !requireChoice && host != null && !model.locked && !model.phase.holdsDraft) {
@@ -239,6 +243,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean,
 private fun NewThreadContent(
   core: T3Core,
   model: NewThreadModel,
+  loaded: Boolean,
   hiddenHosts: Boolean,
   field: TextFieldState,
   handle: NewThreadHandle,
@@ -255,14 +260,14 @@ private fun NewThreadContent(
   enqueue: () -> Unit,
   onPicker: () -> Unit,
 ) {
-  val enabled = !model.locked && model.phase != LaunchPhase.Starting
+  val enabled = loaded && !model.locked && model.phase != LaunchPhase.Starting
   val host = model.host
   val project = model.projects.firstOrNull { it.pick == model.project }
   val computer = model.hosts.firstOrNull { it.id == host }?.label
   var panel by remember(handle) { mutableStateOf<DraftPanel?>(null) }
   val show: (DraftPanel?) -> Unit = { panel = it }
   val composer: @Composable () -> Unit = {
-    if (beganQuick && !model.locked) LaunchedEffect(focus, full) {
+    if (beganQuick && enabled) LaunchedEffect(focus, full) {
       if (full) androidx.compose.runtime.withFrameNanos { }
       focus.requestFocus()
     }
@@ -306,31 +311,34 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
     null -> if (limits == null) "Checking file support…" else "This host cannot accept files. Remove them or pick another host."
     else -> if (images.any { it.isDocument && it.sizeBytes > max }) "This host accepts files up to ${byteWords(max)}. Remove larger files or pick another host." else null
   }
-  val pick = model.host?.let { rememberAttachmentPicker(core, it, room, handle::attach) }
+  val pick = model.host?.let { rememberAttachmentPicker(core, it, handle.draft, room, model.factsLive && (enabled || model.locked), handle::attach) }
   val preparing = pick?.preparing == true || model.preparing > 0
   val shape = theme.radius.fieldShape
   val holds by remember(field, images) { derivedStateOf { field.text.isNotBlank() || images.isNotEmpty() } }
   var givingUp by remember(model.phase) { mutableStateOf(false) }
   Column(
-    Modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
+    Modifier.fillMaxWidth().composerAnchor(),
   ) {
-    (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model, hiddenHosts))?.takeIf { full || it.failed || holds || hiddenHosts }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
-    if (model.unsaved) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
-        Txt("This phone could not save this draft. It is gone if the app closes.", theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
-        TextButton("Save again", handle::saveAgain)
-        TextButton("Copy") { copyToClipboard(context, field.text.toString()) }
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+      verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+      (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model, hiddenHosts))?.takeIf { full || it.failed || holds || hiddenHosts }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
+      if (model.unsaved) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
+          Txt("This phone could not save this draft. It is gone if the app closes.", theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
+          TextButton("Save again", handle::saveAgain)
+          TextButton("Copy") { copyToClipboard(context, field.text.toString()) }
+        }
       }
-    }
-    if (onTryShareAgain != null && !model.unsaved) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
-        Txt(SHARE_STUCK, theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
-        TextButton("Try again", onTryShareAgain)
+      if (onTryShareAgain != null && !model.unsaved) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
+          Txt(SHARE_STUCK, theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
+          TextButton("Try again", onTryShareAgain)
+        }
       }
+      if (model.imagesUnread && !model.locked) UnreadImages(handle::retryImages)
+      ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
+      if (!model.locked && (!full || holds || model.plan)) StartLine(model, enabled, onPicker)
     }
-    if (model.imagesUnread && !model.locked) UnreadImages(handle::retryImages)
-    ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
     val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
     if (model.locked) {
       Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
@@ -351,10 +359,10 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
     val row = selected?.let { provider?.modelFor(it.model) }
     val driver = provider?.driver ?: selected?.instanceId.orEmpty()
     val modes = remember(selected, row, driver) { selected.usageModes(row, driver) }
-    val label = listOfNotNull(row?.shortLabel ?: row?.label ?: selected?.model ?: PickerWords.MODEL,
+    val modelName = row?.shortLabel ?: row?.label ?: selected?.model ?: PickerWords.MODEL
+    val label = listOfNotNull(modelName,
       selected?.effortLabel(row), PickerWords.access(model.runtime)).joinToString(", ")
     val dictate = if (enabled && model.host != null) DraftDictation(core, ThreadRef(checkNotNull(model.host), ThreadId(handle.draft)), field) else null
-    if (!full || holds || model.plan) StartLine(model, enabled, onPicker)
     var options by remember { mutableStateOf(false) }
     val action = when {
       model.canQueue && holds -> "Queue"
@@ -364,12 +372,12 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
     DraftCapsule(field, focus, enabled, full, driver, modes, label, onPicker, { options = true }, dictate,
       action, enabled && !preparing && fileProblem == null && (model.canQueue || model.blockers.all {
         it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading
-      })) {
+      }), hasAttachments = images.isNotEmpty() || preparing, modelName = modelName, send = {
       val latest = handle.model.value
       if (pick?.preparing != true && latest.preparing == 0 && latest.images == images) {
         if (model.canQueue) enqueue() else handle.start(model, field.text.toString())
       }
-    }
+    })
     if (options) FastSheet(true, { options = false }) {
       Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
         if (pick?.open != null) SectionRow("Attach", leading = { Icon(Glyphs.Plus, colors.foreground, 19.dp) }, onClick = {
@@ -400,9 +408,8 @@ private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> U
   val row = pick?.let { model.providers.provider(it)?.modelFor(it.model) }
   val runs = row?.shortLabel ?: row?.label ?: pick?.model ?: PickerWords.MODEL
   val how = listOfNotNull(runs, pick?.effortLabel(row), host, "Plan first".takeIf { model.plan }, ("New worktree" + model.base?.let { " from $it" }.orEmpty()).takeIf { model.settledWorkspace == WorkspaceMode.NewWorktree })
-  Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, enabled = enabled, onClickLabel = PickerWords.MODEL, role = Role.Button, onClick = onPicker).padding(vertical = theme.space.unit), verticalAlignment = Alignment.Bottom) {
-    Txt(how.joinToString(" · "), theme.type.footnote, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 2)
-    Txt(" · ", theme.type.footnote, colors.foregroundMuted, maxLines = 1)
+  Column(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, enabled = enabled, onClickLabel = PickerWords.MODEL, role = Role.Button, onClick = onPicker).padding(vertical = theme.space.unit)) {
+    Txt(how.joinToString(" · "), theme.type.footnote, colors.foregroundMuted, maxLines = 2)
     val isFull = model.runtime == RuntimeMode.FullAccess
     Txt(PickerWords.access(model.runtime), if (isFull) theme.type.footnoteBold else theme.type.footnote, if (isFull) colors.foreground else colors.foregroundMuted, maxLines = 1)
   }

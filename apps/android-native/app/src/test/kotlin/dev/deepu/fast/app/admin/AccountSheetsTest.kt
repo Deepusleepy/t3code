@@ -112,7 +112,7 @@ class AccountSheetsTest {
   @Test fun cancelIsLocalAndNeverCompletesSignIn() {
     showMcp()
     compose.onNodeWithText("Open sign-in page").performClick()
-    compose.onNodeWithText("Cancel").performClick()
+    compose.onNodeWithContentDescription("Close").performClick()
     compose.onNodeWithText("Finish sign-in").assertDoesNotExist()
     assertEquals(listOf("provider.mcpSignIn.start"), methods)
   }

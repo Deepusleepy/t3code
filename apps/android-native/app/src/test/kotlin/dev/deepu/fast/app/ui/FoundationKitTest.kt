@@ -31,6 +31,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.nav.RootTab
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.FontChoice
@@ -112,6 +115,31 @@ class FoundationKitTest {
     compose.runOnIdle {
       assertEquals(listOf("archive", "licenses"), discarded)
       assertEquals(setOf("home"), mounted)
+    }
+  }
+
+  @Test
+  fun primaryTabsRetainOnlyTheMostRecentThreeAndPauseHiddenPages() {
+    val tab = mutableStateOf(RootTab.Chats)
+    val owners = mutableMapOf<RootTab, Lifecycle>()
+    compose.setContent {
+      TabTransition(tab.value, RootTab.entries.map { it.key }) { page ->
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(page) {
+          owners[page] = lifecycle
+          onDispose { owners.remove(page) }
+        }
+      }
+    }
+    val chats = compose.runOnIdle { owners.getValue(RootTab.Chats) }
+    for (next in listOf(RootTab.Pulls, RootTab.Usage, RootTab.Chats, RootTab.Settings)) {
+      compose.runOnIdle { tab.value = next }
+    }
+    compose.runOnIdle {
+      assertEquals(setOf(RootTab.Usage, RootTab.Chats, RootTab.Settings), owners.keys)
+      assertTrue(chats === owners[RootTab.Chats])
+      assertEquals(Lifecycle.State.CREATED, chats.currentState)
+      assertEquals(Lifecycle.State.RESUMED, owners.getValue(RootTab.Settings).currentState)
     }
   }
 

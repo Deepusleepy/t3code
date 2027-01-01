@@ -134,7 +134,7 @@ class ReviewHubTest {
     compose.onNodeWithContentDescription("View name").performTextInput("Regressions")
     compose.onNodeWithText("Save").performClick()
     rig.waitFor("Regressions")
-    compose.onNodeWithText("Done").performClick()
+    compose.onNodeWithContentDescription("Close").performClick()
     compose.onNodeWithContentDescription("Search issues").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("regression")
     compose.onNodeWithContentDescription("Done searching").performClick()

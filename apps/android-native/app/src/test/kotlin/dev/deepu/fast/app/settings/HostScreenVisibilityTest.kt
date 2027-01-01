@@ -1,9 +1,13 @@
 package dev.deepu.fast.app.settings
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.fakehost.FakeWorld
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -11,12 +15,38 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w412dp-h900dp-xhdpi")
 class HostScreenVisibilityTest {
   @get:Rule(order = 0) val compose = createAndroidComposeRule<ComponentActivity>()
   @get:Rule(order = 1) val app = AppRig(compose)
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp-xhdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun largeTextKeepsSaveInlineAndAddressesPrivateUntilOpened() {
+    val ref = app.pair()
+    compose.setContent {
+      CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.3f)) {
+        FastThemeProvider { HostScreen(app.core, ref.environmentId, {}, {}, {}) }
+      }
+    }
+    compose.onNodeWithContentDescription("Back").assertIsDisplayed()
+    compose.onNodeWithText("Save").assertIsDisplayed().assertIsNotEnabled()
+    compose.onNode(hasSetTextAction()).performTextInput("Desk")
+    compose.onNodeWithText("Save").assertIsEnabled().performClick()
+    app.waitFor("Desk")
+    compose.onNodeWithText("Save").assertIsNotEnabled()
+    val active = hasText(" · Active", substring = true)
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(active)
+    compose.onNodeWithText(FakeWorld.ORIGIN, substring = true, useUnmergedTree = true).assertDoesNotExist()
+    compose.onNode(active).assertIsDisplayed().performClick()
+    compose.onNodeWithText(FakeWorld.ORIGIN).assertIsDisplayed()
+    compose.onNodeWithContentDescription("Close").performClick()
+    compose.onNodeWithText(FakeWorld.ORIGIN).assertDoesNotExist()
+  }
 
   @Test
   fun hidingAndRestoringAHostLeavesItsCachedChatsAndPairingIntact() {
