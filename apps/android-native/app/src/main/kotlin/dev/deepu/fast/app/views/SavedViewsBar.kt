@@ -47,18 +47,26 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
   val issues = current is ViewScope.Issue
   val views = remember(store, issues) { store.forScope(current) }
   var selectedId by rememberSaveable(issues) { mutableStateOf<String?>(null) }
-  val active = remember(views, selectedId, current) {
-    views.find { it.id == selectedId } ?: views.find { it.matches(current) }
+  var managedId by remember(issues) { mutableStateOf<String?>(null) }
+  val normalized = remember(current) { current.normalized() }
+  val active = remember(views, selectedId, normalized) {
+    views.find { it.id == selectedId } ?: views.find { it.scope == normalized }
   }
-  val modified = remember(active, current) { active != null && !active.matches(current) }
-  var editor by remember { mutableStateOf<Editor?>(null) }
+  val managed = remember(views, managedId) { views.find { it.id == managedId } }
+  val modified = active != null && active.scope != normalized
+  var editor by remember(issues) { mutableStateOf<Editor?>(null) }
+  var rejected by remember(editor) { mutableStateOf(false) }
+  fun manage(view: SavedView) {
+    managedId = view.id
+    editor = Editor.Manage
+  }
   LazyRow(
     modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = Fast.space.gutter),
     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
     item("save", "save") { ViewChip("＋ Save view", false, { editor = Editor.Save }) }
     if (active != null) item("manage", "manage") {
-      IconButton(Glyphs.Dots, "Manage saved view", { editor = Editor.Manage })
+      IconButton(Glyphs.Dots, "Manage saved view", { manage(active) })
     }
     items(views, key = { "view:${it.id}" }, contentType = { "view" }) { view ->
       val focused = active?.id == view.id
@@ -66,8 +74,7 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
         selectedId = view.id
         apply(view.scope)
       }, {
-        selectedId = view.id
-        editor = Editor.Manage
+        manage(view)
       })
     }
   }
@@ -76,12 +83,12 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
       verticalArrangement = Arrangement.spacedBy(10.dp)) {
       when (editor) {
         Editor.Save, Editor.Rename -> {
-          val existing = active.takeIf { editor == Editor.Rename }
+          val existing = if (editor == Editor.Rename) managed ?: return@FastSheet else null
           var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
           val error = store.nameError(name, current, existing?.id)
           Txt(if (existing == null) "Save current view" else "Rename view", Fast.type.bodyBold, Fast.colors.foreground)
           BasicTextField(
-            name, { name = it }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            name, { name = it; rejected = false }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
               .background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(12.dp)
               .semantics { contentDescription = "View name" },
             singleLine = true, textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
@@ -97,34 +104,34 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
           FastButton("Save", ButtonTone.Primary, {
             if (existing == null) {
               val id = UUID.randomUUID().toString()
-              prefs.save(id, name, current)
-              selectedId = id
+              rejected = !prefs.save(id, name, normalized)
+              if (!rejected) selectedId = id
             } else {
-              prefs.rename(existing, name)
-              selectedId = existing.id
+              rejected = !prefs.rename(existing, name)
             }
-            editor = null
+            if (!rejected) editor = null
           }, Modifier.fillMaxWidth(), enabled = error == null)
         }
-        Editor.Manage -> if (active != null) {
-          Txt(active.name, Fast.type.bodyBold, Fast.colors.foreground)
-          if (modified) FastMenuItem("Update saved view") {
-            prefs.update { it.update(active.id, current) }
-            editor = null
+        Editor.Manage -> if (managed != null) {
+          Txt(managed.name, Fast.type.bodyBold, Fast.colors.foreground)
+          if (managed.id == active?.id && modified) FastMenuItem("Update saved view") {
+            rejected = !prefs.replace(managed, normalized)
+            if (!rejected) editor = null
           }
           FastMenuItem("Rename view") { editor = Editor.Rename }
           FastMenuItem("Delete view") { editor = Editor.Delete }
         }
-        Editor.Delete -> if (active != null) {
-          Txt("Delete “${active.name}”?", Fast.type.bodyBold, Fast.colors.foreground)
+        Editor.Delete -> if (managed != null) {
+          Txt("Delete “${managed.name}”?", Fast.type.bodyBold, Fast.colors.foreground)
           FastButton("Delete", ButtonTone.Danger, {
-            prefs.update { it.delete(active.id) }
-            selectedId = null
+            prefs.update { it.delete(managed.id) }
+            if (selectedId == managed.id) selectedId = null
             editor = null
           }, Modifier.fillMaxWidth())
         }
         null -> Unit
       }
+      if (rejected) Txt("Shorten the filters or delete a saved view to make room.", Fast.type.footnote, Fast.colors.foreground)
       FastButton("Cancel", ButtonTone.Secondary, { editor = null }, Modifier.fillMaxWidth())
     }
   }

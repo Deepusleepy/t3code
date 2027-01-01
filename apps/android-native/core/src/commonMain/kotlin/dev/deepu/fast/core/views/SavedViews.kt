@@ -2,6 +2,7 @@ package dev.deepu.fast.core.views
 
 import dev.deepu.fast.core.issues.IssueFilter
 import dev.deepu.fast.core.pulls.PullSearch
+import kotlin.reflect.KClass
 
 sealed interface ViewScope {
   data class Issue(val filter: IssueFilter) : ViewScope
@@ -11,7 +12,8 @@ sealed interface ViewScope {
     is Issue -> Issue(filter.copy(
       search = filter.search.trim(),
       project = filter.project?.canonical,
-      labels = buildSet { addAll(filter.labels) },
+      labels = buildSet { filter.labels.mapTo(this) { it.trim() } },
+      assignee = filter.assignee?.trim(),
     ))
     is PullRequest -> PullRequest(filter.copy(
       text = filter.text.trim(),
@@ -27,11 +29,30 @@ data class SavedView(val id: String, val name: String, val scope: ViewScope) {
 class SavedViewsStore private constructor(val views: List<SavedView>) {
   constructor() : this(emptyList())
 
+  companion object {
+    const val MAX_VIEWS = 64
+
+    fun restore(entries: Sequence<SavedView>): SavedViewsStore {
+      val ids = mutableSetOf<String>()
+      val names = mutableSetOf<Pair<KClass<out ViewScope>, String>>()
+      return SavedViewsStore(buildList {
+        for (entry in entries.take(MAX_VIEWS)) {
+          val name = entry.name.trim()
+          if (entry.id.isBlank() || entry.id in ids || name.length !in 1..80) continue
+          if (!names.add(entry.scope::class to name.lowercase())) continue
+          ids.add(entry.id)
+          add(SavedView(entry.id, name, entry.scope.normalized()))
+        }
+      })
+    }
+  }
+
   fun forScope(scope: ViewScope) = views.filter { it.scope::class == scope::class }
 
   fun nameError(name: String, scope: ViewScope, editing: String? = null): String? {
     val trimmed = name.trim()
     return when {
+      editing == null && views.size >= MAX_VIEWS -> "Delete a saved view before adding another."
       trimmed.isEmpty() -> "Enter a name for this view."
       trimmed.length > 80 -> "Use 80 characters or fewer."
       views.any { it.scope::class == scope::class && it.id != editing && it.name.equals(trimmed, true) } ->

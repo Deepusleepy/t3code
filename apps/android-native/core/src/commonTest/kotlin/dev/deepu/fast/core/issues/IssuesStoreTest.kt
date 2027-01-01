@@ -130,6 +130,24 @@ class IssuesStoreTest {
     assertFailsWith<WireFault> { IssueCodec.detail(ref, detail.replace(summary, first)) }
   }
 
+  @Test fun labelAndAssigneeFiltersRefreshMembershipAfterWrites() = runTest {
+    for (filter in listOf(IssueFilter(labels = setOf("bug")), IssueFilter(assignee = "sam"))) {
+      val client = Client(laptop, studio)
+      client.list = { _, request -> if ("refresh" in request) page("") else page() }
+      val store = store(client)
+      store.filter(filter)
+      store.open()
+      runCurrent()
+      store.select(target)
+      runCurrent()
+      store.submit(if (filter.assignee == null) IssueChange.Labels(emptyList()) else IssueChange.Assign(emptyList()))
+      runCurrent()
+      assertEquals(2, client.calls.count { (method, payload) -> method == "issues.list" && "refresh" in payload })
+      assertTrue(store.state.value.sources.all { it.page.entries.isEmpty() })
+      store.exit()
+    }
+  }
+
   @Test fun reassignmentReachesComputersWithEmptyAssignedLists() = runTest {
     val trackerOnly = IssuesHost(Owner(EnvironmentId("desktop"), 3), true, true)
     val unrelated = IssuesHost(Owner(EnvironmentId("other"), 4), true, true)

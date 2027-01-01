@@ -14,6 +14,8 @@ import dev.deepu.fast.core.issues.*
 import dev.deepu.fast.core.pulls.*
 import dev.deepu.fast.core.views.ViewScope
 import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -87,6 +89,79 @@ class SavedViewsTest {
     } finally {
       scope.cancel()
     }
+  }
+
+  @Test fun restoresOnlyBoundedValidViewsAndRejectsOversizeWrites() {
+    fun entry(i: Int) = JSONObject().apply {
+      put("id", "$i")
+      put("name", "View $i")
+      put("list", "pullRequest")
+      put("query", "  fix  ")
+      put("label", " bug ")
+      put("status", PullStatus.Open.name)
+      put("drafts", false)
+      put("involvement", PullInvolvement.All.name)
+    }
+    val entries = JSONArray(List(65, ::entry))
+    assertEquals(64, decode(entries.toString()).views.size)
+    val invalid = JSONArray().apply {
+      put(entry(1).put("query", "x".repeat(201)))
+      put(entry(2).put("label", "   "))
+      put(entry(3).put("label", "x".repeat(201)))
+      put(entry(4).put("list", "issue").put("labels", JSONArray()).put("sort", "Updated").put("assignee", "x".repeat(201)))
+      put(entry(5).put("list", "issue").put("labels", JSONArray()).put("sort", "Updated").put("assignee", " "))
+      put(entry(6))
+      put(entry(6).put("name", "Duplicate id"))
+      put(entry(7).put("name", "view 6"))
+    }
+    val restored = decode(invalid.toString()).views.single().scope as ViewScope.PullRequest
+    assertEquals("fix", restored.filter.text)
+    assertEquals("bug", restored.filter.filters.label)
+    val huge = "界".repeat(22000)
+    assertTrue(decode(JSONArray().put(entry(1).put("repository", huge)).toString()).views.isEmpty())
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    try {
+      val prefs = SavedViewsPrefs(compose.activity, scope, CompletableDeferred())
+      assertFalse(prefs.save("x", "Large", ViewScope.PullRequest(pull.copy(repository = huge))))
+      assertFalse(prefs.save("y", "Invalid", ViewScope.Issue(issue.copy(assignee = "x".repeat(201)))))
+      repeat(64) { assertTrue(prefs.save("$it", "View $it", ViewScope.Issue(IssueFilter()))) }
+      assertFalse(prefs.save("extra", "Extra", ViewScope.PullRequest(pull)))
+      assertEquals(64, prefs.state.value.views.size)
+    } finally {
+      scope.cancel()
+    }
+  }
+
+  @Test fun managingAnotherViewLeavesTheModifiedSelectionAlone() {
+    var current by mutableStateOf(pull)
+    compose.setContent { FastThemeProvider(true) { SavedViewsBar(current, { current = it }) } }
+    fun click(text: String) = compose.onNodeWithText(text).performClick()
+    fun save(name: String) {
+      click("＋ Save view")
+      compose.onNodeWithContentDescription("View name").performTextReplacement(name)
+      click("Save")
+    }
+    save("One")
+    compose.runOnIdle { current = PullSearch() }
+    save("Two")
+    compose.onNodeWithText("One").performTouchInput { longClick() }
+    compose.onNodeWithText("Update saved view").assertDoesNotExist()
+    click("Cancel")
+    compose.onNodeWithText("Two").assertIsSelected()
+    compose.runOnIdle { current = current.copy(text = "draft") }
+    compose.onNodeWithText("One").performTouchInput { longClick() }
+    compose.onNodeWithText("Update saved view").assertDoesNotExist()
+    click("Rename view")
+    compose.onNodeWithContentDescription("View name").performTextReplacement("New")
+    click("Save")
+    compose.onNodeWithText("Two *").assertIsDisplayed()
+    compose.onNodeWithText("New").performTouchInput { longClick() }
+    click("Delete view")
+    click("Delete")
+    compose.onNodeWithText("Two *").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Manage saved view").performClick()
+    compose.onNodeWithText("Update saved view").assertIsDisplayed()
+    compose.runOnIdle { assertEquals("draft", current.text) }
   }
 
   @Test fun pullRequestViewsApplyUpdateRenameAndDeleteIndependently() {

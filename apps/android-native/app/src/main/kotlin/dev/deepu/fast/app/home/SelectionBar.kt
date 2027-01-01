@@ -23,9 +23,10 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.*
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-private val dockStyle = GlassStyle.entries.firstOrNull { it.name == "Dock" } ?: GlassStyle.Composer
+private data class Confirmation(val command: ThreadCommand, val refs: Set<ThreadRef>)
 
 @Composable
 fun ThreadSelectionBar(
@@ -53,8 +54,9 @@ fun ThreadSelectionBar(
   val scope = rememberCoroutineScope()
   var progress by remember(actions) { mutableStateOf<BulkProgress?>(null) }
   var result by remember(actions) { mutableStateOf<BulkResult?>(null) }
-  var snooze by remember { mutableStateOf(false) }
-  var confirm by remember { mutableStateOf<ThreadCommand?>(null) }
+  var running by remember(actions) { mutableStateOf<Job?>(null) }
+  var snooze by remember(actions, selected.isEmpty()) { mutableStateOf(false) }
+  var confirm by remember(actions, selected.isEmpty()) { mutableStateOf<Confirmation?>(null) }
   val status = progress
   val outcome = result
   if (selected.isEmpty() && status == null && outcome == null) return
@@ -62,11 +64,12 @@ fun ThreadSelectionBar(
   fun launchBatch(operation: suspend ((BulkProgress) -> Unit) -> BulkResult) {
     if (progress != null) return
     progress = BulkProgress(0, selected.size)
-    scope.launch {
+    running = scope.launch {
       try {
         result = operation { progress = it }
       } finally {
         progress = null
+        running = null
       }
     }
   }
@@ -80,17 +83,23 @@ fun ThreadSelectionBar(
     onSelectionChange(emptySet())
   }
 
-  Column(modifier.fillMaxWidth().padding(horizontal = 12.dp).glassSurface(dockStyle, 24.dp).padding(horizontal = 10.dp, vertical = 4.dp)) {
+  Column(modifier.fillMaxWidth().padding(horizontal = 12.dp).glassSurface(GlassStyle.Composer, 24.dp).padding(horizontal = 10.dp, vertical = 4.dp)) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+      val queued = outcome?.queued?.size ?: 0
       val message = when {
         status != null -> "${status.completed} of ${status.total}"
         outcome == null -> "${selected.size} selected"
-        outcome.isUndo -> "${outcome.succeeded.size} undone · ${outcome.failed.size} failed"
-        else -> "${outcome.succeeded.size} succeeded · ${outcome.failed.size} failed"
+        else -> buildString {
+          append("${outcome.succeeded.size} ${if (outcome.isUndo) "undone" else "succeeded"}")
+          if (queued > 0) append(" · $queued queued")
+          append(" · ${outcome.failed.size} failed")
+        }
       }
       Txt(message, Fast.type.footnoteBold, if (status == null && outcome?.failed?.isNotEmpty() == true) Fast.colors.statusAmber else Fast.colors.foreground,
         Modifier.weight(1f).padding(start = 6.dp).semantics { liveRegion = LiveRegionMode.Polite })
-      if (status == null) {
+      if (status != null) {
+        BarButton("Cancel") { running?.cancel() }
+      } else {
         if (outcome == null && visible.isNotEmpty() && !selected.containsAll(visible)) {
           BarButton("Select all visible") { onSelectionChange(selected + visible) }
         }
@@ -107,9 +116,9 @@ fun ThreadSelectionBar(
         }
         BarButton("Done", Glyphs.Check, ::clear)
       } else {
-        BarButton("Settle", Glyphs.CheckCircle) { confirm = ThreadCommand.Settle }
+        BarButton("Settle", Glyphs.CheckCircle) { confirm = Confirmation(ThreadCommand.Settle, selected.toSet()) }
         BarButton("Snooze", Glyphs.Clock) { snooze = true }
-        BarButton("Archive", Glyphs.Archive) { confirm = ThreadCommand.Archive }
+        BarButton("Archive", Glyphs.Archive) { confirm = Confirmation(ThreadCommand.Archive, selected.toSet()) }
         val pin = remember(selected, pinned) { selected - pinned }
         val unpin = remember(selected, pinned) { selected.intersect(pinned) }
         if (pin.isNotEmpty()) BarButton("Pin", Glyphs.Pin) { run(ThreadCommand.Pin, pin) }
@@ -119,15 +128,15 @@ fun ThreadSelectionBar(
     }
   }
   if (snooze) RowMenu("${selected.size} selected", null, null, { snooze = false; run(it) }, { snooze = false }, first = MenuStep.Snooze)
-  confirm?.let { command ->
+  confirm?.let { (command, refs) ->
     val archive = command == ThreadCommand.Archive
     val label = if (archive) "Archive" else "Settle"
     FastSheet(true, { confirm = null }) {
       Column(Modifier.padding(horizontal = Fast.space.gutter).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Txt("$label ${selected.size} selected?", Fast.type.bodyBold, Fast.colors.foreground)
+        Txt("$label ${refs.size} selected?", Fast.type.bodyBold, Fast.colors.foreground)
         Txt(if (archive) "Background work can stop. Queued messages, questions and guest links may be lost even if you undo."
           else "Background work can stop and questions may go unanswered.", Fast.type.footnote, Fast.colors.foregroundMuted)
-        FastButton("$label threads", ButtonTone.Primary, { confirm = null; run(command) }, Modifier.fillMaxWidth())
+        FastButton("$label threads", ButtonTone.Primary, { confirm = null; run(command, refs) }, Modifier.fillMaxWidth())
         FastButton("Cancel", ButtonTone.Secondary, { confirm = null }, Modifier.fillMaxWidth())
       }
     }

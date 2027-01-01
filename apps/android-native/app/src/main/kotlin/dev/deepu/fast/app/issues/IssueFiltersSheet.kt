@@ -23,12 +23,15 @@ private enum class Picker { Labels, Assignee }
 internal fun IssueFiltersSheet(filter: IssueFilter, pages: List<IssuePage>, apply: (IssueFilter) -> Unit, close: () -> Unit) {
   var draft by remember { mutableStateOf(filter) }
   var picker by remember { mutableStateOf<Picker?>(null) }
-  FastSheet(true, { if (picker == null) close() else picker = null }) {
+  fun cancel() {
+    if (picker == null) close() else picker = null
+  }
+  FastSheet(true, ::cancel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter).padding(bottom = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Txt(picker?.name ?: "Issue filters", Fast.type.bodyBold, Fast.colors.foreground, Modifier.weight(1f))
-        Pressable(close, Modifier.heightIn(min = 48.dp)) { Txt("Cancel", Fast.type.footnoteBold, Fast.colors.primaryText) }
+        Pressable(::cancel, Modifier.heightIn(min = 48.dp)) { Txt("Cancel", Fast.type.footnoteBold, Fast.colors.primaryText) }
       }
       val field = picker
       if (field != null) {

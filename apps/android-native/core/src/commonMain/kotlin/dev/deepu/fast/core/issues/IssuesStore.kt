@@ -288,7 +288,7 @@ class IssuesStore(
 
   private fun reconcile(entry: IssueEntry, mutation: IssueChange? = null) {
     val ref = entry.ref
-    val involvement = state.value.involvement
+    val filter = state.value.filter
     val sources = state.value.sources
     for (held in sources) {
       if (mutation == null && held.environment != ref.environment) continue
@@ -296,7 +296,7 @@ class IssuesStore(
       val entries = held.page.entries.mapNotNull { old ->
         when {
           old.ref.identity != ref.identity -> old
-          mutation is IssueChange.Assign && mutation.people.isEmpty() && involvement == Involvement.Assigned -> null
+          mutation is IssueChange.Assign && mutation.people.isEmpty() && filter.involvement == Involvement.Assigned -> null
           old.ref.environment == ref.environment && old.ref.projectId == ref.projectId -> entry
           mutation != null -> old.preview(mutation)
           else -> old
@@ -304,7 +304,7 @@ class IssuesStore(
       }
       source(held.environment) { it.copy(page = it.page.copy(entries = entries)) }
     }
-    if (mutation != null && involvement != Involvement.All) {
+    if (mutation != null && (filter.labels.isNotEmpty() || filter.assignee != null || filter.involvement != Involvement.All)) {
       for ((env, host) in hosts) {
         if (!host.online) continue
         val page = sources.find { it.environment == env }?.page
