@@ -1,3 +1,4 @@
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -47,16 +48,31 @@ abstract class VerifyStartDexTask : DefaultTask() {
   @get:Input
   abstract val maxBytes: Property<Long>
 
+  @get:Input
+  abstract val maxTotalDexBytes: Property<Long>
+
   @get:OutputFile
   abstract val reportFile: RegularFileProperty
 
   @TaskAction
   fun verify() {
     val apk = apks.get().asFile.walk().single { it.extension == "apk" }
-    val size = ZipFile(apk).use { it.getEntry("classes.dex").size }
-    reportFile.get().asFile.apply { parentFile.mkdirs() }.writeText("startDexBytes=$size\n")
+    val (size, totalDexBytes) = ZipFile(apk).use { zip ->
+      val entry = zip.getEntry("classes.dex") ?: throw GradleException("Missing classes.dex in the release APK.")
+      if (entry.method != ZipEntry.STORED || entry.compressedSize != entry.size) {
+        throw GradleException("classes.dex must be stored uncompressed in the release APK.")
+      }
+      val total = zip.entries().asSequence()
+        .filter { it.name.startsWith("classes") && it.name.endsWith(".dex") }
+        .sumOf { it.size }
+      entry.size to total
+    }
+    reportFile.get().asFile.apply { parentFile.mkdirs() }.writeText("startDexBytes=$size\ntotalDexBytes=$totalDexBytes\n")
     if (size > maxBytes.get()) {
       throw GradleException("The start dex is $size bytes, over the limit of ${maxBytes.get()}. Every byte of it is read at a cold start.")
+    }
+    if (totalDexBytes > maxTotalDexBytes.get()) {
+      throw GradleException("Uncompressed DEX files total $totalDexBytes bytes, over the limit of ${maxTotalDexBytes.get()}.")
     }
   }
 }
