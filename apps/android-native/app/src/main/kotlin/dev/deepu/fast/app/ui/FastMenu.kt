@@ -38,6 +38,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.TransformOrigin
@@ -95,31 +102,35 @@ fun FastMenu(
   fixedWidth: Dp? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  if (!expanded) return
+  var mounted by remember { mutableStateOf(false) }
+  if (!expanded && !mounted) return
   val position = remember { MenuPosition() }
-  var anchor by remember { mutableStateOf(IntRect.Zero) }
+  var anchor by remember { mutableStateOf<IntRect?>(null) }
   Spacer(Modifier.onGloballyPositioned {
     anchor = (it.parentLayoutCoordinates ?: it).boundsInRoot().roundToIntRect()
   })
-  HostedOverlay(true, onDismissRequest) { active ->
+  val bounds = anchor ?: return
+  HostedOverlay(expanded, onDismissRequest) { active ->
     val focus = remember { FocusRequester() }
     val input = LocalInputModeManager.current
-    LaunchedEffect(active) { if (active && input.inputMode == InputMode.Keyboard) focus.requestFocus() }
+    LaunchedEffect(active, expanded) {
+      if (active && expanded && input.inputMode == InputMode.Keyboard) focus.requestFocus()
+    }
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.LIST)) }
+    LaunchedEffect(expanded) {
+      if (expanded) mounted = true
+      progress.animateTo(if (expanded) 1f else 0f, chromeTween(if (expanded) FastMotion.LIST else FastMotion.CONTROL, exiting = !expanded))
+      if (!expanded) mounted = false
+    }
     val shape = PanelShape(G.menuOuter)
     Layout(
-      modifier = Modifier.fillMaxSize().modalBarrier(onDismissRequest).onPreviewKeyEvent {
-        if (it.key != Key.Escape) false else { onDismissRequest(); true }
+      modifier = Modifier.fillMaxSize().menuBarrier(expanded, onDismissRequest).onPreviewKeyEvent {
+        if (!expanded) true else if (it.key != Key.Escape) false else { onDismissRequest(); true }
       }.focusRequester(focus).focusGroup(),
       content = {
         Column(
-          modifier.padding(8.dp).graphicsLayer {
-            alpha = progress.value.coerceIn(0f, 1f)
-            scaleX = 0.95f + 0.05f * progress.value
-            scaleY = scaleX
-            transformOrigin = position.pivot
-          }.glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(shape)
+          modifier.padding(8.dp).menuMotion({ progress.value }, { position.pivot })
+            .glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(shape)
             .then(if (fixedWidth == null) Modifier.widthIn(min = 192.dp, max = 320.dp).width(IntrinsicSize.Max) else Modifier.width(fixedWidth))
             .verticalScroll(rememberScrollState()).padding(6.dp),
           content = content,
@@ -129,7 +140,7 @@ fun FastMenu(
       val menu = children.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
       val window = IntSize(constraints.maxWidth, constraints.maxHeight)
       layout(window.width, window.height) {
-        val point = position.calculatePosition(anchor, window, layoutDirection, IntSize(menu.width, menu.height))
+        val point = position.calculatePosition(bounds, window, layoutDirection, IntSize(menu.width, menu.height))
         menu.place(point.x, point.y)
       }
     }
@@ -151,6 +162,29 @@ fun FastMenuItem(
 internal fun MenuToggle(label: String, checked: Boolean, leading: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
   MenuOption(label, checked, false, true, leading, onClick)
 }
+
+private fun Modifier.menuBarrier(open: Boolean, dismiss: () -> Unit) =
+  if (open) modalBarrier(dismiss) else clearAndSetSemantics {}.pointerInput(Unit) {
+    awaitPointerEventScope {
+      while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+    }
+  }
+
+private fun Modifier.menuMotion(
+  progress: () -> Float,
+  origin: DrawScope.() -> TransformOrigin,
+  shrink: Float = .05f,
+  lift: Dp = 0.dp,
+) = drawWithContent {
+  val remaining = 1f - progress()
+  val scale = 1f - shrink * remaining
+  val pivot = origin()
+  val shift = -lift.toPx() * remaining
+  withTransform({
+    translate(top = shift)
+    scale(scale, scale, Offset(size.width * pivot.pivotFractionX, size.height * pivot.pivotFractionY))
+  }) { this@drawWithContent.drawContent() }
+}.graphicsLayer { alpha = progress() }
 
 private fun Modifier.clipMenu(shape: PanelShape) = drawWithCache {
   val outline = shape.createOutline(size, layoutDirection, this) as Outline.Generic
@@ -196,29 +230,28 @@ internal fun AnchoredMenu(
   onClosed: () -> Unit = {},
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  BackHandler(onBack = onDismiss)
+  BackHandler(enabled = open, onBack = onDismiss)
   val thread = anchorBottom != null
   val inset = if (thread) 12.dp else 16.dp
   val radius = if (thread) 28.dp else G.menuOuter
   val closed by rememberUpdatedState(onClosed)
-  Box(Modifier.fillMaxSize().modalBarrier(onDismiss).navigationBarsPadding().imePadding()
+  Box(Modifier.fillMaxSize().menuBarrier(open, onDismiss).navigationBarsPadding().imePadding()
     .padding(top = anchorBottom?.plus(6.dp) ?: (appBarTop() + 58.dp), end = inset, start = inset, bottom = 12.dp)) {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(open) {
-      if (!thread) progress.animateTo(1f, FastMotion.spec(FastMotion.LIST))
-      else {
-        progress.animateTo(if (open) 1f else 0f, chromeTween(if (open) 150 else 110, exiting = !open))
-        if (!open) closed()
-      }
+      val duration = if (thread) {
+        if (open) 150 else 110
+      } else if (open) FastMotion.LIST else FastMotion.CONTROL
+      progress.animateTo(if (open) 1f else 0f, chromeTween(duration, exiting = !open))
+      if (!open) closed()
     }
     Column(
-      Modifier.align(Alignment.TopEnd).width(width).graphicsLayer {
-        transformOrigin = TransformOrigin(1f - (triggerEnd.toPx() / size.width).coerceIn(0f, 1f), 0f)
-        scaleX = if (thread) .96f + .04f * progress.value else .95f + .05f * progress.value
-        scaleY = scaleX
-        alpha = progress.value.coerceIn(0f, 1f)
-        translationY = -(if (thread) 4.dp else 7.dp).toPx() * (1f - progress.value)
-      }.glassSurface(GlassStyle.Panel, radius).clipMenu(PanelShape(radius))
+      Modifier.align(Alignment.TopEnd).width(width).menuMotion(
+        { progress.value },
+        { TransformOrigin(1f - (triggerEnd.toPx() / size.width).coerceIn(0f, 1f), 0f) },
+        shrink = if (thread) .04f else .05f,
+        lift = if (thread) 4.dp else 7.dp,
+      ).glassSurface(GlassStyle.Panel, radius).clipMenu(PanelShape(radius))
         .semantics { dialog(); dismiss { onDismiss(); true } }
         .modalBarrier().verticalScroll(rememberScrollState()).padding(6.dp),
       content = content,

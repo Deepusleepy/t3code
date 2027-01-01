@@ -15,7 +15,6 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -83,7 +82,7 @@ class NewThreadFlowTest {
   }
 
   @Test
-  fun aThreadStartsFromTheSheetInTheBackgroundAndTheNextOneCanBeWrittenAtOnce() {
+  fun aThreadStartsFromThePageInTheBackgroundAndTheNextOneCanBeWrittenAtOnce() {
     world.launchScript = { Reply.Silent }
     show()
     compose.onNode(NEW_THREAD).performClick()
@@ -102,11 +101,10 @@ class NewThreadFlowTest {
   }
 
   @Test
-  fun growingTheSheetIntoThePageKeepsTheFieldAndClosingItLeavesTheDraftOnHome() {
+  fun backFromThePageLeavesTheDraftOnHome() {
     show()
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput("Keep me")
-    compose.onNode(hasContentDescription("Open the whole page")).performClick()
     await(hasText("What should we build"))
     compose.onNode(FIELD).assertIsFocused().assert(hasText("Keep me"))
     compose.onNode(hasContentDescription("Back")).performClick()
@@ -119,11 +117,12 @@ class NewThreadFlowTest {
   }
 
   @Test
-  fun swipingUpOnNewThreadOpensTheWholePageDirectly() {
+  fun swipingUpOnNewThreadDoesNotCreateADraft() {
     show()
     compose.onNode(NEW_THREAD).performTouchInput { swipeUp(startY = bottom, endY = -height.toFloat(), durationMillis = 180) }
-    await(hasText("What should we build"))
-    compose.onNode(hasContentDescription("Open the whole page")).assertDoesNotExist()
+    compose.onNode(NEW_THREAD).assertExists()
+    compose.onNode(FIELD).assertDoesNotExist()
+    assertTrue(core.unsent.value.isEmpty())
   }
 
   @Test
@@ -140,8 +139,7 @@ class NewThreadFlowTest {
   }
 
   @Test
-  fun disablingQuickComposeRemovesTheHoldHintAndOpensThePageOnTap() {
-    compose.activity.getSharedPreferences("appearance", 0).edit().putBoolean("quickCompose", false).apply()
+  fun newThreadHasOnlyATapActionAndOpensThePage() {
     show()
     await(NEW_THREAD and SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
     compose.onNode(NEW_THREAD).performClick()
@@ -150,9 +148,12 @@ class NewThreadFlowTest {
   }
 
   @Test
-  fun holdingTheComposeButtonOpensTheWholePage() {
+  fun holdingTheComposeButtonWaitsForRelease() {
     show()
-    compose.onNode(NEW_THREAD).performTouchInput { longClick() }
+    compose.onNode(NEW_THREAD).performTouchInput { down(center) }
+    compose.mainClock.advanceTimeBy(600)
+    compose.onNode(FIELD).assertDoesNotExist()
+    compose.onNode(NEW_THREAD).performTouchInput { up() }
     await(hasText("What should we build"))
     compose.onNode(FIELD).assertExists()
   }
@@ -164,7 +165,7 @@ class NewThreadFlowTest {
     compose.onNode(hasContentDescription("Discard Not this one")).performClick()
     await(hasText("Draft discarded"))
     compose.onNode(hasText("Not this one")).assertDoesNotExist()
-    compose.onNode(NEW_THREAD).performTouchInput { longClick() }
+    compose.onNode(NEW_THREAD).performClick()
     await(hasContentDescription("Back"))
     compose.waitForIdle()
     compose.onNode(hasText("Draft discarded")).assertDoesNotExist()
@@ -254,19 +255,20 @@ class NewThreadFlowTest {
     await(hasText("About this:\n\nhttps://example.com"))
     compose.onNode(FIELD).performTextReplacement("Done")
     compose.waitForIdle()
-    compose.onNode(hasContentDescription("Close and keep the draft")).performClick()
+    compose.onNode(hasContentDescription("Back")).performClick()
     compose.waitUntil(WAIT_MS) { core.unsent.value.map { it.line } == listOf("Done") }
   }
 
   @Test
-  fun pullingTheSheetUpOpensThePage() {
+  fun returningFromDraftOptionsKeepsThePageAndText() {
     show()
     compose.onNode(NEW_THREAD).performClick()
-    compose.onNode(FIELD).performTextInput("Pull")
-    compose.onNode(hasContentDescription("Close and keep the draft")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 600f) }
+    compose.onNode(FIELD).performTextInput("Keep this")
+    compose.onNode(hasContentDescription("Add or change options")).performClick()
+    await(hasText("Discard draft"))
+    compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
     await(hasText("What should we build"))
-    await(hasContentDescription("Back"))
-    compose.onNode(FIELD).assert(hasText("Pull"))
+    compose.onNode(FIELD).assert(hasText("Keep this"))
   }
 
   @Test
@@ -302,9 +304,10 @@ class NewThreadFlowTest {
   }
 
   @Test
-  fun theSheetSaysWhatStartWillDoAndAccessPickedOnThePageSurvivesARebuiltScreen() {
+  fun accessPickedOnThePageSurvivesARebuiltScreen() {
     val restore = show()
     compose.onNode(NEW_THREAD).performClick()
+    compose.onNode(FIELD).performTextInput("Check access")
     await(hasText("Full access"))
     compose.onNode(hasText("Full access")).performClick()
     await(hasText("Permissions") and isEnabled())
@@ -387,7 +390,7 @@ class NewThreadFlowTest {
   }
 
   @Test
-  fun aHostThatStartsThreadsInWorktreesTakesOneTapFromTheSheet() {
+  fun aHostThatStartsThreadsInWorktreesTakesOneTapFromThePage() {
     world.startsInWorktree = true
     for (each in PROJECTS) world.git.init(each, listOf("fix/scroll", "main"))
     show()
@@ -404,7 +407,7 @@ class NewThreadFlowTest {
   fun aBranchFoundOnThePageIsWhereTheWorktreeStarts() {
     for (each in PROJECTS) world.git.init(each, listOf("fix/scroll", "main") + List(60) { "topic/$it" })
     show()
-    compose.onNode(NEW_THREAD).performTouchInput { longClick() }
+    compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput("Start here")
     await(hasText("Current checkout"))
     compose.onNode(hasText("Current checkout")).performClick()
@@ -425,7 +428,7 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput(text)
     compose.waitForIdle()
-    compose.onNode(hasContentDescription("Close and keep the draft")).performClick()
+    compose.onNode(hasContentDescription("Back")).performClick()
     await(hasText(text))
   }
 

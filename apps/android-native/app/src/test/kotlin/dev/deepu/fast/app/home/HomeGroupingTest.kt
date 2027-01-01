@@ -175,7 +175,7 @@ class HomeGroupingTest {
         val scope = rememberCoroutineScope()
         Column {
           LazyColumn(Modifier.tabContent().weight(1f)) {}
-          FloatingDock(TabLayout.Default, RootTab.Pulls, true, 0, true, {}, {}, {}) { scope.launch { view.scrollTabToTop() } }
+          FloatingDock(TabLayout.Default, RootTab.Pulls, true, 0, {}, {}, {}) { scope.launch { view.scrollTabToTop() } }
         }
       }
     }

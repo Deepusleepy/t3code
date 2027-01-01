@@ -82,7 +82,7 @@ fun WaveD1Preview(state: String, dark: Boolean, glass: Boolean) {
         }
       }, chrome = if (peer == null) null else ({
         Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp)) {
-          FloatingDock(TabLayout.Default, RootTab.Pulls, true, 9, true, {}, {}, {}, {})
+          FloatingDock(TabLayout.Default, RootTab.Pulls, true, 9, {}, {}, {}, {})
         }
       }))
     }

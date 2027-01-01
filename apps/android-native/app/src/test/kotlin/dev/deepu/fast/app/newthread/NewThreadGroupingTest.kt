@@ -210,7 +210,7 @@ class NewThreadGroupingTest {
     val core = hosts.start(compose.activity.filesDir)
     app.waitForCore { core.threads.value.rows.size == 12 }
     app.show(core = core)
-    compose.onNodeWithContentDescription("New thread").performTouchInput { longClick() }
+    compose.onNodeWithContentDescription("New thread").performClick()
     app.waitFor("What should we build")
     compose.onNodeWithContentDescription("Choose computer").performClick()
     compose.onNodeWithContentDescription("Desk").performClick()
@@ -247,7 +247,7 @@ class NewThreadGroupingTest {
   }
 
   @Test
-  fun offlineStartLeavesTheSheetAndLaunchesOnceAfterReconnect() {
+  fun offlineStartLeavesThePageAndLaunchesOnceAfterReconnect() {
     app.pair()
     app.waitForCore { app.core.facts.value.values.any { it.live } }
     app.show()

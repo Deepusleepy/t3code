@@ -35,7 +35,8 @@ internal fun ChatsHeader(
   filters: @Composable () -> Unit = {},
 ) {
   val colors = Fast.colors
-  val searching = !inbox && (search.open || progress.value > 0f)
+  val revealing by remember(progress) { derivedStateOf { progress.value > 0f } }
+  val searching = !inbox && (search.open || revealing)
   val manager = LocalFocusManager.current
   Column(modifier.padding(top = appBarTop()).padding(horizontal = if (inbox) 20.dp else 16.dp)) {
     Box(Modifier.fillMaxWidth().heightIn(min = 60.dp), contentAlignment = Alignment.CenterEnd) {

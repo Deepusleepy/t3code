@@ -42,8 +42,7 @@ sealed interface Route {
 
   data class Thread(override val id: String, val ref: ThreadRef, val anchor: ThreadAnchor? = null) : Route
 
-  /** Writing the new thread [draft], on the whole screen when [full] and otherwise over the screen below. */
-  data class NewThread(override val id: String, val draft: String, val full: Boolean) : Route
+  data class NewThread(override val id: String, val draft: String) : Route
 
   data class Unsupported(override val id: String, val title: String) : Route
 
@@ -91,7 +90,7 @@ sealed interface Route {
           is ThreadAnchor.Item -> listOf("item", anchor.id.value)
           null -> emptyList()
         }
-        is NewThread -> listOf("new-thread", route.id, route.draft, route.full.toString())
+        is NewThread -> listOf("new-thread", route.id, route.draft)
         is Unsupported -> listOf("unsupported", route.id, route.title)
         is HostNotPaired -> listOf("host-not-paired", route.id, route.thread.environmentId.value, route.thread.threadId.value)
         is Archived -> listOf("archived", route.id)
@@ -129,7 +128,11 @@ sealed interface Route {
           }
           threadOf(given.take(2))?.let { Thread(id, it, anchor) }
         }
-        "new-thread" -> if (given.size == 2) NewThread(id, given[0], given[1].toBoolean()) else null
+        "new-thread" -> when {
+          given.size == 1 -> NewThread(id, given[0])
+          given.size == 2 && given[1].toBooleanStrictOrNull() != null -> NewThread(id, given[0])
+          else -> null
+        }
         "unsupported" -> given.singleOrNull()?.let { Unsupported(id, it) }
         "host-not-paired" -> threadOf(given)?.let { HostNotPaired(id, it) }
         "archived" -> Archived(id)

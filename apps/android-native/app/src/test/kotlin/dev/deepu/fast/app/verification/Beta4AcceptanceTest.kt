@@ -358,10 +358,10 @@ class Beta4AcceptanceTest {
     val core = object : T3Core by rig.core {
       override fun newThread(draft: String?): NewThreadHandle = handle
     }
-    val route = Route.NewThread("test", handle.draft, full = false)
+    val route = Route.NewThread("test", handle.draft)
     compose.setContent {
       CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
-        FastThemeProvider { NewThreadScreen(core, route, { false }, null, {}, {}, {}, {}) }
+        FastThemeProvider { NewThreadScreen(core, route, { false }, null, {}, {}) }
       }
     }
     val model = hasContentDescription("Model,", substring = true)

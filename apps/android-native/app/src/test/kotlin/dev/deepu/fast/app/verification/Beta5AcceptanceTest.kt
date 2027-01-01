@@ -123,7 +123,7 @@ abstract class PhoneAcceptance(private val width: Int) {
     compose.setContent {
       FastThemeProvider(dark = true) {
         Box(Modifier.fillMaxSize().background(Color.Black).padding(top = 80.dp)) {
-          FloatingDock(TabLayout.Default, RootTab.Chats, true, 0, true, {}, {}, {}, {})
+          FloatingDock(TabLayout.Default, RootTab.Chats, true, 0, {}, {}, {}, {})
         }
       }
     }
@@ -161,7 +161,7 @@ abstract class PhoneAcceptance(private val width: Int) {
       "Dock ${bar}dp, side buttons ${sides.map { it.height / density }}dp, target ${target}dp")
   }
 
-  @Test fun newThreadDoesNotJumpAtDragSlop() {
+  @Test fun newThreadStaysStillAcrossDragSlop() {
     dock()
     val add = button("New thread")
     val initial = bounds("New thread").center.y
@@ -174,7 +174,7 @@ abstract class PhoneAcceptance(private val width: Int) {
     } finally {
       add.performTouchInput { cancel() }
     }
-    assertTrue(positions.zipWithNext().all { (a, b) -> abs(a - b) <= 2 }, "New thread lift for 1dp steps: $positions")
+    assertTrue(positions.all { it == 0f }, "New thread moved during drag: $positions")
   }
 
   private fun usage() {
