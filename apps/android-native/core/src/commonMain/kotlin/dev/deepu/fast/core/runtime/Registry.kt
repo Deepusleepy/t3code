@@ -152,6 +152,9 @@ internal class Host(
   val favoriteReceipt = MutableStateFlow<FavoriteReceipt?>(null)
   val configReads by lazy { ConfigReads() }
   val usage = MutableStateFlow<UsageRead?>(null)
+  val resources = MutableStateFlow<SavedResources?>(null)
+  val details = MutableStateFlow(emptyMap<dev.deepu.fast.core.ThreadId, SavedDetails>())
+  val snapshots = MutableStateFlow<HostSnapshots?>(null)
   val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
   @Volatile var savedNickname: String? = nickname.value
   private val opened = AtomicReference<ItemBodies?>(null)
@@ -304,11 +307,29 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           tools.close()
         }
       }
+      monitor.history = { env, prior ->
+        val tools = tools(env)
+        try {
+          tools.history(range, prior)
+        } finally {
+          tools.close()
+        }
+      }
       monitor.restore = { env ->
         val engine = hosts.value.byEnv[env]?.engine
         withContext(platform.dispatchers.engine.decode) { engine?.cachedUsage(range) }
       }
       if (usage.compareAndSet(held, range to monitor)) {
+        monitor.observer = scope.launch {
+          monitor.setForeground(latch.load().inFront)
+          hosts.flatMapLatest { current ->
+            val changes = current.byEnv.values.mapNotNull { it.engine?.shell }
+            if (changes.isEmpty()) flowOf(emptyMap())
+            else combine(changes) {
+              current.byEnv.mapValues { (_, host) -> host.engine?.shell?.value?.confirmedSession }
+            }.distinctUntilChanged()
+          }.collect { monitor.setHosts(it) }
+        }
         if (held != null) scope.launch { held.second.close() }
         return monitor
       }
@@ -319,6 +340,46 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val host = hosts.value.byEnv[environment]
     return HostTools(environment, host, scope, platform.dispatchers.engine.decode, platform.newId, factsByEnv) {
       latch.load().inFront && hosts.value.byEnv[environment] === host
+    }
+  }
+
+  internal fun snapshots(owner: Owner): HostSnapshots? {
+    val host = hosts.value.byEnv[owner.env] ?: return null
+    val engine = host.engine ?: return null
+    if (engine.owner != owner || !engine.grantLease.isCurrent || !engine.permissions.allows("orchestration:read")) return null
+    val session = engine.sessions.value?.takeUnless { it.ended.isCompleted } ?: return null
+    while (true) {
+      val held = host.snapshots.value
+      if (held?.session === session) return held
+      val next = HostSnapshots(owner, session)
+      if (host.snapshots.compareAndSet(held, next)) return next
+      if (engine.sessions.value !== session) return null
+    }
+  }
+
+  internal fun snapshots() = engines.mapNotNull { snapshots(it.owner) }
+
+  private val warming = MutableStateFlow(false)
+
+  internal fun warmSnapshots() {
+    if (!warming.compareAndSet(false, true)) return
+    val permits = kotlinx.coroutines.sync.Semaphore(2)
+    scope.launch {
+      var prior = emptySet<HostSnapshots>()
+      hosts.flatMapLatest { current ->
+        val changes = current.byEnv.values.mapNotNull { it.engine?.shell }
+        if (changes.isEmpty()) flowOf(emptySet())
+        else combine(changes) {
+          current.byEnv.values.mapNotNull { host ->
+            val engine = host.engine ?: return@mapNotNull null
+            if (engine.shell.value.confirmedSession != null) snapshots(engine.owner) else null
+          }.toSet()
+        }.distinctUntilChanged()
+      }.collect { active ->
+        val worker = CoroutineScope(scope.coroutineContext + platform.dispatchers.engine.decode)
+        for (snapshot in active - prior) warm(snapshot, worker, permits)
+        prior = active
+      }
     }
   }
 
@@ -381,6 +442,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         }
       if (next === now || latch.compareAndSet(now, next)) break
     }
+    usage.value?.second?.let { monitor -> scope.launch { monitor.setForeground(latch.load().inFront) } }
     for (host in hosts.value.byEnv.values) {
       if (event == AppLifecycle.Background) host.toolGeneration.update { it + 1 }
       host.engine?.lifecycleChanged()
@@ -990,6 +1052,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       platform.onError(failure)
       null
     }
+
+  internal suspend fun selections() = guarded { withUser { it.connectSelections() } }.orEmpty()
 
   internal suspend fun <T> withUser(block: suspend (UserStore) -> T): T = lifecycleLock.withLock {
     block(checkNotNull(stores.load()).storage.user)

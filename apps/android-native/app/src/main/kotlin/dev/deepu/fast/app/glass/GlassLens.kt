@@ -102,14 +102,12 @@ private fun GlassStyle.createFilter(density: Float, dark: Boolean, refractive: B
 @RequiresApi(33)
 internal object GlassLens {
   private val shaders by lazy {
-    try {
+    glassOperation(GlassTier.Tier3Refractive) {
       RuntimeShader(PillShader) to RuntimeShader(PanelShader)
-    } catch (_: IllegalArgumentException) {
-      null
     }
   }
 
-  val available get() = shaders != null
+  fun prewarm() = shaders != null
 
   @Synchronized
   fun effect(
@@ -120,11 +118,11 @@ internal object GlassLens {
     dark: Boolean,
     sheet: Boolean,
     stretch: Boolean,
-  ): RenderEffect {
+  ): RenderEffect? = glassOperation(GlassTier.Tier3Refractive) {
     val pair = checkNotNull(shaders)
     val shader = if (style.panel) pair.second else pair.first
     configure(shader, size, radius, density, style, dark, stretch, sheet)
-    return RenderEffect.createRuntimeShaderEffect(shader, "backdrop")
+    RenderEffect.createRuntimeShaderEffect(shader, "backdrop")
   }
 
   fun configure(

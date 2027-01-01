@@ -31,9 +31,11 @@ private class HostFeed<T>(
   private val worker: CoroutineDispatcher,
   private val method: String,
   private val input: String,
+  initial: Map<Owner, HostPage<T>> = emptyMap(),
+  private val save: (Owner, HostPage<T>?) -> Unit = { _, _ -> },
   private val decode: (T?, String) -> T,
 ) {
-  private val pages = MutableStateFlow<Map<Owner, HostPage<T>>>(emptyMap())
+  private val pages = MutableStateFlow(initial)
   val state = pages.asStateFlow()
   private val streams = mutableMapOf<Owner, Job>()
   private val actions = mutableMapOf<Owner, Job>()
@@ -71,7 +73,9 @@ private class HostFeed<T>(
 
   private fun patch(owner: Owner, change: (HostPage<T>) -> HostPage<T>) {
     val page = pages.value[owner] ?: return
-    pages.value = pages.value + (owner to change(page))
+    val next = change(page)
+    pages.value = pages.value + (owner to next)
+    if (!next.loading && !next.busy) save(owner, next.takeIf { it.data != null })
   }
 
   private fun listen(host: ScheduleHost) {
@@ -143,7 +147,11 @@ class RunCheck internal constructor(val count: Long?, val lastRunAt: String?, va
 private val pendingRuns = MutableStateFlow(emptyMap<Pair<EnvironmentId, String>, RunCheck>())
 
 class SchedulesStore(scope: CoroutineScope, private val source: ScheduleSource, private val worker: CoroutineDispatcher = Dispatchers.Default) {
-  private val feed = HostFeed<TaskList>(scope, source, worker, "scheduledTasks.subscribe", "{}") { _, text -> taskList(text) }
+  private val registry = (source as? LiveSchedules)?.core
+  private val feed = HostFeed<TaskList>(scope, source, worker, "scheduledTasks.subscribe", "{}",
+    initial = registry?.snapshots().orEmpty().mapNotNull { it.schedules.value }.associateBy { it.host.owner },
+    save = { owner, page -> registry?.snapshots(owner)?.schedules?.value = page?.copy(loading = true, actionError = null) },
+  ) { _, text -> taskList(text) }
   val state = feed.state
   fun open() = feed.open()
   fun refresh() = feed.refresh()
@@ -253,7 +261,7 @@ class WorkflowRunsStore(
   private val source: ScheduleSource,
   private val worker: CoroutineDispatcher = Dispatchers.Default,
 ) {
-  private val feed = HostFeed(scope, source, worker, "workflows.subscribe", """{"changes":true}""", ::runList)
+  private val feed = HostFeed(scope, source, worker, "workflows.subscribe", """{"changes":true}""", decode = ::runList)
   val state = feed.state
   private val view = MutableStateFlow<RunView?>(null)
   val selected = view.asStateFlow()

@@ -29,9 +29,9 @@ internal fun DiagnosticActions(core: T3Core) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val activity = LocalActivity.current as? ComponentActivity
-  val crash = remember(context) { CrashFile(context) }
+  val crash = remember(context) { runCatching { CrashFile(context) }.getOrNull() }
   var saved by remember(crash) { mutableStateOf<CrashReport?>(null) }
-  LaunchedEffect(crash) { saved = withContext(Dispatchers.IO) { crash.report() } }
+  LaunchedEffect(crash) { saved = withContext(Dispatchers.IO) { runCatching { crash?.report() }.getOrNull() } }
   SettingsCard(
     Modifier.padding(horizontal = Fast.space.gutter),
     header = "Help",
@@ -43,7 +43,7 @@ internal fun DiagnosticActions(core: T3Core) {
       scope.launch { shareText(context, DiagnosticExport.summary(context, core), "terce-diagnostics.txt") }
     })
     val report = saved
-    if (report != null && activity != null) {
+    if (report != null && activity != null && crash != null) {
       SettingDivider()
       SettingRow("Saved crash report", onClick = {
         val appearance = DevicePreferences.get(context).appearance.state.value

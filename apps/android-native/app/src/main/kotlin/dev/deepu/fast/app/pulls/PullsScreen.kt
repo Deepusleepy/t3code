@@ -7,8 +7,8 @@ import dev.deepu.fast.app.nav.LocalDestination
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.app.views.SavedViewsBar
 import dev.deepu.fast.app.review.*
-import android.widget.Toast
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -167,7 +167,7 @@ internal fun PullsScreen(
     store.open()
     onStopOrDispose { store.pause() }
   }
-  key(store) {
+  ProvideTicker(Fast.motion.relativeTimeTickMs) {
     val state by store.state.collectAsStateWithLifecycle()
     val labels = remember(computers) { computers.associate { it.id to it.label } }
     val options = state.search
@@ -249,6 +249,24 @@ internal fun PullsScreen(
       }
       val hosts = computers.filter { scope == null || it.id == scope }
       val loading = state.loading.any { scope == null || scope == it }
+      val failures = remember(hosts, sources, state.problems, state.loading) {
+        sourceFailures(hosts, sources, state)
+      }
+      val usable = sources.any { source ->
+        source.page.entries.isNotEmpty() || source.online && !source.stale && source.page.errors.isEmpty() &&
+          (source.page.providers.isEmpty() || source.page.providers.any { it.configured })
+      }
+      var showingSources by remember { mutableStateOf(false) }
+      DetailSheet("Unavailable sources", { showingSources = false }, showingSources) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp)) {
+          for (failure in failures) Column {
+            Txt(failure.title, Fast.type.body, Fast.colors.foreground)
+            Txt(failure.reason, Fast.type.footnote, Fast.colors.foregroundMuted)
+            if (failure.retry) FastButton("Retry", ButtonTone.Secondary, { store.retry(failure.env) }, enabled = failure.env !in state.loading)
+          }
+        }
+      }
       ReviewPage(hub, store::refresh, query = search, onQuery = { store.search(options.copy(text = it)) }, filters = {
         FilterBar(views = {
           SavedViewsBar(options.copy(sort = hub.sort), { next ->
@@ -273,42 +291,25 @@ internal fun PullsScreen(
       LazyColumn(
         Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = 16.dp),
       ) {
-        hosts.forEach { host ->
-          val source = sources.find { it.environment == host.id }
-          val problem = state.problems[host.id]
-          val issue = when {
-            problem != null -> problem.words()
-            host.link == LinkStatus.NeedsPairing -> "Pair this computer again"
-            host.link == LinkStatus.Connecting -> "Connecting…"
-            host.link == LinkStatus.Failed -> "Connection failed"
-            host.link == LinkStatus.Offline -> "Computer offline"
-            source?.stale == true -> "Refresh to load the latest changes"
-            source == null && host.id !in state.loading -> "Couldn’t load pull requests"
-            else -> null
-          }
-          if (issue != null) item("host:${host.id.value}", contentType = "banner") { Banner("${host.label} · $issue") }
-          source?.page?.providers?.forEachIndexed { index, provider ->
-            if (!provider.configured) item("provider:${host.id.value}:$index", contentType = "banner") { Banner("${host.label} · ${provider.host} unavailable") }
-          }
-          source?.page?.errors?.let { errors ->
-            itemsIndexed(errors, key = { index, _ -> "error:${host.id.value}:$index" }, contentType = { _, _ -> "banner" }) { _, error ->
-              Banner("${host.label} · ${source.projects[error.projectId] ?: "Project"} · ${error.message}")
-            }
-          }
-          if (host.link == LinkStatus.Online && host.id !in state.loading &&
-            (issue != null || source?.page?.errors?.isNotEmpty() == true || source?.page?.providers?.any { !it.configured } == true)) {
-            item("retry:${host.id.value}", "retry") {
-              val context = LocalContext.current
-              FastButton("Retry", ButtonTone.Secondary, {
-                if (!store.retry(host.id)) {
-                  val help = if (problem == PullRequestProblem.Denied) "Pair this computer again with read access." else "Reconnect this computer to retry."
-                  Toast.makeText(context, help, Toast.LENGTH_LONG).show()
-                }
-              }, Modifier.fillMaxWidth())
+        if (failures.isNotEmpty()) item("sources", "sources") {
+          val recoverable = failures.filter { it.retry }.map { it.env }.distinct()
+          val retry = { recoverable.forEach { store.retry(it) } }
+          val busy = recoverable.any { it in state.loading }
+          if (usable) {
+            UnavailableSources(failures.size, busy, retry.takeIf { recoverable.isNotEmpty() }) { showingSources = true }
+          } else if (!loading) {
+            EmptyState("Pull requests unavailable", failures.first().reason, Modifier.fillMaxWidth()) {
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                FastButton("Source details", ButtonTone.Secondary, { showingSources = true })
+                if (recoverable.isNotEmpty()) FastButton("Retry", ButtonTone.Primary, retry, Modifier.fillMaxWidth())
+              }
             }
           }
         }
-        if (loading && matches.isEmpty()) item("loading", "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
+        if (usable && failures.isNotEmpty() && matches.isEmpty() && targets.isEmpty()) item("partial-empty") {
+          Txt("No matches in available sources", Fast.type.body, Fast.colors.foregroundMuted)
+        }
+        if (loading && !usable) item("loading", "loading") { SteppedShimmer("Loading pull requests…", Fast.type.footnote) }
         val complete = sources.isNotEmpty() && hosts.none { it.id in state.problems } && sources.all { source ->
           source.online && !source.stale && source.page.errors.isEmpty() && source.page.providers.all { it.configured } &&
             !source.page.truncated && !source.page.hasMore
@@ -318,15 +319,13 @@ internal fun PullsScreen(
             GroupedRow("Open #${ref.key.number}", subtitle = ref.key.repositoryKey, onClick = { store.select(ref) })
           }
         }
-        if (targets.isEmpty() && matches.isEmpty() && !loading && (hosts.isEmpty() || complete)) {
+        if (targets.isEmpty() && matches.isEmpty() && !loading && failures.isEmpty() && (hosts.isEmpty() || complete)) {
           item("empty", "empty") {
             when {
               hosts.isEmpty() -> EmptyState("No computers", "Pair a computer to see pull requests.", Modifier.fillMaxWidth())
               options.filters != PullFilters() || repository != null || search.isNotBlank() || rows.isEmpty() && sources.any { it.page.entries.isNotEmpty() } ->
                 EmptyState("No matches", "Try another filter or search.", Modifier.fillMaxWidth())
-              else -> EmptyState("No pull requests", "Refresh to check for new pull requests.", Modifier.fillMaxWidth()) {
-                FastButton("Retry", ButtonTone.Secondary, store::refresh)
-              }
+              else -> EmptyState("No pull requests", "Refresh to check for new pull requests.", Modifier.fillMaxWidth())
             }
           }
         }
@@ -353,6 +352,21 @@ internal fun PullsScreen(
       }
       }
     }
+  }
+}
+
+@Composable
+internal fun UnavailableSources(count: Int, busy: Boolean, retry: (() -> Unit)?, open: () -> Unit) {
+  Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.weight(1f).fillMaxHeight().fastClickable(Press.Row, onClick = open),
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Icon(Glyphs.AlertCircle, Fast.colors.iconMuted, 15.dp)
+      val label = if (count == 1) "1 source unavailable" else "${count} sources unavailable"
+      Txt(label, Fast.type.footnote.copy(fontSize = 13.sp), Fast.colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
+      Icon(Glyphs.ChevronRight, Fast.colors.iconMuted, 14.dp)
+    }
+    if (busy) Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { WorkingSpinner() }
+    else if (retry != null) IconButton(Glyphs.Refresh, "Retry unavailable sources", retry, Modifier.size(44.dp), Fast.colors.iconMuted)
   }
 }
 
@@ -446,5 +460,45 @@ internal fun PullHeader(entry: PullRequestEntry, host: String, summary: CheckSum
       if (stale) Badge("Out of date", colors.statusAmber)
     }
     Txt(listOfNotNull(host, entry.author?.let { "@${it.login}" }).joinToString(" · "), Fast.type.label, colors.foregroundMuted, maxLines = 2)
+  }
+}
+
+private data class SourceFailure(val env: EnvironmentId, val title: String, val reason: String, val retry: Boolean)
+
+private fun sourceFailures(
+  hosts: List<EnvironmentModel>, sources: List<PullRequestSource>, state: PullRequestsState,
+): List<SourceFailure> = buildList {
+  for (host in hosts) {
+    val source = sources.find { it.environment == host.id }
+    val problem = state.problems[host.id]
+    val issue = when {
+      problem != null -> problem.words()
+      host.link == LinkStatus.NeedsPairing -> "Pair this computer again."
+      host.link == LinkStatus.Connecting -> "Connecting…"
+      host.link != LinkStatus.Online -> "Reconnect this computer."
+      source?.stale == true && host.id !in state.loading -> "Refresh to load the latest changes."
+      source == null && host.id !in state.loading -> "Couldn’t load pull requests."
+      else -> null
+    }
+    if (issue != null) {
+      add(SourceFailure(host.id, host.label, issue, host.link == LinkStatus.Online &&
+        problem != PullRequestProblem.Denied && problem != PullRequestProblem.Unsupported))
+      continue
+    }
+    if (source == null) continue
+    val unavailable = source.page.providers.filterNot { it.configured }
+    for (provider in unavailable) {
+      val projects = provider.projectIds.map { source.projects[it] ?: it.value }
+      val title = (listOf(host.label, provider.host) + projects).joinToString(" · ")
+      val reason = listOfNotNull(provider.detail, "Check source control setup and sign in on ${host.label}.").joinToString(" ")
+      add(SourceFailure(host.id, title, reason, false))
+    }
+    for (error in source.page.errors) {
+      if (unavailable.any { error.projectId in it.projectIds }) continue
+      val title = "${host.label} · ${source.projects[error.projectId] ?: error.projectId.value}"
+      val retry = error.reason !in setOf("forbidden", "unauthenticated", "not-found", "provider-unsupported")
+      val reason = if (retry) error.message else "${error.message} Check repository access on ${host.label}."
+      add(SourceFailure(host.id, title, reason, retry))
+    }
   }
 }

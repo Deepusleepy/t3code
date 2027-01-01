@@ -21,6 +21,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -38,6 +40,13 @@ class UsageMonitor(
   private val fetch: suspend (EnvironmentId, UsageSummary?) -> ToolResult<UsageSnapshot>,
 ) {
   internal var restore: (suspend (EnvironmentId) -> UsageSnapshot?)? = null
+  internal var history: (suspend (EnvironmentId, UsageSummary?) -> ToolResult<UsageSummary>)? = null
+  internal var observer: Job? = null
+  val managesHosts get() = restore != null
+  private val parallel = Semaphore(3)
+  private val histories = mutableMapOf<EnvironmentId, Job>()
+  private val historyFreshness = RefreshWindow<EnvironmentId>()
+  private var needsHistory = false
   private val lock = Mutex()
   private val freshness = RefreshWindow<EnvironmentId>()
   private val sessions = mutableMapOf<EnvironmentId, SessionIdentity?>()
@@ -59,7 +68,7 @@ class UsageMonitor(
       sessions[env] = session
       val status = if (session == null) UsageStatus.Disconnected else UsageStatus.Stale
       rows[env] = HostUsage(env, status, rows[env]?.snapshot)
-      if (visible && foreground) start(env)
+      if (foreground && (visible || restore != null)) start(env)
     }
     publish()
   }
@@ -67,7 +76,14 @@ class UsageMonitor(
   suspend fun setVisible(value: Boolean) = lock.withLock {
     if (closed || visible == value) return@withLock
     visible = value
-    updateDemand()
+    if (value) updateDemand() else needsHistory = false
+  }
+
+  suspend fun setHistoryVisible(value: Boolean) = lock.withLock {
+    if (closed) return@withLock
+    needsHistory = value
+    if (value && foreground) sessions.keys.forEach { startHistory(it) }
+    publish()
   }
 
   suspend fun setForeground(value: Boolean) = lock.withLock {
@@ -78,7 +94,9 @@ class UsageMonitor(
 
   suspend fun refresh() = lock.withLock {
     if (closed || !foreground) return@withLock
-    sessions.keys.forEach { start(it, refresh = true) }
+    sessions.keys.forEach {
+      if (needsHistory && history != null) startHistory(it, force = true) else start(it, refresh = true)
+    }
     publish()
   }
 
@@ -89,14 +107,18 @@ class UsageMonitor(
 
   suspend fun close() = lock.withLock {
     closed = true
+    observer?.cancel()
     sessions.keys.toList().forEach(::remove)
     publish()
   }
 
   private fun updateDemand() {
     for (env in sessions.keys) {
-      if (!visible || !foreground) stop(env)
-      else if (!freshness.fresh(env)) start(env)
+      if (!foreground) stop(env)
+      else if (visible || restore != null) {
+        if (!freshness.fresh(env)) start(env)
+        if (needsHistory) startHistory(env)
+      }
     }
     publish()
   }
@@ -110,10 +132,49 @@ class UsageMonitor(
 
   private fun stop(env: EnvironmentId) {
     jobs.remove(env)?.cancel()
+    histories.remove(env)?.cancel()
+    historyFreshness.invalidate(env)
   }
 
   private fun publish() {
-    state.value = rows.values.map { it.copy(refreshing = it.environment in jobs) }
+    state.value = rows.values.map { it.copy(refreshing = it.environment in jobs, loadingHistory = it.environment in histories) }
+  }
+
+  private fun startHistory(env: EnvironmentId, force: Boolean = false) {
+    val read = history ?: return
+    val session = sessions[env] ?: return
+    val previous = rows[env]?.snapshot ?: return
+    if (env in histories || !force && historyFreshness.fresh(env)) return
+    val job = scope.launch(start = CoroutineStart.LAZY) {
+      val request = coroutineContext.job
+      val result = try {
+        read(env, previous.summary)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        ToolResult.Malformed
+      }
+      lock.withLock {
+        if (histories[env] !== request || sessions[env] !== session) return@withLock
+        histories.remove(env)
+        val current = rows[env]
+        val snapshot = current?.snapshot
+        if (snapshot != null) {
+          val next = when {
+            result is ToolResult.Ok && result.session === session -> {
+              if (result.value.sources.none { it.refreshing || it.status in setOf("partial", "failed") }) historyFreshness.loaded(env)
+              snapshot.copy(summary = result.value, historyFailed = false)
+            }
+            result == ToolResult.Denied -> snapshot.copy(summary = null, historyFailed = true)
+            else -> snapshot.copy(historyFailed = true)
+          }
+          rows[env] = current.copy(snapshot = next)
+        }
+        publish()
+      }
+    }
+    histories[env] = job
+    job.start()
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
@@ -143,7 +204,7 @@ class UsageMonitor(
             }
           }
         }
-        val result = withContext(progress) { fetch(env, previous.snapshot?.summary) }
+        val result = parallel.withPermit { withContext(progress) { fetch(env, previous.snapshot?.summary) } }
         ensureActive()
         next = when (result) {
           is ToolResult.Ok -> if (result.session === session) next.updated(result.value) else next
@@ -161,8 +222,12 @@ class UsageMonitor(
             if (jobs[env] === request) {
               jobs.remove(env)
               if (request.isActive) {
-                rows[env] = next
+                val current = rows[env]?.snapshot
+                val limits = next.snapshot
+                rows[env] = if (history != null && current != null && limits != null)
+                  next.copy(snapshot = limits.copy(summary = current.summary, historyFailed = current.historyFailed)) else next
                 if (next.status == UsageStatus.Online) freshness.loaded(env)
+                if (needsHistory) startHistory(env)
               }
               publish()
             }
@@ -192,9 +257,8 @@ private fun HostUsage.updated(value: UsageSnapshot): HostUsage {
 }
 
 internal fun UsageSnapshot.status() = when {
-  accounts.any { it.limits.restricted } || !summary?.accessRequests.isNullOrEmpty() -> UsageStatus.AccessDenied
-  historyFailed || sources.any { it.error != null || it.unreadProviders.isNotEmpty() } ||
-    accounts.any { it.limits.unavailable == "probeFailed" } ||
-    summary?.sources?.any { it.refreshing || it.status == "failed" || it.status == "partial" } == true -> UsageStatus.Stale
+  accounts.any { it.limits.restricted } -> UsageStatus.AccessDenied
+  sources.any { it.error != null || it.unreadProviders.isNotEmpty() } ||
+    accounts.any { it.limits.unavailable == "probeFailed" } -> UsageStatus.Stale
   else -> UsageStatus.Online
 }

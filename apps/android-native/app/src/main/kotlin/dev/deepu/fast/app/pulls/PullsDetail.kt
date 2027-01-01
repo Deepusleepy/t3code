@@ -94,6 +94,9 @@ internal fun PullsDetail(
       }
       stickyHeader("tabs", "tabs") { tabs() }
       section(view, Detail, "Overview")
+      if (detail != null && view.canWrite && view.target == null) item("read-only") {
+        Txt("Review actions unavailable. Refresh to verify the account and revision.", Fast.type.footnote, Fast.colors.foregroundMuted)
+      }
       if (detail != null) {
         val entry = detail.entry
         item("status", "status") {

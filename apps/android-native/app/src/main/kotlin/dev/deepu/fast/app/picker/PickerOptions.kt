@@ -1,6 +1,9 @@
 package dev.deepu.fast.app.picker
 
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.glass.PanelShape
 import dev.deepu.fast.app.theme.Glyph
@@ -38,6 +41,51 @@ import dev.deepu.fast.core.picker.RunSettings
 private fun OptionDescriptor.value(options: List<ModelOption>) =
   options.lastOrNull { it.id == id }?.value ?: currentValue
     ?: this.options.firstOrNull { it.isDefault }?.let { OptionValue.Text(it.id) }
+
+private val Gauge = Glyph("M3 18a10 10 0 1 1 18 0H3Z M12 14l5-6 M7 11l-1-1 M12 7V5")
+internal val Sliders = Glyph("M3 7h3 M10 7h11 M3 17h11 M18 17h3 M6 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M14 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0")
+
+@Composable
+internal fun PickerFooter(
+  target: RunSettings, effort: OptionDescriptor?, options: List<ModelOption>,
+  modes: List<RuntimeMode>, ready: Boolean, queued: Boolean,
+  pick: (RunSettings) -> Unit, settings: () -> Unit,
+) {
+  val colors = Fast.colors
+  val scope = PickerWords.access(target.runtime)
+  val choices = effort?.options.orEmpty()
+  val current = (effort?.value(options) as? OptionValue.Text)?.text
+  val index = choices.indexOfFirst { it.id == current }
+  val level = choices.getOrNull(index)?.label ?: PickerWords.DEFAULT
+  val measurer = rememberTextMeasurer()
+  val style = Fast.type.footnoteMedium
+  val density = LocalDensity.current
+  val scopeWidth = with(density) { measurer.measure(scope, style).size.width.toDp() + 38.dp }
+  val effortWidth = with(density) { measurer.measure(level, style).size.width.toDp() + 38.dp }
+  BoxWithConstraints(Modifier.fillMaxWidth().clip(PanelShape(16.dp)).background(colors.choice)) {
+    val space = maxWidth - 48.dp
+    val showLevel = space >= scopeWidth + effortWidth
+    val effortSpace = if (effort == null) 0.dp else if (!showLevel) 48.dp
+      else ((space - scopeWidth + effortWidth) / 2)
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+      if (effort != null) Box(Modifier.width(effortSpace)) {
+        OptionMenu(effort.label, choices.map { it.label }, index, ready,
+          effort = effort.takeIf { choices.size > 1 }, options = options, icon = Gauge, showValue = showLevel) {
+          val model = target.model ?: return@OptionMenu
+          val next = options.filterNot { it.id == effort.id } + ModelOption(effort.id, OptionValue.Text(choices[it].id))
+          pick(target.copy(model = model.copy(options = next)))
+        }
+      }
+      Box(Modifier.weight(1f)) {
+        OptionMenu(PickerWords.PERMISSIONS, modes.map(PickerWords::access), modes.indexOf(target.runtime),
+          !queued && ready && target.model != null && modes.isNotEmpty(), value = scope, icon = Glyphs.Shield) {
+          pick(target.copy(runtime = modes[it]))
+        }
+      }
+      IconButton(Sliders, PickerWords.OPTIONS, settings, Modifier.size(48.dp), iconSize = 20.dp)
+    }
+  }
+}
 
 @Composable
 internal fun PickerOptions(
@@ -97,11 +145,20 @@ private val Chevrons = Glyph("M6 9l6-6 6 6 M6 15l6 6 6-6")
 private fun OptionMenu(
   label: String, labels: List<String>, selected: Int, enabled: Boolean,
   value: String = labels.getOrNull(selected) ?: PickerWords.DEFAULT,
-  effort: OptionDescriptor? = null, options: List<ModelOption> = emptyList(), choose: (Int) -> Unit,
+  effort: OptionDescriptor? = null, options: List<ModelOption> = emptyList(),
+  icon: Glyph? = null, showValue: Boolean = true, choose: (Int) -> Unit,
 ) {
   var open by remember { mutableStateOf(false) }
   val colors = Fast.colors
-  Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).fastClickable(FastPressFeedback.Row, enabled) { open = true }
+  if (icon != null) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+      .semantics { text = AnnotatedString(label); if (!showValue) stateDescription = value }
+      .fastClickable(FastPressFeedback.Row, enabled) { open = true }
+      .padding(horizontal = 5.dp), Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+      Icon(icon, colors.glassMuted, 18.dp)
+      if (showValue) Txt(value, Fast.type.footnoteMedium, colors.foreground)
+    }
+  } else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).fastClickable(FastPressFeedback.Row, enabled) { open = true }
     .padding(horizontal = 12.dp, vertical = 5.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
     Layout(modifier = Modifier.weight(1f), content = {
       Txt(label, Fast.type.body.copy(fontSize = 16.sp), colors.foreground)

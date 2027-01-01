@@ -2,7 +2,6 @@ package dev.deepu.fast.app.cloud
 
 import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.projects.*
-import dev.deepu.fast.app.pair.HiddenFromRecents
 import android.util.Patterns
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +11,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,14 +44,14 @@ import dev.deepu.fast.app.ui.Txt
 internal fun ConnectSignInSheet(controller: ConnectController) {
   val active = controller.login
   DetailSheet("Sign in to T3 Connect", controller::dismissLogin, active != null) {
-    HiddenFromRecents()
     var lastForm by remember { mutableStateOf(active) }
     if (active != null) SideEffect { lastForm = active }
     val form = active ?: lastForm ?: return@DetailSheet
     val factor = form.factor
-    val enabled = controller.login != null && !controller.busy && !controller.limited
+    val enabled = active != null && !controller.busy && !controller.limited
+    val scroll = key(form) { rememberScrollState() }
     Column(
-      Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
+      Modifier.verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       if (form.email.isNotEmpty()) {
@@ -60,9 +61,9 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
           else -> "Code sent to "
         })
       }
-      if (controller.busy) Txt("Please wait…", Fast.type.footnote, Fast.colors.foregroundMuted)
+      if (controller.working) Txt("Please wait…", Fast.type.footnote, Fast.colors.foregroundMuted)
       if (form.email.isEmpty() || factor != null) {
-        key(form) { LoginField(factor, controller) }
+        key(form) { LoginField(factor, controller, enabled, scroll.viewportSize) }
       } else {
         if (active != null) controller.error?.let { InlineError(it) }
       }
@@ -84,17 +85,17 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
 }
 
 @Composable
-private fun LoginField(factor: Factor?, controller: ConnectController) {
+private fun LoginField(factor: Factor?, controller: ConnectController, enabled: Boolean, viewport: Int) {
   val label = factor?.label ?: "Email address"
   val focus = remember { FocusRequester() }
-  var value by remember { mutableStateOf("") }
+  var value by if (factor == null) androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    else remember { mutableStateOf("") }
   var validation by remember { mutableStateOf<String?>(null) }
-  val enabled = controller.login != null && !controller.busy && !controller.limited
   val keyboard = when (factor) {
     null -> KeyboardType.Email
     Factor.Password -> KeyboardType.Password
     Factor.Backup -> KeyboardType.Ascii
-    Factor.Email, Factor.Totp -> KeyboardType.NumberPassword
+    Factor.Email, Factor.Totp -> KeyboardType.Number
   }
   fun submit() {
     if (!enabled) return
@@ -116,17 +117,21 @@ private fun LoginField(factor: Factor?, controller: ConnectController) {
     value, { value = it; validation = null },
     Modifier.fillMaxWidth().heightIn(min = Fast.size.touch).focusRequester(focus)
       .semantics { contentDescription = label }.background(colors.card, shape).border(1.dp, colors.border, shape),
-    readOnly = controller.busy,
+    readOnly = controller.working,
     textStyle = Fast.theme.composerTextStyle,
     cursorBrush = SolidColor(colors.primary),
     keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = ImeAction.Done, autoCorrectEnabled = false),
     onKeyboardAction = { submit() },
-    secret = factor != null,
+    secret = factor == Factor.Password || factor == Factor.Backup,
     decorator = { field -> Box(Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) { field() } },
   )
   LaunchedEffect(focus) { focus.requestFocus() }
-  if (controller.login != null) (validation ?: controller.error)?.let { InlineError(it) }
-  PillButton(if (factor == null) "Continue" else "Verify", ButtonTone.Primary, ::submit, Modifier.fillMaxWidth(), enabled)
+  val error = validation ?: controller.error
+  if (controller.login != null && error != null) InlineError(error)
+  val action = remember { BringIntoViewRequester() }
+  LaunchedEffect(viewport, error) { if (viewport > 0) action.bringIntoView() }
+  PillButton(if (factor == null) "Continue" else "Verify", ButtonTone.Primary, ::submit,
+    Modifier.fillMaxWidth().bringIntoViewRequester(action), enabled)
 }
 
 @Composable

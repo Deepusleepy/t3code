@@ -126,10 +126,6 @@ internal fun FastLabsSection(update: ((FastLabsState) -> FastLabsState) -> Unit)
     LabsSwitch("Inbox", state.inboxEnabled, "Collect requests in one place. They stay available in Chats.") { enabled ->
       update { it.copy(inboxEnabled = enabled) }
     }
-    SettingDivider()
-    LabsSwitch("Quick compose", state.quickComposeEnabled, "Start with a quick prompt. Turn off to open the full page straight away.") { enabled ->
-      update { it.copy(quickComposeEnabled = enabled) }
-    }
   }
 }
 

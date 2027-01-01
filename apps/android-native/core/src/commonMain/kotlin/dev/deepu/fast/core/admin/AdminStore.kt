@@ -12,6 +12,14 @@ class AdminStore(
   private val decode: CoroutineDispatcher = Dispatchers.Default,
 ) {
   private val rows = MutableStateFlow<List<AdminRow>>(emptyList())
+  private var registry: dev.deepu.fast.core.runtime.Registry? = null
+
+  internal fun seed(runtime: dev.deepu.fast.core.runtime.Registry) {
+    registry = runtime
+    rows.value = runtime.snapshots().mapNotNull { snapshot ->
+      snapshot.admin.value[AdminPage.Both]?.copy(busy = true)
+    }
+  }
   val state = rows.asStateFlow()
   private val requests = mutableMapOf<Owner, Job>()
   private var observer: Job? = null
@@ -23,6 +31,11 @@ class AdminStore(
     if (observer != null && this.page == page) return token
     exit()
     this.page = page
+    rows.value = registry?.snapshots().orEmpty().mapNotNull { snapshot ->
+      val saved = snapshot.admin.value
+      (saved[page] ?: saved[AdminPage.Both])?.copy(busy = true)
+    }
+    var first = true
     observer = scope.launch {
       hosts.collect { current ->
         ensureActive()
@@ -39,7 +52,8 @@ class AdminStore(
             })
           }
         }
-        rows.value.forEach { if (it !== previous[it.host.owner]) load(it) }
+        rows.value.forEach { if (first || it !== previous[it.host.owner]) load(it) }
+        first = false
       }
     }
     return token
@@ -243,7 +257,13 @@ class AdminStore(
     val task = scope.launch(start = CoroutineStart.LAZY) {
       val request = coroutineContext.job
       fun publish(next: AdminRow) {
-        if (request.isActive && requests[owner] === request) replace(if (next == row) row else next)
+        if (!request.isActive || requests[owner] !== request) return
+        val cache = registry?.snapshots(owner)?.admin
+        if (next.problem == AdminProblem.Denied) cache?.value = emptyMap()
+        else if (next.setup == null && next.problem == null && !next.busy) {
+          cache?.update { it + (page to next.copy(updateResult = null)) }
+        }
+        replace(if (next == row) row else next)
       }
       var latest = row
       try {

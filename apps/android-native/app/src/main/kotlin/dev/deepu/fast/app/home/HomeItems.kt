@@ -13,7 +13,9 @@ sealed interface HomeItem {
     override val key = "divider:$label"
   }
 
-  data class Thread(val row: ThreadListRow, val slim: Boolean, val grouped: Boolean = false) : HomeItem {
+  data class Thread(val row: ThreadListRow, val section: HomeSection, val grouped: Boolean = false) : HomeItem {
+    val slim get() = section == HomeSection.Settled || section == HomeSection.Snoozed
+    fun sharesCard(other: HomeItem?) = other is Thread && other.section == section && other.grouped == grouped
     override val key = "thread:${row.ref.environmentId.value.length}:${row.ref.environmentId.value}/${row.ref.threadId.value}"
   }
 
@@ -81,7 +83,6 @@ internal fun homeItems(
     } else ordered(combined)
     val settled = section == HomeSection.Settled
     if (blocks.isEmpty() && !(settled && remaining > 0)) continue
-    val slim = settled || section == HomeSection.Snoozed
     val loaded = blocks.sumOf { it.count }
     when (section) {
       HomeSection.NotConfirmed -> add(HomeItem.Divider("Not confirmed", loaded))
@@ -93,25 +94,18 @@ internal fun homeItems(
         if (!expanded) continue
       }
     }
-    var recent = section == HomeSection.Active && blocks.firstOrNull() !is ProjectFolderBlock
     var slots = if (settled) settledLimit else Int.MAX_VALUE
     for (block in blocks) {
       if (slots <= 0) break
       when (block) {
-        is ThreadBlock -> {
-          if (recent) {
-            add(HomeItem.Divider("Recent", blocks.count { it is ThreadBlock }))
-            recent = false
-          }
-          add(HomeItem.Thread(block.row, slim))
-        }
+        is ThreadBlock -> add(HomeItem.Thread(block.row, section))
         is ThreadGroupBlock -> {
           add(HomeItem.Group(block))
-          for (index in 0 until minOf(slots, block.visibleMembers.size)) add(HomeItem.Thread(block.visibleMembers[index], slim, grouped = true))
+          for (index in 0 until minOf(slots, block.visibleMembers.size)) add(HomeItem.Thread(block.visibleMembers[index], section, grouped = true))
         }
         is ProjectFolderBlock -> {
           add(HomeItem.Folder(block))
-          block.rows.mapTo(this) { HomeItem.Thread(it, slim) }
+          block.rows.mapTo(this) { HomeItem.Thread(it, section) }
           if (!block.collapsed && (block.hiddenCount > 0 || block.canShowLess)) add(HomeItem.Preview(block))
         }
       }

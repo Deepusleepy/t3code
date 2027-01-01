@@ -143,7 +143,10 @@ internal class Inbox private constructor(
       if (complete < settled.size) settled.subList(complete, settled.size) else emptyList(),
     )
     val departures = if (current.none { it.departed.isNotEmpty() }) emptyMap() else current.associate { it.env to it.departed }
-    val underParent = if (seen.none { it.delegated.isNotEmpty() }) emptyMap() else buildMap {
+    val delegates = buildSet {
+      for (source in seen) for (id in source.delegated.keys) add(ThreadRef(source.host.env, ThreadId(id)))
+    }
+    val underParent = if (delegates.isEmpty()) emptyMap() else buildMap {
       for (source in seen) for ((id, parent) in source.delegated) {
         val env = parent.environmentId ?: source.host.env
         val host = current.firstOrNull { it.env == env } ?: continue
@@ -152,10 +155,10 @@ internal class Inbox private constructor(
       }
     }
     val unmoved = !look.moved && shelf == model.allShelf && complete == model.allSections[SETTLED].size &&
-      departures == model.departures && underParent == model.underParent
+      departures == model.departures && underParent == model.underParent && delegates == model.delegates
     val shown = if (unmoved) model else ThreadListModel(
       Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows },
-      shelf, look.attention, departures, underParent,
+      shelf, look.attention, departures, underParent, delegates,
     )
     return Inbox(seen, look.sections, frontier, shown)
   }

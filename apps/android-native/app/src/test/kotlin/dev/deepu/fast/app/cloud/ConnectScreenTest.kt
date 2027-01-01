@@ -1,6 +1,21 @@
 package dev.deepu.fast.app.cloud
 
+import android.graphics.Canvas
+import android.view.View
+import androidx.compose.ui.autofill.FillableData
+import androidx.compose.ui.autofill.createFromText
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.core.graphics.createBitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextEquals
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import dev.deepu.fast.app.ui.FastSheetHost
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -124,10 +139,74 @@ class ConnectScreenTest {
   private fun submit(field: String, value: String) {
     val input = compose.onNodeWithContentDescription(field)
     input.performTextReplacement(value)
-    if (field != "Email address") {
-      input.assert(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Password))
-    }
+    val secret = SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)
+    if (field == "Password" || field == "Backup code") input.assert(secret)
+    else input.assert(!secret).assertTextEquals(value)
     input.performImeAction()
+  }
+
+  @Test fun autofillingAnEmailLeavesTheFieldBackgroundUnchanged() {
+    compose.setContent { FastThemeProvider(dark = true) { FastSheetHost { ConnectScreen(controller) {} } } }
+    await("Sign in")
+    tap("Sign in")
+    val field = compose.onNodeWithContentDescription("Email address")
+    val view = compose.activity.findViewById<View>(android.R.id.content)
+    fun background(): Int {
+      val bounds = field.assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+      return compose.runOnIdle {
+        val image = createBitmap(view.width, view.height)
+        view.draw(Canvas(image))
+        val color = image.getPixel((bounds.right - bounds.width / 4).toInt(), bounds.center.y.toInt())
+        image.recycle()
+        color
+      }
+    }
+    val before = background()
+    val address = "a@example.org"
+    field.performSemanticsAction(SemanticsActions.OnFillData) { assertTrue(it(assertNotNull(FillableData.createFromText(address)))) }
+    field.assertTextEquals(address)
+    assertEquals(before, background())
+    field.performImeAction()
+    await("Send email code")
+    assertEquals(address, engine.pendingSignIn?.email)
+  }
+
+  @Test fun changeEmailReplacesTheChallengeAndKeepsActionsAboveTheKeyboard() {
+    compose.setContent { FastThemeProvider { FastSheetHost { ConnectScreen(controller) {} } } }
+    await("Sign in")
+    tap("Sign in")
+    val view = compose.activity.findViewById<View>(android.R.id.content)
+    val keyboard = (500 * compose.density.density).toInt()
+    compose.runOnIdle {
+      val ime = WindowInsetsCompat.Type.ime()
+      val insets = WindowInsetsCompat.Builder().setInsets(ime, Insets.of(0, 0, 0, keyboard)).setVisible(ime, true).build()
+      ViewCompat.dispatchApplyWindowInsets(view, insets)
+    }
+    fun aboveKeyboard(label: String) {
+      val action = compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
+      assertTrue(action.boundsInWindow.bottom <= view.height - keyboard + 1)
+    }
+    submit("Email address", "bad")
+    aboveKeyboard("Enter a valid email address.")
+    aboveKeyboard("Continue")
+    submit("Email address", "alex@example.org")
+    await("Send email code")
+    tap("Send email code")
+    await("Email code")
+    submit("Email code", "000000")
+    await("Incorrect code. Try again.")
+    aboveKeyboard("Incorrect code. Try again.")
+    aboveKeyboard("Verify")
+    tap("Change email")
+    compose.onNodeWithContentDescription("Email address").assertIsFocused().assertTextEquals("")
+    compose.onNodeWithText("Incorrect code. Try again.").assertDoesNotExist()
+    compose.onNodeWithText("Email code").assertDoesNotExist()
+    await("Continue")
+    assertEquals(null, engine.pendingSignIn)
+    assertEquals(null, runBlocking { vault.read(CredentialRef("connect.clerk.pending")) })
+    submit("Email address", "other@example.org")
+    await("Send email code")
+    assertEquals("other@example.org", engine.pendingSignIn?.email)
   }
 
   @Test fun nestedClientSuppliesThePrimaryEmail() {
@@ -192,6 +271,21 @@ class ConnectScreenTest {
     assertEquals(null, controller.requests)
     assertTrue(display.published.isEmpty())
     assertTrue(!controller.restored)
+  }
+
+  @Test fun recreatedClientResumesTheVisibleCodeFieldWithoutSendingAnotherCode() {
+    runBlocking(Dispatchers.IO) {
+      val prior = newEngine()
+      prior.begin("alex@example.org")
+      prior.prepareEmail()
+    }
+    compose.setContent { FastThemeProvider(false) { ConnectScreen(controller) {} } }
+    await("Email code")
+    assertEquals("alex@example.org", controller.login?.email)
+    assertEquals(1, http.calls.count { "prepare_first" in it.url })
+    assertEquals(0, compose.activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    submit("Email code", "001234")
+    await("Desktop")
   }
 
   @Test fun signedOutRestoreIsLocalAndResendRequiresATap() {

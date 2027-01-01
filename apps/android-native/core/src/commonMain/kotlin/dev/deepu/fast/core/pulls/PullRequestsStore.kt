@@ -132,7 +132,7 @@ private fun Outcome.Refused.pullProblem(): PullRequestProblem {
 internal suspend fun HostPort.pullSession(write: Boolean) =
   (if (write) sessions.value else session()) ?: throw PullFailure(PullRequestProblem.Offline)
 
-internal class LivePulls(private val registry: Registry) : PullsClient {
+internal class LivePulls(val registry: Registry) : PullsClient {
   private fun engine(owner: Owner) = registry.engines.firstOrNull { it.owner == owner && it.grantLease.isCurrent }
 
   override val listTimeoutMs = 30_000L
@@ -208,13 +208,15 @@ class PullRequestsStore internal constructor(
   private val diff: PullRequestDiffTransport?,
   private val decode: CoroutineDispatcher,
 ) {
-  private val model = MutableStateFlow(PullRequestsState())
+  private val registry = (client as? LivePulls)?.registry
+  private val model = MutableStateFlow(PullRequestsState(sources = registry?.snapshots().orEmpty().mapNotNull { it.pulls.value }))
   private val freshness = RefreshWindow<EnvironmentId>()
   private val details = RefreshWindow<PullRequestRef>()
   val state = model.asStateFlow()
   private var hosts = emptyMap<EnvironmentId, PullsHost>()
   private data class Listing(val job: Job, val firstPage: Boolean)
   private val lists = mutableMapOf<EnvironmentId, Listing>()
+  private val statistics = mutableMapOf<EnvironmentId, Job>()
   private val hydrations = mutableMapOf<EnvironmentId, Job>()
   private val sections = mutableMapOf<PullRequestSection, Job>()
   private var writing: Job? = null
@@ -316,7 +318,7 @@ class PullRequestsStore internal constructor(
   fun retry(environment: EnvironmentId): Boolean {
     val host = hosts[environment] ?: return false
     if (!opened || !host.online || !client.current(host.owner)) return false
-    if (environment !in lists) load(host)
+    if (environment !in lists) load(host, refresh = true)
     return true
   }
 
@@ -343,6 +345,8 @@ class PullRequestsStore internal constructor(
     observer.cancel()
     hydrations.values.forEach { it.cancel() }
     hydrations.clear()
+    statistics.values.forEach { it.cancel() }
+    statistics.clear()
     dismiss()
     opened = false
     lists.keys.toList().forEach(::cancelList)
@@ -356,6 +360,7 @@ class PullRequestsStore internal constructor(
   }
 
   private fun cancelList(env: EnvironmentId) {
+    statistics.remove(env)?.cancel()
     lists.remove(env)?.job?.cancel()
     model.value = state.value.copy(loading = state.value.loading - env)
   }
@@ -371,6 +376,7 @@ class PullRequestsStore internal constructor(
   private fun accessLost(owner: Owner, problem: PullRequestProblem): Boolean {
     val current = client.current(owner)
     if (current && problem != PullRequestProblem.Denied) return false
+    registry?.snapshots(owner)?.pulls?.value = null
     client.cache(owner)?.save(owner, SnapshotKind.OpenPulls, null)
     purge(owner.env)
     if (current) model.value = state.value.copy(problems = state.value.problems + (owner.env to problem))
@@ -388,10 +394,11 @@ class PullRequestsStore internal constructor(
   private fun load(host: PullsHost, refresh: Boolean = false, previous: PullRequestList? = null) {
     val env = host.owner.env
     freshness.invalidate(env)
+    statistics.remove(env)?.cancel()
     lists.remove(env)?.job?.cancel()
     val search = state.value.search
     val filters = search.filters.parameters()
-    model.value = state.value.copy(loading = state.value.loading + env, problems = state.value.problems - env)
+    model.value = state.value.copy(loading = state.value.loading + env)
     val job = scope.launch(start = CoroutineStart.LAZY) {
       try {
         val fresh = withContext(decode) {
@@ -431,7 +438,21 @@ class PullRequestsStore internal constructor(
         }
         if (page.errors.isEmpty()) freshness.loaded(env)
         val others = state.value.sources.filterNot { it.environment == env }
-        model.value = state.value.copy(sources = (others + fresh.copy(page = page)).sortedBy { it.environment.value })
+        val known = old?.page?.entries.orEmpty().filter { it.statsLoaded }.associateBy { it.ref }
+        val entries = page.entries.map { entry ->
+          val prior = known[entry.ref]
+          if (!entry.statsLoaded && prior != null && prior.updatedAt == entry.updatedAt && entry.updatedAt.isPresent)
+            entry.copy(additions = prior.additions, deletions = prior.deletions, statsLoaded = true)
+          else entry
+        }
+        model.value = state.value.copy(
+          sources = (others + fresh.copy(page = page.copy(entries = entries))).sortedBy { it.environment.value },
+          problems = state.value.problems - env,
+        )
+        if (search.status.wire == "open" && filters.isEmpty()) {
+          registry?.snapshots(host.owner)?.pulls?.value = state.value.sources.find { it.environment == env }
+        }
+        loadStatistics(host.owner, entries)
       } catch (failure: Exception) {
         if (lists[env]?.job !== coroutineContext.job) return@launch
         val problem = if (failure is CancellationException) PullRequestProblem.Failed else failure.problem()
@@ -447,6 +468,37 @@ class PullRequestsStore internal constructor(
     }
     lists[env] = Listing(job, previous == null)
     job.start()
+  }
+
+  private fun loadStatistics(owner: Owner, entries: List<PullRequestEntry>) {
+    val unresolved = entries.filterNot { it.statsLoaded }.associate { it.ref to it.updatedAt }
+    if (unresolved.isEmpty()) return
+    statistics[owner.env] = scope.launch {
+      for (refs in unresolved.keys.chunked(100)) {
+        val stats = try {
+          withContext(decode) {
+            val payload = refs.joinToString(",", """{"refs":[""", "]}") { it.payload() }
+            PullRequestCodec.stats(client.request(owner, "pullRequests.listStats", payload), refs)
+          }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          continue
+        }
+        ensureActive()
+        if (!client.current(owner) || hosts[owner.env]?.owner != owner) return@launch
+        val saved = registry?.snapshots(owner)?.pulls
+        val before = state.value.sources.find { it.environment == owner.env }
+        source(owner.env) { source ->
+          source.copy(page = source.page.copy(entries = source.page.entries.map { entry ->
+            val stat = stats[entry.ref]
+            if (stat == null || entry.statsLoaded || unresolved[entry.ref] != entry.updatedAt) entry
+            else entry.copy(additions = stat.additions, deletions = stat.deletions, statsLoaded = true)
+          }))
+        }
+        if (before != null) saved?.compareAndSet(before, state.value.sources.find { it.environment == owner.env })
+      }
+    }
   }
 
   private fun stopReads() {
@@ -475,7 +527,8 @@ class PullRequestsStore internal constructor(
 
   private fun PullRequestView.withDetail(next: PullRequestDetail): PullRequestView {
     val updated = copy(detail = next)
-    if (detail == null && updated.target == null || detail?.headSha == next.headSha && target == updated.target) return updated
+    if (detail == null && updated.target == null || detail?.headSha == next.headSha &&
+      (target == updated.target || updated.target == null || target == null && (draftTarget ?: inlineComments.firstOrNull()?.anchor?.target) == updated.target)) return updated
     val reset = setOf(PullRequestSection.Files, PullRequestSection.Viewed)
     reset.forEach { sections.remove(it)?.cancel() }
     return updated.copy(diff = null, viewed = null, loading = loading - reset, problems = problems - reset)
@@ -506,8 +559,7 @@ class PullRequestsStore internal constructor(
     val account = if (!writable) null else try {
       PullRequestCodec.account(ref, client.request(owner, "pullRequests.routing", ref.payload()))
     } catch (failure: Exception) {
-      if (failure.problem() != PullRequestProblem.Unsupported || state.value.selected?.detail?.accountId != null) throw failure
-      unsupported = true
+      unsupported = failure.problem() == PullRequestProblem.Unsupported && state.value.selected?.detail?.accountId == null
       null
     }
     val pr = detail.await()
@@ -516,13 +568,13 @@ class PullRequestsStore internal constructor(
       return@coroutineScope if (unsupported && !provider.isNullOrBlank() && !provider.equals("github", ignoreCase = true))
         pr.copy(routingUnsupported = true) else pr
     }
-    if (pr.entry.viewer != null && !account.viewer.equals(pr.entry.viewer, true)) throw PullFailure(PullRequestProblem.Stale)
+    if (pr.entry.viewer != null && !account.viewer.equals(pr.entry.viewer, true)) return@coroutineScope pr
     pr.copy(entry = pr.entry.copy(viewer = account.viewer), accountId = account.id)
   }
 
-  private fun loadDetail(ref: PullRequestRef) {
+  private fun loadDetail(ref: PullRequestRef, refresh: Boolean = false) {
     val writable = hosts[ref.environment]?.canWrite == true
-    read(PullRequestSection.Detail, { owner -> detail(owner, ref, writable) }) { withDetail(it) }
+    read(PullRequestSection.Detail, { owner -> detail(owner, ref, writable, refresh) }) { withDetail(it) }
     read(PullRequestSection.Activity, { owner -> PullRequestCodec.activity(client.request(owner, "pullRequests.activity", ref.payload())) }) { withActivity(it) }
     read(PullRequestSection.Threads, { owner -> PullRequestCodec.linkedThreads(ref.environment, client.request(owner, "pullRequests.linkedThreads", ref.payload())) }) { copy(threads = it) }
   }
@@ -532,7 +584,7 @@ class PullRequestsStore internal constructor(
     if (!opened || view.writing) return
     if (!view.needsRefresh && view.draft == null && view.inlineComments.isEmpty()) {
       model.value = state.value.copy(selected = view.copy(writeError = null))
-      return loadDetail(view.ref)
+      return loadDetail(view.ref, refresh = true)
     }
     val ref = view.ref
     sections.remove(PullRequestSection.Activity)?.cancel()
@@ -744,7 +796,7 @@ class PullRequestsStore internal constructor(
       } catch (failure: Exception) {
         val problem = failure.problem()
         ensureActive()
-        if (accessLost(host.owner, problem)) return@launch
+        if (!client.current(host.owner)) return@launch purge(host.owner.env)
         val current = state.value.selected ?: return@launch
         model.value = state.value.copy(selected = current.copy(problems = current.problems + (section to problem)))
       } finally {

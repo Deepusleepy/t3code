@@ -150,12 +150,25 @@ internal fun ChangeCounts(added: Int, removed: Int) {
   }
 }
 
-internal fun ageLabel(epoch: Long, now: Long = System.currentTimeMillis()): String {
-  val minutes = ((now - epoch) / 60000).coerceAtLeast(0)
+@Composable
+internal fun pullAge(epoch: Long, expanded: Boolean = false): String {
+  val now = dev.deepu.fast.app.ui.LocalTicker.current.coarse.value
+  val age = ageLabel(epoch, now)
   return when {
-    minutes < 1 -> "now"
+    !expanded -> age
+    age == "now" -> "Updated just now"
+    epoch > now -> "Updated $age"
+    else -> "Updated $age ago"
+  }
+}
+
+internal fun ageLabel(epoch: Long, now: Long = System.currentTimeMillis()): String {
+  val minutes = kotlin.math.abs(now - epoch) / 60_000
+  if (minutes < 1 || epoch > now && minutes < 2) return "now"
+  val age = when {
     minutes < 60 -> "${minutes}m"
     minutes < 1440 -> "${minutes / 60}h"
     else -> "${minutes / 1440}d"
   }
+  return if (epoch > now) "in $age" else age
 }

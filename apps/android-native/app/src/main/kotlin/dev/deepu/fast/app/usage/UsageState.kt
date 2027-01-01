@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private fun usageRange(): UsageRange {
+internal fun usageRange(): UsageRange {
   val zone = ZoneId.systemDefault()
   val today = LocalDate.now(zone)
   return UsageRange(today.minusDays(89).toString(), today.toString(), zone.id)
@@ -42,7 +42,7 @@ fun rememberUsageState(
       }
     }
   }
-  LaunchedEffect(monitor, sessions) { monitor.setHosts(sessions) }
+  if (!monitor.managesHosts) LaunchedEffect(monitor, sessions) { monitor.setHosts(sessions) }
   val hasSession = sessions.values.any { it != null }
   return remember(monitor, sessions) {
     val state =
@@ -63,6 +63,18 @@ internal fun AccountUsage.cardKey() = listOf(
 internal fun HostUsage.excludedFrom(range: UsageRange?): Boolean {
   val reported = snapshot?.summary?.range ?: return false
   return reported != range
+}
+
+internal fun HostUsage.forHistory(): HostUsage {
+  val report = snapshot?.summary
+  val historyStatus = when {
+    status == UsageStatus.Disconnected -> status
+    report != null && report.accessRequests.isNotEmpty() -> UsageStatus.AccessDenied
+    snapshot?.historyFailed == true || report == null ||
+      report.sources.any { it.refreshing || it.status == "partial" || it.status == "failed" } -> UsageStatus.Stale
+    else -> UsageStatus.Online
+  }
+  return copy(status = historyStatus, refreshing = loadingHistory)
 }
 
 internal fun usageForDays(hosts: List<HostUsage>, days: Int): AggregatedUsage {

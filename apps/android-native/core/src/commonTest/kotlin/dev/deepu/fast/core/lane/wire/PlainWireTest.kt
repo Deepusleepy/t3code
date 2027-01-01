@@ -27,7 +27,12 @@ class PlainWireTest {
   private fun <T> check(case: PlainCase<T>) {
     val pruned = Golden.text("plain/${case.name}.pruned")
     if (case.read != null) {
-      assertEquals(case.expected, case.read(JsonReader(Golden.text("plain/${case.name}"))), "${case.name} from the full encoding")
+      val expected = case.expected
+      val full = if (expected is HostConfig) expected.copy(settings = expected.settings.copy(
+        threadGroupsEnabled = false, backgroundCompactionEnabled = false, promptSuggestionsEnabled = false,
+        sidebarAutoSettleOnMerge = true, sidebarAutoSettleKeepPullRequests = false, sidebarAutoSettleAfterDays = "7",
+      )) else expected
+      assertEquals(full, case.read(JsonReader(Golden.text("plain/${case.name}"))), "${case.name} from the full encoding")
       assertEquals(case.expected, case.read(JsonReader(pruned)), "${case.name} from the pruned encoding")
     }
     if (case.write != null) {

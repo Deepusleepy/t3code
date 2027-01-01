@@ -22,6 +22,7 @@ class PullRequestsStoreTest {
     override val hosts = MutableStateFlow(initial.toList())
     val calls = mutableListOf<Pair<EnvironmentId, String>>()
     var list: suspend (EnvironmentId, String) -> String = { _, _ -> listJson }
+    var stats: suspend (String) -> String = { """{"stats":[]}""" }
     var account = "account"
     var routingFailure: Exception? = null
     var viewed: suspend () -> String = { """{"files":[],"truncated":false}""" }
@@ -38,6 +39,7 @@ class PullRequestsStoreTest {
       calls += owner.env to tag
       return when (tag) {
         "pullRequests.list" -> list(owner.env, payload)
+        "pullRequests.listStats" -> stats(payload)
         "pullRequests.invalidate" -> "null"
         "pullRequests.routing" -> routingFailure?.let { throw it } ?: """{"accountId":"$account","host":"github.com","viewer":"pat"}"""
         "pullRequests.filesViewed" -> viewed()
@@ -59,6 +61,31 @@ class PullRequestsStoreTest {
 
   private fun TestScope.store(client: Client, diff: PullRequestDiffTransport? = null) =
     PullRequestsStore(backgroundScope, client, diff, StandardTestDispatcher(testScheduler))
+
+  @Test fun zeroListingsWaitForMatchingStatsAndOnlyReuseTheSameRevision() = runTest {
+    val client = Client(laptop)
+    var page = listJson.replace("\"additions\":5", "\"additions\":0").replace("\"deletions\":2", "\"deletions\":0")
+    client.list = { _, _ -> page }
+    val response = CompletableDeferred<String>()
+    client.stats = { response.await() }
+    val store = store(client)
+    store.open()
+    runCurrent()
+    fun row() = store.state.value.rows().single().entry
+    assertFalse(row().statsLoaded)
+    response.complete("""{"stats":[{"projectId":"p","host":"github.com","repository":"org/repo","number":7,"additions":14,"deletions":3}]}""")
+    runCurrent()
+    assertEquals(14, row().additions)
+    store.refresh()
+    runCurrent()
+    assertEquals(3, row().deletions)
+    assertEquals(1, client.calls.count { it.second == "pullRequests.listStats" })
+    page = page.replace("03:00:00", "04:00:00")
+    client.stats = { """{"stats":[]}""" }
+    store.refresh()
+    runCurrent()
+    assertFalse(row().statsLoaded)
+  }
 
   @Test fun listLoadsOnlyTheRequestedStateAndKeepsLocalFiltersLocal() = runTest {
     val requests = mutableListOf<String>()
@@ -1027,8 +1054,9 @@ class PullRequestsStoreTest {
     store.select(target.copy(key = key.copy(host = "azure-devops.com")))
     runCurrent()
     val failed = store.state.value.selected!!
-    assertEquals(PullRequestProblem.Failed, failed.problems[PullRequestSection.Detail])
-    assertNull(failed.detail)
+    assertNotNull(failed.detail)
+    assertFalse(failed.access.comment)
+    assertNull(failed.target)
 
     client.routingFailure = Outcome.Refused("PullRequestUnavailableError", null)
       .saying("""{"reason":"provider-unsupported"}""").pullFailure()

@@ -72,7 +72,14 @@ class ProjectAdminStore(
   private val client: ProjectAdminClient,
   private val decode: CoroutineDispatcher = Dispatchers.Default,
 ) {
-  private val model = MutableStateFlow(ProjectAdminState())
+  private val live = client as? LiveAdminClient
+  private fun initial(machine: AdminMachine): AdminHost {
+    val saved = live?.registry?.snapshots(machine.owner)?.projects?.value
+    val defaults = live?.registry?.facts?.value?.get(machine.owner.env)?.workspaceDefaults
+    return saved?.copy(machine = machine, busy = machine.online)
+      ?: AdminHost(machine, client.cached(machine).withoutScratch(machine.scratch), defaults = defaults, busy = machine.online)
+  }
+  private val model = MutableStateFlow(ProjectAdminState(hosts = live?.machines().orEmpty().map(::initial)))
   val state = model.asStateFlow()
   private var visit: Job? = null
   private var page = AdminPage.Projects
@@ -85,10 +92,11 @@ class ProjectAdminStore(
     this.page = page
     val lifetime = SupervisorJob(scope.coroutineContext[Job])
     visit = lifetime
+    var first = true
     scope.launch(lifetime) {
       client.machines.collect { machines ->
         val online = machines.filter { it.online }.mapTo(mutableSetOf()) { it.owner }
-        val connected = online.filter { host(it)?.machine?.online != true }
+        val connected = online.filter { first || host(it)?.machine?.online != true }
         pendingRefresh.retainAll(online)
         for (owner in cloneJobs.keys - online) cloneJobs.remove(owner)?.cancel()
         for (owner in work.keys - online) work.remove(owner)?.cancel()
@@ -96,7 +104,8 @@ class ProjectAdminStore(
           val previous = current.hosts.associateBy { it.machine.owner }
           val hosts = machines.map { machine ->
             val host = previous[machine.owner]
-            if (host == null) {
+            if (live != null && (first || host == null)) initial(machine).copy(busy = false)
+            else if (host == null) {
               val cached = if (page == AdminPage.Projects) client.cached(machine) else emptyList()
               AdminHost(machine, cached.withoutScratch(machine.scratch))
             } else {
@@ -113,6 +122,7 @@ class ProjectAdminStore(
           }
           current.copy(hosts = hosts, failures = current.failures.filter { it.edit.existsOn(hosts) })
         }
+        first = false
         connected.forEach(::refresh)
       }
     }
@@ -126,7 +136,7 @@ class ProjectAdminStore(
     work.clear()
     cloneJobs.clear()
     pendingRefresh.clear()
-    model.update { ProjectAdminState() }
+    model.update { ProjectAdminState(hosts = live?.machines().orEmpty().map(::initial)) }
   }
 
   private fun Edit.existsOn(hosts: List<AdminHost>) =
@@ -137,6 +147,10 @@ class ProjectAdminStore(
   private fun update(owner: Owner, edit: (AdminHost) -> AdminHost) {
     model.update { current ->
       current.copy(hosts = current.hosts.map { if (it.machine.owner == owner) edit(it) else it })
+    }
+    val host = host(owner) ?: return
+    if (!host.busy && host.error == null && host.machine.online && host.cloning == null && host.prompt == null) {
+      live?.registry?.snapshots(owner)?.projects?.value = host.copy(notice = null)
     }
   }
 

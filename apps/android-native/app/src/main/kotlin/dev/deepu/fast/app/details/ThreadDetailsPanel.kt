@@ -12,8 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,6 +76,7 @@ internal fun ThreadDetailsPanel(
   progress: () -> Float = { 1f },
   anchorBottom: Dp? = null,
   pull: Modifier = Modifier,
+  motion: DetailsMotion? = null,
   canStop: Boolean = false,
   sideChats: @Composable () -> Unit = {},
   quickActions: @Composable () -> Unit = {},
@@ -85,9 +86,12 @@ internal fun ThreadDetailsPanel(
   val tools = visible.tools?.takeIf { it.identity === model.confirmedSession }
   val workspace = tools?.workspace(ref.threadId)?.takeUnless { header.workspace == ThreadWorkspace.WorktreeMissing || header.workspace == ThreadWorkspace.WorktreeComing }
   var refresh by remember { mutableIntStateOf(0) }
+  val opened = remember(ref) { mutableStateOf(false) }
+  val reload = remember(tools, refresh) { opened.value || refresh > 0 }
+  if (tools != null) SideEffect { opened.value = true }
   val active = visible.row?.activeRunId ?: model.stop?.takeUnless { it.leftBehind }?.run
   val details = key(tools, active, header.activeProviderThreadId) {
-    projection(tools, ref, header.activeProviderThreadId, refresh)
+    projection(tools, ref, header.activeProviderThreadId, refresh, reload)
   }
   val links = remember(visible.row?.pullRequests, ref) {
     visible.row?.pullRequests?.let { raw ->
@@ -101,7 +105,7 @@ internal fun ThreadDetailsPanel(
     else -> details?.runningStep(active)
   }
   BackHandler(enabled = open, onBack = onDismiss)
-  DetailsFrame(progress, onDismiss, quickActions, anchorBottom, pull) {
+  DetailsFrame(progress, onDismiss, quickActions, anchorBottom, pull, motion) {
     DetailsLead(lead ?: DetailsWords.status(model, visible.row), header.project, header.forDisplay().branch,
       if (request == null) null else onDismiss)
     if (!header.family.takesMessages || header.workspace == ThreadWorkspace.WorktreeMissing) {
@@ -132,7 +136,7 @@ internal fun ThreadDetailsPanel(
       if (agents > 0) "$agents running" else null, onClick = onAgents)
     sideChats()
     val cpu by produceState<String?>(null, tools, refresh) {
-      value = (tools?.resources() as? ToolResult.Ok)?.value?.let(DetailsWords::cpu)
+      value = (tools?.resources(refresh = reload) as? ToolResult.Ok)?.value?.let(DetailsWords::cpu)
     }
     var more by rememberSaveable { mutableStateOf(false) }
     if (visible.host.isNotBlank() || cpu != null) {
@@ -179,24 +183,34 @@ internal val BranchGlyph = Glyph("M5 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M15 5a2 2 0 
 @Composable
 internal fun DetailsFrame(
   progress: () -> Float, dismiss: () -> Unit, footer: @Composable () -> Unit,
-  anchorBottom: Dp? = null, pull: Modifier = Modifier, body: @Composable ColumnScope.() -> Unit,
+  anchorBottom: Dp? = null, pull: Modifier = Modifier, motion: DetailsMotion? = null, body: @Composable ColumnScope.() -> Unit,
 ) {
   val top = anchorBottom ?: (appBarTop() + 51.dp)
   Box(Modifier.fillMaxSize().modalBarrier(dismiss), contentAlignment = Alignment.TopCenter) {
-    Column(Modifier.padding(top = top + 6.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
-      .widthIn(max = G.titlePanelWidth).fillMaxWidth()
-      .drawWithContent { clipRect(bottom = size.height * progress()) { this@drawWithContent.drawContent() } }
-      .glassSurface(GlassStyle.TitlePanel, G.titlePanelRadius).clip(PanelShape(G.titlePanelRadius))
-      .modalBarrier().graphicsLayer { translationY = -8.dp.toPx() * (1f - progress()) }
-      .padding(horizontal = 9.dp).padding(bottom = 9.dp)) {
+    PullDownPanel(top, progress, motion) {
       Box(Modifier.fillMaxWidth().height(24.dp).then(pull), contentAlignment = Alignment.Center) {
         Spacer(Modifier.size(36.dp, 4.dp).background(Fast.colors.iconMuted, CircleShape))
       }
-      Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()), content = body)
+      val scroll = rememberScrollState()
+      Column(Modifier.weight(1f, false).then(motion?.body(scroll) ?: Modifier).verticalScroll(scroll), content = body)
       SectionRule()
       footer()
     }
   }
+}
+
+@Composable
+private fun PullDownPanel(top: Dp, progress: () -> Float, motion: DetailsMotion?, content: @Composable ColumnScope.() -> Unit) {
+  Column(
+    Modifier.padding(top = top + 6.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
+      .widthIn(max = G.titlePanelWidth).fillMaxWidth()
+      .clipToBounds().onSizeChanged { motion?.measure(it.height) }
+      .graphicsLayer { translationY = -(1f - progress()) * size.height }
+      .glassSurface(GlassStyle.TitlePanel, G.titlePanelRadius).clip(PanelShape(G.titlePanelRadius))
+      .modalBarrier()
+      .padding(horizontal = 9.dp).padding(bottom = 9.dp),
+    content = content,
+  )
 }
 
 @Composable
@@ -244,14 +258,14 @@ internal fun DetailRow(glyph: Glyph, label: String, value: String? = null, enabl
 private fun Detail(text: String) = Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted)
 
 @Composable
-private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?, refresh: Int): ThreadDetails? {
+private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?, refresh: Int, reload: Boolean): ThreadDetails? {
   val details by produceState<ThreadDetails?>(null, refresh) {
     if (tools == null) return@produceState
     var first = true
     tools.detailsRevisions(ref.threadId).collectLatest {
       if (!first) delay(120L)
+      val reply = tools.details(ref.threadId, refresh = first && reload) as? ToolResult.Ok
       first = false
-      val reply = tools.details(ref.threadId) as? ToolResult.Ok
       value = reply?.value?.takeIf { it.activeProviderThreadId == provider }
     }
   }

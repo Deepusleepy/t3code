@@ -99,6 +99,7 @@ abstract class PhoneAcceptance(private val width: Int) {
     main.autoAdvance = false
     try {
       delay.setLong(clock, 8_000_000)
+      if (clock.field("scheduledFrameDispatch").getBoolean(clock)) main.advanceTimeByFrame()
       val origin = main.currentTime
       var delivered = -1L
       val probe = CoroutineScope(Dispatchers.Unconfined).launch {
@@ -123,7 +124,7 @@ abstract class PhoneAcceptance(private val width: Int) {
     compose.setContent {
       FastThemeProvider(dark = true) {
         Box(Modifier.fillMaxSize().background(Color.Black).padding(top = 80.dp)) {
-          FloatingDock(TabLayout.Default, RootTab.Chats, true, 0, true, {}, {}, {}, {})
+          FloatingDock(TabLayout.Default, RootTab.Chats, true, 0, {}, {}, {}, {})
         }
       }
     }
@@ -161,7 +162,7 @@ abstract class PhoneAcceptance(private val width: Int) {
       "Dock ${bar}dp, side buttons ${sides.map { it.height / density }}dp, target ${target}dp")
   }
 
-  @Test fun newThreadDoesNotJumpAtDragSlop() {
+  @Test fun newThreadStaysStillAcrossDragSlop() {
     dock()
     val add = button("New thread")
     val initial = bounds("New thread").center.y
@@ -174,7 +175,7 @@ abstract class PhoneAcceptance(private val width: Int) {
     } finally {
       add.performTouchInput { cancel() }
     }
-    assertTrue(positions.zipWithNext().all { (a, b) -> abs(a - b) <= 2 }, "New thread lift for 1dp steps: $positions")
+    assertTrue(positions.all { it == 0f }, "New thread moved during drag: $positions")
   }
 
   private fun usage() {
@@ -435,7 +436,7 @@ abstract class PhoneAcceptance(private val width: Int) {
       }
     }
     rig.waitFor(names.last())
-    rig.waitFor { rig.shows("Thinking Level") && rig.shows("Fast mode") }
+    rig.waitFor { rig.shows("Thinking Level") && rig.shows("Permissions") }
     for (name in names) compose.onNodeWithText(name).assertIsDisplayed()
     compose.onNodeWithContentDescription("Favorites").assertIsSelected()
     compose.onNodeWithText("Other 3").assertDoesNotExist()
@@ -446,7 +447,7 @@ abstract class PhoneAcceptance(private val width: Int) {
     val panel = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, PickerWords.MODEL))
       .fetchSemanticsNode().boundsInWindow
     val last = compose.onNodeWithText(names.last()).fetchSemanticsNode().boundsInWindow
-    val options = nodes(hasText("Thinking Level") or hasText("Permissions") or hasText("Fast mode")).filterNot { it.boundsInWindow.isEmpty }
+    val options = nodes(hasText("Thinking Level") or hasText("Permissions") or hasContentDescription(PickerWords.OPTIONS)).filterNot { it.boundsInWindow.isEmpty }
     val start = options.minOf { it.boundsInWindow.top }
     val end = options.maxOf { it.boundsInWindow.bottom }
     val gap = maxOf(start - last.bottom, panel.bottom - end) / density
@@ -455,6 +456,7 @@ abstract class PhoneAcceptance(private val width: Int) {
 
   @Test fun pickerLabelsAreFullyVisibleWithoutScrolling() {
     picker()
+    button(PickerWords.OPTIONS).performClick()
     val labels = listOf("Thinking Level", "High", "Permissions", "Full access", "Fast mode")
     val clipped = labels.mapNotNull { label ->
       val node = nodes(hasText(label), true).singleOrNull() ?: return@mapNotNull "$label missing"
@@ -470,7 +472,14 @@ abstract class PhoneAcceptance(private val width: Int) {
 
   @Test fun pickerOptionsAreInline() {
     picker()
-    assertTrue(!rig.shows("Options") && rig.shows("Permissions") && rig.shows("Fast mode"),
-      "Model options require a separate Options page")
+    val panel = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, PickerWords.MODEL))
+    val before = panel.fetchSemanticsNode().id
+    compose.onNodeWithText("Permissions").assertIsDisplayed()
+    compose.onNodeWithText("Fast mode").assertDoesNotExist()
+    button(PickerWords.OPTIONS).performClick()
+    compose.onNodeWithText("Fast mode").assertIsDisplayed()
+    assertTrue(panel.fetchSemanticsNode().id == before)
+    compose.onNodeWithText("Models").performClick()
+    compose.onNodeWithContentDescription("Favorites").assertIsSelected()
   }
 }

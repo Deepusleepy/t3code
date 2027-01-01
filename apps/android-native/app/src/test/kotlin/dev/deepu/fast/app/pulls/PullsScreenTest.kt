@@ -370,25 +370,24 @@ class PullsScreenTest {
     assertEquals("""{"garden":"next"}""", rig.host.requestsFor(list).last().payload["cursors"].toString())
     rig.host.onCall(list) { success("{}") }
     refresh()
-    rig.waitFor("Laptop · Couldn’t read the response")
+    rig.waitFor("2 sources unavailable")
+    compose.onNodeWithContentDescription("Retry unavailable sources").assertExists()
     compose.onAllNodesWithText("Out of date").onFirst().assertExists()
     compose.onNodeWithText("Older change").assertExists()
     rig.host.onCall(list) { page("") }
     refresh()
-    rig.waitFor("No pull requests")
+    rig.waitFor("No matches in available sources")
     compose.onNodeWithText("Older change").assertDoesNotExist()
   }
 
   @Test fun unavailableProviderDoesNotClaimTheRepositoryIsEmpty() {
     rig.host.onCall(list) { page("", providers = """[{"host":"forge.example","configured":false}]""") }
     show()
-    rig.waitFor { rig.shows("No pull requests") || rig.shows("Laptop · forge.example unavailable") }
+    rig.waitFor("Pull requests unavailable")
     compose.onNodeWithText("No pull requests").assertDoesNotExist()
-    compose.onNodeWithText("Laptop · forge.example unavailable").assertExists()
-    rig.host.onCall(list) { page(entry) }
-    click("Retry")
-    rig.waitFor("Improve search results")
     compose.onNodeWithText("Retry").assertDoesNotExist()
+    click("Source details")
+    rig.waitFor("Laptop · forge.example")
   }
 
   @Test fun unavailableProviderLeavesOtherRepositoriesAndPaginationUsable() {
@@ -399,7 +398,8 @@ class PullsScreenTest {
     }
     show()
     rig.waitFor("Load more")
-    compose.onNodeWithText("Laptop · forge.example unavailable").assertExists()
+    compose.onNodeWithText("2 sources unavailable").assertExists()
+    compose.onNodeWithText("Retry").assertDoesNotExist()
     compose.onNodeWithText("#12").assertExists()
     click("Load more")
     rig.waitFor("#14")
@@ -423,7 +423,7 @@ class PullsScreenTest {
     compose.onNodeWithText("Search mirror").assertDoesNotExist()
     compose.onNodeWithContentDescription("Search pull requests").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("mirror")
-    compose.onNodeWithText("No matches").assertExists()
+    compose.onNodeWithText("No matches in available sources").assertExists()
     click("Filters")
     compose.onNodeWithContentDescription("Clear repository filter").performClick()
     compose.onNodeWithText("Apply filters").performScrollTo().performClick()
@@ -474,7 +474,7 @@ class PullsScreenTest {
     rig.waitFor("Improve search results")
     rig.host.onCall(list) { page("") }
     filter("Needs review")
-    rig.waitFor("No pull requests")
+    rig.waitFor("No matches in available sources")
     compose.onNodeWithText("Improve search results").assertDoesNotExist()
   }
 

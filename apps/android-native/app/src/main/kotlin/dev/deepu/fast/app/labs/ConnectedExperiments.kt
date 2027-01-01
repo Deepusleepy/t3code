@@ -1,10 +1,9 @@
 package dev.deepu.fast.app.labs
 
 import androidx.compose.runtime.*
-import dev.deepu.fast.app.admin.adminRows
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.core.admin.AdminConnection
-import dev.deepu.fast.core.admin.AdminPage
-import dev.deepu.fast.core.admin.adminStore
+import dev.deepu.fast.core.admin.adminHosts
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,14 +39,23 @@ private suspend fun AdminConnection.read() = withContext(Dispatchers.Default) {
 
 @Composable
 internal fun connectedExperiments(core: T3Core, hosts: List<LabsHost>): List<LabsHost> {
-  val scope = rememberCoroutineScope()
-  val rows = adminRows(remember(core) { core.adminStore(scope) }, AdminPage.Providers)
+  val facts by core.facts.collectAsStateWithLifecycle()
+  val rows by remember(core) { core.adminHosts() }.collectAsStateWithLifecycle(emptyList())
   return hosts.map { host ->
     val machine = host.machine
-    val admin = rows.firstOrNull { it.host.owner == machine.owner }?.host
+    val admin = rows.firstOrNull { it.owner == machine.owner }
     val connection = admin?.connection
-    if (!machine.online || host.settings.isNotEmpty() || connection == null || !admin.canRead) host
-    else key(machine.owner, connection, machine.settingsWrite, admin.canWriteSettings) {
+    val config = facts[machine.owner.env]
+    val cached = remember(config) {
+      buildMap {
+        config?.threadGroupsEnabled?.let { put(HostExperiment.ThreadGroups, it) }
+        config?.deleteOldToolCalls?.let { put(HostExperiment.DeleteOldToolCalls, it) }
+        config?.backgroundCompactionEnabled?.let { put(HostExperiment.BackgroundCompaction, it) }
+      }
+    }
+    if (!machine.online || host.settings.isNotEmpty() || admin?.canRead == false) host
+    else if (connection == null) host.copy(settings = cached.mapValues { HostSetting(it.value, null) })
+    else key(machine.owner, connection, machine.settingsWrite, admin.canWriteSettings, cached) {
       val session = rememberCoroutineScope()
       var values by remember { mutableStateOf<Map<HostExperiment, Boolean>?>(null) }
       var busy by remember { mutableStateOf(false) }
@@ -73,17 +81,19 @@ internal fun connectedExperiments(core: T3Core, hosts: List<LabsHost>): List<Lab
           busy = false
         }
       }
-      LaunchedEffect(Unit) { refresh() }
+      LaunchedEffect(config?.live) {
+        if (config?.live == true && cached.isNotEmpty()) values = cached else refresh()
+      }
       val notice = when {
         failed -> "Settings couldn’t be confirmed. Tap to reload."
-        values == null -> "Loading settings…"
+        values == null -> null
         values.isNullOrEmpty() -> "No supported experimental features."
         !writable -> "Read-only access"
         else -> null
       }
       host.copy(
-        settings = values.orEmpty().mapValues { (feature, checked) ->
-          HostSetting(checked, if (!writable || busy || failed) null else { enabled ->
+        settings = (values ?: cached).mapValues { (feature, checked) ->
+          HostSetting(checked, if (!writable || values == null || busy || failed) null else { enabled ->
             session.launch { refresh(feature, enabled) }
           })
         },

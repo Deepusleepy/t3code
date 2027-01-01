@@ -55,7 +55,7 @@ internal enum class Setting(val title: String, val icon: Glyph, val keywords: St
   Worktrees("Worktrees", Glyph("M6 3v18 M6 15c0 -6 12 0 12 -10 M16 3h4v4h-4z"), "workspace checkout"),
   Diffs("Diffs", Glyphs.Changes, "code font text size"),
   Maintenance("Maintenance", Glyphs.Refresh, "reset local data"),
-  Labs("Labs", Glyph("M8 3h8 M10 3v6l-6 9q-1 3 2 3h12q3 0 2-3l-6-9V3 M8 14h8"), "Terce inbox quick compose"),
+  Labs("Labs", Glyph("M8 3h8 M10 3v6l-6 9q-1 3 2 3h12q3 0 2-3l-6-9V3 M8 14h8"), "Terce inbox"),
   About("About", Glyphs.HelpCircle, "version licenses help copy diagnostics report a bug crash"),
   Archive("Archive", Glyphs.Archive, "restore archived threads"),
   Pulls("Pull requests", Glyphs.PullRequest, "pulls"),

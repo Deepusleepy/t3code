@@ -169,7 +169,7 @@ internal object LocalDiagnostics {
     val awaitingFrame = !app.firstFrame.isCompleted
     app.firstFrame.invokeOnCompletion {
       if (awaitingFrame) firstFrameMs = elapsed()
-      CoroutineScope(Dispatchers.IO).launch {
+      CoroutineScope(Dispatchers.IO + dev.deepu.fast.app.reportFailure).launch {
         val saved = crash.pending() ?: return@launch
         val appearance = DevicePreferences.get(app).appearance.state.value
         val report = saved.copy(trace = DiagnosticExport.summary(app, app.core) + saved.trace)
@@ -186,6 +186,18 @@ internal object LocalDiagnostics {
   internal fun prompt(
     activity: ComponentActivity, crash: CrashFile, report: CrashReport, appearance: AppearanceState,
     onDeleted: () -> Unit = {},
+  ) {
+    if (activity.isFinishing || activity.isDestroyed) return
+    try {
+      attach(activity, crash, report, appearance, onDeleted)
+    } catch (failure: Exception) {
+      android.util.Log.w("Diagnostics", "Cannot show saved report", failure)
+    }
+  }
+
+  private fun attach(
+    activity: ComponentActivity, crash: CrashFile, report: CrashReport, appearance: AppearanceState,
+    onDeleted: () -> Unit,
   ) {
     val view = ComposeView(activity)
     var closing = false
@@ -215,6 +227,11 @@ internal object LocalDiagnostics {
         }
       }
     }
-    activity.addContentView(view, ViewGroup.LayoutParams(0, 0))
+    try {
+      activity.addContentView(view, ViewGroup.LayoutParams(0, 0))
+    } catch (failure: Exception) {
+      (view.parent as? ViewGroup)?.removeView(view)
+      throw failure
+    }
   }
 }

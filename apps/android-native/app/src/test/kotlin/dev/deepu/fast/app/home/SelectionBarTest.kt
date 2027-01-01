@@ -183,7 +183,8 @@ class SelectionBarTest {
   @Test fun retryKeepsTheOriginalWireCommandAndDoesNotRepeatSuccesses() = runBlocking {
     val ref = rig.pair()
     val actions = BulkThreadActions(rig.core)
-    rig.host.denied = setOf("thread.pin")
+    rig.waitForCore { rig.core.shell(ref.environmentId)?.value?.confirmedSession != null }
+    rig.host.denied = setOf(CommandLedger.DISPATCH)
     val failed = actions.run(setOf(ref), ThreadCommand.Pin)
     assertEquals(setOf(ref), failed.failed.keys)
     val id = rig.core.actions.value.actions.single().id
@@ -191,6 +192,8 @@ class SelectionBarTest {
     assertEquals(setOf(ref), actions.retryFailed(failed).succeeded)
     val requests = rig.host.requestsFor(CommandLedger.DISPATCH)
     assertEquals(2, requests.size)
+    assertTrue(requests.all { it.payload["type"] == kotlinx.serialization.json.JsonPrimitive("thread.pin") })
+    assertNotNull(requests.first().payload["commandId"])
     assertEquals(requests.first().payload["commandId"], requests.last().payload["commandId"])
     assertNull(rig.core.actions.value.of(id))
   }

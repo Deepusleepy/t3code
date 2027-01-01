@@ -17,7 +17,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.core.os.BundleCompat
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.core.view.WindowCompat
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.app.nav.DeepLinkParser
@@ -58,7 +65,13 @@ data class LaunchRequest(
     /** Shared text past this many characters is cut at intake, so one share never outgrows a draft or a message. */
     const val SHARE_LIMIT = 50_000
 
-    fun from(intent: Intent?, seq: Long): LaunchRequest {
+    fun from(intent: Intent?, seq: Long): LaunchRequest = try {
+      parse(intent, seq)
+    } catch (_: Exception) {
+      LaunchRequest(seq)
+    }
+
+    private fun parse(intent: Intent?, seq: Long): LaunchRequest {
       val base =
         if (BuildConfig.LAUNCH_AUTOMATION) {
           LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
@@ -151,9 +164,21 @@ class MainActivity : ComponentActivity() {
       take(LaunchRequest.from(intent, 1))
     } else {
       launches.value = LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
-      BundleCompat.getParcelableArrayList(savedInstanceState, STATE_SHARES, Bundle::class.java)?.forEach { Share.from(it)?.let(app.shares::offer) }
+      savedInstanceState.getString(STATE_SHARES)?.let { id ->
+        lifecycleScope.launch {
+          val pending = withContext(shareIo) { restoreShares(id) }
+          pending.forEach(app.shares::offer)
+        }
+      }
     }
     setContent {
+      if (savedInstanceState == null && BuildConfig.DEFAULT_CLIENT == "real") {
+        LaunchedEffect(app.connect.resumedChallenge) {
+          if (app.connect.resumedChallenge && launches.value == LaunchRequest(1)) {
+            launches.value = LaunchRequest(2, link = DeepLink.Connect)
+          }
+        }
+      }
       app.ProvidePictures {
         FastAppRoot(
           app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow,
@@ -205,8 +230,41 @@ class MainActivity : ComponentActivity() {
     super.onSaveInstanceState(outState)
     outState.putLong(STATE_LAUNCH_SEQ, launches.value.seq)
     outState.putString(STATE_WINDOW, shareWindow.id)
-    val unstored = (application as FastApp).shares.unstored
-    if (unstored.isNotEmpty()) outState.putParcelableArrayList(STATE_SHARES, unstored.mapTo(ArrayList(), Share::toBundle))
+    val unstored = (application as FastApp).shares.unstored.filter { it.window == shareWindow.id }
+    if (unstored.isNotEmpty()) {
+      val id = shareWindow.id
+      outState.putString(STATE_SHARES, id)
+      val app = applicationContext
+      lifecycleScope.launch(shareIo + kotlinx.coroutines.NonCancellable + reportFailure) {
+        val records = JSONArray()
+        for (share in unstored) records.put(JSONObject().apply {
+          put("id", share.id)
+          put("text", share.text)
+          put("images", JSONArray(share.images.map(Uri::toString)))
+          put("into", share.into)
+          put("seq", share.seq)
+        })
+        File(app.cacheDir, "shares-$id").writeText(records.toString())
+      }
+    }
+  }
+
+  private fun restoreShares(id: String): List<Share> = runCatching {
+    require(UUID.fromString(id).toString() == id && id == shareWindow.id)
+    val file = File(cacheDir, "shares-$id")
+    val records = JSONArray(file.readText())
+    val restored = List(records.length()) { index ->
+      val row = records.getJSONObject(index)
+      val images = row.getJSONArray("images")
+      Share(row.getString("id"), row.getString("text"), List(images.length()) { Uri.parse(images.getString(it)) },
+        id, row.optString("into").ifEmpty { null }, row.getLong("seq"))
+    }
+    file.delete()
+    restored
+  }.getOrDefault(emptyList())
+
+  private companion object {
+    val shareIo = Dispatchers.IO.limitedParallelism(1)
   }
 
   override fun onNewIntent(intent: Intent) {

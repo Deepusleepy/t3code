@@ -7,21 +7,14 @@ import androidx.compose.ui.autofill.createFromText
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
 import dev.deepu.fast.app.ui.TerceBrand
-import android.view.Window
-import android.view.WindowManager.LayoutParams.FLAG_SECURE
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
-import dev.deepu.fast.app.BuildConfig
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import java.util.WeakHashMap
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,7 +32,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -65,7 +57,6 @@ import dev.deepu.fast.core.runtime.droppedByPairingAt
 
 @Composable
 fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesOf: (EnvironmentId) -> HostModel?, onBack: (() -> Unit)?, onConnect: (() -> Unit)? = null) {
-  HiddenFromRecents()
   val context = LocalContext.current
   val scans = remember(context) { canScan(context) }
   if (pairings.scanning) {
@@ -262,28 +253,6 @@ private fun Command(command: String) {
 }
 
 internal val LocalAllowPreviewCapture = staticCompositionLocalOf { false }
-
-private class SecureWindow(val inherited: Boolean, var owners: Int = 0)
-private val secured = WeakHashMap<Window, SecureWindow>()
-
-@Composable
-internal fun HiddenFromRecents() {
-  if (BuildConfig.DEBUG && LocalAllowPreviewCapture.current) return
-  val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: LocalActivity.current?.window ?: return
-  DisposableEffect(window) {
-    val protection = secured.getOrPut(window) { SecureWindow(window.attributes.flags and FLAG_SECURE != 0) }
-    protection.owners++
-    window.addFlags(FLAG_SECURE)
-    onDispose {
-      protection.owners--
-      if (protection.owners == 0) window.decorView.post {
-        if (protection.owners == 0 && secured.remove(window) === protection && !protection.inherited) {
-          window.clearFlags(FLAG_SECURE)
-        }
-      }
-    }
-  }
-}
 
 @Composable
 private fun Labelled(label: String, field: @Composable () -> Unit) {

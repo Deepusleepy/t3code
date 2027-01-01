@@ -44,12 +44,13 @@ data class PullRequestEntry(
   val rebaseRequired: Boolean? = null,
   val labels: List<PullRequestLabel> = emptyList(),
   val visibility: String? = null,
+  val statsLoaded: Boolean = additions != 0 || deletions != 0,
 ) {
   val key = ref.key.canonical
   val open get() = state == PullRequestState.Open || state == PullRequestState.Draft
 }
 
-data class PullRequestProvider(val host: String, val configured: Boolean, val projectIds: Set<ProjectId>)
+data class PullRequestProvider(val host: String, val configured: Boolean, val projectIds: Set<ProjectId>, val detail: String? = null)
 data class PullRequestError(val projectId: ProjectId, val message: String, val reason: String?) {
   internal val mayRetain get() = reason != "forbidden" && reason != "unauthenticated" && reason != "not-found"
 }

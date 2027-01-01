@@ -16,11 +16,12 @@ class ThreadListModel internal constructor(
   internal val allAttention: List<ThreadListRow> = emptyList(),
   internal val departures: Map<EnvironmentId, Set<String>> = emptyMap(),
   internal val underParent: Map<ThreadRef, EnvironmentId> = emptyMap(),
+  internal val delegates: Set<ThreadRef> = underParent.keys,
 ) {
-  private val sections = if (underParent.isEmpty()) allSections else allSections.map { rows -> rows.filterNot { it.ref in underParent } }
+  private val sections = if (delegates.isEmpty()) allSections else allSections.map { rows -> rows.filterNot { it.ref in delegates } }
   val attention = if (underParent.isEmpty()) allAttention else allAttention.filterNot { it.ref in underParent }
-  val shelf = if (underParent.isEmpty()) allShelf else allShelf.visible(
-    ThreadVisibility(hiddenCopies = underParent.keys), sections[ThreadListSection.Settled.ordinal].size,
+  val shelf = if (delegates.isEmpty()) allShelf else allShelf.visible(
+    ThreadVisibility(hiddenCopies = delegates), sections[ThreadListSection.Settled.ordinal].size,
   )
   val waiting = attention.takeWhile { it.attention is Attention.Waiting }
   val badge = waiting.count { (it.attention as Attention.Waiting).signals.first().blocking }
@@ -43,10 +44,10 @@ class ThreadListModel internal constructor(
     if (visibility.unrestricted) return this
     val hidden = underParent.filterValues { visibility.includes(it) }.keys
     val visible = if (hidden.isEmpty()) visibility else visibility.copy(hiddenCopies = visibility.hiddenCopies + hidden)
-    val kept = allSections.map { rows -> rows.filter { visible.includes(it.ref) } }
+    val kept = sections.map { rows -> rows.filter { visible.includes(it.ref) } }
     val settled = kept[ThreadListSection.Settled.ordinal]
     return ThreadListModel(
-      Revisions.next(), kept, allShelf.visible(visible, settled.size),
+      Revisions.next(), kept, shelf.visible(visible, settled.size),
       allAttention.filter { visible.includes(it.ref) }, departures,
     )
   }

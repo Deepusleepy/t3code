@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.review.ChangeCounts
-import dev.deepu.fast.app.review.ageLabel
+import dev.deepu.fast.app.review.pullAge
 import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.pulls.*
@@ -49,7 +49,7 @@ internal fun PullSummary(entry: PullRequestEntry, files: Int, manage: (() -> Uni
       Spacer(Modifier.weight(1f))
       Row(Modifier.clip(CircleShape).fastClickable(Press.Row, onClick = openFiles).heightIn(min = 36.dp),
         Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-        ChangeCounts(entry.additions, entry.deletions)
+        if (entry.statsLoaded) ChangeCounts(entry.additions, entry.deletions)
         Txt(if (files == 1) "1 file" else "$files files", Fast.type.label, colors.foregroundMuted)
         Icon(Glyphs.ChevronRight, colors.iconMuted, 14.dp)
       }
@@ -60,7 +60,7 @@ internal fun PullSummary(entry: PullRequestEntry, files: Int, manage: (() -> Uni
       val author = entry.author?.login
       if (author != null) ProjectChip(author)
       Txt(author.orEmpty(), Fast.type.labelMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
-      if (entry.updatedAt.isPresent) Txt("Updated ${ageLabel(entry.updatedAt.epochMs)} ago", Fast.type.label, colors.foregroundMuted)
+      if (entry.updatedAt.isPresent) Txt(pullAge(entry.updatedAt.epochMs, expanded = true), Fast.type.label, colors.foregroundMuted)
     }
     Txt("${entry.baseBranch}   ←   ${entry.headBranch}", Fast.type.label, colors.foregroundMuted, maxLines = 2)
   }

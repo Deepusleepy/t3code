@@ -94,7 +94,7 @@ fun ScanPane(onText: (String) -> String?, onType: () -> Unit, onClose: () -> Uni
         EmptyState("The camera is off for this app", "Allow it to scan the code, or type the address and code instead.", Modifier.verticalScroll(rememberScrollState())) {
           Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
             if (onlySettingsCanAllow) {
-              PillButton("Open Android settings", ButtonTone.Primary, onClick = { activity?.let(::openAppSettings) })
+              PillButton("Open Android settings", ButtonTone.Primary, onClick = { if (activity == null || !openAppSettings(activity)) onType() })
             } else {
               PillButton("Allow camera", ButtonTone.Primary, onClick = { permission.launch(Manifest.permission.CAMERA) })
             }
@@ -108,8 +108,14 @@ fun ScanPane(onText: (String) -> String?, onType: () -> Unit, onClose: () -> Uni
 
 private fun cameraAllowed(context: Context) = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-private fun openAppSettings(activity: Activity) =
+private fun openAppSettings(activity: Activity) = try {
   activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
+  true
+} catch (_: android.content.ActivityNotFoundException) {
+  false
+} catch (_: SecurityException) {
+  false
+}
 
 @Composable
 private fun Scanner(onText: (String) -> String?, onType: () -> Unit) {

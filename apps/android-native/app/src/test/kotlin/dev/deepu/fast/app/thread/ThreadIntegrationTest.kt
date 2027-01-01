@@ -39,6 +39,7 @@ import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.cancel
@@ -254,9 +255,13 @@ class ThreadIntegrationTest {
     core.startInFront()
     core.pairNow(rig.world)
     core.pairNow(away)
+    rig.waitForCore {
+      val hosts = core.environments.value
+      hosts.size == 2 && hosts.all { it.link == LinkStatus.Online && core.shell(it.id)?.value?.confirmedSession != null }
+    }
     val restore = show(core)
     button("Search chats")
-    compose.onNode(hasSetTextAction()).performTextInput("Fix scroll")
+    compose.onNode(hasSetTextAction()).assertIsFocused().performTextInput("Fix scroll")
     val remoteHit = hasText(title) and hasText("Away laptop", substring = true)
     waitFor(remoteHit)
     compose.onAllNodesWithText(title).assertCountEquals(2)
@@ -400,7 +405,8 @@ class ThreadIntegrationTest {
     compose.onNodeWithText("Review the patch").assertDoesNotExist()
     field.performTextInput("/clear")
     tap(hasText("/clear") and !hasSetTextAction())
-    waitFor(hasContentDescription("Open the whole page"))
+    waitFor(hasContentDescription("Choose project"))
+    compose.onNode(hasContentDescription("Open the whole page")).assertDoesNotExist()
   }
 
   @Test

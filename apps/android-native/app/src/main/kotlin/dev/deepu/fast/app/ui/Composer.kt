@@ -43,7 +43,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import dev.deepu.fast.app.picker.composerAnchor
 import dev.deepu.fast.app.design.FastGeometry
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.DisposableEffect
+import dev.deepu.fast.app.picker.LocalPickerLayer
+import dev.deepu.fast.app.images.ImageThumb
+import dev.deepu.fast.app.images.QueuedThumb
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -74,6 +77,8 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.access.speechService
 import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.isDocument
+import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.outbox.CommandWire
@@ -158,6 +163,8 @@ fun Composer(
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth().composerAnchor()) {
       val field = composerField(text, rewrite?.text)
+      val attachmentCount = rewrite?.images?.size ?: (images.images.size + images.preparing)
+      val folded = attachmentCount > 0 && LocalPickerLayer.current?.foldAttachments == true
       val dictate = if (takesMessages && liveModel != null) compactDictation(liveModel, field) else null
       val switching = liveModel?.switching?.collectAsStateWithLifecycle(liveModel.blocked)?.value == true
       val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
@@ -173,7 +180,7 @@ fun Composer(
         else if (rewrite.unavailable != null) Txt(rewrite.unavailable, type.labelMedium, colors.warningForeground, notePadding, maxLines = 3)
         else if (rewrite.taken) Txt("This message no longer waits. Your words are kept here.", type.labelMedium, colors.warningForeground, notePadding, maxLines = 3)
         else Txt("Editing a queued message", type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 1)
-        if (rewrite.messageId != null) QueuedImageTray(rewrite.messageId, rewrite.images, rewrite.onDropImage, Modifier.padding(bottom = theme.space.unit * 2))
+        if (!folded && rewrite.messageId != null) QueuedImageTray(rewrite.messageId, rewrite.images, rewrite.onDropImage, Modifier.padding(bottom = theme.space.unit * 2))
       } else {
         if (composer.releasesHeld > 0 && (offer == SendOffer.Send || offer == SendOffer.Queue)) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
         imagesNote?.let { Txt(it.text, type.labelMedium, if (it.isProblem) colors.dangerForeground else colors.foregroundMuted, notePadding, maxLines = 2) }
@@ -198,7 +205,7 @@ fun Composer(
           }
         }
         if (images.stored == StoredRead.Failed) UnreadImages(onRetryImages, notePadding)
-        ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
+        if (!folded) ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       }
       val tooLong by remember(field) { derivedStateOf { field.text.length > CommandWire.MAX_TEXT_CHARS } }
       if (tooLong) Txt(Words.MESSAGE_TOO_LONG, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
@@ -222,7 +229,7 @@ fun Composer(
       }
       val placeholder = if (!colors.isDark && LocalGlass.current.tier.capturesBackdrop) colors.glassMuted else colors.placeholder
       val resting = !focused && empty && !hasImages && rewrite == null && !switching && liveModel != null && !liveModel.open
-      ComposerRow(field, if (rewrite == null) hasImages else rewrite.images.isNotEmpty(),
+      ComposerRow(field, !folded && attachmentCount > 0,
         separateActions = hasText && (offer == SendOffer.Redirect || offer == SendOffer.Answer),
         modifier = Modifier
           .fillMaxWidth()
@@ -230,7 +237,20 @@ fun Composer(
           .heightIn(min = FastGeometry.composerHeight).glassSurface(GlassStyle.Composer, ComposerRadius).clip(ComposerShape)
           .padding(vertical = 2.dp),
         content = { expanded, measured ->
-          if (rewrite != null) {
+          if (folded) {
+            Box(Modifier.size(size.touch).semantics { contentDescription = "$attachmentCount attachments" },
+              contentAlignment = Alignment.Center) {
+              val chip = rewrite?.images?.firstOrNull { it.isImage && (!ImageRules.isLocal(it.id) || it.mimeType in ImageRules.MIME_TYPES) }
+              val image = images.images.firstOrNull { !it.isDocument }
+              when {
+                chip != null && rewrite.messageId != null -> QueuedThumb(rewrite.messageId, chip, 32.dp)
+                rewrite == null && image != null -> ImageThumb("local/${image.id}", 32.dp, image.name, {}) { image.thumbPath }
+                else -> Icon(Glyphs.Folder, colors.icon, 22.dp)
+              }
+              Txt(attachmentCount.toString(), type.caption, colors.screen, Modifier.align(Alignment.BottomEnd)
+                .background(colors.foreground, CircleShape).padding(horizontal = 5.dp, vertical = 1.dp))
+            }
+          } else if (rewrite != null) {
             IconButton(Glyphs.Close, if (rewrite.taken) "Discard" else "Stop editing", onClick = rewrite.onClose, enabled = !rewrite.saving, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.touch))
           } else {
             IconButton(Glyphs.Plus, "Attach", onClick = { onAttach?.invoke() }, enabled = onAttach != null, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.touch))
@@ -316,7 +336,7 @@ internal fun ComposerRow(
   content: @Composable (Boolean, (() -> androidx.compose.ui.text.TextLayoutResult?) -> Unit) -> Unit,
 ) {
   var wrapped by remember(field) { mutableStateOf(false) }
-  var compactWidth by remember { mutableIntStateOf(0) }
+  val compactWidth = remember(field) { IntArray(1) }
   val tolerance = with(LocalDensity.current) { 8.dp.toPx() }
   val long by remember(field) { derivedStateOf { '\n' in field.text } }
   val expand = hasAttachments || long || wrapped || separateActions
@@ -324,7 +344,7 @@ internal fun ComposerRow(
     content(expand) { result ->
       val layout = result() ?: return@content
       wrapped = field.text.isNotEmpty() && (layout.lineCount > 1 ||
-        compactWidth > 0 && layout.multiParagraph.intrinsics.maxIntrinsicWidth > compactWidth - (if (wrapped) tolerance else 0f))
+        compactWidth[0] > 0 && layout.multiParagraph.intrinsics.maxIntrinsicWidth > compactWidth[0] - (if (wrapped) tolerance else 0f))
     }
   }) { (leading, input, controls, trailing), constraints ->
     val width = constraints.maxWidth
@@ -333,7 +353,7 @@ internal fun ComposerRow(
     val right = trailing.measure(loose)
     val middle = (width - left.width - right.width).coerceAtLeast(0)
     val chips = controls.measure(loose.copy(maxWidth = if (expand) middle else (middle - 48.dp.roundToPx()).coerceAtLeast(0)))
-    if (!expand) compactWidth = middle - chips.width
+    if (!expand) compactWidth[0] = middle - chips.width
     val actions = maxOf(left.height, right.height, chips.height)
     val inset = if (expand) 14.dp.roundToPx() else 0
     val line = if (expand) (width - 2 * inset).coerceAtLeast(0) else middle - chips.width
@@ -453,7 +473,7 @@ internal val Microphone = Glyph("M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1 -6 0z M5 11v1a7 
 @Composable
 private fun compactDictation(control: LiveModelControl, field: TextFieldState): (() -> Unit)? {
   val app = LocalContext.current.applicationContext as? FastApp ?: return null
-  val prefs by produceState<SpeechPrefs?>(null, app) {
+  val prefs by produceState<SpeechPrefs?>(if (app.firstFrame.isCompleted) app.speech else null, app) {
     app.firstFrame.await()
     value = app.speech
   }
@@ -470,11 +490,15 @@ private fun compactDictation(control: LiveModelControl, field: TextFieldState): 
       config?.abilities?.voiceTranscription == true, status = Availability.Ready)
   }
   val controller = rememberDictationController(ref, field, input)
+  DisposableEffect(control, controller) {
+    control.finishDictation = controller::stop
+    onDispose { control.finishDictation = null }
+  }
   val state by controller.state.collectAsStateWithLifecycle()
   LifecycleStartEffect(controller, host) { onStopOrDispose { controller.cancel() } }
   if (state != DictationState.Idle || host.availability != Availability.Ready) {
     DictationBar(ref, settings, listOf(host), controller)
     return null
   }
-  return { controller.start(ref, settings, listOf(host)) }
+  return { if (!control.open) controller.start(ref, settings, listOf(host)) }
 }

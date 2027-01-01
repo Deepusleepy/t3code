@@ -43,6 +43,26 @@ class HostToolsTest {
   }
 
   @Test
+  fun aConfirmedSessionWarmsResourcesAndOpenPullsBeforeTheFirstVisit() = runTest {
+    val rig = paired()
+    val env = rig.ref(1).environmentId
+    rig.host.onCall("pullRequests.list") { Reply.Success(Json.parseToJsonElement(listJson)) }
+    rig.core.warmHostSnapshots()
+    rig.core.warmHostSnapshots()
+    rig.pass(500)
+    val tools = rig.core.tools(env)
+    assertEquals(0.375, assertNotNull(tools.cachedResources()).cpuUtilization)
+    assertEquals(1, rig.host.requestsFor("server.getHostResources").size)
+    val store = rig.core.pullRequests(backgroundScope)
+    assertEquals(7, store.state.value.rows().single().entry.ref.key.number)
+    assertEquals(1, rig.host.requestsFor("pullRequests.list").size)
+    assertTrue(rig.host.requestsFor("server.getUsageSummary").isEmpty())
+    store.close()
+    tools.close()
+    rig.assertQuiet()
+  }
+
+  @Test
   fun limitsArriveBeforeFailedHistoryAndSnapshotsReopenOffline() = runTest {
     val rig = paired()
     val env = rig.ref(1).environmentId
@@ -57,11 +77,14 @@ class HostToolsTest {
     monitor.setVisible(true)
     rig.pass()
     val loading = monitor.hosts.value.single()
-    assertTrue(loading.refreshing)
+    assertFalse(loading.refreshing)
     assertTrue(loading.snapshot!!.accounts.isNotEmpty())
+    assertTrue(rig.host.requestsFor(history).isEmpty())
+    monitor.setHistoryVisible(true)
     rig.pass(600)
     val limits = assertNotNull(monitor.hosts.value.single().snapshot)
     assertTrue(limits.historyFailed)
+    assertEquals(dev.deepu.fast.core.usage.UsageStatus.Online, monitor.hosts.value.single().status)
     assertEquals(loading.snapshot.accounts, limits.accounts)
     rig.host.onCall("pullRequests.list") { Reply.Success(Json.parseToJsonElement(listJson)) }
     val pulls = rig.core.pullRequests(backgroundScope)
@@ -77,7 +100,7 @@ class HostToolsTest {
     saved.setVisible(true)
     val offline = reopened.pullRequests(backgroundScope)
     rig.pass()
-    assertEquals(limits, saved.hosts.value.single().snapshot)
+    assertEquals(limits.copy(historyFailed = false), saved.hosts.value.single().snapshot)
     assertTrue(offline.state.value.rows().single().stale)
     assertEquals(1, rig.host.requestsFor("pullRequests.list").size)
     offline.close()
@@ -320,7 +343,9 @@ class HostToolsTest {
     val workspace = assertNotNull(tools.workspace(ref.threadId))
     val shell = assertNotNull(rig.core.shell(ref.environmentId))
     val before = shell.value
-    assertNull(tools.details(ref.threadId).value().context)
+    val details = tools.details(ref.threadId).value()
+    assertNull(details.context)
+    assertSame(details, tools.details(ref.threadId).value())
     assertTrue(tools.checkpoints(workspace).value().checkpoints.isEmpty())
     assertEquals(0, tools.turnDiff(workspace, 1).value().fromTurnCount)
     assertEquals(2, tools.turnDiff(workspace, 3).value().fromTurnCount)
@@ -335,17 +360,22 @@ class HostToolsTest {
     assertTrue(matches.threads.isNotEmpty())
     assertNotNull(matches.matches.first().messageId)
     assertSame(before, shell.value)
-    assertEquals(0.375, tools.resources().value().cpuUtilization)
+    val resources = tools.resources().value()
+    assertEquals(0.375, resources.cpuUtilization)
+    assertSame(resources, tools.resources().value())
+    assertEquals(1, rig.host.requestsFor("server.getHostResources").size)
     rig.world.legacyTools = true
-    assertTrue(tools.resources().value().disks.isEmpty())
+    assertTrue(tools.resources(refresh = true).value().disks.isEmpty())
     assertNull(tools.searchThreads("composer").value().matches.first().messageId)
     rig.host.onCall("review.getDiffPreview") {
       Reply.Success(Json.parseToJsonElement("""{"cwd":"${workspace.root}","generatedAt":"2026-12-15T08:00:00.000Z","sources":[{"id":"w","kind":"working-tree","title":"Changes","baseRef":null,"headRef":null,"diff":"","diffHash":"hash","truncated":false}]}"""))
     }
     assertTrue(tools.preview(workspace, DiffKind.BranchRange).value().sources.isEmpty())
     rig.host.unsupported = setOf("server.getHostResources")
-    assertEquals(ToolResult.Unsupported, tools.resources())
+    assertEquals(ToolResult.Unsupported, tools.resources(refresh = true))
+    assertNull(tools.cachedResources())
     rig.host.denied = setOf("orchestration.getThreadProjection")
+    assertEquals(ToolResult.Denied, tools.details(ref.threadId, refresh = true))
     assertEquals(ToolResult.Denied, tools.details(ref.threadId))
     rig.host.onCall("orchestration.getTurnDiff") { Reply.Success(JsonObject(it.payload + mapOf("threadId" to JsonPrimitive("foreign"), "diff" to JsonPrimitive("")))) }
     assertEquals(ToolResult.Malformed, tools.turnDiff(workspace, 2))

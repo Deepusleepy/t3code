@@ -47,7 +47,7 @@ class LabsScreenTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
   @Test
-  fun bothSwitchesAreIndependentAndOnlyConsumersRecompose() {
+  fun inboxIsTheOnlyDeviceSwitchAndOnlyConsumersRecompose() {
     var compositions = 0
     compose.setContent {
       FastThemeProvider(dark = true) {
@@ -56,16 +56,13 @@ class LabsScreenTest {
       }
     }
     compose.onNodeWithContentDescription("Back").assertWidthIsAtLeast(44.dp).assertHeightIsAtLeast(44.dp)
-    compose.onAllNodes(isToggleable()).assertCountEquals(2)
+    compose.onAllNodes(isToggleable()).assertCountEquals(1)
     val inbox = compose.onNodeWithText("Inbox")
-    val quick = compose.onNodeWithText("Quick compose")
+    compose.onNodeWithText("Quick compose").assertDoesNotExist()
     inbox.assertIsOn()
-    quick.assertIsOn()
     val before = compositions
     inbox.performClick().assertIsOff()
-    quick.assertIsOn().performClick().assertIsOff()
     inbox.assertIsOff().performClick().assertIsOn()
-    quick.assertIsOff().performClick().assertIsOn()
     inbox.assertIsOn()
     assertEquals(before, compositions)
     compose.onNodeWithText("Connect a computer", substring = true).assertIsDisplayed()
@@ -84,7 +81,7 @@ class LabsScreenTest {
       }
     }
     compose.onNodeWithText("Inbox").performScrollTo().assertIsDisplayed()
-    compose.onNodeWithText("Quick compose").performScrollTo().assertIsDisplayed()
+    compose.onNodeWithText("Quick compose").assertDoesNotExist()
     compose.onNodeWithText("Hide again").assertDoesNotExist()
     val fold = compose.onNodeWithText("Fold background updates")
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Fold background updates"))

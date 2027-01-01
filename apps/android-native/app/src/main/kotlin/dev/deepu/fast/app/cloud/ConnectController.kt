@@ -76,7 +76,8 @@ internal class ConnectController(
     private set
   private var message by mutableStateOf<String?>(null)
   val error get() = if (limited) ConnectWords.rateLimit else message
-  private var working by mutableStateOf(false)
+  var working by mutableStateOf(false)
+    private set
   private var dismissing by mutableStateOf(false)
   val busy get() = working || dismissing
   var cleanupFailed by mutableStateOf(false)
@@ -95,6 +96,9 @@ internal class ConnectController(
 
   private var startup: Startup? = null
   private var clearSelections: suspend () -> Unit = {}
+  var resumedChallenge by mutableStateOf(false)
+    private set
+  private var expiry: Job? = null
   private var work: Job? = null
   private var statuses = emptyMap<EnvironmentId, Job>()
   private var limit: Job? = null
@@ -203,6 +207,10 @@ internal class ConnectController(
         throw failure
       }
       if (account == null) {
+        engine.pendingSignIn?.let { pending ->
+          advance(pending.challenge, Login(pending.email), pending.prepared)
+          resumedChallenge = true
+        }
         finishStartup()
         restored = true
       } else {
@@ -213,14 +221,19 @@ internal class ConnectController(
 
   fun editEmail() {
     if (busy || signingOut) return
-    login = Login()
-    message = null
+    resetLogin(Login())
   }
 
   fun dismissLogin() {
-    if (login == null) return
-    login = null
+    if (login != null) resetLogin(null)
+  }
+
+  private fun resetLogin(next: Login?) {
+    expiry?.cancel()
+    resumedChallenge = false
+    login = next
     message = null
+    if (dismissing || next != null && engine.pendingSignIn == null) return
     dismissing = true
     val previous = work
     previous?.cancel()
@@ -277,12 +290,21 @@ internal class ConnectController(
         val choices = Factor.entries.filter { it.strategy in result.strategies }
         val selected = if (prepared && Factor.Email in choices) Factor.Email else choices.firstOrNull { it != Factor.Email }
         login = Login(form.email, choices, selected, if (prepared) form.deliveries + 1 else 0)
+        expiry?.cancel()
+        engine.pendingSignIn?.let { pending ->
+          expiry = scope.launch {
+            delay(pending.timestamp + 600_000L - nowMs())
+            if (engine.pendingSignIn == pending && !pending.live(nowMs())) dismissLogin()
+          }
+        }
         if (choices.isEmpty()) message = ConnectWords.unsupported
       }
     }
   }
 
   private suspend fun signedIn(account: CloudAccount, email: String? = null) {
+    expiry?.cancel()
+    resumedChallenge = false
     login = null
     signedInAs = display.email(account) ?: email ?: account.userId
     restored = true

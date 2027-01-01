@@ -43,7 +43,7 @@ fun WaveAPreview(state: String, dark: Boolean, glass: Boolean) {
           }) {
           ChatsHeader(inbox, null, search, true, {})
           if (!search.open) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)) {
-            FloatingDock(TabLayout.Default, if (inbox) RootTab.Inbox else RootTab.Chats, true, 9, true, {}, {}, {}, {})
+            FloatingDock(TabLayout.Default, if (inbox) RootTab.Inbox else RootTab.Chats, true, 9, {}, {}, {}, {})
           }
           when (state) {
             "02_chats_filter" -> SampleFilters()

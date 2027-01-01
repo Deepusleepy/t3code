@@ -2,7 +2,6 @@ package dev.deepu.fast.app.cloud
 
 import dev.deepu.fast.app.ui.TerceBrand
 import androidx.compose.runtime.setValue
-import dev.deepu.fast.app.pair.HiddenFromRecents
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -91,7 +90,6 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
   LaunchedEffect(firstComputer, connected) {
     if (firstComputer && connected && controller.hasRoutes) onClose()
   }
-  HiddenFromRecents()
   val account = controller.signedInAs
   val enabled = !controller.busy && !controller.signingOut && !controller.limited && !controller.cleanupFailed
   SettingsPage(ConnectWords.title, onClose, actions = {

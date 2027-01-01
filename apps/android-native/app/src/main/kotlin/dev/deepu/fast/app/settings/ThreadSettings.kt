@@ -45,6 +45,7 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
   val scope = rememberCoroutineScope()
   val store = remember(core) { core.projectAdmin(scope) }
   val computers = store.visit(AdminPage.Projects).hosts
+  val facts by core.facts.collectAsStateWithLifecycle()
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val computer = computers.find { it.machine.owner.env.value == selected } ?: computers.firstOrNull()
   SettingsPage(page.title, null, back) {
@@ -64,7 +65,7 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
       }
     }
     item(key = "defaults:${machine.owner.env.value}", contentType = "defaults") {
-      val initial = computer.defaults
+      val initial = computer.defaults ?: facts[machine.owner.env]?.workspaceDefaults
       Block {
         when {
           !machine.online -> Txt("Reconnect this computer to change its settings.", Fast.type.body, Fast.colors.foregroundMuted)
@@ -72,7 +73,6 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
             Txt("Couldn’t update settings. Check the connection and your access, then try again.", Fast.type.body, Fast.colors.dangerForeground)
             FastButton("Reload settings", ButtonTone.Secondary, { store.refresh(machine.owner) })
           }
-          initial == null -> Txt("Loading settings…", Fast.type.body, Fast.colors.foregroundMuted)
           !machine.settingsWrite -> Txt("You have read-only access to these settings.", Fast.type.body, Fast.colors.foregroundMuted)
         }
         if (initial != null && machine.online) {

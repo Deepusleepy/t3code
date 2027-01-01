@@ -4,25 +4,12 @@ import dev.deepu.fast.app.glass.GlassBlurBand
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.design.selectionTrack
-import kotlin.math.abs
-import androidx.compose.ui.unit.IntOffset
-import kotlin.math.roundToInt
+import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.glass.LocalBlurBand
-import androidx.compose.animation.core.animate
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import dev.deepu.fast.app.design.FastMotion
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastPressFeedback
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
-import dev.deepu.fast.app.design.PressInput
-import dev.deepu.fast.app.design.PressTakeover
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
@@ -34,7 +21,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.dock.*
 import dev.deepu.fast.app.nav.RootTab
@@ -128,10 +114,9 @@ internal fun FloatingDock(
   tab: RootTab,
   inboxEnabled: Boolean,
   badge: Int,
-  quickComposeEnabled: Boolean,
   select: (RootTab) -> Unit,
   settings: () -> Unit,
-  newThread: (Boolean) -> Unit,
+  newThread: () -> Unit,
   onReselect: () -> Unit,
 ) {
   val currentSelect by rememberUpdatedState<(RootTab) -> Unit> { target ->
@@ -165,7 +150,7 @@ internal fun FloatingDock(
         }
         val selected = if (tab == RootTab.Settings) tabs.lastIndex else destinations.indexOfFirst { it.id == tab.key }
         BottomNav(tabs, selected, inset, Modifier.weight(1f), height)
-        CompositionLocalProvider(LocalBlurBand provides null) { NewThreadButton(quickComposeEnabled, newThread, circle) }
+        CompositionLocalProvider(LocalBlurBand provides null) { NewThreadButton(newThread, circle) }
       }
     }
     FastMenu(more, { more = false }) {
@@ -181,82 +166,12 @@ internal fun FloatingDock(
 }
 
 @Composable
-private fun NewThreadButton(quick: Boolean, open: (Boolean) -> Unit, size: Dp) {
-  val current by rememberUpdatedState(open)
-  val presses = remember { MutableInteractionSource() }
-  val lift = remember(quick) { mutableFloatStateOf(0f) }
-  val ready = remember(quick) { mutableStateOf(false) }
-  val scope = rememberCoroutineScope()
-  val drag = if (!quick) Modifier else Modifier
-    .pointerInput(Unit) {
-      val threshold = 76.dp.toPx()
-      val slop = 8.dp.toPx()
-      var returning: kotlinx.coroutines.Job? = null
-      awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        returning?.cancel()
-        lift.floatValue = 0f
-        var dragging = false
-        var held = false
-        var rejected = false
-        try {
-          while (true) {
-            val event = if (dragging || held || rejected) awaitPointerEvent(PointerEventPass.Initial) else {
-              val remaining = 450L - (currentEvent.changes.first().uptimeMillis - down.uptimeMillis)
-              withTimeoutOrNull(remaining) { awaitPointerEvent(PointerEventPass.Initial) }
-            }
-            if (event == null) {
-              held = true
-              presses.tryEmit(PressTakeover)
-              current(true)
-              continue
-            }
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (change.isConsumed || event.changes.size > 1) break
-            val delta = down.position - change.position
-            val dy = delta.y
-            val vertical = dy > slop && dy > abs(delta.x) * 1.5f
-            if (!held && !dragging && !rejected && delta.getDistance() > slop) {
-              dragging = vertical
-              rejected = !vertical
-              presses.tryEmit(PressTakeover)
-            }
-            if (held || dragging || rejected) change.consume()
-            if (dragging) {
-              val travel = (dy - slop).coerceAtLeast(0f)
-              lift.floatValue = minOf(travel, threshold - slop) + (dy - threshold).coerceAtLeast(0f) * 0.22f
-              ready.value = vertical && dy >= threshold
-            }
-            if (!change.pressed) {
-              if (dragging && ready.value) current(true)
-              break
-            }
-          }
-        } finally {
-          ready.value = false
-          if (lift.floatValue > 0f) returning = scope.launch {
-            animate(lift.floatValue, 0f, animationSpec = FastMotion.spec(FastMotion.CONTROL)) { value, _ -> lift.floatValue = value }
-          }
-        }
-      }
-    }
-  Box(Modifier.size(size).then(drag)) {
-    if (quick && remember(lift) { derivedStateOf { lift.floatValue > 0f } }.value) {
-      Box(Modifier.align(Alignment.CenterEnd).wrapContentWidth(Alignment.End, unbounded = true)
-        .padding(end = size + 8.dp).offset { IntOffset(0, -lift.floatValue.roundToInt()) }.graphicsLayer {
-          alpha = ((lift.floatValue - 8.dp.toPx()) / 26.dp.toPx()).coerceIn(0f, 1f)
-        }.floatingControl().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Txt(if (ready.value) "Release for full screen" else "Full screen", Fast.type.labelMedium, Fast.colors.foreground)
-      }
-    }
-    Box(Modifier.fillMaxSize().then(PressInput)
-      .clickable(presses, FastPressFeedback.Selection, role = Role.Button) { current(!quick) }
-      .semantics {
-        contentDescription = "New thread"
-        if (quick) onLongClick("Open full screen") { current(true); true }
-      }, contentAlignment = Alignment.Center) {
-      Box(Modifier.fillMaxSize().offset { IntOffset(0, -lift.floatValue.roundToInt()) }.floatingControl(),
-        contentAlignment = Alignment.Center) { NewThreadIcon(23.dp) }
-    }
+private fun NewThreadButton(open: () -> Unit, size: Dp) {
+  Box(
+    Modifier.size(size).floatingControl().fastClickable(FastPressFeedback.Circle, onClick = open)
+      .semantics { contentDescription = "New thread" },
+    contentAlignment = Alignment.Center,
+  ) {
+    NewThreadIcon(23.dp)
   }
 }

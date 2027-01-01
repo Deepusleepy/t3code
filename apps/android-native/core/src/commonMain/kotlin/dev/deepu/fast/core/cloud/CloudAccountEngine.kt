@@ -108,6 +108,8 @@ class CloudAccountEngine(
 
   val account: CloudAccount? get() = active.value?.relay?.account
 
+  val pendingSignIn get() = clerk.pending
+
   suspend fun restore(): CloudAccount? = lifecycle.withLock {
     val result = clerk.restore()
     if (result == null) deleteKey() else attach(result)
