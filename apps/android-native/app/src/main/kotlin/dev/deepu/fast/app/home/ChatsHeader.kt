@@ -3,9 +3,7 @@ package dev.deepu.fast.app.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,6 +20,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.glass.GlassBlurBand
+import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.search.HomeSearch
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
@@ -50,24 +50,28 @@ internal fun ChatsHeader(
         ChatSearch(search, shown)
       } else {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-          Column(Modifier.weight(1f).background(colors.screen.copy(alpha = 0.96f), CircleShape)) {
+          Column(Modifier.weight(1f)) {
             Txt(if (inbox) "Inbox" else "Chats", Fast.type.titleBold.copy(fontSize = 24.sp, lineHeight = 26.4.sp, fontWeight = FontWeight(650)), colors.foreground, maxLines = 1)
             if (subtitle != null) Txt(subtitle, Fast.type.label, colors.foregroundMuted, maxLines = 1)
           }
           if (!inbox) {
-            var menu by remember(shown) { mutableStateOf(false) }
-            Box {
-              Control(Glyphs.Dots, "Groups and actions") { menu = true }
-              FastMenu(menu, { menu = false }) {
-                FastMenuItem("Group by project", prefs.options.foldersMode, prefs.loaded) { prefs.folders(!prefs.options.foldersMode); menu = false }
-                FastMenuItem("Archived threads") { menu = false; archive() }
-                FastMenuItem("Pair a host") { menu = false; pair() }
-                FastMenuItem("Command palette") { menu = false; commands() }
+            GlassBlurBand(GlassStyle.Control) { band ->
+              Row(band, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                var menu by remember(shown) { mutableStateOf(false) }
+                Box {
+                  Control(Glyphs.Groups, "Groups and actions") { menu = true }
+                  FastMenu(menu, { menu = false }) {
+                    FastMenuItem("Group by project", prefs.options.foldersMode, prefs.loaded) { prefs.folders(!prefs.options.foldersMode); menu = false }
+                    FastMenuItem("Archived threads") { menu = false; archive() }
+                    FastMenuItem("Pair a host") { menu = false; pair() }
+                    FastMenuItem("Command palette") { menu = false; commands() }
+                  }
+                }
+                Control(Glyphs.Link, "Pair a host", pair)
+                Control(Glyphs.Filters, "Filter chats") { search.filters = true }
+                Control(Glyphs.Search, "Search chats") { search.open = true }
               }
             }
-            Control(Glyphs.Link, "Pair a host", pair)
-            Control(Glyphs.Filters, "Filter chats") { search.filters = true }
-            Control(Glyphs.Search, "Search chats") { search.open = true }
           }
         }
       }
@@ -80,7 +84,7 @@ internal fun ChatsHeader(
 private fun Control(glyph: Glyph, label: String, click: () -> Unit) {
   Pressable(click, Modifier.size(48.dp), label = label) {
     Box(Modifier.size(44.dp).floatingControl(), contentAlignment = Alignment.Center) {
-      Icon(glyph, Fast.colors.foreground, 21.dp)
+      Icon(glyph, Fast.colors.foreground, if (glyph == Glyphs.Groups) 16.dp else 21.dp)
     }
   }
 }
@@ -97,7 +101,7 @@ private fun ChatSearch(search: HomeSearch, shown: Boolean) {
   }
   BackHandler(shown) { search.close() }
   Row(Modifier.widthIn(min = 200.dp).fillMaxWidth(width), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-    Row(Modifier.weight(1f).heightIn(min = 48.dp).floatingControl().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.weight(1f).heightIn(min = 48.dp).floatingControl(stretch = true).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
       BasicTextField(
         value = search.query,
         onValueChange = { search.results.requestScrollToItem(0); search.query = it.take(200) },

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.heightIn
 import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.glass.Backdrop
+import dev.deepu.fast.app.glass.HeaderGuard
+import dev.deepu.fast.app.glass.scrollEdgeMask
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.rememberGlassBackdrop
 import dev.deepu.fast.app.labs.LocalFastLabs
@@ -298,7 +300,8 @@ internal fun HomeScreen(
   CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalChatStyles provides styles, LocalDrivers provides catalog.drivers, LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs, running = shown) {
       Box(Modifier.fillMaxSize().background(theme.colors.screen).then(if (searching) Modifier.imePadding() else Modifier)) {
-        Backdrop(backdrop, capture = shown) {
+        val mask = if (secondary || searching || showingPull) Modifier else Modifier.scrollEdgeMask(top, bottom, nav + 8.dp)
+        Backdrop(backdrop, modifier = mask, capture = shown) {
           if (!prefs.loaded) {
             Spacer(Modifier.fillMaxSize())
           } else if (secondary) {
@@ -411,6 +414,7 @@ internal fun HomeScreen(
             }
           }
         }
+        if (!secondary) HeaderGuard(theme.colors.screen, top, thread = false)
         if (!secondary) ChatsHeader(
           inbox, linkSubtitle(enabled), search, shown, prefs, onOpenArchived, onPair, { palette = true },
           Modifier.align(Alignment.TopCenter).onSizeChanged { headerHeight = it.height },

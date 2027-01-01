@@ -22,7 +22,7 @@ internal fun dockDestinations(layout: TabLayout, tab: RootTab): List<TabDestinat
 }
 
 internal val FilledInbox = Glyph("M2 13l3 -9h14l3 9v5a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2z M5 12h4l2 3h2l2 -3h4l-2 -6h-10z", true)
-private val chat = Glyph("M6 3h12a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-5l-6 4v-4h-1a4 4 0 0 1 -4 -4v-7a4 4 0 0 1 4 -4z", true)
+private val chat = Glyph("M6 3h12a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-5l-6 4v-4h-1a4 4 0 0 1 -4 -4v-7a4 4 0 0 1 4 -4z M7 8h10v1.5h-10z M7 12h6.5v1.5h-6.5z", true)
 private val pulls = Glyph("M4 8a3 3 0 1 1 3 0v8a3 3 0 1 1 -3 0z M10 6l5 -5v3.5h2a3 3 0 0 1 3 3v8.5a3 3 0 1 1 -3 0v-8.5h-2v3.5z", true)
 private val usage = Glyph("M3 13h4v8h-4z M10 3h4v18h-4z M17 8h4v13h-4z", true)
 private val issue = Glyph("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M11 6h2v8h-2z M11 16h2v2h-2z", true)

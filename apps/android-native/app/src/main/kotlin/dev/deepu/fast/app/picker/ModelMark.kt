@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.theme.*
 import dev.deepu.fast.core.domain.OptionValue
 import dev.deepu.fast.core.facts.*
@@ -39,7 +40,7 @@ internal fun ModelPick?.usageModes(row: ModelFacts?, driver: String): UsageModes
 @Composable
 internal fun ModelMark(driver: String, modes: UsageModes) {
   Row(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
-    ProviderMark(driver, size = 20.dp)
+    ProviderMark(driver, size = 20.dp, onGlass = LocalGlass.current.tier.capturesBackdrop)
     if (modes.fast) Icon(Bolt, Fast.colors.warningForeground, 15.dp)
     if (modes.ultra) Icon(Ultra, Fast.colors.statusIndigo, 15.dp)
   }

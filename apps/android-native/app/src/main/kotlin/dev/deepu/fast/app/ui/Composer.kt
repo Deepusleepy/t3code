@@ -4,6 +4,7 @@ import dev.deepu.fast.app.prompt.PromptSuggestionInline
 import dev.deepu.fast.app.prompt.promptSuggestionInput
 import dev.deepu.fast.core.prompt.PromptSuggestionStore
 import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.LocalGlass
 import dev.deepu.fast.app.glass.glassSurface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
@@ -218,12 +219,13 @@ fun Composer(
           hasAttachments = hasImages, onFocusComposer = { focus.requestFocus() },
         )
       }
+      val placeholder = if (!colors.isDark && LocalGlass.current.tier.capturesBackdrop) colors.glassMuted else colors.placeholder
       val resting = !focused && empty && !hasImages && rewrite == null && !switching && liveModel != null && !liveModel.open
       Layout(
         modifier = Modifier
           .fillMaxWidth()
           .horizontalSwipe(resting, beforeChildren = true) { if (liveModel != null && liveModel.swipe == 0) liveModel.swipe = it }
-          .clip(ComposerShape).glassSurface(GlassStyle.Composer, 28.dp)
+          .glassSurface(GlassStyle.Composer, 28.dp).clip(ComposerShape)
           .animateContentSize(tween(150), Alignment.BottomCenter)
           .padding(vertical = 2.dp),
         content = {
@@ -243,7 +245,7 @@ fun Composer(
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             decorator = { inner ->
               Box(contentAlignment = Alignment.CenterStart) {
-                if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 1)
+                if (field.text.isEmpty()) Txt(if (rewrite != null) "Edit message" else if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, placeholder, maxLines = 1)
                 inner()
               }
             },
@@ -333,7 +335,12 @@ private fun BoxCaption(offer: SendOffer, modelName: String?) {
   }
   Box(Modifier.heightIn(min = theme.size.composerRow).padding(start = theme.space.unit * 2).widthIn(max = theme.size.modelNameMaxWidth), contentAlignment = Alignment.Center) {
     val badge = if (offer == SendOffer.Steer) Modifier.background(theme.colors.selectedRow, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp) else Modifier
-    Txt(caption, theme.type.label, if (declines) theme.colors.warningForeground else theme.colors.foregroundMuted, badge, maxLines = 1)
+    val color = when {
+      declines -> theme.colors.warningForeground
+      !theme.colors.isDark && LocalGlass.current.tier.capturesBackdrop -> theme.colors.glassMuted
+      else -> theme.colors.foregroundMuted
+    }
+    Txt(caption, theme.type.label, color, badge, maxLines = 1)
   }
 }
 

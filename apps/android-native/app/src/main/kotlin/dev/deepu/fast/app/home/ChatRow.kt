@@ -27,7 +27,7 @@ private val projectShape = RoundedCornerShape(5.dp)
 
 internal class ChatStyles(type: FastType) {
   val section = type.labelMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-  val title = type.bodyMedium.copy(fontSize = 16.sp, lineHeight = 22.sp)
+  val title = type.chatRow
   val meta = type.label.copy(fontSize = 13.5.sp, lineHeight = 20.sp)
   val time = type.labelTnum.copy(fontSize = 13.5.sp)
 }
