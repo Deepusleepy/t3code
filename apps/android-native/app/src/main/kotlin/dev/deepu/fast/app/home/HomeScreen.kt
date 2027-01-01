@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.LocalView
 import dev.deepu.fast.app.ui.FloatingDock
 import dev.deepu.fast.app.inbox.rememberInboxItems
 import dev.deepu.fast.app.inbox.InboxScreen
+import dev.deepu.fast.app.inbox.inboxDetail
 import kotlinx.coroutines.launch
 import dev.deepu.fast.app.inbox.rememberInboxBatch
 import dev.deepu.fast.app.nav.RootTab
@@ -153,7 +154,8 @@ internal fun HomeScreen(
   val list = shownThreads.model
   val labs = LocalFastLabs.current
   val tab = if (tab == RootTab.Inbox && !labs.inboxEnabled) RootTab.Chats else tab
-  val inboxEnabled = labs.inboxEnabled && TabDestination.Inbox in layout.visible
+  val dockLayout = remember(layout, labs.inboxEnabled) { layout.available(labs.inboxEnabled) }
+  val inboxEnabled = TabDestination.Inbox in dockLayout.visible
   val inbox = tab == RootTab.Inbox
   val inboxList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   val batch = rememberInboxBatch()
@@ -240,12 +242,13 @@ internal fun HomeScreen(
   val bottom = with(density) { if (dockHeight == 0) nav + DockHeight + 8.dp else dockHeight.toDp() } + 12.dp
   val pulls = if (shown && inbox && prefs.loaded) rememberPullsStore(core) else null
   val feed = pulls?.state?.collectAsStateWithLifecycle()?.value
-  val inboxItems = rememberInboxItems(core, home.visibleList, enabled, visible = shown && inbox && prefs.loaded && feed?.selected == null)
+  val showingPull = feed?.inboxDetail(enabled) != null
+  val inboxItems = rememberInboxItems(core, home.visibleList, enabled, visible = shown && inbox && prefs.loaded && !showingPull)
   val tabs = rememberSaveableStateHolder()
   val view = LocalView.current
   val reselect: () -> Unit = {
     val state = when {
-      secondary || feed?.selected != null -> null
+      secondary || showingPull -> null
       inbox -> inboxList
       searching -> search.results
       else -> listState
@@ -263,10 +266,10 @@ internal fun HomeScreen(
           if (!prefs.loaded) {
             Spacer(Modifier.fillMaxSize())
           } else if (secondary) {
-            if (shown) tabs.SaveableStateProvider(tab.key) {
+            if (shown || tab == RootTab.Pulls) tabs.SaveableStateProvider(tab.key) {
               val content = Modifier.tabContent().padding(bottom = bottom)
               when (tab) {
-                RootTab.Pulls -> ReviewHub(core, environments, content, openThread = openThread)
+                RootTab.Pulls -> ReviewHub(core, environments, content, shown = shown, openThread = openThread)
                 RootTab.Usage -> UsageTab(core, environments, content)
                 RootTab.Issues -> {
                   val uri = LocalUriHandler.current
@@ -376,7 +379,7 @@ internal fun HomeScreen(
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           if (shown && prefs.loaded) HomeBar(core, unsent, onTryShareAgain, Modifier.padding(horizontal = 12.dp))
-          FloatingDock(layout, tab, inboxEnabled, inboxItems.badge, labs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)
+          FloatingDock(dockLayout, tab, inboxEnabled, inboxItems.badge, labs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)
         }
         if (shown && prefs.loaded && palette) {
           val engine = remember(home, list, enabled, labs.inboxEnabled) {

@@ -65,15 +65,17 @@ fun ReviewHub(
   computers: List<EnvironmentModel>,
   modifier: Modifier = Modifier,
   initial: ReviewPeer = ReviewPeer.Pulls,
+  shown: Boolean = true,
   openThread: (ThreadRef) -> Unit,
 ) {
   val state = remember(core, initial) { ReviewState(initial) }
   val scope = rememberCoroutineScope()
   val issues = rememberIssuesStore(core)
+  if (!shown) return
   val workflows = remember(core) { core.workflowRuns(scope) }
   if (state.peer == ReviewPeer.Issues) LifecycleStartEffect(issues) {
     issues.open()
-    onStopOrDispose { issues.exit() }
+    onStopOrDispose { issues.pause() }
   }
   if (state.peer == ReviewPeer.Workflows) LifecycleStartEffect(workflows) {
     workflows.open()

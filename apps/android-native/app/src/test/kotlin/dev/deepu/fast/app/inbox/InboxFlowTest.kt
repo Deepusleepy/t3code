@@ -6,6 +6,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.lifecycle.ViewModelProvider
+import dev.deepu.fast.app.pulls.PullsModel
+import dev.deepu.fast.core.pulls.PullWrite
+import dev.deepu.fast.core.pulls.Verdict
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.app.nav.WarmHandles
@@ -487,6 +491,51 @@ class InboxFlowTest {
     } finally {
       handle.close()
     }
+  }
+
+  @Test
+  fun hiddenComputerKeepsItsReviewDraftAndPendingWriteWhenInboxOpens() {
+    app.world.scopes += " source-control:write"
+    val entry = """"host":"github.com","projectId":"p","repository":"garden/mobile","number":12,
+      "title":"Review search","state":"open","url":"https://github.com/garden/mobile/pull/12",
+      "author":{"login":"alex"},"headBranch":"search","baseBranch":"main""""
+    app.host.onCall("pullRequests.list") {
+      Reply.Success(Json.parseToJsonElement("""{"entries":[{$entry}],"viewers":{},"providers":[],"errors":[],"truncated":false,"nextCursors":{}}"""))
+    }
+    app.host.onCall("pullRequests.detail") {
+      Reply.Success(Json.parseToJsonElement("""{$entry,"body":"Search changes","headSha":"head","checks":[],
+        "capabilities":{"review":{"verdicts":["request-changes"]}},"viewerPermissions":{"verdicts":["request-changes"]}}"""))
+    }
+    app.host.onCall("pullRequests.submitReview") { Reply.Silent }
+    val host = app.pair().environmentId
+    compose.activity.getSharedPreferences("home", 0).edit().putString("hidden", """["${host.value}"]""").apply()
+    app.show()
+    val store = compose.runOnIdle {
+      ViewModelProvider(compose.activity)[PullsModel::class.java].store(app.core, null).apply { open() }
+    }
+    app.waitFor { compose.runOnIdle { store.state.value.sources.isNotEmpty() } }
+    val ref = store.state.value.sources.single().page.entries.single().ref
+    compose.runOnIdle { store.select(ref) }
+    app.waitFor { compose.runOnIdle { store.state.value.selected?.access?.verdicts?.contains(Verdict.RequestChanges) == true } }
+    val review = PullWrite.Review(Verdict.RequestChanges, "head")
+    val body = "Please cover this case"
+    compose.runOnIdle {
+      store.compose(review)
+      store.edit(body)
+      store.write(ref, review, body)
+    }
+    app.waitFor { app.host.requestsFor("pullRequests.submitReview").isNotEmpty() }
+    compose.runOnIdle { store.exit() }
+    tap("Inbox")
+    app.waitFor("No saved activity")
+    compose.onNodeWithText("Search changes").assertDoesNotExist()
+    back()
+    compose.onNodeWithContentDescription("Chats").assertIsSelected()
+    val selected = checkNotNull(store.state.value.selected)
+    assertEquals(ref, selected.ref)
+    assertEquals(review, selected.draft)
+    assertEquals(body, selected.body)
+    assertTrue(selected.writing)
   }
 
   @Test

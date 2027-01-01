@@ -106,6 +106,9 @@ import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
 import dev.deepu.fast.core.runtime.T3Core
 import java.util.UUID
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -207,8 +210,23 @@ private fun RootContent(
   }
   val labs = LocalFastLabs.current
   val appearance = DevicePreferences.get(LocalContext.current).appearance
-  val sources = remember(core) { mutableMapOf<EnvironmentId, PromptSuggestionSource>() }
-  fun prompts(id: EnvironmentId) = sources.getOrPut(id) { core.promptSuggestions(scope, id) }
+  val sources = remember(core) { mutableMapOf<EnvironmentId, Pair<Job, PromptSuggestionSource>>() }
+  LaunchedEffect(core) {
+    core.environments.collect { hosts ->
+      sources.entries.removeAll { (id, entry) ->
+        val removed = hosts.none { it.id == id }
+        if (removed) entry.first.cancel()
+        removed
+      }
+    }
+  }
+  fun prompts(id: EnvironmentId): PromptSuggestionSource? {
+    if (core.environments.value.none { it.id == id }) return null
+    return sources.getOrPut(id) {
+      val job = Job(scope.coroutineContext.job)
+      job to core.promptSuggestions(scope + job, id)
+    }.second
+  }
   val warm = remember(core) { WarmHandles(core) }
   val initial = remember { launches.value }
   val startThread = remember { if (initial.pairingUrl == null) AwaitedThread.of(initial)?.destination(core.environments.value) else null }

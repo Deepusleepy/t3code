@@ -293,13 +293,15 @@ fun ThreadScreen(
             core = core, isCurrent = visible.status == ThreadStatus.Current, locating = location != null, target = location?.target,
             topInset = top, bottomInset = bottom,
           )
+          if (location != null) LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
+        },
+        reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
+        overlays = { bottom ->
           Column(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom), horizontalAlignment = Alignment.CenterHorizontally) {
             if (location == null) ScrollToEndButton(transcript)
             ActionBar(core, Modifier.padding(horizontal = theme.space.gutter, vertical = theme.space.panelGap), only = route.ref)
           }
-          if (location != null) LocationNotice(location, model.older != OlderHistory.None, Modifier.align(Alignment.TopCenter).padding(top = top).padding(theme.space.gutter), onAnchorConsumed)
         },
-        reader = { reading?.let { Reader(it, onClose = { reading = null }) } },
       ) {
         fork?.let { ReplyFork(route.ref, it, live, { fork = null }, onOpenThread) }
         if (location == null) PresentedMark(handle, model, fronts)

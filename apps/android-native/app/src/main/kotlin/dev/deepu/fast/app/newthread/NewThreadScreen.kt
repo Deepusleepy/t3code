@@ -340,13 +340,16 @@ private fun NewThreadContent(
       if (full) AppBar(title = "New thread", subtitle = model.hosts.firstOrNull { it.id == model.host }?.label, onBack = onBack)
       else SheetTop(model, pickHost, pickProject, enabled, growth, onFull, onBack)
       val host = model.host
-      if (host != null && model.projects.none { !it.isScratch }) {
-        AddProjectEntry(core, host, enabled = enabled) { added ->
-          if (handle.model.value.host == added.environmentId) pickProject(ProjectPick.Existing(added.projectId))
+      val addProject: @Composable () -> Unit = {
+        if (host != null && model.projects.none { !it.isScratch }) {
+          AddProjectEntry(core, host, enabled = enabled) { added ->
+            if (handle.model.value.host == added.environmentId) pickProject(ProjectPick.Existing(added.projectId))
+          }
         }
       }
       if (full || growth.shows) {
         NewThreadPickers(
+          addProject = addProject,
           pickHost = pickHost,
           pickProject = pickProject,
           hosts = model.hosts,
@@ -366,6 +369,8 @@ private fun NewThreadContent(
           handle = handle,
           modifier = Modifier.weight(1f).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.screen),
         )
+      } else {
+        Box(Modifier.padding(horizontal = theme.space.gutter)) { addProject() }
       }
       if (enabled) model.host?.let { host ->
         Dictation(core, ThreadRef(host, ThreadId(handle.draft)), field)
@@ -582,6 +587,7 @@ private val CHIP_MAX_WIDTH = 180.dp
 
 @Composable
 private fun NewThreadPickers(
+  addProject: @Composable () -> Unit,
   pickHost: (EnvironmentId) -> Unit,
   pickProject: (ProjectPick) -> Unit,
   hosts: List<dev.deepu.fast.core.runtime.EnvironmentModel>,
@@ -613,6 +619,7 @@ private fun NewThreadPickers(
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
       Txt("Project", theme.type.labelMedium, colors.foregroundMuted, maxLines = 1)
       for (each in projects) PlaceRow(each.title, each.path, each.pick == project, enabled) { pickProject(each.pick) }
+      addProject()
     }
     if (canPlan || plan) Section("Plan first") {
       Choice("Off", !plan, enabled) { handle.pickPlan(false) }

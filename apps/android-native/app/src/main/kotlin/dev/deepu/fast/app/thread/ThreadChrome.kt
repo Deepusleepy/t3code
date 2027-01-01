@@ -17,7 +17,8 @@ internal fun ThreadChrome(
   bottom: @Composable BoxScope.() -> Unit,
   content: @Composable BoxScope.(Dp, Dp) -> Unit,
   reader: @Composable () -> Unit = {},
-  overlays: @Composable BoxScope.() -> Unit,
+  overlays: @Composable BoxScope.(Dp) -> Unit = {},
+  dialogs: @Composable BoxScope.() -> Unit = {},
 ) {
   val backdrop = rememberGlassBackdrop()
   val headerContent: @Composable () -> Unit = remember(top) { { Column(content = top) } }
@@ -30,7 +31,10 @@ internal fun ThreadChrome(
         val dockSpace = if (constraints.maxHeight > constraints.maxWidth) loose.copy(maxHeight = constraints.maxHeight - header.height) else loose
         val dock = subcompose("dock", dockContent).single().measure(dockSpace)
         val feed = subcompose("feed") {
-          Backdrop(backdrop) { content(header.height.toDp(), dock.height.toDp()) }
+          Box(Modifier.fillMaxSize()) {
+            Backdrop(backdrop) { content(header.height.toDp(), dock.height.toDp()) }
+            overlays(dock.height.toDp())
+          }
         }.single().measure(constraints)
         val reading = subcompose("reader", reader).singleOrNull()?.measure(loose.copy(maxHeight = constraints.maxHeight - dock.height))
         layout(constraints.maxWidth, constraints.maxHeight) {
@@ -39,7 +43,7 @@ internal fun ThreadChrome(
           dock.place(0, constraints.maxHeight - dock.height, 1f)
         }
       }
-      overlays()
+      dialogs()
     }
   }
 }
