@@ -33,6 +33,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -51,6 +52,7 @@ class ImageServiceTest {
   private class Host : SessionPort {
     val tags = ArrayList<String>()
     private var minted = 0
+    var uploads = true
 
     override val info: Deferred<ServerInfo> = CompletableDeferred()
     override val ended: Deferred<SessionLoss> = CompletableDeferred()
@@ -63,6 +65,7 @@ class ImageServiceTest {
       tags += tag
       val reply =
         when (tag) {
+          "server.getConfig" -> """{"environment":{"capabilities":{"attachmentUploads":$uploads}}}"""
           "attachments.createUploadUrl" -> {
             minted++
             """{"attachmentId":"pending-$minted","relativeUrl":"/api/attachments/upload/slot-$minted","expiresAt":1}"""
@@ -170,6 +173,51 @@ class ImageServiceTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver)
     storage.pair("e1")
     return Rig(this, storage, driver)
+  }
+
+  @Test
+  fun excessDocumentsAreDiscardedBeforeTheyCanFillTheDraft() = runTest {
+    val rig = rig()
+    val limits = AttachmentLimits(true, AttachmentLimits.MAX_FILE_BYTES)
+    val picks = List(3) { index ->
+      val path = "own/$index.pdf"
+      rig.disk.files += path
+      DocumentSource(limits) { PreparedImage(path, path, "$index.pdf", "application/pdf", AttachmentLimits.MAX_FILE_BYTES, 0, 0) }
+    }
+    assertEquals(Intake(2, 0, 1, 0), rig.images.take(picks) { composer }.await())
+    assertEquals(2, rig.shown(composer).images.size)
+    assertEquals(setOf("own/0.pdf", "own/1.pdf"), rig.disk.files)
+  }
+
+  @Test
+  fun switchingToAnUnopenedDraftDuringPreparationCountsItsStoredDocuments() = runTest {
+    val rig = rig()
+    val user = rig.storage.user
+    repeat(2) { index ->
+      val path = "own/$index.pdf"
+      val document = LocalImage("stored-$index", "$index.pdf", "application/pdf", AttachmentLimits.MAX_FILE_BYTES, 0, 0, path, path)
+      assertTrue(user.addImage(composer, document, 0))
+    }
+    var slot: ImageSlot = ImageSlot.Launch("start")
+    val path = "own/extra.pdf"
+    rig.disk.files += path
+    val pick = DocumentSource(AttachmentLimits(true, AttachmentLimits.MAX_FILE_BYTES)) {
+      slot = composer
+      PreparedImage(path, path, "extra.pdf", "application/pdf", 1, 0, 0)
+    }
+    assertEquals(Intake(0, 0, 1, 0), rig.images.take(listOf(pick)) { slot }.await())
+    assertEquals(2, user.images(composer).size)
+    assertTrue(path !in rig.disk.files)
+  }
+
+  @Test
+  fun aPhotoCannotUploadAfterTheHostWithdrawsSupport() = runTest {
+    val rig = rig()
+    val image = rig.attach(composer)
+    rig.host.uploads = false
+    assertIs<UploadOutcome.Refused>(rig.images.upload(env, listOf(image.id)))
+    assertEquals(0, rig.mints())
+    assertEquals(emptyList(), rig.disk.posts)
   }
 
   @Test

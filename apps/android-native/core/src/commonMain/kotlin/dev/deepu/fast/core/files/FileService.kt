@@ -192,6 +192,22 @@ internal class FileService(
 
     override fun open(path: String): Flow<FileView> = opened(path).flowOn(background)
 
+    override fun preview(path: String): Flow<FileView> = flow {
+      opened(path).collect { view ->
+        val text = view.content as? FileContent.Text
+        val largeTable = text?.partial == true && text.byteLength > WHOLE_FILE_BYTES &&
+          (path.endsWith(".csv", true) || path.endsWith(".tsv", true))
+        if (view.problem != FileProblem.Binary && !largeTable) emit(view)
+        else when (val result = cachedAsset(path, picture = false)) {
+          is Answer.Got -> {
+            keep(path, result.value)
+            emit(FileView(result.value, reading = false, null))
+          }
+          is Answer.Not -> emit(FileView(text, reading = false, result.problem))
+        }
+      }
+    }.flowOn(background)
+
     private fun opened(path: String): Flow<FileView> = flow {
       val last = shelf.files.value[path]
       val held = last?.content
@@ -263,7 +279,11 @@ internal class FileService(
     }
 
     private suspend fun fetch(path: String): Answer<FileContent> {
-      val answer = if (isPicture(path)) picture(path) else text(path)
+      val answer = when (path.substringAfterLast('.', "").lowercase()) {
+        in PICTURES -> cachedAsset(path, picture = true)
+        in DOCUMENTS -> cachedAsset(path, picture = false)
+        else -> text(path)
+      }
       if (answer is Answer.Got) keep(path, answer.value)
       return answer
     }
@@ -295,19 +315,20 @@ internal class FileService(
       return FileContent.Text(SourceText(text), bytes.size.toLong(), partial = false, start.outside, asset.fileRevision)
     }
 
-    private suspend fun picture(path: String): Answer<FileContent> {
+    private suspend fun cachedAsset(path: String, picture: Boolean): Answer<FileContent> {
       val asset =
-        when (val url = assetUrl(path, null)) {
+        when (val url = assetUrl(path, if (picture) null else ATTACHMENT)) {
           is Answer.Not -> return url
           is Answer.Got -> url.value
         }
       val added = addedAtMs(env) ?: return Answer.Not(FileProblem.Offline)
-      val name = pictureName(added, path) + ImageService.safe(asset.fileRevision ?: asset.relativeUrl.hashCode().toString())
+      val name = pictureName(added, path) + pathHash(asset.fileRevision ?: asset.relativeUrl)
       val outside = !FileLinks.isInside(path)
-      blobs.cached(name)?.let { return Answer.Got(FileContent.Picture(it, outside)) }
-      return when (val file = download(asset, PICTURE_BYTES)) {
+      fun content(file: String) = if (picture) FileContent.Picture(file, outside) else FileContent.Document(file, outside)
+      blobs.cached(name)?.let { return Answer.Got(content(it)) }
+      return when (val file = download(asset, if (picture) PICTURE_BYTES else DOCUMENT_BYTES)) {
         is Answer.Not -> file
-        is Answer.Got -> withContext(NonCancellable) { kept(file.value, name)?.let { Answer.Got(FileContent.Picture(it, outside)) } ?: Answer.Not(FileProblem.Failed) }
+        is Answer.Got -> withContext(NonCancellable) { kept(file.value, name)?.let { Answer.Got(content(it)) } ?: Answer.Not(FileProblem.Failed) }
       }
     }
 
@@ -367,6 +388,7 @@ internal class FileService(
     const val CHARS_KEPT = 12L * 1024 * 1024
     const val ENTRIES_KEPT = 20_000
     const val WHOLE_FILE_BYTES = 8L * 1024 * 1024
+    const val DOCUMENT_BYTES = 50L * 1024 * 1024
     const val PICTURE_BYTES = 32L * 1024 * 1024
     const val MEDIA_FILE = "media-file"
     const val ATTACHMENT = "attachment"
@@ -376,7 +398,7 @@ internal class FileService(
 
     val PICTURES = setOf("png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "ico", "heic", "heif", "avif", "apng")
 
-    fun isPicture(path: String): Boolean = path.substringAfterLast('/').substringAfterLast('.', "").lowercase() in PICTURES
+    val DOCUMENTS = setOf("pdf", "zip", "epub", "mp3", "mp4", "m4a", "wav", "flac", "ogg", "webm", "mov", "mkv", "avi", "aac")
 
     /** What was seen before is still worth showing when the host only could not be asked. */
     val FileProblem.isPassing: Boolean

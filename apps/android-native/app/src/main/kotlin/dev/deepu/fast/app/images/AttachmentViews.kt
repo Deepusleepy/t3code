@@ -1,0 +1,160 @@
+package dev.deepu.fast.app.images
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.deepu.fast.app.files.FileGlyphs
+import dev.deepu.fast.app.files.Notice
+import dev.deepu.fast.app.files.RichPreview
+import dev.deepu.fast.app.files.byteWords
+import dev.deepu.fast.app.files.tell
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.ui.Sheet
+import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.attach.AttachmentLimits
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
+import dev.deepu.fast.core.attach.attachmentLimits
+import dev.deepu.fast.core.present.AttachmentChip as Chip
+import dev.deepu.fast.core.runtime.T3Core
+import java.io.File
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.launch
+
+@Composable
+fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int, attach: (List<ImageSource>) -> Deferred<Intake>): (() -> Unit)? {
+  val context = LocalContext.current
+  val pictures = LocalPictures.current
+  val scope = rememberCoroutineScope()
+  var open by remember(environment) { mutableStateOf(false) }
+  var limits by remember(environment) { mutableStateOf<AttachmentLimits?>(null) }
+  var restoring by rememberSaveable(environment) { mutableStateOf(false) }
+  var checking by remember(environment) { mutableStateOf(false) }
+  fun refreshResult() {
+    limits = null
+    restoring = true
+  }
+  LaunchedEffect(open, environment, restoring) {
+    if (open || restoring) {
+      checking = true
+      limits = core.attachmentLimits(environment, waitForConnection = restoring)
+      restoring = false
+      checking = false
+    }
+  }
+  fun take(sources: List<ImageSource>): Deferred<Intake> {
+    val intake = attach(sources)
+    scope.launch {
+      val result = intake.await()
+      if (result.unusable + result.noRoom + result.notKept > 0) tell(context, "Some attachments could not be read, were too large or no longer fit.")
+    }
+    return intake
+  }
+  val photos = rememberImagePicker(if (limits?.images == true && pictures != null) room else 0) { uris ->
+    if (pictures != null) take(pictures.sources(uris))
+  }
+  val camera = rememberCameraCapture(room, limits, ::refreshResult, ::take)
+  val files = rememberDocumentPicker(room, limits, ::refreshResult, ::take)
+  if (open) AttachmentActionSheet(photos, camera, files, onClose = { open = false }, checking = checking)
+  return if (room <= 0 || restoring) null else ({
+    checking = true
+    open = true
+  })
+}
+
+@Composable
+fun AttachmentActionSheet(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit, checking: Boolean = false) {
+  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Sheet(onClose) {
+      @Composable
+      fun option(label: String, action: (() -> Unit)?) {
+        if (action == null) return
+        Row(Modifier.fillMaxWidth().tap { onClose(); action() }.heightIn(min = Fast.size.touch), verticalAlignment = Alignment.CenterVertically) {
+          Txt(label, Fast.type.body, Fast.colors.foreground)
+        }
+      }
+      when {
+        checking -> Txt("Checking available attachments…", Fast.type.body, Fast.colors.foregroundMuted)
+        photos == null && camera == null && files == null -> Txt("Attachments are unavailable on this host.", Fast.type.body, Fast.colors.foregroundMuted)
+        else -> {
+          option("Photos", photos)
+          option("Camera", camera)
+          option("Files", files)
+        }
+      }
+      option("Cancel") {}
+    }
+  }
+}
+
+@Composable
+fun AttachmentChip(messageId: String, chip: Chip, modifier: Modifier = Modifier) {
+  val pictures = LocalPictures.current
+  val host = LocalImageHost.current
+  DocumentChip(chip.id, chip.name, chip.mimeType, chip.sizeBytes, modifier) {
+    if (host == null) null else pictures?.file(host, chip.refIn(messageId))?.path
+  }
+}
+
+@Composable
+internal fun DocumentChip(id: String, name: String, mime: String, bytes: Long, modifier: Modifier = Modifier, file: suspend () -> String?) {
+  var viewing by rememberSaveable(id) { mutableStateOf(false) }
+  Row(
+    modifier.widthIn(max = Fast.space.unit * 64).background(Fast.colors.subtle, Fast.radius.bubbleShape)
+      .tap { viewing = true }.heightIn(min = Fast.size.touch).padding(Fast.space.unit * 3),
+    Arrangement.spacedBy(Fast.space.unit * 2),
+    Alignment.CenterVertically,
+  ) {
+    Icon(FileGlyphs.File, Fast.colors.iconMuted, Fast.size.iconSmall)
+    Column(Modifier.weight(1f, fill = false)) {
+      Txt(name, Fast.type.labelMedium, Fast.colors.foreground, maxLines = 2)
+      Txt(byteWords(bytes), Fast.type.caption, Fast.colors.foregroundMuted)
+    }
+  }
+  if (viewing) {
+    val close = { viewing = false }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+      var path by remember(id) { mutableStateOf<String?>(null) }
+      var failed by remember(id) { mutableStateOf(false) }
+      var attempt by remember { mutableIntStateOf(0) }
+      LaunchedEffect(id, attempt) {
+        failed = false
+        path = file()
+        failed = path == null
+      }
+      Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+        AppBar(name, byteWords(bytes), close)
+        val local = path
+        when {
+          local != null -> RichPreview(File(local), name, mime = mime)
+          failed -> Notice("Could not load this attachment.", action = "Try again") { attempt++ }
+          else -> Notice("Loading…")
+        }
+      }
+    }
+  }
+}

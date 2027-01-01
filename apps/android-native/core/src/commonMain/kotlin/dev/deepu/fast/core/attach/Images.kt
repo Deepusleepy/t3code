@@ -93,10 +93,11 @@ object ImageRules {
   private const val UPLOAD_PREFIX = "pending-"
   const val WIRE_TYPE = "image"
   const val MAX_BYTES = 10L * 1024 * 1024
-  const val MAX_PER_MESSAGE = 10
+  const val MAX_PER_MESSAGE = 100
 
   /** Upstream's limit on the images of one message together. */
   const val MAX_TOTAL_BYTES = 80L * 1024 * 1024
+  const val MAX_TOTAL_DOCUMENT_BYTES = 100L * 1024 * 1024
   val MIME_TYPES = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
 
   fun isLocal(id: String): Boolean = id.startsWith(LOCAL_PREFIX)
@@ -104,7 +105,16 @@ object ImageRules {
   /** Whether the host will still give the image another id: it is not uploaded yet, or no message took the upload yet. */
   fun isProvisional(id: String): Boolean = isLocal(id) || id.startsWith(UPLOAD_PREFIX)
 
-  fun fitsOneMessage(images: List<LocalImage>): Boolean = images.sumOf { it.sizeBytes } <= MAX_TOTAL_BYTES
+  fun fitsOneMessage(images: List<LocalImage>): Boolean {
+    if (images.size > MAX_PER_MESSAGE) return false
+    var pictures = MAX_TOTAL_BYTES
+    var documents = MAX_TOTAL_DOCUMENT_BYTES
+    for (image in images) {
+      if (image.isDocument) documents -= image.sizeBytes else pictures -= image.sizeBytes
+      if (pictures < 0 || documents < 0) return false
+    }
+    return true
+  }
 
   fun accepts(image: PreparedImage): Boolean = image.mimeType in MIME_TYPES && image.sizeBytes in 1..MAX_BYTES && image.name.isNotBlank()
 }
