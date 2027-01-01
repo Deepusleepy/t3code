@@ -120,8 +120,8 @@ internal fun ProjectSources(
   select: (AdminMachine) -> Unit, open: (ProjectSource) -> Unit,
 ) {
   SettingsPage("Add project", close, FastSurface.Chats) {
-    Column(Modifier.widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().verticalScroll(rememberScrollState())
-      .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 64.dp),
+    Column(Modifier.widthIn(max = Fast.size.readableMaxWidth).fillMaxWidth().navigationBarsPadding()
+      .verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(18.dp)) {
       SectionCard(header = "Environments") {
         if (hosts.isEmpty()) SectionRow("Waiting for computer…")

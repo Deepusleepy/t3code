@@ -398,8 +398,11 @@ private fun ModelRow(
       Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
       ProviderMark(model.provider.driver, size = 20.dp)
       Row(Modifier.weight(1f), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-        Txt(model.name, if (chosen) Fast.type.bodyMedium else Fast.type.body,
-          if (enabled || chosen) colors.foreground else colors.foregroundMuted, Modifier.weight(1f, false), maxLines = 2)
+        Column(Modifier.weight(1f, false)) {
+          Txt(model.name, if (chosen) Fast.type.bodyMedium else Fast.type.body,
+            if (enabled || chosen) colors.foreground else colors.foregroundMuted, maxLines = 2)
+          if (favorite && model.provider.driver == "opencode") Txt(model.provider.label, Fast.type.caption, colors.glassMuted, maxLines = 1)
+        }
         if (model.row.isDefault) Txt(PickerWords.DEFAULT, Fast.type.caption, colors.glassMuted)
         if (model.row.isLegacy) Txt(PickerWords.LEGACY, Fast.type.caption, colors.glassMuted)
       }

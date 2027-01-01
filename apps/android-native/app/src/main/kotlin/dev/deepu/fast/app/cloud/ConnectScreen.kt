@@ -114,12 +114,7 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
         !controller.restored -> if (!controller.busy) {
           PillButton(ConnectWords.retry, ButtonTone.Secondary, controller::restore, Modifier.fillMaxWidth(), enabled)
         }
-        account == null -> {
-          TerceBrand()
-          Txt("Sign in to find your computers and approve new hosts. Direct pairings work independently.",
-            Fast.type.body, Fast.colors.foregroundMuted)
-          PillButton("Sign in", ButtonTone.Primary, controller::editEmail, Modifier.fillMaxWidth(), enabled)
-        }
+        account == null -> ConnectSignIn(enabled, controller::editEmail)
         else -> {
           ConnectAccount(account, !controller.signingOut, controller::signOut)
           controller.requests?.takeIf { it.isNotEmpty() }?.let { requests ->
@@ -153,6 +148,14 @@ internal fun maskedAccount(account: String): String {
   val domain = email.substringAfter('@')
   if (local.isEmpty() || domain.isEmpty()) return "T3 account"
   return local.substring(0, local.offsetByCodePoints(0, 1)) + "***@" + domain
+}
+
+@Composable
+internal fun ConnectSignIn(enabled: Boolean, signIn: () -> Unit) {
+  TerceBrand()
+  Txt("Sign in to find your computers and approve new hosts. Direct pairings work independently.",
+    Fast.type.body, Fast.colors.foregroundMuted)
+  PillButton("Sign in", ButtonTone.Primary, signIn, Modifier.fillMaxWidth(), enabled)
 }
 
 @Composable

@@ -50,6 +50,11 @@ fun WaveCPreview(state: String, dark: Boolean, glass: Boolean) {
           PairScreen(remember { Pairings(app.core, scope) }, emptyList(), { null }, {}, {})
         }
         state == "07_add_project" -> ProjectSources(hosts, selected, {}, { selected = it }, {})
+        state == "connect_signin" -> SettingsPage("T3 Connect", {}) {
+          Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), Arrangement.spacedBy(20.dp)) {
+            ConnectSignIn(true) {}
+          }
+        }
         state == "connect" -> SettingsPage("T3 Connect", {}, actions = { ToolbarButton(Glyphs.Refresh, "Refresh", {}) }) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             ConnectAccount("demo@example.org", true) {}

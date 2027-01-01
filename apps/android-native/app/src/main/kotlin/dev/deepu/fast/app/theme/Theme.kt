@@ -99,7 +99,7 @@ data class FastColors(
   val sheet = card
   val choice = if (isDark) Color(0x17FFFFFF) else Color(0x10000000)
   val selectedRow = choice.compositeOver(card)
-  val scrim = if (isDark) Color(0x7A000000) else Color(0x38000000)
+  val scrim = if (isDark) Color(0x7A000000) else Color.Black.copy(alpha = .28f)
   val pressedOverlay = FastPress.Row.overlay(isDark)
   val codeBlockBg = mdCodeBg
   val inlineCodeBg = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000)

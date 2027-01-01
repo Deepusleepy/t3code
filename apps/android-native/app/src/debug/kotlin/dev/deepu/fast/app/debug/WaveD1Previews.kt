@@ -15,6 +15,8 @@ import dev.deepu.fast.app.files.EntryRow
 import dev.deepu.fast.app.files.FilesHeader
 import dev.deepu.fast.app.git.GitMenu
 import dev.deepu.fast.app.glass.*
+import dev.deepu.fast.app.home.dockEdges
+import dev.deepu.fast.app.dock.DockHeight
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.pulls.MergeButton
@@ -41,6 +43,13 @@ import dev.deepu.fast.core.git.GitStatus
 import dev.deepu.fast.core.issues.*
 import dev.deepu.fast.core.pulls.*
 
+@Composable
+internal fun previewDockEdges(visible: Boolean): Modifier {
+  if (!visible) return Modifier
+  val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+  return Modifier.dockEdges(Fast.colors.screen, nav + DockHeight + 8.dp)
+}
+
 private const val workspaceTitle = "Offline sync for the mobile app"
 private val environment = EnvironmentId("demo")
 private val project = ProjectId("mobile")
@@ -60,7 +69,8 @@ fun WaveD1Preview(state: String, dark: Boolean, glass: Boolean) {
   }
   key(state, dark, glass) {
     FastDesign.Theme(surface, dark) {
-      GlassBackdropHost(glass, Modifier.background(Fast.colors.screen), backdrop = {
+      GlassBackdropHost(rememberGlassEnvironment(glass), Modifier.background(Fast.colors.screen),
+        backdropModifier = { previewDockEdges(peer != null) }, backdrop = {
         when (state) {
           "15_workspace_files" -> SampleFiles()
           "16_workspace_changes" -> SampleChanges()
@@ -274,7 +284,7 @@ private fun SampleReview(peer: ReviewPeer) {
         }
       } else FilterBar({}) { FilterPill("Open") {}; FilterPill("Filters") {} }
     }) { top ->
-      LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = 90.dp)) {
+      LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = 24.dp)) {
         when (hub.peer) {
           ReviewPeer.Pulls -> itemsIndexed(samplePulls, key = { _, row -> row.number }, contentType = { _, _ -> "pull" }) { index, row ->
             Box(Modifier.groupRow(index == 0, index == samplePulls.lastIndex)) { PullRow(row.entry(), row.checks, false, true) {} }

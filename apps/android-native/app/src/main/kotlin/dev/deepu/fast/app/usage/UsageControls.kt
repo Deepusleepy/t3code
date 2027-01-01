@@ -3,6 +3,7 @@ package dev.deepu.fast.app.usage
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -82,7 +83,8 @@ internal fun UsageMetrics(metric: Metric, choose: (Metric) -> Unit) {
     .padding(4.dp), contentAlignment = Alignment.CenterStart) {
     Spacer(Modifier.fillMaxWidth(1f / 3).height(44.dp)
       .graphicsLayer { translationX = size.width * position.value * direction }
-      .background(Color.White.copy(alpha = if (colors.isDark) .047f else .44f), CircleShape))
+      .background(Color.White.copy(alpha = if (colors.isDark) .10f else .90f), CircleShape)
+      .border(1.dp, colors.foreground.copy(alpha = .10f), CircleShape))
     Row(Modifier.fillMaxWidth().selectableGroup()) {
       Metric.entries.forEach { option ->
         val active = option == metric

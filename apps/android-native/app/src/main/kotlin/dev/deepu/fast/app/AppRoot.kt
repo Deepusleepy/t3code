@@ -100,6 +100,7 @@ import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.settings.HostScreen
 import dev.deepu.fast.app.settings.LicensesScreen
+import dev.deepu.fast.app.settings.Setting
 import dev.deepu.fast.app.settings.SettingsScreen
 import dev.deepu.fast.app.terminal.TerminalDestination
 import dev.deepu.fast.app.theme.Fast
@@ -541,7 +542,7 @@ private fun RootContent(
     true
   }
   @Composable
-  fun SettingsPage(page: Route.SettingsPage, back: () -> Unit) {
+  fun SettingsPage(page: Route.SettingsPage, tabPage: MutableState<Setting?>? = null, back: () -> Unit) {
     SettingsScreen(
       core,
       onBack = back,
@@ -549,6 +550,7 @@ private fun RootContent(
       onPair = { openPairing("") },
       onLabs = { stack.push { Route.Labs(it) } },
       initialPage = page,
+      tabPage = tabPage,
       onCustomize = { editingTabs = true },
       onAdmin = ::admin,
       onTab = ::showTab,
@@ -616,7 +618,7 @@ private fun RootContent(
                   onSettings = { showTab(RootTab.Settings) },
                   prefs = homePrefs,
                   queue = queue,
-                  settings = { SettingsPage(Route.SettingsPage.Index) { showTab(RootTab.Chats) } },
+                  settings = { SettingsPage(Route.SettingsPage.Index, it) { showTab(RootTab.Chats) } },
                   onManageComputers = { stack.push { Route.Settings(it, Route.SettingsPage.Computers) } },
                 )
                 PerfMarks.end()
@@ -669,7 +671,7 @@ private fun RootContent(
                     val machines by remember(core) { core.adminMachines() }.collectAsStateWithLifecycle(emptyList())
                     LabsScreen(machines.map { LabsHost(it, emptyMap()) }, pop)
                   }
-                  is Route.Settings -> SettingsPage(route.page, pop)
+                  is Route.Settings -> SettingsPage(route.page, back = pop)
                   is Route.Host ->
                     HostScreen(
                       core,

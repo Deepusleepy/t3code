@@ -45,6 +45,7 @@ fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
     "27_usage_tokens" -> Metric.Tokens
     else -> null
   }
+  val dock = metric != null || state == "28_settings"
   key(state, dark, glass) {
     var appearance by remember { mutableStateOf(AppearanceState(liquidGlass = glass)) }
     var preferences by remember { mutableStateOf(Personalization()) }
@@ -52,9 +53,9 @@ fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
     var folders by remember { mutableStateOf(false) }
     val tabs = preferences.tabs ?: NavigationOrder()
     FastDesign.Theme(if (metric == null) FastSurface.Settings else FastSurface.Usage, dark) {
-      GlassBackdropHost(enabled = appearance.liquidGlass, backdrop = {
+      GlassBackdropHost(rememberGlassEnvironment(appearance.liquidGlass), backdropModifier = { previewDockEdges(dock) }, backdrop = {
         if (metric != null) {
-          UsageContent(remember { sampleHosts() }, computers, bottom = 90.dp, initial = metric)
+          UsageContent(remember { sampleHosts() }, computers, initial = metric)
         } else when (state) {
           "28_settings" -> SettingsIndex(TabLayout.Default, appearance.mode.label, 2, true, {}, true) { {} }
           "29_settings_appearance" -> AppearanceScreen(appearance, { appearance = it(appearance) }) {}
@@ -63,14 +64,14 @@ fun WaveD2Preview(state: String, dark: Boolean, glass: Boolean) {
           }
           "31_settings_labs" -> SampleLabs()
           "32_settings_rows" -> ThreadRows(preferences, { preferences = it(preferences) }, folders, true, { folders = it }) {}
-          "33_settings_tabs" -> NavigationTabs(tabs, {}, inlinePreview = false) { preferences = preferences.copy(tabs = it) }
+          "33_settings_tabs" -> NavigationTabs(tabs, {}) { preferences = preferences.copy(tabs = it) }
           else -> error("Unknown Wave D2 preview")
         }
-      }, chrome = {
+      }, chrome = if (!dock) null else ({
         Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp)) {
           SampleDock(tabs.preview, if (metric == null) TabDestination.Settings else TabDestination.Usage)
         }
-      })
+      }))
     }
   }
 }

@@ -9,6 +9,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import dev.deepu.fast.app.BuildConfig
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import dev.deepu.fast.app.theme.Glyphs
@@ -240,11 +242,14 @@ private fun Command(command: String) {
   Txt(command, Fast.type.footnoteMono, Fast.colors.foreground, Modifier.horizontalScroll(rememberScrollState()), maxLines = 1)
 }
 
+internal val LocalAllowPreviewCapture = staticCompositionLocalOf { false }
+
 private class SecureWindow(val inherited: Boolean, var owners: Int = 0)
 private val secured = WeakHashMap<Window, SecureWindow>()
 
 @Composable
 internal fun HiddenFromRecents() {
+  if (BuildConfig.DEBUG && LocalAllowPreviewCapture.current) return
   val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: LocalActivity.current?.window ?: return
   DisposableEffect(window) {
     val protection = secured.getOrPut(window) { SecureWindow(window.attributes.flags and FLAG_SECURE != 0) }

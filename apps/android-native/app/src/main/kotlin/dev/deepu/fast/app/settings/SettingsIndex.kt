@@ -180,7 +180,7 @@ internal fun SettingsIndex(
     LazyColumn(
       Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
       state = if (searching) results else list,
-      contentPadding = PaddingValues(horizontal = Fast.space.gutter, vertical = 8.dp),
+      contentPadding = PaddingValues(Fast.space.gutter, 8.dp, Fast.space.gutter, 24.dp),
       verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
       if (groups.isEmpty()) item(key = "empty", contentType = "empty") { Txt("No matching settings", Fast.type.body, Fast.colors.foregroundMuted) }

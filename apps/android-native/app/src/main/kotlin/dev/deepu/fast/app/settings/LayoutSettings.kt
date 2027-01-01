@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,8 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.design.fastClickable
-import dev.deepu.fast.app.dock.navTab
-import dev.deepu.fast.app.glass.*
 import dev.deepu.fast.app.palette.*
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
@@ -44,14 +41,14 @@ internal fun NavigationSettings(native: TabLayoutPrefs, prefs: PersonalizationPr
   val layout = native.layout
   val saved = state.tabs?.takeIf { it.order == layout.order.filter { tab -> tab in editableTabs } &&
     it.shown == layout.visible.filter { tab -> tab in editableTabs } }
-  NavigationTabs(saved ?: NavigationOrder.from(layout), back, customize, inlinePreview = false) { next ->
+  NavigationTabs(saved ?: NavigationOrder.from(layout), back, customize) { next ->
     native.arrange(next.order, next.shown)
     prefs.update { it.copy(tabs = next) }
   }
 }
 
 @Composable
-internal fun NavigationTabs(order: NavigationOrder, back: () -> Unit, customize: (() -> Unit)? = null, inlinePreview: Boolean = true, change: (NavigationOrder) -> Unit) {
+internal fun NavigationTabs(order: NavigationOrder, back: () -> Unit, customize: (() -> Unit)? = null, change: (NavigationOrder) -> Unit) {
   SettingsPage("Navigation tabs", null, back) {
     item("tabs", "order") {
       SettingsCard(inset, "Tab order",
@@ -84,20 +81,6 @@ internal fun NavigationTabs(order: NavigationOrder, back: () -> Unit, customize:
     }
     item("reset", "reset") {
       SettingsGroupCard(inset) { TextAction("Reset tabs") { change(NavigationOrder()) } }
-    }
-    if (inlinePreview) item("dock", "preview") {
-      Row(inset.fillMaxWidth().height(58.dp).glassSurface(GlassStyle.Control, 29.dp, Fast.colors.control, stretch = true)
-        .padding(4.dp).semantics { contentDescription = "Tab preview" }) {
-        order.preview.forEach { tab ->
-          val nav = tab.navTab({}) {}
-          val selected = tab == TabDestination.Settings
-          Box(Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = nav.label }
-            .then(if (selected) Modifier.background(Fast.colors.cardAlt, CircleShape) else Modifier),
-            contentAlignment = Alignment.Center) {
-            Icon(nav.glyph, if (selected) Fast.colors.primaryText else Fast.colors.foreground, 24.dp)
-          }
-        }
-      }
     }
     if (customize != null) item("current", "current") {
       SettingsGroupCard(inset) {

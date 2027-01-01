@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.BuildConfig
-import dev.deepu.fast.app.ui.LocalHostLabels
 import dev.deepu.fast.app.FastApp
 import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.diagnostics.DiagnosticActions
@@ -74,6 +74,7 @@ internal fun SettingsScreen(
   loadingPreferences: Boolean = false,
   onConnect: (() -> Unit)? = null,
   initialPage: Route.SettingsPage = Route.SettingsPage.Index,
+  tabPage: MutableState<Setting?>? = null,
   onCustomize: (() -> Unit)? = null,
   onAdmin: ((AdminPage) -> Unit)? = null,
   onTab: ((RootTab) -> Unit)? = null,
@@ -83,13 +84,13 @@ internal fun SettingsScreen(
   val preferences = DevicePreferences.get(LocalContext.current).appearance
   val notifications = notificationPrefs ?: if (loadingPreferences) null else loadPreferences(::NotificationPrefs)
   val appearance = preferences.state.collectAsStateWithLifecycle().value
-  var page by rememberSaveable {
-    mutableStateOf(when (initialPage) {
+  var page by (tabPage ?: rememberSaveable {
+    mutableStateOf<Setting?>(when (initialPage) {
       Route.SettingsPage.Index -> null
       Route.SettingsPage.Appearance -> Setting.Appearance
       Route.SettingsPage.Computers -> Setting.Computers
     })
-  }
+  })
   val environments by core.environments.collectAsStateWithLifecycle()
   val index = rememberSaveableStateHolder()
   val back = { page = null }
@@ -101,7 +102,7 @@ internal fun SettingsScreen(
     index.SaveableStateProvider("index") {
       SettingsIndex(tabs.layout, appearance.mode.label, environments.size, notifications != null, onBack,
         (LocalContext.current.applicationContext as? FastApp)?.connect?.signedInAs != null,
-        pushed = LocalHostLabels.current.isEmpty()) { row ->
+        pushed = tabPage == null) { row ->
         when (row) {
           Setting.Labs -> onLabs
           Setting.Account -> onConnect

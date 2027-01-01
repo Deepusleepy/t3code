@@ -29,12 +29,12 @@ private class PaletteTile(val palette: ThemePalette, val label: String, light: L
 
 private val paletteTiles = listOf(
   PaletteTile(ThemePalette.Default, "T3 Code", 0xFFF2F2F4, 0xFF2F66F0, 0xFF0B0B0C, 0xFF5B8CFF),
+  PaletteTile(ThemePalette.MaterialYou, "Material You", 0xFFFCF8FF, 0xFF65558F, 0xFF141218, 0xFFCFBCFF),
   PaletteTile(ThemePalette.Neutral, "T3 Chat", 0xFFFBF3FA, 0xFFB7377A, 0xFF211522, 0xFFFF90C9),
   PaletteTile(ThemePalette.Grove, "Grove", 0xFFF3F7F5, 0xFF167548, 0xFF10221C, 0xFF66D39E),
   PaletteTile(ThemePalette.Ocean, "Ocean", 0xFFF3F8FD, 0xFF146F9E, 0xFF101E2A, 0xFF75C5EC),
   PaletteTile(ThemePalette.Ember, "Ember", 0xFFFFF7F2, 0xFFB34A1A, 0xFF281911, 0xFFFFA269),
   PaletteTile(ThemePalette.Iris, "Iris", 0xFFFAF7FF, 0xFF7551AA, 0xFF20182C, 0xFFC0A0FA),
-  PaletteTile(ThemePalette.MaterialYou, "Material You", 0xFFFCF8FF, 0xFF65558F, 0xFF141218, 0xFFCFBCFF),
 )
 
 @Composable
@@ -104,7 +104,7 @@ private fun RowScope.ChoiceTile(label: String, checked: Boolean, choose: () -> U
   val colors = Fast.colors
   val shape = RoundedCornerShape(16.dp)
   Column(Modifier.weight(1f).clip(shape).background(if (checked) colors.surfaceTertiary else colors.cardAlt)
-    .then(if (checked) Modifier.border(2.dp, colors.primaryText, shape) else Modifier)
+    .then(if (checked) Modifier.border(1.5.dp, colors.foreground, shape) else Modifier)
     .selectable(checked, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton, onClick = choose)
     .padding(horizontal = 6.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(5.dp)) {

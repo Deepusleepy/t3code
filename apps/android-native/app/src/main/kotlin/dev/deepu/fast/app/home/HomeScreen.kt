@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.home
 
+import dev.deepu.fast.app.settings.Setting
 import dev.deepu.fast.app.ui.PageBackdrop
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.theme.DevicePreferences
@@ -54,6 +55,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -163,6 +165,9 @@ internal fun Modifier.rootEdges(canvas: Color, header: Dp?, fadeStart: Dp, fadeE
   }
 }
 
+internal fun Modifier.dockEdges(canvas: Color, dock: Dp) =
+  rootEdges(canvas, null, dock + 24.dp, dock).padding(bottom = dock).consumeWindowInsets(PaddingValues(bottom = dock))
+
 internal class HomeControls {
   val palette = mutableStateOf(false)
   var search by mutableStateOf(false)
@@ -213,7 +218,7 @@ internal fun HomeScreen(
   queue: LaunchQueue = rememberLaunchQueue(),
   projectArtwork: (@Composable (ThreadListRow) -> Unit)? = null,
   onPairAgain: (String) -> Unit = { onPair() },
-  settings: @Composable () -> Unit = {},
+  settings: @Composable (MutableState<Setting?>) -> Unit = {},
 ) {
   val base = Fast.theme
   val surface = when (tab) {
@@ -341,6 +346,7 @@ internal fun HomeScreen(
   val showingPull = inbox && feed?.inboxDetail(enabled) != null
   val inboxItems = rememberInboxItems(core, home.visibleList, if (prefs.visibilityKnown) enabled else emptyList(), visible = shown && inbox && prefs.loaded && !showingPull)
   val tabs = rememberSaveableStateHolder()
+  val settingsPage = rememberSaveable { mutableStateOf<Setting?>(null) }
   val view = LocalView.current
   val reselect: () -> Unit = {
     val state = when {
@@ -363,15 +369,18 @@ internal fun HomeScreen(
           val secondary = page != RootTab.Chats && page != RootTab.Inbox
           val inbox = page == RootTab.Inbox
           val searching = page == RootTab.Chats && search.open
-          val reserved = secondary || searching || showingPull
-          val mask = if (reserved) Modifier.rootEdges(theme.colors.screen, null, bottom + 12.dp, bottom - 12.dp)
-            else Modifier.rootEdges(theme.colors.screen, top, bottom, bottom - 28.dp)
+          val mask = when {
+            page == RootTab.Settings && settingsPage.value != null -> Modifier
+            secondary -> Modifier.dockEdges(theme.colors.screen, bottom - 12.dp)
+            searching || showingPull -> Modifier.rootEdges(theme.colors.screen, null, bottom + 12.dp, bottom - 12.dp)
+            else -> Modifier.rootEdges(theme.colors.screen, top, bottom, bottom - 28.dp)
+          }
           val source = if (page == tab) backdrop else null
           if (secondary) {
             tabs.SaveableStateProvider(page.key) {
-              Box(mask.tabContent().padding(bottom = bottom - 12.dp)) {
+              Box(mask.tabContent()) {
                 when (page) {
-                  RootTab.Settings -> PageBackdrop { settings() }
+                  RootTab.Settings -> PageBackdrop { settings(settingsPage) }
                   RootTab.Pulls -> ReviewHub(core, environments, Modifier, shown = shown && page == tab, openThread = openThread, onStartAgent = onStartAgent)
                   RootTab.Usage -> UsageTab(core, environments, Modifier)
                   RootTab.Issues -> {
@@ -499,7 +508,7 @@ internal fun HomeScreen(
             ) { if (prefs.loaded) ActiveFilters(search, enabled, home) }
           }
         }
-        Column(
+        if (tab != RootTab.Settings || settingsPage.value == null) Column(
           Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { dockHeight = it.height }
             .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),

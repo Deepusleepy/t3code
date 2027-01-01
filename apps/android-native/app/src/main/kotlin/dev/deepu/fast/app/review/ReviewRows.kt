@@ -61,8 +61,8 @@ internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boole
   val status = when {
     entry.mergeability == "conflicting" -> Triple(warning, colors.warningForeground, "Conflicts")
     checks == ChecksState.Failing -> Triple(failed, colors.statusRose, "Failing")
-    checks == ChecksState.Pending -> Triple(Glyphs.Clock, colors.statusAmber, "Pending")
-    entry.viewerReviewRequested -> Triple(warning, colors.warningForeground, "Review requested")
+    checks == ChecksState.Pending -> Triple(Glyphs.Working, colors.statusSky, "Pending")
+    entry.viewerReviewRequested -> Triple(Glyphs.Eye, colors.iconMuted, "Review requested")
     checks == ChecksState.Passing -> Triple(Glyphs.CheckCircle, colors.statusDone, "Passing")
     else -> null
   }

@@ -48,7 +48,7 @@ internal fun ThreadChrome(
             val radius = 5.dp.toPx() * detailsProgress()
             renderEffect = if (blur && radius > 0f) BlurEffect(radius, radius, TileMode.Clamp) else null
           }) {
-            content(header.height.toDp(), dock.height.toDp())
+            content(header.height.toDp() + 16.dp, dock.height.toDp())
             overlays(dock.height.toDp())
           }
         }.single().measure(constraints)
@@ -76,7 +76,7 @@ internal fun Modifier.threadScrollFade(top: Dp, bottom: Dp): Modifier {
   val canvas = Fast.colors.screen
   return drawWithCache {
     val clear = canvas.copy(alpha = 0f)
-    val upper = Brush.verticalGradient(listOf(canvas, clear), (top - 12.dp).toPx(), (top + 6.dp).toPx())
+    val upper = Brush.verticalGradient(listOf(canvas, clear), top.toPx(), (top + 12.dp).toPx())
     val end = size.height - bottom.toPx()
     val lower = Brush.verticalGradient(listOf(clear, canvas), end - 8.dp.toPx(), end)
     onDrawWithContent {

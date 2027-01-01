@@ -2,10 +2,8 @@ package dev.deepu.fast.app.debug
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -25,6 +23,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.pair.LocalAllowPreviewCapture
+import dev.deepu.fast.app.systemBars
 import dev.deepu.fast.app.design.FastDesign
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastMotion
@@ -52,10 +52,11 @@ class VisualParityActivity : ComponentActivity() {
     val dark = intent.getStringExtra("mode") != "light"
     val glass = intent.getBooleanExtra("glass", true)
     val state = intent.getStringExtra("state") ?: "glass_lab"
-    val bars = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
-    enableEdgeToEdge(bars, bars)
+    systemBars(dark)
     setContent {
-      ParityScreen(state, dark, glass, ::finish)
+      CompositionLocalProvider(LocalAllowPreviewCapture provides true) {
+        ParityScreen(state, dark, glass, ::finish)
+      }
     }
     window.decorView.viewTreeObserver.registerFrameCommitCallback { (application as FastApp).firstFrame.complete(Unit) }
   }
@@ -66,7 +67,7 @@ internal fun ParityScreen(state: String, dark: Boolean, glass: Boolean, exit: ()
   when (state) {
     "01_chats", "02_chats_filter", "03_chats_groups", "04_chats_shelves", "05_inbox" ->
       WaveAPreview(state, dark, glass)
-    "06_new_thread", "07_add_project", "quick_compose", "connect", "pair" ->
+    "06_new_thread", "07_add_project", "quick_compose", "connect", "connect_signin", "pair" ->
       WaveCPreview(state, dark, glass)
     "08_thread_messages", "09_thread_approval", "10_thread_question", "11_thread_multi_q",
     "12_thread_details", "13_model_picker", "14_thread_bg_work" -> WaveBPreview(state, dark, glass)

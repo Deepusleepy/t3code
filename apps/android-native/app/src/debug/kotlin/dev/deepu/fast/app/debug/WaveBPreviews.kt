@@ -287,7 +287,7 @@ private fun SamplePicker() {
     listOf("claude" to "Opus 5.5", "codex" to "GPT-6.3 Astra", "cursor" to "Composer 2", "grok" to "Grok",
       "opencode" to "Kimi K3", "antigravity" to "Gemini").mapIndexed { index, (driver, name) ->
       val model = ModelFacts(name, name, null, null, index < 2, false, false, descriptors = if (index == 0) options else emptyList())
-      ProviderFacts(driver, driver, driver.replaceFirstChar { it.uppercase() }, true, true, null, emptyList(), true, listOf(model))
+      ProviderFacts(driver, driver, if (driver == "opencode") "OpenCode" else driver.replaceFirstChar { it.uppercase() }, true, true, null, emptyList(), true, listOf(model))
     }
   }
   var favorites by remember { mutableStateOf(providers.filterIndexed { i, _ -> i in listOf(0, 1, 2, 4) }
