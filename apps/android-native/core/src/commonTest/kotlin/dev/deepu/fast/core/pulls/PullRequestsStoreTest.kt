@@ -73,6 +73,7 @@ class PullRequestsStoreTest {
     assertEquals(listOf("open"), requests)
     for (status in listOf(PullStatus.NeedsReview, PullStatus.Closed, PullStatus.Merged, PullStatus.All, PullStatus.Open)) {
       store.search(PullSearch(status = status))
+      assertEquals(7, store.state.value.sources.single().page.entries.single().ref.key.number)
       runCurrent()
     }
     assertEquals(listOf("open", "closed", "merged", "all", "open"), requests)

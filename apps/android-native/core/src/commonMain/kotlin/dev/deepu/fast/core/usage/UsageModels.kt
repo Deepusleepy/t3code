@@ -42,6 +42,7 @@ data class ProviderLimits(
   val usageAccessDenied: Boolean = false,
   val unavailable: String? = null,
   val credentialFingerprint: String? = null,
+  val message: String? = null,
 ) {
   val restricted get() = needsUsageAccess || usageAccessDenied
   override fun toString() = "ProviderLimits(checkedAt=$checkedAt, windows=${windows.size})"
@@ -57,6 +58,9 @@ data class UsageAccount(
   val plan: String? = null,
   val sourceId: String? = null,
   val fromReport: Boolean = false,
+  val providerInstanceId: String? = null,
+  val sourceLabel: String? = null,
+  val models: List<String> = emptyList(),
 ) {
   internal val isNative get() = sourceId == null && !fromReport
   override fun toString() = "UsageAccount(driver=$driver, limits=$limits)"
@@ -126,6 +130,7 @@ data class UsageSource(
   val status: String,
   val distinctSessions: Long,
   val refreshing: Boolean,
+  val message: String? = null,
 ) {
   override fun toString() = "UsageSource(provider=$provider, status=$status)"
 }
@@ -145,7 +150,21 @@ data class UsageSummary(
   val filtered: Boolean = false,
 )
 
-data class UsageSnapshot(val accounts: List<UsageAccount>, val summary: UsageSummary? = null)
+data class UsageLimitSource(
+  val id: String,
+  val label: String?,
+  val error: String?,
+  val unreadProviders: List<String>,
+) {
+  override fun toString() = "UsageLimitSource(failed=${error != null})"
+}
+
+data class UsageSnapshot(
+  val accounts: List<UsageAccount>,
+  val summary: UsageSummary? = null,
+  val sources: List<UsageLimitSource> = emptyList(),
+  val historyFailed: Boolean = false,
+)
 
 enum class UsageStatus { Online, Stale, AccessDenied, Disconnected }
 

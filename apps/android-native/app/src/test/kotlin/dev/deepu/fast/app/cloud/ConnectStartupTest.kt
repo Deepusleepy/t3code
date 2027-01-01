@@ -160,6 +160,21 @@ class ConnectStartupTest {
     assertTrue(!controller.busy)
   }
 
+  @Test fun discoveryRetriesOnATimerWithoutNetworkHandoffs() {
+    start()
+    select("desk")
+    http.discoveryFails = true
+    restoreSelected()
+    fun discoveries() = http.calls.count { it.url.endsWith("/environments") }
+    awaitMain { !controller.busy && discoveries() == 2 }
+    assertTrue(attached.isEmpty())
+    http.discoveryFails = false
+    shadowOf(Looper.getMainLooper()).idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
+    awaitMain { !controller.busy && attached.isNotEmpty() }
+    assertEquals(3, discoveries())
+    assertEquals(listOf(id), attached)
+  }
+
   @Test fun noisyHandoffsOnlyRetryTheUnattachedHostAndSignOutClearsParkedSelections() {
     start()
     core.network(NetworkEvent.Unavailable)
@@ -196,17 +211,23 @@ class ConnectStartupTest {
     assertEquals(2, http.calls.count { it.url.endsWith("/away/connect") })
   }
 
-  @Test fun removingAQueuedSelectionSkipsItsExchangeAndPrunesUnlinkedMarkers() {
+  @Test fun parallelExchangesRecheckWithdrawnSelectionsAndPruneUnlinkedMarkers() {
     start()
     core.network(NetworkEvent.Unavailable)
     select("desk")
     select("away")
     select("unlinked")
     val entered = CompletableDeferred<Unit>()
+    val away = CompletableDeferred<Unit>()
     val resume = CompletableDeferred<Unit>()
     http.intercept = { url ->
       when {
         url.endsWith("/environments") -> http.twoComputers()
+        url.endsWith("/away/connect") -> {
+          away.complete(Unit)
+          resume.await()
+          CloudResponse(HttpResponse(502, "{}"))
+        }
         url.endsWith("/desk/connect") -> {
           entered.complete(Unit)
           resume.await()
@@ -216,14 +237,14 @@ class ConnectStartupTest {
       }
     }
     restoreSelected()
-    awaitMain { entered.isCompleted }
+    awaitMain { entered.isCompleted && away.isCompleted }
     val selections = UserStore.connectSelections(driver, path)
     assertEquals(2, selections.size)
     UserStore.removeConnectSelections(driver, path, selections.filterKeys { ":away:" in it })
     resume.complete(Unit)
     awaitMain { !controller.busy }
     assertEquals(listOf(id), attached)
-    assertTrue(http.calls.none { it.url.endsWith("/away/connect") })
+    assertEquals(1, http.calls.count { it.url.endsWith("/away/connect") })
     assertEquals(1, UserStore.connectSelections(driver, path).size)
   }
 
@@ -306,7 +327,7 @@ class ConnectStartupTest {
     assertEquals(id, core.environments.value.single().id)
   }
 
-  @Test fun startupRestoresAParkedComputerAndItsDraftAndOutboxWithoutOpeningConnect() {
+  @Test fun startupShowsSavedComputerBeforeRestoringItsTunnelAndPreservesDraftAndOutbox() {
     runBlocking(Dispatchers.IO) {
       val marker = Base64.getUrlEncoder().withoutPadding().encodeToString(SealedProofKeys(vault).sha256("4:userdesk".encodeToByteArray()))
       val storage = Storage.open(driver, StoragePaths(path, File(folder.root, "cache.db").path), { File(it).delete() }, vault,
@@ -322,12 +343,15 @@ class ConnectStartupTest {
     }
     start()
     core.network(NetworkEvent.Unavailable)
-    assertTrue(core.environments.value.isEmpty())
+    assertEquals(id, core.environments.value.single().id)
+    val cached = core.shell(id)
+    assertTrue(core.connectRoutes().isEmpty())
     assertEquals(1, UserStore.connectSelections(driver, path).size)
     restoreSelected()
     awaitMain { !controller.busy && (controller.restored || controller.error != null) }
     assertEquals(null, controller.error)
     assertEquals(id, core.environments.value.single().id)
+    assertTrue(cached === core.shell(id))
     assertEquals(Provenance.ManagedTunnel, core.connectRoutes().single().source)
     val thread = core.thread(ThreadRef(id, ThreadId("thread-2")))
     compose.waitUntil(5_000) { thread.unclaimed.value > 0 }

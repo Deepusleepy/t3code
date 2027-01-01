@@ -282,6 +282,9 @@ private constructor(
   internal suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, nowMs: Long, staged: CredentialRef): Registration =
     lifecycle.withLock {
       try {
+        if (staged.key.startsWith("connect.")) {
+          user.registration(env)?.takeIf { it.credential == staged }?.let { return@withLock it }
+        }
         revoke(env)
         val registration = user.commitRegistration(env, label, origin, descriptor, staged, nowMs)
         cache.retire(env, registration.owner.gen)

@@ -41,11 +41,19 @@ class InboxTest {
   fun crossHostDelegationFollowsParentAvailabilityWithoutLeakingAttention() {
     val parent = plain.copy(id = ThreadId("parent"), latestRunId = null, status = RunStatus.Idle)
     val link = ThreadReference(parent.id, EnvironmentId("desk"), "Parent")
-    val waiting = plain.copy(id = ThreadId("question"), delegatedFrom = link,
+    val waiting = plain.copy(id = ThreadId("question"), delegatedFrom = link, activityLive = true,
       pendingRequest = PendingRequest(RuntimeRequestId("ask"), RequestKind.UserInput, Timestamp(start), blocking = false))
     val done = plain.copy(id = ThreadId("done"), delegatedFrom = link, latestRunId = RunId("run"),
       status = RunStatus.Completed, latestRunCompletedAt = Timestamp(start), lastVisitedAt = Timestamp(start - 1))
     val failed = done.copy(id = ThreadId("failed"), status = RunStatus.Failed)
+    val finished = waiting.copy(activityLive = false, status = RunStatus.Completed, latestRunId = null,
+      snoozedUntil = Timestamp(start + 1000), snoozedAt = Timestamp(start - 1000))
+    val asleep = Inbox.empty().next(listOf(host("away", finished)), start).model
+    assertTrue(asleep.attention.isEmpty())
+    assertTrue(ThreadListPresenter.isSnoozed(finished, start, null))
+    val userOnly = finished.copy(pendingRequest = waiting.pendingRequest!!.copy(userOnly = true))
+    assertEquals(RowStatus.Input, ThreadListPresenter.status(userOnly, start))
+    assertEquals(RowStatus.Input, ThreadListPresenter.status(waiting.copy(activityLive = null, status = RunStatus.Waiting), start))
     val children = host("away", waiting, done, failed, parent)
     val desk = host("desk", parent)
     var inbox = Inbox.empty().next(listOf(children), start)

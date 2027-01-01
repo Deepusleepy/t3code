@@ -28,6 +28,7 @@ import dev.deepu.fast.core.lane.wire.UnsettleThread
 import dev.deepu.fast.core.lane.wire.UnsnoozeThread
 import dev.deepu.fast.core.lane.wire.VisitThread
 import dev.deepu.fast.core.present.ChildAsk
+import dev.deepu.fast.core.present.effectiveRequest
 import dev.deepu.fast.core.present.ThreadListPresenter
 
 /** One command to the host about where a thread stands. The same step says what the host makes of the row, so the list shows it at the touch. */
@@ -74,7 +75,7 @@ internal sealed interface Step {
           activeOrderKey = null,
           snoozedUntil = Timestamp.None,
           snoozedAt = Timestamp.None,
-          pendingRequest = row.pendingRequest?.takeIf { it.blocking },
+          pendingRequest = row.effectiveRequest?.takeIf { it.blocking },
           updatedAt = if (already && !row.snoozedUntil.isPresent) row.updatedAt else at,
         )
       }
@@ -176,7 +177,7 @@ internal data class Seen(
   companion object {
     fun of(row: ThreadSummary, childAsk: ChildAsk?): Seen =
       Seen(
-        row.latestUserMessageAt, row.latestRunId?.value, Pace.of(row), row.latestRunCompletedAt, row.status == RunStatus.Failed, row.pendingRequest?.id?.value,
+        row.latestUserMessageAt, row.latestRunId?.value, Pace.of(row), row.latestRunCompletedAt, row.status == RunStatus.Failed, row.effectiveRequest?.id?.value,
         row.backgroundTaskNeedsUser, row.backgroundTaskNeedsUserAt, row.pendingGuestMessageCount, childAsk,
       )
   }
@@ -264,7 +265,7 @@ internal class Inside(val atWork: Boolean, val delegatedAtWork: Boolean) {
 
 /** Why the host would refuse [step] on [row], or what [step] would hide from the user, as far as this device can tell, or null. */
 internal fun obstacle(step: Step, row: ThreadSummary, childAsk: ChildAsk?, delegatedAtWork: Boolean, unsent: Boolean, nowMs: Long): ActionFailure? {
-  val asks = row.pendingRequest
+  val asks = row.effectiveRequest
   return when (step) {
     is Step.Settle ->
       when {

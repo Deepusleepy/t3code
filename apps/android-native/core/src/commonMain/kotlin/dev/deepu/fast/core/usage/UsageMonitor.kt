@@ -1,6 +1,10 @@
 package dev.deepu.fast.core.usage
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.runtime.Registry
+import dev.deepu.fast.core.runtime.T3Core
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import dev.deepu.fast.core.runtime.RefreshWindow
 import dev.deepu.fast.core.domain.ToolResult
 import dev.deepu.fast.core.engine.SessionIdentity
@@ -20,10 +24,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+fun T3Core.usageMonitor(range: UsageRange): UsageMonitor = (runtime as Registry).usageMonitor(range)
+
+internal class UsageProgress(
+  val refresh: Boolean,
+  val send: suspend (UsageSnapshot, Boolean) -> Unit,
+) : AbstractCoroutineContextElement(Key) {
+  companion object Key : CoroutineContext.Key<UsageProgress>
+}
+
 class UsageMonitor(
   private val scope: CoroutineScope,
   private val fetch: suspend (EnvironmentId, UsageSummary?) -> ToolResult<UsageSnapshot>,
 ) {
+  internal var restore: (suspend (EnvironmentId) -> UsageSnapshot?)? = null
   private val lock = Mutex()
   private val freshness = RefreshWindow<EnvironmentId>()
   private val sessions = mutableMapOf<EnvironmentId, SessionIdentity?>()
@@ -64,7 +78,7 @@ class UsageMonitor(
 
   suspend fun refresh() = lock.withLock {
     if (closed || !foreground) return@withLock
-    sessions.keys.forEach(::start)
+    sessions.keys.forEach { start(it, refresh = true) }
     publish()
   }
 
@@ -103,28 +117,44 @@ class UsageMonitor(
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
-  private fun start(env: EnvironmentId) {
-    val session = sessions[env] ?: return
+  private fun start(env: EnvironmentId, refresh: Boolean = false) {
+    val session = sessions[env]
+    if (session == null && (restore == null || rows[env]?.snapshot != null)) return
     if (env in jobs || !scope.isActive) return
     freshness.invalidate(env)
     val previous = rows.getValue(env)
     jobs[env] = scope.launch(start = CoroutineStart.ATOMIC) {
       val request = coroutineContext.job
-      var next = previous.copy(status = UsageStatus.Stale)
+      var next = previous.copy(status = if (session == null) UsageStatus.Disconnected else UsageStatus.Stale)
       try {
         ensureActive()
-        val result = fetch(env, previous.snapshot?.summary)
+        if (session == null) {
+          next = next.copy(snapshot = restore?.invoke(env))
+          return@launch
+        }
+        val progress = UsageProgress(refresh) { snapshot, cached ->
+          lock.withLock {
+            if (jobs[env] === request && request.isActive) {
+              next = next.updated(snapshot).copy(status = UsageStatus.Stale)
+              if (!cached || rows[env]?.snapshot == null) {
+                rows[env] = next
+                publish()
+              }
+            }
+          }
+        }
+        val result = withContext(progress) { fetch(env, previous.snapshot?.summary) }
         ensureActive()
         next = when (result) {
-          is ToolResult.Ok -> if (result.session === session) previous.updated(result.value) else next
+          is ToolResult.Ok -> if (result.session === session) next.updated(result.value) else next
           ToolResult.Denied -> HostUsage(env, UsageStatus.AccessDenied)
-          ToolResult.Disconnected -> previous.copy(status = UsageStatus.Disconnected)
+          ToolResult.Disconnected -> next.copy(status = UsageStatus.Disconnected)
           else -> next
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
-        next = previous.copy(status = UsageStatus.Stale)
+        next = next.copy(status = UsageStatus.Stale)
       } finally {
         withContext(NonCancellable) {
           lock.withLock {
@@ -158,11 +188,13 @@ private fun HostUsage.updated(value: UsageSnapshot): HostUsage {
     } ?: return@map account
     account.copy(limits = limits.copy(windows = prior.limits.windows))
   }
-  val status = when {
-    accounts.any { it.limits.restricted } || !value.summary?.accessRequests.isNullOrEmpty() -> UsageStatus.AccessDenied
+  return HostUsage(environment, value.status(), value.copy(accounts = accounts))
+}
+
+internal fun UsageSnapshot.status() = when {
+  accounts.any { it.limits.restricted } || !summary?.accessRequests.isNullOrEmpty() -> UsageStatus.AccessDenied
+  historyFailed || sources.any { it.error != null || it.unreadProviders.isNotEmpty() } ||
     accounts.any { it.limits.unavailable == "probeFailed" } ||
-      value.summary?.sources?.any { it.refreshing || it.status == "failed" || it.status == "partial" } == true -> UsageStatus.Stale
-    else -> UsageStatus.Online
-  }
-  return HostUsage(environment, status, value.copy(accounts = accounts))
+    summary?.sources?.any { it.refreshing || it.status == "failed" || it.status == "partial" } == true -> UsageStatus.Stale
+  else -> UsageStatus.Online
 }

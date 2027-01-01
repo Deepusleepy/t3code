@@ -3,6 +3,9 @@ package dev.deepu.fast.core.pulls
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.runtime.RefreshWindow
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.persist.Blob
+import dev.deepu.fast.core.persist.CacheStore
+import dev.deepu.fast.core.persist.SnapshotKind
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
@@ -78,6 +81,7 @@ internal data class PullsHost(val owner: Owner, val online: Boolean, val canWrit
 
 internal interface PullsClient {
   val hosts: Flow<List<PullsHost>>
+  fun cache(owner: Owner): CacheStore? = null
   fun current(owner: Owner): Boolean
   fun projects(owner: Owner): Map<ProjectId, String>
   suspend fun request(owner: Owner, tag: String, payload: String): String
@@ -129,6 +133,8 @@ internal class LivePulls(private val registry: Registry) : PullsClient {
       else PullsHost(engine.owner, env.link == LinkStatus.Online, engine.permissions.allows("source-control:write"))
     }
   }.distinctUntilChanged()
+
+  override fun cache(owner: Owner) = engine(owner)?.cache
 
   override fun current(owner: Owner) = engine(owner)?.permissions?.allows("orchestration:read") == true
 
@@ -189,6 +195,7 @@ class PullRequestsStore internal constructor(
   val state = model.asStateFlow()
   private var hosts = emptyMap<EnvironmentId, PullsHost>()
   private val lists = mutableMapOf<EnvironmentId, Job>()
+  private val hydrations = mutableMapOf<EnvironmentId, Job>()
   private val sections = mutableMapOf<PullRequestSection, Job>()
   private var writing: Job? = null
   private var submission: PullSubmission? = null
@@ -218,6 +225,7 @@ class PullRequestsStore internal constructor(
         }
       }
       for ((env, host) in hosts) {
+        if (previous[env]?.owner != host.owner) hydrate(host.owner)
         if (host.online && previous[env]?.online != true) source(env) { it.copy(online = true) }
         val selected = state.value.selected?.takeIf { it.ref.environment == env }
         if (selected != null && host.online && selected.canWrite != host.canWrite) {
@@ -228,6 +236,26 @@ class PullRequestsStore internal constructor(
           if (selected != null) loadDetail(selected.ref)
         }
       }
+    }
+  }
+
+  private fun hydrate(owner: Owner) {
+    val cache = client.cache(owner) ?: return
+    val env = owner.env
+    hydrations[env] = scope.launch {
+      val source = withContext(decode) {
+        val data = cache.snapshot(owner, SnapshotKind.OpenPulls) ?: return@withContext null
+        try {
+          val page = PullRequestCodec.list(env, data.shared().decodeToString()).copy(limit = PAGE_SIZE)
+          PullRequestSource(env, page, false, client.projects(owner), stale = true)
+        } catch (_: WireFault) {
+          null
+        }
+      } ?: return@launch
+      val host = hosts[env] ?: return@launch
+      if (host.owner != owner || !client.current(owner) || state.value.search != PullSearch() ||
+        state.value.sources.any { it.environment == env }) return@launch
+      model.value = state.value.copy(sources = state.value.sources + source.copy(online = host.online))
     }
   }
 
@@ -248,7 +276,7 @@ class PullRequestsStore internal constructor(
     model.value = state.value.copy(search = next)
     if (reload) {
       freshness.clear()
-      model.value = state.value.copy(sources = emptyList(), problems = emptyMap())
+      model.value = state.value.copy(sources = state.value.sources.map { it.copy(stale = true) }, problems = emptyMap())
       for (host in hosts.values) if (host.online) load(host)
     }
   }
@@ -283,6 +311,8 @@ class PullRequestsStore internal constructor(
   fun close() {
     closed = true
     observer.cancel()
+    hydrations.values.forEach { it.cancel() }
+    hydrations.clear()
     dismiss()
     exit()
     hosts = emptyMap()
@@ -300,6 +330,7 @@ class PullRequestsStore internal constructor(
   }
 
   private fun purge(env: EnvironmentId) {
+    hydrations.remove(env)?.cancel()
     freshness.invalidate(env)
     cancelList(env)
     if (state.value.selected?.ref?.environment == env) dismiss()
@@ -309,6 +340,7 @@ class PullRequestsStore internal constructor(
   private fun accessLost(owner: Owner, problem: PullRequestProblem): Boolean {
     val current = client.current(owner)
     if (current && problem != PullRequestProblem.Denied) return false
+    client.cache(owner)?.save(owner, SnapshotKind.OpenPulls, null)
     purge(owner.env)
     if (current) model.value = state.value.copy(problems = state.value.problems + (owner.env to problem))
     return true
@@ -340,7 +372,15 @@ class PullRequestsStore internal constructor(
           val cursors = previous?.takeIf { it.nextCursors.isNotEmpty() }?.let { ",\"cursors\":" + JsonWriter.encodeStringMap(it.nextCursors) }.orEmpty()
           val payload = "{\"state\":\"${search.status.wire}\",\"limit\":$limit$filters$cursors}"
           val result = client.request(host.owner, "pullRequests.list", payload)
-          PullRequestSource(env, PullRequestCodec.list(env, result).copy(limit = limit), true, client.projects(host.owner))
+          val page = PullRequestCodec.list(env, result).copy(limit = limit)
+          if (client.current(host.owner) && isActive) {
+            val cache = client.cache(host.owner)
+            if (page.errors.any { !it.mayRetain }) cache?.save(host.owner, SnapshotKind.OpenPulls, null)
+            else if (previous == null && search.status.wire == "open" && filters.isEmpty() && page.errors.isEmpty()) {
+              cache?.save(host.owner, SnapshotKind.OpenPulls, Blob.adopt(result.encodeToByteArray()))
+            }
+          }
+          PullRequestSource(env, page, true, client.projects(host.owner))
         }
         ensureActive()
         if (!client.current(host.owner)) return@launch purge(env)
@@ -416,7 +456,10 @@ class PullRequestsStore internal constructor(
       else updated
   }
 
-  private suspend fun detail(owner: Owner, ref: PullRequestRef, writable: Boolean, refresh: Boolean = false): PullRequestDetail {
+  private suspend fun detail(owner: Owner, ref: PullRequestRef, writable: Boolean, refresh: Boolean = false): PullRequestDetail = coroutineScope {
+    val payload = ref.payload()
+    if (refresh) invalidate(owner, "{\"reference\":$payload}")
+    val detail = async { PullRequestCodec.detail(ref, client.request(owner, "pullRequests.detail", payload)) }
     var unsupported = false
     val account = if (!writable) null else try {
       PullRequestCodec.account(ref, client.request(owner, "pullRequests.routing", ref.payload()))
@@ -425,16 +468,14 @@ class PullRequestsStore internal constructor(
       unsupported = true
       null
     }
-    val payload = ref.payload(accountId = account?.id)
-    if (refresh) invalidate(owner, "{\"reference\":$payload}")
-    val pr = PullRequestCodec.detail(ref, client.request(owner, "pullRequests.detail", payload))
+    val pr = detail.await()
     if (account == null) {
       val provider = pr.entry.provider
-      return if (unsupported && !provider.isNullOrBlank() && !provider.equals("github", ignoreCase = true))
+      return@coroutineScope if (unsupported && !provider.isNullOrBlank() && !provider.equals("github", ignoreCase = true))
         pr.copy(routingUnsupported = true) else pr
     }
     if (pr.entry.viewer != null && !account.viewer.equals(pr.entry.viewer, true)) throw PullFailure(PullRequestProblem.Stale)
-    return pr.copy(entry = pr.entry.copy(viewer = account.viewer), accountId = account.id)
+    pr.copy(entry = pr.entry.copy(viewer = account.viewer), accountId = account.id)
   }
 
   private fun loadDetail(ref: PullRequestRef) {

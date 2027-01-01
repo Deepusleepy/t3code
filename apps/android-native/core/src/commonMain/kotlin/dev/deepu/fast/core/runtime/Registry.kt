@@ -35,12 +35,12 @@ import dev.deepu.fast.core.auth.PairingTransport
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.allows
-import dev.deepu.fast.core.auth.unpadded
 import dev.deepu.fast.core.cloud.CloudAccountEngine
 import dev.deepu.fast.core.cloud.CloudDial
 import dev.deepu.fast.core.cloud.CloudHttp
 import dev.deepu.fast.core.cloud.ConnectPlan
 import dev.deepu.fast.core.cloud.ConnectRoute
+import dev.deepu.fast.core.cloud.connectMarker
 import dev.deepu.fast.core.cloud.ConnectTunnel
 import dev.deepu.fast.core.cloud.Provenance
 import dev.deepu.fast.core.domain.LoadState
@@ -81,6 +81,9 @@ import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.StoredShare
 import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.persist.connectOnly
+import dev.deepu.fast.core.usage.UsageMonitor
+import dev.deepu.fast.core.usage.UsageRange
+import dev.deepu.fast.core.usage.cachedUsage
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ChildAsks
@@ -148,6 +151,7 @@ internal class Host(
   val toolGeneration = MutableStateFlow(0L)
   val favoriteReceipt = MutableStateFlow<FavoriteReceipt?>(null)
   val configReads by lazy { ConfigReads() }
+  val usage = MutableStateFlow<UsageRead?>(null)
   val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
   @Volatile var savedNickname: String? = nickname.value
   private val opened = AtomicReference<ItemBodies?>(null)
@@ -285,6 +289,31 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override val actions: StateFlow<ActionsModel> = actionsState.asStateFlow()
 
   override fun shell(environment: EnvironmentId) = hosts.value.byEnv[environment]?.engine?.shell
+
+  private val usage = MutableStateFlow<Pair<UsageRange, UsageMonitor>?>(null)
+
+  internal fun usageMonitor(range: UsageRange): UsageMonitor {
+    while (true) {
+      val held = usage.value
+      if (held?.first == range) return held.second
+      val monitor = UsageMonitor(scope) { env, prior ->
+        val tools = tools(env)
+        try {
+          tools.usage(range, prior)
+        } finally {
+          tools.close()
+        }
+      }
+      monitor.restore = { env ->
+        val engine = hosts.value.byEnv[env]?.engine
+        withContext(platform.dispatchers.engine.decode) { engine?.cachedUsage(range) }
+      }
+      if (usage.compareAndSet(held, range to monitor)) {
+        if (held != null) scope.launch { held.second.close() }
+        return monitor
+      }
+    }
+  }
 
   override fun tools(environment: EnvironmentId): HostTools {
     val host = hosts.value.byEnv[environment]
@@ -800,7 +829,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         platform.onError(failure)
         return
       }
-    if (registration == null || registration.connectOnly) {
+    if (registration == null) {
       swap(hosts.value.byEnv - env)
       return
     }
@@ -828,6 +857,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         shell = engine.shell,
         published = factsByEnv,
         favoriteReceipt = host.favoriteReceipt,
+        invalidate = { host.configReads.invalidate() },
         storedText = text,
         savedCache = host.storedConfigCache,
         memory = host.configMemory,
@@ -932,6 +962,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (old in before.values) {
       if (byEnv[old.env] === old) continue
       old.toolGeneration.update { it + 1 }
+      usage.value?.second?.forget(old.env)
       old.bodies?.close()
       old.feeding?.cancelAndJoin()
     }
@@ -982,16 +1013,17 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           it.source == Provenance.ManagedTunnel && it.origin.value == access.credential.origin
         }
         val tunnel = ConnectTunnel(route, account, platform.http)
+        val marker = CredentialRef(tunnel.marker)
         if (original != null) {
           val routes = checkNotNull(original.routes)
           check(original.engine?.grantLease?.isCurrent == true)
-          check(!routes.connectOnly || routes.tunnel?.route?.membership == route.membership)
+          if (routes.connectOnly) {
+            check(held.storage.user.registration(env)?.credential == marker)
+            check(UserStore.selected(held.storage.user.connectSelections(), env, marker.key, checkNotNull(route.membership).linkedAtMs))
+          }
           if (routes.tunnel?.route != route || routes.model.value.activeOrigin == null) routes.setTunnel(tunnel)
           return@withLock
         }
-        val member = checkNotNull(route.membership)
-        val tag = "${member.accountId.length}:${member.accountId}${env.value}"
-        val marker = CredentialRef("connect." + unpadded.encode(platform.proofKeys.sha256(tag.encodeToByteArray())))
         check(held.storage.user.registration(env) == null)
         val descriptor = access.descriptor
         val registration = held.storage.register(env, descriptor.label, route.origin.value, EnvironmentDescriptor.encodeJson(descriptor), platform.nowMs(), marker)
@@ -1024,11 +1056,25 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       lifecycleLock.withLock {
         val held = stores.load() ?: return@withLock
         val plan = planner(connectRoutes())
+        for (host in hosts.value.byEnv.values) {
+          val routes = host.routes ?: continue
+          if (!routes.connectOnly || routes.tunnel != null) continue
+          val member = plan.routes[host.env]?.firstOrNull { it.source == Provenance.ManagedTunnel }?.membership
+          val user = held.storage.user
+          val key = user.registration(host.env)?.credential?.key
+          if (member == null || key == null || key != platform.proofKeys.connectMarker(host.env, member.accountId) ||
+            !UserStore.selected(user.connectSelections(), host.env, key, member.linkedAtMs)) {
+            check(forgotten(host.env, disconnect = true) != ForgetResult.Failed)
+          }
+        }
         for (removed in plan.removed) {
           val host = hosts.value.byEnv[removed.id] ?: continue
           val routes = host.routes ?: continue
           if (routes.tunnel?.route != removed) continue
-          if (routes.connectOnly) {
+          val replacement = plan.routes[removed.id]?.find { it.source == Provenance.ManagedTunnel && it.membership == removed.membership }
+          if (replacement != null) {
+            routes.setTunnel(checkNotNull(routes.tunnel).moved(replacement))
+          } else if (routes.connectOnly) {
             check(forgotten(removed.id, disconnect = true) != ForgetResult.Failed)
           } else {
             routes.setTunnel(null)

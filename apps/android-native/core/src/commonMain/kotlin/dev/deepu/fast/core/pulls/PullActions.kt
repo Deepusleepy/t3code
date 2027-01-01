@@ -54,6 +54,7 @@ internal class ControlReader {
   var autoMerge: Boolean? = null
 
   fun read(reader: JsonReader, field: String, viewer: Boolean) = with(reader) {
+    if (readNull()) return@with
     when (field) {
       "actions" -> if (viewer) permitted = items(64) { id() } else actions = items(64) { id() }
       "updateMethods" -> if (viewer) allowedUpdate = items(64) { id() } else update = items(64) { id() }
@@ -80,7 +81,7 @@ internal class ControlReader {
 
   fun mergeCapabilities(reader: JsonReader) = reader.fields { field ->
     val method = PullMethod.entries.find { it.wire == field }
-    if (method == null) reader.skipValue() else if (reader.readBoolean()) merge += method
+    if (method == null) reader.skipValue() else if (!reader.readNull() && reader.readBoolean()) merge += method
   }
 
   fun build(entry: PullRequestEntry, approvals: Int?): PullControls {

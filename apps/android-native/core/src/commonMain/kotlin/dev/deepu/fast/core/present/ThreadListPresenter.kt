@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.InputIntent
 import dev.deepu.fast.core.domain.ItemStatus
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.SettledOverride
@@ -41,7 +42,12 @@ internal fun linkedSummary(raw: String, pulls: Boolean): String? = try {
   null
 }
 
-internal val ThreadSummary.effectiveRequest get() = pendingRequest?.takeUnless { it.kind == RequestKind.AuthRefresh }
+internal val ThreadSummary.effectiveRequest
+  get() = pendingRequest?.takeIf {
+    it.kind != RequestKind.AuthRefresh &&
+      (lineage.kind != LineageKind.Subagent && delegatedFrom == null ||
+        !createdByProvider && (it.userOnly || ChildAsks.isLive(this)))
+  }
 
 private val TurnItem.UserMessage.steer: Boolean
   get() = inputIntent == InputIntent.Steer || inputIntent == InputIntent.PromotedQueuedToSteer
@@ -209,7 +215,7 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
       thread.archivedAt.epochMs == Timestamp.ABSENT && thread.deletedAt.epochMs == Timestamp.ABSENT && thread.lineage.listed
 
     fun status(thread: ThreadSummary, nowMs: Long, ask: ChildAsk? = null): RowStatus {
-      val kind = thread.pendingRequest?.kind
+      val kind = thread.effectiveRequest?.kind
       if (isApproval(kind) || ask == ChildAsk.Approval) return RowStatus.Approval
       if (kind == RequestKind.UserInput || ask == ChildAsk.Input) return RowStatus.Input
       if (thread.backgroundTaskNeedsUser) return RowStatus.NeedsYou
@@ -239,7 +245,7 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
       }
 
     private fun pendingQuestionAt(thread: ThreadSummary): Long? {
-      val reqAt = if (thread.pendingRequest?.kind == RequestKind.UserInput) thread.pendingRequest.createdAt.msOrNull() else null
+      val reqAt = thread.effectiveRequest?.takeIf { it.kind == RequestKind.UserInput }?.createdAt?.msOrNull()
       val bgAt = if (thread.backgroundTaskNeedsUser) {
         thread.backgroundTasks.filter { it.needsUser }.maxOfOrNull { it.needsUserAt }?.msOrNull() ?: thread.backgroundTaskNeedsUserAt.msOrNull()
       } else null
@@ -336,7 +342,7 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
         RowStatus.Working, RowStatus.Preparing ->
           thread.activityRunStartedAt.msOrNull() ?: thread.latestRunStartedAt.msOrNull() ?: thread.latestRunRequestedAt.msOrNull()
         RowStatus.Waiting -> thread.latestRunCompletedAt.msOrNull() ?: thread.latestRunStartedAt.msOrNull()
-        RowStatus.Approval, RowStatus.Input -> thread.pendingRequest?.createdAt?.msOrNull()
+        RowStatus.Approval, RowStatus.Input -> thread.effectiveRequest?.createdAt?.msOrNull()
         else -> null
       }
 

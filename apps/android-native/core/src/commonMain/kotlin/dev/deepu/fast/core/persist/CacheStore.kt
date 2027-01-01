@@ -23,6 +23,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal enum class SnapshotKind { OpenPulls, Usage }
+
 sealed interface CacheResource {
   data class Thread(val id: ThreadId) : CacheResource
 
@@ -167,7 +169,8 @@ private constructor(
   private val staleFlag: CacheStaleFlag,
 ) {
   companion object {
-    const val SCHEMA = 5
+    const val SCHEMA = 6
+    private const val SNAPSHOTS = "CREATE TABLE host_snapshot(env TEXT NOT NULL, gen INTEGER NOT NULL, kind TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(env, gen, kind))"
 
     internal const val MANIFESTS =
       "SELECT thread, seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open, event_log_id FROM thread_meta WHERE env = ? AND gen = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
@@ -176,6 +179,7 @@ private constructor(
 
     private val create =
       listOf(
+        SNAPSHOTS,
         "CREATE TABLE thread_meta(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, last_open INTEGER, seq INTEGER, event_log_id TEXT, paint_bytes INTEGER, resume_bytes INTEGER, PRIMARY KEY(env, gen, thread), CHECK ((seq IS NULL) = (resume_bytes IS NULL))) WITHOUT ROWID",
         "CREATE TABLE thread_paint(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, paint BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
         "CREATE TABLE thread_resume(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, basis BLOB NOT NULL, resume BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
@@ -187,7 +191,7 @@ private constructor(
       "INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint"
     private const val STALE = 0
     internal const val WAL_KEPT_BYTES = 1L shl 20
-    private const val SCHEMA_OBJECTS = "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('thread_meta', 'thread_paint', 'thread_resume', 'shell_cache', 'thread_rows_follow_meta')"
+    private const val SCHEMA_OBJECTS = "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('host_snapshot', 'thread_meta', 'thread_paint', 'thread_resume', 'shell_cache', 'thread_rows_follow_meta')"
     private const val MAX_FENCES = 1024
     private const val MAX_TOMBSTONES = 4096
 
@@ -228,11 +232,15 @@ private constructor(
       val oldest =
         runCatching {
             sql.queryOne("PRAGMA busy_timeout=5000") {}
-            check(sql.queryOne("PRAGMA user_version") { it.getLong(0) } == SCHEMA.toLong())
+            val version = sql.queryOne("PRAGMA user_version") { it.getLong(0) }
+            if (version == 5L) sql.transaction {
+              script(SNAPSHOTS)
+              script("PRAGMA user_version=$SCHEMA")
+            } else check(version == SCHEMA.toLong())
             check(sql.queryOne(SCHEMA_OBJECTS) { it.getLong(0) } == create.size.toLong())
             sql.queryOne("PRAGMA journal_mode=WAL") {}
             sql.script("PRAGMA query_only=1")
-            sql.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
+            sql.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache UNION ALL SELECT env, gen FROM host_snapshot) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
           }
           .getOrNull()
       if (oldest != null) return OpenedReader(sql, serialReader, oldest)
@@ -255,6 +263,8 @@ private constructor(
   }
 
   private sealed interface Command {
+    class Snapshot(val owner: Owner, val kind: SnapshotKind, val data: Blob?) : Command
+
     class Change(val change: CacheChange) : Command
 
     class Opened(val owner: Owner, val thread: ThreadId, val atMs: Long) : Command
@@ -294,6 +304,22 @@ private constructor(
   fun submit(change: CacheChange) {
     if (change is CacheChange.Deletion) hidden.change { it.submitted(change.key) }
     enqueue(Command.Change(change))
+  }
+
+  internal fun save(owner: Owner, kind: SnapshotKind, data: Blob?) {
+    if (!hidden.load().owner(owner)) enqueue(Command.Snapshot(owner, kind, data?.takeIf { it.size <= budget.maxBytes }))
+  }
+
+  internal suspend fun snapshot(owner: Owner, kind: SnapshotKind): Blob? = try {
+    read {
+      if (hidden.load().owner(owner)) null else queryWhole(
+        "data", "data", "host_snapshot WHERE env = ? AND gen = ? AND kind = ?", owner.env.value, owner.gen, kind.name,
+      ) { Blob.adopt(it.getBlob(0)) }.singleOrNull()
+    }?.takeUnless { hidden.load().owner(owner) }
+  } catch (cancelled: CancellationException) {
+    throw cancelled
+  } catch (_: Exception) {
+    null
   }
 
   /** A cached open: one tiny row, no blob. */
@@ -406,7 +432,7 @@ private constructor(
       when (val left = inbox.tryReceive().getOrNull() ?: break) {
         is Command.Flush -> left.done.completeExceptionally(reason)
         is Command.Retire -> left.done.completeExceptionally(reason)
-        is Command.Change, is Command.Opened -> Unit
+        is Command.Change, is Command.Opened, is Command.Snapshot -> Unit
       }
     }
     writerSupervisor.complete()
@@ -414,12 +440,14 @@ private constructor(
 
   private suspend fun commit(batch: List<Command>) {
     val pending = LinkedHashMap<CacheKey, CacheChange>()
+    val snapshots = mutableMapOf<Pair<Owner, SnapshotKind>, Command.Snapshot>()
     val opens = LinkedHashMap<Pair<Owner, ThreadId>, Long>()
     val waiting = ArrayList<CompletableDeferred<Unit>>()
     val retired = ArrayList<CompletableDeferred<Unit>>()
     try {
       for (command in batch) {
         when (command) {
+          is Command.Snapshot -> snapshots[command.owner to command.kind] = command
           is Command.Change -> stage(command.change, pending)
           is Command.Opened -> {
             val at = command.owner to command.thread
@@ -440,7 +468,7 @@ private constructor(
           is Command.Flush -> waiting += command.done
         }
       }
-      val failed = if (pending.isNotEmpty() || opens.isNotEmpty() || unfinishedRetirements.isNotEmpty() || unfinishedDeletions.isNotEmpty()) write(pending, opens) else null
+      val failed = if (snapshots.isNotEmpty() || pending.isNotEmpty() || opens.isNotEmpty() || unfinishedRetirements.isNotEmpty() || unfinishedDeletions.isNotEmpty()) write(pending, opens, snapshots.values) else null
       for (done in retired) if (failed == null) done.complete(Unit) else done.completeExceptionally(failed)
     } catch (failure: Throwable) {
       for (done in waiting + retired) done.completeExceptionally(failure)
@@ -491,7 +519,7 @@ private constructor(
     }
   }
 
-  private suspend fun write(pending: Map<CacheKey, CacheChange>, opens: Map<Pair<Owner, ThreadId>, Long>): Exception? {
+  private suspend fun write(pending: Map<CacheKey, CacheChange>, opens: Map<Pair<Owner, ThreadId>, Long>, snapshots: Collection<Command.Snapshot> = emptyList()): Exception? {
     val retiring = LinkedHashMap(unfinishedRetirements)
     val deleting = LinkedHashMap(unfinishedDeletions)
     val written = ArrayList<CacheEvent>()
@@ -501,6 +529,13 @@ private constructor(
         for ((env, belowGen) in retiring) {
           exec("DELETE FROM thread_meta WHERE env = ? AND gen < ?", env.value, belowGen)
           exec("DELETE FROM shell_cache WHERE env = ? AND gen < ?", env.value, belowGen)
+          exec("DELETE FROM host_snapshot WHERE env = ? AND gen < ?", env.value, belowGen)
+        }
+        for (snapshot in snapshots) {
+          val owner = snapshot.owner
+          if (hidden.load().owner(owner)) continue
+          if (snapshot.data == null) exec("DELETE FROM host_snapshot WHERE env = ? AND gen = ? AND kind = ?", owner.env.value, owner.gen, snapshot.kind.name)
+          else exec("INSERT OR REPLACE INTO host_snapshot VALUES (?, ?, ?, ?)", owner.env.value, owner.gen, snapshot.kind.name, snapshot.data)
         }
         for ((key, deletion) in deleting) {
           apply(deletion)
@@ -516,7 +551,7 @@ private constructor(
             at.first.env.value, at.first.gen, at.second.value, atMs,
           )
         }
-        if (pending.values.any { it !is CacheChange.Deletion }) written += enforceBudget(pending.keys)
+        if (snapshots.isNotEmpty() || pending.values.any { it !is CacheChange.Deletion }) written += enforceBudget(pending.keys)
         if (markedStale) script("PRAGMA user_version=$SCHEMA")
       }
     } catch (failure: Exception) {
@@ -608,7 +643,10 @@ private constructor(
           "INSERT INTO shell_cache(env, gen, bytes, basis, state) VALUES (?, ?, ?, ?, ?) ON CONFLICT(env, gen) DO UPDATE SET bytes = excluded.bytes, basis = excluded.basis, state = excluded.state",
           env, gen, change.state.size + (change.basis?.size ?: 0), change.basis, change.state,
         )
-      is CacheChange.ShellGone -> exec("DELETE FROM shell_cache WHERE env = ? AND gen = ?", env, gen)
+      is CacheChange.ShellGone -> {
+        exec("DELETE FROM shell_cache WHERE env = ? AND gen = ?", env, gen)
+        exec("DELETE FROM host_snapshot WHERE env = ? AND gen = ?", env, gen)
+      }
     }
   }
 
@@ -619,7 +657,15 @@ private constructor(
   private fun Sql.enforceBudget(fresh: Set<CacheKey>): List<CacheEvent> {
     val (threadBytes, count) = checkNotNull(queryOne("SELECT COALESCE(SUM(COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0)), 0), COUNT(*) FROM thread_meta WHERE $CACHED") { it.getLong(0) to it.getLong(1) })
     val shellBytes = checkNotNull(queryOne("SELECT COALESCE(SUM(bytes), 0) FROM shell_cache") { it.getLong(0) })
-    var overBytes = threadBytes + shellBytes - budget.maxBytes
+    val snapshotBytes = queryOne("SELECT COALESCE(SUM(length(data)), 0) FROM host_snapshot") { it.getLong(0) } ?: 0L
+    var overBytes = threadBytes + shellBytes + snapshotBytes - budget.maxBytes
+    if (overBytes > 0 && snapshotBytes > 0) {
+      for ((id, bytes) in query("SELECT rowid, length(data) FROM host_snapshot ORDER BY rowid") { it.getLong(0) to it.getLong(1) }) {
+        exec("DELETE FROM host_snapshot WHERE rowid = ?", id)
+        overBytes -= bytes
+        if (overBytes <= 0) break
+      }
+    }
     var overCount = count - budget.maxThreads
     if (overBytes <= 0 && overCount <= 0) return emptyList()
     val threads =

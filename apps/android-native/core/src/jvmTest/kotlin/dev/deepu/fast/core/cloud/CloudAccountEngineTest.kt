@@ -47,6 +47,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart.UNDISPATCHED
@@ -259,7 +260,7 @@ class CloudAccountEngineTest {
 
   @Test fun queuedRewriteSurvivesSignOutBeforeDebounce() = queuedRewrite(restart = false)
 
-  @Test fun queuedRewriteSurvivesStartupParking() = queuedRewrite(restart = true)
+  @Test fun queuedRewriteSurvivesRestartAndAccountSwitch() = queuedRewrite(restart = true)
 
   private fun queuedRewrite(restart: Boolean) = runTest {
     val rig = CoreRig(this)
@@ -277,6 +278,12 @@ class CloudAccountEngineTest {
     if (restart) {
       rig.pass(2000)
       rig.restart()
+      val shell = rig.core.shell(id)
+      assertNotNull(shell)
+      assertEquals(edit, rig.core.thread(ref).editing.value)
+      rig.core.attachConnect(fixture.engine, dial)
+      assertTrue(shell === rig.core.shell(id))
+      rig.core.applyConnectPlan(ConnectPlanner::signOut)
     } else {
       core.applyConnectPlan(ConnectPlanner::signOut)
       assertNull(handle.editing.value)

@@ -5,17 +5,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import dev.deepu.fast.core.runtime.NetworkEvent
-import dev.deepu.fast.core.runtime.Startup
-import dev.deepu.fast.core.runtime.clearConnectSelections
-import dev.deepu.fast.core.runtime.connectSelections
-import dev.deepu.fast.core.runtime.removeConnectSelections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 internal class NetworkMonitor(
   private val manager: ConnectivityManager,
@@ -60,7 +54,7 @@ internal class NetworkMonitor(
       if (meteredChanged) onMetered(nextMetered)
       if (event != null) {
         onEvent(event)
-        if (event == NetworkEvent.Available && app != null && app.firstFrame.isCompleted) {
+        if (event == NetworkEvent.Available && app != null) {
           main.launch { app.connect.retryStartup() }
         }
       }
@@ -97,15 +91,6 @@ internal class NetworkMonitor(
       }
     } catch (_: RuntimeException) {
       if (!usable) onEvent(NetworkEvent.Available)
-    }
-    if (app != null) listener.main.launch {
-      app.firstFrame.await()
-      app.core.startup.first { it == Startup.Ready }
-      app.connect.start(
-        clear = { runBlocking { app.core.clearConnectSelections() } },
-        prune = { stale -> runBlocking { app.core.removeConnectSelections(stale) } },
-        read = { runBlocking { app.core.connectSelections() } },
-      )
     }
   }
 

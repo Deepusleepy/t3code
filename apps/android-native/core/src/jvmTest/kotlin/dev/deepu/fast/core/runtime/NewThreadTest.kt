@@ -75,7 +75,7 @@ class NewThreadTest {
     val model = rig.core.newThread(first.draft).model.value
     assertEquals(env, model.host)
     assertEquals(setOf("Android app", "Marketing site"), model.projects.map { it.title }.toSet())
-    assertEquals(listOf("codex" to true, "claude" to false), model.providers.map { it.instanceId to it.usable })
+    assertEquals(listOf("codex" to true), model.providers.map { it.instanceId to it.usable })
     assertEquals(ModelPick("codex", "gpt-5.4"), model.model)
     assertEquals(RuntimeMode.ApprovalRequired, model.runtime)
     assertEquals("Write the release notes", model.text)

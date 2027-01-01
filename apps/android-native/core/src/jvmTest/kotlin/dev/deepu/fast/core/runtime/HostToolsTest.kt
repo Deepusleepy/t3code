@@ -9,6 +9,9 @@ import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.sidechat.StopTarget
+import dev.deepu.fast.core.usage.UsageRange
+import dev.deepu.fast.core.usage.usageMonitor
+import dev.deepu.fast.core.pulls.listJson
 import dev.deepu.fast.core.sidechat.conversation
 import kotlin.test.*
 import kotlinx.coroutines.async
@@ -40,7 +43,49 @@ class HostToolsTest {
   }
 
   @Test
-  fun configIsSharedOnlyInFlightAndSettingsAreVerified() = runTest {
+  fun limitsArriveBeforeFailedHistoryAndSnapshotsReopenOffline() = runTest {
+    val rig = paired()
+    val env = rig.ref(1).environmentId
+    val range = UsageRange("2026-10-03", "2026-12-31", "UTC")
+    val monitor = rig.core.usageMonitor(range)
+    assertSame(monitor, rig.core.usageMonitor(range))
+    val history = "server.getUsageSummary"
+    rig.host.onCall(history) { Reply.Success(JsonObject(emptyMap())) }
+    rig.host.faults.delay(500) { frame -> rig.host.requestsFor(history).any { it.id == frame.requestId } }
+    val session = assertNotNull(rig.core.shell(env)?.value?.confirmedSession)
+    monitor.setHosts(mapOf(env to session))
+    monitor.setVisible(true)
+    rig.pass()
+    val loading = monitor.hosts.value.single()
+    assertTrue(loading.refreshing)
+    assertTrue(loading.snapshot!!.accounts.isNotEmpty())
+    rig.pass(600)
+    val limits = assertNotNull(monitor.hosts.value.single().snapshot)
+    assertTrue(limits.historyFailed)
+    assertEquals(loading.snapshot.accounts, limits.accounts)
+    rig.host.onCall("pullRequests.list") { Reply.Success(Json.parseToJsonElement(listJson)) }
+    val pulls = rig.core.pullRequests(backgroundScope)
+    pulls.open()
+    rig.pass()
+    assertEquals(7, pulls.state.value.rows().single().entry.ref.key.number)
+    pulls.close()
+    rig.host.refuseUpgrades = 503
+    val reopened = rig.restart()
+    rig.pass()
+    val saved = reopened.usageMonitor(range)
+    saved.setHosts(mapOf(env to null))
+    saved.setVisible(true)
+    val offline = reopened.pullRequests(backgroundScope)
+    rig.pass()
+    assertEquals(limits, saved.hosts.value.single().snapshot)
+    assertTrue(offline.state.value.rows().single().stale)
+    assertEquals(1, rig.host.requestsFor("pullRequests.list").size)
+    offline.close()
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun configIsSharedUntilSettingsChange() = runTest {
     val rig = paired()
     val env = rig.ref(1).environmentId
     val first = rig.core.tools(env)
@@ -50,10 +95,12 @@ class HostToolsTest {
     val a = async { first.config() }
     val b = async { second.config() }
     assertEquals(a.await().value(), b.await().value())
+    assertEquals(a.await().value(), rig.core.tools(env).config().value())
     assertEquals(1, rig.host.requestsFor(tag).size)
     val favorite = ModelFavorite("codex", "gpt-5.4")
     assertEquals(listOf(favorite), second.setFavorite(favorite, true, emptyList()).value())
     assertEquals(listOf(favorite), first.config().value().facts.favorites)
+    assertEquals(2, rig.host.requestsFor(tag).size)
     val patch = rig.host.requestsFor("server.updateSettings").single().payload["patch"] as JsonObject
     assertEquals("""{"favorites":[]}""", patch["migrateModelPreferences"].toString())
     assertNull(patch["favorites"])
@@ -321,6 +368,8 @@ class HostToolsTest {
     rig.settle()
     assertEquals("managed-settings", tools.runtimeLimits("codex", "/second").value().single().reason)
     assertEquals(ToolResult.Stale, first.await())
+    assertEquals("managed-settings", tools.runtimeLimits("codex", "/second").value().single().reason)
+    assertEquals(2, rig.host.requestsFor(tag).size)
     assertFalse(search.isCompleted)
     rig.host.unsupported = setOf("orchestration.searchThreads")
     assertEquals(ToolResult.Unsupported, tools.searchThreads("second"))

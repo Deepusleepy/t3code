@@ -18,6 +18,7 @@ internal class ConnectTunnel(
   private val account: CloudAccountEngine,
   private val transport: HttpTransport,
 ) {
+  fun moved(next: ConnectRoute) = ConnectTunnel(next, account, transport)
   val marker get() = account.marker(route.id, checkNotNull(route.membership).accountId)
   val resumeOnly = account.resuming(route.id)
   val first get() = account.tunnelFirst(route.id)

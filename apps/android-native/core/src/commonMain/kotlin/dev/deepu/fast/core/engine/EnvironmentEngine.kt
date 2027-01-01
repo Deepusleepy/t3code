@@ -376,6 +376,7 @@ private constructor(
     get() = config.owner
 
   internal val permissions: Grant get() = config.grant
+  internal val cache get() = config.storage.cache
 
   internal fun mayRead(thread: ThreadId) = thread !in forbidden.load()
 

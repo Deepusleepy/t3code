@@ -633,8 +633,8 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         RunKeys.startedAt -> startedAt = r.readTimestamp()
         RunKeys.completedAt -> completedAt = r.readTimestamp()
         RunKeys.queuePosition -> queuePosition = if (r.readNull()) 0 else r.readCount().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        RunKeys.queueHeld -> queueHeld = r.readBoolean()
-        RunKeys.workspacePreparation -> r.readMembers(WorkspacePreparationKeys) { preparesWorktree = WireTokens.preparesWorktree.readFrom(r) }
+        RunKeys.queueHeld -> if (!r.readNull()) queueHeld = r.readBoolean()
+        RunKeys.workspacePreparation -> if (!r.readNull()) r.readMembers(WorkspacePreparationKeys) { preparesWorktree = WireTokens.preparesWorktree.readFrom(r) }
         RunKeys.modelSelection -> model = modelSelection()
       }
     }
