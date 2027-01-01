@@ -258,6 +258,9 @@ data class ThreadListRow(
   val issues: String? = null,
   val runningSubagentCount: Int = 0,
 ) {
+  val pullSummary = pullRequests?.let { linkedSummary(it, pulls = true) }
+  val issueSummary = issues?.let { linkedSummary(it, pulls = false) }
+
   /** Snoozed until woken by hand: no time wakes it. */
   val snoozedIndefinitely: Boolean
     get() = snoozedUntilEpochMs?.let(::isIndefiniteSnooze) == true

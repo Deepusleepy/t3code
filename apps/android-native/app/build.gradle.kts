@@ -28,7 +28,6 @@ android {
     targetSdk = 36
     versionCode = if (betaBuild) 3 else 1
     versionName = if (betaBuild) "0.1.0-beta.2" else "0.1.0"
-    manifestPlaceholders["appName"] = if (betaBuild) "Fast Beta" else "Fast (unofficial)"
     buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
     buildConfigField("boolean", "LAUNCH_AUTOMATION", (defaultClient == "fake" || launchAutomation).toString())
     buildConfigField("boolean", "BENCH_BUILD", benchBuild.toString())
@@ -63,9 +62,6 @@ android {
     localeFilters += listOf("en")
   }
   packaging {
-    jniLibs {
-      excludes += "**/libandroidx.graphics.path.so"
-    }
     resources {
       excludes += setOf(
         "META-INF/*.kotlin_module",

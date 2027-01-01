@@ -93,6 +93,7 @@ private constructor(
   private val store: UserStore,
   private val scope: CoroutineScope,
   private val nowMs: () -> Long,
+  private val elapsedMs: () -> Long,
   private val newId: () -> String,
   private val maxAttempts: Int,
   private val onError: (Throwable) -> Unit,
@@ -118,13 +119,31 @@ private constructor(
       maxAttempts: Int = 3,
       readAtOpen: List<StoredOperation>? = null,
       uploader: Uploader = Uploader.NONE,
-    ): Outbox = Outbox(grant, store, scope, nowMs, newId, maxAttempts, onError, gate, uploader, readAtOpen ?: store.operations(grant.owner.env))
+    ): Outbox {
+      val start = kotlin.time.TimeSource.Monotonic.markNow()
+      return openTimed(grant, store, scope, nowMs, { start.elapsedNow().inWholeMilliseconds }, onError, gate, newId, maxAttempts, readAtOpen, uploader)
+    }
+
+    internal suspend fun openTimed(
+      grant: GrantLease,
+      store: UserStore,
+      scope: CoroutineScope,
+      nowMs: () -> Long,
+      elapsedMs: () -> Long,
+      onError: (Throwable) -> Unit,
+      gate: DispatchGate,
+      newId: () -> String = { Uuid.random().toString() },
+      maxAttempts: Int = 3,
+      readAtOpen: List<StoredOperation>? = null,
+      uploader: Uploader = Uploader.NONE,
+    ): Outbox = Outbox(grant, store, scope, nowMs, elapsedMs, newId, maxAttempts, onError, gate, uploader, readAtOpen ?: store.operations(grant.owner.env))
 
     private const val MAX_SETTLED = 64
     private const val NO_SESSION = -1L
     private val WAIT_FOR_SESSION = GateAnswer.Wait(WaitReason.NoSession)
     private val WAIT_FOR_TAP = GateAnswer.Wait(WaitReason.SessionChanged)
     private val UPLOAD_FIRST = GateAnswer.Wait(WaitReason.Uploading)
+    private const val MAX_UPLOAD_RETRIES = 5
     private const val UPLOAD_BACKOFF_MS = 1_000L
     private const val MAX_UPLOAD_BACKOFF_MS = 30_000L
   }
@@ -640,7 +659,7 @@ private constructor(
 
   private fun startUpload() {
     if (uploading != null || port == null) return
-    val now = nowMs()
+    val now = elapsedMs()
     val next = ops.values.filterIsInstance<Message>().filter { it.locals.isNotEmpty() && it.phase == ReceiptStatus.Saved && !it.expiredOn(session) && !isHeld(it) && it.uploadAfter <= now }.minByOrNull { it.order } ?: return
     val images = next.locals
     val job =
@@ -675,10 +694,16 @@ private constructor(
     }
   }
 
-  private fun uploadLater(op: Message) {
+  private suspend fun uploadLater(op: Message) {
+    if (op.uploadTries >= MAX_UPLOAD_RETRIES) {
+      val recorded = orReported(false) { store.refuseUpload(grant, op.id) }
+      op.phase = ReceiptStatus.NotSent
+      op.waitingOn = if (recorded) WaitReason.UploadFailed else WaitReason.Storage
+      return
+    }
     op.uploadTries++
     val wait = minOf(MAX_UPLOAD_BACKOFF_MS, UPLOAD_BACKOFF_MS shl minOf(op.uploadTries - 1, 5))
-    op.uploadAfter = nowMs() + wait
+    op.uploadAfter = elapsedMs() + wait
     sendScope.launch {
       delay(wait)
       post {}
@@ -691,12 +716,21 @@ private constructor(
     val messages = ops.values.filterIsInstance<Message>().filterNot(::isHeld).sortedBy { it.order }
     val blocked = messages.filter { it.phase == ReceiptStatus.Sending }.mapTo(HashSet()) { it.thread }
     val starting = ArrayList<Message>()
+    val uploads = mutableMapOf<ThreadId, WaitReason>()
     for (op in messages) {
+      val waiting = uploads[op.thread]
+      if (waiting != null && op.phase == ReceiptStatus.Saved) {
+        op.waitingOn = waiting
+        continue
+      }
       if (op.locals.isNotEmpty()) {
         if (op.phase == ReceiptStatus.Saved) {
           if (port != null && op.expiredOn(session)) over(op, OverReason.SessionChanged) else op.waitingOn = WaitReason.Uploading
         }
-        if (blocksThread(op)) blocked += op.thread
+        if (blocksThread(op)) {
+          blocked += op.thread
+          op.waitingOn?.let { uploads.putIfAbsent(op.thread, it) }
+        }
         continue
       }
       if (op.thread in blocked) continue

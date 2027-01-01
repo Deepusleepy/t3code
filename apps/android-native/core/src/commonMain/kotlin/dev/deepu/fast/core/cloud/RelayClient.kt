@@ -62,12 +62,24 @@ internal class RelayClient(
   private val exchange = Mutex()
   private var cached: Token? = null
 
-  private suspend fun bearer(path: String, body: String? = null): JsonReader {
+  private suspend fun <T> withJwt(send: suspend (String) -> T): T {
+    val (token, reused) = clerk.token(account)
+    return try {
+      send(token)
+    } catch (failure: CloudFailure) {
+      if (failure.status != 401) throw failure
+      clerk.invalidateJwt(token)
+      if (!reused) throw failure
+      send(clerk.jwt(account))
+    }
+  }
+
+  private suspend fun bearer(path: String, body: String? = null): JsonReader = withJwt { jwt ->
     val request = HttpRequest(
       if (body == null) "GET" else "POST", "$RELAY_ORIGIN/v1/$path",
-      listOf("Authorization" to "Bearer ${clerk.jwt(account)}"), body, JSON,
+      listOf("Authorization" to "Bearer $jwt"), body, JSON,
     )
-    return JsonReader(http.execute(request).checked().body)
+    JsonReader(http.execute(request).checked().body)
   }
 
   suspend fun environments(): List<CloudEnvironment> = bearer("environments").list("environments") {
@@ -142,11 +154,11 @@ internal class RelayClient(
     throw failure
   }
 
-  private suspend fun mint(): Token {
+  private suspend fun mint(): Token = withJwt { jwt ->
     val url = "$RELAY_ORIGIN/v1/client/dpop-token"
     val body = form(
       "grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange",
-      "subject_token" to clerk.jwt(account),
+      "subject_token" to jwt,
       "subject_token_type" to "urn:ietf:params:oauth:token-type:jwt",
       "requested_token_type" to ACCESS_TYPE,
       "resource" to RELAY_ORIGIN,
@@ -161,7 +173,7 @@ internal class RelayClient(
     check(issued == ACCESS_TYPE && access.tokenType == "DPoP" && access.accessToken.isNotBlank())
     check(access.scope?.split(' ')?.toSet() == SCOPES.split(' ').toSet())
     check(access.expiresInSeconds in 1..(Long.MAX_VALUE - start) / 1000)
-    return Token(access.accessToken, start + access.expiresInSeconds * 1000)
+    Token(access.accessToken, start + access.expiresInSeconds * 1000)
   }
 
   private suspend fun authorizedPost(id: EnvironmentId, action: String, body: String): Record {

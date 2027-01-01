@@ -6,7 +6,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 data class AheadLimits(
   /** How many threads of one host get a stored copy, the likeliest first. Fewer once the cache dropped one of them for lack of room. */
-  val threads: Int = 100,
+  val threads: Int = 12,
   val threadsMetered: Int = 3,
   /** The first places go to the threads that wait for the user and then the most recent, which is where most taps land. */
   val likely: Int = 5,

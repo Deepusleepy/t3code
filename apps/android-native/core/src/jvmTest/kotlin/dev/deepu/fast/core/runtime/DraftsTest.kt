@@ -421,9 +421,10 @@ class DraftsTest {
     val probe = rig.core.thread(ref)
     rig.pass()
     assertEquals("Only once", first.field)
+    first.type("Still editing")
     first.leave()
     probe.close()
     rig.pass(rig.bounds.draftSaveMs * 2)
-    assertEquals("Only once", rig.stored(ref).first?.text)
+    assertEquals("Still editing", rig.stored(ref).first?.text)
   }
 }

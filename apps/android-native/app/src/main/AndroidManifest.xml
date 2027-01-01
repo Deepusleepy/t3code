@@ -17,9 +17,9 @@
     android:name=".FastApp"
     android:allowBackup="false"
     android:dataExtractionRules="@xml/data_extraction_rules"
-    android:icon="@mipmap/ic_launcher"
-    android:roundIcon="@mipmap/ic_launcher_round"
-    android:label="${appName}"
+    android:icon="@mipmap/terce_launcher"
+    android:roundIcon="@mipmap/terce_launcher"
+    android:label="@string/app_name"
     android:theme="@style/Theme.Fast"
     android:usesCleartextTraffic="true">
     <profileable
@@ -48,7 +48,7 @@
         android:name="android.support.FILE_PROVIDER_PATHS"
         android:resource="@xml/shared_files" />
     </provider>
-    <receiver android:name=".widget.FastWidgetProvider" android:exported="false">
+    <receiver android:name=".widget.FastWidgetProvider" android:exported="true">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
       </intent-filter>

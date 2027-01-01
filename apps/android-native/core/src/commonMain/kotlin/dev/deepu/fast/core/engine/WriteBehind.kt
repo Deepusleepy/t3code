@@ -124,7 +124,7 @@ internal class WriteBehind(
     flushAsked = false
     deferredForScroll = false
     encoding = true
-    handoff = parts.decodeScope.launch {
+    handoff = parts.encodeScope.launch {
       var bytes = 0L
       var failure: Exception? = null
       try {

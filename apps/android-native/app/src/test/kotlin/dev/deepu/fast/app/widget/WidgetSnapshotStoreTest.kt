@@ -62,7 +62,9 @@ class WidgetSnapshotStoreTest {
     assertTrue(first.isActive)
 
     manager.bindAppWidgetId(1, ComponentName(context, "Removed"))
+    WidgetSnapshotStore.publish(context, WidgetSnapshotStore.snapshot(7, emptyList(), emptyList(), emptyList(), emptyList()))
     FastWidgetProvider().onDisabled(context)
+    assertEquals(0, WidgetSnapshotStore.read(context).length())
     assertTrue(first.isCancelled)
     assertNull(context.widgetObserver)
 

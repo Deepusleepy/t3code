@@ -115,7 +115,7 @@ class EngineAheadTest {
   }
 
   @Test
-  fun everyActiveThreadIsReadOnceTheWaitingOnesFirstThenTheMostRecentAndPutAwayOnesNever() = runTest {
+  fun onlyTheTwelveLikeliestActiveThreadsAreReadOnce() = runTest {
     val rig = rig()
     val order = ArrayList<String>()
     rig.thread(lifecycle, 60)
@@ -127,7 +127,7 @@ class EngineAheadTest {
     rig.start()
     rig.pass(10_000)
     assertEquals(listOf("asks", "recent", "a1", "a2", "a3"), order.take(5))
-    assertEquals(rig.threads.keys - "settled", order.toSet())
+    assertEquals(listOf("asks", "recent") + (1..10).map { "a$it" }, order)
     rig.pass(120_000)
     assertEquals(order.toSet().size, order.size, "nothing moved, so nothing is asked again")
     rig.assertQuiet()
@@ -150,7 +150,7 @@ class EngineAheadTest {
 
   @Test
   fun aFreshListChecksRecentCachedThreadsBeforeFillingOldGaps() = runTest {
-    val rig = rig()
+    val rig = rig(AheadLimits(threads = 32))
     rig.thread(lifecycle, 60)
     val recent = List(3) { rig.listed("recent-$it", minute = 50 - it) }
     rig.start()
@@ -242,7 +242,7 @@ class EngineAheadTest {
 
   @Test
   fun aHostThatDoesNotAnswerIsAskedForFewerAndFewerThreadsAndForAllOfThemOnceItDoes() = runTest {
-    val rig = rig()
+    val rig = rig(AheadLimits(threads = 24))
     rig.thread(lifecycle, 60)
     for (index in 1..20) rig.listed("a$index", minute = 50 - index)
     for (thread in rig.threads.values) thread.answers = false

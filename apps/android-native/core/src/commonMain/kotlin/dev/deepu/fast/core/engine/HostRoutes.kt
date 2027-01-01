@@ -25,6 +25,7 @@ import dev.deepu.fast.core.runtime.HostRoute
 import dev.deepu.fast.core.runtime.RouteEdit
 import dev.deepu.fast.core.runtime.RouteKind
 import dev.deepu.fast.core.runtime.RouteState
+import dev.deepu.fast.core.runtime.SessionModel
 import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -94,7 +95,9 @@ internal class HostRoutes(
   private val writes = Mutex()
   @Volatile private var preferred = canonical(registration.preferred)
   override val model = state.asStateFlow()
-  override val unauthorized get() = auth.unauthorized
+  private val tunnelAuthorization = CompletableDeferred<SessionModel.SignedOut>()
+  override val unauthorized get() = if (tunnel == null) auth.unauthorized else tunnelAuthorization
+  val session get() = if (tunnel == null) auth.session else SessionModel.Renewing
 
   private class Attempt(val job: Job) {
     val winner = AtomicReference<Won?>(null)
@@ -242,7 +245,7 @@ internal class HostRoutes(
       val path = tunnel
       val saved = state.value.routes
       val useTunnel = failover.exchange(false) && path != null
-      if (connectOnly || saved.isEmpty() || useTunnel) {
+      if (connectOnly || saved.isEmpty() || useTunnel || path != null && auth.unauthorized.isCompleted) {
         if (path == null) throw ConnectFailure(ConnectFailureKind.Unreachable)
         dialTunnel(attempt, path, ackWindow, opened)
       } else if (saved.size == 1 && path == null) {
@@ -280,7 +283,7 @@ internal class HostRoutes(
       try {
         verified.execute(request)
       } catch (failure: ConnectFailure) {
-        if (failure.kind == ConnectFailureKind.RouteRefused && tunnel == null && held.load() === this && failover.compareAndSet(false, true)) {
+        if ((failure.kind == ConnectFailureKind.RouteRefused || failure.kind == ConnectFailureKind.Unauthorized) && tunnel == null && this@HostRoutes.tunnel != null && held.load() === this && failover.compareAndSet(false, true)) {
           reconnect()
         }
         throw failure
@@ -330,7 +333,7 @@ internal class HostRoutes(
             try {
               if (dial(attempt, route, true, ackWindow, opened)) ready.complete(Unit)
             } catch (failure: ConnectFailure) {
-              if (failure.kind != ConnectFailureKind.RouteRefused) throw failure
+              if (failure.kind != ConnectFailureKind.RouteRefused && !(failure.kind == ConnectFailureKind.Unauthorized && tunnel != null)) throw failure
               refused.store(true)
             }
           }

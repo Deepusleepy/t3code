@@ -66,7 +66,7 @@ internal class LiveHandle(
 ) : ThreadHandle {
   private val open = AtomicBoolean(true)
   private val slot = bind.slot
-  private val bind = bind.id
+  private val bind by lazy { slot.activate(bind.id) }
 
   private val engineLive: Boolean
     get() = open.load() && grant.isCurrent

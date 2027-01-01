@@ -441,7 +441,7 @@ internal class ShellOwner(parts: EngineParts, label: String?, private var patche
     rowCursor = state.cursor
     val revision = parts.storage.cacheRevisions.next()
     val kept = state.withoutPages(paged).let { if (countsUnsure) it else it.copy(olderSettled = it.olderSettled?.copy(asOfSeq = it.cursor)) }
-    handoff = parts.decodeScope.launch {
+    handoff = parts.encodeScope.launch {
       try {
         parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(kept)), Seq.None))
       } catch (cancelled: CancellationException) {
