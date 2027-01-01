@@ -38,6 +38,7 @@ class LiveModelControl(val core: T3Core, val handle: ThreadHandle, val resolveUn
   @Composable
   internal fun activeStop() = stops.collectAsStateWithLifecycle(handle.model.value.activeStop()).value
 
+  internal var composerStop by mutableStateOf<dev.deepu.fast.core.RunId?>(null)
   internal var swipe by mutableIntStateOf(0)
   internal var open by mutableStateOf(false)
   val switching = dev.deepu.fast.core.picker.switching(handle.ref)

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -97,13 +98,15 @@ class RunControlTest {
   private fun top(matcher: SemanticsMatcher) = compose.onNode(matcher).fetchSemanticsNode().boundsInRoot.top
 
   @Test
-  fun stopStaysOneTapAwayWhileTheBoxHoldsText() {
+  fun stopMovesToThreadActionsWhileTheBoxHoldsText() {
     open()
     rig.world.work(thread)
     rig.waitFor { has("Stop") }
     box.performTextInput("Also check the tablet")
     compose.waitForIdle()
-    tap("Stop")
+    compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
+    tap("Thread actions")
+    compose.onNodeWithText("Stop").performClick()
     awaitSent("run.interrupt")
   }
 
@@ -289,11 +292,11 @@ class RunControlTest {
     rig.waitFor { shown(hasText("GPT-5.3") and isEnabled()) }
     compose.onNode(hasText("GPT-5.3")).performClick()
     rig.waitFor { shown(hasContentDescription("Model, GPT-5.3", ignoreCase = true)) }
-    compose.onNode(hasText(PickerWords.OPTIONS)).performClick()
-    tap("Fast")
+    compose.onNode(hasText(PickerWords.OPTIONS)).assertDoesNotExist()
+    compose.onNodeWithText("Fast mode").performClick()
     rig.waitFor { has("Model, GPT-5.3, Fast mode, higher usage") }
     tap(PickerWords.CLOSE)
-    rig.waitFor { !rig.shows(PickerWords.OPTIONS) }
+    rig.waitFor { !rig.shows(PickerWords.PERMISSIONS) }
     box.performTextReplacement("Update the README")
     tap("Save")
     val change = awaitSent("queued-run.edit")

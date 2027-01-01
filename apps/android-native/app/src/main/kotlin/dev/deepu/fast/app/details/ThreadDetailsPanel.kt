@@ -12,7 +12,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.unit.sp
@@ -71,6 +74,9 @@ internal fun ThreadDetailsPanel(
   onUsage: (() -> Unit)? = null,
   open: Boolean = true,
   progress: () -> Float = { 1f },
+  anchorBottom: Dp? = null,
+  pull: Modifier = Modifier,
+  canStop: Boolean = false,
   sideChats: @Composable () -> Unit = {},
   quickActions: @Composable () -> Unit = {},
 ) {
@@ -78,10 +84,9 @@ internal fun ThreadDetailsPanel(
   val visible = visibleTools(core, ref, model.confirmedSession)
   val tools = visible.tools?.takeIf { it.identity === model.confirmedSession }
   val workspace = tools?.workspace(ref.threadId)?.takeUnless { header.workspace == ThreadWorkspace.WorktreeMissing || header.workspace == ThreadWorkspace.WorktreeComing }
-  var refresh by remember { mutableIntStateOf(0) }
   val active = visible.row?.activeRunId ?: model.stop?.takeUnless { it.leftBehind }?.run
   val details = key(tools, active, header.activeProviderThreadId) {
-    projection(tools, ref, header.activeProviderThreadId, refresh)
+    projection(tools, ref, header.activeProviderThreadId)
   }
   val links = remember(visible.row?.pullRequests, ref) {
     visible.row?.pullRequests?.let { raw ->
@@ -95,7 +100,7 @@ internal fun ThreadDetailsPanel(
     else -> details?.runningStep(active)
   }
   BackHandler(enabled = open, onBack = onDismiss)
-  DetailsFrame(progress, onDismiss, quickActions) {
+  DetailsFrame(progress, onDismiss, quickActions, anchorBottom, pull) {
     DetailsLead(lead ?: DetailsWords.status(model, visible.row), header.project, header.forDisplay().branch,
       if (request == null) null else onDismiss)
     if (!header.family.takesMessages || header.workspace == ThreadWorkspace.WorktreeMissing) {
@@ -117,26 +122,21 @@ internal fun ThreadDetailsPanel(
     }
     val agents = model.running.count { it.kind == RunningKind.Subagent }
     val terminal = workspace != null && onTerminal != null && (tools.canOperateTerminal || tools.canReadTerminal)
-    if (terminal || agents > 0) SectionRule()
+    val hasWork = model.running.isNotEmpty() || canStop
+    if (terminal || hasWork) SectionRule()
     if (workspace != null && onTerminal != null && (tools.canOperateTerminal || tools.canReadTerminal)) {
       DetailRow(Glyphs.Terminal, "Terminal") { if (current()) onTerminal(workspace) }
     }
-    if (agents > 0) DetailRow(PeopleGlyph, "Agents", "$agents running", onClick = onAgents)
+    if (hasWork) DetailRow(PeopleGlyph, if (agents > 0) "Agents" else "Running now",
+      if (agents > 0) "$agents running" else null, onClick = onAgents)
     sideChats()
-    SectionRule()
-    if (workspace != null) DetailRow(Glyphs.Folder, "Workspace", workspaceLabel(workspace.root))
-    val load by produceState<List<String>>(emptyList(), tools, refresh) {
-      value = (tools?.resources() as? ToolResult.Ok)?.value?.let(DetailsWords::load).orEmpty()
+    val cpu by produceState<String?>(null, tools) {
+      value = (tools?.resources() as? ToolResult.Ok)?.value?.let(DetailsWords::cpu)
     }
     var more by rememberSaveable { mutableStateOf(false) }
-    if (visible.host.isNotBlank() || load.isNotEmpty()) {
-      DetailRow(ComputerGlyph, visible.host.ifBlank { "Computer" }, onClick = onHost)
-      Row(Modifier.padding(start = 41.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-          load.filter { more || it.startsWith("CPU ·") || it.startsWith("RAM ·") }.forEach { Detail(it) }
-        }
-        if (tools != null) IconButton(Glyphs.Refresh, "Refresh details", { refresh++ }, iconSize = 18.dp)
-      }
+    if (visible.host.isNotBlank() || cpu != null) {
+      SectionRule()
+      DetailRow(ComputerGlyph, visible.host.ifBlank { "Computer" }, cpu, onClick = onHost)
     }
     SectionRule()
     val instance = header.selection?.instanceId ?: header.providerInstanceId
@@ -173,20 +173,21 @@ internal val ComputerGlyph = Glyph("M5 4h14a1 1 0 0 1 1 1v11H4V5a1 1 0 0 1 1 -1 
 internal val BranchGlyph = Glyph("M5 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M15 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M10 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M7 7q0 5 5 5q5 0 5 -5 M12 12v5")
 
 @Composable
-internal fun DetailsFrame(progress: () -> Float, dismiss: () -> Unit, footer: @Composable () -> Unit, body: @Composable ColumnScope.() -> Unit) {
-  val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+internal fun DetailsFrame(
+  progress: () -> Float, dismiss: () -> Unit, footer: @Composable () -> Unit,
+  anchorBottom: Dp? = null, pull: Modifier = Modifier, body: @Composable ColumnScope.() -> Unit,
+) {
+  val top = anchorBottom ?: (appBarTop() + 51.dp)
   Box(Modifier.fillMaxSize().modalBarrier(dismiss), contentAlignment = Alignment.TopCenter) {
-    Column(Modifier.padding(top = top + 60.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
-      .widthIn(max = G.titlePanelWidth).fillMaxWidth().graphicsLayer {
-        val p = progress()
-        val remaining = 1f - p
-        transformOrigin = TransformOrigin(.5f, 0f)
-        translationY = -7.dp.toPx() * remaining
-        scaleX = .95f + .05f * p
-        scaleY = scaleX
-        alpha = 1f - remaining * remaining * remaining
-      }.glassSurface(GlassStyle.TitlePanel, G.titlePanelRadius).clip(PanelShape(G.titlePanelRadius))
-      .modalBarrier().padding(9.dp)) {
+    Column(Modifier.padding(top = top + 6.dp, start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding()
+      .widthIn(max = G.titlePanelWidth).fillMaxWidth()
+      .drawWithContent { clipRect(bottom = size.height * progress()) { this@drawWithContent.drawContent() } }
+      .glassSurface(GlassStyle.TitlePanel, G.titlePanelRadius).clip(PanelShape(G.titlePanelRadius))
+      .modalBarrier().graphicsLayer { translationY = -8.dp.toPx() * (1f - progress()) }
+      .padding(horizontal = 9.dp).padding(bottom = 9.dp)) {
+      Box(Modifier.fillMaxWidth().height(24.dp).then(pull), contentAlignment = Alignment.Center) {
+        Spacer(Modifier.size(36.dp, 4.dp).background(Fast.colors.iconMuted, CircleShape))
+      }
       Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()), content = body)
       SectionRule()
       footer()
@@ -239,8 +240,8 @@ internal fun DetailRow(glyph: Glyph, label: String, value: String? = null, enabl
 private fun Detail(text: String) = Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted)
 
 @Composable
-private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?, refresh: Int): ThreadDetails? {
-  val details by produceState<ThreadDetails?>(null, refresh) {
+private fun projection(tools: HostTools?, ref: ThreadRef, provider: String?): ThreadDetails? {
+  val details by produceState<ThreadDetails?>(null, tools) {
     if (tools == null) return@produceState
     var first = true
     tools.detailsRevisions(ref.threadId).collectLatest {

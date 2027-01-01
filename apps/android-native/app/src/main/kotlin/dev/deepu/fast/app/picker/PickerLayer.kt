@@ -46,7 +46,7 @@ internal fun Modifier.composerAnchor(): Modifier {
 
 @Composable
 internal fun PickerOverlay(layer: PickerLayer) {
-  layer.overlay?.invoke()
+  layer.overlay?.let { overlay -> FastSheetHost { overlay() } }
 }
 
 @Composable
@@ -107,7 +107,7 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
         val card = measurable.measure(constraints.copy(minHeight = 0, maxHeight = end))
         layout(card.width, constraints.maxHeight) { card.placeRelative(0, end - card.height) }
       }.statusBarsPadding()
-      Box(anchor.padding(horizontal = G.pickerInset).padding(top = 44.dp)
+      Box(anchor.padding(horizontal = G.pickerInset).padding(top = 12.dp)
         .widthIn(max = 500.dp).fillMaxWidth().graphicsLayer { alpha = progress.value }) { content() }
     }
   }
@@ -117,6 +117,6 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
       onDispose { layer.overlay = null }
     }
   } else {
-    HostedOverlay(!closing, close) { draw() }
+    HostedOverlay(!closing, close) { FastSheetHost { draw() } }
   }
 }

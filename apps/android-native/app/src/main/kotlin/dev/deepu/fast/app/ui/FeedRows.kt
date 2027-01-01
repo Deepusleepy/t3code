@@ -60,7 +60,6 @@ import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
-import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.OperationModel
@@ -310,8 +309,7 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit),
   ) {
-    val now = if (row.kind == FoldKind.Working) LocalTicker.current.now.value else 0L
-    Txt(Words.runFold(row, now), style, colors.foregroundMuted, maxLines = 1)
+    Txt(Words.runFold(row), style, colors.foregroundMuted, maxLines = 1)
     Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
     Box(Modifier.weight(1f))
     if (row.agentCount > 0) {

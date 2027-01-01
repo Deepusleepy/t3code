@@ -54,6 +54,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -269,7 +270,7 @@ class NewThreadFlowTest {
   }
 
   @Test
-  fun emptyFavoritesKeepTheSheetSizeAndTheChosenEffortReachesLaunch() {
+  fun emptyFavoritesShrinkTheSheetAndTheChosenEffortReachesLaunch() {
     world.codexCapabilities = Json.parseToJsonElement("""{"optionProfileId":"shared"}""") as JsonObject
     world.modelCapabilityProfiles = Json.parseToJsonElement("""{"shared":[{"id":"reasoningEffort","type":"select","label":"Effort","options":[{"id":"low","label":"Low","isDefault":true},{"id":"high","label":"High"}]}]}""") as JsonObject
     show()
@@ -282,7 +283,7 @@ class NewThreadFlowTest {
     val top = compose.onNode(tab).fetchSemanticsNode().boundsInRoot.top
     compose.onNode(tab).performClick()
     await(hasText("Star a model to see it here."))
-    assertEquals(top, compose.onNode(tab).fetchSemanticsNode().boundsInRoot.top)
+    assertTrue(compose.onNode(tab).fetchSemanticsNode().boundsInRoot.top > top)
     compose.onNode(hasContentDescription("Codex")).performClick()
     compose.onNode(hasContentDescription("Add GPT-5.4 to favorites")).performClick()
     await(hasContentDescription("Remove GPT-5.4 from favorites"))
@@ -290,7 +291,7 @@ class NewThreadFlowTest {
     compose.onNode(hasText("GPT-5.4")).assertIsSelected()
     compose.onNode(hasText("Effort")).performClick()
     compose.onNode(hasText("High")).performClick()
-    compose.onNode(hasText("Models")).performClick()
+    compose.onNode(hasText("Options")).assertDoesNotExist()
     await(hasText("Effort") and hasText("High") and isEnabled())
     compose.onNode(hasContentDescription("Close model picker")).performClick()
     await(START)
@@ -309,7 +310,7 @@ class NewThreadFlowTest {
     await(hasText("Permissions") and isEnabled())
     compose.onNode(hasText("Permissions")).performClick()
     compose.onNode(hasText("Ask first")).performClick()
-    compose.onNode(hasText("Models")).performClick()
+    compose.onNode(hasText("Options")).assertDoesNotExist()
     await(hasText("Permissions") and hasText("Ask first") and isEnabled())
     compose.onNode(hasContentDescription("Close model picker")).performClick()
     await(hasText("Ask first"))

@@ -1,6 +1,12 @@
 package dev.deepu.fast.app.picker
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import dev.deepu.fast.app.ui.chromeTween
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import dev.deepu.fast.app.ui.Txt
@@ -52,10 +58,18 @@ internal fun ModelMark(driver: String, modes: UsageModes) {
 @Composable
 internal fun ModelPill(driver: String, modes: UsageModes, label: String, expanded: Boolean) {
   val colors = Fast.colors
-  val pill = if (expanded) Modifier.background(colors.choice, CircleShape).padding(start = 5.dp, end = 12.dp) else Modifier
-  Row(pill.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
-    if (driver.isEmpty()) Icon(Glyphs.Robot, colors.foreground, 20.dp) else ModelMark(driver, modes)
-    if (expanded) Txt(label, Fast.type.footnoteMedium, colors.foreground, Modifier.padding(start = 3.dp), maxLines = 1)
+  val reveal = animateFloatAsState(if (expanded) 1f else 0f, chromeTween(160), label = "Model name")
+  Row(Modifier.heightIn(min = 36.dp).background(if (expanded) colors.choice else androidx.compose.ui.graphics.Color.Transparent, CircleShape),
+    verticalAlignment = Alignment.CenterVertically) {
+    Txt(label, Fast.type.footnoteMedium, colors.foreground,
+      Modifier.weight(1f, false).clipToBounds().layout { measurable, constraints ->
+        val name = measurable.measure(constraints)
+        val width = (name.width * reveal.value).roundToInt()
+        layout(width, name.height) { name.placeRelative(width - name.width, 0) }
+      }.padding(start = 12.dp).then(if (expanded) Modifier else Modifier.clearAndSetSemantics { }), maxLines = 1)
+    Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
+      if (driver.isEmpty()) Icon(Glyphs.Robot, colors.foreground, 20.dp) else ModelMark(driver, modes)
+    }
   }
 }
 

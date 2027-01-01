@@ -1,7 +1,9 @@
 package dev.deepu.fast.app.sidechat
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import dev.deepu.fast.app.glass.PanelShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -49,27 +51,37 @@ fun SideChatsRow(state: Conversation, onNew: (() -> Unit)?, onSelect: (ThreadId?
 @Composable
 fun SideChatSheet(onDismiss: () -> Unit, onStart: (String) -> Unit, busy: Boolean = false, available: Boolean = true, error: String? = null) {
   var question by remember { mutableStateOf("") }
-  FastSheet(true, onDismiss) {
-    SheetContent("New side chat", "Ask about the latest stable reply while the main chat keeps running.") {
+  FastSheet(true, onDismiss, radius = 24.dp) {
+    val focus = remember { FocusRequester() }
+    val colors = Fast.colors
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(Glyphs.Close, "Close side chat", onDismiss, enabled = !busy)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+          Txt("New side chat", Fast.type.bodyMedium, colors.foreground, Modifier.semantics { heading() })
+        }
+        IconButton(Glyphs.ArrowUp, "Start side chat", { onStart(question.trim()) },
+          tint = colors.primaryText, enabled = available && !busy && question.isNotBlank())
+      }
       ValueField(
         value = question,
         readOnly = busy,
         onValueChange = { if (it.length <= CommandWire.MAX_TEXT_CHARS) question = it },
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Side question" }
-          .background(Fast.colors.secondary, Fast.radius.fieldShape)
-          .border(1.dp, Fast.colors.foregroundMuted, Fast.radius.fieldShape).padding(14.dp),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Side question" }
+          .background(colors.choice, PanelShape(16.dp)).padding(14.dp),
         textStyle = Fast.theme.composerTextStyle,
         cursorBrush = Fast.theme.cursorBrush,
-        minLines = 3,
+        minLines = 1,
         maxLines = 6,
         decorator = { field ->
-          if (question.isEmpty()) Txt("Ask a question", Fast.type.body, Fast.colors.foregroundMuted)
+          if (question.isEmpty()) Txt("Ask a question", Fast.type.body, colors.foregroundMuted)
           field()
         },
       )
-      if (error != null) Txt(error, Fast.type.footnote, Fast.colors.dangerForeground)
-      SheetActions("Cancel", onDismiss, "Start side chat", available && !busy && question.isNotBlank(), !busy) { onStart(question.trim()) }
+      if (error != null) Txt(error, Fast.type.footnote, colors.dangerForeground)
     }
+    LaunchedEffect(focus) { focus.requestFocus() }
   }
 }
 
@@ -141,8 +153,7 @@ private fun ToolChip(
 ) {
   val shape = Fast.radius.buttonShape
   Pressable(onClick, modifier.heightIn(min = 48.dp).clip(shape)
-    .background(if (active) Fast.colors.cardAlt else Fast.colors.secondary)
-    .border(1.dp, if (active) Fast.colors.primaryText else Fast.colors.border, shape), enabled) {
+    .background(if (active) Fast.colors.cardAlt else Fast.colors.secondary), enabled) {
     Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       Icon(glyph, Fast.colors.primaryText, 18.dp)

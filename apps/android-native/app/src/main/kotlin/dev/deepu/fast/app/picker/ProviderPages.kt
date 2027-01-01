@@ -35,7 +35,7 @@ internal fun ProviderPages(
     val neighbor by remember(tab, searching, span) {
       derivedStateOf { when { offset < 0 -> 1; offset > 0 -> -1; else -> 0 } }
     }
-    Box(Modifier.fillMaxSize().horizontalSwipe(!searching && tabs.size > 1, beforeChildren = true,
+    Box(Modifier.fillMaxWidth().horizontalSwipe(!searching && tabs.size > 1, beforeChildren = true,
       drag = { dx ->
         if (settle != null) {
           settle?.cancel()
@@ -73,7 +73,7 @@ internal fun ProviderPages(
         val id = tabs.getOrNull(at)
         val key = if (searching) "search" else if (id == null) "favorites" else "provider:$id"
         key(key) {
-          Box(Modifier.fillMaxSize().graphicsLayer { translationX = offset + delta * span }) {
+          Box((if (delta == 0) Modifier.fillMaxWidth() else Modifier.matchParentSize()).graphicsLayer { translationX = offset + delta * span }) {
             positions.SaveableStateProvider(key) { page(id) }
           }
         }

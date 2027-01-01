@@ -66,6 +66,8 @@ internal object DetailsWords {
     return "$value GB"
   }
 
+  fun cpu(sample: HostResources) = sample.cpuUtilization?.let { "${percent(it)} CPU" }
+
   fun load(sample: HostResources): List<String> = buildList {
     add("Computer · ${time(sample.sampledAt)}")
     sample.cpuUtilization?.let { add("CPU · ${percent(it)}") }

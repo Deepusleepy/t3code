@@ -16,7 +16,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -31,7 +35,7 @@ import dev.deepu.fast.app.files.tell
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.AppBar
-import dev.deepu.fast.app.ui.Sheet
+import dev.deepu.fast.app.ui.rememberQuickSheet
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
@@ -46,7 +50,14 @@ import java.io.File
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 
-internal class AttachmentPicker(val open: (() -> Unit)?, private val busy: () -> Boolean) {
+internal class AttachmentPicker(
+  val open: (() -> Unit)?,
+  val limits: AttachmentLimits?,
+  val photos: (() -> Unit)?,
+  val camera: (() -> Unit)?,
+  val files: (() -> Unit)?,
+  private val busy: () -> Boolean,
+) {
   val preparing get() = busy()
 }
 
@@ -55,20 +66,22 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
   val context = LocalContext.current
   val pictures = LocalPictures.current
   val scope = rememberCoroutineScope()
-  var open by remember(environment) { mutableStateOf(false) }
-  var limits by remember(environment) { mutableStateOf<AttachmentLimits?>(null) }
+  val shell = core.shell(environment)
+  val session = shell?.let { flow ->
+    remember(flow) { flow.map { it.confirmedSession }.distinctUntilChanged() }
+      .collectAsStateWithLifecycle(flow.value.confirmedSession).value
+  }
+  var limits by remember(core, environment, session) { mutableStateOf<AttachmentLimits?>(null) }
   var restoring by rememberSaveable(environment) { mutableStateOf(false) }
   var pending by remember { mutableIntStateOf(0) }
-  var checking by remember(environment) { mutableStateOf(false) }
+  var validating by remember(environment, draft, session) { mutableStateOf(false) }
   fun refreshResult() {
     limits = null
     restoring = true
   }
-  LaunchedEffect(open, environment, restoring) {
-    if (open || restoring) {
-      checking = true
+  LaunchedEffect(core, environment, session, ready || restoring, restoring) {
+    if (restoring || (ready && session != null && limits == null)) {
       limits = core.attachmentLimits(environment, waitForConnection = restoring)
-      checking = false
     }
   }
   fun take(sources: List<ImageSource>): Deferred<Intake> {
@@ -116,35 +129,62 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
   }
   val camera = rememberCameraCapture(room, limits, ::refreshResult, { restoring = false }, ::take)
   val files = rememberDocumentPicker(room, limits, ::refreshResult, { restoring = false }, ::take)
-  if (open) AttachmentActionSheet(photos, camera, files, onClose = { open = false }, checking = checking)
-  val launch: (() -> Unit)? = if (room <= 0 || restoring || pending > 0) null else ({
-    checking = true
-    open = true
-  })
-  return AttachmentPicker(launch) { restoring || pending > 0 }
+  val available = room > 0 && !restoring && pending == 0 && !validating
+  val current by rememberUpdatedState(Triple(environment, draft, ready && room > 0))
+  fun verified(action: (() -> Unit)?, file: Boolean = false): (() -> Unit)? {
+    if (!ready || !available || session == null || action == null) return null
+    return {
+      if (!validating) {
+        validating = true
+        scope.launch {
+          try {
+            val fresh = core.attachmentLimits(environment)
+            if (shell.value.confirmedSession !== session || current != Triple(environment, draft, true)) return@launch
+            limits = fresh
+            if (fresh.images && (!file || fresh.fileBytes != null)) action()
+            else tell(context, "This attachment source is no longer available.")
+          } finally {
+            validating = false
+          }
+        }
+      }
+    }
+  }
+  val photoAction = verified(photos)
+  val cameraAction = verified(camera)
+  val fileAction = verified(files, file = true)
+  val show = rememberQuickSheet { close -> AttachmentRows(photoAction, cameraAction, fileAction, close) }
+  return AttachmentPicker(show.takeIf { available }, limits, photoAction, cameraAction, fileAction) {
+    restoring || pending > 0 || validating
+  }
 }
 
 @Composable
-fun AttachmentActionSheet(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit, checking: Boolean = false) {
-  dev.deepu.fast.app.ui.FastSheet(true, onClose) {
-    Column(Modifier.padding(horizontal = Fast.space.gutter)) {
-      @Composable
-      fun option(label: String, action: (() -> Unit)?) {
-        if (action == null) return
-        Row(Modifier.fillMaxWidth().tap { onClose(); action() }.heightIn(min = Fast.size.touch), verticalAlignment = Alignment.CenterVertically) {
-          Txt(label, Fast.type.body, Fast.colors.foreground)
-        }
-      }
-      when {
-        checking -> Txt("Checking available attachments…", Fast.type.body, Fast.colors.foregroundMuted)
-        photos == null && camera == null && files == null -> Txt("Attachments are unavailable on this host.", Fast.type.body, Fast.colors.foregroundMuted)
-        else -> {
-          option("Photos", photos)
-          option("Camera", camera)
-          option("Files", files)
-        }
-      }
-      option("Cancel") {}
+internal fun AttachmentActions(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit) {
+  @Composable
+  fun option(label: String, action: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().tap(enabled = action != null) { onClose(); action?.invoke() }
+      .heightIn(min = Fast.size.touch), verticalAlignment = Alignment.CenterVertically) {
+      Txt(label, Fast.type.body, if (action == null) Fast.colors.foregroundMuted else Fast.colors.foreground)
+    }
+  }
+  option("Photos", photos)
+  option("Camera", camera)
+  option("Files", files)
+}
+
+@Composable
+fun AttachmentActionSheet(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit) {
+  dev.deepu.fast.app.ui.FastSheet(true, onClose) { AttachmentRows(photos, camera, files, onClose) }
+}
+
+@Composable
+private fun AttachmentRows(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit) {
+  Column(Modifier.padding(horizontal = Fast.space.gutter)) {
+    AttachmentActions(photos, camera, files, onClose)
+    Row(Modifier.fillMaxWidth().tap(onClick = onClose).heightIn(min = Fast.size.touch),
+      verticalAlignment = Alignment.CenterVertically) {
+      Txt("Cancel", Fast.type.body, Fast.colors.foreground)
     }
   }
 }
