@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.lifecycle.ViewModelProvider
@@ -25,6 +26,7 @@ import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.Attention
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.ChildRequests
+import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.Reply
 import kotlinx.serialization.json.Json
@@ -37,6 +39,7 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ItemId
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.home.PairedProjects
 import dev.deepu.fast.app.home.HomeItem
 import dev.deepu.fast.app.home.homeItems
 import dev.deepu.fast.core.net.string
@@ -493,19 +496,53 @@ class InboxFlowTest {
     }
   }
 
+  private fun review(host: FakeHost, number: Int) {
+    val entry = """"host":"github.com","projectId":"p","repository":"garden/mobile","number":$number,
+      "title":"Review $number","state":"open","viewerReviewRequested":true,"url":"https://github.com/garden/mobile/pull/$number",
+      "author":{"login":"alex"},"headBranch":"search","baseBranch":"main""""
+    host.onCall("pullRequests.list") {
+      Reply.Success(Json.parseToJsonElement("""{"entries":[{$entry}],"viewers":{},"providers":[],"errors":[],"truncated":false,"nextCursors":{}}"""))
+    }
+    host.onCall("pullRequests.detail") {
+      Reply.Success(Json.parseToJsonElement("""{$entry,"body":"Changes $number","headSha":"head","checks":[],
+        "capabilities":{"review":{"verdicts":["request-changes"]}},"viewerPermissions":{"verdicts":["request-changes"]}}"""))
+    }
+  }
+
+  @Test
+  fun inboxPullOnVisibleComputerPreservesReviewOnHiddenComputer() {
+    val computers = PairedProjects()
+    try {
+      computers.desk.scopes += " source-control:write"
+      review(computers.local, 12)
+      review(computers.remote, 13)
+      val core = computers.start(compose.activity.filesDir)
+      compose.activity.getSharedPreferences("home", 0).edit().putString("hidden", """["${computers.desk.environment}"]""").apply()
+      app.show(core = core)
+      app.waitFor("Fix scroll jump")
+      tap("PRs")
+      app.waitFor("Review 12")
+      compose.onNodeWithText("Review 12").performClick()
+      app.waitFor("Review")
+      compose.onNodeWithText("Review").performClick()
+      compose.onNodeWithContentDescription("Message").performTextInput("Please cover this case")
+      compose.onNodeWithContentDescription("Inbox", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
+      app.waitFor("Review 13")
+      compose.onNodeWithText("Review 12").assertDoesNotExist()
+      compose.onNodeWithText("Review 13").performClick()
+      app.waitFor("Changes 13")
+      tap("PRs")
+      app.waitFor("garden/mobile #12")
+      compose.onNodeWithContentDescription("Message").assertTextContains("Please cover this case")
+    } finally {
+      computers.close()
+    }
+  }
+
   @Test
   fun hiddenComputerKeepsItsReviewDraftAndPendingWriteWhenInboxOpens() {
     app.world.scopes += " source-control:write"
-    val entry = """"host":"github.com","projectId":"p","repository":"garden/mobile","number":12,
-      "title":"Review search","state":"open","url":"https://github.com/garden/mobile/pull/12",
-      "author":{"login":"alex"},"headBranch":"search","baseBranch":"main""""
-    app.host.onCall("pullRequests.list") {
-      Reply.Success(Json.parseToJsonElement("""{"entries":[{$entry}],"viewers":{},"providers":[],"errors":[],"truncated":false,"nextCursors":{}}"""))
-    }
-    app.host.onCall("pullRequests.detail") {
-      Reply.Success(Json.parseToJsonElement("""{$entry,"body":"Search changes","headSha":"head","checks":[],
-        "capabilities":{"review":{"verdicts":["request-changes"]}},"viewerPermissions":{"verdicts":["request-changes"]}}"""))
-    }
+    review(app.host, 12)
     app.host.onCall("pullRequests.submitReview") { Reply.Silent }
     val host = app.pair().environmentId
     compose.activity.getSharedPreferences("home", 0).edit().putString("hidden", """["${host.value}"]""").apply()
@@ -528,7 +565,7 @@ class InboxFlowTest {
     compose.runOnIdle { store.exit() }
     tap("Inbox")
     app.waitFor("No saved activity")
-    compose.onNodeWithText("Search changes").assertDoesNotExist()
+    compose.onNodeWithText("Changes 12").assertDoesNotExist()
     back()
     compose.onNodeWithContentDescription("Chats").assertIsSelected()
     val selected = checkNotNull(store.state.value.selected)

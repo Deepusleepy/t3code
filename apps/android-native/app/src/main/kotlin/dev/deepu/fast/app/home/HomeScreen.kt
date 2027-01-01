@@ -240,7 +240,7 @@ internal fun HomeScreen(
   var dockHeight by remember { mutableIntStateOf(0) }
   val top = with(density) { if (headerHeight == 0) status + 60.dp else headerHeight.toDp() }
   val bottom = with(density) { if (dockHeight == 0) nav + DockHeight + 8.dp else dockHeight.toDp() } + 12.dp
-  val pulls = if (shown && inbox && prefs.loaded) rememberPullsStore(core) else null
+  val pulls = if (shown && inbox && prefs.loaded) rememberPullsStore(core, storeKey = "inbox.pulls") else null
   val feed = pulls?.state?.collectAsStateWithLifecycle()?.value
   val showingPull = feed?.inboxDetail(enabled) != null
   val inboxItems = rememberInboxItems(core, home.visibleList, enabled, visible = shown && inbox && prefs.loaded && !showingPull)

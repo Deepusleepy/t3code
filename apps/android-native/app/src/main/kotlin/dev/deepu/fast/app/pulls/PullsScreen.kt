@@ -93,16 +93,22 @@ internal class PullsModel : ViewModel() {
 }
 
 @Composable
-fun rememberPullsStore(core: T3Core, diffTransport: PullRequestDiffTransport? = null): PullRequestsStore {
+fun rememberPullsStore(
+  core: T3Core,
+  diffTransport: PullRequestDiffTransport? = null,
+  storeKey: String? = null,
+): PullRequestsStore {
   val owner = LocalView.current.findViewTreeViewModelStoreOwner()
   if (owner == null) {
     val scope = rememberCoroutineScope()
-    val store = remember(core, diffTransport) { core.pullRequests(scope, diffTransport) }
+    val store = remember(core, diffTransport, storeKey) { core.pullRequests(scope, diffTransport) }
     DisposableEffect(store) { onDispose { store.close() } }
     return store
   }
-  return remember(owner, core, diffTransport) {
-    ViewModelProvider(owner)[PullsModel::class.java].store(core, diffTransport)
+  return remember(owner, core, diffTransport, storeKey) {
+    val models = ViewModelProvider(owner)
+    val model = if (storeKey == null) models[PullsModel::class.java] else models[storeKey, PullsModel::class.java]
+    model.store(core, diffTransport)
   }
 }
 
