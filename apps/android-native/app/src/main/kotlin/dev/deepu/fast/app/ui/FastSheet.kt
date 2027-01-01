@@ -1,12 +1,18 @@
 package dev.deepu.fast.app.ui
 
+import android.animation.ValueAnimator
+import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -22,11 +28,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.currentCompositionLocalContext
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,21 +46,142 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.glass.LocalGlassBackdrop
+import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.theme.Fast
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+
+private class SheetHost(val view: View) {
+  val entries = mutableStateListOf<@Composable (Boolean) -> Unit>()
+}
+
+private val LocalSheetHost = compositionLocalOf<SheetHost?> { null }
+
+@Composable
+fun FastSheetHost(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+  val view = LocalView.current
+  val host = remember(view) { SheetHost(view) }
+  val hidden = Modifier.clearAndSetSemantics { hideFromAccessibility() }
+  CompositionLocalProvider(LocalSheetHost provides host) {
+    Box(modifier.fillMaxSize()) {
+      Box(if (host.entries.isEmpty()) Modifier else hidden) { content() }
+      host.entries.forEachIndexed { index, entry ->
+        key(entry) {
+          val top = index == host.entries.lastIndex
+          Box(if (top) Modifier else hidden) { entry(top) }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SheetWindow(visible: Boolean, dismiss: () -> Unit, content: @Composable (Boolean) -> Unit) {
+  val host = LocalSheetHost.current
+  if (host == null || host.view !== LocalView.current) {
+    Dialog(
+      onDismissRequest = { if (visible) dismiss() },
+      properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+      val window = (LocalView.current.parent as DialogWindowProvider).window
+      SideEffect { window.setDimAmount(0f) }
+      CompositionLocalProvider(LocalGlassBackdrop provides null) { content(false) }
+    }
+    return
+  }
+  val locals = currentCompositionLocalContext
+  val render by rememberUpdatedState<@Composable (Boolean) -> Unit> { top ->
+    val source = LocalGlassBackdrop.current
+    CompositionLocalProvider(locals) {
+      CompositionLocalProvider(LocalGlassBackdrop provides source) {
+        BackHandler(enabled = top) { if (visible) dismiss() }
+        content(top)
+      }
+    }
+  }
+  DisposableEffect(host) {
+    val entry: @Composable (Boolean) -> Unit = { render(it) }
+    host.entries.add(entry)
+    onDispose { host.entries.remove(entry) }
+  }
+}
+
+private class SheetMotion(
+  private val scope: CoroutineScope,
+  private val fling: Float,
+  private val dismiss: () -> Unit,
+) : NestedScrollConnection {
+  val offset = Animatable(1f)
+  var drag by mutableFloatStateOf(0f)
+  var completedDrags by mutableIntStateOf(0)
+  var height = 0
+  var pointerDown = false
+
+  fun move(delta: Float): Float {
+    if (height == 0) return 0f
+    val previous = drag
+    val position = offset.value
+    drag = (previous + delta / height).coerceIn(-position, 1f - position)
+    if (previous == 0f && drag != 0f && offset.isRunning) scope.launch { offset.stop() }
+    return (drag - previous) * height
+  }
+
+  fun settle() {
+    completedDrags++
+  }
+
+  fun release(velocity: Float) {
+    settle()
+    if (velocity > fling || (velocity > -fling && offset.value + drag > 0.35f)) dismiss()
+  }
+
+  override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+    if (pointerDown && source == NestedScrollSource.UserInput && available.y < 0f && drag != 0f) {
+      Offset(0f, move(available.y))
+    } else Offset.Zero
+
+  override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+    if (pointerDown && source == NestedScrollSource.UserInput && available.y > 0f) {
+      Offset(0f, move(available.y))
+    } else Offset.Zero
+
+  override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+    if (drag == 0f) return Velocity.Zero
+    release(available.y)
+    return Velocity(0f, available.y)
+  }
+}
 
 @Composable
 fun FastSheet(
@@ -59,68 +192,101 @@ fun FastSheet(
 ) {
   var mounted by remember { mutableStateOf(false) }
   if (!visible && !mounted) return
-  val offset = remember { Animatable(1f) }
-  var drag by remember { mutableFloatStateOf(0f) }
   val dismissSheet by rememberUpdatedState(onDismissRequest)
   val scope = rememberCoroutineScope()
-  var completedDrags by remember { mutableIntStateOf(0) }
-  LaunchedEffect(visible, completedDrags) {
+  val fling = with(LocalDensity.current) { 900.dp.toPx() }
+  val motion = remember(scope, fling) { SheetMotion(scope, fling) { dismissSheet() } }
+  val offset = motion.offset
+  LaunchedEffect(visible, motion, motion.completedDrags) {
     mounted = true
-    offset.snapTo((offset.value + drag).coerceIn(0f, 1f))
-    drag = 0f
-    offset.animateTo(if (visible) 0f else 1f, tween(if (visible) 220 else 160))
+    val target = if (visible) 0f else 1f
+    if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f || !ValueAnimator.areAnimatorsEnabled()) {
+      motion.drag = 0f
+      offset.snapTo(target)
+    } else {
+      offset.snapTo((offset.value + motion.drag).coerceIn(0f, 1f))
+      motion.drag = 0f
+      offset.animateTo(target, tween(if (visible) 220 else 160))
+    }
     if (!visible) mounted = false
   }
-  Dialog(
-    onDismissRequest = { if (visible) onDismissRequest() },
-    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-  ) {
-    val window = (LocalView.current.parent as DialogWindowProvider).window
-    SideEffect { window.setDimAmount(0f) }
+  SheetWindow(visible, onDismissRequest) { active ->
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(active) { if (active) focus.requestFocus() }
     val colors = Fast.colors
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    Box(
+      Modifier.fillMaxSize().semantics { if (active) dialog() }
+        .focusProperties { onExit = { if (active) cancelFocusChange() } }.focusGroup(),
+      contentAlignment = Alignment.BottomCenter,
+    ) {
       Spacer(
-        Modifier.fillMaxSize().graphicsLayer { alpha = 1f - offset.value - drag }
+        Modifier.fillMaxSize().graphicsLayer { alpha = 1f - offset.value - motion.drag }
           .background(colors.scrim).clearAndSetSemantics {}
           .clickable(interactionSource = null, indication = null, enabled = visible, onClick = onDismissRequest),
       )
       Column(
         modifier.statusBarsPadding().widthIn(max = 640.dp).fillMaxWidth()
-          .graphicsLayer { translationY = (offset.value + drag) * size.height }
-          .clip(shape).background(colors.sheet).border(1.dp, colors.border, shape)
+          .layout { measurable, constraints ->
+            val p = measurable.measure(constraints)
+            motion.height = p.height
+            layout(p.width, p.height) {
+              p.place(0, ((offset.value + motion.drag) * p.height).roundToInt())
+            }
+          }
+          .clip(shape).glassSurface(GlassStyle.Panel, 28.dp, colors.sheet, sheet = true)
+          .focusRequester(focus).focusable(active)
           .semantics {
+            isTraversalGroup = true
             if (visible) dismiss {
               dismissSheet()
               true
             }
           }
-          .pointerInput(visible) {
+          .pointerInput(motion) {
+            try {
+              awaitPointerEventScope {
+                var dragged = false
+                while (true) {
+                  val changes = awaitPointerEvent(PointerEventPass.Final).changes
+                  motion.pointerDown = changes.any { it.pressed }
+                  if (!motion.pointerDown && !dragged && motion.drag > 0f) motion.settle()
+                  if (!motion.pointerDown) dragged = false
+                  else if (changes.any { it.isConsumed && it.position != it.previousPosition }) dragged = true
+                }
+              }
+            } finally {
+              motion.pointerDown = false
+            }
+          }
+          .then(if (visible) Modifier.nestedScroll(motion) else Modifier)
+          .scrollable(rememberScrollableState { 0f }, Orientation.Vertical, enabled = visible)
+          .imePadding().navigationBarsPadding(),
+      ) {
+        Box(
+          Modifier.fillMaxWidth().pointerInput(motion, visible) {
             if (!visible) return@pointerInput
             val tracker = VelocityTracker()
-            val fling = 900.dp.toPx()
             detectDragGestures(
               orientationLock = Orientation.Vertical,
               onDragStart = { down, _, _ ->
-                scope.launch { offset.stop() }
                 tracker.resetTracking()
                 tracker.addPointerInputChange(down)
               },
-              onDragCancel = { completedDrags++ },
               onDragEnd = { up ->
                 tracker.addPointerInputChange(up)
-                val velocity = tracker.calculateVelocity().y
-                completedDrags++
-                if (velocity > fling || (velocity > -fling && drag > 0.35f)) dismissSheet()
+                motion.release(tracker.calculateVelocity().y)
               },
+              onDragCancel = motion::settle,
             ) { change, delta ->
               tracker.addPointerInputChange(change)
-              drag = (drag + delta.y / size.height).coerceIn(-offset.value, 1f - offset.value)
+              motion.move(delta.y)
             }
-          }
-          .imePadding().navigationBarsPadding(),
-      ) {
-        Spacer(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 12.dp).size(36.dp, 4.dp).background(colors.iconMuted, CircleShape))
+          }.padding(vertical = 12.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Spacer(Modifier.size(36.dp, 4.dp).background(colors.iconMuted, CircleShape))
+        }
         content()
       }
     }
