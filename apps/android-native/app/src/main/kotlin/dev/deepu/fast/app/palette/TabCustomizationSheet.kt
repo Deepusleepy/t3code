@@ -17,19 +17,15 @@ import dev.deepu.fast.app.ui.*
 
 @Composable
 internal fun TabCustomizationSheet(visible: Boolean, prefs: TabLayoutPrefs, onDismissRequest: () -> Unit) {
-  FastSheet(visible, onDismissRequest) {
-    Row(Modifier.padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Txt("Customize tabs", Fast.type.headlineBold, Fast.colors.foreground, Modifier.weight(1f))
-      IconButton(Glyphs.Close, "Close tab editor", onDismissRequest)
-    }
-    if (!prefs.loaded) return@FastSheet
+  SheetScaffold("Customize tabs", onDismissRequest, visible = visible, closeLabel = "Close tab editor") {
+    if (!prefs.loaded) return@SheetScaffold
     val inboxEnabled = LocalFastLabs.current.inboxEnabled
     val layout = prefs.layout.available(inboxEnabled)
     Column(
       Modifier.verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      GroupedCard(header = "Tab bar · ${layout.visible.size} of ${TabLayout.Capacity}") {
+      SettingsCard(header = "Tab bar · ${layout.visible.size} of ${TabLayout.Capacity}") {
         layout.visible.forEachIndexed { index, tab ->
           key(tab) {
             if (index > 0) GroupedDivider()
@@ -41,7 +37,7 @@ internal fun TabCustomizationSheet(visible: Boolean, prefs: TabLayoutPrefs, onDi
         }
       }
       val full = layout.visible.size == TabLayout.Capacity
-      GroupedCard(
+      SettingsCard(
         header = "More destinations",
         footer = if (full) "Hide a tab to make room. Hidden tabs stay available in Settings."
           else "Hidden tabs stay available in Settings.",
@@ -78,7 +74,7 @@ private fun TabRow(tab: TabDestination, prefs: TabLayoutPrefs, layout: TabLayout
 @Composable
 internal fun MoreDestinations(layout: TabLayout, onOpen: (TabDestination) -> Unit) {
   if (layout.moreDestinations.isEmpty()) return
-  GroupedCard(header = "More destinations") {
+  SettingsCard(header = "More destinations") {
     layout.moreDestinations.forEachIndexed { index, tab ->
       if (index > 0) GroupedDivider()
       GroupedRow(tab.name, onClick = { onOpen(tab) })

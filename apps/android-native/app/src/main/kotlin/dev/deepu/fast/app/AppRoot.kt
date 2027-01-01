@@ -7,7 +7,7 @@ import dev.deepu.fast.app.thread.LocalDraftTargets
 import dev.deepu.fast.app.home.rememberLaunchQueue
 import dev.deepu.fast.app.home.ResumeLaunches
 import dev.deepu.fast.app.design.FastSurface
-import dev.deepu.fast.app.glass.GlassBackdropHost
+import dev.deepu.fast.app.glass.WindowGlassHost
 import dev.deepu.fast.app.labs.LabsHost
 import dev.deepu.fast.app.labs.LabsScreen
 import dev.deepu.fast.app.labs.LocalFastLabs
@@ -21,6 +21,8 @@ import dev.deepu.fast.app.palette.PaletteEntry.Command
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.focus.focusRequester
 import dev.deepu.fast.app.home.HomeControls
 import dev.deepu.fast.app.nav.DeepLink
@@ -56,7 +58,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import dev.deepu.fast.core.runtime.LinkStatus
-import dev.deepu.fast.app.ui.FastSheet
+import dev.deepu.fast.app.ui.SheetScaffold
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -106,12 +108,19 @@ import dev.deepu.fast.app.terminal.TerminalDestination
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.thread.ThreadScreen
-import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.ui.PageScaffold
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.ScreenStack
 import dev.deepu.fast.app.ui.PageBackdrop
+import dev.deepu.fast.app.usage.UsageTab
+import dev.deepu.fast.app.ui.LocalBarButtons
+import dev.deepu.fast.app.ui.IconButton
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.ui.appBarTop
+import androidx.compose.foundation.layout.navigationBarsPadding
+import dev.deepu.fast.core.runtime.connectSelections
 import dev.deepu.fast.app.home.rememberHomePrefs
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.unsupported.UnsupportedScreen
@@ -194,7 +203,7 @@ internal fun FastAppTheme(systemDark: Boolean, content: @Composable () -> Unit) 
       }
     }
     CompositionLocalProvider(LocalFastLabs provides appearance.labs, LocalLiquidGlassEnabled provides appearance.liquidGlass) {
-      GlassBackdropHost(enabled = LocalLiquidGlassEnabled.current, modifier = Modifier.background(Fast.colors.screen), backdrop = { content() })
+      WindowGlassHost(LocalLiquidGlassEnabled.current, Modifier.background(Fast.colors.screen), content)
     }
   }
 }
@@ -224,6 +233,15 @@ private fun RootContent(
       StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { reset() } })
       return
     }
+  }
+  var restoringConnect by remember(core) {
+    mutableStateOf(if (core.environments.value.isEmpty()) null else false)
+  }
+  if (restoringConnect == null) {
+    LaunchedEffect(core) {
+      restoringConnect = withContext(Dispatchers.IO) { core.connectSelections().isNotEmpty() }
+    }
+    return
   }
   val homePrefs = app?.homePrefs ?: rememberHomePrefs()
   val tabs = rememberTabLayoutPrefs()
@@ -259,7 +277,7 @@ private fun RootContent(
   var handled by rememberSaveable { mutableLongStateOf(initialHandled) }
   val stack =
     rememberSaveable(saver = BackStack.Saver) {
-      val base = if (core.environments.value.isEmpty()) Route.Pair("0") else Route.Home("0")
+      val base = if (core.environments.value.isEmpty() && restoringConnect != true) Route.Pair("0") else Route.Home("0")
       val opened = listOfNotNull(base, startThread?.let { Route.Thread("1", it, (initial.link as? DeepLink.Thread)?.anchor) })
       BackStack(opened, opened.size.toLong())
     }
@@ -392,7 +410,12 @@ private fun RootContent(
       Command.Appearance -> stack.push { Route.Settings(it, Route.SettingsPage.Appearance) }
       Command.Connect -> stack.push { Route.Connect(it) }
       Command.ToggleTheme -> appearance.update { it.copy(mode = if (dark) ThemeMode.Light else ThemeMode.Dark) }
-      Command.Chats, Command.Inbox, Command.Pulls, Command.Usage, Command.Issues, Command.Schedules -> showTab(RootTab.valueOf(action.name))
+      Command.Usage -> {
+        val thread = stack.top as? Route.Thread
+        if (thread == null) showTab(RootTab.Usage)
+        else stack.push { Route.Usage(it, thread.ref.environmentId, returnToThread = true) }
+      }
+      Command.Chats, Command.Inbox, Command.Pulls, Command.Issues, Command.Schedules -> showTab(RootTab.valueOf(action.name))
       Command.Workflows, Command.Access, Command.Mcp, Command.Providers, Command.Projects, Command.SourceControl -> admin(AdminPage.valueOf(action.name))
       Command.SwitchHost -> showTab(RootTab.Chats)
     }
@@ -416,7 +439,7 @@ private fun RootContent(
       if (request.share != null) return@collect
       if (request.newChat) {
         val draft = UUID.randomUUID().toString()
-        if (core.environments.value.isNotEmpty()) write(draft, true, target as? DeepLink.NewChat)
+        if (core.environments.value.isNotEmpty() || restoringConnect == true) write(draft, true, target as? DeepLink.NewChat)
         else {
           draftAfterPair = draft
           if (stack.top !is Route.Pair) openPairing("")
@@ -469,7 +492,7 @@ private fun RootContent(
       awaited = null
       draftAfterPair = null
       val draft = arrival.draft
-      if (core.environments.value.isNotEmpty()) {
+      if (core.environments.value.isNotEmpty() || restoringConnect == true) {
         write(draft, full = true)
       } else {
         draftAfterPair = draft
@@ -513,10 +536,14 @@ private fun RootContent(
   val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
   val focus = remember { FocusRequester() }
   var hasFocus by remember { mutableStateOf(false) }
-  LaunchedEffect(stack.top.id, sheetOpen, paletteOpen, editingTabs) {
+  val input = LocalInputModeManager.current
+  LaunchedEffect(stack.top.id) {
+    if (!terminalActive && !hasFocus && !sheetOpen() && !paletteOpen && !editingTabs) focus.requestFocus()
+  }
+  LaunchedEffect(stack.top.id, sheetOpen, paletteOpen, editingTabs, input) {
     if (!terminalActive && !paletteOpen && !editingTabs) {
       withContext(Dispatchers.Main.immediate) {
-        snapshotFlow { !sheetOpen() && !hasFocus }.collect { needsFocus ->
+        snapshotFlow { input.inputMode == InputMode.Keyboard && !sheetOpen() && !hasFocus }.collect { needsFocus ->
           if (needsFocus) focus.requestFocus()
         }
       }
@@ -539,6 +566,7 @@ private fun RootContent(
         controls.search = true
       }
       KeyboardShortcut.Settings -> command(Command.Settings)
+      KeyboardShortcut.Usage -> command(Command.Usage)
       KeyboardShortcut.Back -> if (dispatcher?.hasEnabledCallbacks() == true) dispatcher.onBackPressed() else return@fastKeyboardShortcuts false
       else -> showTab(checkNotNull(shortcut.tab))
     }
@@ -568,9 +596,8 @@ private fun RootContent(
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors, LocalDestination provides destination) {
     Box(shortcuts.fillMaxSize().onFocusChanged { hasFocus = it.hasFocus }.focusRequester(focus).focusable()) {
       unavailable?.let { message ->
-        FastSheet(true, { unavailable = null }) {
+        SheetScaffold("Link unavailable", { unavailable = null }) {
           Column(Modifier.padding(Fast.space.gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Txt("Link unavailable", Fast.type.bodyBold, Fast.colors.foreground)
             Txt(message, Fast.type.body, Fast.colors.foregroundMuted)
             FastButton("Done", ButtonTone.Primary, { unavailable = null }, Modifier.fillMaxWidth())
           }
@@ -598,6 +625,7 @@ private fun RootContent(
                   onOpen = openThread,
                   tab = home.tab,
                   layout = tabs.layout,
+                  restoringConnect = restoringConnect == true,
                   onCommand = ::command,
                   controls = controls,
                   onStartAgent = { ref, path, prompt ->
@@ -659,6 +687,16 @@ private fun RootContent(
                   },
                   onBack = { if (stack.top.id == writing.id) pop() },
                 )
+              }
+              is Route.Usage -> {
+                val hosts by core.environments.collectAsStateWithLifecycle()
+                Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                  UsageTab(core, hosts.filter { route.environmentId == null || it.id == route.environmentId },
+                    Modifier.padding(start = 52.dp))
+                  CompositionLocalProvider(LocalBarButtons provides true) {
+                    IconButton(Glyphs.ChevronLeft, "Back", pop, Modifier.padding(start = 12.dp, top = appBarTop() + 8.dp))
+                  }
+                }
               }
               else -> PageBackdrop {
                 when (route) {
@@ -781,9 +819,8 @@ private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: 
 
 @Composable
 private fun HostNotPairedScreen(onPair: () -> Unit, onBack: () -> Unit) {
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    AppBar(title = "Thread unavailable", subtitle = null, onBack = onBack)
-    Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
+  PageScaffold("Thread unavailable", onBack, Modifier.background(Fast.colors.screen)) {
+    Box(Modifier.fillMaxSize()) {
       EmptyState(
         "Host not paired",
         "This link opens a thread on a host that is not paired with this phone. Pair that host and the thread opens.",

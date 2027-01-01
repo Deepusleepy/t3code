@@ -121,7 +121,7 @@ internal fun BottomNav(tabs: List<NavTab>, selected: Int, padding: Dp, modifier:
   Box(modifier.height(height).floatingControl(stretch = true)) {
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val position = if (selected in tabs.indices) animateFloatAsState(
-      selected.toFloat(), FastMotion.spec(FastMotion.CONTROL), label = "Tab",
+      selected.toFloat(), FastMotion.spec(FastMotion.NAV), label = "Tab",
     ) else null
     Row(Modifier.fillMaxSize()) {
       tabs.forEachIndexed { index, tab ->

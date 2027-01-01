@@ -54,6 +54,8 @@ sealed interface Route {
 
   data class Terminal(override val id: String, val workspace: Workspace, val worktree: String? = null, val terminalId: String? = null) : Route
 
+  data class Usage(override val id: String, val environmentId: EnvironmentId? = null, val returnToThread: Boolean = false) : Route
+
   data class Connect(override val id: String) : Route
 
   enum class SettingsPage(val key: String) { Index("settings"), Appearance("appearance"), Computers("computers") }
@@ -81,6 +83,7 @@ sealed interface Route {
       when (route) {
         is Pair -> listOfNotNull("pair", route.id, route.thread?.environmentId?.value, route.thread?.threadId?.value)
         is Home -> listOfNotNull(if (route.tab == RootTab.Settings) "settings-tab" else route.tab.key, route.id, route.selected?.environmentId?.value, route.selected?.threadId?.value)
+        is Usage -> listOfNotNull("usage-page", route.id, route.returnToThread.toString(), route.environmentId?.value)
         is Connect -> listOf("connect", route.id)
         is Terminal -> listOf("terminal", route.id) + fieldsOf(route.workspace) + listOf(route.worktree.orEmpty(), route.terminalId.orEmpty())
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value) + when (val anchor = route.anchor) {
@@ -112,6 +115,7 @@ sealed interface Route {
       val given = fields.drop(2)
       return when (fields[0]) {
         "pair" -> if (given.isEmpty()) Pair(id) else threadOf(given)?.let { Pair(id, it) }
+        "usage-page" -> if (given.size in 1..2) given[0].toBooleanStrictOrNull()?.let { Usage(id, given.getOrNull(1)?.let(::EnvironmentId), it) } else null
         "connect" -> Connect(id)
         "terminal" -> if (given.size in 3..5 && given.take(3).none(String::isBlank))
           Terminal(id, workspaceOf(given), given.getOrNull(3)?.ifEmpty { null }, given.getOrNull(4)?.ifEmpty { null }) else null

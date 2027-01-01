@@ -1,6 +1,15 @@
 package dev.deepu.fast.app.glass
 
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import android.graphics.Bitmap
+import androidx.compose.ui.test.onNodeWithContentDescription
+import dev.deepu.fast.app.sidechat.SecretRequestSheet
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.sidechat.SecretRequest
+import dev.deepu.fast.core.sidechat.SecretStatus
+import dev.deepu.fast.core.domain.Visibility
 import android.graphics.Canvas
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
@@ -94,14 +103,12 @@ class GlassTest {
   @Test
   fun shaderCompilesWithAndroid12SkiaSamplerSyntax() {
     nativeShader(PillShader)
-    nativeShader(PanelShader)
   }
 
   @Test
   fun fullResolutionRimAndReadableGlassInterior() {
     val image = Bitmap.createBitmap(176, 88, Bitmap.Config.ARGB_8888)
     val pill = nativeShader(PillShader)
-    val panel = nativeShader(PanelShader)
     val paint = Paint()
     val source = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     val clamp = android.graphics.Shader.TileMode.CLAMP
@@ -109,8 +116,8 @@ class GlassTest {
       override fun isHardwareAccelerated() = true
     }
     fun render(color: Int, style: GlassStyle, dark: Boolean, stretch: Boolean = false) {
-      val shader = if (style.panel) panel else pill
-      GlassLens.configure(shader, Size(176f, 88f), 44f, 2f, style, dark, false, stretch)
+      val shader = pill
+      GlassLens.configure(shader, Size(176f, 88f), 44f, 2f, style, dark, stretch)
       source.eraseColor(color)
       shader.setInputShader("backdrop", android.graphics.BitmapShader(source, clamp, clamp))
       paint.shader = shader
@@ -118,13 +125,13 @@ class GlassTest {
     }
     fun red(x: Int, y: Int) = android.graphics.Color.red(image.getPixel(x, y))
     for (dark in listOf(true, false)) {
-      for (style in listOf(GlassStyle.Panel, GlassStyle.Control)) {
+      for (style in listOf(GlassStyle.Thumb, GlassStyle.Control)) {
         for (gray in listOf(0, 64, 255)) {
           render(android.graphics.Color.rgb(gray, gray, gray), style, dark)
           val expected = ((0.6f * gray + 0.126f * 255) * (if (dark) 1f else 1.32f)).coerceAtMost(255f)
           val tinted = expected * 0.85f + 0.15f * (if (dark) 37 else 255)
           val center = red(88, 44).toFloat()
-          if (style.panel || dark) assertEquals(tinted, center, 1.1f)
+          if (dark) assertEquals(tinted, center, 1.1f)
           else assertTrue("gray=$gray center=$center", center in when (gray) {
             0 -> 205f..209f
             64 -> 210f..214f
@@ -132,8 +139,13 @@ class GlassTest {
           })
           if (gray == 0) {
             assertTrue("top=${red(88, 0)} inset=${red(88, 4)}", red(88, 0) > red(88, 4) + 30)
-            assertTrue(red(88, 0) > red(0, 44) + 30)
-            assertEquals(red(88, 0), red(88, 87))
+            if (style == GlassStyle.Thumb) {
+              assertTrue(red(88, 0) > red(88, 87))
+              assertTrue(red(0, 44) > red(175, 44))
+            } else {
+              assertTrue(red(88, 0) > red(0, 44) + 30)
+              assertEquals(red(88, 0), red(88, 87))
+            }
           }
         }
       }
@@ -381,22 +393,23 @@ class GlassTest {
   }
 
   @Test
-  fun glassOriginTracksOpeningAndHandleDragWithoutRemeasuringOrRecomposing() {
+  fun layerMovesWhileGlassOriginAndLayoutStayFixed() {
     val visible = mutableStateOf(false)
     val probe = SheetProbe()
     val environment = GlassEnvironment(GlassTier.Tier3Refractive)
+    var placements = 0
     var measurements = 0
     var compositions = 0
     val measure = Modifier.layout { measurable, constraints ->
       measurements++
       val p = measurable.measure(constraints)
-      layout(p.width, p.height) { p.place(0, 0) }
+      layout(p.width, p.height) { placements++; p.place(0, 0) }
     }
     compose.setContent {
       GlassBackdropHost(environment, Modifier.background(Color.White), backdrop = {
         FastSheet(visible.value, { visible.value = false }, measure) {
           SideEffect { compositions++ }
-          Box(Modifier.fillMaxWidth().height(220.dp).then(ProbeElement(probe)))
+          Box(Modifier.fillMaxWidth().height(220.dp).testTag("moving").then(ProbeElement(probe)))
         }
       })
     }
@@ -404,31 +417,63 @@ class GlassTest {
     compose.runOnIdle { visible.value = true }
     Snapshot.sendApplyNotifications()
     compose.mainClock.advanceTimeBy(64)
-    val opening = compose.runOnIdle { probe.origin.y }
-    val counts = measurements to compositions
-    var halfway = opening
-    repeat(4) {
-      compose.mainClock.advanceTimeByFrame()
-      val y = compose.runOnIdle { probe.origin.y }
-      assertTrue("previous=$halfway current=$y", y < halfway)
-      halfway = y
-    }
-    compose.mainClock.advanceTimeBy(160)
-    val open = compose.runOnIdle { probe.origin.y }
+    val panel = compose.onNodeWithTag("moving")
+    fun top() = panel.fetchSemanticsNode().boundsInRoot.top
+    val opening = top()
+    val origin = compose.runOnIdle { probe.origin }
+    val counts = Triple(measurements, placements, compositions)
+    compose.mainClock.advanceTimeBy(64)
+    val halfway = top()
+    compose.mainClock.advanceTimeBy(480)
+    val open = top()
     assertTrue("opening=$opening halfway=$halfway open=$open", opening > halfway && halfway > open)
     compose.onRoot().performTouchInput {
-      down(Offset(centerX, open + 14.dp.toPx()))
+      down(Offset(centerX, open - 14.dp.toPx()))
       moveBy(Offset(0f, 64f))
       moveBy(Offset(0f, 64f))
     }
     compose.mainClock.advanceTimeByFrame()
+    assertTrue(top() > open + 64f)
     compose.runOnIdle {
-      assertTrue("open=$open dragged=${probe.origin}", probe.origin.y > open + 64f)
-      assertEquals(counts, measurements to compositions)
+      assertEquals(origin, probe.origin)
+      assertEquals(counts, Triple(measurements, placements, compositions))
     }
     compose.onRoot().performTouchInput { cancel() }
     compose.mainClock.autoAdvance = true
-    compose.runOnIdle { assertEquals(open, probe.origin.y, 1f) }
+    assertEquals(open, top(), 1f)
+  }
+
+  @Test
+  fun secureHostProtectsBothInlineSheetsAndExistingSecretRequests() {
+    val mode = mutableStateOf(1)
+    val request = SecretRequest(ThreadId("thread"), ItemId("item"), "Access token", "Build", SecretStatus.Pending, Visibility.Local)
+    fun secure() = compose.activity.window.attributes.flags and FLAG_SECURE != 0
+    compose.setContent {
+      FastThemeProvider {
+        WindowGlassHost(false, Modifier) {
+          when (mode.value) {
+            1 -> FastSheet(true, {}, secure = true) { Box(Modifier.size(48.dp).testTag("secure")) }
+            2 -> SecretRequestSheet(EnvironmentId("host"), request, { _, _ -> }) {}
+          }
+        }
+      }
+    }
+    compose.onNodeWithTag("secure").assertIsDisplayed()
+    compose.runOnIdle {
+      assertTrue(secure())
+      assertNull(ShadowDialog.getLatestDialog())
+      mode.value = 0
+    }
+    compose.runOnIdle {
+      assertTrue(!secure())
+      mode.value = 2
+    }
+    compose.onNodeWithContentDescription("Access token").assertIsDisplayed()
+    compose.runOnIdle {
+      assertTrue(secure())
+      mode.value = 0
+    }
+    compose.runOnIdle { assertTrue(!secure()) }
   }
 
   @Test

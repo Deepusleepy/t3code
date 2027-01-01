@@ -18,6 +18,16 @@ import org.junit.Test
 
 class WordsTest {
   @Test
+  fun homeDirectoriesStayPrivateEvenForShortPaths() {
+    for (home in listOf("/Users/example", "/home/example", """C:\Users\example""")) {
+      assertEquals("~", Words.shortPath(home))
+      assertEquals("project", Words.shortPath("$home/project"))
+      assertEquals("…/src/app", Words.shortPath("$home/project/src/app"))
+    }
+    assertEquals("project", Words.shortPath("""C:\Users\example\project"""))
+  }
+
+  @Test
   fun everyFeedLabelReadsAsTheAppsEnglish() {
     val wrong = GOLDEN.filter { (label, english) -> Words.say(label) != english }.map { (label, english) -> "$label: expected \"$english\", got \"${Words.say(label)}\"" }
     assertEquals(emptyList(), wrong)

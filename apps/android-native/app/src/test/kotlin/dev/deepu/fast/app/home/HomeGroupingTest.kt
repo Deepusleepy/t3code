@@ -162,6 +162,8 @@ class HomeGroupingTest {
     compose.onNodeWithContentDescription("Search chats").performClick()
     compose.onNode(hasSetTextAction()).performTextInput("fix")
     checkTargets("Clear search", "Close search")
+    compose.onNodeWithContentDescription("Chats").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Close search").performClick()
     compose.onNodeWithContentDescription("Chats").assertIsSelected()
   }
 

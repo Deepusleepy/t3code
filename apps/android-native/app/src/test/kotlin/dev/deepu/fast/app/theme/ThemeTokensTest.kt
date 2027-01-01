@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.theme
 
 import android.content.Context
+import androidx.compose.animation.core.SnapSpec
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -117,9 +119,9 @@ class ThemeTokensTest {
     val times = listOf(FastMotion.QUICK, FastMotion.CONTROL, FastMotion.LIST, FastMotion.NAV)
     assertEquals(listOf(105, 160, 185, 245), times)
     times.forEach { ms ->
-      assertEquals(ms, FastMotion.spec<Float>(ms).durationMillis)
-      assertEquals(0, FastMotion.spec<Float>(ms, reducedMotion = true).durationMillis)
-      assertEquals(0, FastMotion.spec<Float>(ms, reducedMotion = true, exiting = true).durationMillis)
+      assertTrue(FastMotion.spec<Float>(ms) is SpringSpec)
+      assertTrue(FastMotion.spec<Float>(ms, reducedMotion = true) is SnapSpec)
+      assertTrue(FastMotion.spec<Float>(ms, reducedMotion = true, exiting = true) is SnapSpec)
     }
   }
 

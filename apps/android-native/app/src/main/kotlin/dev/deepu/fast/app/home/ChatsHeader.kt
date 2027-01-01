@@ -94,7 +94,7 @@ private fun ChatSearch(search: HomeSearch, shown: Boolean) {
   }
   BackHandler(shown) { search.close() }
   Row(Modifier.fillMaxWidth().graphicsLayer {
-    alpha = progress.value
+    alpha = progress.value.coerceIn(0f, 1f)
     translationX = (1f - progress.value) * 32.dp.toPx()
   }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
     Row(Modifier.weight(1f).heightIn(min = 48.dp).floatingControl(stretch = true).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {

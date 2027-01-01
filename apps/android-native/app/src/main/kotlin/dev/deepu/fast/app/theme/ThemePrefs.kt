@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import androidx.compose.runtime.compositionLocalOf
 import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.palette.TabLayoutPrefs
 import dev.deepu.fast.app.labs.ExperimentalPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -45,7 +46,7 @@ internal open class DevicePrefs<T>(
   }
 
   @Synchronized
-  fun update(change: (T) -> T) {
+  open fun update(change: (T) -> T) {
     current.value = change(current.value)
     val queue = pending
     if (queue != null) queue.add(change) else save()
@@ -64,6 +65,7 @@ internal fun Map<String, *>.defaultOn(key: String) = !containsKey(key) || this[k
 internal class DevicePreferences private constructor(private val app: Context) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val firstFrame = (app as? FastApp)?.firstFrame
+  val tabs by lazy { TabLayoutPrefs() }
   val appearance = AppearancePrefs(app, scope, firstFrame)
   val experiments by lazy { ExperimentalPrefs(app, scope, firstFrame) }
 

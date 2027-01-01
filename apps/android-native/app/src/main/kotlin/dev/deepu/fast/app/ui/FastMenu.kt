@@ -46,9 +46,19 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.roundToIntRect
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -77,21 +87,42 @@ fun FastMenu(
 ) {
   if (!expanded) return
   val position = remember { MenuPosition() }
-  Popup(position, onDismissRequest, PopupProperties(focusable = true)) {
+  var anchor by remember { mutableStateOf(IntRect.Zero) }
+  Spacer(Modifier.onGloballyPositioned {
+    anchor = (it.parentLayoutCoordinates ?: it).boundsInRoot().roundToIntRect()
+  })
+  HostedOverlay(true, onDismissRequest) { active ->
+    val focus = remember { FocusRequester() }
+    val input = LocalInputModeManager.current
+    LaunchedEffect(active) { if (active && input.inputMode == InputMode.Keyboard) focus.requestFocus() }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(progress) { progress.animateTo(1f, FastMotion.spec(FastMotion.LIST)) }
     val shape = PanelShape(G.menuOuter)
-    Column(
-      modifier.padding(8.dp).graphicsLayer {
-        alpha = progress.value
-        scaleX = 0.95f + 0.05f * progress.value
-        scaleY = scaleX
-        transformOrigin = position.pivot
-      }.glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(shape)
-        .widthIn(min = 192.dp, max = 320.dp).width(IntrinsicSize.Max)
-        .verticalScroll(rememberScrollState()).padding(6.dp),
-      content = content,
-    )
+    Layout(
+      modifier = Modifier.fillMaxSize().modalBarrier(onDismissRequest).onPreviewKeyEvent {
+        if (it.key != Key.Escape) false else { onDismissRequest(); true }
+      }.focusRequester(focus).focusGroup(),
+      content = {
+        Column(
+          modifier.padding(8.dp).graphicsLayer {
+            alpha = progress.value.coerceIn(0f, 1f)
+            scaleX = 0.95f + 0.05f * progress.value
+            scaleY = scaleX
+            transformOrigin = position.pivot
+          }.glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(shape)
+            .widthIn(min = 192.dp, max = 320.dp).width(IntrinsicSize.Max)
+            .verticalScroll(rememberScrollState()).padding(6.dp),
+          content = content,
+        )
+      },
+    ) { children, constraints ->
+      val menu = children.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
+      val window = IntSize(constraints.maxWidth, constraints.maxHeight)
+      layout(window.width, window.height) {
+        val point = position.calculatePosition(anchor, window, layoutDirection, IntSize(menu.width, menu.height))
+        menu.place(point.x, point.y)
+      }
+    }
   }
 }
 
@@ -162,7 +193,7 @@ internal fun AnchoredMenu(
         transformOrigin = TransformOrigin(1f - (triggerEnd.toPx() / size.width).coerceIn(0f, 1f), 0f)
         scaleX = 0.95f + 0.05f * progress.value
         scaleY = scaleX
-        alpha = progress.value
+        alpha = progress.value.coerceIn(0f, 1f)
         translationY = -7.dp.toPx() * (1f - progress.value)
       }.glassSurface(GlassStyle.Panel, G.menuOuter).clipMenu(PanelShape(G.menuOuter))
         .semantics { dialog(); dismiss { onDismiss(); true } }
