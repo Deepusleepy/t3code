@@ -177,10 +177,11 @@ fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
 fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modifier = Modifier) {
   val pictures = LocalPictures.current ?: return
   val host = LocalImageHost.current ?: return
-  if (chips.isEmpty()) return
+  val images = chips.filter { it.isImage }
+  if (images.isEmpty()) return
   var viewing by rememberSaveable(messageId) { mutableStateOf<String?>(null) }
   FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit * 2), verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 2)) {
-    for (chip in chips) {
+    for (chip in images) {
       key(chip.place) {
         if (chip.isPicture) {
           val ref = chip.refIn(messageId)
@@ -191,7 +192,7 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
       }
     }
   }
-  chips.firstOrNull { it.isPicture && it.place == viewing }?.let { chip ->
+  images.firstOrNull { it.isPicture && it.place == viewing }?.let { chip ->
     val ref = chip.refIn(messageId)
     key(viewing) { ImageViewer({ pictures.file(host, ref)?.path }, onClose = { viewing = null }, onUnreadable = { pictures.unreadable(host, ref) }) }
   }
