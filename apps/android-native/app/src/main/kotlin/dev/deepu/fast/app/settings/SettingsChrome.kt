@@ -36,12 +36,12 @@ import dev.deepu.fast.app.ui.Txt
 internal val settingsCanvas @Composable get() = if (LocalFastPalette.current == ThemePalette.Neutral) Fast.colors.screen else FastSurface.Settings.canvas(Fast.colors.isDark)
 
 @Composable
-internal fun SettingsChrome(root: Boolean = false, content: @Composable BoxScope.() -> Unit) {
+internal fun SettingsChrome(root: Boolean = false, overlay: Boolean = false, content: @Composable BoxScope.() -> Unit): Dp {
   val height = if (root) FastGeometry.rootHeader else FastGeometry.threadHeader
   val density = LocalDensity.current
   val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   var measured by remember(height, density, top) { mutableStateOf(top + height) }
-  PageBar(measured) {
+  return PageBar(measured, overlay) {
     Box(Modifier.onSizeChanged { measured = with(density) { it.height.toDp() } }
       .statusBarsPadding().fillMaxWidth().heightIn(min = height)
       .padding(horizontal = 14.dp), contentAlignment = Alignment.Center, content = content)
@@ -50,9 +50,9 @@ internal fun SettingsChrome(root: Boolean = false, content: @Composable BoxScope
 
 @Composable
 internal fun SettingsHeader(
-  title: String, subtitle: String?, onBack: (() -> Unit)?, action: (@Composable () -> Unit)? = null,
-) {
-  SettingsChrome {
+  title: String, subtitle: String?, onBack: (() -> Unit)?, overlay: Boolean = false, action: (@Composable () -> Unit)? = null,
+): Dp {
+  return SettingsChrome(overlay = overlay) {
     if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) {
       GlassAction(Glyphs.ChevronLeft, "Back", onBack)
     }
@@ -91,10 +91,11 @@ internal fun SettingRow(
   leading: (@Composable () -> Unit)? = null,
   trailing: (@Composable () -> Unit)? = null,
   onClick: (() -> Unit)? = null,
+  compact: Boolean = false,
 ) {
-  Row(modifier.fillMaxWidth().heightIn(min = 50.dp)
+  Row(modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 50.dp)
     .then(if (onClick == null) Modifier else Modifier.fastClickable(FastPressFeedback.Row, onClick = onClick))
-    .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    .padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
     if (leading != null) {
       Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)), contentAlignment = Alignment.Center) { leading() }
       Spacer(Modifier.width(10.dp))

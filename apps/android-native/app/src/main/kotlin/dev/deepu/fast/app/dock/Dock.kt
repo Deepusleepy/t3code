@@ -1,6 +1,6 @@
 package dev.deepu.fast.app.dock
 
-import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.design.FastGeometry
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.palette.TabDestination
 import dev.deepu.fast.app.palette.TabLayout
@@ -8,7 +8,7 @@ import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.ui.NavTab
 
-internal val DockHeight = 58.dp
+internal val DockHeight = FastGeometry.dockHeight
 
 internal fun dockDestinations(layout: TabLayout, tab: RootTab): List<TabDestination> {
   val destinations = layout.visible.filterTo(mutableListOf()) { it != TabDestination.Inbox && it != TabDestination.Settings }

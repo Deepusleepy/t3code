@@ -9,7 +9,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.theme.Glyph
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.design.FastPressFeedback
+import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
@@ -41,11 +47,6 @@ internal fun PreviewToggle(block: ProjectFolderBlock, onToggle: () -> Unit) {
   }
 }
 
-private val branches = Glyph(
-  "M6 3a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0 -5 M6 16a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0 -5 " +
-    "M18 6.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0 -5 M6 8v8 M18 11.5c0 3 -3 4 -7.5 4.5",
-)
-
 @Composable
 internal fun GroupHeading(
   name: String,
@@ -54,26 +55,19 @@ internal fun GroupHeading(
   expanded: Boolean,
   separated: Boolean,
   manage: () -> Unit,
-  hasRows: Boolean = expanded,
   toggle: () -> Unit,
 ) {
-  Row(
-    Modifier.padding(top = if (separated) 12.dp else 0.dp).groupRow(true, !hasRows)
-      .fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Row(Modifier.weight(1f).heightIn(min = 48.dp).tap(onClick = toggle)
+  val rotation = animateFloatAsState(if (expanded) 90f else 0f, tween(160), label = "Expand group")
+  Row(Modifier.padding(top = if (separated) 4.dp else 0.dp, start = 20.dp, end = 12.dp)
+    .fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.weight(1f).fillMaxHeight().fastClickable(FastPressFeedback.Selection, onClick = toggle)
       .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
       verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      GroupIcon(name, icon)
-      Txt(name, Fast.type.inboxAction, Fast.colors.foreground, Modifier.weight(1f), maxLines = 1)
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        Icon(branches, Fast.colors.foregroundMuted, 15.dp)
-        Txt(count.toString(), Fast.type.meta, Fast.colors.foregroundMuted)
-      }
+      Icon(Glyphs.ChevronRight, Fast.colors.iconMuted, 12.dp, Modifier.graphicsLayer { rotationZ = rotation.value })
+      Txt(name, Fast.type.label.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
+        Fast.colors.foreground, Modifier.weight(1f, fill = false), maxLines = 1)
+      Txt(count.toString(), Fast.type.meta.copy(fontSize = 12.sp, lineHeight = 16.sp), Fast.colors.foregroundMuted)
     }
-    IconButton(Glyphs.Dots, "Manage group $name", manage, Modifier.size(36.dp), Fast.colors.iconMuted, iconSize = 18.dp)
-    IconButton(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, if (expanded) "Collapse $name" else "Expand $name",
-      toggle, Modifier.size(40.dp), Fast.colors.iconMuted, iconSize = 18.dp)
+    IconButton(Glyphs.Dots, "Manage group $name", manage, Modifier.size(44.dp), Fast.colors.iconMuted, iconSize = 14.dp)
   }
 }

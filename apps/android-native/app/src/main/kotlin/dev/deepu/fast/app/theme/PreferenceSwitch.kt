@@ -39,7 +39,7 @@ internal fun PreferenceSwitch(
     Modifier.fillMaxWidth().heightIn(min = if (detail == null) 50.dp else FastGeometry.rowHeight)
       .alpha(if (enabled) 1f else Fast.motion.disabledAlpha)
       .then(PressInput)
-      .toggleable(checked, interactionSource = null, indication = FastPress.Row, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+      .toggleable(checked, interactionSource = null, indication = FastPress.Selection, enabled = enabled, role = Role.Switch, onValueChange = onChange)
       .padding(horizontal = FastGeometry.rowPaddingHorizontal, vertical = FastGeometry.rowPaddingVertical),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp),

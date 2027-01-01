@@ -164,7 +164,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     val colors = currentValueOf(LocalFastTheme).colors
     val dark = colors.isDark
     val style = params.style
-    val refractive = (style == GlassStyle.Control || style == GlassStyle.Thumb) && tier.refractive && Build.VERSION.SDK_INT >= 33 && GlassLens.available
+    val refractive = tier.refractive && Build.VERSION.SDK_INT >= 33 && GlassLens.available
     val band = currentValueOf(LocalBlurBand)?.takeIf { it.source === source && it.style == style }
     if (band != null) {
       sampleLayer?.let(context::releaseGraphicsLayer)
@@ -181,7 +181,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     val lens by lazy(LazyThreadSafetyMode.NONE) {
       val radius = params.radius.toPx().coerceIn(0f, size.minDimension / 2f)
       val effect = if (refractive && Build.VERSION.SDK_INT >= 33) {
-        GlassLens.effect(size, radius, density, style, dark, params.stretch)
+        GlassLens.effect(size, radius, density, style, dark, params.sheet, params.stretch)
       } else null
       (outputLayer ?: context.createGraphicsLayer().also { outputLayer = it }).apply {
         clip = true
@@ -195,7 +195,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     }
     val background = if (style == GlassStyle.Thumb) colors.sheet else colors.screen
     val tint = (if (dark) Color(0xFF252527) else Color.White).copy(alpha = 0.15f)
-    val stroke = Stroke(if (style.panel) 2f else 2.dp.toPx())
+    val stroke = Stroke(2.dp.toPx())
     val rim = if (refractive) null else if (dark) {
       Brush.verticalGradient(
         0f to Color(0x57FFFFFF), 0.19f to Color(0x10FFFFFF), 0.48f to Color(0x05FFFFFF),

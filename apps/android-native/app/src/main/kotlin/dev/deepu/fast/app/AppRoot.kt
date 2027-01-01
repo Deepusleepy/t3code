@@ -687,6 +687,8 @@ private fun RootContent(
                 val hosts by core.environments.collectAsStateWithLifecycle()
                 UsageTab(core, hosts, onBack = pop, initialHost = route.environmentId)
               }
+              is Route.Admin -> if (route.page == AdminPage.Workflows) AdminDestination(core, route.page, pop)
+                else PageBackdrop { AdminDestination(core, route.page, pop) }
               else -> PageBackdrop {
                 when (route) {
                   is Route.Pair ->
@@ -696,7 +698,6 @@ private fun RootContent(
                   is Route.Archived -> ArchivedScreen(core, onBack = pop)
                   is Route.Connect -> ConnectDestination(core, pop)
                   is Route.Terminal -> TerminalDestination(core, route, pop)
-                  is Route.Admin -> AdminDestination(core, route.page, pop)
                   is Route.Labs -> {
                     val machines by remember(core) { core.adminMachines() }.collectAsStateWithLifecycle(emptyList())
                     LabsScreen(machines.map { LabsHost(it, emptyMap()) }, pop)

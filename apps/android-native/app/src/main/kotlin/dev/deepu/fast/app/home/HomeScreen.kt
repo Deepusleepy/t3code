@@ -2,6 +2,7 @@ package dev.deepu.fast.app.home
 
 import dev.deepu.fast.app.settings.Setting
 import dev.deepu.fast.app.ui.PageBackdrop
+import dev.deepu.fast.app.design.FastPressFeedback
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.theme.DevicePreferences
 import androidx.compose.foundation.Image
@@ -15,13 +16,12 @@ import androidx.compose.foundation.layout.heightIn
 import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.glass.Backdrop
-import dev.deepu.fast.app.glass.HeaderGuard
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.Dp
+import dev.deepu.fast.app.ui.LocalDockPadding
+import dev.deepu.fast.app.ui.floatingControl
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import dev.deepu.fast.app.glass.LocalGlassBackdrop
 import dev.deepu.fast.app.glass.rememberGlassBackdrop
 import dev.deepu.fast.app.labs.LocalFastLabs
@@ -45,7 +45,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -87,7 +86,6 @@ import dev.deepu.fast.app.PerfMarksList
 import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.RowMenu
 import dev.deepu.fast.app.actions.leadLabel
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -137,7 +135,6 @@ import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.present.HomeSection
 import dev.deepu.fast.core.present.RowStatus
-import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.present.toggleGroup
@@ -146,28 +143,6 @@ import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
 
-internal fun Modifier.rootEdges(canvas: Color, header: Dp?, fadeStart: Dp, fadeEnd: Dp) = drawWithCache {
-  val clear = canvas.copy(alpha = 0f)
-  val topEnd = header?.let { (it + 6.dp).toPx() } ?: 0f
-  val top = header?.let {
-    Brush.verticalGradient(listOf(canvas, clear), startY = (it - 12.dp).toPx(), endY = topEnd)
-  }
-  val start = (size.height - fadeStart.toPx()).coerceAtLeast(0f)
-  val end = (size.height - fadeEnd.toPx()).coerceAtLeast(start + 1f)
-  val bottom = Brush.verticalGradient(
-    0f to clear, 0.2f to canvas.copy(alpha = 0.12f), 0.5f to canvas.copy(alpha = 0.55f),
-    0.8f to canvas.copy(alpha = 0.91f), 1f to canvas, startY = start, endY = end,
-  )
-  onDrawWithContent {
-    drawContent()
-    if (top != null) drawRect(top, size = Size(size.width, topEnd))
-    drawRect(bottom, Offset(0f, start), Size(size.width, size.height - start))
-  }
-}
-
-internal fun Modifier.dockEdges(canvas: Color, dock: Dp) =
-  rootEdges(canvas, null, dock + 24.dp, dock).padding(bottom = dock).consumeWindowInsets(PaddingValues(bottom = dock))
-
 internal class HomeControls {
   val palette = mutableStateOf(false)
   var search by mutableStateOf(false)
@@ -175,7 +150,7 @@ internal class HomeControls {
 
 @Composable
 private fun SelectableThread(row: ThreadListRow, first: Boolean, last: Boolean, checked: Boolean, toggle: (Boolean) -> Unit) {
-  Row(Modifier.groupRow(first, last).fillMaxWidth().toggleable(checked, enabled = row.onHost, role = Role.Checkbox, onValueChange = toggle)
+  Row(Modifier.groupRow(first, last).fillMaxWidth().toggleable(checked, interactionSource = null, indication = FastPressFeedback.Selection, enabled = row.onHost, role = Role.Checkbox, onValueChange = toggle)
     .heightIn(min = 66.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     Icon(if (checked) Glyphs.CheckCircle else Glyphs.Circle, if (checked) Fast.colors.primaryText else Fast.colors.iconMuted, 20.dp)
@@ -313,6 +288,7 @@ internal fun HomeScreen(
   var grouping by remember(shown) { mutableStateOf<ThreadRef?>(null) }
   var managing by remember(shown) { mutableStateOf<GroupTarget?>(null) }
   val secondary = tab != RootTab.Chats && !inbox
+  val progress = searchProgress(search.open) { search.query = "" }
   val searching = !secondary && !inbox && search.open
   val showChats = shown && tab == RootTab.Chats && !search.open
   var selected by remember { mutableStateOf(emptySet<ThreadRef>()) }
@@ -373,42 +349,35 @@ internal fun HomeScreen(
           val secondary = page != RootTab.Chats && page != RootTab.Inbox
           val inbox = page == RootTab.Inbox
           val searching = page == RootTab.Chats && search.open
-          val mask = when {
-            keyboard || page == RootTab.Settings && settingsPage.value != null -> Modifier
-            secondary -> Modifier.dockEdges(theme.colors.screen, bottom - 12.dp)
-            searching -> Modifier
-            inbox && !showingPull -> Modifier.rootEdges(theme.colors.screen, top, bottom + 20.dp, bottom - 12.dp)
-            showingPull -> Modifier.rootEdges(theme.colors.screen, null, bottom + 12.dp, bottom - 12.dp)
-            else -> Modifier.rootEdges(theme.colors.screen, top, bottom, bottom - 28.dp)
-          }
+          val dockPadding = if (keyboard || page == RootTab.Settings && settingsPage.value != null) 0.dp else bottom
           val source = if (page == tab) backdrop else null
           if (secondary) {
             tabs.SaveableStateProvider(page.key) {
-              Box(mask.tabContent()) {
-                when (page) {
-                  RootTab.Settings -> PageBackdrop { settings(settingsPage) }
-                  RootTab.Pulls -> ReviewHub(core, environments, Modifier, shown = shown && page == tab, openThread = openThread, onStartAgent = onStartAgent)
-                  RootTab.Usage -> UsageTab(core, environments, Modifier)
-                  RootTab.Issues -> {
-                    val uri = LocalUriHandler.current
-                    IssuesScreen(rememberIssuesStore(core), environments, { _, pull ->
-                      if (pull.url.startsWith("https://")) runCatching { uri.openUri(pull.url) }
-                    }, openThread, Modifier, onStartAgent)
+              CompositionLocalProvider(LocalDockPadding provides dockPadding) {
+                Box(Modifier.tabContent()) {
+                  when (page) {
+                    RootTab.Settings -> PageBackdrop { settings(settingsPage) }
+                    RootTab.Pulls -> ReviewHub(core, environments, Modifier, shown = shown && page == tab, openThread = openThread, onStartAgent = onStartAgent)
+                    RootTab.Usage -> UsageTab(core, environments, Modifier)
+                    RootTab.Issues -> {
+                      val uri = LocalUriHandler.current
+                      IssuesScreen(rememberIssuesStore(core), environments, { _, pull ->
+                        if (pull.url.startsWith("https://")) runCatching { uri.openUri(pull.url) }
+                      }, openThread, Modifier, onStartAgent)
+                    }
+                    RootTab.Schedules -> PageBackdrop {
+                      ScheduledTasksScreen(remember(core) { core.schedules(scope) }, modifier = Modifier)
+                    }
+                    else -> Unit
                   }
-                  RootTab.Schedules -> PageBackdrop {
-                    ScheduledTasksScreen(remember(core) { core.schedules(scope) }, modifier = Modifier)
-                  }
-                  else -> Unit
                 }
               }
             }
-          } else Backdrop(source, modifier = mask, background = theme.colors.screen) {
+          } else Backdrop(source, background = theme.colors.screen) {
             if (inbox) {
               if (pulls != null && feed != null) InboxScreen(core, inboxItems, home.visibility, pulls, feed, enabled, inboxList, batch, top, bottom, openThread, onStartAgent) { onTab(RootTab.Chats) }
             } else if (searching) {
-              if (shown) Box(Modifier.padding(top = top)) {
-                SearchResults(core, search, list, hosts, home, onSearchHit)
-              }
+              if (shown) SearchResults(core, search, list, hosts, home, onSearchHit, top)
             } else if (items.isEmpty() && notStarted.isEmpty()) {
               Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
                 if (!prefs.loaded || reconnecting) Unit
@@ -454,13 +423,12 @@ internal fun HomeScreen(
                     is HomeItem.Preview -> PreviewToggle(item.block) { prefs.expanded(currentHome.toggleFolderShowAll(item.block.scope.key)) }
                     is HomeItem.Group -> GroupHeading(
                       item.block.name, item.block.icon, item.block.members.size, !item.block.collapsed,
-                      hasRows = item.block.visibleMembers.isNotEmpty(),
                       separated = items.getOrNull(index - 1) !is HomeItem.Divider,
                       manage = { managing = groupTargets(core.groupMembers()).find { it.group.id == item.block.groupId } },
                     ) { prefs.groups(options.toggledGroupKeys.toggleGroup(item.block.collapseKey)) }
                     is HomeItem.Thread -> {
                       val row = item.row
-                      val first = items.getOrNull(index - 1) !is HomeItem.Thread && !item.grouped
+                      val first = items.getOrNull(index - 1) !is HomeItem.Thread
                       val last = items.getOrNull(index + 1) !is HomeItem.Thread
                       if (selecting) {
                         SelectableThread(row, first, last, row.ref in selected) {
@@ -507,19 +475,22 @@ internal fun HomeScreen(
             }
           }
           if (!secondary && !showingPull) {
-            HeaderGuard(theme.colors.screen, top, thread = false)
             ChatsHeader(inbox, if (reconnecting) "Reconnecting…" else linkSubtitle(enabled), search, shown && page == tab, { actionsMenu = true },
-              Modifier.onSizeChanged { if (page == tab) headerHeight = it.height },
+              Modifier.onSizeChanged { if (page == tab) headerHeight = it.height }, progress,
             ) { if (prefs.loaded) ActiveFilters(search, enabled, home) }
           }
         }
-        if (!keyboard && !searching && (tab != RootTab.Settings || settingsPage.value == null)) Column(
-          Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { dockHeight = it.height }
+        val dockVisible = !searching && (tab != RootTab.Settings || settingsPage.value == null) && (!keyboard || tab == RootTab.Chats)
+        val dockAlpha = animateFloatAsState(if (dockVisible) 1f else 0f, tween(160), label = "Dock")
+        if (dockVisible || dockAlpha.value > 0f) Column(
+          Modifier.align(Alignment.BottomCenter).fillMaxWidth().graphicsLayer { alpha = dockAlpha.value }
+            .then(if (dockVisible) Modifier else Modifier.clearAndSetSemantics {})
+            .onSizeChanged { dockHeight = it.height }
             .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           if (selecting && selected.isEmpty()) {
-            Pressable({ selectMode = false }, Modifier.fillMaxWidth().height(58.dp).background(Fast.colors.card)) {
+            Pressable({ selectMode = false }, Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(DockHeight).floatingControl()) {
               Txt("Cancel selection", Fast.type.bodyMedium, Fast.colors.primaryText)
             }
           } else if (selecting) {

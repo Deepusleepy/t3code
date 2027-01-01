@@ -65,11 +65,11 @@ fun SettingsPage(
 ) {
   val theme = Fast.theme
   Column(Modifier.fillMaxSize().background(settingsCanvas)) {
-    SettingsHeader(title = title, subtitle = subtitle, onBack = onBack, action = action)
+    val top = SettingsHeader(title = title, subtitle = subtitle, onBack = onBack, action = action, overlay = true)
     LazyColumn(
       Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       state = state,
-      contentPadding = PaddingValues(top = 12.dp, bottom = theme.space.gutter * 2),
+      contentPadding = PaddingValues(top = top + 12.dp, bottom = theme.space.gutter * 2),
       content = content,
     )
   }
@@ -115,7 +115,7 @@ internal fun <T> ChoiceRows(
       SettingRow(
         label(choice),
         subtitle = detail?.invoke(choice),
-        modifier = Modifier.selectable(checked, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton) { onSelect(choice) },
+        modifier = Modifier.selectable(checked, interactionSource = null, indication = FastPressFeedback.Selection, role = Role.RadioButton) { onSelect(choice) },
         leading = if (leading == null) null else { { leading(choice) } },
         trailing = { if (checked) Icon(Glyphs.Check, Fast.colors.primaryText, Fast.size.icon) },
       )
