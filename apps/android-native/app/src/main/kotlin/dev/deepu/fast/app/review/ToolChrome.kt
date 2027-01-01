@@ -107,7 +107,7 @@ internal fun GlassSegments(
   Box(modifier.height(48.dp), contentAlignment = Alignment.Center) {
     Box(Modifier.fillMaxWidth().height(height).then(surface)) {
       Spacer(Modifier.selectionTrack(index, labels.size, 3.dp)
-        .glassSurface(GlassStyle.Thumb, height / 2 - 3.dp, if (colors.isDark) Color(0xFF49494B) else Color.White))
+        .background(if (colors.isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.92f), CircleShape))
     }
     Row(Modifier.fillMaxSize().padding(horizontal = 3.dp).selectableGroup()) {
       labels.forEachIndexed { i, label ->

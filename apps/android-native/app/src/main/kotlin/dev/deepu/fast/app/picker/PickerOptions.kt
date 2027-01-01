@@ -137,7 +137,7 @@ private fun OptionMenu(
 
 @Composable
 private fun PickerSwitch(checked: Boolean, enabled: Boolean) {
-  val off = if (Fast.colors.isDark) Color(0xFF3A3A3D) else Color(0xFFD8D8DC)
+  val off = if (Fast.colors.isDark) Color(0xFF56565C) else Color(0xFFD8D8DC)
   val fraction = animateFloatAsState(if (checked) 1f else 0f, FastMotion.spec(FastMotion.CONTROL), label = "Switch")
   val opacity = if (enabled) 1f else Fast.motion.disabledAlpha
   Box(Modifier.size(51.dp, 31.dp).graphicsLayer { alpha = opacity }, contentAlignment = Alignment.Center) {
