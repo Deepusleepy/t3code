@@ -729,7 +729,7 @@ private constructor(
         }
         if (blocksThread(op)) {
           blocked += op.thread
-          op.waitingOn?.let { uploads.putIfAbsent(op.thread, it) }
+          op.waitingOn?.let { if (op.thread !in uploads) uploads[op.thread] = it }
         }
         continue
       }
