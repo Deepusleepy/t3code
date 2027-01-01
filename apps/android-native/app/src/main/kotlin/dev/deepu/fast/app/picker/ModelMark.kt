@@ -1,6 +1,9 @@
 package dev.deepu.fast.app.picker
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import dev.deepu.fast.app.ui.Txt
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +46,16 @@ internal fun ModelMark(driver: String, modes: UsageModes) {
     ProviderMark(driver, size = 20.dp, onGlass = LocalGlass.current.tier.capturesBackdrop)
     if (modes.fast) Icon(Bolt, Fast.colors.warningForeground, 15.dp)
     if (modes.ultra) Icon(Ultra, Fast.colors.statusIndigo, 15.dp)
+  }
+}
+
+@Composable
+internal fun ModelPill(driver: String, modes: UsageModes, label: String, expanded: Boolean) {
+  val colors = Fast.colors
+  val pill = if (expanded) Modifier.background(colors.choice, CircleShape).padding(start = 5.dp, end = 12.dp) else Modifier
+  Row(pill.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (driver.isEmpty()) Icon(Glyphs.Robot, colors.foreground, 20.dp) else ModelMark(driver, modes)
+    if (expanded) Txt(label, Fast.type.footnoteMedium, colors.foreground, Modifier.padding(start = 3.dp), maxLines = 1)
   }
 }
 

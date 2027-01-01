@@ -28,7 +28,6 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.details.forModel
 import dev.deepu.fast.core.details.runningStep
 import dev.deepu.fast.core.domain.*
 import dev.deepu.fast.core.files.Workspace
@@ -43,6 +42,11 @@ import dev.deepu.fast.core.runtime.HostTools
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+
+private val homePrefix = Regex("^(?:[a-z]:)?/(?:users|home)/[^/]+(?:/|$)", RegexOption.IGNORE_CASE)
+
+internal fun workspaceLabel(path: String): String =
+  path.replace('\\', '/').replace(homePrefix, "").removePrefix("~/").trim('/').ifEmpty { "~" }
 
 internal fun ThreadHeader.forDisplay(): ThreadHeader =
   if (branch == "HEAD" || (branch == null && worktreePath != null)) copy(branch = "Detached HEAD") else this
@@ -95,8 +99,8 @@ internal fun ThreadDetailsPanel(
     DetailsLead(lead ?: DetailsWords.status(model, visible.row), header.project, header.forDisplay().branch,
       if (request == null) null else onDismiss)
     if (!header.family.takesMessages || header.workspace == ThreadWorkspace.WorktreeMissing) {
-      Words.place(header.forDisplay(), null)?.let { Detail(it) }
-      header.projectRoot?.let { Detail("Project: $it") }
+      Words.place(header.forDisplay().copy(projectRoot = null), null)?.let { Detail(it) }
+      header.projectRoot?.let { Detail("Project: ${workspaceLabel(it)}") }
     }
     SectionRule()
     fun current() = workspace != null && tools?.workspace(ref.threadId) == workspace
@@ -120,34 +124,29 @@ internal fun ThreadDetailsPanel(
     if (agents > 0) DetailRow(PeopleGlyph, "Agents", "$agents running", onClick = onAgents)
     sideChats()
     SectionRule()
-    if (workspace != null) DetailRow(Glyphs.Folder, "Workspace", workspace.root)
+    if (workspace != null) DetailRow(Glyphs.Folder, "Workspace", workspaceLabel(workspace.root))
     val load by produceState<List<String>>(emptyList(), tools, refresh) {
       value = (tools?.resources() as? ToolResult.Ok)?.value?.let(DetailsWords::load).orEmpty()
     }
-    if (visible.host.isNotBlank()) DetailRow(ComputerGlyph, visible.host,
-      load.firstOrNull { it.startsWith("CPU · ") }?.removePrefix("CPU · ")?.plus(" CPU"), onClick = onHost)
-    val instance = header.selection?.instanceId ?: header.providerInstanceId
-    val modelName = header.selection?.model ?: header.model
-    key(tools, instance, modelName, refresh) {
-      val limits by produceState<Pair<String, List<String>>?>(null) {
-        if (tools == null || instance == null) return@produceState
-        val config = (tools.config() as? ToolResult.Ok)?.value ?: return@produceState
-        if (config.facts.confirmedSession !== tools.identity) return@produceState
-        val provider = config.facts.providers.firstOrNull { it.instanceId == instance } ?: return@produceState
-        val usage = config.usage[instance]?.forModel(provider, modelName)
-        value = provider.driver to usage?.let { DetailsWords.usage(it, System.currentTimeMillis()) }.orEmpty()
-      }
-      if (instance != null || modelName != null) DetailRow(Glyphs.Sparkle, "Model", modelName ?: instance,
-        driver = limits?.first ?: instance, onClick = onModel)
-      DetailRow(Glyphs.Usage, "Usage", details?.context?.let(DetailsWords::context), onClick = onUsage)
-      if (limits?.second?.isNotEmpty() == true) {
-        var showLimits by rememberSaveable { mutableStateOf(false) }
-        DetailRow(Glyphs.Usage, "Provider limits") { showLimits = !showLimits }
-        if (showLimits) limits?.second?.forEach { Detail(it) }
+    var more by rememberSaveable { mutableStateOf(false) }
+    if (visible.host.isNotBlank() || load.isNotEmpty()) {
+      DetailRow(ComputerGlyph, visible.host.ifBlank { "Computer" }, onClick = onHost)
+      Row(Modifier.padding(start = 41.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          load.filter { more || it.startsWith("CPU ·") || it.startsWith("RAM ·") }.forEach { Detail(it) }
+        }
+        if (tools != null) IconButton(Glyphs.Refresh, "Refresh details", { refresh++ }, iconSize = 18.dp)
       }
     }
     SectionRule()
-    var more by rememberSaveable { mutableStateOf(false) }
+    val instance = header.selection?.instanceId ?: header.providerInstanceId
+    val modelName = header.selection?.model ?: header.model
+    val driver = core.facts.value[ref.environmentId]?.providers?.firstOrNull { it.instanceId == instance }?.driver
+    if (instance != null || modelName != null) DetailRow(Glyphs.Sparkle, "Model", modelName ?: instance,
+      driver = driver ?: instance, onClick = onModel)
+    DetailRow(Glyphs.Usage, "Usage", details?.context?.let(DetailsWords::context), onClick = onUsage)
+    if (instance != null && onUsage != null) DetailRow(Glyphs.Usage, "Provider limits", onClick = onUsage)
+    SectionRule()
     if (onFork != null || onShare != null || onHandoff != null || onGroup != null) {
       DetailRow(Glyphs.Dots, "More actions", if (more) "Hide" else null) { more = !more }
       if (more) {
@@ -157,12 +156,7 @@ internal fun ThreadDetailsPanel(
         if (model.confirmedSession != null && onFork != null) DetailRow(Glyphs.PullRequest, "Fork thread", onClick = onFork)
       }
     }
-    if (tools != null) Row(verticalAlignment = Alignment.CenterVertically) {
-      Column(Modifier.weight(1f).padding(start = 9.dp)) {
-        load.filter { it.startsWith("RAM ·") || more }.forEach { Detail(it) }
-      }
-      IconButton(Glyphs.Refresh, "Refresh details", { refresh++ }, iconSize = 18.dp)
-    }
+
   }
 }
 

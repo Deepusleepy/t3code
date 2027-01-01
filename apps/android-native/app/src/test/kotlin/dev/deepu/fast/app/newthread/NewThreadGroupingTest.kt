@@ -210,14 +210,12 @@ class NewThreadGroupingTest {
     compose.onNodeWithContentDescription("Choose computer").performClick()
     compose.onNodeWithContentDescription("Desk").performClick()
     compose.onNodeWithContentDescription("Choose project").performClick()
-    compose.onNodeWithContentDescription("Android app, /repo/ui").performClick()
+    compose.onAllNodesWithContentDescription("Android app")[0].performClick()
     compose.onNode(hasSetTextAction()).performTextInput("Run here")
     compose.onNodeWithContentDescription("Choose computer").performClick()
     compose.onNodeWithContentDescription("Away").performClick()
     compose.onNodeWithContentDescription("Choose project").performClick()
-    compose.onNodeWithContentDescription("Marketing site, /repo/ui").assertIsSelected()
-    compose.onNodeWithContentDescription("Android app, /repo/api").assertIsNotSelected()
-    compose.onNodeWithContentDescription("Marketing site, /repo/ui").performClick()
+    compose.onNode(hasContentDescription("Marketing site") and isSelected()).performClick()
     compose.onNode(hasSetTextAction()).assert(hasText("Run here"))
   }
 

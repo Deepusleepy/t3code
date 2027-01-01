@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.images
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.AttachmentLimits
 import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.attachmentLimits
 import dev.deepu.fast.core.present.AttachmentChip as Chip
@@ -50,7 +52,7 @@ internal class AttachmentPicker(val open: (() -> Unit)?, private val busy: () ->
 }
 
 @Composable
-internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int, attach: (List<ImageSource>) -> Deferred<Intake>): AttachmentPicker {
+internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, draft: String, room: Int, ready: Boolean, attach: (List<ImageSource>) -> Deferred<Intake>): AttachmentPicker {
   val context = LocalContext.current
   val pictures = LocalPictures.current
   val scope = rememberCoroutineScope()
@@ -83,18 +85,35 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
     }
     return intake
   }
-  val photos = rememberImagePicker(if (limits?.images == true && pictures != null) room else 0, video = limits?.fileBytes != null) { uris ->
-    val policy = limits
-    if (pictures != null && policy != null) {
-      pending++
-      scope.launch {
-        try {
-          take(pictures.sharedSources(uris, policy))
-        } finally {
-          pending--
-        }
+  var photoHost by rememberSaveable { mutableStateOf<String?>(null) }
+  var photoDraft by rememberSaveable { mutableStateOf<String?>(null) }
+  var selection by rememberSaveable { mutableStateOf<ArrayList<Uri>?>(null) }
+  val pickPhotos = rememberImagePicker(if (limits?.images == true && pictures != null) room else 0, video = limits?.fileBytes != null) { uris ->
+    selection = ArrayList(uris.take(ImageRules.MAX_PER_MESSAGE + 1))
+    refreshResult()
+  }
+  val photos = pickPhotos?.let { launch ->
+    {
+      photoHost = environment.value
+      photoDraft = draft
+      launch()
+    }
+  }
+  LaunchedEffect(selection, environment, draft, limits, ready, room, pictures) {
+    val result = selection ?: return@LaunchedEffect
+    if (photoHost != environment.value || photoDraft != draft) {
+      tell(context, "The destination changed. Pick the photos again.")
+    } else {
+      val policy = limits ?: return@LaunchedEffect
+      if (!ready) return@LaunchedEffect
+      if (!policy.images || pictures == null || room <= 0) tell(context, "Photos cannot be added to this message.")
+      else {
+        if (result.size > room) tell(context, "Only the first $room items fit in this message.")
+        take(pictures.sharedSources(result.take(room), policy))
       }
     }
+    selection = null
+    restoring = false
   }
   val camera = rememberCameraCapture(room, limits, ::refreshResult, { restoring = false }, ::take)
   val files = rememberDocumentPicker(room, limits, ::refreshResult, { restoring = false }, ::take)

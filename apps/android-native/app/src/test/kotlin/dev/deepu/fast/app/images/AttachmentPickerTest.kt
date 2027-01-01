@@ -141,6 +141,46 @@ class AttachmentPickerTest {
   }
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun restoredPhotoWaitsForTheDraftAndIsDeliveredOnlyOnce() {
+    val ref = rig.pair()
+    val pictures = Pictures(rig.core, null, compose.activity, 1024)
+    val restore = StateRestorationTester(compose)
+    var ready by mutableStateOf(true)
+    var picker: AttachmentPicker? = null
+    val delivered = mutableListOf<ImageSource>()
+    restore.setContent {
+      FastThemeProvider {
+        CompositionLocalProvider(LocalPictures provides pictures) {
+          picker = rememberAttachmentPicker(rig.core, ref.environmentId, ref.threadId.value, 1, ready) {
+            delivered.addAll(it)
+            CompletableDeferred(Intake.CLEARED)
+          }
+        }
+      }
+    }
+    compose.runOnIdle { checkNotNull(picker?.open).invoke() }
+    rig.waitFor("Photos")
+    compose.onNodeWithText("Photos").performClick()
+    val request = shadowOf(compose.activity).nextStartedActivityForResult
+    ready = false
+    restore.emulateSavedInstanceStateRestore()
+    compose.runOnIdle {
+      val result = Intent().setData(Uri.parse("content://photos/picture"))
+      assertTrue(compose.activity.activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, result))
+    }
+    restore.emulateSavedInstanceStateRestore()
+    compose.runOnIdle {
+      assertTrue(delivered.isEmpty())
+      assertTrue(checkNotNull(picker).preparing)
+      ready = true
+    }
+    rig.waitFor { delivered.isNotEmpty() }
+    restore.emulateSavedInstanceStateRestore()
+    compose.runOnIdle { assertEquals(1, delivered.size) }
+  }
+
+  @Test
   fun aRestoredDocumentWaitsForLimitsAndUsesTheProvidersActualBytesAndBaseMime() {
     val uri = Uri.parse("content://documents/menu")
     val provider = object : ContentProvider() {

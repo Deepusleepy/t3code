@@ -101,20 +101,24 @@ class TranscriptCostTest {
   fun fullBleedTranscriptKeepsTheReadingAnchorAndFollowsTheEndWhenTheDockResizes() {
     val rows = replies(listOf("A short reply"), 40)
     var dock by mutableStateOf(52.dp)
+    var feedCompositions = 0
     lateinit var handle: TranscriptHandle
     val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
     compose.setContent {
       FastThemeProvider {
         handle = rememberTranscriptHandle()
         ThreadChrome({ Spacer(Modifier.height(56.dp)) }, { Spacer(Modifier.height(dock)) }, { top, bottom ->
+          androidx.compose.runtime.SideEffect { feedCompositions++ }
           Transcript(rows, OlderHistory.None, emptySet(), actions, handle, Modifier.fillMaxSize(), topInset = top, bottomInset = bottom)
         }, overlays = {})
       }
     }
     val before = compose.runOnIdle { handle.list.layoutInfo }
+    val initialCompositions = feedCompositions
     dock = 360.dp
     compose.runOnIdle {
       val after = handle.list.layoutInfo
+      assertEquals(initialCompositions, feedCompositions)
       assertEquals(before.viewportSize.height, after.viewportSize.height)
       assertEquals(with(compose.density) { 308.dp.toPx() }, (after.afterContentPadding - before.afterContentPadding).toFloat(), 1f)
       assertEquals(true, handle.atEnd)
