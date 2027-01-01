@@ -436,7 +436,7 @@ class CardsPressTest {
     coldNewThread("words", photo = true)
     compose.onNode(hasText("Start")).performClick()
     read()
-    awaitNode(hasText("This draft has images you had not seen yet", substring = true))
+    awaitNode(hasText("This draft has attachments you had not seen yet", substring = true))
     compose.onNode(hasContentDescription("Remove old.png")).assertExists()
     assertEquals(0, launches())
   }

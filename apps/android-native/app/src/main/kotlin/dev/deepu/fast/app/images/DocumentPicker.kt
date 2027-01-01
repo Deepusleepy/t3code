@@ -24,7 +24,10 @@ import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.PreparedImage
+import android.system.ErrnoException
+import android.system.OsConstants
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import java.io.InputStream
 import java.util.UUID
 import kotlinx.coroutines.Deferred
@@ -59,6 +62,17 @@ internal suspend fun copyDocument(input: InputStream, target: File, limit: Long,
 }
 
 internal fun documentSource(context: Context, uri: Uri, limits: AttachmentLimits) = DocumentSource(limits) {
+  try {
+    readDocument(context, uri, limits)
+  } catch (cancelled: CancellationException) {
+    throw cancelled
+  } catch (failure: Exception) {
+    if (generateSequence<Throwable>(failure) { it.cause }.any { it is ErrnoException && it.errno == OsConstants.ENOSPC }) throw failure
+    null
+  }
+}
+
+private suspend fun readDocument(context: Context, uri: Uri, limits: AttachmentLimits): PreparedImage? =
   withContext(Dispatchers.IO) {
     val limit = limits.fileBytes ?: return@withContext null
     if (uri.scheme != "content" || uri.authority.isNullOrBlank() || uri.authority == "${context.packageName}.shared") return@withContext null
@@ -82,7 +96,6 @@ internal fun documentSource(context: Context, uri: Uri, limits: AttachmentLimits
     val size = resolver.openInputStream(uri)?.use { copyDocument(it, target, limit, declared) } ?: return@withContext null
     PreparedImage(target.path, target.path, name, mime, size, 0, 0)
   }
-}
 
 @Composable
 fun rememberDocumentPicker(

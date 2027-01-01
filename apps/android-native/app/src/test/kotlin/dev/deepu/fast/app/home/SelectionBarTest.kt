@@ -48,6 +48,25 @@ class SelectionBarTest {
     rig.waitFor { compose.onAllNodesWithContentDescription("Thread actions").fetchSemanticsNodes().isNotEmpty() }
   }
 
+  @Test fun filteringPrunesSelectionAndInvalidatesOpenConfirmations() {
+    val refs = List(3) { ThreadRef(EnvironmentId("home"), ThreadId("$it")) }
+    var selected by mutableStateOf(refs.take(2).toSet())
+    var visible by mutableStateOf(refs.toSet())
+    val calls = mutableListOf<ThreadRef>()
+    val runner = BulkThreadActions { ref, _ -> calls += ref; BulkUndo {} }
+    compose.setContent { FastThemeProvider(false) { ThreadSelectionBar(runner, selected, visible, { selected = it }) } }
+    click("Archive")
+    compose.runOnIdle { visible = refs.drop(1).toSet() }
+    compose.onNodeWithText("Archive threads").assertDoesNotExist()
+    compose.runOnIdle { assertEquals(setOf(refs[1]), selected) }
+    click("Select all visible")
+    compose.runOnIdle { assertEquals(visible, selected) }
+    click("Archive")
+    click("Archive threads")
+    rig.waitFor("2 succeeded · 0 failed")
+    assertEquals(visible, calls.toSet())
+  }
+
   @Test fun selectAllSnoozeRetryAndUndo() {
     val refs = List(3) { ThreadRef(EnvironmentId("home"), ThreadId("$it")) }
     val calls = mutableListOf<ThreadRef>()

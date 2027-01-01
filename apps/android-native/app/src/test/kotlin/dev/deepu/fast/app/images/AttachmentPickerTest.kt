@@ -144,12 +144,18 @@ class AttachmentPickerTest {
       override fun onCreate() = true
       override fun getType(uri: Uri) = " Text/CSV ; charset=utf-8"
       override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?) =
-        MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>("menu.csv", -1L)) }
+        if (uri.lastPathSegment == "revoked") throw SecurityException("revoked")
+        else MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>("menu.csv", -1L)) }
       override fun insert(uri: Uri, values: ContentValues?) = error("read only")
       override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = error("read only")
       override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = error("read only")
     }
     ShadowContentResolver.registerProviderInternal("documents", provider)
+    val revoked = documentSource(compose.activity, Uri.parse("content://documents/revoked"), AttachmentLimits(true, 100))
+    assertNull(runBlocking { revoked.prepare() })
+    val notice = checkNotNull(intakeWords(Intake(0, 0, 0, 1)))
+    assertTrue("attachment" in notice)
+    assertFalse("10 MB" in notice)
     shadowOf(compose.activity.contentResolver).registerInputStream(uri, "Tea,2".byteInputStream())
     val restoration = StateRestorationTester(compose)
     var limits by mutableStateOf<AttachmentLimits?>(AttachmentLimits(true, 100))

@@ -9,6 +9,10 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.nav.DeepLink
+import dev.deepu.fast.app.nav.prepareDraft
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.newthread.ProjectPick
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.FastSheetHost
 import dev.deepu.fast.core.EnvironmentId
@@ -729,6 +733,23 @@ class PullsScreenTest {
     rig.waitFor("Marketing site")
     compose.onNode(hasSetTextAction() and hasText("Inspect search tests")).performTextReplacement("Review before sending")
     assertTrue(rig.committed().isEmpty())
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun preparingAPullDraftPrefersItsProjectAndLeavesFutureDraftsAlone() {
+    val env = rig.pair().environmentId
+    val original = ProjectPick.Existing(ProjectId("project-site"))
+    val initial = rig.core.newThread()
+    initial.pickProject(original)
+    initial.close()
+    val ref = PullRequestRef(env, ProjectId("project-app"), PullRequestKey("github.com", "garden/mobile", 12))
+    rig.core.prepareDraft("review", DeepLink.NewChat("Check tests"), ref, "/work/project-site")
+    val review = rig.core.newThread("review")
+    assertEquals(ProjectPick.Existing(ref.projectId), review.model.value.project)
+    review.leave()
+    val next = rig.core.newThread()
+    assertEquals(original, next.model.value.project)
+    next.close()
   }
 
   @GraphicsMode(GraphicsMode.Mode.NATIVE)

@@ -122,7 +122,7 @@ internal fun TerminalDestination(core: T3Core, route: Route.Terminal, pop: () ->
       val approval = remember(views) { MutableStateFlow<SessionIdentity?>(null) }
       SideEffect { approval.value = shell?.confirmedSession.takeIf { access != null } }
       TerminalScreen(core, ThreadRef(environment, workspace.thread), workspace.root, mode, pop,
-        worktreePath = route.worktree, terminalId = route.terminalId ?: "term-1", approval = approval, reconnecting = access == null)
+        worktreePath = route.worktree, terminalId = route.terminalId, approval = approval, reconnecting = access == null)
     }
   }
 }
@@ -136,7 +136,7 @@ fun TerminalScreen(
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
   worktreePath: String? = null,
-  terminalId: String = "term-1",
+  terminalId: String? = null,
   cursor: TerminalCursor = TerminalCursor.Block,
   approval: StateFlow<SessionIdentity?>? = null,
   reconnecting: Boolean = false,
@@ -155,7 +155,7 @@ fun TerminalScreen(
     val launch = TerminalLaunch(cwd.takeIf { it.isNotBlank() }, worktreePath?.takeIf { it.isNotBlank() })
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var selected by remember(host) {
-      mutableStateOf(Selection(TerminalKey(ref.threadId, selectedId ?: terminalId), launch.takeIf { selectedId == null }))
+      mutableStateOf(Selection(TerminalKey(ref.threadId, selectedId ?: terminalId ?: "term-1"), launch.takeIf { selectedId == null && terminalId == null }))
     }
     var choices by remember { mutableStateOf(emptyList<TerminalSummary>()) }
     var listFailed by remember { mutableStateOf(false) }

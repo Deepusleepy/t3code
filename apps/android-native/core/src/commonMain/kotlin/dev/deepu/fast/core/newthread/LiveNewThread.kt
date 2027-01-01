@@ -44,24 +44,24 @@ internal class LiveNewThread(private val launcher: Launcher, private val held: L
     if (writes) held.saveAgain()
   }
 
-  override fun pickHost(environment: EnvironmentId) {
+  override fun pickHost(environment: EnvironmentId, remember: Boolean) {
     if (!writes || !held.state.value.isOpen) return
     change { if (it.environment == environment) it else held.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null, base = null, needsHost = false)) }
-    launcher.startsAt(environment, held.state.value.draft.project)
+    if (remember) launcher.startsAt(environment, held.state.value.draft.project)
   }
 
-  override fun pickProject(pick: ProjectPick) {
+  override fun pickProject(pick: ProjectPick, remember: Boolean) {
     val host = models.value.host
     val shown = models.value.project
     change { it.copy(environment = host, project = pick, base = if (pick == shown) it.base else null) }
     if (!writes || !held.state.value.isOpen) return
-    launcher.startsAt(host, pick)
+    if (remember) launcher.startsAt(host, pick)
     launcher.readAgain(host, pick)
   }
 
-  override fun pickModel(pick: ModelPick) {
+  override fun pickModel(pick: ModelPick, remember: Boolean) {
     change { it.copy(environment = models.value.host, model = pick, lastModel = pick) }
-    if (writes && held.state.value.isOpen) launcher.runsOn(pick)
+    if (remember && writes && held.state.value.isOpen) launcher.runsOn(pick)
   }
 
   fun applySelection(catalog: HostFacts, target: RunSettings) {
@@ -154,11 +154,11 @@ internal class EndedNewThread(override val draft: String) : NewThreadHandle {
 
   override fun saveAgain() = Unit
 
-  override fun pickHost(environment: EnvironmentId) = Unit
+  override fun pickHost(environment: EnvironmentId, remember: Boolean) = Unit
 
-  override fun pickProject(pick: ProjectPick) = Unit
+  override fun pickProject(pick: ProjectPick, remember: Boolean) = Unit
 
-  override fun pickModel(pick: ModelPick) = Unit
+  override fun pickModel(pick: ModelPick, remember: Boolean) = Unit
 
   override fun pickRuntime(mode: RuntimeMode) = Unit
 

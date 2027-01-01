@@ -177,8 +177,8 @@ private fun hostPrefix(environment: EnvironmentId): String = "host/${environment
 
 /** What to tell the user about a pick or share, or null when every image made it. */
 fun intakeWords(intake: Intake): String? {
-  val full = intake.noRoom.takeIf { it > 0 }?.let { if (it == 1) "One image was not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." else "$it images were not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." }
-  val lost = intake.notKept.takeIf { it > 0 }?.let { if (it == 1) "One image could not be added." else "$it images could not be added." }
-  val unread = intake.unusable.takeIf { it > 0 }?.let { if (it == 1) "One image could not be read or is over 10 MB." else "$it images could not be read or are over 10 MB." }
+  val full = intake.noRoom.takeIf { it > 0 }?.let { if (it == 1) "One attachment was not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." else "$it attachments were not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." }
+  val lost = intake.notKept.takeIf { it > 0 }?.let { if (it == 1) "One attachment could not be added." else "$it attachments could not be added." }
+  val unread = intake.unusable.takeIf { it > 0 }?.let { if (it == 1) "One attachment could not be read or was too large." else "$it attachments could not be read or were too large." }
   return listOfNotNull(full, lost, unread).joinToString(" ").ifEmpty { null }
 }

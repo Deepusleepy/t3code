@@ -57,12 +57,16 @@ object DeepLinkParser {
     if (uri.scheme != LaunchRequest.SCHEME && uri.scheme != LaunchRequest.OFFICIAL_SCHEME) return null
     if (uri.rawFragment != null || uri.isOpaque) return null
     val route = uri.rawAuthority ?: return null
-    val path = uri.rawPath
+    val pairing = route == "pair" || route == "connections"
+    val path = if (pairing) uri.rawPath.trimEnd('/') else uri.rawPath
     if (path.length > MAX_PATH * 3 || path.count { it == '/' } > 128) return null
     val parts = if (path.isEmpty()) emptyList() else path.drop(1).split('/').map {
       URLDecoder.decode(it.replace("+", "%2B"), "UTF-8").also { part -> require(validId(part)) }
     }
-    val query = uri.rawQuery
+    val query = if (pairing) uri.rawQuery?.splitToSequence('&')?.singleOrNull { it.startsWith("pairingUrl=") } else uri.rawQuery
+    if (route == "threads" && parts.getOrNull(2) in listOf("app", "apps", "device", "devices")) {
+      return DeepLink.Thread(ThreadRef(EnvironmentId(parts[0]), ThreadId(parts[1])))
+    }
     if (route == "new" || route == "new-task") return if (parts.isEmpty()) newChat(query) else null
     if (query != null && ('&' in query || '=' !in query)) return null
     val key = query?.substringBefore('=')
@@ -76,7 +80,7 @@ object DeepLinkParser {
         if (PairingLinks.parse(value) !is PairingParse.Ok) return null
         DeepLink.Pairing(value)
       }
-      "settings" -> DeepLink.Settings.takeIf { parts.isEmpty() && query == null }
+      "settings" -> DeepLink.Settings.takeIf { query == null }
       "connect" -> DeepLink.Connect.takeIf { parts.isEmpty() && query == null }
       "workflows" -> when {
         query != null -> null
@@ -115,7 +119,9 @@ object DeepLinkParser {
             DeepLink.Thread(ref, if (section == "messages") ThreadAnchor.Message(MessageId(id)) else ThreadAnchor.Item(ItemId(id)))
           }
           "terminal" -> {
-            if (tail.isNotEmpty() || query != null && (key != "terminalId" || value == null || !validId(value))) return null
+            if (tail.isNotEmpty() || parts[1] != parts[1].trim()) return null
+            if (query != null && (key != "terminalId" || value == null || value != value.trim() ||
+                value.length > 128 || !validId(value))) return null
             DeepLink.Terminal(ref, value)
           }
           "files" -> {

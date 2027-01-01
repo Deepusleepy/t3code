@@ -154,7 +154,8 @@ class MainActivity : ComponentActivity() {
       return
     }
     if (request.shareCut) Toast.makeText(this, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
-    (application as FastApp).shares.offer(Share(share.id, share.text, share.images, shareWindow.id, shareWindow.writing))
+    launches.value = request
+    (application as FastApp).shares.offer(Share(share.id, share.text, share.images, shareWindow.id, shareWindow.writing, request.seq))
   }
 
   override fun reportFullyDrawn() {

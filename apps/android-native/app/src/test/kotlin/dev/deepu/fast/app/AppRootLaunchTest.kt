@@ -19,6 +19,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasContentDescription
@@ -126,6 +128,10 @@ class AppRootLaunchTest {
     val launches = showPairedShell(request(1, "new?prompt=Check+logs&project=project-site"))
     compose.waitUntil(WAIT_MS) { shows("Marketing site") && shows("Check logs") }
     compose.onNode(hasSetTextAction() and hasText("Check logs")).performTextReplacement("Still editing")
+    shortcut(Key.N)
+    shortcut(Key.F)
+    shortcut(Key.One)
+    compose.onNode(hasSetTextAction() and hasText("Still editing")).assertIsFocused()
     back()
     shortcut(Key.K)
     val search = hasContentDescription("Search everything")
@@ -142,6 +148,26 @@ class AppRootLaunchTest {
     back()
     compose.waitUntil(WAIT_MS) { shows("Follow up") }
     assertTrue(dispatched().isEmpty())
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun terminalLinksNeverSendShellCreationOptionsOnWritableHosts() {
+    world.scopes += " terminal:read terminal:operate"
+    host.onStream("subscribeTerminalMetadata") {}
+    host.onStream("terminal.attach") {}
+    fun link(seq: Long, query: String) = LaunchRequest.from(Intent(Intent.ACTION_VIEW,
+      Uri.parse("t3code://terminal/${FakeWorld.ENVIRONMENT}/thread-2$query")), seq)
+    val launches = showPairedShell(link(1, "?terminalId=missing"))
+    compose.waitUntil(WAIT_MS) { host.requestsFor("terminal.attach").isNotEmpty() }
+    back()
+    compose.waitUntil(WAIT_MS) { shows("Fix scroll jump") }
+    launches.value = link(2, "")
+    compose.waitUntil(WAIT_MS) { host.requestsFor("terminal.attach").size >= 2 }
+    val payloads = host.requestsFor("terminal.attach").map { it.payload }
+    assertEquals(listOf("missing", "term-1"), payloads.map { it.string("terminalId") })
+    assertTrue(payloads.none { "cwd" in it || "worktreePath" in it || "restartIfNotRunning" in it })
   }
 
   @Test
@@ -325,13 +351,12 @@ class AppRootLaunchTest {
     val summary = "server.getUsageSummary"
     val pulls = "pullRequests.list"
     assertTrue(host.requests.none { it.tag in setOf(summary, pulls, "server.getConfig", "terminal.attach", "subscribeTerminalMetadata") })
-    compose.onNode(hasContentDescription("Usage")).performClick()
-    compose.waitForIdle()
+    compose.onNode(hasContentDescription("Usage")).performClick().assertIsSelected()
     compose.waitUntil(WAIT_MS) { host.requestsFor("server.getConfig").isNotEmpty() }
     compose.waitUntil(WAIT_MS) { host.requestsFor(summary).isNotEmpty() }
     assertEquals("day", host.requestsFor(summary).single().payload.string("resolution"))
     assertTrue(host.requestsFor(pulls).isEmpty())
-    compose.onNode(hasContentDescription("PRs")).performClick()
+    compose.onNode(hasContentDescription("PRs")).performClick().assertIsSelected()
     compose.waitUntil(WAIT_MS) { host.requestsFor(pulls).isNotEmpty() }
     back()
     compose.onNode(hasContentDescription("Settings")).performClick()
@@ -537,6 +562,38 @@ class AppRootLaunchTest {
     compose.mainClock.advanceTimeByFrame()
     assertEquals(firstBounds, prompts.fetchSemanticsNodes().map { it.boundsInRoot })
     assertEquals(1, frames)
+  }
+
+  @Test
+  fun aNewerPromptWinsEvenWhenTheOlderShareFinishesLater() {
+    val core = readyCore()
+    val shares = noShares(core)
+    val launches = MutableStateFlow(LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse("t3code://new?prompt=Newest")), 2))
+    val pairings = Pairings(core, scope)
+    compose.setContent { FastAppRoot(core, pairings, shares, mutableIntStateOf(0), launches) }
+    compose.waitForIdle()
+    shares.offer(dev.deepu.fast.app.newthread.Share("older", "Older share", emptyList(), seq = 1))
+    compose.waitUntil(WAIT_MS) { core.unsent.value.any { it.draft == "older" } && shares.arrived.value == null }
+    core.pairNow(world)
+    compose.waitUntil(WAIT_MS) { shows("Newest") }
+    compose.onNode(hasSetTextAction() and hasText("Newest")).assertExists()
+    assertTrue(core.unsent.value.any { it.draft == "older" && it.line == "Older share" })
+  }
+
+  @Test
+  fun aShareSupersedesAnUnpairedPromptWithoutInheritingItsText() {
+    val core = readyCore()
+    val launches = MutableStateFlow(LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse("t3code://new?prompt=Old")), 1))
+    val shares = noShares(core)
+    val pairings = Pairings(core, scope)
+    compose.setContent { FastAppRoot(core, pairings, shares, mutableIntStateOf(0), launches) }
+    compose.waitForIdle()
+    shares.offer(dev.deepu.fast.app.newthread.Share("shared", "New share", emptyList()))
+    compose.waitUntil(WAIT_MS) { core.unsent.value.any { it.draft == "shared" } && shares.arrived.value == null }
+    compose.waitForIdle()
+    core.pairNow(world)
+    compose.waitUntil(WAIT_MS) { shows("New share") }
+    compose.onNode(hasText("Old")).assertDoesNotExist()
   }
 
   @Test

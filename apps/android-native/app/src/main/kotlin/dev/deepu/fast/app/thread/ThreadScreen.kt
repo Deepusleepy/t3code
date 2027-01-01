@@ -270,7 +270,7 @@ fun ThreadScreen(
         destination.consume()
         when {
           workspace == null -> android.widget.Toast.makeText(context, "Workspace unavailable", android.widget.Toast.LENGTH_SHORT).show()
-          target is DeepLink.Terminal -> onPush { Route.Terminal(it, workspace, header.worktreePath, target.terminalId) }
+          target is DeepLink.Terminal -> onPush { Route.Terminal(it, workspace, header.worktreePath, target.terminalId ?: "term-1") }
           target is DeepLink.Files && target.path != null -> onPush { Route.File(it, workspace, target.path, header.project) }
           else -> onPush { Route.Files(it, workspace, header.project, header.branch) }
         }

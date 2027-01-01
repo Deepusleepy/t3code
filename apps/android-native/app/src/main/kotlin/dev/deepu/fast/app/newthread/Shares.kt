@@ -32,7 +32,7 @@ class ShareWindow(val id: String = "") {
  * One share another app handed over. [id] names it for good, so handing it to core again never adds it twice. It came to the
  * window [window], opens there, and joins [into], the draft that window showed.
  */
-class Share(val id: String, val text: String, val images: List<Uri>, val window: String = "", val into: String? = null) {
+class Share(val id: String, val text: String, val images: List<Uri>, val window: String = "", val into: String? = null, val seq: Long = 0) {
   fun toBundle() =
     Bundle().apply {
       putString("id", id)
@@ -40,18 +40,19 @@ class Share(val id: String, val text: String, val images: List<Uri>, val window:
       putParcelableArrayList("images", ArrayList(images))
       putString("window", window)
       putString("into", into)
+      putLong("seq", seq)
     }
 
   companion object {
     fun from(bundle: Bundle): Share? =
       bundle.getString("id")?.let {
-        Share(it, bundle.getString("text").orEmpty(), BundleCompat.getParcelableArrayList(bundle, "images", Uri::class.java).orEmpty(), bundle.getString("window").orEmpty(), bundle.getString("into"))
+        Share(it, bundle.getString("text").orEmpty(), BundleCompat.getParcelableArrayList(bundle, "images", Uri::class.java).orEmpty(), bundle.getString("window").orEmpty(), bundle.getString("into"), bundle.getLong("seq"))
       }
   }
 }
 
 /** The draft [draft] a share went into, for the window [window] to open. */
-data class Arrival(val draft: String, val window: String)
+data class Arrival(val draft: String, val window: String, val seq: Long = 0)
 
 /**
  * Shares on their way from another app to this device's storage. They go one after the other and do not depend on any screen.
@@ -97,7 +98,7 @@ class Shares(private val core: T3Core, private val pictures: () -> Pictures?, pr
     while (true) {
       val asked = asks.value
       val into = storing.withLock { store(share, sources) }
-      if (!again) arrivals.value = Arrival(into.draft, share.window)
+      if (!again) arrivals.value = Arrival(into.draft, share.window, share.seq)
       val intakes = into.images.awaitAll()
       for (intake in intakes) if (!again || intake.notKept == 0) images?.tell(intake)
       if (into.saved && intakes.all { it.notKept == 0 }) return

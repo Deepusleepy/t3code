@@ -39,12 +39,14 @@ internal fun T3Core.prepareDraft(id: String, chat: DeepLink.NewChat, pull: PullR
   val draft = newThread(id)
   try {
     val destination = pull?.environment ?: chat.findHost(this)
-    if (destination != null) draft.pickHost(destination)
+    if (destination != null) draft.pickHost(destination, remember = false)
     val model = draft.model.value
-    val project = model.projects.firstOrNull { path != null && it.path == path }?.pick
-      ?: (pull?.projectId ?: chat.project)?.let { ProjectPick.Existing(it) }
+    val explicit = (pull?.projectId ?: chat.project)?.let { ProjectPick.Existing(it) }
+    val project = explicit?.takeIf { pick -> model.projects.any { it.pick == pick } }
+      ?: model.projects.singleOrNull { path != null && it.path == path }?.pick
+      ?: explicit
       ?: chat.repo?.let { repo -> model.host?.let { checkout(it, repo) } }
-    if (project != null) draft.pickProject(project)
+    if (project != null) draft.pickProject(project, remember = false)
     if (chat.provider != null || chat.model != null) {
       val provider = draft.model.value.providers.firstOrNull {
         it.usable && (chat.provider == null || it.driver.equals(chat.provider, true) || it.instanceId.equals(chat.provider, true)) &&
@@ -52,7 +54,7 @@ internal fun T3Core.prepareDraft(id: String, chat: DeepLink.NewChat, pull: PullR
       }
       if (provider != null) {
         val choice = chat.model?.let(provider::modelFor) ?: provider.models.find { it.isDefault } ?: provider.models.firstOrNull()
-        if (choice != null) draft.pickModel(ModelPick(provider.instanceId, choice.slug))
+        if (choice != null) draft.pickModel(ModelPick(provider.instanceId, choice.slug), remember = false)
       }
     }
     draft.edit(chat.prompt)

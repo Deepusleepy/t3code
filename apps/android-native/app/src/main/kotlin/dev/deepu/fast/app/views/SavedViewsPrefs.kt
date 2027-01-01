@@ -107,6 +107,7 @@ private fun SavedView.encode() = JSONObject().apply {
     }
     is ViewScope.PullRequest -> with(value.filter) {
       put("list", "pullRequest")
+      put("sort", sort.name)
       put("query", text)
       put("computer", computer?.value)
       put("repository", repository)
@@ -152,6 +153,7 @@ private fun JSONObject.scope(): ViewScope {
     "pullRequest" -> ViewScope.PullRequest(PullSearch(
       text = query,
       status = PullStatus.valueOf(getString("status")),
+      sort = string("sort")?.let(PullsSort::valueOf) ?: PullsSort.Updated,
       computer = computer,
       repository = string("repository"),
       filters = PullFilters(

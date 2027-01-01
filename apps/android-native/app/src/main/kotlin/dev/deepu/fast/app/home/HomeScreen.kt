@@ -422,7 +422,9 @@ internal fun HomeScreen(
         ) {
           if (selecting) {
             val visible = remember(items) { items.mapNotNull { (it as? HomeItem.Thread)?.row } }
-            ThreadSelectionBar(core, selected, visible, { selected = it })
+            key(computer, search.projectKey, home.selectedScope?.key) {
+              ThreadSelectionBar(core, selected, visible, { selected = it })
+            }
           } else {
             if (shown && prefs.loaded) HomeBar(core, unsent, onTryShareAgain, Modifier.padding(horizontal = 12.dp), onOpenArchived)
             FloatingDock(dockLayout, tab, inboxEnabled, inboxItems.badge, labs.quickComposeEnabled, onTab, onSettings, onNewThread, reselect)

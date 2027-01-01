@@ -118,7 +118,7 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
     }
     repeat(preparing) {
       Box(Modifier.size(TRAY_CELL).clip(theme.radius.bubbleShape).background(theme.colors.subtle), contentAlignment = Alignment.Center) {
-        SteppedShimmer("Preparing…", theme.type.caption, Modifier.semantics { contentDescription = "Preparing an image" })
+        SteppedShimmer("Preparing…", theme.type.caption, Modifier.semantics { contentDescription = "Preparing an attachment" })
       }
     }
   }
@@ -166,7 +166,7 @@ private fun RemoveImage(name: String, modifier: Modifier, onRemove: () -> Unit) 
 fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
   val theme = Fast.theme
   Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-    Txt("Could not read the images saved with this draft. They are kept and will not be sent.", theme.type.labelMedium, theme.colors.dangerForeground, Modifier.weight(1f), maxLines = 3)
+    Txt("Could not read the attachments saved with this draft. They are kept and will not be sent.", theme.type.labelMedium, theme.colors.dangerForeground, Modifier.weight(1f), maxLines = 3)
     Txt("Try again", theme.type.labelMedium, theme.colors.foreground, Modifier.tap(onClick = onRetry).padding(vertical = theme.space.unit * 2), maxLines = 1)
   }
 }

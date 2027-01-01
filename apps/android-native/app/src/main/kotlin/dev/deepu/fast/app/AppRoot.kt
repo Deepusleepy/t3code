@@ -47,6 +47,9 @@ import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
+import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.app.ui.FastSheet
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -59,6 +62,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -116,6 +120,7 @@ import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
 import dev.deepu.fast.core.runtime.T3Core
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.plus
@@ -127,6 +132,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
@@ -254,6 +260,8 @@ private fun RootContent(
     }
   var pendingSend by rememberSaveable(saver = PendingSend.Saver) { mutableStateOf(startThread?.let { PendingSend.of(it, initial.autoSend) }) }
   var awaited by rememberSaveable(saver = AwaitedThread.Saver) { mutableStateOf(null) }
+  var latestDestination by rememberSaveable { mutableLongStateOf(initialHandled) }
+  var unavailable by rememberSaveable { mutableStateOf<String?>(null) }
   var draftAfterPair by rememberSaveable { mutableStateOf<String?>(null) }
   val intakeContext = LocalContext.current
   val holder = rememberSaveableStateHolder()
@@ -278,13 +286,12 @@ private fun RootContent(
     pairings.begin(address)
     stack.push { id -> Route.Pair(id, waiting) }
   }
-  fun write(draft: String, full: Boolean) {
+  fun write(draft: String, full: Boolean, chat: DeepLink.NewChat? = null) {
     val top = stack.top
     if (top is Route.NewThread) {
       if (top.draft == draft) return
       pop()
     }
-    val chat = destination.target as? DeepLink.NewChat
     if (chat != null) {
       if (chat.prompt.isNotEmpty()) core.prepareDraft(draft, chat)
       destination.consume()
@@ -322,7 +329,7 @@ private fun RootContent(
     replaceAll { id -> Route.Home(id) }
     draftAfterPair?.let { draft ->
       draftAfterPair = null
-      write(draft, full = true)
+      write(draft, full = true, chat = destination.target as? DeepLink.NewChat)
     }
   }
   ReleaseWarmOnRouteChange(warm, stack.top.id)
@@ -393,23 +400,37 @@ private fun RootContent(
       handled = request.seq
       val pairingUrl = request.pairingUrl
       val target = request.link
+      controls.palette.value = false
+      editingTabs = false
+      unavailable = null
       if (pairingUrl == null) {
+        latestDestination = request.seq
+        draftAfterPair = null
         destination.receive(request)
-        controls.palette.value = false
-        editingTabs = false
         pendingSend = null
         awaited = null
       }
+      if (request.share != null) return@collect
       if (request.newChat) {
         val draft = UUID.randomUUID().toString()
-        if (core.environments.value.isNotEmpty()) write(draft, true)
+        if (core.environments.value.isNotEmpty()) write(draft, true, target as? DeepLink.NewChat)
         else {
           draftAfterPair = draft
           if (stack.top !is Route.Pair) openPairing("")
         }
       } else if (target is DeepLink.PullRequest || target is DeepLink.Issue) {
-        showTab(if (target is DeepLink.PullRequest) RootTab.Pulls else RootTab.Issues)
+        val environment = if (target is DeepLink.PullRequest) target.environment else (target as DeepLink.Issue).environment
+        val host = core.environments.value.find { it.id == environment }
+        if (host?.link == LinkStatus.Online) {
+          if (stack.routes.first() !is Route.Home) replaceAll { Route.Home(it) }
+          showTab(if (target is DeepLink.PullRequest) RootTab.Pulls else RootTab.Issues)
+        } else {
+          destination.consume()
+          unavailable = if (host == null || host.link == LinkStatus.NeedsPairing)
+            "Pair this computer, then open the link again." else "Reconnect to this computer, then open the link again."
+        }
       } else if (target is DeepLink.WorkflowRun || target == DeepLink.Workflows) {
+        if (target == DeepLink.Workflows) destination.consume()
         admin(AdminPage.Workflows)
       } else if (target == DeepLink.Settings || target == DeepLink.Connect) {
         command(if (target == DeepLink.Settings) Command.Settings else Command.Connect)
@@ -433,6 +454,17 @@ private fun RootContent(
   val arrived by shares.arrived.collectAsState()
   arrived?.takeIf { it.window == window.id }?.let { arrival ->
     LaunchedEffect(arrival) {
+      if (arrival.seq != 0L && arrival.seq < latestDestination) {
+        shares.shown(arrival)
+        return@LaunchedEffect
+      }
+      controls.palette.value = false
+      editingTabs = false
+      unavailable = null
+      destination.consume()
+      pendingSend = null
+      awaited = null
+      draftAfterPair = null
       val draft = arrival.draft
       if (core.environments.value.isNotEmpty()) {
         write(draft, full = true)
@@ -473,18 +505,26 @@ private fun RootContent(
   }
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
   val terminalActive = stack.top is Route.Terminal
-  val anySheetOpen = anySheetOpen() || editingTabs || (stack.top as? Route.NewThread)?.full == false
+  val sheetOpen = anySheetOpen()
+  val drafting = stack.top is Route.NewThread
   val paletteOpen = controls.palette.value
   val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
   val focus = remember { FocusRequester() }
-  LaunchedEffect(currentHome?.id, anySheetOpen) {
-    if (!anySheetOpen && currentHome != null) focus.requestFocus()
+  var hasFocus by remember { mutableStateOf(false) }
+  LaunchedEffect(stack.top.id, sheetOpen, paletteOpen, editingTabs) {
+    if (!terminalActive && !paletteOpen && !editingTabs) {
+      withContext(Dispatchers.Main.immediate) {
+        snapshotFlow { !sheetOpen() && !hasFocus }.collect { needsFocus ->
+          if (needsFocus) focus.requestFocus()
+        }
+      }
+    }
   }
   val shortcuts = Modifier.fastKeyboardShortcuts(
     enabled = !terminalActive,
-    handleEscape = !anySheetOpen && !paletteOpen && !terminalActive,
   ) { shortcut ->
-    if (anySheetOpen || paletteOpen) return@fastKeyboardShortcuts false
+    if (sheetOpen() || paletteOpen || editingTabs) return@fastKeyboardShortcuts false
+    if (drafting && shortcut != KeyboardShortcut.Back) return@fastKeyboardShortcuts true
     when (shortcut) {
       KeyboardShortcut.Palette -> {
         if (stack.routes.first() !is Route.Home) return@fastKeyboardShortcuts false
@@ -503,7 +543,16 @@ private fun RootContent(
     true
   }
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors, LocalDestination provides destination) {
-    Box(shortcuts.fillMaxSize().focusRequester(focus).focusable()) {
+    Box(shortcuts.fillMaxSize().onFocusChanged { hasFocus = it.hasFocus }.focusRequester(focus).focusable()) {
+      unavailable?.let { message ->
+        FastSheet(true, { unavailable = null }) {
+          Column(Modifier.padding(Fast.space.gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Txt("Link unavailable", Fast.type.bodyBold, Fast.colors.foreground)
+            Txt(message, Fast.type.body, Fast.colors.foregroundMuted)
+            FastButton("Done", ButtonTone.Primary, { unavailable = null }, Modifier.fillMaxWidth())
+          }
+        }
+      }
       if (editingTabs) TabCustomizationSheet(true, tabs) { editingTabs = false }
       val writing = stack.top as? Route.NewThread
       val route = if (writing == null) stack.top else stack.routes.last { it !is Route.NewThread }

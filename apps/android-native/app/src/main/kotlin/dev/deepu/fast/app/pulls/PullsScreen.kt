@@ -183,7 +183,12 @@ internal fun PullsScreen(
         list.requestScrollToItem(0)
       }
       ReviewHeader(hub, store::refresh, query = search, onQuery = { store.search(options.copy(text = it)) })
-      SavedViewsBar(options, { next -> hub.current.update { store.search(next) } })
+      SavedViewsBar(options.copy(sort = hub.sort), { next ->
+        hub.current.update {
+          hub.sort = next.sort
+          store.search(next)
+        }
+      })
       repository?.let { name ->
         Row(
           Modifier.padding(horizontal = Fast.space.gutter).background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(start = 12.dp),

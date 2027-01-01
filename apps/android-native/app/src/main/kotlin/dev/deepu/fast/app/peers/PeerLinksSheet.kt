@@ -51,7 +51,7 @@ fun PeerLinksSheet(store: PeerLinksStore, onDismiss: () -> Unit) {
       }
     }
     if (notice != null) Txt(notice, Fast.type.footnote,
-      if (state.problem != null || state.outcome == PeerAnswer.Failed || state.outcome == PeerAnswer.Rejected)
+      if (state.visibleProblem != null || state.terminalFailure != null)
         Fast.colors.dangerForeground else Fast.colors.foregroundMuted)
     key(host) {
       for (request in state.requests) key(request) { PeerRequestsCard(request, state, store) }

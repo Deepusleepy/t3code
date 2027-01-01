@@ -18,6 +18,7 @@ class DocumentsTest {
     assertNull(AttachmentLimits(true, 0).fileBytes)
     assertEquals(50L * 1024 * 1024, limits(""""attachmentUploads":true,"fileAttachments":{"maxUploadBytes":2147483648}""").fileBytes)
     val files = limits(""""fileAttachments":{"maxUploadBytes":100},"attachmentUploads":true""")
+    assertEquals(AttachmentLimits(true, 100), files)
     for (mime in listOf("text/csv", "text/plain", "application/json", "application/pdf", "application/zip", "audio/wav", "video/mp4")) {
       assertTrue(files.acceptsFile("file", mime, 100))
       assertFalse(files.acceptsFile("file", mime, 101))

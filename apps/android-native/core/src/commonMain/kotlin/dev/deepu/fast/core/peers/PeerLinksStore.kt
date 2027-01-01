@@ -19,7 +19,8 @@ data class PeerLinksState(
   val problem: AdminProblem? = null,
   val outcome: PeerAnswer? = null,
 ) {
-  val visibleProblem get() = problem.takeUnless { outcome == PeerAnswer.Failed }
+  val terminalFailure get() = outcome?.takeIf { it == PeerAnswer.Failed || it == PeerAnswer.Rejected }
+  val visibleProblem get() = problem.takeIf { terminalFailure == null }
   val canWrite get() = host != null && host.connection != null && host.canWritePeers &&
     !busy && (problem == null || problem == AdminProblem.Failed)
 }
@@ -69,7 +70,7 @@ class PeerLinksStore(
           !host.canReadPeers && !(host.canRead && host.canWritePeers) -> AdminProblem.Denied
           else -> null
         }
-        model.value = PeerLinksState(host, problem = problem)
+        model.value = PeerLinksState(host, problem = problem, outcome = model.value.terminalFailure)
         if (host != null && problem == null) {
           if (host.canReadPeers) refresh()
           if (!host.canRead) return@collectLatest
@@ -95,7 +96,7 @@ class PeerLinksStore(
       }
       null
     }
-    model.update { it.copy(requests = pending, outcome = outcome ?: it.outcome) }
+    model.update { it.copy(requests = pending, outcome = it.terminalFailure ?: outcome ?: it.outcome) }
   }
 
   fun exit(token: Long = this.token) {
@@ -198,7 +199,7 @@ class PeerLinksStore(
     if (!scope.isActive || state.busy) return
     val permitted = if (write) state.canWrite else host.canReadPeers
     if (!permitted) return
-    model.update { it.copy(busy = true, problem = null, outcome = null) }
+    model.update { it.copy(busy = true, problem = null, outcome = if (write) null else it.terminalFailure) }
     action = scope.launch {
       val problem = try {
         block(connection)
