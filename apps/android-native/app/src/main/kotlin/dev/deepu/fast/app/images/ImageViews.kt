@@ -177,20 +177,21 @@ fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
 fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modifier = Modifier) {
   val pictures = LocalPictures.current ?: return
   val host = LocalImageHost.current ?: return
-  if (chips.none { it.isImage }) return
+  if (chips.isEmpty()) return
   var viewing by rememberSaveable(messageId) { mutableStateOf<String?>(null) }
   FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit * 2), verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 2)) {
     for (chip in chips) {
-      if (!chip.isImage) continue
       key(chip.place) {
-        val ref = chip.refIn(messageId)
-        ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = chip.place }, onUnreadable = { pictures.unreadable(host, ref) }) {
-          pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
-        }
+        if (chip.isPicture) {
+          val ref = chip.refIn(messageId)
+          ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = chip.place }, onUnreadable = { pictures.unreadable(host, ref) }) {
+            pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
+          }
+        } else AttachmentChip(messageId, chip)
       }
     }
   }
-  chips.firstOrNull { it.place == viewing }?.let { chip ->
+  chips.firstOrNull { it.isPicture && it.place == viewing }?.let { chip ->
     val ref = chip.refIn(messageId)
     key(viewing) { ImageViewer({ pictures.file(host, ref)?.path }, onClose = { viewing = null }, onUnreadable = { pictures.unreadable(host, ref) }) }
   }

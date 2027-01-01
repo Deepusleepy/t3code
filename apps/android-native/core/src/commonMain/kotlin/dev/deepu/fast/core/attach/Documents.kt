@@ -9,6 +9,8 @@ import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 class AttachmentLimits(val images: Boolean, maxUploadBytes: Long?) {
   val fileBytes = maxUploadBytes?.takeIf { images && it > 0 }?.coerceAtMost(MAX_FILE_BYTES)
@@ -55,10 +57,19 @@ private inline fun JsonReader.fields(read: (String) -> Unit) {
 
 internal val attachmentConfig = Rpc(PlainRpcs.getConfig.tag, PlainRpcs.getConfig.write, ::readAttachmentLimits)
 
-suspend fun T3Core.attachmentLimits(environment: EnvironmentId): AttachmentLimits {
-  val lane = (runtime as? Registry)?.port(environment) ?: return AttachmentLimits.NONE
-  val session = lane.sessions.value ?: return AttachmentLimits.NONE
-  return (lane.callOn(session, attachmentConfig, Unit) as? Outcome.Ok)?.value ?: AttachmentLimits.NONE
+suspend fun T3Core.attachmentLimits(environment: EnvironmentId, waitForConnection: Boolean = false): AttachmentLimits {
+  val registry = runtime as? Registry ?: return AttachmentLimits.NONE
+  if (waitForConnection) environments.first { hosts -> hosts.any { it.id == environment } && registry.port(environment) != null }
+  while (true) {
+    val lane = registry.port(environment) ?: return AttachmentLimits.NONE
+    val session = if (waitForConnection) lane.sessions.first { it != null } else lane.sessions.value
+    when (val result = lane.callOn(session ?: return AttachmentLimits.NONE, attachmentConfig, Unit)) {
+      is Outcome.Ok -> return result.value
+      Outcome.Offline, Outcome.Unconfirmed -> if (!waitForConnection) return AttachmentLimits.NONE
+      else -> return AttachmentLimits.NONE
+    }
+    delay(1000)
+  }
 }
 
 internal val fileUploadSlot = Rpc<LocalImage, UploadSlot>(

@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
@@ -97,6 +98,21 @@ class MessageImagesTest {
   }
 
   private fun waitFor(name: String, color: Int) = compose.waitUntil(WAIT_MS) { drawn(name) == color }
+
+  @Test
+  fun aLocalDocumentUsesAFileChipWithoutDecodingAThumbnail() {
+    show(
+      AttachmentChip("local-file", "notes.pdf", "application/pdf", isImage = true, sizeBytes = 17),
+      AttachmentChip("remote-file", "list.csv", "text/csv", isImage = false, sizeBytes = 32),
+    )
+    compose.onNode(hasText("list.csv")).assertExists()
+    compose.onNode(hasText("notes.pdf")).assertExists()
+    compose.onNode(hasText("17 bytes")).assertExists()
+    compose.onNode(hasContentDescription("notes.pdf")).assertDoesNotExist()
+    assertEquals(emptyList<String>(), asks)
+    compose.onNode(hasText("notes.pdf")).performClick()
+    compose.waitUntil(WAIT_MS) { compose.runOnIdle { asks == listOf("local-file") } }
+  }
 
   @Test
   fun aLargeOriginalIsDecodedAndCachedAtThumbnailSize() {

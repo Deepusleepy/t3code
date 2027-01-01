@@ -206,7 +206,8 @@ internal class ImageService(
       val tray = if (slot == batch.slot) batch else trayOf(slot)
       var shown = false
       change(tray) { now ->
-        shown = current() && !now.retired
+        shown = current() && !now.retired && (!local.isDocument ||
+          now.loaded.orEmpty().sumOf { if (it.isDocument) it.sizeBytes else 0L } + local.sizeBytes <= ImageRules.MAX_TOTAL_DOCUMENT_BYTES)
         if (shown) now.copy(loaded = now.loaded?.plus(local), preparing = if (tray === batch) (now.preparing - 1).coerceAtLeast(0) else now.preparing) else now
       }
       if (!shown) return@locked
@@ -333,17 +334,18 @@ internal class ImageService(
   suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome {
     val user = store() ?: return UploadOutcome.Later
     val stored = user.storedImages(ids)
-    val documents = stored.values.map { it.image }.filter { it.isDocument }
-    val session = if (documents.isEmpty()) null else {
-      val lane = port(env) ?: return UploadOutcome.Later
-      val live = lane.sessions.value ?: return UploadOutcome.Later
-      val limits = when (val config = lane.callOn(live, attachmentConfig, Unit)) {
-        is Outcome.Ok -> config.value
-        Outcome.Offline, Outcome.Unconfirmed -> return UploadOutcome.Later
-        else -> return UploadOutcome.Refused(NOT_PERMITTED)
-      }
-      if (documents.any { !limits.acceptsFile(it.name, it.mimeType, it.sizeBytes) }) return UploadOutcome.Refused("FileAttachmentUnsupported")
-      live
+    if (ids.isEmpty()) return UploadOutcome.Uploaded(emptyMap())
+    val lane = port(env) ?: return UploadOutcome.Later
+    val session = lane.sessions.value ?: return UploadOutcome.Later
+    val limits = when (val config = lane.callOn(session, attachmentConfig, Unit)) {
+      is Outcome.Ok -> config.value
+      Outcome.Offline, Outcome.Unconfirmed -> return UploadOutcome.Later
+      else -> return UploadOutcome.Refused(NOT_PERMITTED)
+    }
+    if (!limits.images) return UploadOutcome.Refused(NOT_PERMITTED)
+    for (held in stored.values) {
+      val file = held.image
+      if (file.isDocument && !limits.acceptsFile(file.name, file.mimeType, file.sizeBytes)) return UploadOutcome.Refused("FileAttachmentUnsupported")
     }
     val refs = LinkedHashMap<String, AttachmentRef>(ids.size)
     for (id in ids) {
@@ -366,11 +368,11 @@ internal class ImageService(
     class Stopped(val outcome: UploadOutcome) : Sent
   }
 
-  private suspend fun send(env: EnvironmentId, image: LocalImage, user: UserStore, session: SessionPort?): Sent {
+  private suspend fun send(env: EnvironmentId, image: LocalImage, user: UserStore, session: SessionPort): Sent {
     if (!blobs.exists(image.path)) return Sent.Stopped(UploadOutcome.Refused(IMAGE_MISSING))
     val lane = port(env) ?: return Sent.Stopped(UploadOutcome.Later)
-    val minted = if (image.isDocument) lane.callOn(checkNotNull(session), fileUploadSlot, image)
-      else lane.call(PlainRpcs.createUploadSlot, UploadSlotQuery(image.name, image.mimeType, image.sizeBytes))
+    val minted = if (image.isDocument) lane.callOn(session, fileUploadSlot, image)
+      else lane.callOn(session, PlainRpcs.createUploadSlot, UploadSlotQuery(image.name, image.mimeType, image.sizeBytes))
     val slot =
       when (minted) {
         is Outcome.Ok -> minted.value

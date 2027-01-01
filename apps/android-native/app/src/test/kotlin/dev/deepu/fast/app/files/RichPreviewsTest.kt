@@ -1,25 +1,39 @@
 package dev.deepu.fast.app.files
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.content.FileProvider
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.core.files.FileContent
+import dev.deepu.fast.core.files.SourceText
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.assertFails
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -42,7 +56,7 @@ class RichPreviewsTest {
   }
 
   @Test
-  fun readsSizesAndFoldersWithoutExtractingAndStopsAtTheEntryLimit() {
+  fun readsSizesAndFoldersWithoutExtractingAndStopsAtTheEntryLimit() = runBlocking {
     val result = readArchive(archive("docs/", "docs/info.txt", "../outside.txt", "..\\..\\unsafe.txt"))
     assertEquals(ArchiveEntry("docs", 0, true), result.entries.first())
     assertEquals(ArchiveEntry("docs/info.txt", 5, false), result.entries[1])
@@ -54,6 +68,7 @@ class RichPreviewsTest {
     assertTrue(readArchive(archive()).entries.isEmpty())
     val corrupt = archive("report").apply { writeBytes(readBytes().dropLast(1).toByteArray()) }
     assertFails { readArchive(corrupt) }
+    Unit
   }
 
   @Test
@@ -77,10 +92,14 @@ class RichPreviewsTest {
 
   @Test
   fun givesReceiversReadOnlyAccessToIndependentSanitizedCopies() {
+    Robolectric.setupContentProvider(FileProvider::class.java)
     val context = compose.activity
     val original = File(context.cacheDir, "original").apply { writeText("report") }
-    val view = externalIntent(context, original, "../../report.pdf", "application/pdf", false)
-    val share = externalIntent(context, original, "report.pdf", "application/pdf", true)
+    val source = FileContent.Document(original.path, false)
+    launch { launchExternal(context, source, "../../report.pdf", "application/pdf", false) }.getOrThrow()
+    val view = shadowOf(context).nextStartedActivity
+    launch { launchExternal(context, source, "report.pdf", "application/pdf", true) }.getOrThrow()
+    val share = checkNotNull(shadowOf(context).nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
     assertEquals(Intent.ACTION_VIEW, view.action)
     assertEquals(Intent.ACTION_SEND, share.action)
     assertEquals("application/pdf", view.type)
@@ -94,6 +113,51 @@ class RichPreviewsTest {
     assertTrue(uri != share.clipData!!.getItemAt(0).uri)
     original.delete()
     assertEquals("report", context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+  }
+
+  @Test
+  fun saveKeepsTheTextFromWhenTheDestinationPickerOpened() {
+    fun revision(text: String) = FileContent.Text(SourceText(text), text.length.toLong(), partial = false, outside = false)
+    var content by mutableStateOf(revision("displayed"))
+    lateinit var actions: FileActions
+    compose.setContent { actions = rememberFileActions("note.txt", content) }
+    compose.runOnIdle { actions.save() }
+    val request = shadowOf(compose.activity).nextStartedActivityForResult
+    val uri = Uri.parse("content://documents/note")
+    val output = ByteArrayOutputStream()
+    shadowOf(compose.activity.contentResolver).registerOutputStream(uri, output)
+    compose.runOnIdle { content = revision("replacement") }
+    compose.runOnIdle {
+      assertTrue(compose.activity.activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, Intent().setData(uri)))
+    }
+    compose.waitUntil(10000) { compose.runOnIdle { output.size() > 0 } }
+    assertEquals("displayed", output.toString("UTF-8"))
+  }
+
+  @Test
+  fun failedLaunchDiscardsOnlyItsExportAndSweepsOtherBoots() {
+    Robolectric.setupContentProvider(FileProvider::class.java)
+    val context = object : ContextWrapper(compose.activity) {
+      override fun startActivity(intent: Intent) = throw ActivityNotFoundException()
+    }
+    val active = sharedDirectory(context, "exports").resolve("kept").apply { writeText("active") }
+    val old = context.cacheDir.resolve("shared/old")
+    old.resolve("captures/id").mkdirs()
+    old.resolve("captures/id/photo.jpg").writeText("old")
+    val source = FileContent.Document(active.path, false)
+    val result = launch { launchExternal(context, source, "file.pdf", "application/pdf", false) }
+    assertTrue(result.exceptionOrNull() is ActivityNotFoundException)
+    assertFalse(old.exists())
+    assertEquals(listOf(active), context.cacheDir.resolve("shared").walk().filter { it.isFile }.toList())
+  }
+
+  private fun launch(action: suspend () -> Unit): Result<Unit> {
+    val result = CoroutineScope(Dispatchers.Main).async { runCatching { action() } }
+    compose.waitUntil(15000) {
+      shadowOf(Looper.getMainLooper()).idle()
+      result.isCompleted
+    }
+    return runBlocking { result.await() }
   }
 
   private fun waitFor(text: String) = compose.waitUntil(15000) {

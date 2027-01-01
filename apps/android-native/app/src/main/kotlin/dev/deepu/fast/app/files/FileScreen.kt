@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -61,6 +62,7 @@ import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.app.ui.shareText
 import dev.deepu.fast.app.ui.modalBarrier
 import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.core.files.DelimitedTable
 import dev.deepu.fast.core.files.FileContent
 import dev.deepu.fast.core.files.FileLinks
 import dev.deepu.fast.core.files.FileView
@@ -71,6 +73,7 @@ import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.findIn
 import dev.deepu.fast.core.files.quoteOf
+import dev.deepu.fast.core.files.readDelimited
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -120,21 +123,36 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
   var line by rememberSaveable { mutableIntStateOf(route.line ?: NOWHERE) }
   var lineEnd by rememberSaveable { mutableIntStateOf(route.endLine ?: NOWHERE) }
   val name = route.path.substringAfterLast('/')
-  val actions = rememberFileActions(name) {
-    File(when (content) {
-      is FileContent.Picture -> content.file
-      is FileContent.Document -> content.file
-      else -> checkNotNull(files.original(route.path))
-    })
+  val actions = rememberFileActions(name, content)
+  val delimiter = when (name.substringAfterLast('.', "").lowercase()) {
+    "csv" -> ','
+    "tsv" -> '\t'
+    else -> null
   }
-  val layout = tools.of(text)
+  var raw by rememberSaveable(route.path) { mutableStateOf(route.line != null) }
+  val table = text != null && delimiter != null && !raw
+  val layout = if (table) null else tools.of(text)
   val share: (String) -> Unit = { shared -> scope.launch(Dispatchers.Main.immediate) { shareText(context, shared, name) } }
   if (text == null) LaunchedEffect(tools) { tools.stopFinding() }
   Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
       AppBar(title = name, subtitle = remember(route) { listOfNotNull(route.project, route.path.substringBeforeLast('/', "").ifEmpty { null }).joinToString(" · ") }, onBack = onBack) {
-        if (text != null) IconButton(Glyphs.Search, "Find", onClick = { if (tools.isFinding) tools.stopFinding() else tools.isFinding = true })
+        if (text != null) IconButton(Glyphs.Search, "Find", onClick = {
+          if (tools.isFinding) tools.stopFinding() else {
+            raw = true
+            tools.isFinding = true
+          }
+        })
         IconButton(FileGlyphs.More, "More", onClick = { isMenuOpen = true })
+      }
+      if (text != null && delimiter != null) {
+        Row(Modifier.fillMaxWidth().background(Fast.colors.subtle), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+          Txt(if (table) "Table preview" else "Raw text", Fast.type.labelMedium, Fast.colors.foreground, Modifier.padding(start = Fast.space.gutter))
+          BarWord(if (table) "Raw text" else "Table preview") {
+            if (raw) tools.stopFinding()
+            raw = !raw
+          }
+        }
       }
       if (text != null && tools.isFinding) FindBar(find, layout, tools::stopFinding)
       Column(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen).imePadding()) {
@@ -143,7 +161,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
           when (content) {
             is FileContent.Text ->
               if (content.source.text.isEmpty()) Notice("This file is empty.")
-              else TextFile(content, view.reading, route.path, tools, line, lineEnd, onArrived = { line = NOWHERE }, Modifier.fillMaxSize())
+              else TextFile(content, view.reading, route.path, tools, line, lineEnd, onArrived = { line = NOWHERE }, Modifier.fillMaxSize(), if (table) delimiter else null)
             is FileContent.Document -> RichPreview(File(content.file), name)
             is FileContent.Picture -> PictureFile(content, name, Modifier.fillMaxSize())
             null -> {
@@ -161,6 +179,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
         text = content as? FileContent.Text,
         path = FileLinks.absolute(workspace.root, route.path),
         onLine = { chosen ->
+          raw = true
           lineEnd = NOWHERE
           line = chosen
         },
@@ -200,7 +219,7 @@ private fun SlowNotice() {
 }
 
 @Composable
-private fun TextFile(content: FileContent.Text, isReading: Boolean, path: String, tools: TextTools, line: Int, lineEnd: Int, onArrived: () -> Unit, modifier: Modifier) {
+private fun TextFile(content: FileContent.Text, isReading: Boolean, path: String, tools: TextTools, line: Int, lineEnd: Int, onArrived: () -> Unit, modifier: Modifier, delimiter: Char?) {
   val theme = Fast.theme
   val density = LocalDensity.current
   val painter = remember(theme, density) { SourcePainter(theme, density) }
@@ -214,6 +233,10 @@ private fun TextFile(content: FileContent.Text, isReading: Boolean, path: String
     val columns = if (wrapsLines) SourceLayout.columnsIn(constraints.maxWidth, source, painter, density) else null
     val marks = remember(source) { Marks(source) }
     var pointed by remember { mutableStateOf<IntRange?>(if (line == NOWHERE) null else line - 1..maxOf(line, lineEnd) - 1) }
+    if (delimiter != null) {
+      key(source) { DelimitedPreview(source.text, delimiter) }
+      return@BoxWithConstraints
+    }
     val made = remember(marks, painter, columns) { if (columns == null) SourceLayout(marks, SourceRows.unwrapped(source), painter, density, list) else null }
     var layout by remember { mutableStateOf(made) }
     LaunchedEffect(marks, painter, columns) {
@@ -248,6 +271,20 @@ private fun TextFile(content: FileContent.Text, isReading: Boolean, path: String
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + theme.space.gutter
     SourceView(shown, list, pointed, bottom, onTouched = { pointed = null }, Modifier.fillMaxSize())
   }
+}
+
+@Composable
+private fun DelimitedPreview(text: String, delimiter: Char) {
+  val table by produceState<Result<DelimitedTable>?>(null, text, delimiter) {
+    value = try {
+      withContext(Dispatchers.Default) { Result.success(text.reader().use { readDelimited(delimiter, it::read) }) }
+    } catch (failure: IllegalArgumentException) {
+      Result.failure(failure)
+    }
+  }
+  val result = table ?: return SlowNotice()
+  val shown = result.getOrNull() ?: return Notice("Table unavailable. Switch to raw text to see the file.")
+  TablePreview(shown)
 }
 
 @Composable

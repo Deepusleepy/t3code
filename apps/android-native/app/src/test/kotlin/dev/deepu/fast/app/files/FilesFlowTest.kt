@@ -1,6 +1,7 @@
 package dev.deepu.fast.app.files
 
 import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import dev.deepu.fast.app.FastAppRoot
 import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.corePlatform
@@ -76,7 +78,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -114,9 +118,43 @@ class FilesFlowTest {
     } finally {
       files.close()
     }
-    show("menu.csv", 1)
+    show("menu.csv")
     waitFor("Tea")
-    waitFor("Open externally")
+    tap("Raw text")
+    page("Tea,2").performTouchInput { tapRow(1) }
+    waitFor("Line 2")
+    tap("Table preview")
+    waitFor("Tea")
+    compose.onNode(hasText("Quote")).assertDoesNotExist()
+    tap("Raw text")
+    waitFor("Quote")
+    page("Tea,2")
+    tap("Table preview")
+    compose.onNode(hasContentDescription("Find")).performClick()
+    compose.onNode(hasSetTextAction()).performTextInput("Tea,2")
+    waitFor("1/1")
+  }
+
+  @Test
+  fun sharingATableUsesTheDisplayedRevisionWithoutAskingTheHostAgain() {
+    Robolectric.setupContentProvider(FileProvider::class.java)
+    val displayed = "Item\tPrice\r\n\"Thé\"\t2\r\n"
+    world.files.write("$ROOT/menu.tsv", displayed)
+    core = pairedCore()
+    show("menu.tsv")
+    waitFor("Thé")
+    world.files.write("$ROOT/menu.tsv", "Replacement")
+    world.files.enabled = false
+    compose.onNode(hasContentDescription("More")).performClick()
+    tap("Share file")
+    val activity = shadowOf(compose.activity)
+    compose.waitUntil(WAIT_MS) { compose.runOnIdle { activity.peekNextStartedActivity() != null } }
+    val chooser = activity.nextStartedActivity
+    val intent = checkNotNull(chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+    val uri = intent.clipData!!.getItemAt(0).uri
+    assertEquals(displayed, compose.activity.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+    assertEquals(1, host.requestsFor(FakeFiles.READ).size)
+    assertTrue(host.requestsFor("assets.createUrl").isEmpty())
   }
 
   @Test
@@ -439,7 +477,7 @@ class FilesFlowTest {
 
   private fun workspace() = core.threads.value.rows.first().ref.let { Workspace(it.environmentId, it.threadId, ROOT) }
 
-  private fun show(path: String, line: Int) {
+  private fun show(path: String, line: Int? = null) {
     val route = Route.File("f", workspace(), path, "demo", line)
     compose.setContent { FastThemeProvider { FileScreen(core, route, onThread = {}, onMoved = {}, onBack = {}) } }
   }

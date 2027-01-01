@@ -192,20 +192,18 @@ internal class FileService(
 
     override fun open(path: String): Flow<FileView> = opened(path).flowOn(background)
 
-    override suspend fun original(path: String): String? = withContext(background) {
-      val result = cachedAsset(path, picture = false)
-      ((result as? Answer.Got)?.value as? FileContent.Document)?.file
-    }
-
     override fun preview(path: String): Flow<FileView> = flow {
       opened(path).collect { view ->
-        if (view.problem != FileProblem.Binary) emit(view)
+        val text = view.content as? FileContent.Text
+        val largeTable = text?.partial == true && text.byteLength > WHOLE_FILE_BYTES &&
+          (path.endsWith(".csv", true) || path.endsWith(".tsv", true))
+        if (view.problem != FileProblem.Binary && !largeTable) emit(view)
         else when (val result = cachedAsset(path, picture = false)) {
           is Answer.Got -> {
             keep(path, result.value)
             emit(FileView(result.value, reading = false, null))
           }
-          is Answer.Not -> emit(FileView(null, reading = false, result.problem))
+          is Answer.Not -> emit(FileView(text, reading = false, result.problem))
         }
       }
     }.flowOn(background)
@@ -400,7 +398,7 @@ internal class FileService(
 
     val PICTURES = setOf("png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "ico", "heic", "heif", "avif", "apng")
 
-    val DOCUMENTS = setOf("pdf", "zip", "csv", "tsv", "epub", "mp3", "mp4", "m4a", "wav", "flac", "ogg", "webm", "mov", "mkv", "avi", "aac")
+    val DOCUMENTS = setOf("pdf", "zip", "epub", "mp3", "mp4", "m4a", "wav", "flac", "ogg", "webm", "mov", "mkv", "avi", "aac")
 
     /** What was seen before is still worth showing when the host only could not be asked. */
     val FileProblem.isPassing: Boolean

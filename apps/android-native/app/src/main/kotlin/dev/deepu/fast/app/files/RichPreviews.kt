@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,11 +39,11 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.files.DelimitedTable
+import dev.deepu.fast.core.files.FileContent
 import dev.deepu.fast.core.files.readDelimited
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 
 private sealed interface Preview {
@@ -59,16 +59,13 @@ private fun renderPage(file: File, number: Int): Preview.Page {
     PdfRenderer(descriptor).use { renderer ->
       renderer.openPage(number).use { page ->
         require(page.width > 0 && page.height > 0)
-        val scale = minOf(1600.0 / page.width, 2400.0 / page.height)
-        val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceIn(1, 1600), (page.height * scale).toInt().coerceIn(1, 2400), Bitmap.Config.ARGB_8888)
-        try {
-          bitmap.eraseColor(Color.WHITE)
-          page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-          return Preview.Page(bitmap, renderer.pageCount)
-        } catch (failure: Exception) {
-          bitmap.recycle()
-          throw failure
-        }
+        val scale = 1600.0 / maxOf(page.width, page.height)
+        val width = (page.width * scale).toInt().coerceIn(1, 1600)
+        val height = (page.height * scale).toInt().coerceIn(1, 1600)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        return Preview.Page(bitmap, renderer.pageCount)
       }
     }
   }
@@ -76,7 +73,7 @@ private fun renderPage(file: File, number: Int): Preview.Page {
 
 @Composable
 fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: String = mimeOfFile(name)) {
-  val actions = rememberFileActions(name, mime) { file }
+  val actions = rememberFileActions(name, FileContent.Document(file.path, outside = false), mime)
   var page by rememberSaveable(file) { mutableIntStateOf(0) }
   Column(modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.navigationBars)) {
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -84,10 +81,9 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
         var shown by remember { mutableStateOf<Preview?>(null) }
         LaunchedEffect(Unit) {
           withFrameNanos { }
-          var rendered: Preview? = null
           try {
-            withContext(Dispatchers.IO) {
-              rendered = when {
+            shown = withContext(Dispatchers.IO) {
+              when {
                 mime == "application/pdf" || name.endsWith(".pdf", true) -> renderPage(file, page)
                 mime == "application/zip" || name.endsWith(".zip", true) -> Preview.Zip(readArchive(file))
                 mime == "text/csv" || mime == "text/tab-separated-values" || name.endsWith(".csv", true) || name.endsWith(".tsv", true) -> {
@@ -97,14 +93,10 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
                 else -> Preview.External
               }
             }
-            shown = rendered
-            awaitCancellation()
           } catch (cancelled: CancellationException) {
             throw cancelled
           } catch (_: Exception) {
             shown = Preview.Failed
-          } finally {
-            (rendered as? Preview.Page)?.bitmap?.recycle()
           }
         }
         when (val preview = shown) {
@@ -114,7 +106,8 @@ fun RichPreview(file: File, name: String, modifier: Modifier = Modifier, mime: S
           is Preview.Table -> TablePreview(preview.table)
           is Preview.Zip -> ArchivePreview(preview.archive)
           is Preview.Page -> Column(Modifier.fillMaxSize()) {
-            Image(preview.bitmap.asImageBitmap(), "Page ${page + 1}", Modifier.weight(1f).fillMaxWidth())
+            val bitmap = remember(preview.bitmap) { preview.bitmap.asImageBitmap() }
+            Image(bitmap, "Page ${page + 1}", Modifier.weight(1f).fillMaxWidth())
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
               Action("Previous", page > 0) { page-- }
               Txt("${page + 1} / ${preview.count}", Fast.type.labelTnum, Fast.colors.foreground)
@@ -140,21 +133,24 @@ private fun Action(label: String, enabled: Boolean = true, onClick: () -> Unit) 
 }
 
 @Composable
-private fun TablePreview(table: DelimitedTable) {
+internal fun TablePreview(table: DelimitedTable) {
   val rows = table.rows
   if (rows.isEmpty()) return Notice(if (table.truncated) "Table exceeds the preview limit." else "This file is empty.")
   val columns = remember(table) { rows.maxOf { it.size } }
   Column(Modifier.fillMaxSize()) {
     TopNote("${rows.size} rows · $columns columns" + if (table.truncated) " · Preview truncated" else "")
+    val even = Modifier.background(Fast.colors.subtle)
+    val odd = Modifier.background(Fast.colors.screen)
+    val cell = Modifier.width(Fast.space.unit * 38).padding(Fast.space.unit * 2)
     LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
-      items(rows.size) { index ->
-        Row(Modifier.background(if (index % 2 == 0) Fast.colors.subtle else Fast.colors.screen)) {
+      items(rows.size, key = { it }, contentType = { if (it == 0) "header" else "row" }) { index ->
+        Row(if (index % 2 == 0) even else odd) {
           repeat(columns) { column ->
             Txt(
               rows[index].getOrNull(column).orEmpty(),
               if (index == 0) Fast.type.labelMedium else Fast.type.label,
               Fast.colors.foreground,
-              Modifier.width(Fast.space.unit * 38).padding(Fast.space.unit * 2),
+              cell,
               maxLines = 3,
             )
           }
@@ -169,15 +165,17 @@ private fun ArchivePreview(archive: Archive) {
   if (archive.entries.isEmpty() && !archive.truncated) return Notice("This archive is empty.")
   Column(Modifier.fillMaxSize()) {
     TopNote("${archive.entries.size} entries" + if (archive.truncated) " · Preview truncated at the entry or size limit" else "")
+    val row = Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2)
+    val badge = Modifier.background(Fast.colors.subtle, Fast.radius.codeShape).padding(Fast.space.unit)
+    val spacing = Arrangement.spacedBy(Fast.space.unit * 2)
     LazyColumn(Modifier.fillMaxSize()) {
-      items(archive.entries) { entry ->
+      itemsIndexed(archive.entries, key = { index, _ -> index }, contentType = { _, entry -> entry.folder }) { _, entry ->
         Row(
-          Modifier.fillMaxWidth().padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2),
-          Arrangement.spacedBy(Fast.space.unit * 2),
+          row,
+          spacing,
           Alignment.CenterVertically,
         ) {
-          Txt(if (entry.folder) "Folder" else "File", Fast.type.captionMedium, Fast.colors.primaryText,
-            Modifier.background(Fast.colors.subtle, Fast.radius.codeShape).padding(Fast.space.unit))
+          Txt(if (entry.folder) "Folder" else "File", Fast.type.captionMedium, Fast.colors.primaryText, badge)
           Txt(entry.path, Fast.type.label, Fast.colors.foreground, Modifier.weight(1f), maxLines = 3)
           if (!entry.folder) Txt(byteWords(entry.size), Fast.type.labelTnum, Fast.colors.foregroundMuted)
         }

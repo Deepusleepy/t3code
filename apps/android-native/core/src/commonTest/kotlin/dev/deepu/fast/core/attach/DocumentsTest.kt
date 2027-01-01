@@ -33,6 +33,8 @@ class DocumentsTest {
     assertEquals("""{"type":"file","name":"demo.pdf","mimeType":"application/pdf","sizeBytes":52428800}""", fileUploadSlot.encode(file))
     val image = file.copy(mimeType = "image/png", sizeBytes = ImageRules.MAX_BYTES, width = 42, height = 42)
     assertTrue(ImageRules.fitsOneMessage(List(8) { image } + file))
+    assertTrue(ImageRules.fitsOneMessage(List(8) { image } + listOf(file, file)))
+    assertFalse(ImageRules.fitsOneMessage(listOf(file, file, file.copy(sizeBytes = 1))))
     assertFalse(ImageRules.fitsOneMessage(List(9) { image }))
   }
 }

@@ -16,7 +16,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import dev.deepu.fast.core.files.FileContent
 import java.io.File
+import java.io.OutputStream
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +45,9 @@ internal fun mimeOfFile(name: String): String {
 
 internal fun sharedDirectory(context: Context, purpose: String): File {
   val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
-  val root = File(context.cacheDir, "shared/$boot/$purpose")
+  val shared = File(context.cacheDir, "shared")
+  shared.listFiles()?.forEach { if (it.name != boot.toString() && it.isDirectory) it.deleteRecursively() }
+  val root = shared.resolve("$boot/$purpose")
   val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
   root.listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
   return root.resolve(UUID.randomUUID().toString()).also { check(it.mkdirs()) }
@@ -52,32 +56,44 @@ internal fun sharedDirectory(context: Context, purpose: String): File {
 internal fun sharedUri(context: Context, file: File): Uri =
   FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
 
-internal fun externalIntent(context: Context, source: File, name: String, mime: String, share: Boolean): Intent {
+private fun FileContent.writeTo(output: OutputStream) {
+  when (this) {
+    is FileContent.Text -> output.bufferedWriter().use { it.write(source.text) }
+    is FileContent.Picture -> File(file).inputStream().use { it.copyTo(output) }
+    is FileContent.Document -> File(file).inputStream().use { it.copyTo(output) }
+  }
+}
+
+internal suspend fun launchExternal(context: Context, source: FileContent, name: String, mime: String, share: Boolean) = withContext(Dispatchers.IO) {
   val target = sharedDirectory(context, "exports").resolve(safeName(name))
+  var launched = false
   try {
-    source.copyTo(target)
+    target.outputStream().use { source.writeTo(it) }
     val uri = sharedUri(context, target)
     val intent = if (share) Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
       else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
     intent.clipData = ClipData.newRawUri(null, uri)
-    return intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-  } catch (failure: Exception) {
-    target.parentFile?.deleteRecursively()
-    throw failure
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    withContext(Dispatchers.Main.immediate) {
+      context.startActivity(if (share) Intent.createChooser(intent, null) else intent)
+      launched = true
+    }
+  } finally {
+    if (!launched) target.parentFile?.deleteRecursively()
   }
 }
 
 internal class FileActions(val open: () -> Unit, val share: () -> Unit, val save: () -> Unit)
 
 @Composable
-internal fun rememberFileActions(name: String, mime: String = mimeOfFile(name), source: suspend () -> File): FileActions {
+internal fun rememberFileActions(name: String, source: FileContent?, mime: String = mimeOfFile(name)): FileActions {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var busy by remember { mutableStateOf(false) }
   fun runAction(action: suspend () -> Unit) {
     if (busy) return
     busy = true
-    scope.launch {
+    scope.launch(Dispatchers.Main.immediate) {
       try {
         action()
       } catch (cancelled: CancellationException) {
@@ -91,20 +107,26 @@ internal fun rememberFileActions(name: String, mime: String = mimeOfFile(name), 
       }
     }
   }
+  var saving by remember { mutableStateOf<FileContent?>(null) }
   val save = rememberLauncherForActivityResult(remember(mime) { ActivityResultContracts.CreateDocument(mime) }) { uri ->
+    val snapshot = saving
+    saving = null
     if (uri != null) runAction {
       withContext(Dispatchers.IO) {
         require(uri.scheme == "content")
-        source().inputStream().use { input ->
-          checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output -> input.copyTo(output) }
-        }
+        checkNotNull(snapshot)
+        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { snapshot.writeTo(it) }
       }
       tell(context, "File saved.")
     }
   }
   fun launch(share: Boolean) = runAction {
-    val intent = withContext(Dispatchers.IO) { externalIntent(context, source(), name, mime, share) }
-    context.startActivity(if (share) Intent.createChooser(intent, null) else intent)
+    launchExternal(context, checkNotNull(source), name, mime, share)
   }
-  return FileActions({ launch(false) }, { launch(true) }, { runAction { save.launch(safeName(name)) } })
+  return FileActions({ launch(false) }, { launch(true) }, {
+    runAction {
+      saving = source
+      save.launch(safeName(name))
+    }
+  })
 }

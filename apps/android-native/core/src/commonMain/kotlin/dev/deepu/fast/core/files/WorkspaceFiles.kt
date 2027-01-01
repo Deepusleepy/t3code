@@ -29,8 +29,6 @@ interface WorkspaceFiles {
   /** [path], first as it was last seen and then as the host has it now. An absolute path may lead outside the workspace. */
   fun open(path: String): Flow<FileView>
 
-  suspend fun original(path: String): String? = null
-
   fun preview(path: String): Flow<FileView> = open(path)
 
   /** A finger rests on [path]: its read starts now, and [open] takes it over. */

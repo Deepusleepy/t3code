@@ -51,12 +51,18 @@ fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int
   val pictures = LocalPictures.current
   val scope = rememberCoroutineScope()
   var open by remember(environment) { mutableStateOf(false) }
-  var limits by remember(environment) { mutableStateOf(AttachmentLimits.NONE) }
+  var limits by remember(environment) { mutableStateOf<AttachmentLimits?>(null) }
+  var restoring by rememberSaveable(environment) { mutableStateOf(false) }
   var checking by remember(environment) { mutableStateOf(false) }
-  LaunchedEffect(open, environment) {
-    if (open) {
+  fun refreshResult() {
+    limits = null
+    restoring = true
+  }
+  LaunchedEffect(open, environment, restoring) {
+    if (open || restoring) {
       checking = true
-      limits = core.attachmentLimits(environment)
+      limits = core.attachmentLimits(environment, waitForConnection = restoring)
+      restoring = false
       checking = false
     }
   }
@@ -68,13 +74,13 @@ fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, room: Int
     }
     return intake
   }
-  val photos = rememberImagePicker(if (limits.images && pictures != null) room else 0) { uris ->
+  val photos = rememberImagePicker(if (limits?.images == true && pictures != null) room else 0) { uris ->
     if (pictures != null) take(pictures.sources(uris))
   }
-  val camera = rememberCameraCapture(room, limits, ::take)
-  val files = rememberDocumentPicker(room, limits, ::take)
+  val camera = rememberCameraCapture(room, limits, ::refreshResult, ::take)
+  val files = rememberDocumentPicker(room, limits, ::refreshResult, ::take)
   if (open) AttachmentActionSheet(photos, camera, files, onClose = { open = false }, checking = checking)
-  return if (room <= 0) null else ({
+  return if (room <= 0 || restoring) null else ({
     checking = true
     open = true
   })

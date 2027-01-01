@@ -3,6 +3,8 @@ package dev.deepu.fast.app.files
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal data class ArchiveEntry(val path: String, val size: Long, val folder: Boolean)
 internal data class Archive(val entries: List<ArchiveEntry>, val truncated: Boolean)
@@ -25,7 +27,7 @@ private fun entryCount(file: File): Int = RandomAccessFile(file, "r").use { inpu
   error("Missing archive directory")
 }
 
-internal fun readArchive(file: File): Archive {
+internal suspend fun readArchive(file: File): Archive {
   val count = entryCount(file)
   val entries = ArrayList<ArchiveEntry>()
   val buffer = ByteArray(16384)
@@ -36,6 +38,7 @@ internal fun readArchive(file: File): Archive {
       val path = archivePath(entry.name)
       var size = 0L
       while (true) {
+        currentCoroutineContext().ensureActive()
         val n = zip.read(buffer, 0, minOf(buffer.size.toLong(), remaining + 1).toInt())
         if (n < 0) break
         remaining -= n

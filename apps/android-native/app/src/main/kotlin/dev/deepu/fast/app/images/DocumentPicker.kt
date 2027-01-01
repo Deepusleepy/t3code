@@ -7,7 +7,12 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.files.mimeOfFile
 import dev.deepu.fast.app.files.safeName
@@ -29,7 +34,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal suspend fun copyDocument(input: InputStream, target: File, limit: Long, declared: Long?): Long? {
-  if (declared != null && declared !in 1..limit) return null
+  val expected = declared?.takeIf { it > 0 }
+  if (expected != null && expected > limit) return null
   var kept = false
   try {
     var total = 0L
@@ -44,7 +50,7 @@ internal suspend fun copyDocument(input: InputStream, target: File, limit: Long,
         output.write(buffer, 0, n)
       }
     }
-    if (total == 0L || declared != null && total != declared) return null
+    if (total == 0L || expected != null && total != expected) return null
     kept = true
     return total
   } finally {
@@ -62,9 +68,9 @@ internal fun documentSource(context: Context, uri: Uri, limits: AttachmentLimits
       if (!cursor.moveToFirst()) return@withContext null
       val size = cursor.getColumnIndex(OpenableColumns.SIZE)
       val raw = cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) ?: return@withContext null
-      safeName(raw) to if (size < 0 || cursor.isNull(size)) null else cursor.getLong(size)
+      safeName(raw) to if (size < 0 || cursor.isNull(size)) null else cursor.getLong(size).takeIf { it > 0 }
     } ?: return@withContext null
-    val mime = resolver.getType(uri)?.lowercase()?.takeUnless { it == "application/octet-stream" } ?: mimeOfFile(name)
+    val mime = resolver.getType(uri)?.substringBefore(";")?.trim()?.lowercase()?.takeUnless { it.isEmpty() || it == "application/octet-stream" } ?: mimeOfFile(name)
     val dir = imageDir(context.applicationContext as Application)
     if (mime.startsWith("image/")) {
       if (declared != null && declared !in 1..AttachmentLimits.MAX_FILE_BYTES) return@withContext null
@@ -79,19 +85,32 @@ internal fun documentSource(context: Context, uri: Uri, limits: AttachmentLimits
 }
 
 @Composable
-fun rememberDocumentPicker(room: Int, limits: AttachmentLimits, onPicked: (List<ImageSource>) -> Deferred<Intake>): (() -> Unit)? {
+fun rememberDocumentPicker(
+  room: Int,
+  limits: AttachmentLimits?,
+  onResult: () -> Unit = {},
+  onPicked: (List<ImageSource>) -> Deferred<Intake>,
+): (() -> Unit)? {
   val context = LocalContext.current.applicationContext
+  var pending by rememberSaveable { mutableStateOf<ArrayList<Uri>?>(null) }
   val launcher = rememberLauncherForActivityResult(remember { ActivityResultContracts.OpenMultipleDocuments() }) { result ->
     if (result.isNotEmpty()) {
-      val available = room.coerceIn(0, ImageRules.MAX_PER_MESSAGE)
-      if (limits.fileBytes == null || available == 0) tell(context, "Files cannot be added to this message.")
-      else {
-        if (result.size > available) tell(context, "Only the first $available items fit in this message.")
-        onPicked(result.take(available).map { documentSource(context, it, limits) })
-      }
+      pending = ArrayList(result.take(ImageRules.MAX_PER_MESSAGE + 1))
+      onResult()
     }
   }
-  if (room <= 0 || limits.fileBytes == null) return null
+  LaunchedEffect(pending, limits) {
+    val result = pending ?: return@LaunchedEffect
+    if (limits == null) return@LaunchedEffect
+    val available = room.coerceIn(0, ImageRules.MAX_PER_MESSAGE)
+    if (limits.fileBytes == null || available == 0) tell(context, "Files cannot be added to this message.")
+    else {
+      if (result.size > available) tell(context, "Only the first $available items fit in this message.")
+      onPicked(result.take(available).map { documentSource(context, it, limits) })
+    }
+    pending = null
+  }
+  if (room <= 0 || limits?.fileBytes == null || pending != null) return null
   return {
     try {
       launcher.launch(arrayOf("*/*"))
