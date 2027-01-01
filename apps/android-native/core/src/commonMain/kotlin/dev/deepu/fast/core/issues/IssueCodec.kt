@@ -341,8 +341,14 @@ object IssueCodec {
   }
 }
 
-internal fun listPayload(involvement: Involvement, cursors: Map<String, String>?, refresh: Boolean) = buildString {
-  append("""{"state":"all","limit":30,"involvement":"${involvement.name.lowercase()}"""")
+internal fun listPayload(involvement: Involvement, cursors: Map<String, String>?, refresh: Boolean) =
+  listPayload(IssueFilter(involvement = involvement), cursors, refresh)
+
+internal fun listPayload(filter: IssueFilter, cursors: Map<String, String>?, refresh: Boolean) = buildString {
+  append("""{"state":"all","limit":30,"involvement":"${filter.involvement.name.lowercase()}"""")
+  if (filter.labels.isNotEmpty()) append(""","labels":${filter.labels.sorted().array(20)}""")
+  filter.assignee?.let { append(""","assignee":${quote(it)}""") }
+  if (filter.sort == IssueSort.Created) append(""","sort":"created"""")
   if (cursors != null) append(""","cursors":${JsonWriter.encodeStringMap(cursors)}""")
   if (refresh) append(""","refresh":true""")
   append('}')

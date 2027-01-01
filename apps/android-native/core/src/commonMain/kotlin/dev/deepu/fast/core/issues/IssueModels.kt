@@ -12,6 +12,7 @@ const val ISSUE_BODY_LIMIT = 65_536
 const val ISSUE_TITLE_LIMIT = 1024
 
 enum class IssueCategory { Open, Closed }
+enum class IssueSort { Updated, Created, Comments }
 enum class Involvement { All, Assigned, Authored, Mentioned }
 
 data class IssueState(val category: IssueCategory, val name: String, val closeReason: String? = null)
@@ -70,7 +71,16 @@ data class IssueFilter(
   val search: String = "",
   val computer: EnvironmentId? = null,
   val projectId: ProjectId? = null,
-)
+  val labels: Set<String> = emptySet(),
+  val assignee: String? = null,
+  val involvement: Involvement = Involvement.All,
+  val sort: IssueSort = IssueSort.Updated,
+) {
+  internal fun listing() = copy(
+    category = null, project = null, search = "", computer = null, projectId = null,
+    sort = if (sort == IssueSort.Comments) IssueSort.Updated else sort,
+  )
+}
 
 internal fun List<IssueSource>.aggregate(filter: IssueFilter): List<IssueRow> {
   val query = filter.search.trim()
@@ -89,9 +99,15 @@ internal fun List<IssueSource>.aggregate(filter: IssueFilter): List<IssueRow> {
     val best = copies.minWith(preference)
     val entry = best.entry
     if (filter.category != null && entry.state.category != filter.category) return@mapNotNull null
+    if (filter.assignee != null && entry.assignees.none { it.actor.login.equals(filter.assignee, true) }) return@mapNotNull null
+    if (!filter.labels.all { name -> entry.labels.any { it.name.equals(name, true) } }) return@mapNotNull null
     if (query.isNotEmpty() && copies.none { it.entry.matches(query) }) return@mapNotNull null
     best.copy(sources = copies.map { it.entry.ref }.distinct())
-  }.sortedByDescending { it.entry.updatedAt }
+  }.sortedWith(when (filter.sort) {
+    IssueSort.Updated -> compareByDescending { it.entry.updatedAt }
+    IssueSort.Created -> compareByDescending { it.entry.createdAt }
+    IssueSort.Comments -> compareByDescending<IssueRow> { it.entry.commentCount }.thenByDescending { it.entry.updatedAt }
+  })
 }
 
 private fun IssueEntry.matches(query: String) =

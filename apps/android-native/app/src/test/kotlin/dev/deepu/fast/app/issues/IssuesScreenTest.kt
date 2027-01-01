@@ -105,6 +105,43 @@ class IssuesScreenTest {
     rig.waitFor { rig.shows("Returning to a project", true) }
   }
 
+  @Test fun applyCombinedFiltersSaveAndRestoreTheIssueView() {
+    show()
+    select("Filters")
+    click("Assigned")
+    click("Labels")
+    click("bug")
+    click("Done")
+    click("Assignee")
+    click("@jo")
+    click("Comments")
+    click("Apply filters")
+    rig.waitFor { rig.host.requestsFor("issues.list").size == 2 }
+    val request = rig.host.requestsFor("issues.list").last().payload
+    assertEquals(JsonPrimitive("assigned"), request["involvement"])
+    assertEquals(JsonPrimitive("jo"), request["assignee"])
+    assertEquals("""["bug"]""", request["labels"].toString())
+    assertFalse("sort" in request)
+    rig.waitFor(title)
+    click("＋ Save view")
+    button("View name").performTextInput("My bugs")
+    click("Save")
+    compose.onNodeWithText("My bugs").assertIsSelected()
+    capture("saved-view")
+    select("Filters · 3")
+    click("Reset")
+    click("Apply filters")
+    rig.waitFor { rig.host.requestsFor("issues.list").size == 3 }
+    click("My bugs *")
+    rig.waitFor { rig.host.requestsFor("issues.list").size == 4 }
+    assertEquals(request, rig.host.requestsFor("issues.list").last().payload)
+    compose.onNodeWithText("My bugs").assertIsSelected()
+    select("Filters · 3")
+    compose.onNodeWithText("Comments").assertIsSelected()
+    compose.onNodeWithText("Assignee · @jo").assertIsDisplayed()
+    compose.onNodeWithText("Labels · bug").assertIsDisplayed()
+  }
+
   @Test fun pickerIncludesShellProjectsMissingFromTheIssueList() {
     show()
     button("Filter by project or computer").performClick()
