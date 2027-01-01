@@ -7,6 +7,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -84,6 +87,7 @@ class LabsScreenTest {
     compose.onNodeWithText("Quick compose").performScrollTo().assertIsDisplayed()
     compose.onNodeWithText("Hide again").assertDoesNotExist()
     val fold = compose.onNodeWithText("Fold background updates")
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Fold background updates"))
     fold.performScrollTo().assertIsOn().assertIsNotEnabled()
     compose.runOnIdle {
       hosts.value = listOf(
@@ -95,6 +99,7 @@ class LabsScreenTest {
     compose.runOnIdle { hosts.value = listOf(LabsHost(computer, emptyMap())) }
     fold.performScrollTo().assertIsEnabled().performClick()
     compose.onNodeWithText("Early access").assertDoesNotExist()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Dismiss"))
     compose.onNodeWithText("Dismiss").performScrollTo().performClick().assertDoesNotExist()
   }
 
@@ -113,6 +118,7 @@ class LabsScreenTest {
     compose.onNodeWithText("Thread groups").assertDoesNotExist()
     compose.onNodeWithText("Background compaction").assertDoesNotExist()
     val row = compose.onNodeWithText("Computer")
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Computer"))
     row.performScrollTo().performClick()
     compose.onNodeWithText("Cancel").performScrollTo().assertIsDisplayed().performClick()
     row.performClick()

@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.admin
 
+import dev.deepu.fast.app.settings.SettingDivider
+import dev.deepu.fast.app.settings.SettingsGroupCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -30,7 +32,7 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
     }
     items(accounts.entries.toList(), key = { it.key.toString() }, contentType = { "account" }) { (_, hosts) ->
       val first = hosts.first().provider
-      GroupedCard {
+      SettingsGroupCard {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp)) {
           ProviderMark(first.driver)
@@ -41,7 +43,7 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
           }
         }
         for ((row, provider) in hosts) {
-          GroupedDivider()
+          SettingDivider()
           ProviderInstance(row, provider, store, { claudeHost = row.host }) { confirm = Confirmation(row, provider, it) }
         }
       }

@@ -1,6 +1,6 @@
 package dev.deepu.fast.app.settings
 
-import dev.deepu.fast.app.labs.LocalFastLabs
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,11 +9,17 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.activity.compose.BackHandler
+import dev.deepu.fast.app.design.FastDesign
+import dev.deepu.fast.app.glass.GlassBlurBand
+import dev.deepu.fast.app.glass.GlassStyle
+import dev.deepu.fast.app.labs.LocalFastLabs
 import dev.deepu.fast.app.palette.TabDestination
 import dev.deepu.fast.app.palette.TabLayout
 import dev.deepu.fast.app.theme.Fast
@@ -22,17 +28,18 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.*
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 
 internal enum class Setting(val title: String, val icon: Glyph, val keywords: String = "") {
   Account("T3 Account", Glyphs.Person, "sign in T3 Connect"),
-  Computers("Computers", Glyph("M3 4h18v13H3z M12 17v3 M8 20h8"), "connect pair address rename forget"),
+  Computers("Environments", Glyph("M3 4h18v13H3z M12 17v3 M8 20h8"), "computers connect pair address rename forget"),
   Access("Sharing & access", Glyphs.Shield, "permissions clients devices"),
   Notifications("Notifications", Glyph("M4 17h16l-2 -4V9a6 6 0 0 0 -12 0v4z M10 20h4"), "alerts permission needs attention"),
   General("General", Glyphs.Settings, "language"),
-  Appearance("Appearance", Glyphs.Eye, "system light dark themes liquid glass accent font text size"),
-  Rows("Thread rows", Glyphs.Queue, "folders group project"),
-  Navigation("Customize tabs", Glyph("M3 4h18v16H3z M3 14h18 M9 14v6 M15 14v6"), "navigation order hide"),
-  Chat("Chat", Glyphs.Message, "while agent works steer queue follow up follow-up messages"),
+  Appearance("Appearance", Glyph("M9 10V5a3 3 0 0 1 6 0v5h3a2 2 0 0 1 2 2v3H4v-3a2 2 0 0 1 2-2z M5 15v6h14v-6 M9 21v-3 M15 21v-3"), "system light dark themes liquid glass accent font text size"),
+  Rows("Thread rows", Glyph("M4 7h1 M8 7h12 M4 12h1 M8 12h12 M4 17h1 M8 17h12"), "folders group project layout height swipe provider environment branch"),
+  Navigation("Navigation tabs", Glyph("M3 4h18v16H3z M3 14h18 M9 14v6 M15 14v6"), "customize navigation order hide"),
+  Chat("Chat", Glyphs.Message, "while agent works steer queue follow up follow-up messages actions attachments streaming haptics inactive days"),
   Keyboard("Keyboard", Glyph("M2 5h20v14H2z M6 9h1 M10 9h1 M14 9h1 M18 9h.1 M7 15h10")),
   Voice("Voice", Glyph("M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1 -6 0z M5 10a7 7 0 0 0 14 0 M12 17v4"), "dictation read aloud speech"),
   Providers("Providers", Glyphs.Robot, "models"),
@@ -45,7 +52,7 @@ internal enum class Setting(val title: String, val icon: Glyph, val keywords: St
   Worktrees("Worktrees", Glyph("M6 3v18 M6 15c0 -6 12 0 12 -10 M16 3h4v4h-4z"), "workspace checkout"),
   Diffs("Diffs", Glyphs.Changes, "code font text size"),
   Maintenance("Maintenance", Glyphs.Refresh, "reset local data"),
-  Labs("Labs", Glyphs.Sparkle, "fast inbox quick compose"),
+  Labs("Labs", Glyph("M8 3h8 M10 3v6l-6 9q-1 3 2 3h12q3 0 2-3l-6-9V3 M8 14h8"), "fast inbox quick compose"),
   About("About", Glyphs.HelpCircle, "version licenses help copy diagnostics report a bug crash"),
   Archive("Archive", Glyphs.Archive, "restore archived threads"),
   Pulls("Pull requests", Glyphs.PullRequest, "pulls"),
@@ -117,6 +124,7 @@ internal fun SettingsIndex(
   computerCount: Int,
   notificationsReady: Boolean,
   onBack: () -> Unit,
+  connected: Boolean = false,
   action: (Setting) -> (() -> Unit)?,
 ) {
   val field = rememberTextFieldState()
@@ -129,46 +137,64 @@ internal fun SettingsIndex(
   }
   val close = { field.clearText(); searching = false }
   BackHandler(searching) { close() }
-  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    if (searching) {
-      Row(Modifier.statusBarsPadding().padding(start = Fast.space.gutter, top = 6.dp, bottom = 6.dp)) {
-        Field(field, "Search settings", Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), label = "Search settings")
-        IconButton(Glyphs.Close, "Cancel search", close)
+  val list = rememberLazyListState()
+  val results = rememberLazyListState()
+  val scope = rememberCoroutineScope()
+  Column(Modifier.fillMaxSize().background(settingsCanvas)) {
+    SettingsChrome(root = true) {
+      Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (searching) {
+          Field(field, "Search settings", Modifier.weight(1f).height(48.dp).focusRequester(focus), label = "Search settings")
+          GlassAction(Glyphs.Close, "Cancel search", close)
+          LaunchedEffect(Unit) { focus.requestFocus() }
+        } else {
+          Txt("Settings", FastDesign.rootTitle, Fast.colors.foreground,
+            Modifier.weight(1f).padding(start = 6.dp).semantics { heading() }, maxLines = 1)
+          GlassBlurBand(GlassStyle.Control) { band ->
+            Row(band, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+              Box {
+                var menu by remember { mutableStateOf(false) }
+                GlassAction(Glyphs.Filters, "Settings sections", { menu = true })
+                FastMenu(menu, { menu = false }) {
+                  groups.forEachIndexed { index, group ->
+                    FastMenuItem(group.id.title ?: group.id.name) {
+                      menu = false
+                      scope.launch { list.scrollToItem(index) }
+                    }
+                  }
+                  FastMenuItem("Back") { menu = false; onBack() }
+                }
+              }
+              GlassAction(Glyphs.Search, "Search settings", { searching = true })
+            }
+          }
+        }
       }
-      LaunchedEffect(Unit) { focus.requestFocus() }
-    } else {
-      AppBar("Settings", null, onBack) { IconButton(Glyphs.Search, "Search settings", { searching = true }) }
     }
-    val list = rememberLazyListState()
-    val results = rememberLazyListState()
     LaunchedEffect(searching) {
       if (searching) snapshotFlow { field.text }.drop(1).collect { results.scrollToItem(0) }
     }
     LazyColumn(
       Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
       state = if (searching) results else list,
-      contentPadding = PaddingValues(horizontal = Fast.space.gutter, vertical = 12.dp),
+      contentPadding = PaddingValues(horizontal = Fast.space.gutter, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
       if (groups.isEmpty()) item(key = "empty", contentType = "empty") { Txt("No matching settings", Fast.type.body, Fast.colors.foregroundMuted) }
       for ((id, rows) in groups) item(key = id, contentType = "group") {
         SettingsCard(header = id.title) {
           rows.forEachIndexed { index, row ->
-            if (index != 0) GroupedDivider()
+            if (index != 0) SettingDivider(46.dp)
             val ready = when (row) {
               Setting.Notifications -> notificationsReady
               Setting.Appearance, Setting.Diffs, Setting.Labs -> mode != null
               else -> true
             }
-            GroupedRow(
+            SettingRow(
               row.title,
-              leading = { Icon(row.icon, Fast.colors.icon, 20.dp) },
-              subtitle = when (row) {
-                Setting.Account -> "T3 Connect"
-                Setting.Diffs -> "Uses the app’s text size."
-                else -> null
-              },
+              leading = { Icon(row.icon, Fast.colors.icon, 19.dp, strokeWidth = 1.7f) },
               value = when (row) {
+                Setting.Account -> if (connected) "Connected" else "Sign in"
                 Setting.Appearance -> mode
                 Setting.Computers -> computerCount.toString()
                 else -> null
