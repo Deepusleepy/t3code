@@ -162,7 +162,7 @@ fun Composer(
       .padding(top = theme.space.composerBandTop, bottom = theme.space.composerBandBottom),
     contentAlignment = Alignment.Center,
   ) {
-    Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth().composerAnchor()) {
+    Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
       val field = composerField(text, rewrite?.text)
       val attachmentCount = rewrite?.images?.size ?: (images.images.size + images.preparing)
       val folded = attachmentCount > 0 && LocalPickerLayer.current?.foldAttachments == true
@@ -234,6 +234,7 @@ fun Composer(
         separateActions = hasText && (offer == SendOffer.Redirect || offer == SendOffer.Answer),
         modifier = Modifier
           .fillMaxWidth()
+          .composerAnchor()
           .horizontalSwipe(resting || holdingStop, beforeChildren = true) { if (resting && liveModel.swipe == 0) liveModel.swipe = it }
           .heightIn(min = FastGeometry.composerHeight).glassSurface(GlassStyle.Composer, ComposerRadius).clip(ComposerShape)
           .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {

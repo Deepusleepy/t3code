@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.projects
 
+import dev.deepu.fast.app.ui.LocalConnectingHosts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.geometry.Offset
@@ -137,7 +138,11 @@ internal fun ProjectSources(
         hosts.forEachIndexed { index, machine ->
           if (index > 0) SectionDivider(43.dp)
           val active = machine.owner == current?.owner
-          SectionRow(machine.label, Modifier.semantics { selected = active }, subtitle = if (machine.online) null else "Offline",
+          SectionRow(machine.label, Modifier.semantics { selected = active }, subtitle = when {
+            machine.online -> null
+            machine.owner.env in LocalConnectingHosts.current -> "Connecting…"
+            else -> "Offline"
+          },
             leading = { Icon(computerIcon(machine.label), Fast.colors.iconMuted, 17.dp) },
             trailing = { if (active) Icon(Glyphs.Check, Fast.colors.foreground, 19.dp) }, onClick = { select(machine) })
         }

@@ -9,7 +9,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.design.*
@@ -44,7 +43,7 @@ internal fun UsageHeader(
   busy: Boolean, refreshing: Boolean, refresh: (() -> Unit)?, onBack: (() -> Unit)? = null,
 ) {
   val colors = Fast.colors
-  var more by remember { mutableStateOf(false) }
+  val canRefresh = refresh != null && !refreshing && !busy
   var filter by remember { mutableStateOf(false) }
   Box(Modifier.fillMaxWidth().height(FastGeometry.rootHeader).semantics { isTraversalGroup = true }.padding(horizontal = if (onBack == null) 20.dp else 14.dp),
     contentAlignment = Alignment.Center) {
@@ -67,12 +66,17 @@ internal fun UsageHeader(
           }
         }
       }
-      Box(Modifier.weight(1f).fillMaxHeight().fastClickable(FastPressFeedback.Split) { more = true }
-        .semantics { contentDescription = "More" }, contentAlignment = Alignment.Center) {
-        Icon(Glyphs.Dots, colors.foreground, 19.dp, Modifier.rotate(90f))
-        FastMenu(more, { more = false }) {
-          FastMenuItem("Refresh", enabled = !refreshing && !busy && refresh != null) { more = false; refresh?.invoke() }
-        }
+      Box(Modifier.weight(1f).fillMaxHeight().fastClickable(FastPressFeedback.Split, canRefresh) { refresh?.invoke() }
+        .semantics {
+          role = Role.Button
+          contentDescription = "Refresh"
+          if (busy || refreshing) {
+            liveRegion = LiveRegionMode.Polite
+            stateDescription = if (busy) "Updating…" else "Refreshing…"
+          }
+        }, contentAlignment = Alignment.Center) {
+        if (busy || refreshing) WorkingSpinner()
+        else Icon(Glyphs.Refresh, if (canRefresh) colors.foreground else colors.foregroundMuted, 20.dp)
       }
     }
   }

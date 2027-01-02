@@ -121,6 +121,14 @@ data class UsageBucket(
   override fun toString() = "UsageBucket(day=$day, model=$model)"
 }
 
+data class AccountFill(
+  val account: String,
+  val spans: Map<String, Pair<String, String>>,
+  val sessions: List<FillSessions>,
+)
+
+data class FillSessions(val count: Long, val periods: List<String>)
+
 data class UsageSource(
   val provider: String,
   val hostId: String,
@@ -131,6 +139,8 @@ data class UsageSource(
   val distinctSessions: Long,
   val refreshing: Boolean,
   val message: String? = null,
+  val accountEvents: Map<String, Long>? = null,
+  val accountFill: AccountFill? = null,
 ) {
   override fun toString() = "UsageSource(provider=$provider, status=$status)"
 }

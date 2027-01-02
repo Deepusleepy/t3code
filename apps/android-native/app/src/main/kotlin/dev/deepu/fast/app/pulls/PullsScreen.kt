@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.pulls
 
+import dev.deepu.fast.app.ui.displayConnection
 import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.design.FastPressFeedback as Press
@@ -386,7 +387,7 @@ internal fun PullsScreen(
           .filterNot { ref -> matches.any { it.entry.key == ref.key.canonical && it.online } }
           .distinctBy { it.key.repositoryKey }
       }
-      val hosts = computers.filter { scope == null || it.id == scope }
+      val hosts = computers.filter { scope == null || it.id == scope }.map { it.displayConnection() }
       val loading = state.loading.any { scope == null || scope == it }
       val failures = remember(hosts, sources, state.problems, state.loading) {
         sourceFailures(hosts, sources, state)
@@ -617,9 +618,9 @@ private fun sourceFailures(
     val source = sources.find { it.environment == host.id }
     val problem = state.problems[host.id]
     val issue = when {
+      host.link == LinkStatus.Connecting -> "Connecting…"
       problem != null -> problem.words()
       host.link == LinkStatus.NeedsPairing -> "Pair this computer again."
-      host.link == LinkStatus.Connecting -> "Connecting…"
       host.link != LinkStatus.Online -> "Reconnect this computer."
       source?.stale == true && host.id !in state.loading -> "Refresh to load the latest changes."
       source == null && host.id !in state.loading -> "Couldn’t load pull requests."

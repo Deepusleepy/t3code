@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.actions
 
+import dev.deepu.fast.app.ui.LocalConnectingHosts
+import dev.deepu.fast.app.settings.settingsCanvas
+import dev.deepu.fast.app.settings.SettingsHeader
+import dev.deepu.fast.app.settings.GlassAction
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,10 +31,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
-import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.DividerHeader
 import dev.deepu.fast.app.ui.EmptyState
-import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.PENDING_ALPHA
 import dev.deepu.fast.app.ui.ProjectBadge
 import dev.deepu.fast.app.ui.Txt
@@ -51,9 +54,9 @@ fun ArchivedScreen(core: T3Core, onBack: () -> Unit) {
   DisposableEffect(handles) { onDispose { handles.forEach(ArchivedHandle::close) } }
   var menu by remember { mutableStateOf<ThreadListRow?>(null) }
   Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
-      AppBar(title = "Archived", subtitle = null, onBack = onBack) {
-        IconButton(Glyphs.Refresh, "Refresh", onClick = { handles.forEach(ArchivedHandle::refresh) })
+    Column(Modifier.fillMaxSize().background(settingsCanvas)) {
+      SettingsHeader("Archived", null, onBack) {
+        GlassAction(Glyphs.Refresh, "Refresh", click = { handles.forEach(ArchivedHandle::refresh) })
       }
       Box(Modifier.weight(1f).fillMaxWidth()) {
         val models = handles.map { it.model.collectAsStateWithLifecycle().value }
@@ -111,12 +114,13 @@ private fun ArchivedRow(row: ThreadListRow, onTap: () -> Unit) {
   }
 }
 
+@Composable
 private fun hostLine(host: EnvironmentModel, model: ArchivedModel, hosts: Int): String {
   val name = if (hosts > 1) host.label else "Archived threads"
   return when (model.state) {
     ArchivedState.Loading -> "$name · loading"
     ArchivedState.Ready -> "$name · ${model.rows.size}"
-    ArchivedState.Offline -> "$name · offline"
+    ArchivedState.Offline -> if (host.id in LocalConnectingHosts.current) "$name · connecting…" else "$name · offline"
     ArchivedState.Failed -> "$name · couldn't load" + (model.message?.let { ": $it" } ?: "")
   }
 }

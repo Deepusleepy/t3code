@@ -52,13 +52,13 @@ internal fun SettingsChrome(root: Boolean = false, overlay: Boolean = false, con
 
 @Composable
 internal fun SettingsHeader(
-  title: String, subtitle: String?, onBack: (() -> Unit)?, overlay: Boolean = false, action: (@Composable () -> Unit)? = null,
+  title: String, subtitle: String?, onBack: (() -> Unit)?, overlay: Boolean = false, actionWidth: Dp = 48.dp, action: (@Composable () -> Unit)? = null,
 ): Dp {
   return SettingsChrome(overlay = overlay) {
     if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) {
       GlassAction(Glyphs.ChevronLeft, "Back", onBack)
     }
-    Column(Modifier.padding(horizontal = 52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.padding(start = 52.dp, end = actionWidth + 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
       Txt(title, Fast.type.settingsTitle, Fast.colors.foreground,
         Modifier.semantics { heading() }, maxLines = 2)
       if (subtitle != null) Txt(subtitle, Fast.type.labelCentered, Fast.colors.foregroundMuted, maxLines = 2)

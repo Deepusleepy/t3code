@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.projects
 
+import dev.deepu.fast.app.ui.LocalConnectingHosts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
@@ -29,6 +30,7 @@ fun SourceControlScreen(store: ProjectAdminStore, onBack: () -> Unit) {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Txt(host.machine.label, Fast.type.headlineBold, Fast.colors.foreground)
         val status = when {
+          owner.env in LocalConnectingHosts.current -> "Connecting…"
           !host.machine.online -> "Offline"
           host.error != null -> host.error
           host.busy && host.prompt == null -> "Updating…"

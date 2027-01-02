@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.schedules
 
+import dev.deepu.fast.app.ui.LocalConnectingHosts
 import dev.deepu.fast.app.settings.DetailSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -89,7 +90,9 @@ internal fun LazyListScope.hostStatus(pages: Collection<HostPage<*>>, empty: Boo
   for (page in pages) {
     val message = page.problem ?: page.actionError ?: if (!page.host.online) "Offline" else null
     if (message != null) item("host/${page.host.owner}", "warning") {
-      Warning(page.host.label + " · " + message)
+      if (!page.host.online && page.host.owner.env in LocalConnectingHosts.current) {
+        Txt(page.host.label + " · Connecting…", Fast.type.footnote, Fast.colors.foregroundMuted)
+      } else Warning(page.host.label + " · " + message)
     }
   }
   if (empty && (pages.isEmpty() || pages.any { it.host.online }) && pages.none { it.loading || it.problem != null }) {

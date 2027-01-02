@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.ui.displayConnection
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -55,7 +56,7 @@ import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.launch
 
 @Composable
-fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: (address: String) -> Unit, onForgotten: () -> Unit, promptSource: PromptSuggestionSource? = null) {
+fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: (address: String) -> Unit, onForgotten: () -> Unit, promptSource: PromptSuggestionSource? = null, onPeers: (() -> Unit)? = null) {
   val prefs = rememberHomePrefs()
   val environments by core.environments.collectAsStateWithLifecycle()
   val allFacts by core.facts.collectAsStateWithLifecycle()
@@ -106,7 +107,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val handle = core.host(environment)
   val host = handle?.model?.collectAsStateWithLifecycle()?.value
   val facts = allFacts[environment]
-  val status = HostWords.status(model, host)
+  val status = HostWords.status(model.displayConnection(), host)
   var peers by rememberSaveable(environment) { mutableStateOf(false) }
   if (peers) {
     val store = remember(core, environment) { core.peerLinksStore(scope, environment) }
@@ -176,7 +177,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
         if (model.link == LinkStatus.NeedsPairing || model.session is dev.deepu.fast.core.runtime.SessionModel.SignedOut) {
           SettingDivider()
           SettingRow("Pair again", onClick = { onPair(if (connectOnly) "" else model.origin) })
-        } else if (handle != null && (model.link == LinkStatus.Offline || model.link == LinkStatus.Failed)) {
+        } else if (handle != null && status.tone != HostTone.Busy && (model.link == LinkStatus.Offline || model.link == LinkStatus.Failed)) {
           SettingDivider()
           SettingRow("Reconnect", onClick = handle::reconnect)
         }
@@ -198,7 +199,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     }
     item("connections") {
       SettingsCard(inset, "Connections & linked computers") {
-        SettingRow("Linked computers", onClick = { peers = true })
+        SettingRow("Linked computers", onClick = onPeers ?: { peers = true })
         if (host == null || host.routes.isEmpty()) {
           SettingDivider()
           SettingRow("Paired address", onClick = { address = model.origin })
@@ -242,10 +243,15 @@ internal fun ResourceCard(
   inset: Modifier, model: EnvironmentModel, status: HostStatus, resources: List<String>, actions: @Composable () -> Unit,
 ) {
   SettingsCard(inset, "Status & resources", HostWords.session(model.session)) {
-    val online = status.tone == HostTone.Good
-    val color = if (online) Fast.colors.statusEmerald else Fast.colors.warningForeground
+    val (label, color) = when (status.tone) {
+      HostTone.Good -> "Online" to Fast.colors.statusEmerald
+      HostTone.Busy -> "Connecting" to Fast.colors.foregroundMuted
+      HostTone.Warn -> "Offline" to Fast.colors.warningForeground
+      HostTone.Bad -> (if (model.session is dev.deepu.fast.core.runtime.SessionModel.SignedOut) "Signed out"
+        else if (model.link == LinkStatus.NeedsPairing) "Pair again" else "Unavailable") to Fast.colors.dangerForeground
+    }
     SettingRow("Connection", trailing = {
-      Txt(if (online) "Online" else if (model.link == LinkStatus.Connecting) "Connecting" else "Offline",
+      Txt(label,
         Fast.type.labelMedium, color, Modifier.background(color.copy(alpha = .12f), CircleShape).padding(10.dp, 5.dp))
     })
     for (line in resources) {

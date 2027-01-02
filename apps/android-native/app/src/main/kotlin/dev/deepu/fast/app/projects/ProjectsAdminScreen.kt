@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.projects
 
+import dev.deepu.fast.app.admin.AdminCollection
 import androidx.compose.foundation.border
 import dev.deepu.fast.app.settings.displayPath
 import dev.deepu.fast.app.settings.DetailSheet
@@ -44,18 +45,10 @@ internal fun AdminList(
   onBack: () -> Unit,
   content: LazyListScope.() -> Unit,
 ) {
-  SettingsPage(title, onBack, actions = {
-      ToolbarButton(Glyphs.Refresh, "Refresh", { state.hosts.forEach { store.refresh(it.machine.owner) } },
-        enabled = !state.changing && state.hosts.none { it.busy })
-  }) {
-    LazyColumn(
-      Modifier.fillMaxSize().navigationBarsPadding(),
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-      if (state.hosts.isEmpty()) item("empty", contentType = "empty") { EmptyState("No machines", "Pair a machine to manage it here.") }
-      content()
-    }
+  AdminCollection(title, onBack, { state.hosts.forEach { store.refresh(it.machine.owner) } },
+    enabled = !state.changing && state.hosts.none { it.busy }) {
+    if (state.hosts.isEmpty()) item("empty", contentType = "empty") { EmptyState("No machines", "Pair a machine to manage it here.") }
+    content()
   }
 }
 
@@ -107,7 +100,12 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
       key = { "issue:" + it.machine.owner.env.value },
       contentType = { "issue" },
     ) {
-      SectionCard { SectionRow(it.machine.label, subtitle = if (it.machine.online) it.error ?: it.notice else "Offline") }
+      val message = when {
+        it.machine.online -> it.error ?: it.notice
+        it.machine.owner.env in LocalConnectingHosts.current -> "Connecting…"
+        else -> "Offline"
+      }
+      SectionCard { SectionRow(it.machine.label, subtitle = message) }
     }
     if (state.failures.isNotEmpty()) item("retry", contentType = "retry") {
       SectionCard {

@@ -37,43 +37,45 @@ internal fun ThreadChrome(
   val colors = Fast.colors
   CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalPickerLayer provides picker) {
     Box(Modifier.fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-      Layout(modifier = Modifier.fillMaxSize(), content = {
-        Column(Modifier.onSizeChanged { headerHeight = it.height }, content = top)
-        Box(Modifier.onSizeChanged { dock.intValue = it.height }, content = bottom)
-        CompositionLocalProvider(LocalDockHeight provides dock) {
-          Box(Modifier.fillMaxSize()) {
-            content(topInset, 8.dp)
-            Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars.union(WindowInsets.displayCutout))
-              .background(colors.screen))
+      PickerOverlay(picker) {
+        Layout(modifier = Modifier.fillMaxSize(), content = {
+          Column(Modifier.onSizeChanged { headerHeight = it.height }, content = top)
+          Box(content = bottom)
+          CompositionLocalProvider(LocalDockHeight provides dock) {
+            Box(Modifier.fillMaxSize()) {
+              content(topInset, 8.dp)
+              Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+                .background(colors.screen))
+            }
+          }
+          Box(Modifier.fillMaxSize()) { overlays(12.dp) }
+          Spacer(Modifier.fillMaxSize().graphicsLayer { alpha = detailsProgress() }
+            .background(colors.scrim.copy(alpha = if (colors.isDark) .38f else .20f)))
+          Box(Modifier.fillMaxSize()) { panels() }
+          reader()
+        }) { children, constraints ->
+          val loose = constraints.copy(minHeight = 0)
+          val header = children[0].measure(loose)
+          val dockSpace = if (constraints.maxHeight > constraints.maxWidth) loose.copy(maxHeight = constraints.maxHeight - header.height) else loose
+          val controls = children[1].measure(dockSpace)
+          dock.intValue = controls.height
+          val available = constraints.maxHeight - controls.height
+          val feed = children[2].measure(constraints)
+          val floating = children[3].measure(loose.copy(maxHeight = available))
+          val shade = children[4].measure(constraints)
+          val panel = children[5].measure(constraints)
+          val reading = children.getOrNull(6)?.measure(loose.copy(maxHeight = available))
+          layout(constraints.maxWidth, constraints.maxHeight) {
+            feed.place(0, 0)
+            floating.place(0, 0)
+            controls.place(0, available)
+            shade.place(0, 0)
+            panel.place(0, 0)
+            (reading ?: header).place(0, 0)
           }
         }
-        Box(Modifier.fillMaxSize()) { overlays(12.dp) }
-        Spacer(Modifier.fillMaxSize().graphicsLayer { alpha = detailsProgress() }
-          .background(colors.scrim.copy(alpha = if (colors.isDark) .38f else .20f)))
-        Box(Modifier.fillMaxSize()) { panels() }
-        reader()
-      }) { children, constraints ->
-        val loose = constraints.copy(minHeight = 0)
-        val header = children[0].measure(loose)
-        val dockSpace = if (constraints.maxHeight > constraints.maxWidth) loose.copy(maxHeight = constraints.maxHeight - header.height) else loose
-        val controls = children[1].measure(dockSpace)
-        val available = constraints.maxHeight - controls.height
-        val feed = children[2].measure(constraints)
-        val floating = children[3].measure(loose.copy(maxHeight = available))
-        val shade = children[4].measure(constraints)
-        val panel = children[5].measure(constraints)
-        val reading = children.getOrNull(6)?.measure(loose.copy(maxHeight = available))
-        layout(constraints.maxWidth, constraints.maxHeight) {
-          feed.place(0, 0)
-          floating.place(0, 0)
-          controls.place(0, available)
-          shade.place(0, 0)
-          panel.place(0, 0)
-          (reading ?: header).place(0, 0)
-        }
+        dialogs()
       }
-      dialogs()
-      PickerOverlay(picker)
     }
   }
 }

@@ -301,7 +301,7 @@ private fun SheetSurface(
       motion.initialVelocity = 0f
       offset.snapTo((offset.value + motion.drag).coerceIn(0f, 1f))
       motion.drag = 0f
-      offset.animateTo(target, FastMotion.spec(FastMotion.NAV), initialVelocity = velocity)
+      offset.animateTo(target, FastMotion.spec(FastMotion.NAV, exiting = !visible), initialVelocity = velocity)
     }
     if (!visible) {
       mounted = false
@@ -333,7 +333,7 @@ private fun SheetSurface(
           .clickable(interactionSource = null, indication = null, enabled = visible, onClick = onDismissRequest),
       )
       Column(
-        modifier.statusBarsPadding().widthIn(max = 640.dp).fillMaxWidth()
+        modifier.statusBarsPadding().imePadding().widthIn(max = 640.dp).fillMaxWidth()
           .onSizeChanged { motion.height = it.height }
           .graphicsLayer { translationY = (offset.value + motion.drag).coerceIn(0f, 1f) * size.height }
           .glassSurface(GlassStyle.Panel, radius, colors.sheet, sheet = true).clip(shape)
@@ -350,8 +350,8 @@ private fun SheetSurface(
               awaitPointerEventScope {
                 var dragged = false
                 while (true) {
+                  motion.pointerDown = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
                   val changes = awaitPointerEvent(PointerEventPass.Final).changes
-                  motion.pointerDown = changes.any { it.pressed }
                   if (!motion.pointerDown && !dragged && motion.drag > 0f) motion.settle()
                   if (!motion.pointerDown) dragged = false
                   else if (changes.any { it.isConsumed && it.position != it.previousPosition }) dragged = true
@@ -363,7 +363,7 @@ private fun SheetSurface(
           }
           .then(if (visible) Modifier.nestedScroll(motion) else Modifier)
           .scrollable(rememberScrollableState { 0f }, Orientation.Vertical, enabled = visible)
-          .imePadding().navigationBarsPadding(),
+          .navigationBarsPadding(),
       ) {
         Box(
           Modifier.fillMaxWidth().pointerInput(motion, visible) {

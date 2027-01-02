@@ -17,6 +17,10 @@ import androidx.compose.foundation.rememberScrollState
 import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,7 +68,7 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
       }
       if (controller.working) Txt("Please wait…", Fast.type.footnote, Fast.colors.foregroundMuted)
       if (form.email.isEmpty() || factor != null) {
-        key(form) { LoginField(factor, controller, enabled, scroll.viewportSize) }
+        key(form) { LoginField(factor, controller, enabled, scroll) }
       } else {
         if (active != null) controller.error?.let { InlineError(it) }
       }
@@ -86,7 +90,8 @@ internal fun ConnectSignInSheet(controller: ConnectController) {
 }
 
 @Composable
-private fun LoginField(factor: Factor?, controller: ConnectController, enabled: Boolean, viewport: Int) {
+@OptIn(FlowPreview::class)
+private fun LoginField(factor: Factor?, controller: ConnectController, enabled: Boolean, scroll: ScrollState) {
   val label = factor?.label ?: "Email address"
   val focus = remember { FocusRequester() }
   var value by if (factor == null) androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
@@ -130,7 +135,9 @@ private fun LoginField(factor: Factor?, controller: ConnectController, enabled: 
   val error = validation ?: controller.error
   if (controller.login != null && error != null) InlineError(error)
   val action = remember { BringIntoViewRequester() }
-  LaunchedEffect(viewport, error) { if (viewport > 0) action.bringIntoView() }
+  LaunchedEffect(scroll, error) {
+    snapshotFlow { scroll.viewportSize }.debounce(50).collect { if (it > 0) action.bringIntoView() }
+  }
   PillButton(if (factor == null) "Continue" else "Verify", ButtonTone.Primary, ::submit,
     Modifier.fillMaxWidth().bringIntoViewRequester(action), enabled)
 }

@@ -321,7 +321,7 @@ class Beta4AcceptanceTest {
     val tabs = listOf("Claude 1", "Claude 2", "Cursor", "Grok").filter { nodes(hasContentDescription(it, substring = true)).isNotEmpty() }
     compose.onNodeWithContentDescription("Favorites").performClick()
     val favorites = nodes(hasText("Hidden", substring = true)).size
-    compose.onNodeWithContentDescription("Search models").performTextInput("Hidden")
+    compose.onNodeWithContentDescription("Search models").performClick().performTextInput("Hidden")
     val search = nodes(hasText("Hidden ", substring = true) and hasClickAction()).size
     assertTrue(tabs.isEmpty() && favorites == 0 && search == 0, "Disabled tabs=$tabs, favorites=$favorites, search=$search")
   }

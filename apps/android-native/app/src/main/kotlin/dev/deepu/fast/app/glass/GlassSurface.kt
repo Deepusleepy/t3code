@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.toIntSize
 import androidx.compose.ui.unit.toOffset
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.LocalFastTheme
-import kotlin.math.abs
 
 private val tier2LightInnerShadow = Shadow(radius = 6.dp, color = Color(0x1429395E))
 
@@ -384,12 +383,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
         val (blurred, rawSample) = sample
         if (full.isReleased || blurred.isReleased) return@glassOperation false
         val delta = (band?.origin ?: source.origin) - origin
-        val unchangedDelta = lastDelta != Offset.Unspecified && if (transitionFrozen) {
-          abs(delta.x - lastDelta.x) <= 1f && abs(delta.y - lastDelta.y) <= 1f
-        } else {
-          delta == lastDelta
-        }
-        if (version != source.backdropVersion || !unchangedDelta) {
+        if (lastDelta == Offset.Unspecified || !transitionFrozen && (version != source.backdropVersion || delta != lastDelta)) {
           if (band == null && rawSample != null) {
             with(region) { captureBaked(rawSample, blurred, drawScope, backdrop, delta, background) }
           }

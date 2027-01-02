@@ -67,6 +67,8 @@ class HostToolsTest {
     val rig = paired()
     val env = rig.ref(1).environmentId
     val range = UsageRange("2026-10-03", "2026-12-31", "UTC")
+    val probe = "server.refreshProviders"
+    rig.host.onCall(probe) { Reply.Success(Json.parseToJsonElement("""{"providers":[]}""")) }
     val monitor = rig.core.usageMonitor(range)
     assertSame(monitor, rig.core.usageMonitor(range))
     val history = "server.getUsageSummary"
@@ -78,6 +80,10 @@ class HostToolsTest {
     rig.pass()
     val loading = monitor.hosts.value.single()
     assertFalse(loading.refreshing)
+    assertEquals(Json.parseToJsonElement("""{"limitsOnly":true,"fresh":false}"""), rig.host.requestsFor(probe).single().payload)
+    monitor.refresh()
+    rig.pass()
+    assertEquals(Json.parseToJsonElement("""{"limitsOnly":true,"fresh":true}"""), rig.host.requestsFor(probe).last().payload)
     assertTrue(loading.snapshot!!.accounts.isNotEmpty())
     assertTrue(rig.host.requestsFor(history).isEmpty())
     monitor.setHistoryVisible(true)

@@ -49,11 +49,11 @@ internal val ProviderLimits.probeFailed get() = unavailable == "probeFailed"
 internal fun Timestamp.localTime(): String =
   DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMs))
 
-internal fun HostUsage.notice(label: String): String? {
+internal fun HostUsage.notice(label: String, connecting: Boolean = false): String? {
   val message = when (status) {
     UsageStatus.Online -> return null
     UsageStatus.AccessDenied -> return "$label · Usage access restricted. Check permissions on this computer."
-    UsageStatus.Disconnected -> "Offline"
+    UsageStatus.Disconnected -> if (connecting) "Connecting…" else "Offline"
     UsageStatus.Stale -> when {
       refreshing -> return null
       snapshot != null -> "Usage may be out of date"

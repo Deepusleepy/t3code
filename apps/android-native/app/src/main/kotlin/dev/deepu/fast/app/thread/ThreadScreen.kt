@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.thread
 
+import dev.deepu.fast.app.ui.LocalConnectingHosts
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -343,7 +344,9 @@ fun ThreadScreen(
         top = {
           val header = model.header
           val request = model.requests.firstOrNull { it.answerable }
-          val subtitle = statusWords(model.status, model.rows.isNotEmpty()) ?: when {
+          val status = if (model.status == ThreadStatus.Offline && route.ref.environmentId in LocalConnectingHosts.current)
+            ThreadStatus.Retrying else model.status
+          val subtitle = statusWords(status, model.rows.isNotEmpty()) ?: when {
             header.workspace == ThreadWorkspace.WorktreeMissing -> Words.place(header.forDisplay(), null)
             request is ApprovalCard -> "Approval needed"
             request is QuestionCard && request.prompts.any { it.requirement == dev.deepu.fast.core.present.Requirement.Required } -> "Question"

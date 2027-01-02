@@ -49,43 +49,57 @@ internal fun AdminList(
   var selected by remember { mutableStateOf<Owner?>(null) }
   val filter = selected?.takeIf { owner -> rows.any { it.host.owner == owner } }
   val visible = rows.filter { filter == null || it.host.owner == filter }
+  val connecting = LocalConnectingHosts.current
+  AdminCollection(title, onBack, store::refresh, modifier, rows.any { !it.busy && it.setup == null }) {
+    if (rows.isEmpty()) item("empty", contentType = "empty") {
+      EmptyState("No computers paired", "Pair a computer to manage its settings.", Modifier.fillMaxWidth())
+    }
+    if (rows.size > 1) item("filters", contentType = "filters") {
+      AdminChoices(listOf("All computers") + rows.map { it.host.label },
+        rows.indexOfFirst { it.host.owner == filter } + 1) { selected = rows.getOrNull(it - 1)?.host?.owner }
+    }
+    for (row in visible) {
+      val notice = when (row.problem) {
+        AdminProblem.Offline -> if (row.host.owner.env in connecting) "Connecting…" else "Offline. Reconnect to manage this computer."
+        AdminProblem.Denied -> "Access denied. Check your permissions."
+        AdminProblem.Invalid -> "Couldn’t read the computer’s reply. Refresh to try again."
+        AdminProblem.Failed -> "Request failed. Refresh to check the current settings."
+        AdminProblem.Unconfirmed -> "The change wasn’t confirmed. Refresh before trying again."
+        null -> when {
+          row.busy -> "Working…"
+          !row.host.canManage -> "View only. Provider management permission required."
+          row.discoveryFailed -> "Couldn’t list servers from agents."
+          else -> null
+        }
+      }
+      if (notice != null) item("notice:" + row.host.owner.env.value, contentType = "notice") {
+        Txt(row.host.label + " · " + notice, Fast.type.footnote, Fast.colors.foreground)
+      }
+    }
+    content(visible)
+  }
+}
+
+@Composable
+internal fun AdminCollection(
+  title: String,
+  onBack: (() -> Unit)?,
+  refresh: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: LazyListScope.() -> Unit,
+) {
   val gutter = Fast.space.gutter
   Column(modifier.fillMaxSize().background(settingsCanvas)) {
-    SettingsHeader(title, null, onBack) {
-      GlassAction(Glyphs.Refresh, "Refresh", store::refresh, enabled = rows.any { !it.busy && it.setup == null })
+    val top = SettingsHeader(title, null, onBack, overlay = true) {
+      GlassAction(Glyphs.Refresh, "Refresh", refresh, enabled)
     }
     LazyColumn(
       Modifier.fillMaxSize().imePadding().navigationBarsPadding(),
-      contentPadding = PaddingValues(gutter),
+      contentPadding = PaddingValues(gutter, top + 12.dp, gutter, gutter),
       verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-      if (rows.isEmpty()) item("empty", contentType = "empty") {
-        EmptyState("No computers paired", "Pair a computer to manage its settings.", Modifier.fillMaxWidth())
-      }
-      if (rows.size > 1) item("filters", contentType = "filters") {
-        AdminChoices(listOf("All computers") + rows.map { it.host.label },
-          rows.indexOfFirst { it.host.owner == filter } + 1) { selected = rows.getOrNull(it - 1)?.host?.owner }
-      }
-      for (row in visible) {
-        val notice = when (row.problem) {
-          AdminProblem.Offline -> "Offline. Reconnect to manage this computer."
-          AdminProblem.Denied -> "Access denied. Check your permissions."
-          AdminProblem.Invalid -> "Couldn’t read the computer’s reply. Refresh to try again."
-          AdminProblem.Failed -> "Request failed. Refresh to check the current settings."
-          AdminProblem.Unconfirmed -> "The change wasn’t confirmed. Refresh before trying again."
-          null -> when {
-            row.busy -> "Working…"
-            !row.host.canManage -> "View only. Provider management permission required."
-            row.discoveryFailed -> "Couldn’t list servers from agents."
-            else -> null
-          }
-        }
-        if (notice != null) item("notice:" + row.host.owner.env.value, contentType = "notice") {
-          Txt(row.host.label + " · " + notice, Fast.type.footnote, Fast.colors.foreground)
-        }
-      }
-      content(visible)
-    }
+      content = content,
+    )
   }
 }
 
@@ -95,7 +109,7 @@ internal fun AdminChoices(labels: List<String>, selected: Int, choose: (Int) -> 
     labels.forEachIndexed { index, label ->
       val active = selected == index
       Box(
-        Modifier.heightIn(min = 48.dp).clip(Fast.radius.buttonShape)
+        Modifier.heightIn(min = 44.dp).clip(Fast.radius.buttonShape)
           .background(if (active) Fast.colors.foreground else Fast.colors.groupedCard)
           .selectable(active, interactionSource = null, indication = FastPressFeedback.Row, role = Role.RadioButton) { choose(index) }.padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,

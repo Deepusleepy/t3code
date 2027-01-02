@@ -110,7 +110,8 @@ import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.settings.HostScreen
 import dev.deepu.fast.app.settings.LicensesScreen
-import dev.deepu.fast.app.settings.Setting
+import dev.deepu.fast.app.settings.LinkedComputers
+import dev.deepu.fast.core.peers.peerLinksStore
 import dev.deepu.fast.app.settings.SettingsScreen
 import dev.deepu.fast.app.terminal.TerminalDestination
 import dev.deepu.fast.app.theme.Fast
@@ -121,6 +122,8 @@ import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.ScreenStack
+import dev.deepu.fast.app.ui.LocalConnectingHosts
+import dev.deepu.fast.app.ui.connectingHosts
 import dev.deepu.fast.app.ui.PageBackdrop
 import dev.deepu.fast.app.usage.UsageTab
 import dev.deepu.fast.core.runtime.connectSelections
@@ -431,6 +434,10 @@ private fun RootContent(
     }
   }
   var editingTabs by rememberSaveable(stack.top.id) { mutableStateOf(false) }
+  fun dismissTabEditor() {
+    editingTabs = false
+    if ((stack.top as? Route.Settings)?.page == Route.SettingsPage.CustomizeTabs) pop()
+  }
   val dark = Fast.colors.isDark
   fun showTab(tab: RootTab) {
     while (stack.routes.size > 1) pop()
@@ -463,7 +470,7 @@ private fun RootContent(
       val pairingUrl = request.pairingUrl
       val target = request.link
       controls.palette.value = false
-      editingTabs = false
+      dismissTabEditor()
       unavailable = null
       if (pairingUrl == null) {
         latestDestination = request.seq
@@ -552,7 +559,7 @@ private fun RootContent(
         return@LaunchedEffect
       }
       controls.palette.value = false
-      editingTabs = false
+      dismissTabEditor()
       unavailable = null
       destination.consume()
       pendingSend = null
@@ -605,7 +612,7 @@ private fun RootContent(
   var hasFocus by remember { mutableStateOf(false) }
   val input = LocalInputModeManager.current
   LaunchedEffect(stack.top.id) {
-    if (!terminalActive && !hasFocus && !sheetOpen() && !paletteOpen && !editingTabs) focus.requestFocus()
+    if (input.inputMode == InputMode.Keyboard && !terminalActive && !hasFocus && !sheetOpen() && !paletteOpen && !editingTabs) focus.requestFocus()
   }
   LaunchedEffect(stack.top.id, sheetOpen, paletteOpen, editingTabs, input) {
     if (!terminalActive && !paletteOpen && !editingTabs) {
@@ -640,7 +647,13 @@ private fun RootContent(
     true
   }
   @Composable
-  fun SettingsPage(page: Route.SettingsPage, tabPage: MutableState<Setting?>? = null, back: () -> Unit) {
+  fun SettingsPage(page: Route.SettingsPage, isTab: Boolean = false, back: () -> Unit) {
+    if (page == Route.SettingsPage.CustomizeTabs) {
+      dev.deepu.fast.app.settings.SettingsPage("Customize tabs", null, back) {
+        item("editor") { TabCustomization(tabs) }
+      }
+      return
+    }
     SettingsScreen(
       core,
       onBack = back,
@@ -648,9 +661,10 @@ private fun RootContent(
       onPair = { openPairing("") },
       onLabs = { stack.push { Route.Labs(it) } },
       initialPage = page,
-      tabPage = tabPage,
-      onCustomize = { editingTabs = true },
+      isTab = isTab,
+      onCustomize = { stack.push { Route.Settings(it, Route.SettingsPage.CustomizeTabs) } },
       onAdmin = ::admin,
+      onPage = { destination -> stack.push { Route.Settings(it, destination) } },
       onTab = ::showTab,
       tabs = tabs,
       notificationPrefs = app?.notifications?.collectAsStateWithLifecycle()?.value,
@@ -660,7 +674,9 @@ private fun RootContent(
       onLicenses = { stack.push { id -> Route.Licenses(id) } },
     )
   }
-  CompositionLocalProvider(LocalDestination provides destination.takeUnless { pendingReview }, LocalPullsModel provides rememberRootPulls(core)) {
+  CompositionLocalProvider(LocalDestination provides destination.takeUnless { pendingReview },
+    LocalConnectingHosts provides connectingHosts(core.environments.collectAsStateWithLifecycle().value),
+    LocalPullsModel provides rememberRootPulls(core)) {
     Box(shortcuts.fillMaxSize().onFocusChanged { hasFocus = it.hasFocus }.focusRequester(focus).focusable()) {
       unavailable?.let { message ->
         SheetScaffold("Link unavailable", { unavailable = null }) {
@@ -711,7 +727,7 @@ private fun RootContent(
                   onSettings = { showTab(RootTab.Settings) },
                   prefs = homePrefs,
                   queue = queue,
-                  settings = { SettingsPage(Route.SettingsPage.Index, it) { showTab(RootTab.Chats) } },
+                  settings = { SettingsPage(Route.SettingsPage.Index, isTab = true) { showTab(RootTab.Chats) } },
                   onManageComputers = { stack.push { Route.Settings(it, Route.SettingsPage.Computers) } },
                 )
                 PerfMarks.end()
@@ -769,14 +785,17 @@ private fun RootContent(
                     LabsScreen(machines.map { LabsHost(it, emptyMap()) }, pop)
                   }
                   is Route.Settings -> SettingsPage(route.page, back = pop)
-                  is Route.Host ->
-                    HostScreen(
+                  is Route.Host -> if (route.peers) {
+                    val linksScope = rememberCoroutineScope()
+                    LinkedComputers(remember(core, route.environment) { core.peerLinksStore(linksScope, route.environment) }, pop)
+                  } else HostScreen(
                       core,
                       route.environment,
                       onBack = pop,
                       onPair = { address -> openPairing(address) },
                       onForgotten = { if (stack.top == route) pop() },
                       promptSource = prompts(route.environment),
+                      onPeers = { stack.push { Route.Host(it, route.environment, peers = true) } },
                     )
                   is Route.Licenses -> LicensesScreen(onBack = pop)
                   is Route.Changes -> key(olderThreadConfirmed(core, route.workspace)) {
