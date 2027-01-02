@@ -60,34 +60,48 @@ class EngineResumeTest {
   private fun EngineRig.pongs(): Int = host.sent.count { it.tag == "Pong" }
 
   @Test
-  fun comingBackWithinTheGraceKeepsTheSocketDetachesInBackgroundAndResumesBySequence() = runTest {
+  fun comingBackWithinTheGraceKeepsForegroundHotWithZeroPingsAndDetachesAtGraceOver() = runTest {
     val (rig, thread, lease) = opened()
+    val pongsBeforeBg = rig.pongs()
     rig.background()
     rig.pass(3_000)
-    assertEquals(0, thread.openStreams)
-    val sentBefore = rig.host.sent.size
+    assertEquals(1, thread.openStreams)
     thread.happen(lifecycle.event(61))
     rig.pass(3_000)
-    assertEquals(sentBefore, rig.host.sent.size, "zero frames pushed while backgrounded")
-    assertEquals(60, lease.view.value.live().cursor.value)
+    assertEquals(61, lease.view.value.live().cursor.value)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(pongsBeforeBg, rig.pongs(), "zero background pings during hot grace")
     val pongs = rig.pongs()
     val before = allocated()
     val cameBackAtMs = testScheduler.currentTime
     rig.foreground()
-    while ((rig.pongs() == pongs || lease.view.value.freshness != Freshness.Current) && testScheduler.currentTime - cameBackAtMs < RESUME_BUDGET_MS) rig.pass(1)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertSameThread(thread.expected(), lease.view.value.live())
+    while (rig.pongs() == pongs && testScheduler.currentTime - cameBackAtMs < RESUME_BUDGET_MS) rig.pass(1)
     val spent = allocated() - before
-    println("background resume: socket trusted and resumed ${testScheduler.currentTime - cameBackAtMs} virtual ms after coming to the front, ${spent}B allocated, 0 new connections")
+    println("background resume: hot foreground stayed current at 0ms, socket probed ${testScheduler.currentTime - cameBackAtMs} virtual ms after coming to the front, ${spent}B allocated, 0 new connections")
     assertEquals(pongs + 1, rig.pongs(), "the kept socket was not probed within $RESUME_BUDGET_MS ms")
     assertEquals(LinkState.Online, rig.engine.link.value)
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertEquals(1, rig.host.connections.size)
-    assertEquals(listOf<Long?>(null, 60), thread.asks)
-    assertEquals(listOf<Long?>(null, 40), rig.shell.asks)
+    assertEquals(listOf<Long?>(null), thread.asks)
+    assertEquals(listOf<Long?>(null), rig.shell.asks)
     assertSameThread(thread.expected(), lease.view.value.live())
     assertTrue(spent <= RESUME_BUDGET_BYTES, "coming back allocated $spent B, budget is $RESUME_BUDGET_BYTES B")
     thread.happen(lifecycle.event(62))
     rig.pass(100)
     assertSameThread(thread.expected(), lease.view.value.live())
+
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 100)
+    assertEquals(0, thread.openStreams)
+    assertFalse(rig.host.connections[0].open)
+    val sentAfterGrace = rig.host.sent.size
+    val pongsAfterGrace = rig.pongs()
+    rig.pass(600_000)
+    assertEquals(sentAfterGrace, rig.host.sent.size)
+    assertEquals(pongsAfterGrace, rig.pongs())
+    assertEquals(1, rig.host.connections.size)
     assertTrue(rig.faults.isEmpty())
     rig.assertQuiet()
   }
@@ -110,8 +124,27 @@ class EngineResumeTest {
     assertFalse(rig.host.connections[0].open)
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertEquals(LinkState.Online, rig.engine.link.value)
-    assertEquals(listOf<Long?>(null, 60, 60), thread.asks)
-    assertEquals(listOf<Long?>(null, 40, 40), rig.shell.asks)
+    assertEquals(listOf<Long?>(null, 60), thread.asks)
+    assertEquals(listOf<Long?>(null, 40), rig.shell.asks)
+    assertSameThread(thread.expected(), lease.view.value.live())
+    assertTrue(rig.faults.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSocketSilentPastHeartbeatDeadlineDialsReplacementImmediatelyOnForegroundResume() = runTest {
+    val (rig, thread, lease) = opened()
+    rig.screenOn = true
+    rig.background()
+    rig.pass(rig.bounds.backgroundGraceMs + 1_000)
+    rig.host.faults.drop { it.connection == 0 }
+    thread.happen(lifecycle.event(61))
+    rig.pass(rig.bounds.heartbeatDeadMs + 1_000)
+    rig.foreground()
+    rig.pass(10)
+    assertEquals(2, rig.host.connections.size)
+    assertFalse(rig.host.connections[0].open)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
     assertSameThread(thread.expected(), lease.view.value.live())
     assertTrue(rig.faults.isEmpty())
     rig.assertQuiet()
@@ -123,10 +156,16 @@ class EngineResumeTest {
     rig.screenOn = true
     val awayMs = rig.bounds.backgroundGraceMs + rig.bounds.idleSocketMs
     rig.background()
-    rig.pass(rig.bounds.backgroundGraceMs)
+    rig.pass(rig.bounds.backgroundGraceMs + 100)
     val received = rig.host.received
     thread.happen(lifecycle.event(61))
-    rig.pass(rig.bounds.idleSocketMs - 1_000)
+    var remaining = rig.bounds.idleSocketMs - 1_100
+    while (remaining > 0) {
+      val step = minOf(remaining, 20_000L)
+      rig.pass(step)
+      rig.host.connections[0].heartbeat()
+      remaining -= step
+    }
     assertEquals(received, rig.host.received, "the app sent something while it was away")
     rig.foreground()
     rig.pass(10)
@@ -215,16 +254,18 @@ class EngineResumeTest {
     rig.background()
     rig.pass(100)
     assertEquals(0, left.openStreams)
-    assertEquals(0, seen.openStreams)
+    assertEquals(1, seen.openStreams)
     assertEquals(Freshness.Stale(StaleReason.Paused), other.view.value.freshness)
-    assertEquals(Freshness.Stale(StaleReason.Paused), lease.view.value.freshness)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    val sentBefore = rig.host.sent.size
     left.happen(lifecycle.event(61).let { json(it.toString().replace("\"t1\"", "\"t2\"")) })
     rig.pass(5_000)
+    assertEquals(sentBefore, rig.host.sent.size)
     assertEquals(60, assertIs<dev.deepu.fast.core.domain.ThreadState>(other.view.value.state).cursor.value)
     rig.foreground()
     rig.pass(100)
     assertEquals(listOf<Long?>(null, 60), left.asks)
-    assertEquals(listOf<Long?>(null, 60), seen.asks)
+    assertEquals(listOf<Long?>(null), seen.asks)
     assertEquals(1, rig.host.connections.size)
     assertEquals(Freshness.Current, other.view.value.freshness)
     assertSameThread(left.expected(), assertIs(other.view.value.state))

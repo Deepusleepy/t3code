@@ -61,7 +61,8 @@ private const val LINK_LIFETIME_MS = 24 * 60 * 60 * 1000L
 @OptIn(ExperimentalTime::class)
 private fun now() = Clock.System.now().toEpochMilliseconds()
 
-private suspend fun AccessHost.sharingEnabled() = AccessWire.sharingEnabled(rpc.call("server.getConfig", "{}"))
+private suspend fun AccessHost.sharingEnabled() =
+  cachedSharingEnabled?.invoke() ?: AccessWire.sharingEnabled(rpc.call("server.getConfig", "{}"))
 
 private suspend fun AccessHost.activeShare(threadId: ThreadId): SharedConversation? {
   val payload = """{"threadId":${JsonWriter.quote(threadId.value)},"fields":[]}"""

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
@@ -82,6 +83,10 @@ internal fun ConnectDestination(core: T3Core, pop: () -> Unit) {
 internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
   val firstComputer = remember(controller) { !controller.hasRoutes }
   val connected = controller.machines?.any { it.dial is CloudDial.Connected } == true
+  DisposableEffect(controller) {
+    controller.setUiActive(true)
+    onDispose { controller.setUiActive(false) }
+  }
   LaunchedEffect(controller) { controller.restore() }
   LaunchedEffect(controller, controller.requests) {
     val expiry = controller.requests?.filter { it.status == "approved" }?.minOfOrNull { it.expiresAtMs }

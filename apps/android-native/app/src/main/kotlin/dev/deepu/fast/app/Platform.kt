@@ -114,7 +114,7 @@ fun realCore(app: Application): T3Core {
         appBuild = installedBuild(app),
         blobs = FileBlobs(transport::okHttp, imageDir(app), File(app.applicationInfo.dataDir, "cache/images")),
         screenOn = { app.getSystemService(PowerManager::class.java)?.isInteractive == true },
-        cacheBudget = CacheBudget(coalesceMs = 200L),
+        cacheBudget = CacheBudget(coalesceMs = 1_500L),
       )
     )
   return AndroidCore(core, transport)

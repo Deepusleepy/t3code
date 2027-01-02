@@ -83,7 +83,8 @@ class FileBlobs(
     withContext(io) {
       val file = File(cache, name)
       if (!file.isFile || file.length() == 0L) return@withContext null
-      file.setLastModified(System.currentTimeMillis())
+      val now = System.currentTimeMillis()
+      if (now - file.lastModified() >= TOUCH_INTERVAL_MS) file.setLastModified(now)
       file.path
     }
 
@@ -162,5 +163,6 @@ class FileBlobs(
   private companion object {
     const val BUFFER = 64 * 1024
     const val PART = ".part"
+    const val TOUCH_INTERVAL_MS = 6L * 3_600_000L
   }
 }

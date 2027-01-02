@@ -32,9 +32,13 @@ data class EngineBounds(
   /** How long a thread stays resident and subscribed after its last lease ended. */
   val retainedMs: Long = 180_000,
   /** How long the socket outlives the app going to the background. */
-  val backgroundGraceMs: Long = 10_000,
+  val backgroundGraceMs: Long = 20_000,
+  val activeBackgroundGraceMs: Long = backgroundGraceMs * 3,
+  val lockedRunningGraceMs: Long = (backgroundGraceMs * 3) / 2,
   /** How long after that an idle socket stays when keeping it is cheap: on an unmetered network, with the screen on. */
   val idleSocketMs: Long = 80_000,
+  val resumeSpareAfterMs: Long = 200,
+  val heartbeatDeadMs: Long = 25_000,
   /** An unanswered check takes back the word "current" after three times the time the host usually takes, within these two. */
   val probeMs: Long = 1_500,
   val probeMostMs: Long = 8_000,
@@ -69,7 +73,8 @@ data class EngineBounds(
   /** An open markdown block longer than this is patched on the owner's pool, not the socket reader. */
   val inlineOpenBlockChars: Int = 4_096,
   /** The quiet stretch after the last keystroke before a draft is written. */
-  val draftSaveMs: Long = 400,
+  val draftSaveMs: Long = 1_500,
+  val draftMaxWaitMs: Long = 10_000,
 ) {
   internal var jitter: (Long) -> Long = { interval ->
     val spread = interval / 5

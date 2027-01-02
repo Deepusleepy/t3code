@@ -53,6 +53,7 @@ data class HostFacts(
   val backgroundCompactionEnabled: Boolean? = null,
   val promptSuggestionsEnabled: Boolean? = null,
   val workspaceDefaults: WorkspaceDefaults? = null,
+  val guestSharingEnabled: Boolean? = null,
 )
 
 /**
@@ -116,6 +117,7 @@ data class HostAbilities(
   val shellOlderSettled: Boolean = false,
   val sideChats: Boolean = false,
   val voiceTranscription: Boolean = false,
+  val fileAttachmentMaxUploadBytes: Long? = null,
 )
 
 internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Project>?, live: Boolean, session: SessionIdentity? = null, demand: UsageConfig? = null): HostFacts {
@@ -171,6 +173,7 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
         shellOlderSettled = capabilities.shellOlderSettled == true,
         sideChats = capabilities.sideChats == true,
         voiceTranscription = capabilities.voiceTranscription == true,
+        fileAttachmentMaxUploadBytes = capabilities.fileAttachmentsMaxUploadBytes,
       ),
     homeDirectory = homeDirectory,
     scratchRoot = scratchWorkspaceRoot,
@@ -185,6 +188,7 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
     promptSuggestionsEnabled = settings.promptSuggestionsEnabled,
     workspaceDefaults = settings.workspaceDefaults(),
     favorites = settings.favorites?.let(::readFavorites),
+    guestSharingEnabled = settings.guestSharingEnabled?.let { it && managedPolicy?.limits?.connect != false },
   )
 }
 

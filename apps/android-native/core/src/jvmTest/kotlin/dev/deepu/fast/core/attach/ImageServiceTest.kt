@@ -491,4 +491,36 @@ class ImageServiceTest {
     testScheduler.advanceTimeBy(5_000)
     assertEquals(HeldImages(listOf(image), 0), screen.images.value)
   }
+
+  @Test
+  fun liveHostFactsSkipServerGetConfigDuringUpload() = runTest {
+    val driver = CountingDriver()
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver)
+    storage.pair("e1")
+    val host = Host()
+    val disk = Disk()
+    var ids = 0
+    val images = ImageService(
+      { storage.user },
+      disk,
+      { HostPort(kotlinx.coroutines.flow.MutableStateFlow(host), kotlinx.coroutines.flow.MutableStateFlow(LinkState.Online), {}) },
+      { "http://h" },
+      backgroundScope,
+      { testScheduler.currentTime },
+      { "${++ids}" },
+      {},
+      attachmentLimitsOf = { AttachmentLimits(true, AttachmentLimits.MAX_FILE_BYTES) },
+    )
+    disk.files += "own/1-shot.webp"
+    disk.files += "own/1-shot.webp.thumb"
+    images.take(listOf(ImageSource { PreparedImage("own/1-shot.webp", "own/1-shot.webp.thumb", "shot.webp", "image/webp", 12, 4, 4) })) { composer }
+    runCurrent()
+    val hold = images.open(composer)
+    runCurrent()
+    val id = hold.images.value.images.single().id
+    hold.close()
+    assertIs<UploadOutcome.Uploaded>(images.upload(env, listOf(id)))
+    assertTrue("server.getConfig" !in host.tags)
+    assertEquals(1, host.tags.count { it == "attachments.createUploadUrl" })
+  }
 }

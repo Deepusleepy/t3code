@@ -27,6 +27,7 @@ import dev.deepu.fast.core.engine.OptInSet
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobCodec
+import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.BlobReader
 
 /**
@@ -65,14 +66,36 @@ object ModelBlobs {
       override fun encode(value: ShellState): Blob {
         val out = Out(SHELL_BYTES_PER_THREAD * (value.threads.size + 1), SHELL_FORMAT)
         ShellBlob.write(out, value)
-        return out.finish()
+        val raw = out.finish()
+        val bytes = raw.shared()
+        if (bytes.size !in ThreadBlob.COMPRESS_MIN_BYTES..MAX_COMPRESSED_BYTES) return raw
+        val compressed = deflateBlobWithHeader(bytes, ThreadBlob.COMPRESSED_MAGIC, SHELL_FORMAT) ?: return raw
+        return Blob.adopt(compressed)
       }
 
       override fun decode(blob: Blob): ShellState {
-        val input = In(BlobReader(blob, SHELL_FORMAT, FORMAT))
+        val unpacked = unpackShell(blob)
+        val input = In(BlobReader(unpacked, SHELL_FORMAT, FORMAT))
         return ShellBlob.read(input).also { input.r.end() }
       }
     }
+
+  private fun unpackShell(blob: Blob): Blob {
+    val bytes = blob.shared()
+    if (bytes.isEmpty() || (bytes[0].toInt() and 0xFF) != ThreadBlob.COMPRESSED_MAGIC) return blob
+    if (bytes.size < COMPRESSED_HEADER_BYTES) throw BlobFormatException("truncated compressed blob header")
+    val foundFormat = bytes[1].toInt() and 0xFF
+    if (foundFormat != SHELL_FORMAT && foundFormat != FORMAT) throw BlobFormatException("compressed shell blob format $foundFormat")
+    val expectedSize =
+      ((bytes[2].toInt() and 0xFF) shl 24) or
+        ((bytes[3].toInt() and 0xFF) shl 16) or
+        ((bytes[4].toInt() and 0xFF) shl 8) or
+        (bytes[5].toInt() and 0xFF)
+    if (expectedSize <= 0 || expectedSize > MAX_COMPRESSED_BYTES) throw BlobFormatException("invalid decompressed size $expectedSize")
+    val bodyLength = bytes.size - COMPRESSED_HEADER_BYTES
+    if (bodyLength <= 0) throw BlobFormatException("empty compressed blob")
+    return Blob.adopt(inflateBlob(bytes, COMPRESSED_HEADER_BYTES, bodyLength, expectedSize))
+  }
 
   val basis: BlobCodec<CacheBasis> =
     object : BlobCodec<CacheBasis> {
@@ -111,6 +134,8 @@ object ModelBlobs {
 
   private const val SHELL_BYTES_PER_THREAD = 352
   private const val SHOWN_BYTES = 512
+  private const val COMPRESSED_HEADER_BYTES = 6
+  private const val MAX_COMPRESSED_BYTES = 64 * 1024 * 1024
 }
 
 internal object ShellBlob {

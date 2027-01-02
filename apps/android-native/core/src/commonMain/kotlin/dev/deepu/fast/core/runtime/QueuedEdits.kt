@@ -13,6 +13,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalAtomicApi::class)
@@ -22,6 +23,7 @@ internal class QueuedEdits(
   scope: CoroutineScope,
   private val saveDelayMs: Long,
   private val onError: (Throwable) -> Unit,
+  private val maxWaitMs: Long = DEFAULT_MAX_WAIT_MS,
 ) {
   private val held = AtomicReference<Map<ThreadRef, MutableStateFlow<QueuedEdit?>>>(atOpen.mapValues { MutableStateFlow(it.value) })
   private sealed interface Pending
@@ -35,8 +37,36 @@ internal class QueuedEdits(
       val due = linkedSetOf<ThreadRef>()
       val recoveries = mutableListOf<Change>()
       for (first in changed) {
-        if (first is Change) withTimeoutOrNull(saveDelayMs) { flushes.receive() }
-        var next = first
+        var next: Pending? = first
+        if (first is Change) {
+          due.add(first.ref)
+          if (first.stored != null) recoveries.add(first)
+          var drain: Drain? = null
+          if (flushes.tryReceive().isFailure) {
+            withTimeoutOrNull(maxWaitMs.coerceAtLeast(saveDelayMs)) {
+              while (true) {
+                val arrived = withTimeoutOrNull(saveDelayMs) {
+                  select<Pending?> {
+                    flushes.onReceive { null }
+                    changed.onReceive { it }
+                  }
+                }
+                when (arrived) {
+                  null -> break
+                  is Change -> {
+                    due.add(arrived.ref)
+                    if (arrived.stored != null) recoveries.add(arrived)
+                  }
+                  is Drain -> {
+                    drain = arrived
+                    break
+                  }
+                }
+              }
+            }
+          }
+          next = drain ?: changed.tryReceive().getOrNull()
+        }
         while (next is Change) {
           due.add(next.ref)
           if (next.stored != null) recoveries.add(next)
@@ -127,5 +157,9 @@ internal class QueuedEdits(
       val slot = MutableStateFlow<QueuedEdit?>(null)
       if (held.compareAndSet(current, current + (ref to slot))) return slot
     }
+  }
+
+  private companion object {
+    const val DEFAULT_MAX_WAIT_MS = 10_000L
   }
 }

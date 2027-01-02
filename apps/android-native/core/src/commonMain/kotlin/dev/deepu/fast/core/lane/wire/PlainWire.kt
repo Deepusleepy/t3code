@@ -1993,6 +1993,7 @@ internal data class HostCapabilities(
   val commandOutputStreaming: Boolean? = null,
   val sideChats: Boolean? = null,
   val voiceTranscription: Boolean? = null,
+  val fileAttachmentsMaxUploadBytes: Long? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -2005,6 +2006,7 @@ internal data class HostCapabilities(
     if (commandOutputStreaming != null) { out.key("commandOutputStreaming"); out.append(commandOutputStreaming) }
     if (sideChats != null) { out.key("sideChats"); out.append(sideChats) }
     if (voiceTranscription != null) { out.key("voiceTranscription"); out.append(voiceTranscription) }
+    if (fileAttachmentsMaxUploadBytes != null) { out.key("fileAttachments"); out.append("{\"maxUploadBytes\":"); out.append(fileAttachmentsMaxUploadBytes); out.append('}') }
     out.append('}')
   }
 
@@ -2019,6 +2021,7 @@ internal data class HostCapabilities(
       var commandOutputStreaming: Boolean? = null
       var sideChats: Boolean? = null
       var voiceTranscription: Boolean? = null
+      var fileAttachmentsMaxUploadBytes: Long? = null
       r.readMembers(keys) { key ->
         when (key) {
           0 -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
@@ -2030,6 +2033,15 @@ internal data class HostCapabilities(
           6 -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
           7 -> sideChats = if (r.readNull()) null else r.readBoolean()
           8 -> voiceTranscription = if (r.readNull()) null else r.readBoolean()
+          9 -> if (r.readNull()) {
+            fileAttachmentsMaxUploadBytes = null
+          } else if (r.isObject()) {
+            r.readMembers(fileAttachmentKeys) { inner ->
+              if (inner == 0) fileAttachmentsMaxUploadBytes = if (r.readNull()) null else r.readLong() else r.skipValue()
+            }
+          } else {
+            r.skipValue()
+          }
           else -> r.skipValue()
         }
       }
@@ -2043,10 +2055,12 @@ internal data class HostCapabilities(
         commandOutputStreaming = commandOutputStreaming,
         sideChats = sideChats,
         voiceTranscription = voiceTranscription,
+        fileAttachmentsMaxUploadBytes = fileAttachmentsMaxUploadBytes,
       )
     }
 
-    private val keys = KeyTable.of("accessTokenRenewal", "attachmentUploads", "shellOlderSettled", "threadSettlement", "threadSnooze", "threadForceStop", "commandOutputStreaming", "sideChats", "voiceTranscription")
+    private val keys = KeyTable.of("accessTokenRenewal", "attachmentUploads", "shellOlderSettled", "threadSettlement", "threadSnooze", "threadForceStop", "commandOutputStreaming", "sideChats", "voiceTranscription", "fileAttachments")
+    private val fileAttachmentKeys = KeyTable.of("maxUploadBytes")
   }
 }
 internal data class HostEnvironment(
@@ -2315,6 +2329,7 @@ internal data class HostSettings(
   val sidebarAutoSettleKeepPullRequests: Boolean? = null,
   val sidebarAutoSettleAfterDays: String? = null,
   val fallbackModelSelection: ModelPick? = null,
+  val guestSharingEnabled: Boolean? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -2333,6 +2348,7 @@ internal data class HostSettings(
     if (sidebarAutoSettleKeepPullRequests != null) { out.key("sidebarAutoSettleKeepPullRequests"); out.append(sidebarAutoSettleKeepPullRequests) }
     if (sidebarAutoSettleAfterDays != null) { out.key("sidebarAutoSettleAfterDays"); out.append(sidebarAutoSettleAfterDays) }
     if (fallbackModelSelection != null) { out.key("fallbackModelSelection"); fallbackModelSelection.write(out) }
+    if (guestSharingEnabled != null) { out.key("guestSharingEnabled"); out.append(guestSharingEnabled) }
     out.append('}')
   }
 
@@ -2353,6 +2369,7 @@ internal data class HostSettings(
       var sidebarAutoSettleKeepPullRequests: Boolean? = null
       var sidebarAutoSettleAfterDays: String? = null
       var fallbackModelSelection: ModelPick? = null
+      var guestSharingEnabled: Boolean? = null
       r.readMembers(keys) { key ->
         when (key) {
           0 -> projectSettingsFolded = if (r.readNull()) null else r.readBoolean()
@@ -2370,6 +2387,7 @@ internal data class HostSettings(
           12 -> sidebarAutoSettleKeepPullRequests = if (r.readNull()) null else r.readBoolean()
           13 -> sidebarAutoSettleAfterDays = r.readRaw()
           14 -> fallbackModelSelection = if (r.readNull()) null else ModelPick.read(r)
+          15 -> guestSharingEnabled = if (r.readNull()) null else r.readBoolean()
           else -> r.skipValue()
         }
       }
@@ -2389,36 +2407,42 @@ internal data class HostSettings(
         sidebarAutoSettleKeepPullRequests = sidebarAutoSettleKeepPullRequests,
         sidebarAutoSettleAfterDays = sidebarAutoSettleAfterDays,
         fallbackModelSelection = fallbackModelSelection,
+        guestSharingEnabled = guestSharingEnabled,
       )
     }
 
-    private val keys = KeyTable.of("projectSettingsFolded", "favorites", "defaultModelSelection", "defaultRuntimeMode", "defaultThreadEnvMode", "newWorktreesStartFromOrigin", "projectSettingsOverrides", "threadGroupsEnabled", "deleteOldToolCalls", "backgroundCompactionEnabled", "promptSuggestionsEnabled", "sidebarAutoSettleOnMerge", "sidebarAutoSettleKeepPullRequests", "sidebarAutoSettleAfterDays", "fallbackModelSelection")
+    private val keys = KeyTable.of("projectSettingsFolded", "favorites", "defaultModelSelection", "defaultRuntimeMode", "defaultThreadEnvMode", "newWorktreesStartFromOrigin", "projectSettingsOverrides", "threadGroupsEnabled", "deleteOldToolCalls", "backgroundCompactionEnabled", "promptSuggestionsEnabled", "sidebarAutoSettleOnMerge", "sidebarAutoSettleKeepPullRequests", "sidebarAutoSettleAfterDays", "fallbackModelSelection", "guestSharingEnabled")
   }
 }
 internal data class HostLimits(
   val maxRuntimeMode: RuntimeMode? = null,
+  val connect: Boolean? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
     if (maxRuntimeMode != null) { out.key("maxRuntimeMode"); JsonWriter.quote(out, maxRuntimeMode.wire) }
+    if (connect != null) { out.key("connect"); out.append(connect) }
     out.append('}')
   }
 
   companion object {
     fun read(r: JsonReader): HostLimits {
       var maxRuntimeMode: RuntimeMode? = null
+      var connect: Boolean? = null
       r.readMembers(keys) { key ->
         when (key) {
           0 -> maxRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
+          1 -> connect = if (r.readNull()) null else r.readBoolean()
           else -> r.skipValue()
         }
       }
       return HostLimits(
         maxRuntimeMode = maxRuntimeMode,
+        connect = connect,
       )
     }
 
-    private val keys = KeyTable.of("maxRuntimeMode")
+    private val keys = KeyTable.of("maxRuntimeMode", "connect")
   }
 }
 internal data class HostPolicy(

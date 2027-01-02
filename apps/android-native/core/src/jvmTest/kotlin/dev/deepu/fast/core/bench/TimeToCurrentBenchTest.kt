@@ -47,7 +47,7 @@ class TimeToCurrentBenchTest {
     val proxy = TcpShapingProxy(server.port, if (answerDelayed) profile.copy(name = "slow-host", oneWayDelayMs = SLOW_ONE_WAY_MS) else profile)
     val env = EnvironmentId(id)
     val thread = ThreadRef(env, ThreadId("t-stale-large"))
-    val pairUrl = "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE"
+    val pairUrl = "http://bench.test:${proxy.port}/pair#token=BENCHCODE"
     private var told = 0
 
     fun work(missed: Missed): String {
@@ -200,9 +200,9 @@ class TimeToCurrentBenchTest {
   private suspend fun compareWithFresh(settled: ThreadModel, stopped: ThreadModel, list: List<ThreadListRow>, host: Host, name: String) {
     val dir = Files.createTempDirectory("fast-ttc-fresh").toFile()
     try {
-      BenchClient(BundledSQLiteDriver(), dir, MemoryVault(), "http://127.0.0.1:${host.server.port}/pair#token=BENCHCODE", 0).use { fresh ->
+      BenchClient(BundledSQLiteDriver(), dir, MemoryVault(), "http://bench.test:${host.server.port}/pair#token=BENCHCODE", 0).use { fresh ->
         fresh.start(paired = false)
-        fresh.pair("http://127.0.0.1:${host.server.port}/pair#token=BENCHCODE")
+        fresh.pair("http://bench.test:${host.server.port}/pair#token=BENCHCODE")
         val wantedList = fresh.awaitListOf(host.env, "fresh list") { it.isNotEmpty() }.map { it.ref to it.title }.toSet()
         fresh.open(host.thread)
         val wanted = fresh.awaitThread(host.thread, "fresh") { it.status == ThreadStatus.Current }.rows.map(::written)
