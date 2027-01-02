@@ -241,12 +241,14 @@ internal fun UsageContent(
       }
     }
     CompositionLocalProvider(LocalGlassBackdrop provides source) {
-      Column(Modifier.statusBarsPadding()) {
-        UsageHeader(hostLabels, filter, { selected = it?.value }, busy, refreshing, refresh, onBack)
-        UsageMetrics(metric) { metric = it }
-        if (!limits) Periods(days) {
-          days = it
-          historyList.requestScrollToItem(0)
+      GlassBlurBand(GlassStyle.Control) { band ->
+        Column(Modifier.statusBarsPadding().then(band)) {
+          UsageHeader(hostLabels, filter, { selected = it?.value }, busy, refreshing, refresh, onBack)
+          UsageMetrics(metric) { metric = it }
+          if (!limits) Periods(days) {
+            days = it
+            historyList.requestScrollToItem(0)
+          }
         }
       }
     }

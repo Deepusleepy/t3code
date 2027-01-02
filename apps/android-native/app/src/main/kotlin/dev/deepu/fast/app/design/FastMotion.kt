@@ -30,8 +30,35 @@ class FastMotion(
 
     fun duration(ms: Int, reducedMotion: Boolean) = if (reducedMotion) 0 else ms
 
-    fun <T> spec(ms: Int, reducedMotion: Boolean = false, exiting: Boolean = false): FiniteAnimationSpec<T> =
+    fun stiffnessFor(ms: Int): Float = when {
+      ms >= NAV -> 520f
+      ms >= LIST -> 700f
+      ms >= CONTROL -> 850f
+      else -> 1100f
+    }
+
+    inline fun <reified T> spec(
+      ms: Int,
+      reducedMotion: Boolean = false,
+      exiting: Boolean = false,
+      visibilityThreshold: T? = null,
+    ): FiniteAnimationSpec<T> {
+      if (reducedMotion || ms == 0) return snap()
+      @Suppress("UNCHECKED_CAST")
+      val threshold = visibilityThreshold ?: if (T::class == Float::class) 0.001f as T else null
+      return spring(
+        dampingRatio = if (exiting) 1f else 0.88f,
+        stiffness = stiffnessFor(ms),
+        visibilityThreshold = threshold,
+      )
+    }
+
+    fun pixelSpec(
+      ms: Int,
+      reducedMotion: Boolean = false,
+      exiting: Boolean = false,
+    ): FiniteAnimationSpec<Float> =
       if (reducedMotion || ms == 0) snap()
-      else spring(dampingRatio = if (exiting) 1f else 0.88f, stiffness = if (ms == NAV) 520f else 700f)
+      else spring(dampingRatio = if (exiting) 1f else 0.88f, stiffness = stiffnessFor(ms), visibilityThreshold = 0.5f)
   }
 }

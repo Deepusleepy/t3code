@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.design.FastMotion
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.design.fastClickable
+import dev.deepu.fast.app.glass.GlassBlurBand
 import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.theme.Fast
@@ -78,41 +79,43 @@ internal fun GlassSearchBar(
   val target = if (compact) 48.dp else 44.dp
   val margin = (target - 44.dp) / 2
   val inset = if (paddedAnchor) 2.dp - margin else 0.dp
-  Row(modifier.fillMaxWidth().padding(horizontal = inset).height(48.dp),
-    Arrangement.spacedBy(8.dp - margin), Alignment.CenterVertically) {
-    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-      Box(Modifier.fillMaxWidth().height(48.dp).graphicsLayer {
-        transformOrigin = TransformOrigin(1f, 0.5f)
-        alpha = progress.value
-        clip = alpha < 1f
-        if (clip) shape = SearchReveal(alpha)
-      }, contentAlignment = Alignment.Center) {
-        Spacer(Modifier.fillMaxWidth().height(44.dp).glassSurface(GlassStyle.Control, 22.dp, colors.control, stretch = true))
-        Row(Modifier.fillMaxSize().graphicsLayer { clip = true }.padding(start = 14.dp),
-          verticalAlignment = Alignment.CenterVertically) {
-          ValueField(query, change, Modifier.weight(1f).fillMaxHeight().focusRequester(focus).semantics { contentDescription = label },
-            textStyle = Fast.type.body.copy(color = colors.foreground), cursorBrush = SolidColor(colors.primaryText),
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-            onKeyboardAction = { if (submit != null) submit() else manager.clearFocus() },
-            decorator = { input ->
-              Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) Txt(label, Fast.type.body, colors.foregroundMuted, maxLines = 1)
-                input()
-              }
-            })
-          if (query.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", {
-            change("")
-            focus.requestFocus()
-          }, Modifier.width(48.dp), iconSize = 16.dp)
-          accessory?.invoke()
+  GlassBlurBand(GlassStyle.Control) { band ->
+    Row(modifier.fillMaxWidth().padding(horizontal = inset).height(48.dp).then(band),
+      Arrangement.spacedBy(8.dp - margin), Alignment.CenterVertically) {
+      Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.fillMaxWidth().height(48.dp).graphicsLayer {
+          transformOrigin = TransformOrigin(1f, 0.5f)
+          alpha = progress.value
+          clip = alpha < 1f
+          if (clip) shape = SearchReveal(alpha)
+        }, contentAlignment = Alignment.Center) {
+          Spacer(Modifier.fillMaxWidth().height(44.dp).glassSurface(GlassStyle.Control, 22.dp, colors.control, stretch = true))
+          Row(Modifier.fillMaxSize().graphicsLayer { clip = true }.padding(start = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            ValueField(query, change, Modifier.weight(1f).fillMaxHeight().focusRequester(focus).semantics { contentDescription = label },
+              textStyle = Fast.type.body.copy(color = colors.foreground), cursorBrush = SolidColor(colors.primaryText),
+              keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+              onKeyboardAction = { if (submit != null) submit() else manager.clearFocus() },
+              decorator = { input ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                  if (query.isEmpty()) Txt(label, Fast.type.body, colors.foregroundMuted, maxLines = 1)
+                  input()
+                }
+              })
+            if (query.isNotEmpty()) IconButton(Glyphs.Close, "Clear search", {
+              change("")
+              focus.requestFocus()
+            }, Modifier.width(48.dp), iconSize = 16.dp)
+            accessory?.invoke()
+          }
         }
       }
-    }
-    Box(Modifier.size(target)
-      .fastClickable(FastPressFeedback.Circle, onClick = close).semantics { contentDescription = "Close search" },
-      contentAlignment = Alignment.Center) {
-      Spacer(Modifier.size(44.dp).glassSurface(GlassStyle.Control, 22.dp, colors.control))
-      Icon(Glyphs.Close, colors.foreground, 18.dp)
+      Box(Modifier.size(target)
+        .fastClickable(FastPressFeedback.Circle, onClick = close).semantics { contentDescription = "Close search" },
+        contentAlignment = Alignment.Center) {
+        Spacer(Modifier.size(44.dp).glassSurface(GlassStyle.Control, 22.dp, colors.control))
+        Icon(Glyphs.Close, colors.foreground, 18.dp)
+      }
     }
   }
 }

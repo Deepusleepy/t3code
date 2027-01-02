@@ -24,9 +24,11 @@ import dev.deepu.fast.core.EnvironmentId
 
 internal enum class Metric { Cost, Tokens, Limits }
 
+private val usageCardShape = RoundedCornerShape(24.dp)
+
 @Composable
 internal fun UsageCard(content: @Composable ColumnScope.() -> Unit) {
-  Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Fast.colors.card), content = content)
+  Column(Modifier.fillMaxWidth().clip(usageCardShape).background(Fast.colors.card), content = content)
 }
 
 private val periods = listOf(1, 7, 30, 90)

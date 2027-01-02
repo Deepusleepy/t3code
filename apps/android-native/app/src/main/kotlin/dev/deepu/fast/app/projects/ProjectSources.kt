@@ -59,17 +59,20 @@ private val cafe = Glyph("M2 2H22V22H2Z", true)
 private val forgeTrunk = Glyph("M64 174V76a50 50 0 0 1 50 -50h20")
 private val forgeBranch = Glyph("M64 174v-30a50 50 0 0 1 50 -50h20")
 
+private val forgejoOrange = Color(0xFFFF6600)
+private val forgejoRed = Color(0xFFD40000)
+private val forgejoBranchStroke = Stroke(25f)
+private val forgejoNodeStroke = Stroke(15f)
+
 @Composable
 private fun ForgejoMark() {
-  val orange = Color(0xFFFF6600)
-  val red = Color(0xFFD40000)
   Canvas(Modifier.size(19.dp)) {
     scale(size.width / 212f, pivot = Offset.Zero) {
-      drawPath(forgeTrunk.path, orange, style = Stroke(25f))
-      drawPath(forgeBranch.path, red, style = Stroke(25f))
-      drawCircle(orange, 18f, Offset(148f, 26f), style = Stroke(15f))
-      drawCircle(red, 18f, Offset(148f, 94f), style = Stroke(15f))
-      drawCircle(red, 18f, Offset(64f, 186f), style = Stroke(15f))
+      drawPath(forgeTrunk.path, forgejoOrange, style = forgejoBranchStroke)
+      drawPath(forgeBranch.path, forgejoRed, style = forgejoBranchStroke)
+      drawCircle(forgejoOrange, 18f, Offset(148f, 26f), style = forgejoNodeStroke)
+      drawCircle(forgejoRed, 18f, Offset(148f, 94f), style = forgejoNodeStroke)
+      drawCircle(forgejoRed, 18f, Offset(64f, 186f), style = forgejoNodeStroke)
     }
   }
 }
@@ -78,18 +81,22 @@ private val azureLeft by lazy { PathParser().parsePathString("M116 73Q102 87 102
 private val azureBottom by lazy { PathParser().parsePathString("M501 366L373 473Q362 482 347 480L235 463V491C235 512 209 520 196 503L111 382C100 367 111 347 130 348L478 373Q491 374 501 366Z").toPath() }
 private val azureRight by lazy { PathParser().parsePathString("M512 171V341Q512 356 501 366L373 473Q384 463 384 448V175Q384 146 414 143L480 139Q512 139 512 171Z").toPath() }
 private val azureTop by lazy { PathParser().parsePathString("M384 126Q384 145 363 147L31 171Q19 172 11 178L116 73Q124 66 134 64L235 49V21C235 2 257 -7 271 6L378 110Q384 116 384 126Z").toPath() }
+private val azureBlue = Color(0xFF367AF2)
+private val azureNavy = Color(0xFF163697)
+private val azureCyan = Color(0xFF26CFE8)
+private val azureLeftBrush = Brush.verticalGradient(listOf(azureNavy, azureBlue), 157f, 413f)
+private val azureBottomBrush = Brush.linearGradient(listOf(azureNavy, azureBlue), Offset(390f, 456f), Offset(107f, 320f))
+private val azureRightBrush = Brush.verticalGradient(listOf(azureCyan, azureBlue, Color(0xFF2052CB)), 110f, 460f)
+private val azureTopBrush = Brush.linearGradient(listOf(azureBlue, Color(0xFF0FAFFF), azureCyan), Offset(99f, 235f), Offset(353f, 15f))
 
 @Composable
 private fun AzureMark() {
-  val blue = Color(0xFF367AF2)
-  val navy = Color(0xFF163697)
-  val cyan = Color(0xFF26CFE8)
   Canvas(Modifier.size(19.dp)) {
     scale(size.width / 512f, pivot = Offset.Zero) {
-      drawPath(azureLeft, Brush.verticalGradient(listOf(navy, blue), 157f, 413f))
-      drawPath(azureBottom, Brush.linearGradient(listOf(navy, blue), Offset(390f, 456f), Offset(107f, 320f)))
-      drawPath(azureRight, Brush.verticalGradient(listOf(cyan, blue, Color(0xFF2052CB)), 110f, 460f))
-      drawPath(azureTop, Brush.linearGradient(listOf(blue, Color(0xFF0FAFFF), cyan), Offset(99f, 235f), Offset(353f, 15f)))
+      drawPath(azureLeft, azureLeftBrush)
+      drawPath(azureBottom, azureBottomBrush)
+      drawPath(azureRight, azureRightBrush)
+      drawPath(azureTop, azureTopBrush)
     }
   }
 }
