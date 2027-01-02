@@ -8,18 +8,15 @@ import android.view.View
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.LinearGradientShader
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
@@ -40,10 +37,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 
-private const val SWEEP_MS = 1_100L
-private const val FRAME_MS = 33L
+private const val STEPS = 24
+private const val STEP_MS = 45L
 private const val PAUSE_MS = 450L
-private const val SWEEP_STEPS = (SWEEP_MS / FRAME_MS).toInt()
 
 private object AnimatorScale {
   private var owner: java.lang.ref.WeakReference<android.content.ContentResolver>? = null
@@ -92,7 +88,7 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
   val view = LocalView.current
   val window = LocalWindowInfo.current
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  val progress = remember { mutableFloatStateOf(-1f) }
+  val step = remember { mutableIntStateOf(0) }
   LaunchedEffect(view, window, lifecycle) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
       AnimatorScale.observe(view).combine(snapshotFlow { window.isWindowFocused }) { enabled, focused ->
@@ -101,44 +97,37 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
         if (!running) return@collectLatest
         try {
           while (true) {
-            for (i in 0..SWEEP_STEPS) {
+            for (i in 1..STEPS) {
               if (view.windowVisibility != View.VISIBLE) break
-              val t = i.toFloat() / SWEEP_STEPS
-              progress.floatValue = t * t * (3f - 2f * t)
-              delay(FRAME_MS)
+              step.intValue = i
+              delay(STEP_MS)
             }
-            progress.floatValue = -1f
+            step.intValue = 0
             delay(PAUSE_MS)
           }
         } finally {
-          progress.floatValue = -1f
+          step.intValue = 0
         }
       }
     }
   }
-  val ink = remember(style, colors.foregroundMuted) { style.copy(color = colors.foregroundMuted) }
-  val glow = colors.foreground
-  val bandStops = remember(glow) { listOf(Color.Transparent, glow, glow, Color.Transparent) }
-  BasicText(
-    text,
-    modifier
-      .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-      .drawWithCache {
-        val band = (size.width * 0.65f).coerceAtLeast(1f)
-        val brush = Brush.horizontalGradient(bandStops, startX = 0f, endX = band)
-        onDrawWithContent {
-          drawContent()
-          val p = progress.floatValue
-          if (p >= 0f && size.width > 0f && size.height > 0f) {
-            val x = (size.width + band) * p - band
-            translate(left = x) {
-              drawRect(brush = brush, size = Size(band, size.height), blendMode = BlendMode.SrcAtop)
-            }
-          }
+  val index = step.intValue
+  val stops = remember(colors.foregroundMuted, colors.foreground) {
+    listOf(colors.foregroundMuted, colors.foreground, colors.foreground, colors.foregroundMuted)
+  }
+  val ink = remember(index, stops, style) {
+    if (index == 0) style.copy(color = colors.foregroundMuted)
+    else {
+      val t = index.toFloat() / (STEPS + 1)
+      val eased = t * t * (3f - 2f * t)
+      style.copy(brush = object : ShaderBrush() {
+        override fun createShader(size: Size): Shader {
+          val width = (size.width * 0.65f).coerceAtLeast(1f)
+          val x = (size.width + width) * eased - width
+          return LinearGradientShader(Offset(x, 0f), Offset(x + width, 0f), stops)
         }
-      },
-    style = ink,
-    maxLines = maxLines,
-    overflow = TextOverflow.Ellipsis,
-  )
+      })
+    }
+  }
+  BasicText(text, modifier, style = ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
