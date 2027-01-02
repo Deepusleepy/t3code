@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -131,6 +132,7 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
 }
 
 @Composable
+@NonRestartableComposable
 internal fun FilesHeader(subtitle: String, query: TextFieldState, searching: Boolean, search: () -> Unit,
   cancel: () -> Unit, refresh: () -> Unit, back: () -> Unit,
 ) {
@@ -194,6 +196,7 @@ private fun Tree(files: WorkspaceFiles, list: LazyListState, open: Set<String>, 
 }
 
 @Composable
+@NonRestartableComposable
 private fun TreeNote(row: TreeRow.Note, onRetry: () -> Unit) {
   val problem = row.problem
   val words =

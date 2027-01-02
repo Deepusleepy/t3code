@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -90,6 +91,7 @@ internal fun byteWords(bytes: Long): String =
   }
 
 @Composable
+@NonRestartableComposable
 internal fun Notice(text: String, modifier: Modifier = Modifier, action: String? = null, onAction: () -> Unit = {}) {
   Column(modifier.fillMaxWidth().padding(Fast.space.emptyStatePad), Arrangement.spacedBy(Fast.space.unit * 4), Alignment.CenterHorizontally) {
     Txt(text, Fast.type.bodyCentered, Fast.colors.foregroundMuted)
@@ -99,6 +101,7 @@ internal fun Notice(text: String, modifier: Modifier = Modifier, action: String?
 
 /** A line above files that are not quite what the host has. */
 @Composable
+@NonRestartableComposable
 internal fun TopNote(text: String) =
   Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.fillMaxWidth().background(Fast.colors.screen).padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2))
 
@@ -127,6 +130,7 @@ internal val Workspace.ref: ThreadRef
   get() = ThreadRef(environment, thread)
 
 @Composable
+@NonRestartableComposable
 private fun ThreadLine(glyph: Glyph, tint: Color, words: String, isLowest: Boolean, onClick: () -> Unit) {
   val theme = Fast.theme
   Row(

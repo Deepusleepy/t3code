@@ -87,6 +87,7 @@ internal fun SettingDivider(inset: Dp = 14.dp) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SettingRow(
   title: String,
   modifier: Modifier = Modifier,
@@ -115,6 +116,7 @@ internal fun SettingRow(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SettingsGroupCard(
   modifier: Modifier = Modifier, header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -127,6 +129,7 @@ internal fun SettingsGroupCard(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun DetailSheet(
   title: String, close: () -> Unit, visible: Boolean = true,
   content: @Composable ColumnScope.() -> Unit,

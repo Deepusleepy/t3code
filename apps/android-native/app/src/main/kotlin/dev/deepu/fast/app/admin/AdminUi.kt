@@ -117,6 +117,7 @@ internal fun AdminSheet(title: String, dismiss: () -> Unit, content: @Composable
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ConfirmChange(action: String, name: String, host: String, detail: String, dismiss: () -> Unit, commit: () -> Unit) {
   AdminSheet("$action $name?", dismiss) {
     Txt("On $host. $detail", Fast.type.body, Fast.colors.foreground)

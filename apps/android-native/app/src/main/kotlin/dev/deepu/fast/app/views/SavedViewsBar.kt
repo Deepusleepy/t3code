@@ -33,11 +33,13 @@ import dev.deepu.fast.core.views.*
 import java.util.UUID
 
 @Composable
+@NonRestartableComposable
 fun SavedViewsBar(currentScope: PullSearch, onApply: (PullSearch) -> Unit, modifier: Modifier = Modifier) {
   ViewsBar(ViewScope.PullRequest(currentScope), modifier) { onApply((it as ViewScope.PullRequest).filter) }
 }
 
 @Composable
+@NonRestartableComposable
 fun SavedViewsBar(currentScope: IssueFilter, onApply: (IssueFilter) -> Unit, modifier: Modifier = Modifier) {
   ViewsBar(ViewScope.Issue(currentScope), modifier) { onApply((it as ViewScope.Issue).filter) }
 }
@@ -157,6 +159,7 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
 }
 
 @Composable
+@NonRestartableComposable
 private fun ViewChip(text: String, active: Boolean, click: () -> Unit, manage: (() -> Unit)? = null) {
   Box(
     Modifier.widthIn(max = 220.dp).heightIn(min = 48.dp).padding(vertical = 5.dp).clip(CircleShape)

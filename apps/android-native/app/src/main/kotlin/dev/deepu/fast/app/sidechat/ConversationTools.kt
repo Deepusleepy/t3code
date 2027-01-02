@@ -86,6 +86,7 @@ fun SideChatSheet(onDismiss: () -> Unit, onStart: (String) -> Unit, busy: Boolea
 }
 
 @Composable
+@NonRestartableComposable
 fun ForkThreadSheet(point: ForkPoint, preview: String, onDismiss: () -> Unit, busy: Boolean = false, available: Boolean = true, error: String? = null, onFork: (ForkPoint) -> Unit) {
   val from = when (point) {
     ForkPoint.Latest -> "the latest stable reply"
@@ -142,6 +143,7 @@ fun CitationPill(citation: Citation, onJump: (Citation) -> Unit, modifier: Modif
 }
 
 @Composable
+@NonRestartableComposable
 private fun ToolChip(
   label: String,
   glyph: Glyph,
@@ -176,6 +178,7 @@ internal fun SheetContent(title: String, detail: String, content: @Composable Co
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SheetActions(cancel: String, onCancel: () -> Unit, action: String, enabled: Boolean = true, cancelEnabled: Boolean = true, onClick: () -> Unit) {
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     FastButton(cancel, ButtonTone.Secondary, onCancel, Modifier.weight(1f), enabled = cancelEnabled)

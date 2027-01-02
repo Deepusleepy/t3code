@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -737,6 +738,7 @@ private fun AssistantTextPieceItem(
 }
 
 @Composable
+@NonRestartableComposable
 private fun HistoryHeader(older: OlderHistory, onLoadOlder: () -> Unit) {
   Box(Modifier.fillMaxWidth().padding(bottom = Fast.space.unit * 3), contentAlignment = Alignment.Center) {
     if (older == OlderHistory.Loading) {

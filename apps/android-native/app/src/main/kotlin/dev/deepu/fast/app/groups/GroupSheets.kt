@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -122,6 +123,7 @@ private fun GroupTarget.summary() = remember(this) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun GroupError(message: String) {
   Txt(message, Fast.type.footnote, Fast.colors.dangerForeground, Modifier.semantics {
     error(message)
@@ -202,6 +204,7 @@ private fun GroupSheet(
 }
 
 @Composable
+@NonRestartableComposable
 private fun GroupFailures(report: GroupReport, retry: () -> Unit) {
   val failed = report.failures
   val total = report.outcomes.size

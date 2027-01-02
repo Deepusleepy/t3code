@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -97,6 +98,7 @@ private fun HideAfterReading(core: T3Core, id: ActionId, hasButton: Boolean) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Bar(text: String, modifier: Modifier, buttons: @Composable () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -118,6 +120,7 @@ internal fun Bar(text: String, modifier: Modifier, buttons: @Composable () -> Un
 }
 
 @Composable
+@NonRestartableComposable
 internal fun BarButton(label: String, onClick: () -> Unit) {
   val theme = Fast.theme
   Txt(label, theme.type.footnoteBold, theme.colors.primaryText, Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(vertical = theme.space.unit * 3), maxLines = 1)

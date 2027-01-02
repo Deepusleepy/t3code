@@ -37,6 +37,7 @@ internal fun LazyListScope.reviewActions(store: PullRequestsStore, view: PullReq
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ReviewButton(store: PullRequestsStore, view: PullRequestView, verdict: Verdict, modifier: Modifier) {
   val comments = view.inlineComments
   FastButton(if (comments.isEmpty()) "Review" else "Review (${comments.size})", ButtonTone.Secondary, {
@@ -45,6 +46,7 @@ internal fun ReviewButton(store: PullRequestsStore, view: PullRequestView, verdi
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PullTextField(label: String, text: String, change: (String) -> Unit, enabled: Boolean = true) {
   ValueField(
     text, change, Modifier.fillMaxWidth().background(Fast.colors.choice, Fast.radius.fieldShape).border(1.dp, Fast.colors.border, Fast.radius.fieldShape)
@@ -55,6 +57,7 @@ internal fun PullTextField(label: String, text: String, change: (String) -> Unit
 }
 
 @Composable
+@NonRestartableComposable
 internal fun TargetSummary(target: PullTarget) {
   val key = target.ref.key
   Txt("${key.repository} #${key.number}", Fast.type.titleBold, Fast.colors.foreground)
@@ -67,6 +70,7 @@ internal fun PullRequestProblem.writeMessage() = if (this == PullRequestProblem.
   "Couldn’t save. Refresh before trying again." else words()
 
 @Composable
+@NonRestartableComposable
 internal fun WriteBanner(message: String) {
   Banner(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
 }

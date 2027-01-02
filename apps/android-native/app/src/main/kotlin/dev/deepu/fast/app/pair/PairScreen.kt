@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -258,6 +259,7 @@ private fun Command(command: String) {
 internal val LocalAllowPreviewCapture = staticCompositionLocalOf { false }
 
 @Composable
+@NonRestartableComposable
 private fun Labelled(label: String, field: @Composable () -> Unit) {
   SectionCard(header = label) {
     Box(Modifier.padding(8.dp)) { field() }

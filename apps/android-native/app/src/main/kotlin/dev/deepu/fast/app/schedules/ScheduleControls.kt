@@ -21,6 +21,7 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.schedules.HostPage
 
 @Composable
+@NonRestartableComposable
 internal fun Action(
   label: String,
   modifier: Modifier = Modifier,
@@ -35,6 +36,7 @@ internal fun Action(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Segments(labels: List<String>, index: Int, choose: (Int) -> Unit) {
   Row(Modifier.fillMaxWidth().clip(Fast.radius.cardShape).background(Fast.colors.groupedCard).padding(4.dp)) {
     labels.forEachIndexed { i, text ->
@@ -51,6 +53,7 @@ internal fun Segments(labels: List<String>, index: Int, choose: (Int) -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Input(label: String, value: String, singleLine: Boolean = true, onChange: (String) -> Unit) {
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground)
@@ -76,6 +79,7 @@ internal fun FormSheet(title: String, close: () -> Unit, content: @Composable Co
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Warning(message: String?) {
   if (message != null) Txt(message, Fast.type.footnote, Fast.colors.dangerForeground)
 }

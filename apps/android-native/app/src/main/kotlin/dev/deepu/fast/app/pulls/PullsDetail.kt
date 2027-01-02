@@ -193,11 +193,13 @@ internal fun LazyListScope.section(view: PullRequestView, section: PullRequestSe
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Heading(title: String) {
   Txt(title, Fast.type.bodyBold, Fast.colors.foreground)
 }
 
 @Composable
+@NonRestartableComposable
 private fun Actors(label: String, actors: List<PullRequestActor>) {
   val names = actors.joinToString(", ") { "@${it.login}" }
   Txt("$label · ${names.ifEmpty { "None" }}", Fast.type.footnote, Fast.colors.foreground)

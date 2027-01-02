@@ -63,6 +63,7 @@ internal fun Flow<RecordMap<ThreadSummary>?>.conversationState(parent: ThreadRef
   }.flowOn(Dispatchers.Default)
 
 @Composable
+@NonRestartableComposable
 internal fun ConversationBar(
   core: T3Core,
   ref: ThreadRef,

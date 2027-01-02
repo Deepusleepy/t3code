@@ -147,6 +147,7 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
 }
 
 @Composable
+@NonRestartableComposable
 internal fun AdminInput(label: String, value: String, secret: Boolean = false, change: (String) -> Unit) {
   val colors = Fast.colors
   val shape = Fast.radius.fieldShape

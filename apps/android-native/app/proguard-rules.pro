@@ -25,6 +25,10 @@
   public static void checkFieldIsNotNull(java.lang.Object, java.lang.String);
 }
 
+-assumenosideeffects class dev.deepu.fast.core.wire.KeyTable {
+  protected void skip(java.lang.String[]);
+}
+
 -assumenosideeffects class android.util.Log {
   public static int v(...);
   public static int d(...);

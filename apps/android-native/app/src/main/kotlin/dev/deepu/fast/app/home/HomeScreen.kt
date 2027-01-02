@@ -55,6 +55,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -149,6 +150,7 @@ internal class HomeControls {
 }
 
 @Composable
+@NonRestartableComposable
 private fun SelectableThread(row: ThreadListRow, first: Boolean, last: Boolean, checked: Boolean, toggle: (Boolean) -> Unit) {
   Row(Modifier.groupRow(first, last).fillMaxWidth().toggleable(checked, interactionSource = null, indication = FastPressFeedback.Selection, enabled = row.onHost, role = Role.Checkbox, onValueChange = toggle)
     .heightIn(min = 66.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
@@ -665,6 +667,7 @@ internal fun ConnectionStatus(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun HomeEmpty(
   environments: List<EnvironmentModel>,
   onPair: () -> Unit,

@@ -201,6 +201,7 @@ private fun Picker(
 }
 
 @Composable
+@NonRestartableComposable
 private fun Choice(
   label: String,
   detail: String?,
@@ -227,6 +228,7 @@ private fun Choice(
 }
 
 @Composable
+@NonRestartableComposable
 private fun Action(label: String, click: () -> Unit, tone: ButtonTone = ButtonTone.Primary) {
   PillButton(label, tone, click, Modifier.fillMaxWidth().heightIn(min = 48.dp))
 }

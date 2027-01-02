@@ -176,6 +176,7 @@ internal fun ReviewSurface(peer: ReviewPeer, modifier: Modifier = Modifier, cont
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ReviewPage(
   state: ReviewState, refresh: () -> Unit, switch: Boolean = true, back: (() -> Unit)? = null,
   query: String = state.current.query, onQuery: (String) -> Unit = { state.current.query = it },
@@ -305,6 +306,7 @@ internal fun FilterBar(views: @Composable () -> Unit, content: @Composable RowSc
 }
 
 @Composable
+@NonRestartableComposable
 internal fun FilterPill(label: String, active: Boolean = false, click: () -> Unit) {
   Box(Modifier.height(48.dp).widthIn(min = 60.dp).semantics(mergeDescendants = true) { selected = active }
     .fastClickable(Press.Circle, onClick = click).padding(top = 2.dp, bottom = 8.dp)
@@ -326,6 +328,7 @@ internal fun ReviewMenu(label: String, choices: @Composable ColumnScope.(() -> U
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ComputerOptions(list: ReviewList, hosts: Map<EnvironmentId, String>, close: () -> Unit) {
   fun choose(id: EnvironmentId?) {
     list.update { list.computer = id }

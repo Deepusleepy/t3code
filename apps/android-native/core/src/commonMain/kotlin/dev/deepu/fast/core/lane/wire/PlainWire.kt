@@ -19,80 +19,43 @@ import dev.deepu.fast.core.wire.readMembers
 internal data class Present<T>(val value: T?)
 
 internal object PlainRpcs {
-  val setThreadModel get() = SetThreadModelRpc.rpc
-  private object SetThreadModelRpc { val rpc = CommandRpc("orchestration.dispatchCommand", SetThreadModel::write, Dispatched::read) }
-  val setThreadRuntime get() = SetThreadRuntimeRpc.rpc
-  private object SetThreadRuntimeRpc { val rpc = CommandRpc("orchestration.dispatchCommand", SetThreadRuntime::write, Dispatched::read) }
-  val modeLimits get() = ModeLimitsRpc.rpc
-  private object ModeLimitsRpc { val rpc = Rpc("server.getProviderRuntimeModeLimits", ModeLimitsQuery::write, ModeLimits::read) }
-  val updateFavorites get() = UpdateFavoritesRpc.rpc
-  private object UpdateFavoritesRpc { val rpc = Rpc("server.updateSettings", UpdateFavorites::write, JsonReader::readRaw) }
-  val getConfig get() = GetConfigRpc.rpc
-  private object GetConfigRpc { val rpc = Rpc("server.getConfig", NO_PAYLOAD, HostConfig::read) }
-  val hostResources get() = HostResourcesRpc.rpc
-  private object HostResourcesRpc { val rpc = Rpc("server.getHostResources", NO_PAYLOAD, ResourceSample::read) }
-  val threadProjection get() = ThreadProjectionRpc.rpc
-  private object ThreadProjectionRpc { val rpc = Rpc("orchestration.getThreadProjection", ProjectionQuery::write, ProjectionSlices::read) }
-  val fullThreadDiff get() = FullThreadDiffRpc.rpc
-  private object FullThreadDiffRpc { val rpc = Rpc("orchestration.getFullThreadDiff", FullDiffQuery::write, TurnDiffReply::read) }
-  val turnDiff get() = TurnDiffRpc.rpc
-  private object TurnDiffRpc { val rpc = Rpc("orchestration.getTurnDiff", TurnDiffQuery::write, TurnDiffReply::read) }
-  val diffPreview get() = DiffPreviewRpc.rpc
-  private object DiffPreviewRpc { val rpc = Rpc("review.getDiffPreview", DiffQuery::write, DiffReply::read) }
-  val searchThreads get() = SearchThreadsRpc.rpc
-  private object SearchThreadsRpc { val rpc = Rpc("orchestration.searchThreads", ThreadSearchQuery::write, ThreadSearchReply::read) }
-  val archiveThread get() = ArchiveThreadRpc.rpc
-  private object ArchiveThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", ArchiveThread::write, Dispatched::read) }
-  val unarchiveThread get() = UnarchiveThreadRpc.rpc
-  private object UnarchiveThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", UnarchiveThread::write, Dispatched::read) }
-  val deleteThread get() = DeleteThreadRpc.rpc
-  private object DeleteThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", DeleteThread::write, Dispatched::read) }
-  val renameThread get() = RenameThreadRpc.rpc
-  private object RenameThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", RenameThread::write, Dispatched::read) }
-  val settleThread get() = SettleThreadRpc.rpc
-  private object SettleThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", SettleThread::write, Dispatched::read) }
-  val unsettleThread get() = UnsettleThreadRpc.rpc
-  private object UnsettleThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", UnsettleThread::write, Dispatched::read) }
-  val snoozeThread get() = SnoozeThreadRpc.rpc
-  private object SnoozeThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", SnoozeThread::write, Dispatched::read) }
-  val unsnoozeThread get() = UnsnoozeThreadRpc.rpc
-  private object UnsnoozeThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", UnsnoozeThread::write, Dispatched::read) }
-  val pinThread get() = PinThreadRpc.rpc
-  private object PinThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", PinThread::write, Dispatched::read) }
-  val unpinThread get() = UnpinThreadRpc.rpc
-  private object UnpinThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", UnpinThread::write, Dispatched::read) }
-  val reorderActiveThread get() = ReorderActiveThreadRpc.rpc
-  private object ReorderActiveThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", ReorderActiveThread::write, Dispatched::read) }
-  val markThreadUnread get() = MarkThreadUnreadRpc.rpc
-  private object MarkThreadUnreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", MarkThreadUnread::write, Dispatched::read) }
-  val visitThread get() = VisitThreadRpc.rpc
-  private object VisitThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", VisitThread::write, Dispatched::read) }
-  val worktreeSetup get() = WorktreeSetupRpc.rpc
-  private object WorktreeSetupRpc { val rpc = Rpc("subscribeWorktreeSetup", WorktreeSetupQuery::write, WorktreeSetup::read) }
-  val retryPreparedRun get() = RetryPreparedRunRpc.rpc
-  private object RetryPreparedRunRpc { val rpc = CommandRpc("orchestration.dispatchCommand", RetryPreparedRun::write, Dispatched::read) }
-  val forceStopThread get() = ForceStopThreadRpc.rpc
-  private object ForceStopThreadRpc { val rpc = Rpc("orchestration.forceStopThread", ForceStopThread::write, ForceStopped::read) }
-  val launchThread get() = LaunchThreadRpc.rpc
-  private object LaunchThreadRpc { val rpc = CommandRpc("orchestration.launchThread", LaunchThread::write, Launched::read) }
-  val ensureScratch get() = EnsureScratchRpc.rpc
-  private object EnsureScratchRpc { val rpc = Rpc("projects.ensureScratch", NO_PAYLOAD, ScratchProject::read) }
-  val createUploadSlot get() = CreateUploadSlotRpc.rpc
-  private object CreateUploadSlotRpc { val rpc = Rpc("attachments.createUploadUrl", UploadSlotQuery::write, UploadSlot::read) }
-  val attachmentUrl get() = AttachmentUrlRpc.rpc
-  private object AttachmentUrlRpc { val rpc = Rpc("assets.createUrl", AttachmentUrlQuery::write, AssetUrl::read) }
-  val hostFileUrl get() = HostFileUrlRpc.rpc
-  private object HostFileUrlRpc { val rpc = Rpc("assets.createUrl", HostFileUrlQuery::write, AssetUrl::read) }
-  val listEntries get() = ListEntriesRpc.rpc
-  private object ListEntriesRpc { val rpc = Rpc("projects.listEntries", ListEntriesQuery::write, EntryList::read) }
-  val searchEntries get() = SearchEntriesRpc.rpc
-  private object SearchEntriesRpc { val rpc = Rpc("projects.searchEntries", SearchEntriesQuery::write, FoundEntries::read) }
-  val listBranches get() = ListBranchesRpc.rpc
-  private object ListBranchesRpc { val rpc = Rpc("vcs.listRefs", BranchQuery::write, BranchList::read) }
-  val readProjectFile get() = ReadProjectFileRpc.rpc
-  private object ReadProjectFileRpc { val rpc = Rpc("projects.readFile", ReadProjectFile::write, ProjectFile::read) }
-  val getTurnItem get() = GetTurnItemRpc.rpc
-  private object GetTurnItemRpc { val rpc = Rpc("orchestration.getTurnItem", TurnItemQuery::write, TurnItemAnswer::read) }
+  val setThreadModel = CommandRpc("orchestration.dispatchCommand", SetThreadModel::write, Dispatched::read)
+  val setThreadRuntime = CommandRpc("orchestration.dispatchCommand", SetThreadRuntime::write, Dispatched::read)
+  val modeLimits = Rpc("server.getProviderRuntimeModeLimits", ModeLimitsQuery::write, ModeLimits::read)
+  val updateFavorites = Rpc("server.updateSettings", UpdateFavorites::write, JsonReader::readRaw)
+  val getConfig = Rpc("server.getConfig", NO_PAYLOAD, HostConfig::read)
+  val hostResources = Rpc("server.getHostResources", NO_PAYLOAD, ResourceSample::read)
+  val threadProjection = Rpc("orchestration.getThreadProjection", ProjectionQuery::write, ProjectionSlices::read)
+  val fullThreadDiff = Rpc("orchestration.getFullThreadDiff", FullDiffQuery::write, TurnDiffReply::read)
+  val turnDiff = Rpc("orchestration.getTurnDiff", TurnDiffQuery::write, TurnDiffReply::read)
+  val diffPreview = Rpc("review.getDiffPreview", DiffQuery::write, DiffReply::read)
+  val searchThreads = Rpc("orchestration.searchThreads", ThreadSearchQuery::write, ThreadSearchReply::read)
+  val archiveThread = CommandRpc("orchestration.dispatchCommand", ArchiveThread::write, Dispatched::read)
+  val unarchiveThread = CommandRpc("orchestration.dispatchCommand", UnarchiveThread::write, Dispatched::read)
+  val deleteThread = CommandRpc("orchestration.dispatchCommand", DeleteThread::write, Dispatched::read)
+  val renameThread = CommandRpc("orchestration.dispatchCommand", RenameThread::write, Dispatched::read)
+  val settleThread = CommandRpc("orchestration.dispatchCommand", SettleThread::write, Dispatched::read)
+  val unsettleThread = CommandRpc("orchestration.dispatchCommand", UnsettleThread::write, Dispatched::read)
+  val snoozeThread = CommandRpc("orchestration.dispatchCommand", SnoozeThread::write, Dispatched::read)
+  val unsnoozeThread = CommandRpc("orchestration.dispatchCommand", UnsnoozeThread::write, Dispatched::read)
+  val pinThread = CommandRpc("orchestration.dispatchCommand", PinThread::write, Dispatched::read)
+  val unpinThread = CommandRpc("orchestration.dispatchCommand", UnpinThread::write, Dispatched::read)
+  val reorderActiveThread = CommandRpc("orchestration.dispatchCommand", ReorderActiveThread::write, Dispatched::read)
+  val markThreadUnread = CommandRpc("orchestration.dispatchCommand", MarkThreadUnread::write, Dispatched::read)
+  val visitThread = CommandRpc("orchestration.dispatchCommand", VisitThread::write, Dispatched::read)
+  val worktreeSetup = Rpc("subscribeWorktreeSetup", WorktreeSetupQuery::write, WorktreeSetup::read)
+  val retryPreparedRun = CommandRpc("orchestration.dispatchCommand", RetryPreparedRun::write, Dispatched::read)
+  val forceStopThread = Rpc("orchestration.forceStopThread", ForceStopThread::write, ForceStopped::read)
+  val launchThread = CommandRpc("orchestration.launchThread", LaunchThread::write, Launched::read)
+  val ensureScratch = Rpc("projects.ensureScratch", NO_PAYLOAD, ScratchProject::read)
+  val createUploadSlot = Rpc("attachments.createUploadUrl", UploadSlotQuery::write, UploadSlot::read)
+  val attachmentUrl = Rpc("assets.createUrl", AttachmentUrlQuery::write, AssetUrl::read)
+  val hostFileUrl = Rpc("assets.createUrl", HostFileUrlQuery::write, AssetUrl::read)
+  val listEntries = Rpc("projects.listEntries", ListEntriesQuery::write, EntryList::read)
+  val searchEntries = Rpc("projects.searchEntries", SearchEntriesQuery::write, FoundEntries::read)
+  val listBranches = Rpc("vcs.listRefs", BranchQuery::write, BranchList::read)
+  val readProjectFile = Rpc("projects.readFile", ReadProjectFile::write, ProjectFile::read)
+  val getTurnItem = Rpc("orchestration.getTurnItem", TurnItemQuery::write, TurnItemAnswer::read)
 }
 
 internal data class ModelPick(
@@ -116,7 +79,7 @@ internal data class ModelPick(
       var instanceId: String? = null
       var options: String? = null
       var provider: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> model = r.readString()
           1 -> instanceId = if (r.readNull()) null else r.readString()
@@ -126,24 +89,17 @@ internal data class ModelPick(
         }
       }
       return ModelPick(
-        model = model ?: r.fail("missing ModelPick.model"),
+        model = model ?: r.missing(keys, 0),
         instanceId = instanceId,
         options = options,
         provider = provider,
       )
     }
-  }
 
-  private object Keys : KeyTable("ModelPick") {
-    init {
-      key("model")
-      key("instanceId")
-      key("options")
-      key("provider")
-    }
+    private val keys = KeyTable.of("model", "instanceId", "options", "provider")
   }
 }
-internal data class SetThreadModel(
+internal class SetThreadModel(
   val commandId: String,
   val threadId: ThreadId,
   val modelSelection: ModelPick,
@@ -157,7 +113,7 @@ internal data class SetThreadModel(
     out.append('}')
   }
 }
-internal data class SetThreadRuntime(
+internal class SetThreadRuntime(
   val commandId: String,
   val threadId: ThreadId,
   val runtimeMode: RuntimeMode,
@@ -171,7 +127,7 @@ internal data class SetThreadRuntime(
     out.append('}')
   }
 }
-internal data class ModeLimitsQuery(
+internal class ModeLimitsQuery(
   val instanceId: String,
   val cwd: String,
 ) {
@@ -190,7 +146,7 @@ internal data class ModeLimit(
     fun read(r: JsonReader): ModeLimit {
       var mode: RuntimeMode? = null
       var reason: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> mode = RuntimeMode.read(r)
           1 -> reason = r.readString()
@@ -198,17 +154,12 @@ internal data class ModeLimit(
         }
       }
       return ModeLimit(
-        mode = mode ?: r.fail("missing ModeLimit.mode"),
-        reason = reason ?: r.fail("missing ModeLimit.reason"),
+        mode = mode ?: r.missing(keys, 0),
+        reason = reason ?: r.missing(keys, 1),
       )
     }
-  }
 
-  private object Keys : KeyTable("ModeLimit") {
-    init {
-      key("mode")
-      key("reason")
-    }
+    private val keys = KeyTable.of("mode", "reason")
   }
 }
 internal data class ModeLimits(
@@ -217,25 +168,21 @@ internal data class ModeLimits(
   companion object {
     fun read(r: JsonReader): ModeLimits {
       var limits: List<ModeLimit>? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> limits = r.readList { if (r.isObject()) add(ModeLimit.read(r)) else r.skipValue() }
           else -> r.skipValue()
         }
       }
       return ModeLimits(
-        limits = limits ?: r.fail("missing ModeLimits.limits"),
+        limits = limits ?: r.missing(keys, 0),
       )
     }
-  }
 
-  private object Keys : KeyTable("ModeLimits") {
-    init {
-      key("limits")
-    }
+    private val keys = KeyTable.of("limits")
   }
 }
-internal data class FavoriteChange(
+internal class FavoriteChange(
   val provider: String,
   val model: String,
   val favorite: Boolean,
@@ -248,7 +195,7 @@ internal data class FavoriteChange(
     out.append('}')
   }
 }
-internal data class InitialFavorites(
+internal class InitialFavorites(
   val favorites: String? = null,
 ) {
   fun write(out: StringBuilder) {
@@ -257,7 +204,7 @@ internal data class InitialFavorites(
     out.append('}')
   }
 }
-internal data class FavoritesPatch(
+internal class FavoritesPatch(
   val setModelFavorites: List<FavoriteChange> = emptyList(),
   val migrateModelPreferences: InitialFavorites? = null,
 ) {
@@ -268,7 +215,7 @@ internal data class FavoritesPatch(
     out.append('}')
   }
 }
-internal data class UpdateFavorites(
+internal class UpdateFavorites(
   val patch: FavoritesPatch,
 ) {
   fun write(out: StringBuilder) {
@@ -285,7 +232,7 @@ internal data class ModelCapabilities(
     fun read(r: JsonReader): ModelCapabilities {
       var optionDescriptors: String? = null
       var optionProfileId: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> optionDescriptors = if (r.readNull()) null else r.readRaw()
           1 -> optionProfileId = if (r.readNull()) null else r.readString()
@@ -297,13 +244,8 @@ internal data class ModelCapabilities(
         optionProfileId = optionProfileId,
       )
     }
-  }
 
-  private object Keys : KeyTable("ModelCapabilities") {
-    init {
-      key("optionDescriptors")
-      key("optionProfileId")
-    }
+    private val keys = KeyTable.of("optionDescriptors", "optionProfileId")
   }
 }
 internal data class DemandModel(
@@ -312,7 +254,7 @@ internal data class DemandModel(
   companion object {
     fun read(r: JsonReader): DemandModel {
       var capabilities: ModelCapabilities? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> capabilities = if (r.readNull()) null else ModelCapabilities.read(r)
           else -> r.skipValue()
@@ -322,12 +264,8 @@ internal data class DemandModel(
         capabilities = capabilities,
       )
     }
-  }
 
-  private object Keys : KeyTable("DemandModel") {
-    init {
-      key("capabilities")
-    }
+    private val keys = KeyTable.of("capabilities")
   }
 }
 internal data class UsageUnavailable(
@@ -338,7 +276,7 @@ internal data class UsageUnavailable(
     fun read(r: JsonReader): UsageUnavailable {
       var reason: String? = null
       var message: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> reason = r.readString()
           1 -> message = if (r.readNull()) null else r.readString()
@@ -346,17 +284,12 @@ internal data class UsageUnavailable(
         }
       }
       return UsageUnavailable(
-        reason = reason ?: r.fail("missing UsageUnavailable.reason"),
+        reason = reason ?: r.missing(keys, 0),
         message = message,
       )
     }
-  }
 
-  private object Keys : KeyTable("UsageUnavailable") {
-    init {
-      key("reason")
-      key("message")
-    }
+    private val keys = KeyTable.of("reason", "message")
   }
 }
 internal data class UsageWindowSlice(
@@ -377,7 +310,7 @@ internal data class UsageWindowSlice(
       var modelIds: List<String> = emptyList()
       var providerIds: List<String> = emptyList()
       var resetsAt: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> id = r.readString()
           1 -> kind = r.readString()
@@ -390,27 +323,17 @@ internal data class UsageWindowSlice(
         }
       }
       return UsageWindowSlice(
-        id = id ?: r.fail("missing UsageWindowSlice.id"),
-        kind = kind ?: r.fail("missing UsageWindowSlice.kind"),
-        label = label ?: r.fail("missing UsageWindowSlice.label"),
-        usedPercent = usedPercent ?: r.fail("missing UsageWindowSlice.usedPercent"),
+        id = id ?: r.missing(keys, 0),
+        kind = kind ?: r.missing(keys, 1),
+        label = label ?: r.missing(keys, 2),
+        usedPercent = usedPercent ?: r.missing(keys, 3),
         modelIds = modelIds,
         providerIds = providerIds,
         resetsAt = resetsAt,
       )
     }
-  }
 
-  private object Keys : KeyTable("UsageWindowSlice") {
-    init {
-      key("id")
-      key("kind")
-      key("label")
-      key("usedPercent")
-      key("modelIds")
-      key("providerIds")
-      key("resetsAt")
-    }
+    private val keys = KeyTable.of("id", "kind", "label", "usedPercent", "modelIds", "providerIds", "resetsAt")
   }
 }
 internal data class UsageSlice(
@@ -425,7 +348,7 @@ internal data class UsageSlice(
       var windows: List<UsageWindowSlice>? = null
       var needsUsageAccess: Boolean? = null
       var unavailable: UsageUnavailable? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> checkedAt = r.readString()
           1 -> windows = r.readList { if (r.isObject()) add(UsageWindowSlice.read(r)) else r.skipValue() }
@@ -435,21 +358,14 @@ internal data class UsageSlice(
         }
       }
       return UsageSlice(
-        checkedAt = checkedAt ?: r.fail("missing UsageSlice.checkedAt"),
-        windows = windows ?: r.fail("missing UsageSlice.windows"),
+        checkedAt = checkedAt ?: r.missing(keys, 0),
+        windows = windows ?: r.missing(keys, 1),
         needsUsageAccess = needsUsageAccess,
         unavailable = unavailable,
       )
     }
-  }
 
-  private object Keys : KeyTable("UsageSlice") {
-    init {
-      key("checkedAt")
-      key("windows")
-      key("needsUsageAccess")
-      key("unavailable")
-    }
+    private val keys = KeyTable.of("checkedAt", "windows", "needsUsageAccess", "unavailable")
   }
 }
 internal data class ProviderUsage(
@@ -462,7 +378,7 @@ internal data class ProviderUsage(
       var instanceId: String? = null
       var models: List<DemandModel>? = null
       var usageLimits: UsageSlice? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> instanceId = r.readString()
           1 -> models = r.readList { if (r.isObject()) add(DemandModel.read(r)) else r.skipValue() }
@@ -471,19 +387,13 @@ internal data class ProviderUsage(
         }
       }
       return ProviderUsage(
-        instanceId = instanceId ?: r.fail("missing ProviderUsage.instanceId"),
-        models = models ?: r.fail("missing ProviderUsage.models"),
+        instanceId = instanceId ?: r.missing(keys, 0),
+        models = models ?: r.missing(keys, 1),
         usageLimits = usageLimits,
       )
     }
-  }
 
-  private object Keys : KeyTable("ProviderUsage") {
-    init {
-      key("instanceId")
-      key("models")
-      key("usageLimits")
-    }
+    private val keys = KeyTable.of("instanceId", "models", "usageLimits")
   }
 }
 internal data class UsageConfig(
@@ -494,7 +404,7 @@ internal data class UsageConfig(
     fun read(r: JsonReader): UsageConfig {
       var providers: List<ProviderUsage>? = null
       var modelCapabilityProfiles: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> providers = r.readList { if (r.isObject()) add(ProviderUsage.read(r)) else r.skipValue() }
           1 -> modelCapabilityProfiles = if (r.readNull()) null else r.readRaw()
@@ -502,17 +412,12 @@ internal data class UsageConfig(
         }
       }
       return UsageConfig(
-        providers = providers ?: r.fail("missing UsageConfig.providers"),
+        providers = providers ?: r.missing(keys, 0),
         modelCapabilityProfiles = modelCapabilityProfiles,
       )
     }
-  }
 
-  private object Keys : KeyTable("UsageConfig") {
-    init {
-      key("providers")
-      key("modelCapabilityProfiles")
-    }
+    private val keys = KeyTable.of("providers", "modelCapabilityProfiles")
   }
 }
 internal data class ResourceSample(
@@ -533,7 +438,7 @@ internal data class ResourceSample(
       var diskFreeBytes: Long? = null
       var diskTotalBytes: Long? = null
       var disks: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> sampledAt = r.readLong()
           1 -> availableMemoryBytes = r.readLong()
@@ -546,30 +451,20 @@ internal data class ResourceSample(
         }
       }
       return ResourceSample(
-        sampledAt = sampledAt ?: r.fail("missing ResourceSample.sampledAt"),
-        availableMemoryBytes = availableMemoryBytes ?: r.fail("missing ResourceSample.availableMemoryBytes"),
-        totalMemoryBytes = totalMemoryBytes ?: r.fail("missing ResourceSample.totalMemoryBytes"),
+        sampledAt = sampledAt ?: r.missing(keys, 0),
+        availableMemoryBytes = availableMemoryBytes ?: r.missing(keys, 1),
+        totalMemoryBytes = totalMemoryBytes ?: r.missing(keys, 2),
         cpuUtilization = cpuUtilization,
         diskFreeBytes = diskFreeBytes,
         diskTotalBytes = diskTotalBytes,
         disks = disks,
       )
     }
-  }
 
-  private object Keys : KeyTable("ResourceSample") {
-    init {
-      key("sampledAt")
-      key("availableMemoryBytes")
-      key("totalMemoryBytes")
-      key("cpuUtilization")
-      key("diskFreeBytes")
-      key("diskTotalBytes")
-      key("disks")
-    }
+    private val keys = KeyTable.of("sampledAt", "availableMemoryBytes", "totalMemoryBytes", "cpuUtilization", "diskFreeBytes", "diskTotalBytes", "disks")
   }
 }
-internal data class ProjectionQuery(
+internal class ProjectionQuery(
   val threadId: ThreadId,
   val fields: List<ProjectionField> = emptyList(),
 ) {
@@ -588,7 +483,7 @@ internal data class ProjectionThread(
     fun read(r: JsonReader): ProjectionThread {
       var id: String? = null
       var activeProviderThreadId: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> id = r.readString()
           1 -> activeProviderThreadId = if (r.readNull()) null else r.readString()
@@ -596,17 +491,12 @@ internal data class ProjectionThread(
         }
       }
       return ProjectionThread(
-        id = id ?: r.fail("missing ProjectionThread.id"),
+        id = id ?: r.missing(keys, 0),
         activeProviderThreadId = activeProviderThreadId,
       )
     }
-  }
 
-  private object Keys : KeyTable("ProjectionThread") {
-    init {
-      key("id")
-      key("activeProviderThreadId")
-    }
+    private val keys = KeyTable.of("id", "activeProviderThreadId")
   }
 }
 internal data class ContextSlice(
@@ -617,7 +507,7 @@ internal data class ContextSlice(
     fun read(r: JsonReader): ContextSlice {
       var usedTokens: Long? = null
       var maxTokens: Long? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> usedTokens = r.readLong()
           1 -> maxTokens = if (r.readNull()) null else r.readLong()
@@ -625,17 +515,12 @@ internal data class ContextSlice(
         }
       }
       return ContextSlice(
-        usedTokens = usedTokens ?: r.fail("missing ContextSlice.usedTokens"),
+        usedTokens = usedTokens ?: r.missing(keys, 0),
         maxTokens = maxTokens,
       )
     }
-  }
 
-  private object Keys : KeyTable("ContextSlice") {
-    init {
-      key("usedTokens")
-      key("maxTokens")
-    }
+    private val keys = KeyTable.of("usedTokens", "maxTokens")
   }
 }
 internal data class ProviderThreadSlice(
@@ -648,7 +533,7 @@ internal data class ProviderThreadSlice(
       var id: String? = null
       var appThreadId: String? = null
       var contextUsage: ContextSlice? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> id = r.readString()
           1 -> appThreadId = if (r.readNull()) null else r.readString()
@@ -657,19 +542,13 @@ internal data class ProviderThreadSlice(
         }
       }
       return ProviderThreadSlice(
-        id = id ?: r.fail("missing ProviderThreadSlice.id"),
+        id = id ?: r.missing(keys, 0),
         appThreadId = appThreadId,
         contextUsage = contextUsage,
       )
     }
-  }
 
-  private object Keys : KeyTable("ProviderThreadSlice") {
-    init {
-      key("id")
-      key("appThreadId")
-      key("contextUsage")
-    }
+    private val keys = KeyTable.of("id", "appThreadId", "contextUsage")
   }
 }
 internal data class StepSlice(
@@ -682,7 +561,7 @@ internal data class StepSlice(
       var id: String? = null
       var text: String? = null
       var status: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> id = r.readString()
           1 -> text = r.readString()
@@ -691,19 +570,13 @@ internal data class StepSlice(
         }
       }
       return StepSlice(
-        id = id ?: r.fail("missing StepSlice.id"),
-        text = text ?: r.fail("missing StepSlice.text"),
-        status = status ?: r.fail("missing StepSlice.status"),
+        id = id ?: r.missing(keys, 0),
+        text = text ?: r.missing(keys, 1),
+        status = status ?: r.missing(keys, 2),
       )
     }
-  }
 
-  private object Keys : KeyTable("StepSlice") {
-    init {
-      key("id")
-      key("text")
-      key("status")
-    }
+    private val keys = KeyTable.of("id", "text", "status")
   }
 }
 internal data class PlanSlice(
@@ -722,7 +595,7 @@ internal data class PlanSlice(
       var reportedByRunId: String? = null
       var runId: RunId? = null
       var steps: List<StepSlice> = emptyList()
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> threadId = ThreadId(r.readString())
           1 -> kind = r.readString()
@@ -734,25 +607,16 @@ internal data class PlanSlice(
         }
       }
       return PlanSlice(
-        threadId = threadId ?: r.fail("missing PlanSlice.threadId"),
-        kind = kind ?: r.fail("missing PlanSlice.kind"),
-        status = status ?: r.fail("missing PlanSlice.status"),
+        threadId = threadId ?: r.missing(keys, 0),
+        kind = kind ?: r.missing(keys, 1),
+        status = status ?: r.missing(keys, 2),
         reportedByRunId = reportedByRunId,
         runId = runId,
         steps = steps,
       )
     }
-  }
 
-  private object Keys : KeyTable("PlanSlice") {
-    init {
-      key("threadId")
-      key("kind")
-      key("status")
-      key("reportedByRunId")
-      key("runId")
-      key("steps")
-    }
+    private val keys = KeyTable.of("threadId", "kind", "status", "reportedByRunId", "runId", "steps")
   }
 }
 internal data class CheckpointFileSlice(
@@ -767,7 +631,7 @@ internal data class CheckpointFileSlice(
       var kind: String? = null
       var additions: Long? = null
       var deletions: Long? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> path = r.readString()
           1 -> kind = r.readString()
@@ -777,21 +641,14 @@ internal data class CheckpointFileSlice(
         }
       }
       return CheckpointFileSlice(
-        path = path ?: r.fail("missing CheckpointFileSlice.path"),
-        kind = kind ?: r.fail("missing CheckpointFileSlice.kind"),
-        additions = additions ?: r.fail("missing CheckpointFileSlice.additions"),
-        deletions = deletions ?: r.fail("missing CheckpointFileSlice.deletions"),
+        path = path ?: r.missing(keys, 0),
+        kind = kind ?: r.missing(keys, 1),
+        additions = additions ?: r.missing(keys, 2),
+        deletions = deletions ?: r.missing(keys, 3),
       )
     }
-  }
 
-  private object Keys : KeyTable("CheckpointFileSlice") {
-    init {
-      key("path")
-      key("kind")
-      key("additions")
-      key("deletions")
-    }
+    private val keys = KeyTable.of("path", "kind", "additions", "deletions")
   }
 }
 internal data class CheckpointTotals(
@@ -804,7 +661,7 @@ internal data class CheckpointTotals(
       var count: Long? = null
       var additions: Long? = null
       var deletions: Long? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> count = r.readLong()
           1 -> additions = r.readLong()
@@ -813,19 +670,13 @@ internal data class CheckpointTotals(
         }
       }
       return CheckpointTotals(
-        count = count ?: r.fail("missing CheckpointTotals.count"),
-        additions = additions ?: r.fail("missing CheckpointTotals.additions"),
-        deletions = deletions ?: r.fail("missing CheckpointTotals.deletions"),
+        count = count ?: r.missing(keys, 0),
+        additions = additions ?: r.missing(keys, 1),
+        deletions = deletions ?: r.missing(keys, 2),
       )
     }
-  }
 
-  private object Keys : KeyTable("CheckpointTotals") {
-    init {
-      key("count")
-      key("additions")
-      key("deletions")
-    }
+    private val keys = KeyTable.of("count", "additions", "deletions")
   }
 }
 internal data class CheckpointSlice(
@@ -850,7 +701,7 @@ internal data class CheckpointSlice(
       var runId: RunId? = null
       var appRunOrdinal: Long? = null
       var filesTotal: CheckpointTotals? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> threadId = ThreadId(r.readString())
           1 -> id = r.readString()
@@ -865,31 +716,19 @@ internal data class CheckpointSlice(
         }
       }
       return CheckpointSlice(
-        threadId = threadId ?: r.fail("missing CheckpointSlice.threadId"),
-        id = id ?: r.fail("missing CheckpointSlice.id"),
-        scopeId = scopeId ?: r.fail("missing CheckpointSlice.scopeId"),
-        status = status ?: r.fail("missing CheckpointSlice.status"),
-        ref = ref ?: r.fail("missing CheckpointSlice.ref"),
-        files = files ?: r.fail("missing CheckpointSlice.files"),
+        threadId = threadId ?: r.missing(keys, 0),
+        id = id ?: r.missing(keys, 1),
+        scopeId = scopeId ?: r.missing(keys, 2),
+        status = status ?: r.missing(keys, 3),
+        ref = ref ?: r.missing(keys, 4),
+        files = files ?: r.missing(keys, 5),
         runId = runId,
         appRunOrdinal = appRunOrdinal,
         filesTotal = filesTotal,
       )
     }
-  }
 
-  private object Keys : KeyTable("CheckpointSlice") {
-    init {
-      key("threadId")
-      key("id")
-      key("scopeId")
-      key("status")
-      key("ref")
-      key("files")
-      key("runId")
-      key("appRunOrdinal")
-      key("filesTotal")
-    }
+    private val keys = KeyTable.of("threadId", "id", "scopeId", "status", "ref", "files", "runId", "appRunOrdinal", "filesTotal")
   }
 }
 internal data class ScopeSlice(
@@ -906,7 +745,7 @@ internal data class ScopeSlice(
       var cwd: String? = null
       var label: String? = null
       var repositoryPath: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> threadId = ThreadId(r.readString())
           1 -> id = r.readString()
@@ -917,23 +756,15 @@ internal data class ScopeSlice(
         }
       }
       return ScopeSlice(
-        threadId = threadId ?: r.fail("missing ScopeSlice.threadId"),
-        id = id ?: r.fail("missing ScopeSlice.id"),
-        cwd = cwd ?: r.fail("missing ScopeSlice.cwd"),
+        threadId = threadId ?: r.missing(keys, 0),
+        id = id ?: r.missing(keys, 1),
+        cwd = cwd ?: r.missing(keys, 2),
         label = label,
         repositoryPath = repositoryPath,
       )
     }
-  }
 
-  private object Keys : KeyTable("ScopeSlice") {
-    init {
-      key("threadId")
-      key("id")
-      key("cwd")
-      key("label")
-      key("repositoryPath")
-    }
+    private val keys = KeyTable.of("threadId", "id", "cwd", "label", "repositoryPath")
   }
 }
 internal data class ProjectionSlices(
@@ -950,7 +781,7 @@ internal data class ProjectionSlices(
       var plans: List<PlanSlice> = emptyList()
       var checkpoints: List<CheckpointSlice> = emptyList()
       var checkpointScopes: List<ScopeSlice> = emptyList()
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> thread = ProjectionThread.read(r)
           1 -> providerThreads = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(ProviderThreadSlice.read(r)) else r.skipValue() }
@@ -961,26 +792,18 @@ internal data class ProjectionSlices(
         }
       }
       return ProjectionSlices(
-        thread = thread ?: r.fail("missing ProjectionSlices.thread"),
+        thread = thread ?: r.missing(keys, 0),
         providerThreads = providerThreads,
         plans = plans,
         checkpoints = checkpoints,
         checkpointScopes = checkpointScopes,
       )
     }
-  }
 
-  private object Keys : KeyTable("ProjectionSlices") {
-    init {
-      key("thread")
-      key("providerThreads")
-      key("plans")
-      key("checkpoints")
-      key("checkpointScopes")
-    }
+    private val keys = KeyTable.of("thread", "providerThreads", "plans", "checkpoints", "checkpointScopes")
   }
 }
-internal data class FullDiffQuery(
+internal class FullDiffQuery(
   val threadId: ThreadId,
   val toTurnCount: Long,
 ) {
@@ -991,7 +814,7 @@ internal data class FullDiffQuery(
     out.append('}')
   }
 }
-internal data class TurnDiffQuery(
+internal class TurnDiffQuery(
   val threadId: ThreadId,
   val fromTurnCount: Long,
   val toTurnCount: Long,
@@ -1016,7 +839,7 @@ internal data class RepositoryPatch(
       var repositoryPath: String? = null
       var relativePath: String? = null
       var diff: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> name = r.readString()
           1 -> repositoryPath = r.readString()
@@ -1026,21 +849,14 @@ internal data class RepositoryPatch(
         }
       }
       return RepositoryPatch(
-        name = name ?: r.fail("missing RepositoryPatch.name"),
-        repositoryPath = repositoryPath ?: r.fail("missing RepositoryPatch.repositoryPath"),
-        relativePath = relativePath ?: r.fail("missing RepositoryPatch.relativePath"),
-        diff = diff ?: r.fail("missing RepositoryPatch.diff"),
+        name = name ?: r.missing(keys, 0),
+        repositoryPath = repositoryPath ?: r.missing(keys, 1),
+        relativePath = relativePath ?: r.missing(keys, 2),
+        diff = diff ?: r.missing(keys, 3),
       )
     }
-  }
 
-  private object Keys : KeyTable("RepositoryPatch") {
-    init {
-      key("name")
-      key("repositoryPath")
-      key("relativePath")
-      key("diff")
-    }
+    private val keys = KeyTable.of("name", "repositoryPath", "relativePath", "diff")
   }
 }
 internal data class TurnDiffReply(
@@ -1057,7 +873,7 @@ internal data class TurnDiffReply(
       var toTurnCount: Long? = null
       var diff: String? = null
       var repositories: List<RepositoryPatch> = emptyList()
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> threadId = ThreadId(r.readString())
           1 -> fromTurnCount = r.readLong()
@@ -1068,26 +884,18 @@ internal data class TurnDiffReply(
         }
       }
       return TurnDiffReply(
-        threadId = threadId ?: r.fail("missing TurnDiffReply.threadId"),
-        fromTurnCount = fromTurnCount ?: r.fail("missing TurnDiffReply.fromTurnCount"),
-        toTurnCount = toTurnCount ?: r.fail("missing TurnDiffReply.toTurnCount"),
-        diff = diff ?: r.fail("missing TurnDiffReply.diff"),
+        threadId = threadId ?: r.missing(keys, 0),
+        fromTurnCount = fromTurnCount ?: r.missing(keys, 1),
+        toTurnCount = toTurnCount ?: r.missing(keys, 2),
+        diff = diff ?: r.missing(keys, 3),
         repositories = repositories,
       )
     }
-  }
 
-  private object Keys : KeyTable("TurnDiffReply") {
-    init {
-      key("threadId")
-      key("fromTurnCount")
-      key("toTurnCount")
-      key("diff")
-      key("repositories")
-    }
+    private val keys = KeyTable.of("threadId", "fromTurnCount", "toTurnCount", "diff", "repositories")
   }
 }
-internal data class DiffFileQuery(
+internal class DiffFileQuery(
   val path: String,
   val sourceKind: String,
   val previousPath: String? = null,
@@ -1102,7 +910,7 @@ internal data class DiffFileQuery(
     out.append('}')
   }
 }
-internal data class DiffQuery(
+internal class DiffQuery(
   val cwd: String,
   val sourceKind: String? = null,
   val baseRef: String? = null,
@@ -1139,7 +947,7 @@ internal data class ReviewFile(
       var previousPath: String? = null
       var changeType: String? = null
       var fingerprint: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> path = r.readString()
           1 -> additions = r.readRaw()
@@ -1151,25 +959,16 @@ internal data class ReviewFile(
         }
       }
       return ReviewFile(
-        path = path ?: r.fail("missing ReviewFile.path"),
-        additions = additions ?: r.fail("missing ReviewFile.additions"),
-        deletions = deletions ?: r.fail("missing ReviewFile.deletions"),
+        path = path ?: r.missing(keys, 0),
+        additions = additions ?: r.missing(keys, 1),
+        deletions = deletions ?: r.missing(keys, 2),
         previousPath = previousPath,
         changeType = changeType,
         fingerprint = fingerprint,
       )
     }
-  }
 
-  private object Keys : KeyTable("ReviewFile") {
-    init {
-      key("path")
-      key("additions")
-      key("deletions")
-      key("previousPath")
-      key("changeType")
-      key("fingerprint")
-    }
+    private val keys = KeyTable.of("path", "additions", "deletions", "previousPath", "changeType", "fingerprint")
   }
 }
 internal data class ReviewSource(
@@ -1198,7 +997,7 @@ internal data class ReviewSource(
       var mergeBase: String? = null
       var patchesDeferred: Boolean? = null
       var files: List<ReviewFile> = emptyList()
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> id = r.readString()
           1 -> kind = r.readString()
@@ -1215,12 +1014,12 @@ internal data class ReviewSource(
         }
       }
       return ReviewSource(
-        id = id ?: r.fail("missing ReviewSource.id"),
-        kind = kind ?: r.fail("missing ReviewSource.kind"),
-        title = title ?: r.fail("missing ReviewSource.title"),
-        diff = diff ?: r.fail("missing ReviewSource.diff"),
-        diffHash = diffHash ?: r.fail("missing ReviewSource.diffHash"),
-        truncated = truncated ?: r.fail("missing ReviewSource.truncated"),
+        id = id ?: r.missing(keys, 0),
+        kind = kind ?: r.missing(keys, 1),
+        title = title ?: r.missing(keys, 2),
+        diff = diff ?: r.missing(keys, 3),
+        diffHash = diffHash ?: r.missing(keys, 4),
+        truncated = truncated ?: r.missing(keys, 5),
         baseRef = baseRef,
         headRef = headRef,
         mergeBase = mergeBase,
@@ -1228,22 +1027,8 @@ internal data class ReviewSource(
         files = files,
       )
     }
-  }
 
-  private object Keys : KeyTable("ReviewSource") {
-    init {
-      key("id")
-      key("kind")
-      key("title")
-      key("diff")
-      key("diffHash")
-      key("truncated")
-      key("baseRef")
-      key("headRef")
-      key("mergeBase")
-      key("patchesDeferred")
-      key("files")
-    }
+    private val keys = KeyTable.of("id", "kind", "title", "diff", "diffHash", "truncated", "baseRef", "headRef", "mergeBase", "patchesDeferred", "files")
   }
 }
 internal data class DiffReply(
@@ -1258,7 +1043,7 @@ internal data class DiffReply(
       var generatedAt: String? = null
       var sources: List<ReviewSource>? = null
       var incomplete: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> cwd = r.readString()
           1 -> generatedAt = r.readString()
@@ -1268,24 +1053,17 @@ internal data class DiffReply(
         }
       }
       return DiffReply(
-        cwd = cwd ?: r.fail("missing DiffReply.cwd"),
-        generatedAt = generatedAt ?: r.fail("missing DiffReply.generatedAt"),
-        sources = sources ?: r.fail("missing DiffReply.sources"),
+        cwd = cwd ?: r.missing(keys, 0),
+        generatedAt = generatedAt ?: r.missing(keys, 1),
+        sources = sources ?: r.missing(keys, 2),
         incomplete = incomplete,
       )
     }
-  }
 
-  private object Keys : KeyTable("DiffReply") {
-    init {
-      key("cwd")
-      key("generatedAt")
-      key("sources")
-      key("incomplete")
-    }
+    private val keys = KeyTable.of("cwd", "generatedAt", "sources", "incomplete")
   }
 }
-internal data class ThreadSearchQuery(
+internal class ThreadSearchQuery(
   val query: String,
   val limit: Long? = null,
   val projectIds: List<ProjectId> = emptyList(),
@@ -1324,7 +1102,7 @@ internal data class ThreadSearchMatch(
       var quality: String? = null
       var hits: Long? = null
       var messageId: MessageId? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> threadId = ThreadId(r.readString())
           1 -> projectId = ProjectId(r.readString())
@@ -1338,29 +1116,18 @@ internal data class ThreadSearchMatch(
         }
       }
       return ThreadSearchMatch(
-        threadId = threadId ?: r.fail("missing ThreadSearchMatch.threadId"),
-        projectId = projectId ?: r.fail("missing ThreadSearchMatch.projectId"),
-        source = source ?: r.fail("missing ThreadSearchMatch.source"),
-        snippet = snippet ?: r.fail("missing ThreadSearchMatch.snippet"),
+        threadId = threadId ?: r.missing(keys, 0),
+        projectId = projectId ?: r.missing(keys, 1),
+        source = source ?: r.missing(keys, 2),
+        snippet = snippet ?: r.missing(keys, 3),
         messageCreatedAt = messageCreatedAt,
         quality = quality,
         hits = hits,
         messageId = messageId,
       )
     }
-  }
 
-  private object Keys : KeyTable("ThreadSearchMatch") {
-    init {
-      key("threadId")
-      key("projectId")
-      key("source")
-      key("snippet")
-      key("messageCreatedAt")
-      key("quality")
-      key("hits")
-      key("messageId")
-    }
+    private val keys = KeyTable.of("threadId", "projectId", "source", "snippet", "messageCreatedAt", "quality", "hits", "messageId")
   }
 }
 internal data class ThreadSearchReply(
@@ -1373,7 +1140,7 @@ internal data class ThreadSearchReply(
       var matches: List<ThreadSearchMatch>? = null
       var snapshotSequence: Long? = null
       var threads: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> matches = r.readList { if (r.isObject()) add(ThreadSearchMatch.read(r)) else r.skipValue() }
           1 -> snapshotSequence = if (r.readNull()) null else r.readLong()
@@ -1382,19 +1149,13 @@ internal data class ThreadSearchReply(
         }
       }
       return ThreadSearchReply(
-        matches = matches ?: r.fail("missing ThreadSearchReply.matches"),
+        matches = matches ?: r.missing(keys, 0),
         snapshotSequence = snapshotSequence,
         threads = threads,
       )
     }
-  }
 
-  private object Keys : KeyTable("ThreadSearchReply") {
-    init {
-      key("matches")
-      key("snapshotSequence")
-      key("threads")
-    }
+    private val keys = KeyTable.of("matches", "snapshotSequence", "threads")
   }
 }
 internal data class Dispatched(
@@ -1403,25 +1164,21 @@ internal data class Dispatched(
   companion object {
     fun read(r: JsonReader): Dispatched {
       var sequence: Long? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> sequence = r.readLong()
           else -> r.skipValue()
         }
       }
       return Dispatched(
-        sequence = sequence ?: r.fail("missing Dispatched.sequence"),
+        sequence = sequence ?: r.missing(keys, 0),
       )
     }
-  }
 
-  private object Keys : KeyTable("Dispatched") {
-    init {
-      key("sequence")
-    }
+    private val keys = KeyTable.of("sequence")
   }
 }
-internal data class ArchiveThread(
+internal class ArchiveThread(
   val commandId: String,
   val threadId: ThreadId,
 ) {
@@ -1433,7 +1190,7 @@ internal data class ArchiveThread(
     out.append('}')
   }
 }
-internal data class UnarchiveThread(
+internal class UnarchiveThread(
   val commandId: String,
   val threadId: ThreadId,
 ) {
@@ -1445,7 +1202,7 @@ internal data class UnarchiveThread(
     out.append('}')
   }
 }
-internal data class DeleteThread(
+internal class DeleteThread(
   val commandId: String,
   val threadId: ThreadId,
   val onlyIfUnused: Boolean? = null,
@@ -1459,7 +1216,7 @@ internal data class DeleteThread(
     out.append('}')
   }
 }
-internal data class RenameThread(
+internal class RenameThread(
   val commandId: String,
   val threadId: ThreadId,
   val title: String? = null,
@@ -1475,7 +1232,7 @@ internal data class RenameThread(
     out.append('}')
   }
 }
-internal data class SettleThread(
+internal class SettleThread(
   val commandId: String,
   val threadId: ThreadId,
   val expectedLatestRunId: String? = null,
@@ -1491,7 +1248,7 @@ internal data class SettleThread(
     out.append('}')
   }
 }
-internal data class UnsettleThread(
+internal class UnsettleThread(
   val commandId: String,
   val threadId: ThreadId,
   val reason: TriageReason,
@@ -1507,7 +1264,7 @@ internal data class UnsettleThread(
     out.append('}')
   }
 }
-internal data class SnoozeThread(
+internal class SnoozeThread(
   val commandId: String,
   val threadId: ThreadId,
   val snoozedUntil: String,
@@ -1521,7 +1278,7 @@ internal data class SnoozeThread(
     out.append('}')
   }
 }
-internal data class UnsnoozeThread(
+internal class UnsnoozeThread(
   val commandId: String,
   val threadId: ThreadId,
   val reason: TriageReason,
@@ -1535,7 +1292,7 @@ internal data class UnsnoozeThread(
     out.append('}')
   }
 }
-internal data class PinThread(
+internal class PinThread(
   val commandId: String,
   val threadId: ThreadId,
   val orderKey: String? = null,
@@ -1549,7 +1306,7 @@ internal data class PinThread(
     out.append('}')
   }
 }
-internal data class UnpinThread(
+internal class UnpinThread(
   val commandId: String,
   val threadId: ThreadId,
 ) {
@@ -1561,7 +1318,7 @@ internal data class UnpinThread(
     out.append('}')
   }
 }
-internal data class ReorderActiveThread(
+internal class ReorderActiveThread(
   val commandId: String,
   val threadId: ThreadId,
   val orderKey: String,
@@ -1575,7 +1332,7 @@ internal data class ReorderActiveThread(
     out.append('}')
   }
 }
-internal data class MarkThreadUnread(
+internal class MarkThreadUnread(
   val commandId: String,
   val threadId: ThreadId,
 ) {
@@ -1587,7 +1344,7 @@ internal data class MarkThreadUnread(
     out.append('}')
   }
 }
-internal data class VisitThread(
+internal class VisitThread(
   val commandId: String,
   val threadId: ThreadId,
   val visitedAt: String,
@@ -1601,7 +1358,7 @@ internal data class VisitThread(
     out.append('}')
   }
 }
-internal data class ArchivedQuery(
+internal class ArchivedQuery(
   val compactShell: Boolean? = null,
   val compactIds: Boolean? = null,
 ) {
@@ -1612,7 +1369,7 @@ internal data class ArchivedQuery(
     out.append('}')
   }
 }
-internal data class OlderSettledCursor(
+internal class OlderSettledCursor(
   val settledAt: String,
   val threadId: ThreadId? = null,
 ) {
@@ -1623,7 +1380,7 @@ internal data class OlderSettledCursor(
     out.append('}')
   }
 }
-internal data class OlderSettledQuery(
+internal class OlderSettledQuery(
   val before: OlderSettledCursor,
   val limit: Long,
   val projectIds: List<ProjectId> = emptyList(),
@@ -1640,7 +1397,7 @@ internal data class OlderSettledQuery(
     out.append('}')
   }
 }
-internal data class ForceStopThread(
+internal class ForceStopThread(
   val threadId: ThreadId,
   val runId: RunId? = null,
 ) {
@@ -1659,7 +1416,7 @@ internal data class ForceStopped(
     fun read(r: JsonReader): ForceStopped {
       var outcome: ForceStopOutcome? = null
       var sharedWithThreadIds: List<ThreadId>? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> outcome = ForceStopOutcome.read(r)
           1 -> sharedWithThreadIds = r.readList { if (r.readNull()) Unit else add(ThreadId(r.readString())) }
@@ -1667,20 +1424,15 @@ internal data class ForceStopped(
         }
       }
       return ForceStopped(
-        outcome = outcome ?: r.fail("missing ForceStopped.outcome"),
-        sharedWithThreadIds = sharedWithThreadIds ?: r.fail("missing ForceStopped.sharedWithThreadIds"),
+        outcome = outcome ?: r.missing(keys, 0),
+        sharedWithThreadIds = sharedWithThreadIds ?: r.missing(keys, 1),
       )
     }
-  }
 
-  private object Keys : KeyTable("ForceStopped") {
-    init {
-      key("outcome")
-      key("sharedWithThreadIds")
-    }
+    private val keys = KeyTable.of("outcome", "sharedWithThreadIds")
   }
 }
-internal data class RetryPreparedRun(
+internal class RetryPreparedRun(
   val commandId: String,
   val threadId: ThreadId,
   val runId: RunId,
@@ -1694,7 +1446,7 @@ internal data class RetryPreparedRun(
     out.append('}')
   }
 }
-internal data class WorktreeSetupQuery(
+internal class WorktreeSetupQuery(
   val threadId: ThreadId,
   val includeProjectCheck: Boolean? = null,
 ) {
@@ -1711,22 +1463,18 @@ internal data class WorktreeScript(
   companion object {
     fun read(r: JsonReader): WorktreeScript {
       var name: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> name = r.readString()
           else -> r.skipValue()
         }
       }
       return WorktreeScript(
-        name = name ?: r.fail("missing WorktreeScript.name"),
+        name = name ?: r.missing(keys, 0),
       )
     }
-  }
 
-  private object Keys : KeyTable("WorktreeScript") {
-    init {
-      key("name")
-    }
+    private val keys = KeyTable.of("name")
   }
 }
 internal data class WorktreeStage(
@@ -1743,7 +1491,7 @@ internal data class WorktreeStage(
       var tail: List<String>? = null
       var percent: Long? = null
       var detail: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> id = WorktreeStageId.read(r)
           1 -> status = WorktreeStageStatus.read(r)
@@ -1754,23 +1502,15 @@ internal data class WorktreeStage(
         }
       }
       return WorktreeStage(
-        id = id ?: r.fail("missing WorktreeStage.id"),
-        status = status ?: r.fail("missing WorktreeStage.status"),
-        tail = tail ?: r.fail("missing WorktreeStage.tail"),
+        id = id ?: r.missing(keys, 0),
+        status = status ?: r.missing(keys, 1),
+        tail = tail ?: r.missing(keys, 2),
         percent = percent,
         detail = detail,
       )
     }
-  }
 
-  private object Keys : KeyTable("WorktreeStage") {
-    init {
-      key("id")
-      key("status")
-      key("tail")
-      key("percent")
-      key("detail")
-    }
+    private val keys = KeyTable.of("id", "status", "tail", "percent", "detail")
   }
 }
 internal data class WorktreeSetup(
@@ -1787,7 +1527,7 @@ internal data class WorktreeSetup(
       var startedAt: String? = null
       var setupScript: WorktreeScript? = null
       var error: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> phase = WorktreePhase.read(r)
           1 -> stages = r.readList { if (r.isObject()) add(WorktreeStage.read(r)) else r.skipValue() }
@@ -1798,23 +1538,15 @@ internal data class WorktreeSetup(
         }
       }
       return WorktreeSetup(
-        phase = phase ?: r.fail("missing WorktreeSetup.phase"),
-        stages = stages ?: r.fail("missing WorktreeSetup.stages"),
-        startedAt = startedAt ?: r.fail("missing WorktreeSetup.startedAt"),
+        phase = phase ?: r.missing(keys, 0),
+        stages = stages ?: r.missing(keys, 1),
+        startedAt = startedAt ?: r.missing(keys, 2),
         setupScript = setupScript,
         error = error,
       )
     }
-  }
 
-  private object Keys : KeyTable("WorktreeSetup") {
-    init {
-      key("phase")
-      key("stages")
-      key("startedAt")
-      key("setupScript")
-      key("error")
-    }
+    private val keys = KeyTable.of("phase", "stages", "startedAt", "setupScript", "error")
   }
 }
 internal data class LaunchWorkspace(
@@ -1841,7 +1573,7 @@ internal data class LaunchWorkspace(
       var worktreePath: String? = null
       var baseRef: String? = null
       var startFromOrigin: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> `type` = WorkspaceKind.read(r)
           1 -> branch = if (r.readNull()) null else r.readString()
@@ -1852,23 +1584,15 @@ internal data class LaunchWorkspace(
         }
       }
       return LaunchWorkspace(
-        `type` = `type` ?: r.fail("missing LaunchWorkspace.type"),
+        `type` = `type` ?: r.missing(keys, 0),
         branch = branch,
         worktreePath = worktreePath,
         baseRef = baseRef,
         startFromOrigin = startFromOrigin,
       )
     }
-  }
 
-  private object Keys : KeyTable("LaunchWorkspace") {
-    init {
-      key("type")
-      key("branch")
-      key("worktreePath")
-      key("baseRef")
-      key("startFromOrigin")
-    }
+    private val keys = KeyTable.of("type", "branch", "worktreePath", "baseRef", "startFromOrigin")
   }
 }
 internal data class LaunchMessage(
@@ -1889,7 +1613,7 @@ internal data class LaunchMessage(
       var text: String? = null
       var attachments: String? = null
       var messageId: MessageId? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> text = r.readString()
           1 -> attachments = r.readRaw()
@@ -1898,19 +1622,13 @@ internal data class LaunchMessage(
         }
       }
       return LaunchMessage(
-        text = text ?: r.fail("missing LaunchMessage.text"),
-        attachments = attachments ?: r.fail("missing LaunchMessage.attachments"),
+        text = text ?: r.missing(keys, 0),
+        attachments = attachments ?: r.missing(keys, 1),
         messageId = messageId,
       )
     }
-  }
 
-  private object Keys : KeyTable("LaunchMessage") {
-    init {
-      key("text")
-      key("attachments")
-      key("messageId")
-    }
+    private val keys = KeyTable.of("text", "attachments", "messageId")
   }
 }
 internal data class LaunchThread(
@@ -1955,7 +1673,7 @@ internal data class LaunchThread(
       var threadId: ThreadId? = null
       var generateTitle: Boolean? = null
       var initialMessage: LaunchMessage? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> commandId = r.readString()
           1 -> projectId = ProjectId(r.readString())
@@ -1972,35 +1690,21 @@ internal data class LaunchThread(
         }
       }
       return LaunchThread(
-        commandId = commandId ?: r.fail("missing LaunchThread.commandId"),
-        projectId = projectId ?: r.fail("missing LaunchThread.projectId"),
-        title = title ?: r.fail("missing LaunchThread.title"),
-        modelSelection = modelSelection ?: r.fail("missing LaunchThread.modelSelection"),
-        runtimeMode = runtimeMode ?: r.fail("missing LaunchThread.runtimeMode"),
-        interactionMode = interactionMode ?: r.fail("missing LaunchThread.interactionMode"),
-        workspaceStrategy = workspaceStrategy ?: r.fail("missing LaunchThread.workspaceStrategy"),
+        commandId = commandId ?: r.missing(keys, 0),
+        projectId = projectId ?: r.missing(keys, 1),
+        title = title ?: r.missing(keys, 2),
+        modelSelection = modelSelection ?: r.missing(keys, 3),
+        runtimeMode = runtimeMode ?: r.missing(keys, 4),
+        interactionMode = interactionMode ?: r.missing(keys, 5),
+        workspaceStrategy = workspaceStrategy ?: r.missing(keys, 6),
         creationSource = creationSource,
         threadId = threadId,
         generateTitle = generateTitle,
         initialMessage = initialMessage,
       )
     }
-  }
 
-  private object Keys : KeyTable("LaunchThread") {
-    init {
-      key("commandId")
-      key("projectId")
-      key("title")
-      key("modelSelection")
-      key("runtimeMode")
-      key("interactionMode")
-      key("workspaceStrategy")
-      key("creationSource")
-      key("threadId")
-      key("generateTitle")
-      key("initialMessage")
-    }
+    private val keys = KeyTable.of("commandId", "projectId", "title", "modelSelection", "runtimeMode", "interactionMode", "workspaceStrategy", "creationSource", "threadId", "generateTitle", "initialMessage")
   }
 }
 internal data class Launched(
@@ -2013,7 +1717,7 @@ internal data class Launched(
       var threadId: ThreadId? = null
       var resumed: Boolean? = null
       var sequence: Long? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> threadId = ThreadId(r.readString())
           1 -> resumed = r.readBoolean()
@@ -2022,19 +1726,13 @@ internal data class Launched(
         }
       }
       return Launched(
-        threadId = threadId ?: r.fail("missing Launched.threadId"),
-        resumed = resumed ?: r.fail("missing Launched.resumed"),
+        threadId = threadId ?: r.missing(keys, 0),
+        resumed = resumed ?: r.missing(keys, 1),
         sequence = sequence,
       )
     }
-  }
 
-  private object Keys : KeyTable("Launched") {
-    init {
-      key("threadId")
-      key("resumed")
-      key("sequence")
-    }
+    private val keys = KeyTable.of("threadId", "resumed", "sequence")
   }
 }
 internal data class ScratchProject(
@@ -2043,22 +1741,18 @@ internal data class ScratchProject(
   companion object {
     fun read(r: JsonReader): ScratchProject {
       var projectId: ProjectId? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> projectId = ProjectId(r.readString())
           else -> r.skipValue()
         }
       }
       return ScratchProject(
-        projectId = projectId ?: r.fail("missing ScratchProject.projectId"),
+        projectId = projectId ?: r.missing(keys, 0),
       )
     }
-  }
 
-  private object Keys : KeyTable("ScratchProject") {
-    init {
-      key("projectId")
-    }
+    private val keys = KeyTable.of("projectId")
   }
 }
 internal data class BranchQuery(
@@ -2086,7 +1780,7 @@ internal data class BranchRef(
       var current: Boolean? = null
       var isDefault: Boolean? = null
       var isRemote: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> name = r.readString()
           1 -> current = r.readBoolean()
@@ -2096,21 +1790,14 @@ internal data class BranchRef(
         }
       }
       return BranchRef(
-        name = name ?: r.fail("missing BranchRef.name"),
-        current = current ?: r.fail("missing BranchRef.current"),
-        isDefault = isDefault ?: r.fail("missing BranchRef.isDefault"),
+        name = name ?: r.missing(keys, 0),
+        current = current ?: r.missing(keys, 1),
+        isDefault = isDefault ?: r.missing(keys, 2),
         isRemote = isRemote,
       )
     }
-  }
 
-  private object Keys : KeyTable("BranchRef") {
-    init {
-      key("name")
-      key("current")
-      key("isDefault")
-      key("isRemote")
-    }
+    private val keys = KeyTable.of("name", "current", "isDefault", "isRemote")
   }
 }
 internal data class BranchList(
@@ -2125,7 +1812,7 @@ internal data class BranchList(
       var isRepo: Boolean? = null
       var hasPrimaryRemote: Boolean? = null
       var nextCursor: Long? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> refs = r.readList { if (r.isObject()) add(BranchRef.read(r)) else r.skipValue() }
           1 -> isRepo = r.readBoolean()
@@ -2135,24 +1822,17 @@ internal data class BranchList(
         }
       }
       return BranchList(
-        refs = refs ?: r.fail("missing BranchList.refs"),
-        isRepo = isRepo ?: r.fail("missing BranchList.isRepo"),
-        hasPrimaryRemote = hasPrimaryRemote ?: r.fail("missing BranchList.hasPrimaryRemote"),
+        refs = refs ?: r.missing(keys, 0),
+        isRepo = isRepo ?: r.missing(keys, 1),
+        hasPrimaryRemote = hasPrimaryRemote ?: r.missing(keys, 2),
         nextCursor = nextCursor,
       )
     }
-  }
 
-  private object Keys : KeyTable("BranchList") {
-    init {
-      key("refs")
-      key("isRepo")
-      key("hasPrimaryRemote")
-      key("nextCursor")
-    }
+    private val keys = KeyTable.of("refs", "isRepo", "hasPrimaryRemote", "nextCursor")
   }
 }
-internal data class ReadProjectFile(
+internal class ReadProjectFile(
   val cwd: String,
   val relativePath: String,
   val allowMissing: Boolean? = null,
@@ -2179,7 +1859,7 @@ internal data class ProjectFile(
       var truncated: Boolean? = null
       var exists: Boolean? = null
       var readOnly: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> contents = r.readString()
           1 -> byteLength = r.readLong()
@@ -2190,26 +1870,18 @@ internal data class ProjectFile(
         }
       }
       return ProjectFile(
-        contents = contents ?: r.fail("missing ProjectFile.contents"),
-        byteLength = byteLength ?: r.fail("missing ProjectFile.byteLength"),
-        truncated = truncated ?: r.fail("missing ProjectFile.truncated"),
+        contents = contents ?: r.missing(keys, 0),
+        byteLength = byteLength ?: r.missing(keys, 1),
+        truncated = truncated ?: r.missing(keys, 2),
         exists = exists,
         readOnly = readOnly,
       )
     }
-  }
 
-  private object Keys : KeyTable("ProjectFile") {
-    init {
-      key("contents")
-      key("byteLength")
-      key("truncated")
-      key("exists")
-      key("readOnly")
-    }
+    private val keys = KeyTable.of("contents", "byteLength", "truncated", "exists", "readOnly")
   }
 }
-internal data class ListEntriesQuery(
+internal class ListEntriesQuery(
   val cwd: String,
   val directoryPath: String? = null,
 ) {
@@ -2230,7 +1902,7 @@ internal data class ProjectEntry(
       var path: String? = null
       var kind: String? = null
       var ignored: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> path = r.readString()
           1 -> kind = r.readString()
@@ -2239,19 +1911,13 @@ internal data class ProjectEntry(
         }
       }
       return ProjectEntry(
-        path = path ?: r.fail("missing ProjectEntry.path"),
-        kind = kind ?: r.fail("missing ProjectEntry.kind"),
+        path = path ?: r.missing(keys, 0),
+        kind = kind ?: r.missing(keys, 1),
         ignored = ignored,
       )
     }
-  }
 
-  private object Keys : KeyTable("ProjectEntry") {
-    init {
-      key("path")
-      key("kind")
-      key("ignored")
-    }
+    private val keys = KeyTable.of("path", "kind", "ignored")
   }
 }
 internal data class EntryList(
@@ -2262,7 +1928,7 @@ internal data class EntryList(
     fun read(r: JsonReader): EntryList {
       var entries: List<ProjectEntry>? = null
       var truncated: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> entries = r.readList { if (r.isObject()) add(ProjectEntry.read(r)) else r.skipValue() }
           1 -> truncated = r.readBoolean()
@@ -2270,20 +1936,15 @@ internal data class EntryList(
         }
       }
       return EntryList(
-        entries = entries ?: r.fail("missing EntryList.entries"),
-        truncated = truncated ?: r.fail("missing EntryList.truncated"),
+        entries = entries ?: r.missing(keys, 0),
+        truncated = truncated ?: r.missing(keys, 1),
       )
     }
-  }
 
-  private object Keys : KeyTable("EntryList") {
-    init {
-      key("entries")
-      key("truncated")
-    }
+    private val keys = KeyTable.of("entries", "truncated")
   }
 }
-internal data class SearchEntriesQuery(
+internal class SearchEntriesQuery(
   val cwd: String,
   val query: String,
   val limit: Long,
@@ -2304,7 +1965,7 @@ internal data class FoundEntries(
     fun read(r: JsonReader): FoundEntries {
       var entries: List<ProjectEntry>? = null
       var truncated: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> entries = r.readList { if (r.isObject()) add(ProjectEntry.read(r)) else r.skipValue() }
           1 -> truncated = r.readBoolean()
@@ -2312,17 +1973,12 @@ internal data class FoundEntries(
         }
       }
       return FoundEntries(
-        entries = entries ?: r.fail("missing FoundEntries.entries"),
-        truncated = truncated ?: r.fail("missing FoundEntries.truncated"),
+        entries = entries ?: r.missing(keys, 0),
+        truncated = truncated ?: r.missing(keys, 1),
       )
     }
-  }
 
-  private object Keys : KeyTable("FoundEntries") {
-    init {
-      key("entries")
-      key("truncated")
-    }
+    private val keys = KeyTable.of("entries", "truncated")
   }
 }
 internal data class HostCapabilities(
@@ -2361,7 +2017,7 @@ internal data class HostCapabilities(
       var commandOutputStreaming: Boolean? = null
       var sideChats: Boolean? = null
       var voiceTranscription: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
           1 -> attachmentUploads = if (r.readNull()) null else r.readBoolean()
@@ -2387,20 +2043,8 @@ internal data class HostCapabilities(
         voiceTranscription = voiceTranscription,
       )
     }
-  }
 
-  private object Keys : KeyTable("HostCapabilities") {
-    init {
-      key("accessTokenRenewal")
-      key("attachmentUploads")
-      key("shellOlderSettled")
-      key("threadSettlement")
-      key("threadSnooze")
-      key("threadForceStop")
-      key("commandOutputStreaming")
-      key("sideChats")
-      key("voiceTranscription")
-    }
+    private val keys = KeyTable.of("accessTokenRenewal", "attachmentUploads", "shellOlderSettled", "threadSettlement", "threadSnooze", "threadForceStop", "commandOutputStreaming", "sideChats", "voiceTranscription")
   }
 }
 internal data class HostEnvironment(
@@ -2424,7 +2068,7 @@ internal data class HostEnvironment(
       var label: String? = null
       var serverVersion: String? = null
       var capabilities: HostCapabilities? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> environmentId = EnvironmentId(r.readString())
           1 -> label = r.readString()
@@ -2434,21 +2078,14 @@ internal data class HostEnvironment(
         }
       }
       return HostEnvironment(
-        environmentId = environmentId ?: r.fail("missing HostEnvironment.environmentId"),
-        label = label ?: r.fail("missing HostEnvironment.label"),
-        serverVersion = serverVersion ?: r.fail("missing HostEnvironment.serverVersion"),
-        capabilities = capabilities ?: r.fail("missing HostEnvironment.capabilities"),
+        environmentId = environmentId ?: r.missing(keys, 0),
+        label = label ?: r.missing(keys, 1),
+        serverVersion = serverVersion ?: r.missing(keys, 2),
+        capabilities = capabilities ?: r.missing(keys, 3),
       )
     }
-  }
 
-  private object Keys : KeyTable("HostEnvironment") {
-    init {
-      key("environmentId")
-      key("label")
-      key("serverVersion")
-      key("capabilities")
-    }
+    private val keys = KeyTable.of("environmentId", "label", "serverVersion", "capabilities")
   }
 }
 internal data class HostModel(
@@ -2484,7 +2121,7 @@ internal data class HostModel(
       var isDefault: Boolean? = null
       var isLegacy: Boolean? = null
       var aliases: List<String> = emptyList()
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> slug = r.readString()
           1 -> name = r.readString()
@@ -2498,9 +2135,9 @@ internal data class HostModel(
         }
       }
       return HostModel(
-        slug = slug ?: r.fail("missing HostModel.slug"),
-        name = name ?: r.fail("missing HostModel.name"),
-        isCustom = isCustom ?: r.fail("missing HostModel.isCustom"),
+        slug = slug ?: r.missing(keys, 0),
+        name = name ?: r.missing(keys, 1),
+        isCustom = isCustom ?: r.missing(keys, 2),
         shortName = shortName,
         subProvider = subProvider,
         isDefault = isDefault,
@@ -2508,19 +2145,8 @@ internal data class HostModel(
         aliases = aliases,
       )
     }
-  }
 
-  private object Keys : KeyTable("HostModel") {
-    init {
-      key("slug")
-      key("name")
-      key("isCustom")
-      key("shortName")
-      key("subProvider")
-      key("isDefault")
-      key("isLegacy")
-      key("aliases")
-    }
+    private val keys = KeyTable.of("slug", "name", "isCustom", "shortName", "subProvider", "isDefault", "isLegacy", "aliases")
   }
 }
 internal data class HostProvider(
@@ -2565,7 +2191,7 @@ internal data class HostProvider(
       var unavailableReason: String? = null
       var showInteractionModeToggle: Boolean? = null
       var supportedRuntimeModes: List<RuntimeMode> = emptyList()
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> instanceId = r.readString()
           1 -> driver = r.readString()
@@ -2582,12 +2208,12 @@ internal data class HostProvider(
         }
       }
       return HostProvider(
-        instanceId = instanceId ?: r.fail("missing HostProvider.instanceId"),
-        driver = driver ?: r.fail("missing HostProvider.driver"),
-        enabled = enabled ?: r.fail("missing HostProvider.enabled"),
-        installed = installed ?: r.fail("missing HostProvider.installed"),
-        status = status ?: r.fail("missing HostProvider.status"),
-        models = models ?: r.fail("missing HostProvider.models"),
+        instanceId = instanceId ?: r.missing(keys, 0),
+        driver = driver ?: r.missing(keys, 1),
+        enabled = enabled ?: r.missing(keys, 2),
+        installed = installed ?: r.missing(keys, 3),
+        status = status ?: r.missing(keys, 4),
+        models = models ?: r.missing(keys, 5),
         displayName = displayName,
         availability = availability,
         unavailableReason = unavailableReason,
@@ -2595,22 +2221,8 @@ internal data class HostProvider(
         supportedRuntimeModes = supportedRuntimeModes,
       )
     }
-  }
 
-  private object Keys : KeyTable("HostProvider") {
-    init {
-      key("instanceId")
-      key("driver")
-      key("enabled")
-      key("installed")
-      key("status")
-      key("models")
-      key("displayName")
-      key("availability")
-      key("unavailableReason")
-      key("showInteractionModeToggle")
-      key("supportedRuntimeModes")
-    }
+    private val keys = KeyTable.of("instanceId", "driver", "enabled", "installed", "status", "models", "displayName", "availability", "unavailableReason", "showInteractionModeToggle", "supportedRuntimeModes")
   }
 }
 internal data class ProjectProvider(
@@ -2625,7 +2237,7 @@ internal data class ProjectProvider(
   companion object {
     fun read(r: JsonReader): ProjectProvider {
       var enabled: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> enabled = if (r.readNull()) null else r.readBoolean()
           else -> r.skipValue()
@@ -2635,12 +2247,8 @@ internal data class ProjectProvider(
         enabled = enabled,
       )
     }
-  }
 
-  private object Keys : KeyTable("ProjectProvider") {
-    init {
-      key("enabled")
-    }
+    private val keys = KeyTable.of("enabled")
   }
 }
 internal data class ProjectOverrides(
@@ -2667,7 +2275,7 @@ internal data class ProjectOverrides(
       var defaultThreadEnvMode: String? = null
       var newWorktreesStartFromOrigin: Boolean? = null
       var providerInstances: Map<String, ProjectProvider> = emptyMap()
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> defaultModelSelection = Present(if (r.readNull()) null else ModelPick.read(r))
           1 -> defaultRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
@@ -2685,16 +2293,8 @@ internal data class ProjectOverrides(
         providerInstances = providerInstances,
       )
     }
-  }
 
-  private object Keys : KeyTable("ProjectOverrides") {
-    init {
-      key("defaultModelSelection")
-      key("defaultRuntimeMode")
-      key("defaultThreadEnvMode")
-      key("newWorktreesStartFromOrigin")
-      key("providerInstances")
-    }
+    private val keys = KeyTable.of("defaultModelSelection", "defaultRuntimeMode", "defaultThreadEnvMode", "newWorktreesStartFromOrigin", "providerInstances")
   }
 }
 internal data class HostSettings(
@@ -2751,7 +2351,7 @@ internal data class HostSettings(
       var sidebarAutoSettleKeepPullRequests: Boolean? = null
       var sidebarAutoSettleAfterDays: String? = null
       var fallbackModelSelection: ModelPick? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> projectSettingsFolded = if (r.readNull()) null else r.readBoolean()
           1 -> favorites = if (r.readNull()) null else r.readRaw()
@@ -2789,26 +2389,8 @@ internal data class HostSettings(
         fallbackModelSelection = fallbackModelSelection,
       )
     }
-  }
 
-  private object Keys : KeyTable("HostSettings") {
-    init {
-      key("projectSettingsFolded")
-      key("favorites")
-      key("defaultModelSelection")
-      key("defaultRuntimeMode")
-      key("defaultThreadEnvMode")
-      key("newWorktreesStartFromOrigin")
-      key("projectSettingsOverrides")
-      key("threadGroupsEnabled")
-      key("deleteOldToolCalls")
-      key("backgroundCompactionEnabled")
-      key("promptSuggestionsEnabled")
-      key("sidebarAutoSettleOnMerge")
-      key("sidebarAutoSettleKeepPullRequests")
-      key("sidebarAutoSettleAfterDays")
-      key("fallbackModelSelection")
-    }
+    private val keys = KeyTable.of("projectSettingsFolded", "favorites", "defaultModelSelection", "defaultRuntimeMode", "defaultThreadEnvMode", "newWorktreesStartFromOrigin", "projectSettingsOverrides", "threadGroupsEnabled", "deleteOldToolCalls", "backgroundCompactionEnabled", "promptSuggestionsEnabled", "sidebarAutoSettleOnMerge", "sidebarAutoSettleKeepPullRequests", "sidebarAutoSettleAfterDays", "fallbackModelSelection")
   }
 }
 internal data class HostLimits(
@@ -2823,7 +2405,7 @@ internal data class HostLimits(
   companion object {
     fun read(r: JsonReader): HostLimits {
       var maxRuntimeMode: RuntimeMode? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> maxRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
           else -> r.skipValue()
@@ -2833,12 +2415,8 @@ internal data class HostLimits(
         maxRuntimeMode = maxRuntimeMode,
       )
     }
-  }
 
-  private object Keys : KeyTable("HostLimits") {
-    init {
-      key("maxRuntimeMode")
-    }
+    private val keys = KeyTable.of("maxRuntimeMode")
   }
 }
 internal data class HostPolicy(
@@ -2853,7 +2431,7 @@ internal data class HostPolicy(
   companion object {
     fun read(r: JsonReader): HostPolicy {
       var limits: HostLimits? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> limits = if (r.readNull()) null else HostLimits.read(r)
           else -> r.skipValue()
@@ -2863,12 +2441,8 @@ internal data class HostPolicy(
         limits = limits,
       )
     }
-  }
 
-  private object Keys : KeyTable("HostPolicy") {
-    init {
-      key("limits")
-    }
+    private val keys = KeyTable.of("limits")
   }
 }
 internal data class DirectEndpoint(
@@ -2886,7 +2460,7 @@ internal data class DirectEndpoint(
     fun read(r: JsonReader): DirectEndpoint {
       var kind: EndpointKind? = null
       var httpBaseUrl: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> kind = EndpointKind.read(r)
           1 -> httpBaseUrl = r.readString()
@@ -2894,17 +2468,12 @@ internal data class DirectEndpoint(
         }
       }
       return DirectEndpoint(
-        kind = kind ?: r.fail("missing DirectEndpoint.kind"),
-        httpBaseUrl = httpBaseUrl ?: r.fail("missing DirectEndpoint.httpBaseUrl"),
+        kind = kind ?: r.missing(keys, 0),
+        httpBaseUrl = httpBaseUrl ?: r.missing(keys, 1),
       )
     }
-  }
 
-  private object Keys : KeyTable("DirectEndpoint") {
-    init {
-      key("kind")
-      key("httpBaseUrl")
-    }
+    private val keys = KeyTable.of("kind", "httpBaseUrl")
   }
 }
 internal data class HostConfig(
@@ -2940,7 +2509,7 @@ internal data class HostConfig(
       var managedPolicy: HostPolicy? = null
       var newProjectsRoot: String? = null
       var directEndpoints: List<DirectEndpoint> = emptyList()
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> environment = HostEnvironment.read(r)
           1 -> providers = r.readList { if (r.isObject()) add(HostProvider.read(r)) else r.skipValue() }
@@ -2954,9 +2523,9 @@ internal data class HostConfig(
         }
       }
       return HostConfig(
-        environment = environment ?: r.fail("missing HostConfig.environment"),
-        providers = providers ?: r.fail("missing HostConfig.providers"),
-        settings = settings ?: r.fail("missing HostConfig.settings"),
+        environment = environment ?: r.missing(keys, 0),
+        providers = providers ?: r.missing(keys, 1),
+        settings = settings ?: r.missing(keys, 2),
         homeDirectory = homeDirectory,
         scratchWorkspaceRoot = scratchWorkspaceRoot,
         managedPolicy = managedPolicy,
@@ -2964,22 +2533,11 @@ internal data class HostConfig(
         directEndpoints = directEndpoints,
       )
     }
-  }
 
-  private object Keys : KeyTable("HostConfig") {
-    init {
-      key("environment")
-      key("providers")
-      key("settings")
-      key("homeDirectory")
-      key("scratchWorkspaceRoot")
-      key("managedPolicy")
-      key("newProjectsRoot")
-      key("directEndpoints")
-    }
+    private val keys = KeyTable.of("environment", "providers", "settings", "homeDirectory", "scratchWorkspaceRoot", "managedPolicy", "newProjectsRoot", "directEndpoints")
   }
 }
-internal data class UploadSlotQuery(
+internal class UploadSlotQuery(
   val name: String,
   val mimeType: String,
   val sizeBytes: Long,
@@ -3001,7 +2559,7 @@ internal data class UploadSlot(
     fun read(r: JsonReader): UploadSlot {
       var attachmentId: String? = null
       var relativeUrl: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> attachmentId = r.readString()
           1 -> relativeUrl = r.readString()
@@ -3009,20 +2567,15 @@ internal data class UploadSlot(
         }
       }
       return UploadSlot(
-        attachmentId = attachmentId ?: r.fail("missing UploadSlot.attachmentId"),
-        relativeUrl = relativeUrl ?: r.fail("missing UploadSlot.relativeUrl"),
+        attachmentId = attachmentId ?: r.missing(keys, 0),
+        relativeUrl = relativeUrl ?: r.missing(keys, 1),
       )
     }
-  }
 
-  private object Keys : KeyTable("UploadSlot") {
-    init {
-      key("attachmentId")
-      key("relativeUrl")
-    }
+    private val keys = KeyTable.of("attachmentId", "relativeUrl")
   }
 }
-internal data class AttachmentResource(
+internal class AttachmentResource(
   val tag: String,
   val attachmentId: String? = null,
 ) {
@@ -3033,7 +2586,7 @@ internal data class AttachmentResource(
     out.append('}')
   }
 }
-internal data class AttachmentUrlQuery(
+internal class AttachmentUrlQuery(
   val resource: AttachmentResource,
 ) {
   fun write(out: StringBuilder) {
@@ -3042,7 +2595,7 @@ internal data class AttachmentUrlQuery(
     out.append('}')
   }
 }
-internal data class HostFileResource(
+internal class HostFileResource(
   val tag: String,
   val threadId: ThreadId? = null,
   val path: String? = null,
@@ -3057,7 +2610,7 @@ internal data class HostFileResource(
     out.append('}')
   }
 }
-internal data class HostFileUrlQuery(
+internal class HostFileUrlQuery(
   val resource: HostFileResource,
 ) {
   fun write(out: StringBuilder) {
@@ -3074,7 +2627,7 @@ internal data class AssetUrl(
     fun read(r: JsonReader): AssetUrl {
       var relativeUrl: String? = null
       var fileRevision: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> relativeUrl = r.readString()
           1 -> fileRevision = if (r.readNull()) null else r.readString()
@@ -3082,20 +2635,15 @@ internal data class AssetUrl(
         }
       }
       return AssetUrl(
-        relativeUrl = relativeUrl ?: r.fail("missing AssetUrl.relativeUrl"),
+        relativeUrl = relativeUrl ?: r.missing(keys, 0),
         fileRevision = fileRevision,
       )
     }
-  }
 
-  private object Keys : KeyTable("AssetUrl") {
-    init {
-      key("relativeUrl")
-      key("fileRevision")
-    }
+    private val keys = KeyTable.of("relativeUrl", "fileRevision")
   }
 }
-internal data class TurnItemQuery(
+internal class TurnItemQuery(
   val threadId: ThreadId,
   val itemId: ItemId,
   val revision: String? = null,
@@ -3114,7 +2662,7 @@ internal data class TurnItemAnswer(
   companion object {
     fun read(r: JsonReader): TurnItemAnswer {
       var item: String? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> item = if (r.readNull()) null else r.readRaw()
           else -> r.skipValue()
@@ -3124,15 +2672,11 @@ internal data class TurnItemAnswer(
         item = item,
       )
     }
-  }
 
-  private object Keys : KeyTable("TurnItemAnswer") {
-    init {
-      key("item")
-    }
+    private val keys = KeyTable.of("item")
   }
 }
-internal data class CommandOutputQuery(
+internal class CommandOutputQuery(
   val threadId: ThreadId,
   val itemId: ItemId,
 ) {
@@ -3155,7 +2699,7 @@ internal data class CommandOutputFrame(
       var text: String? = null
       var truncated: Boolean? = null
       var running: Boolean? = null
-      r.readMembers(Keys) { key ->
+      r.readMembers(keys) { key ->
         when (key) {
           0 -> kind = r.readString()
           1 -> text = r.readString()
@@ -3165,21 +2709,14 @@ internal data class CommandOutputFrame(
         }
       }
       return CommandOutputFrame(
-        kind = kind ?: r.fail("missing CommandOutputFrame.kind"),
-        text = text ?: r.fail("missing CommandOutputFrame.text"),
-        truncated = truncated ?: r.fail("missing CommandOutputFrame.truncated"),
-        running = running ?: r.fail("missing CommandOutputFrame.running"),
+        kind = kind ?: r.missing(keys, 0),
+        text = text ?: r.missing(keys, 1),
+        truncated = truncated ?: r.missing(keys, 2),
+        running = running ?: r.missing(keys, 3),
       )
     }
-  }
 
-  private object Keys : KeyTable("CommandOutputFrame") {
-    init {
-      key("kind")
-      key("text")
-      key("truncated")
-      key("running")
-    }
+    private val keys = KeyTable.of("kind", "text", "truncated", "running")
   }
 }
 
@@ -3192,18 +2729,11 @@ internal enum class RuntimeMode(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): RuntimeMode {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("RuntimeMode") {
-    init {
-      key("approval-required")
-      key("auto-accept-edits")
-      key("auto")
-      key("full-access")
-    }
+    private val tokens = KeyTable.of("approval-required", "auto-accept-edits", "auto", "full-access")
   }
 }
 
@@ -3238,18 +2768,11 @@ internal enum class ForceStopOutcome(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): ForceStopOutcome {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("ForceStopOutcome") {
-    init {
-      key("killed")
-      key("released")
-      key("releasing")
-      key("shared")
-    }
+    private val tokens = KeyTable.of("killed", "released", "releasing", "shared")
   }
 }
 
@@ -3262,18 +2785,11 @@ internal enum class WorktreePhase(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): WorktreePhase {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("WorktreePhase") {
-    init {
-      key("running")
-      key("done")
-      key("failed")
-      key("cancelled")
-    }
+    private val tokens = KeyTable.of("running", "done", "failed", "cancelled")
   }
 }
 
@@ -3288,20 +2804,11 @@ internal enum class WorktreeStageId(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): WorktreeStageId {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("WorktreeStageId") {
-    init {
-      key("check-project")
-      key("fetch")
-      key("checkout")
-      key("submodules")
-      key("setup-script")
-      key("agent")
-    }
+    private val tokens = KeyTable.of("check-project", "fetch", "checkout", "submodules", "setup-script", "agent")
   }
 }
 
@@ -3316,20 +2823,11 @@ internal enum class WorktreeStageStatus(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): WorktreeStageStatus {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("WorktreeStageStatus") {
-    init {
-      key("pending")
-      key("running")
-      key("done")
-      key("skipped")
-      key("warning")
-      key("failed")
-    }
+    private val tokens = KeyTable.of("pending", "running", "done", "skipped", "warning", "failed")
   }
 }
 
@@ -3343,19 +2841,11 @@ internal enum class CreationSource(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): CreationSource {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("CreationSource") {
-    init {
-      key("web")
-      key("mobile")
-      key("mcp")
-      key("provider")
-      key("server")
-    }
+    private val tokens = KeyTable.of("web", "mobile", "mcp", "provider", "server")
   }
 }
 
@@ -3366,16 +2856,11 @@ internal enum class InteractionMode(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): InteractionMode {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("InteractionMode") {
-    init {
-      key("default")
-      key("plan")
-    }
+    private val tokens = KeyTable.of("default", "plan")
   }
 }
 
@@ -3387,17 +2872,11 @@ internal enum class WorkspaceKind(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): WorkspaceKind {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("WorkspaceKind") {
-    init {
-      key("root")
-      key("existing_worktree")
-      key("worktree")
-    }
+    private val tokens = KeyTable.of("root", "existing_worktree", "worktree")
   }
 }
 
@@ -3410,18 +2889,11 @@ internal enum class ProviderStatus(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): ProviderStatus {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("ProviderStatus") {
-    init {
-      key("ready")
-      key("warning")
-      key("error")
-      key("disabled")
-    }
+    private val tokens = KeyTable.of("ready", "warning", "error", "disabled")
   }
 }
 
@@ -3432,16 +2904,11 @@ internal enum class ProviderAvailability(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): ProviderAvailability {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("ProviderAvailability") {
-    init {
-      key("available")
-      key("unavailable")
-    }
+    private val tokens = KeyTable.of("available", "unavailable")
   }
 }
 
@@ -3452,16 +2919,11 @@ internal enum class EndpointKind(val wire: String) {
 
   companion object {
     fun read(r: JsonReader): EndpointKind {
-      val index = r.readToken(Tokens)
+      val index = r.readToken(tokens)
       return if (index < 0) Unknown else entries[index]
     }
-  }
 
-  private object Tokens : KeyTable("EndpointKind") {
-    init {
-      key("lan")
-      key("tailnet")
-    }
+    private val tokens = KeyTable.of("lan", "tailnet")
   }
 }
 

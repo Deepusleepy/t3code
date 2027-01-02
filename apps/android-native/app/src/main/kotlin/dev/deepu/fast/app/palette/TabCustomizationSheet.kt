@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +56,7 @@ internal fun TabCustomizationSheet(visible: Boolean, prefs: TabLayoutPrefs, onDi
 }
 
 @Composable
+@NonRestartableComposable
 private fun TabRow(tab: TabDestination, prefs: TabLayoutPrefs, layout: TabLayout, actions: @Composable RowScope.() -> Unit = {}) {
   val inboxEnabled = LocalFastLabs.current.inboxEnabled
   Row(
@@ -72,6 +74,7 @@ private fun TabRow(tab: TabDestination, prefs: TabLayoutPrefs, layout: TabLayout
 }
 
 @Composable
+@NonRestartableComposable
 internal fun MoreDestinations(layout: TabLayout, onOpen: (TabDestination) -> Unit) {
   if (layout.moreDestinations.isEmpty()) return
   SettingsCard(header = "More destinations") {

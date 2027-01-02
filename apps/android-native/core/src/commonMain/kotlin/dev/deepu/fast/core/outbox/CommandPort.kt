@@ -14,7 +14,7 @@ const val SKILL_REQUIRES_NEW_TURN = "skill_requires_new_turn"
 const val BACKGROUND_WORK_RUNNING = "background_work_running"
 
 sealed interface DispatchOutcome {
-  data class Accepted(val sequence: Seq = Seq.None) : DispatchOutcome
+  class Accepted(val sequence: Seq = Seq.None) : DispatchOutcome
 
   /** The host proved it committed nothing, so the next attempt must be a new command. */
   data class Refused(val reason: String, val code: String? = null) : DispatchOutcome
@@ -29,7 +29,7 @@ sealed interface DispatchOutcome {
   data object NoReply : DispatchOutcome
 
   /** The host answered with a failure that does not prove a refusal. */
-  data class Ambiguous(val reason: String) : DispatchOutcome
+  class Ambiguous(val reason: String) : DispatchOutcome
 }
 
 /** Something the user did that is about to leave this device, as the [DispatchGate] is asked about it. */
@@ -82,7 +82,7 @@ enum class WaitReason {
 /** What became of uploading a message's images. */
 sealed interface UploadOutcome {
   /** Every image is on the host. [refs] names each by its local id. */
-  data class Uploaded(val refs: Map<String, AttachmentRef>) : UploadOutcome
+  class Uploaded(val refs: Map<String, AttachmentRef>) : UploadOutcome
 
   /** Nothing says they cannot go; they are tried again later. */
   data object Later : UploadOutcome

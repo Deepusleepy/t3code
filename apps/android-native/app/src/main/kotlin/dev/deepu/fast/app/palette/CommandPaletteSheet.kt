@@ -155,6 +155,7 @@ private fun String.cappedQuery(): String {
 }
 
 @Composable
+@NonRestartableComposable
 private fun PaletteRow(entry: PaletteEntry, first: Boolean, onSelect: (PaletteEntry) -> Unit) {
   val colors = Fast.colors
   Row(

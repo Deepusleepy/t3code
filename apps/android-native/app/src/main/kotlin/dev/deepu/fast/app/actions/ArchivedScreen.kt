@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,7 @@ fun ArchivedScreen(core: T3Core, onBack: () -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun ArchivedRow(row: ThreadListRow, onTap: () -> Unit) {
   val theme = Fast.theme
   val space = theme.space

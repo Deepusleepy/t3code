@@ -495,6 +495,7 @@ internal fun PullsScreen(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun UnavailableSources(count: Int, busy: Boolean, retry: (() -> Unit)?, open: () -> Unit) {
   Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
     Row(Modifier.weight(1f).fillMaxHeight().fastClickable(Press.Row, onClick = open),
@@ -539,6 +540,7 @@ internal fun PillRow(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Pill(text: String, active: Boolean, compact: Boolean = false, press: () -> Unit) {
   Pressable(press, Modifier.sizeIn(minWidth = Fast.size.touch, minHeight = Fast.size.touch).semantics { selected = active }) {
     Txt(text, if (compact) Fast.type.labelMedium else Fast.type.footnoteMedium, if (active) Fast.colors.primaryForeground else Fast.colors.foreground,
@@ -547,12 +549,14 @@ internal fun Pill(text: String, active: Boolean, compact: Boolean = false, press
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Banner(message: String, modifier: Modifier = Modifier) {
   Txt(message, Fast.type.footnote, if (Fast.colors.isDark) Fast.colors.warningForeground else Fast.colors.foreground,
     modifier.fillMaxWidth().background(Fast.colors.statusAmber.copy(alpha = 0.12f), Fast.radius.fieldShape).padding(12.dp))
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ThreadLink(ref: ThreadRef, title: String?, open: (EnvironmentId, ThreadId) -> Unit, computer: String? = null) {
   GroupedRow(title?.takeIf { it.isNotBlank() } ?: "Linked thread",
     modifier = Modifier.fastClickable(Press.Row) { open(ref.environmentId, ref.threadId) },
@@ -562,6 +566,7 @@ internal fun ThreadLink(ref: ThreadRef, title: String?, open: (EnvironmentId, Th
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Badge(text: String, color: Color) {
   Row(Modifier.background(color.copy(alpha = 0.12f), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
     horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -571,6 +576,7 @@ internal fun Badge(text: String, color: Color) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PullHeader(entry: PullRequestEntry, host: String, summary: CheckSummary?, stale: Boolean, modifier: Modifier = Modifier) {
   val colors = Fast.colors
   val tint = when (entry.state) {

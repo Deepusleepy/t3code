@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -185,6 +186,7 @@ internal fun rememberAttachmentPicker(core: T3Core, environment: EnvironmentId, 
 }
 
 @Composable
+@NonRestartableComposable
 internal fun AttachmentActions(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit) {
   @Composable
   fun option(label: String, action: (() -> Unit)?) {
@@ -199,11 +201,13 @@ internal fun AttachmentActions(photos: (() -> Unit)?, camera: (() -> Unit)?, fil
 }
 
 @Composable
+@NonRestartableComposable
 fun AttachmentActionSheet(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit) {
   dev.deepu.fast.app.ui.FastSheet(true, onClose) { AttachmentRows(photos, camera, files, onClose) }
 }
 
 @Composable
+@NonRestartableComposable
 private fun AttachmentRows(photos: (() -> Unit)?, camera: (() -> Unit)?, files: (() -> Unit)?, onClose: () -> Unit) {
   Column(Modifier.padding(horizontal = Fast.space.gutter)) {
     AttachmentActions(photos, camera, files, onClose)
@@ -215,6 +219,7 @@ private fun AttachmentRows(photos: (() -> Unit)?, camera: (() -> Unit)?, files: 
 }
 
 @Composable
+@NonRestartableComposable
 fun AttachmentChip(messageId: String, chip: Chip, modifier: Modifier = Modifier) {
   val pictures = LocalPictures.current
   val host = LocalImageHost.current

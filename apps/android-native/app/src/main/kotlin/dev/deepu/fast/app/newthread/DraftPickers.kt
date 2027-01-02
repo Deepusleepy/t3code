@@ -111,6 +111,7 @@ internal val NewThreadModel.branchLabel: String
     else branches.firstOrNull { it.isCurrent }?.name ?: "Current branch"
 
 @Composable
+@NonRestartableComposable
 private fun PickRow(
   label: String, detail: String?, active: Boolean, leading: (@Composable () -> Unit)? = null, click: () -> Unit,
 ) {
@@ -155,7 +156,7 @@ private fun ColumnScope.ProjectPicker(
     for ((host, projects) in groups) {
       if (projects.isEmpty()) continue
       item("host:${host.id.value}", "host") { Txt(host.label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(12.dp)) }
-      items(projects, key = { "project:${host.id.value}:${it.pick}" }, contentType = { "project" }) { project ->
+      items(projects, key = { "project:${host.id.value}:${(it.pick as? ProjectPick.Existing)?.id?.value ?: "scratch"}" }, contentType = { "project" }) { project ->
         PickRow(project.title, project.path, model.host == host.id && project.pick == model.project,
           { ProjectChip(project.title) }) { select(host.id, project.pick) }
       }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -225,6 +226,7 @@ private fun Details(machine: MachineAccess, target: Selection, store: AccessAdmi
 }
 
 @Composable
+@NonRestartableComposable
 private fun Permissions(scopes: Set<Permission>) {
   if (scopes.isEmpty()) Note("No permissions granted.")
   else SectionCard(header = "Granted permissions", modifier = Modifier.fillMaxWidth()) {

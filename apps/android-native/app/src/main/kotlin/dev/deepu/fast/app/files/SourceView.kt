@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -381,6 +382,7 @@ private suspend fun AwaitPointerEventScope.dragged(id: PointerId, onMove: (Offse
 }
 
 @Composable
+@NonRestartableComposable
 private fun SourcePage(layout: SourceLayout, page: Int, pointed: IntRange?) {
   val colors = Fast.colors
   val rows = layout.rows

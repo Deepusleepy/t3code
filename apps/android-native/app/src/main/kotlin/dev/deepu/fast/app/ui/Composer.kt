@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -377,6 +378,7 @@ internal fun ComposerRow(
 const val TEXT_BOX = "text-box"
 
 @Composable
+@NonRestartableComposable
 private fun BoxCaption(offer: SendOffer, modelName: String?) {
   val theme = Fast.theme
   val declines = offer == SendOffer.Redirect
@@ -435,6 +437,7 @@ private fun SendButton(offer: SendOffer?, enabled: Boolean, others: List<SendOff
 private fun SendOffer.glyph(): Glyph = if (this == SendOffer.Queue) Glyphs.Queue else Glyphs.ArrowUp
 
 @Composable
+@NonRestartableComposable
 private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (SendOffer) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors

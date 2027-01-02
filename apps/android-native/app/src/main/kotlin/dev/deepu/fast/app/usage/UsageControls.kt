@@ -27,6 +27,7 @@ internal enum class Metric { Cost, Tokens, Limits }
 private val usageCardShape = RoundedCornerShape(24.dp)
 
 @Composable
+@NonRestartableComposable
 internal fun UsageCard(content: @Composable ColumnScope.() -> Unit) {
   Column(Modifier.fillMaxWidth().clip(usageCardShape).background(Fast.colors.card), content = content)
 }
@@ -78,12 +79,14 @@ internal fun UsageHeader(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun UsageMetrics(metric: Metric, choose: (Metric) -> Unit) {
   GlassSegments(metrics, metric.ordinal, Modifier.fillMaxWidth().padding(horizontal = 20.dp), 38.dp,
     Modifier.glassSurface(GlassStyle.Control, 19.dp, Fast.colors.control, stretch = true)) { choose(Metric.entries[it]) }
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Periods(days: Int, choose: (Int) -> Unit) {
   GlassSegments(periodLabels, periods.indexOf(days), Modifier.fillMaxWidth().padding(horizontal = 24.dp), 34.dp,
     Modifier.glassSurface(GlassStyle.Control, 17.dp, Fast.colors.control, stretch = true), periodDescriptions) { choose(periods[it]) }

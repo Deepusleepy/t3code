@@ -57,7 +57,7 @@ internal fun readFolders(json: String): FolderListing {
   })
 }
 
-internal data class ProjectSnapshot(val sequence: Long, val projects: List<ProjectCheckout>)
+internal class ProjectSnapshot(val sequence: Long, val projects: List<ProjectCheckout>)
 
 internal fun readProjects(json: String, environment: EnvironmentId, scratch: String?): ProjectSnapshot {
   val reader = JsonReader(json)

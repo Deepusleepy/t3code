@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,7 @@ internal fun List<QueuedMessage>.drop(run: RunId, steps: Int): Drop? {
 }
 
 @Composable
+@NonRestartableComposable
 fun QueueView(queue: QueueModel, listMaxHeight: Dp, author: @Composable (MessageAuthor) -> AuthorLine, actions: QueueActions) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -168,6 +170,7 @@ private fun makesRoom(index: Int, from: Int, to: Int): Int =
   }
 
 @Composable
+@NonRestartableComposable
 private fun QueuedRow(message: QueuedMessage, sends: Boolean, author: @Composable (MessageAuthor) -> AuthorLine, actions: QueueActions, handle: Modifier?, modifier: Modifier) {
   val theme = Fast.theme
   val colors = theme.colors

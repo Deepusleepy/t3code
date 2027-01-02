@@ -142,6 +142,7 @@ private suspend fun Location.find(
 internal fun Set<String>.flip(keys: Set<String>): Set<String> = (this - keys) + (keys - this)
 
 @Composable
+@NonRestartableComposable
 internal fun LocationNotice(location: Location, more: Boolean, modifier: Modifier, onClose: () -> Unit) {
   Bar(if (location.missing) "Message not found in loaded activity" else "Finding message…", modifier) {
     if (location.missing && more) BarButton("Load more") { location.attempt++ }

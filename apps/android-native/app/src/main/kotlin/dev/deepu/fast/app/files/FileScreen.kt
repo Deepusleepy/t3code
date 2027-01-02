@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -242,6 +243,7 @@ private fun SlowNotice() {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun TableModeBar(table: Boolean, onToggle: () -> Unit) {
   Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(48.dp).floatingControl(stretch = true), Arrangement.SpaceBetween, Alignment.CenterVertically) {
     Txt(if (table) "Table preview" else "Raw text", Fast.type.labelMedium, Fast.colors.foreground, Modifier.padding(start = Fast.space.gutter))
@@ -405,6 +407,7 @@ private fun SelectionBar(core: T3Core, workspace: Workspace, path: String, marks
 }
 
 @Composable
+@NonRestartableComposable
 private fun BarWord(label: String, onClick: () -> Unit) {
   Box(Modifier.tap(onClick = onClick).heightIn(min = Fast.size.touch).padding(horizontal = Fast.space.unit * 3), contentAlignment = Alignment.Center) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.primaryText, maxLines = 1)

@@ -53,7 +53,7 @@ interface StreamHandle {
   fun cancel()
 }
 
-data class SessionLoss(val reason: String)
+class SessionLoss(val reason: String)
 
 internal class DispatchDenied : Exception()
 

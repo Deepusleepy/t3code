@@ -235,7 +235,7 @@ internal fun InboxScreen(
     if (batch.failed > 0) item("batch-error", "notice") { Txt("Couldn’t confirm ${batch.failed}. Check your connections and try again.", Fast.type.label, Fast.colors.dangerForeground) }
     if (entries.isNotEmpty()) {
       item("pulls", "heading") { SectionHeading("Actionable PRs", entries.size) }
-      itemsIndexed(entries, key = { _, pair -> "pr:${pair.first.key}" }, contentType = { _, _ -> "pull" }) { index, (entry, reason) ->
+      itemsIndexed(entries, key = { _, pair -> "pr:${pair.first.key.repositoryKey}#${pair.first.key.number}" }, contentType = { _, _ -> "pull" }) { index, (entry, reason) ->
         Box(Modifier.groupRow(index == 0, index == entries.lastIndex, inboxTextInset)) {
           InboxTitle(entry.title, "#${entry.key.number} · $reason · ${entry.key.repository}", entry.updatedAt.epochMs, null, Glyphs.PullRequest) {
             pulls.select(entry.ref)
@@ -249,6 +249,7 @@ internal fun InboxScreen(
 private fun ThreadListRow.resultKey() = "result:${ref.inboxKey()}"
 
 @Composable
+@NonRestartableComposable
 internal fun InboxTitle(title: String, summary: String?, at: Long, expanded: Boolean?, glyph: Glyph, click: () -> Unit) {
   Row(Modifier.fillMaxWidth().fastClickable(FastPressFeedback.Row, onClick = click).semantics {
     if (expanded != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
@@ -272,6 +273,7 @@ internal fun InboxTitle(title: String, summary: String?, at: Long, expanded: Boo
 }
 
 @Composable
+@NonRestartableComposable
 private fun RowScope.Action(text: String, primary: Boolean, enabled: Boolean = true, click: () -> Unit) {
   val colors = Fast.colors
   Box(Modifier.weight(1f).clip(CircleShape).background(if (primary && enabled) colors.foreground else colors.cardAlt)
@@ -295,6 +297,7 @@ private fun RowScope.Retry(core: T3Core, row: ThreadListRow, result: Attention.R
 }
 
 @Composable
+@NonRestartableComposable
 internal fun WaitingRequest(
   core: T3Core,
   request: InboxRequest,

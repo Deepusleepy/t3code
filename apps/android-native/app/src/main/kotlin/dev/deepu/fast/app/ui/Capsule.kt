@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.MotionDurationScale
@@ -134,6 +135,7 @@ internal fun WorkingSpinner() {
 }
 
 @Composable
+@NonRestartableComposable
 private fun StopButton(stop: StopControl, onStop: (StopControl) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -152,6 +154,7 @@ private fun StopButton(stop: StopControl, onStop: (StopControl) -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 fun StopNote(stop: StopControl?, forceStop: ForceStopOffer, modifier: Modifier = Modifier) {
   val note =
     when {
@@ -176,6 +179,7 @@ fun StopNote(stop: StopControl?, forceStop: ForceStopOffer, modifier: Modifier =
 fun StopControl.failed(): Boolean = operation?.canRetry == true
 
 @Composable
+@NonRestartableComposable
 fun RunningSheet(stop: StopControl?, running: List<RunningWork>, threadOf: (RunningWork) -> ThreadRef?, warm: WarmHandles, onOpenThread: (ThreadRef) -> Unit, onStop: (StopControl) -> Unit, onClose: () -> Unit, stopAgent: (RunningWork) -> (() -> Unit)? = { null }) {
   val shown = running
   Sheet(onClose) {

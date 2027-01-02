@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
 import androidx.compose.runtime.derivedStateOf
@@ -147,6 +148,7 @@ internal fun maskedAccount(account: String): String {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ConnectSignIn(enabled: Boolean, signIn: () -> Unit) {
   TerceBrand()
   Txt("Sign in to find your computers and approve new hosts. Direct pairings work independently.",
@@ -155,6 +157,7 @@ internal fun ConnectSignIn(enabled: Boolean, signIn: () -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ConnectAccount(account: String, enabled: Boolean, signOut: () -> Unit) {
   SectionCard(header = "Account") {
     AccountEmail(account)
@@ -163,6 +166,7 @@ internal fun ConnectAccount(account: String, enabled: Boolean, signOut: () -> Un
 }
 
 @Composable
+@NonRestartableComposable
 internal fun AccountEmail(account: String, prefix: String = "") {
   SectionRow(prefix + maskedAccount(account), leading = {
     Icon(Glyphs.Person, Fast.colors.foregroundMuted, 19.dp)
@@ -170,6 +174,7 @@ internal fun AccountEmail(account: String, prefix: String = "") {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun MachineRow(machine: Machine, enabled: Boolean, nowMs: () -> Long, connect: () -> Unit) {
   val dial = machine.dial
   val status = when {
@@ -216,11 +221,13 @@ internal fun MachineRow(machine: Machine, enabled: Boolean, nowMs: () -> Long, c
 }
 
 @Composable
+@NonRestartableComposable
 private fun ConnectButton(action: String, label: String, enabled: Boolean, connect: () -> Unit) {
   PillButton(action, ButtonTone.Secondary, connect, Modifier.widthIn(min = 112.dp).semantics { contentDescription = "$action · $label" }, enabled)
 }
 
 @Composable
+@NonRestartableComposable
 private fun RequestRow(request: HostRequest, enabled: Boolean, controller: ConnectController) {
   Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Txt("Reported host name: ${request.hostName}", Fast.type.bodyMedium, Fast.colors.foreground)
@@ -272,6 +279,7 @@ private fun Verification(
 }
 
 @Composable
+@NonRestartableComposable
 private fun Countdown(remaining: LongState) {
   Txt(ConnectWords.remaining((remaining.longValue + 999) / 1000), Fast.type.label, Fast.colors.foregroundMuted)
 }

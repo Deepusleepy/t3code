@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +34,7 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 
 @Composable
+@NonRestartableComposable
 fun GroupedCard(
   modifier: Modifier = Modifier,
   header: String? = null,
@@ -48,11 +50,13 @@ fun GroupedCard(
 }
 
 @Composable
+@NonRestartableComposable
 fun GroupedDivider() {
   Spacer(Modifier.padding(start = 16.dp).fillMaxWidth().height(with(LocalDensity.current) { 1f.toDp() }).background(Fast.colors.separator))
 }
 
 @Composable
+@NonRestartableComposable
 fun GroupedRow(
   title: String,
   modifier: Modifier = Modifier,

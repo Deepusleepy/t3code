@@ -105,6 +105,7 @@ internal fun Discussion(store: PullRequestsStore, view: PullRequestView, list: L
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Comment(comment: PullRequestComment) {
   GroupedCard {
     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

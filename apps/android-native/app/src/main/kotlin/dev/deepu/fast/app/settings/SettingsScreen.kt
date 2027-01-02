@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -203,6 +204,7 @@ private fun Computers(core: T3Core, computers: List<EnvironmentModel>, open: (En
 }
 
 @Composable
+@NonRestartableComposable
 private fun AndroidPreferences(title: String, action: String, footer: String) {
   val context = LocalContext.current
   SettingsGroupCard(Modifier.padding(Fast.space.gutter), footer = footer) {

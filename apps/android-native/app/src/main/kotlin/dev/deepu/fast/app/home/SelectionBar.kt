@@ -145,6 +145,7 @@ fun ThreadSelectionBar(
 }
 
 @Composable
+@NonRestartableComposable
 private fun BarButton(label: String, glyph: Glyph? = null, click: () -> Unit) {
   Pressable(click, Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {

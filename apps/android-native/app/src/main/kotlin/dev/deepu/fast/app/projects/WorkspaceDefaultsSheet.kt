@@ -115,11 +115,13 @@ fun WorkspaceDefaultsSheet(
 }
 
 @Composable
+@NonRestartableComposable
 private fun Toggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
   SectionRow(label, trailing = { FastSwitch(checked, change, Modifier.semantics { contentDescription = label }) })
 }
 
 @Composable
+@NonRestartableComposable
 private fun ChoiceCard(content: @Composable ColumnScope.() -> Unit) {
   SectionCard(Modifier.border(Fast.size.hairline, Fast.colors.border, RoundedCornerShape(FastGeometry.groupRadius)), content = content)
 }

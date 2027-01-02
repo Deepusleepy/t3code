@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -92,6 +93,7 @@ fun LicensesScreen(onBack: () -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun LicenseRow(license: License, open: Boolean, onToggle: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors

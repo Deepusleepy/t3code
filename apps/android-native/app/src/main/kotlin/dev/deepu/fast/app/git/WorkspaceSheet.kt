@@ -138,6 +138,7 @@ internal fun GitMenu(status: GitStatus?, linked: Int?, writable: Boolean, change
 }
 
 @Composable
+@NonRestartableComposable
 private fun MenuRow(label: String, glyph: Glyph, value: String? = null, last: Boolean = false, counts: Pair<Int, Int>? = null, click: () -> Unit) {
   Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).fastClickable(Press.Row, onClick = click).padding(horizontal = 16.dp),
     Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {

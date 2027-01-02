@@ -55,6 +55,7 @@ internal fun labelColor(label: PullRequestLabel): Color = when (label.name.lower
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boolean, enabled: Boolean, host: String? = null, open: () -> Unit) {
   val colors = Fast.colors
   val repo = entry.key.repository.substringAfterLast('/')
@@ -94,6 +95,7 @@ internal fun PullRow(entry: PullRequestEntry, checks: ChecksState?, stale: Boole
 }
 
 @Composable
+@NonRestartableComposable
 private fun PullAgeText(epochMs: Long) {
   Txt(pullAge(epochMs), Fast.type.labelTnum, Fast.colors.foregroundMuted)
 }

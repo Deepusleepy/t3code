@@ -100,6 +100,7 @@ internal fun AppearanceScreen(appearance: AppearanceState, onChange: ((Appearanc
 }
 
 @Composable
+@NonRestartableComposable
 private fun RowScope.ChoiceTile(label: String, checked: Boolean, choose: () -> Unit, sample: @Composable () -> Unit) {
   val colors = Fast.colors
   val shape = RoundedCornerShape(16.dp)
@@ -114,6 +115,7 @@ private fun RowScope.ChoiceTile(label: String, checked: Boolean, choose: () -> U
 }
 
 @Composable
+@NonRestartableComposable
 private fun SchemeSample(mode: ThemeMode) {
   Spacer(Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(12.dp)).drawWithCache {
     val diagonal = Path().apply {

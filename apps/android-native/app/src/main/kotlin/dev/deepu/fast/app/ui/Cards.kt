@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -61,6 +62,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 
 @Composable
+@NonRestartableComposable
 private fun CardFrame(owner: String?, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
   val theme = Fast.theme
   val shape = theme.radius.cardShape
@@ -151,6 +153,7 @@ fun ApprovalCardView(
 }
 
 @Composable
+@NonRestartableComposable
 fun OperationStatus(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -180,6 +183,7 @@ private fun rememberDeclineFeedback(cardKey: String): DeclineFeedback =
   rememberSaveable(cardKey, saver = declineFeedbackSaver) { DeclineFeedback(false, TextFieldState()) }
 
 @Composable
+@NonRestartableComposable
 private fun DeclineWithFeedback(feedback: DeclineFeedback, onDecline: (String) -> Unit) {
   val theme = Fast.theme
   if (!feedback.open) {
@@ -330,6 +334,7 @@ private fun draftOf(prompt: QuestionPrompt, selections: Map<String, List<String>
   QuestionDraft(selected = selections[prompt.id].orEmpty(), custom = custom[prompt.id]?.text?.toString())
 
 @Composable
+@NonRestartableComposable
 private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: TextFieldState?, enabled: Boolean, inBox: Boolean, onSelect: (String) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -381,6 +386,7 @@ private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: 
 }
 
 @Composable
+@NonRestartableComposable
 fun WaitingCardView(card: WaitingCard, owner: String?, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   CardFrame(owner) {
     Txt("Waiting for the host to send this request", Fast.type.footnote, Fast.colors.foregroundMuted)
@@ -390,6 +396,7 @@ fun WaitingCardView(card: WaitingCard, owner: String?, onRetry: (OperationModel)
 }
 
 @Composable
+@NonRestartableComposable
 fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   if (operation.rejectionCode == SKILL_REQUIRES_NEW_TURN) {
     val theme = Fast.theme
@@ -407,6 +414,7 @@ fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, 
 }
 
 @Composable
+@NonRestartableComposable
 fun RecoveryLine(label: String, text: String, onDismiss: () -> Unit, onKeep: (() -> Unit)?) {
   val theme = Fast.theme
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
@@ -417,10 +425,12 @@ fun RecoveryLine(label: String, text: String, onDismiss: () -> Unit, onKeep: (()
 }
 
 @Composable
+@NonRestartableComposable
 fun ChildAnswerLine(answer: ChildAnswer, onRetry: (ChildAnswer) -> Unit, onDismiss: (ChildAnswer) -> Unit) =
   OutcomeLine(Words.childAnswer(answer), 4, answer.operation, { onRetry(answer) }, { onDismiss(answer) }, unlessDiscardable = "Dismiss")
 
 @Composable
+@NonRestartableComposable
 private fun OutcomeLine(text: String, maxLines: Int, operation: OperationModel, onRetry: () -> Unit, onEnd: () -> Unit, unlessDiscardable: String?) {
   val theme = Fast.theme
   val colors = theme.colors

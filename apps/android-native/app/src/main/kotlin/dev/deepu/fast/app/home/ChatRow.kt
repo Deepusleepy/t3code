@@ -220,6 +220,7 @@ internal fun ChatRowContent(
 }
 
 @Composable
+@NonRestartableComposable
 private fun RowTime(row: ThreadListRow, timed: Boolean) {
   val now = LocalTicker.current.coarse.value
   val until = row.snoozedUntilEpochMs

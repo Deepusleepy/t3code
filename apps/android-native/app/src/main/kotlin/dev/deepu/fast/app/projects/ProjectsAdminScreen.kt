@@ -72,11 +72,13 @@ internal fun ActionSheet(title: String, close: () -> Unit, body: @Composable Col
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SheetButton(label: String, onClick: () -> Unit, tone: ButtonTone = ButtonTone.Primary, enabled: Boolean = true) {
   PillButton(label, tone, onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled)
 }
 
 @Composable
+@NonRestartableComposable
 internal fun TextEntry(label: String, value: String, change: (String) -> Unit) {
   Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground)

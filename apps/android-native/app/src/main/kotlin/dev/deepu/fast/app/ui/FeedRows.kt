@@ -197,6 +197,7 @@ fun UserBubble(
 }
 
 @Composable
+@NonRestartableComposable
 private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -245,6 +246,7 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
 }
 
 @Composable
+@NonRestartableComposable
 internal fun AssistantBlockPiece(
   block: MdBlock,
   piece: ReplyPiece,
@@ -366,6 +368,7 @@ fun WorkKind.glyph(): Glyph =
   }
 
 @Composable
+@NonRestartableComposable
 private fun WorkLine(
   glyph: Glyph,
   label: String,
@@ -524,6 +527,7 @@ fun Subagent(row: SubagentRow, open: Modifier?) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun SubagentElapsed(start: Long, endedAt: Long?) {
   val end = endedAt ?: LocalTicker.current.now.value
   Txt(Format.elapsed(start, end), Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
