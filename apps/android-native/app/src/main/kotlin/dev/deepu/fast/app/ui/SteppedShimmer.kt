@@ -9,7 +9,7 @@ import android.view.View
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -33,23 +33,33 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 
-private const val STEPS = 12
-private const val STEP_MS = 112L
-private const val PAUSE_MS = 1450L
+private const val SWEEP_MS = 1_100L
+private const val FRAME_MS = 33L
+private const val PAUSE_MS = 450L
+private const val SWEEP_STEPS = (SWEEP_MS / FRAME_MS).toInt()
 
 private object AnimatorScale {
-  private var shared: kotlinx.coroutines.flow.StateFlow<Boolean>? = null
+  private var shared: StateFlow<Boolean>? = null
 
-  fun observe(view: View) = shared ?: motionEnabled(view.context.applicationContext.contentResolver)
-    .stateIn(CoroutineScope(Dispatchers.Main.immediate), SharingStarted.WhileSubscribed(), false)
-    .also { shared = it }
+  fun current(view: View): Boolean =
+    Settings.Global.getFloat(view.context.applicationContext.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+
+  fun observe(view: View): StateFlow<Boolean> =
+    shared ?: motionEnabled(view.context.applicationContext.contentResolver)
+      .stateIn(CoroutineScope(Dispatchers.Main.immediate), SharingStarted.WhileSubscribed(), current(view))
+      .also { shared = it }
 }
+
+internal fun observeMotionEnabled(view: View): StateFlow<Boolean> = AnimatorScale.observe(view)
+
+internal fun isMotionEnabledNow(view: View): Boolean = AnimatorScale.current(view)
 
 private fun motionEnabled(resolver: android.content.ContentResolver) = callbackFlow {
   val setting = Settings.Global.ANIMATOR_DURATION_SCALE
@@ -69,26 +79,26 @@ private class ShimmerBrush(muted: Color, bright: Color) : ShaderBrush() {
   private val matrix = Matrix()
   private var shader: Shader? = null
   private var shaderWidth = 0f
-  private var pendingStep = 0
+  private var pendingProgress = -1f
 
   override fun createShader(size: Size): Shader {
     shaderWidth = size.width
     val band = (size.width * 0.65f).coerceAtLeast(1f)
     return LinearGradientShader(Offset.Zero, Offset(band, 0f), stops).also {
       shader = it
-      applyStep(pendingStep, size.width)
+      applyProgress(pendingProgress, size.width)
     }
   }
 
-  fun applyStep(index: Int, fallbackWidth: Float) {
-    pendingStep = index
+  fun applyProgress(progress: Float, fallbackWidth: Float) {
+    pendingProgress = progress
     val current = shader ?: return
     val width = if (shaderWidth > 0f) shaderWidth else fallbackWidth
-    if (index == 0) {
+    if (progress < 0f) {
       matrix.setTranslate(-width * 2f - 100f, 0f)
     } else {
       val band = width * 0.65f
-      val x = (width + band) * index / (STEPS + 1) - band
+      val x = (width + band) * progress - band
       matrix.setTranslate(x, 0f)
     }
     current.setLocalMatrix(matrix)
@@ -105,7 +115,7 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
   val view = LocalView.current
   val window = LocalWindowInfo.current
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  val step = remember { mutableIntStateOf(0) }
+  val progress = remember { mutableFloatStateOf(-1f) }
   LaunchedEffect(view, window, lifecycle) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
       AnimatorScale.observe(view).combine(snapshotFlow { window.isWindowFocused }) { enabled, focused ->
@@ -114,16 +124,17 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
         if (!running) return@collectLatest
         try {
           while (true) {
-            for (i in 1..STEPS) {
+            for (i in 0..SWEEP_STEPS) {
               if (view.windowVisibility != View.VISIBLE) break
-              step.intValue = i
-              delay(STEP_MS)
+              val t = i.toFloat() / SWEEP_STEPS
+              progress.floatValue = t * t * (3f - 2f * t)
+              delay(FRAME_MS)
             }
-            step.intValue = 0
+            progress.floatValue = -1f
             delay(PAUSE_MS)
           }
         } finally {
-          step.intValue = 0
+          progress.floatValue = -1f
         }
       }
     }
@@ -135,7 +146,7 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
   BasicText(
     text,
     modifier.drawWithContent {
-      brush.applyStep(step.intValue, size.width)
+      brush.applyProgress(progress.floatValue, size.width)
       drawContent()
     },
     style = ink,

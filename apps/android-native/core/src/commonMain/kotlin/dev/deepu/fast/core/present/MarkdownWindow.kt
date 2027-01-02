@@ -147,9 +147,30 @@ internal class MarkdownWindow {
       val row = out[at]
       val text = textOf(row) ?: continue
       if (key == streamingKey && streamingSource === text) {
+        lineage = true
+        appended = 0
         if (streaming != null) used += streamingCost
         out = attach(out, at, row, streaming?.blocks)
         continue
+      }
+      if (key == streamingKey && streaming != null && streamingSource != null && extendsPrefix(text, streamingSource!!)) {
+        val delta = text.length - streamingSource!!.length
+        if (delta == 0) {
+          lineage = true
+          appended = 0
+          used += streamingCost
+          out = attach(out, at, row, streaming?.blocks)
+          continue
+        }
+        if (delta <= INLINE_ROW_CHARS && parsedChars < INLINE_TURN_CHARS) {
+          parsedChars += delta
+          val doc = StreamingParser.append(streaming!!, text)
+          val shown = doc?.takeIf { used + it.cost <= caps.bytes }
+          if (shown != null) used += shown.cost
+          stream(key, text, shown, doc?.cost ?: 0L, 0, true)
+          out = attach(out, at, row, shown?.blocks)
+          continue
+        }
       }
       val entry = entries[key]
       if (entry != null && (entry.source === text || entry.source.sameText(text))) {
@@ -179,7 +200,7 @@ internal class MarkdownWindow {
         val doc = StreamingParser.parse(text)
         val shown = doc?.takeIf { used + it.cost <= caps.bytes }
         if (shown != null) used += shown.cost
-        if (key == streamingKey) {
+        if (key == streamingKey || isStreamingRow(row)) {
           stream(key, text, shown, doc?.cost ?: 0L, 0, true)
         } else {
           putEntry(key, remembered(text, doc, shown))
@@ -216,7 +237,7 @@ internal class MarkdownWindow {
         else -> return rows
       }
     val pending = if (descends) source.length + since - text.length else 0
-    if (key == streamingKey || (descends && since > 0)) {
+    if (key == streamingKey || (descends && since > 0) || isStreamingRow(row)) {
       val cost = current?.cost ?: 0L
       stream(key, text, current?.takeIf { cost <= caps.bytes }, cost, pending, descends)
       val fit = fitting(rows, index)
@@ -299,6 +320,19 @@ internal class MarkdownWindow {
   }
 
   fun lanePending(): Boolean = laneAsked != null
+
+  private fun extendsPrefix(current: TextChunks, previous: TextChunks): Boolean {
+    if (current === previous) return true
+    if (current.length < previous.length) return false
+    val prevChunks = previous.chunks
+    if (current.chunks.size < prevChunks.size) return false
+    for (i in prevChunks.indices) {
+      if (current.chunks[i] !== prevChunks[i] && current.chunks[i] != prevChunks[i]) return false
+    }
+    if (previous.tail.isEmpty()) return true
+    val from = previous.length - previous.tail.length
+    return current.slice(from, previous.length) == previous.tail
+  }
 
   private fun follows(key: String, text: TextChunks): Boolean {
     val source = streamingSource ?: return false
@@ -466,6 +500,13 @@ internal class MarkdownWindow {
         is AssistantMessageRow -> row.text
         is PlanRow -> row.text
         else -> null
+      }
+
+    fun isStreamingRow(row: FeedRow): Boolean =
+      when (row) {
+        is AssistantMessageRow -> row.streaming
+        is PlanRow -> row.streaming
+        else -> false
       }
 
     fun blocksOf(row: FeedRow): List<MdBlock>? =

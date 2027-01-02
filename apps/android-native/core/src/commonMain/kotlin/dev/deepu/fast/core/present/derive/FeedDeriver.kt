@@ -19,6 +19,7 @@ import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.ReasoningRow
 import dev.deepu.fast.core.present.SubagentRow
 import dev.deepu.fast.core.present.SubagentStatus
+import dev.deepu.fast.core.present.WorkGroupRow
 
 internal class Slot(val ref: ItemRef, val item: TurnItem) {
   var index = -1
@@ -567,7 +568,7 @@ internal class FeedDeriver {
   private fun thinking(last: FeedRow?, slots: List<Slot>, latestRun: LatestRun?, workingSince: Long?, compacting: Boolean): FeedRow? {
     val activeRunId = latestRun?.takeIf { it.unsettled }?.runId ?: return null
     if (workingSince == null || latestRun.status == dev.deepu.fast.core.domain.RunStatus.Preparing || compacting) return null
-    if (last is AssistantMessageRow && last.streaming) return null
+    if ((last is AssistantMessageRow && last.streaming) || (last is WorkGroupRow && last.entries.any { it.live }) || (last is ReasoningRow && last.streaming)) return null
     var waitingOn = 0
     for (index in slots.indices.reversed()) {
       val item = slots[index].item

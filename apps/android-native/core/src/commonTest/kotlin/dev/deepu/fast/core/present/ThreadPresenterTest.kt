@@ -582,4 +582,55 @@ class ThreadPresenterTest {
     assertEquals(ThreadWorkspace.Checkout, workspace("""{"id": "r0", "ordinal": 1, "status": "preparing", "workspacePreparation": {"type": "root"}}"""))
     assertEquals(ThreadWorkspace.Worktree, workspace(failed, path = "/w"))
   }
+
+  @Test
+  fun liveReasoningDeltaInsideWorkGroupPreservesHeadlineOnFastPatch() {
+    var state =
+      TypedFeed.inline(
+        """{"runs": [{"id": "r0", "ordinal": 1, "status": "running", "startedAt": 0}], "items": [""" +
+          """{"id": "u0", "runId": "r0", "type": "user_message", "messageId": "m0", "text": "Fix it", "at": 0},""" +
+          """{"id": "c0", "runId": "r0", "type": "command_execution", "input": "git diff", "status": "completed", "exitCode": 0, "at": 1},""" +
+          """{"id": "t0", "runId": "r0", "type": "reasoning", "status": "running", "text": "", "at": 2}]}""",
+      )
+    val presenter = ThreadPresenter(unpresentedPatches = 64)
+    presenter.present(view(state), emptyList(), null, emptyList())
+    val reasoning = state.items["t0"] as TurnItem.Reasoning
+    val nextText = TextChunks.of("**Fixing sticky scroll**\n\nTracing layoutInfo")
+    state = state.copy(items = state.items.put("t0", reasoning.copy(text = nextText)))
+    val delta =
+      ThreadStreamValue.TextDelta(
+        sequence = dev.deepu.fast.core.domain.Seq(10),
+        target = DeltaTarget.TurnItem,
+        id = "t0",
+        mirrorItemId = null,
+        offset = 0,
+        chunk = nextText.toString(),
+        occurredAt = Timestamp(100),
+        updatedAt = Timestamp(100),
+        mirrorUpdatedAt = Timestamp(100),
+        done = false,
+      )
+    presenter.note(delta, state.items)
+    val patched = assertIs<PresentStep.Publish>(presenter.turn(view(state), Changes.Content, allFast = true, inPlace = true, leased = true, emptyList(), null, emptyList())).model
+    val group = patched.rows.filterIsInstance<WorkGroupRow>().single()
+    assertEquals(FeedLabel.Said("Fixing sticky scroll"), group.summary)
+  }
+
+  @Test
+  fun activelySendingUserMessageEmitsLiveThinkingPlaceholderBeforeServerRunAck() {
+    val presenter = ThreadPresenter()
+    val settled = turns(1)
+    presenter.submitting(OperationId("op-1"), MessageShown(MessageId("m-new"), "Stream please", emptyList(), SendMode.Auto, 100))
+    val sendingModel = presenter.present(view(settled), emptyList(), null, emptyList())
+    val lastTwo = sendingModel.rows.takeLast(2)
+    assertIs<UserMessageRow>(lastTwo[0])
+    assertEquals("m-new", lastTwo[0].key)
+    val thinking = assertIs<ReasoningRow>(lastTwo[1])
+    assertEquals(dev.deepu.fast.core.present.derive.FeedDeriver.LIVE_ACTIVITY_ROW_KEY, thinking.key)
+    assertTrue(thinking.streaming)
+
+    val live = turns(1, liveLast = true)
+    val withActiveRun = presenter.present(view(live), emptyList(), null, emptyList())
+    assertEquals(1, withActiveRun.rows.count { it.key == dev.deepu.fast.core.present.derive.FeedDeriver.LIVE_ACTIVITY_ROW_KEY })
+  }
 }
