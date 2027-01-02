@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.StreamEnd
 import dev.deepu.fast.core.engine.StreamSink
+import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.wire.CommandOutputFrame
@@ -18,6 +19,8 @@ import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -309,11 +312,11 @@ internal class ItemBodies(
     }
 
     private suspend fun listen(session: SessionPort): Heard {
-      val events = Channel<Event>(Channel.UNLIMITED)
+      val events = Channel<Event>(WireSession.MAX_ACK_WINDOW * 2 + 2)
       val sink =
         object : StreamSink {
           override fun chunk(text: String, start: Int, end: Int) {
-            events.trySend(Event.Chunk(text.substring(start, end)))
+            if (!events.trySend(Event.Chunk(text, start, end)).isSuccess) events.close(WireFault("command output overflow"))
           }
 
           override fun ended(end: StreamEnd) {
@@ -323,19 +326,53 @@ internal class ItemBodies(
       val payload = StringBuilder(96).also { CommandOutputQuery(thread, item).write(it) }.toString()
       val handle = session.subscribe(TAG, payload, sink)
       try {
+        var lastPublish: TimeMark? = null
+        var pendingPublish = false
+        var windowChunks = 0
+        var windowChars = 0
         while (true) {
-          var event = events.receive()
+          val received =
+            if (pendingPublish) {
+              val waitMs = (LIVE_PUBLISH_MS - lastPublish!!.elapsedNow().inWholeMilliseconds).coerceAtLeast(1L)
+              withTimeoutOrNull(waitMs) { events.receive() }
+            } else {
+              events.receive()
+            }
+          if (received == null) {
+            var publish = false
+            screenLock.withLock {
+              val live = screen
+              if (live != null && live.changed()) {
+                host = live.shown()
+                publish = true
+              }
+            }
+            pendingPublish = false
+            windowChunks = 0
+            windowChars = 0
+            lastPublish = TimeSource.Monotonic.markNow()
+            if (publish) show(EvidenceState.Live)
+            continue
+          }
+          var event: Event = received
           var heard = false
           var last: Heard? = null
           var done: ItemBody? = null
+          var shouldPublish = false
+          var batchChars = 0
+          var batchReplaced = false
           screenLock.withLock {
             val live = screen ?: LiveOutput()
             while (last == null) {
               when (val now = event) {
                 is Event.Chunk -> {
-                  val frames = framesOf(now.values)
+                  val frames = framesOf(now.text, now.start, now.end)
                   if (!frames.isNullOrEmpty()) screen = live
-                  frames?.forEach(live::apply)
+                  frames?.forEach { frame ->
+                    if (frame.kind == "replace") batchReplaced = true
+                    batchChars += frame.text.length
+                    live.apply(frame)
+                  }
                   handle.caughtUp()
                   handle.ack()
                   heard = heard || !frames.isNullOrEmpty()
@@ -348,8 +385,31 @@ internal class ItemBodies(
             if (last == Heard.Finished) {
               done = live.whole()
               screen = null
-            } else if (heard && live.changed()) {
-              host = live.shown()
+              pendingPublish = false
+            } else if (heard || pendingPublish) {
+              val elapsedMs = lastPublish?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
+              if (elapsedMs >= LIVE_PUBLISH_MS) {
+                windowChunks = 0
+                windowChars = 0
+              }
+              if (batchReplaced) {
+                windowChunks = 0
+                windowChars = 0
+              } else {
+                windowChunks++
+                windowChars += batchChars
+              }
+              val due = last != null || lastPublish == null || elapsedMs >= LIVE_PUBLISH_MS || (windowChunks <= 1 && windowChars < BURST_LIVE_CHARS)
+              if (due) {
+                if (live.changed()) {
+                  host = live.shown()
+                  shouldPublish = true
+                }
+                pendingPublish = false
+                lastPublish = TimeSource.Monotonic.markNow()
+              } else {
+                pendingPublish = true
+              }
             }
           }
           done?.let {
@@ -358,9 +418,11 @@ internal class ItemBodies(
             keepFinished()
             show(EvidenceState.Ready)
           }
-          if (done == null && heard) show(EvidenceState.Live)
+          if (done == null && (shouldPublish || (heard && state.value.state != EvidenceState.Live && !pendingPublish))) show(EvidenceState.Live)
           last?.let { return it }
         }
+      } catch (_: WireFault) {
+        return Heard.Refused
       } finally {
         handle.cancel()
         events.close()
@@ -376,14 +438,14 @@ internal class ItemBodies(
   private enum class Heard { Finished, Refused, Lost }
 
   private sealed interface Event {
-    class Chunk(val values: String) : Event
+    class Chunk(val text: String, val start: Int, val end: Int) : Event
 
     class Ended(val end: StreamEnd) : Event
   }
 
-  private fun framesOf(values: String): List<CommandOutputFrame>? =
+  private fun framesOf(text: String, start: Int, end: Int): List<CommandOutputFrame>? =
     try {
-      val reader = JsonReader(values)
+      val reader = JsonReader(text, start, end)
       reader.beginArray()
       val frames = ArrayList<CommandOutputFrame>(2)
       while (reader.nextElement()) frames += CommandOutputFrame.read(reader)
@@ -396,5 +458,7 @@ internal class ItemBodies(
     const val TAG = "orchestration.subscribeCommandOutput"
     const val PAUSED = -1
     const val ABILITIES_WAIT_MS = 10_000L
+    const val LIVE_PUBLISH_MS = 24L
+    const val BURST_LIVE_CHARS = 256
   }
 }

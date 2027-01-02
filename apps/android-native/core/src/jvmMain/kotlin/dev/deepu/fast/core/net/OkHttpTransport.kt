@@ -55,7 +55,7 @@ private fun defaultClient(): OkHttpClient.Builder =
  */
 class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : HttpTransport, WireSocketFactory {
   private val patientlyOpening =
-    client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool(2, 5, TimeUnit.SECONDS)).connectTimeout(PATIENT_CONNECT_MS, TimeUnit.MILLISECONDS).build()
+    client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS)).connectTimeout(PATIENT_CONNECT_MS, TimeUnit.MILLISECONDS).build()
   private val opening = patientlyOpening.newBuilder().connectTimeout(QUICK_CONNECT_MS, TimeUnit.MILLISECONDS).build()
   private val unreachedSinceNs = ConcurrentHashMap<String, Long>()
 
@@ -85,7 +85,10 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
   private val HttpUrl.hostAndPort: String
     get() = "$host:$port"
 
+  override fun evictIdle() = evictIdleConnections()
+
   fun evictIdleConnections() {
+    unreachedSinceNs.clear()
     client.connectionPool.evictAll()
     opening.connectionPool.evictAll()
   }

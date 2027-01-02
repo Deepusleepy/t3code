@@ -39,7 +39,10 @@ internal class RunSummary(val runs: RecordMap<Run>) {
 
   private var setupItems: RecordMap<TurnItem>? = null
   private var setupEnded: Run? = null
+  private var setupItemById: HashMap<String, Run>? = null
   private var interruptItems: RecordMap<TurnItem>? = null
+  private var interruptItemById: LinkedHashMap<String, TurnItem.RunInterruptRequest>? = null
+  private var activeWorkById: LinkedHashMap<String, RunningWork>? = null
   var interruptUnresponsive = false
     private set
   var interruptRequested = false
@@ -83,14 +86,45 @@ internal class RunSummary(val runs: RecordMap<Run>) {
     return SetupModel(ended.id, if (ended.status == RunStatus.Failed) SetupStage.Failed else SetupStage.Stopped, ended.preparesWorktree, ended.completedAt.msOrNull())
   }
 
-  /** The latest run the host can set up again. Any run may be it: a later message cancelled in the queue does not replace it. */
   private fun endedSetup(items: RecordMap<TurnItem>): Run? {
     if (items === setupItems) return setupEnded
+    if (stopped.isEmpty()) {
+      setupItems = items
+      setupEnded = null
+      return null
+    }
+    val prev = setupItems
+    if (prev != null) {
+      var changed = false
+      val incremental =
+        items.forEachPutSince(prev) { id ->
+          val item = items[id]
+          val run = item?.header?.runId?.let(stopped::get)
+          if (run != null && item.endsSetup(run.status)) {
+            val map = setupItemById ?: HashMap<String, Run>(4).also { setupItemById = it }
+            if (map.put(id, run) !== run) changed = true
+          } else if (setupItemById?.remove(id) != null) {
+            changed = true
+          }
+        }
+      if (incremental) {
+        setupItems = items
+        if (!changed) return setupEnded
+        var latest: Run? = null
+        setupItemById?.values?.forEach { run -> if (run.ranAfter(latest)) latest = run }
+        setupEnded = latest
+        return latest
+      }
+    }
     var latest: Run? = null
-    if (stopped.isNotEmpty()) {
-      items.forEach { item ->
-        val run = item.header.runId?.let(stopped::get)
-        if (run != null && item.endsSetup(run.status) && run.ranAfter(latest)) latest = run
+    val found = setupItemById?.apply { clear() }
+    var tracked = found
+    items.forEach { item ->
+      val run = item.header.runId?.let(stopped::get)
+      if (run != null && item.endsSetup(run.status)) {
+        val map = tracked ?: HashMap<String, Run>(4).also { tracked = it; setupItemById = it }
+        map[item.header.id.value] = run
+        if (run.ranAfter(latest)) latest = run
       }
     }
     setupItems = items
@@ -115,20 +149,73 @@ internal class RunSummary(val runs: RecordMap<Run>) {
   fun scanRun(items: RecordMap<TurnItem>) {
     if (items === interruptItems) return
     val run = executing?.id ?: return
+    val prev = interruptItems
+    if (prev != null) {
+      var changed = false
+      val incremental =
+        items.forEachPutSince(prev) { id ->
+          val item = items[id]
+          if (item == null || item.header.runId != run) {
+            if (activeWorkById?.remove(id) != null) changed = true
+            if (interruptItemById?.remove(id) != null) changed = true
+            return@forEachPutSince
+          }
+          if (item is TurnItem.RunInterruptRequest) {
+            if (item.header.status != ItemStatus.Cancelled) {
+              val map = interruptItemById ?: LinkedHashMap<String, TurnItem.RunInterruptRequest>(2).also { interruptItemById = it }
+              if (map.put(id, item) !== item) changed = true
+            } else if (interruptItemById?.remove(id) != null) {
+              changed = true
+            }
+          } else if (item.header.status == ItemStatus.Running || item.header.status == ItemStatus.Waiting) {
+            val work = workOf(item)
+            if (work != null) {
+              val map = activeWorkById ?: LinkedHashMap<String, RunningWork>(4).also { activeWorkById = it }
+              if (map.put(id, work) != work) changed = true
+            } else if (activeWorkById?.remove(id) != null) {
+              changed = true
+            }
+          } else if (activeWorkById?.remove(id) != null) {
+            changed = true
+          }
+        }
+      if (incremental) {
+        interruptItems = items
+        if (!changed) return
+        var latest: TurnItem.RunInterruptRequest? = null
+        interruptItemById?.values?.forEach { latest = it }
+        interruptRequested = latest != null
+        interruptUnresponsive = latest?.unresponsiveAt?.isPresent == true
+        val workMap = activeWorkById
+        val now: List<RunningWork> = if (workMap.isNullOrEmpty()) emptyList() else ArrayList(workMap.values)
+        if (now != runWork) runWork = now
+        return
+      }
+    }
     var latest: TurnItem.RunInterruptRequest? = null
-    var work: ArrayList<RunningWork>? = null
+    interruptItemById?.clear()
+    activeWorkById?.clear()
     items.forEach { item ->
       if (item.header.runId != run) return@forEach
+      val id = item.header.id.value
       if (item is TurnItem.RunInterruptRequest) {
-        if (item.header.status != ItemStatus.Cancelled) latest = item
+        if (item.header.status != ItemStatus.Cancelled) {
+          latest = item
+          val map = interruptItemById ?: LinkedHashMap<String, TurnItem.RunInterruptRequest>(2).also { interruptItemById = it }
+          map[id] = item
+        }
       } else if (item.header.status == ItemStatus.Running || item.header.status == ItemStatus.Waiting) {
-        workOf(item)?.let { (work ?: ArrayList<RunningWork>().also { work = it }).add(it) }
+        workOf(item)?.let {
+          val map = activeWorkById ?: LinkedHashMap<String, RunningWork>(4).also { activeWorkById = it }
+          map[id] = it
+        }
       }
     }
     interruptItems = items
     interruptRequested = latest != null
     interruptUnresponsive = latest?.unresponsiveAt?.isPresent == true
-    val now: List<RunningWork> = work ?: emptyList()
+    val workMap = activeWorkById
+    val now: List<RunningWork> = if (workMap.isNullOrEmpty()) emptyList() else ArrayList(workMap.values)
     if (now != runWork) runWork = now
   }
 

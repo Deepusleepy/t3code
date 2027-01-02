@@ -42,9 +42,10 @@ internal class SourcePainter(theme: FastTheme, density: Density, diff: Boolean =
   fun row(canvas: Canvas, rows: SourceRows, row: Int, y: Float, fromCell: Int, toCell: Int, colors: SourceColors) {
     val text = rows.source.text
     val end = rows.end(row)
-    var index = rows.offsetAt(row, fromCell)
-    var column = rows.cellOf(row, index)
+    var index = if (fromCell <= 0) rows.start(row) else rows.offsetAt(row, fromCell)
+    var column = if (fromCell <= 0) 0 else rows.cellOf(row, index)
     var run = colors.firstAfter(index)
+    val baseY = y + baseline
     while (index < end && column < toCell) {
       while (run < colors.count && colors.end(run) <= index) run++
       val isColored = run < colors.count && colors.start(run) <= index
@@ -57,23 +58,26 @@ internal class SourcePainter(theme: FastTheme, density: Density, diff: Boolean =
           index++
           continue
         }
-        val width = Cells.width(char, column)
-        var count = 0
         if (isAscii(char)) {
           val most = minOf(stop - index, toCell - column, CLUSTER)
+          var count = 1
           while (count < most && isAscii(text[index + count])) count++
+          canvas.drawText(text, index, index + count, column * cell, baseY, paint)
+          column += count
+          index += count
         } else {
-          count = 1
+          val width = Cells.width(char, column)
+          var count = 1
           while (index + count < end && count < CLUSTER && Cells.width(text[index + count], column) == 0) count++
+          if (char >= ' ') {
+            text.toCharArray(buffer, 0, index, index + count)
+            val narrowed = fitTo(width, count)
+            canvas.drawText(buffer, 0, count, column * cell, baseY, paint)
+            if (narrowed) paint.textScaleX = 1f
+          }
+          column += width
+          index += count
         }
-        if (char >= ' ') {
-          text.toCharArray(buffer, 0, index, index + count)
-          if (!isAscii(char)) fitTo(width, count)
-          canvas.drawText(buffer, 0, count, column * cell, y + baseline, paint)
-          paint.textScaleX = 1f
-        }
-        column += if (isAscii(char)) count else width
-        index += count
       }
     }
   }
@@ -91,9 +95,13 @@ internal class SourcePainter(theme: FastTheme, density: Density, diff: Boolean =
   }
 
   /** A fallback font may draw a character wider than its cells, so it is narrowed to keep off its neighbor. */
-  private fun fitTo(cells: Int, count: Int) {
+  private fun fitTo(cells: Int, count: Int): Boolean {
     val drawn = paint.measureText(buffer, 0, count)
-    if (drawn > cells * cell) paint.textScaleX = cells * cell / drawn
+    if (drawn > cells * cell) {
+      paint.textScaleX = cells * cell / drawn
+      return true
+    }
+    return false
   }
 
   private fun isAscii(char: Char): Boolean = char in ' '..'~'

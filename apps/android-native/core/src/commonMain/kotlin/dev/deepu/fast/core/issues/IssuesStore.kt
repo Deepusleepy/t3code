@@ -58,7 +58,12 @@ class IssuesStore(
   private val registry = (transport as? LiveIssues)?.registry
   private val initial = registry?.snapshots().orEmpty().filter { it.issues.value != null }
   private val model = MutableStateFlow(IssuesState(sources = initial.mapNotNull { it.issues.value }, hostsLoaded = initial.isNotEmpty()))
-  private val freshness = RefreshWindow<EnvironmentId>()
+  private val freshness = RefreshWindow<EnvironmentId>().apply {
+    for (snap in initial) {
+      val at = snap.issuesAt
+      if (at != null && snap.issues.value?.stale == false) loadedAt(snap.owner.env, at)
+    }
+  }
   val state = model.asStateFlow()
   val projects = transport.projects
   private var hosts = initial.associate { it.owner.env to IssuesHost(it.owner, online = false, canWrite = false) }
@@ -74,8 +79,8 @@ class IssuesStore(
 
   fun restoreSelection(owner: Owner, ref: IssueRef) {
     require(owner.env == ref.environment && observer == null)
-    hosts = mapOf(owner.env to IssuesHost(owner, online = false, canWrite = false))
-    model.value = IssuesState(selected = IssueView(ref, canWrite = false, online = false))
+    hosts = hosts + (owner.env to IssuesHost(owner, online = false, canWrite = false))
+    model.value = model.value.copy(selected = IssueView(ref, canWrite = false, online = false))
   }
 
   fun open() {
@@ -202,7 +207,12 @@ class IssuesStore(
         if (page.errors.isEmpty()) freshness.loaded(env)
         val others = state.value.sources.filterNot { it.environment == env }
         val source = IssueSource(env, page)
-        if (state.value.filter.listing() == IssueFilter().listing()) registry?.snapshots(host.owner)?.issues?.value = source
+        if (state.value.filter.listing() == IssueFilter().listing()) {
+          registry?.snapshots(host.owner)?.let { snap ->
+            snap.issues.value = source
+            if (page.errors.isEmpty()) snap.issuesAt = kotlin.time.TimeSource.Monotonic.markNow()
+          }
+        }
         model.value = state.value.copy(sources = (others + source).sortedBy { it.environment.value })
       } catch (error: Exception) {
         val problem = error.problem()

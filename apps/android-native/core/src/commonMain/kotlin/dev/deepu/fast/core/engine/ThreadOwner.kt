@@ -180,18 +180,34 @@ internal class PreparedPaint(
 )
 
 @kotlin.OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
-internal class ThreadOwner(
+internal class ThreadOwner private constructor(
   val thread: ThreadId,
+  threadSpec: ThreadSpec,
   parts: EngineParts,
   private val outbox: Outbox,
   private val linkFreshness: () -> Freshness,
   initialLabel: ThreadLabel?,
   initialFamily: ThreadFamily,
-  initialPaint: PreparedPaint? = null,
-  sharedModelOwner: Any? = null,
+  initialPaint: PreparedPaint?,
+  sharedModelOwner: Any?,
 ) :
-  StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(ThreadSpec(thread), parts) {
+  StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(threadSpec, parts) {
+  internal constructor(
+    thread: ThreadId,
+    parts: EngineParts,
+    outbox: Outbox,
+    linkFreshness: () -> Freshness,
+    initialLabel: ThreadLabel?,
+    initialFamily: ThreadFamily,
+    initialPaint: PreparedPaint? = null,
+    sharedModelOwner: Any? = null,
+  ) : this(thread, ThreadSpec(thread), parts, outbox, linkFreshness, initialLabel, initialFamily, initialPaint, sharedModelOwner)
+
   private val leases = AtomicLong(VisitLeases.NONE.bits)
+
+  init {
+    threadSpec.isBackground = { !isLeased }
+  }
   private val viewed = AtomicBoolean(false)
   private val published =
     MutableStateFlow(

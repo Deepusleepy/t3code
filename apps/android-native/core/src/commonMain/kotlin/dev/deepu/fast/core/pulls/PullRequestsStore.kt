@@ -209,8 +209,14 @@ class PullRequestsStore internal constructor(
   private val decode: CoroutineDispatcher,
 ) {
   private val registry = (client as? LivePulls)?.registry
-  private val model = MutableStateFlow(PullRequestsState(sources = registry?.snapshots().orEmpty().mapNotNull { it.pulls.value }))
-  private val freshness = RefreshWindow<EnvironmentId>()
+  private val initialSnapshots = registry?.snapshots().orEmpty()
+  private val model = MutableStateFlow(PullRequestsState(sources = initialSnapshots.mapNotNull { it.pulls.value }))
+  private val freshness = RefreshWindow<EnvironmentId>().apply {
+    for (snap in initialSnapshots) {
+      val at = snap.pullsAt
+      if (at != null && snap.pulls.value?.stale == false) loadedAt(snap.owner.env, at)
+    }
+  }
   private val details = RefreshWindow<PullRequestRef>()
   val state = model.asStateFlow()
   private var hosts = emptyMap<EnvironmentId, PullsHost>()
@@ -256,7 +262,7 @@ class PullRequestsStore internal constructor(
           model.value = state.value.copy(selected = selected.copy(canWrite = host.canWrite))
         }
         if (opened && host.online && (previous[env]?.online != true || previous[env]?.owner != host.owner)) {
-          load(host)
+          if (!freshness.fresh(env)) load(host)
           if (selected != null) loadDetail(selected.ref)
         }
       }
@@ -450,7 +456,10 @@ class PullRequestsStore internal constructor(
           problems = state.value.problems - env,
         )
         if (search.status.wire == "open" && filters.isEmpty()) {
-          registry?.snapshots(host.owner)?.pulls?.value = state.value.sources.find { it.environment == env }
+          registry?.snapshots(host.owner)?.let { snap ->
+            snap.pulls.value = state.value.sources.find { it.environment == env }
+            if (page.errors.isEmpty()) snap.pullsAt = kotlin.time.TimeSource.Monotonic.markNow()
+          }
         }
         loadStatistics(host.owner, entries)
       } catch (failure: Exception) {

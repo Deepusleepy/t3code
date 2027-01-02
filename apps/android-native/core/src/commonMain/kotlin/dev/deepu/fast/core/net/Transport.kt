@@ -48,6 +48,8 @@ data class HttpResponse(val code: Int, val body: String) {
 
 fun interface HttpTransport {
   suspend fun execute(request: HttpRequest): HttpResponse
+
+  fun evictIdle() {}
 }
 
 class TransportUnreachable(message: String, cause: Throwable? = null) : RuntimeException(message, cause)

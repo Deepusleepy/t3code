@@ -20,6 +20,9 @@ import dev.deepu.fast.core.schedules.HostPage
 import dev.deepu.fast.core.schedules.LiveSchedules
 import dev.deepu.fast.core.schedules.TaskList
 import dev.deepu.fast.core.schedules.taskList
+import kotlin.concurrent.Volatile
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +38,8 @@ internal class HostSnapshots(val owner: Owner, val session: SessionPort) {
   val issues = MutableStateFlow<IssueSource?>(null)
   val pulls = MutableStateFlow<PullRequestSource?>(null)
   val schedules = MutableStateFlow<HostPage<TaskList>?>(null)
+  @Volatile var issuesAt: TimeMark? = null
+  @Volatile var pullsAt: TimeMark? = null
 }
 
 fun T3Core.warmHostSnapshots() = (runtime as Registry).warmSnapshots()
@@ -78,9 +83,11 @@ internal fun Registry.warm(snapshot: HostSnapshots, scope: CoroutineScope, permi
     val page = PullRequestCodec.list(env, raw)
     if (snapshots(owner) !== snapshot) return@read
     if (page.errors.isEmpty() && snapshot.pulls.compareAndSet(held, PullRequestSource(env, page, true, client.projects(owner)))) {
+      snapshot.pullsAt = TimeSource.Monotonic.markNow()
       cache?.save(owner, SnapshotKind.OpenPulls, Blob.adopt(raw.encodeToByteArray()))
     } else if (page.errors.any { !it.mayRetain }) {
       snapshot.pulls.compareAndSet(held, null)
+      snapshot.pullsAt = null
       cache?.save(owner, SnapshotKind.OpenPulls, null)
     }
   }
@@ -88,7 +95,9 @@ internal fun Registry.warm(snapshot: HostSnapshots, scope: CoroutineScope, permi
     val client = issuesTransport()
     val raw = client.request(owner, "issues.list", listPayload(IssueFilter(), null, false))
     val page = IssueCodec.list(env, raw)
-    if (page.errors.isEmpty()) snapshot.issues.compareAndSet(null, IssueSource(env, page))
+    if (page.errors.isEmpty() && snapshot.issues.compareAndSet(null, IssueSource(env, page))) {
+      snapshot.issuesAt = TimeSource.Monotonic.markNow()
+    }
   }
   read {
     val source = LiveSchedules(this, true)

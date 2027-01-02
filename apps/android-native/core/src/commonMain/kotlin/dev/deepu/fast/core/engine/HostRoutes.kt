@@ -124,8 +124,9 @@ internal class HostRoutes(
     insisted()
     dialing.exchange(null)?.job?.cancel()
     tunnel?.networkChanged()
+    platform.http.evictIdle()
     val old = held.exchange(null) ?: return
-    old.session.close()
+    old.session.abandon()
     inactive()
   }
 
@@ -255,8 +256,9 @@ internal class HostRoutes(
         val willing = saved.filter { route -> refusals.value[route.origin].let { it == null || it.untilMs <= now } }
         val ordered = willing.ifEmpty { saved }.sortedWith(compareBy({ it.state == RouteState.WrongHost }, { it.origin != first }))
         val early = path?.takeIf { it.first }
-        race(attempt, ordered, early, ackWindow, opened)
-        if (attempt.winner.load() == null && early == null && path != null) dialTunnel(attempt, path, ackWindow, opened)
+        val late = path?.takeIf { early == null }
+        race(attempt, ordered, early, late, ackWindow, opened)
+        if (attempt.winner.load() == null && early == null && late != null) dialTunnel(attempt, late, ackWindow, opened)
       }
       val won = attempt.winner.load() ?: throw ConnectFailure(if (attempt.foundNobody) ConnectFailureKind.Unreachable else ConnectFailureKind.Declined)
       currentCoroutineContext().ensureActive()
@@ -293,11 +295,11 @@ internal class HostRoutes(
   private fun valid(won: Won) = if (won.tunnel == null) isSaved(won.origin) else tunnel === won.tunnel
 
   private suspend fun dialTunnel(attempt: Attempt, path: ConnectTunnel, ackWindow: Int, opened: (ask: (StreamAsk) -> Unit) -> Unit): Boolean {
-    val origin = path.route.origin
     var pending: SessionPort? = null
     try {
       val won = untilOpen { isOpen ->
         val verified = path.authority { isCurrent(attempt) && tunnel === path }
+        val origin = verified.origin
         val connector = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, configMemory = configMemory)
         suspend fun connect(send: ((StreamAsk) -> Unit) -> Unit) =
           connector.connect(ackWindow, { ask -> isOpen(); send(ask) }, { tunnel === path }).also { pending = it }
@@ -318,7 +320,14 @@ internal class HostRoutes(
     return false
   }
 
-  private suspend fun race(attempt: Attempt, routes: List<HostRoute>, early: ConnectTunnel?, ackWindow: Int, opened: (ask: (StreamAsk) -> Unit) -> Unit) = coroutineScope {
+  private suspend fun race(
+    attempt: Attempt,
+    routes: List<HostRoute>,
+    early: ConnectTunnel?,
+    late: ConnectTunnel?,
+    ackWindow: Int,
+    opened: (ask: (StreamAsk) -> Unit) -> Unit,
+  ) = coroutineScope {
     val ready = CompletableDeferred<Unit>()
     val refused = AtomicBoolean(false)
     val launcher = launch {
@@ -337,10 +346,13 @@ internal class HostRoutes(
               refused.store(true)
             }
           }
-          if (index < routes.lastIndex) {
+          if (index < routes.lastIndex || late != null) {
             val headStart = if (route.kind == RouteKind.Lan) LAN_HEAD_START_MS else OTHER_HEAD_START_MS
             withTimeoutOrNull(headStart) { job.join() }
           }
+        }
+        if (late != null && !ready.isCompleted) {
+          launch { if (dialTunnel(attempt, late, ackWindow, opened)) ready.complete(Unit) }
         }
       }
       if (refused.load() && tunnel == null && attempt.winner.load() == null && isCurrent(attempt)) auth.grantRefused()

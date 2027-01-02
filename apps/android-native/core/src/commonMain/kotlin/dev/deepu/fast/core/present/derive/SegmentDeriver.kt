@@ -406,19 +406,34 @@ internal class SegmentDeriver(
       }
     }
     val folds = deriveFolds(if (sourceChanged) groupByRun(source) else groupsBefore, retained)
-    var foldByAnchor: HashMap<String, Fold>? = null
+    var foldIndexByAnchor: HashMap<String, Int>? = null
     var foldKeyByEntry: HashMap<String, String>? = null
+    var foldAgentCounts: IntArray? = null
     if (folds.isNotEmpty()) {
-      val anchors = HashMap<String, Fold>(folds.size * 2)
-      val byEntry = HashMap<String, String>()
+      val foldIndexByEntry = HashMap<String, Int>(source.size * 2)
+      val byEntry = HashMap<String, String>(source.size * 2)
       for (index in folds.indices) {
         val fold = folds[index]
-        val anchor = source.first { it.id in fold.hidden }
-        anchors[anchor.id] = fold
-        for (id in fold.hidden) byEntry[id] = fold.key
+        for (id in fold.hidden) {
+          foldIndexByEntry[id] = index
+          byEntry[id] = fold.key
+        }
       }
-      foldByAnchor = anchors
+      val anchors = HashMap<String, Int>(folds.size * 2)
+      val anchorSeen = BooleanArray(folds.size)
+      val agents = IntArray(folds.size)
+      for (index in source.indices) {
+        val entry = source[index]
+        val foldIndex = foldIndexByEntry[entry.id] ?: continue
+        if (!anchorSeen[foldIndex]) {
+          anchorSeen[foldIndex] = true
+          anchors[entry.id] = foldIndex
+        }
+        if (entry is GroupEntry && entry.isAgentGroup) agents[foldIndex] += entry.activities.size
+      }
+      foldIndexByAnchor = anchors
       foldKeyByEntry = byEntry
+      foldAgentCounts = agents
     }
 
     val activeTail = source.lastOrNull()
@@ -440,7 +455,7 @@ internal class SegmentDeriver(
           liveFold = null
         }
       }
-      foldByAnchor?.get(entry.id)?.let { fold -> emitFold(fold, source) }
+      foldIndexByAnchor?.get(entry.id)?.let { foldIndex -> emitFold(folds[foldIndex], foldAgentCounts!![foldIndex]) }
       val foldKey = foldKeyByEntry?.get(entry.id)
       val entryRunId = entry.runId
       if (entry is MessageEntry && entryRunId != null && compactionItemRuns?.contains(entryRunId) == true && entry.isCompactionCommand) continue
@@ -573,11 +588,7 @@ internal class SegmentDeriver(
       is GroupEntry -> entry.endMs
     }
 
-  private fun emitFold(fold: Fold, source: List<Entry>) {
-    var agents = 0
-    for (entry in source) {
-      if (entry is GroupEntry && entry.id in fold.hidden && entry.isAgentGroup) agents += entry.activities.size
-    }
+  private fun emitFold(fold: Fold, agents: Int) {
     val runId = RunId(fold.runKey.substringBefore(":steer:"))
     val row = rows.runFold(fold.key, runId, fold.kind, fold.startMs, fold.endMs, 0, agents)
     emit(row, null)
