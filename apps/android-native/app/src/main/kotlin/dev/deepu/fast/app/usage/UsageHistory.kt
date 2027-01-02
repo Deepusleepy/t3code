@@ -41,6 +41,7 @@ internal fun LazyListScope.history(
   metric: Metric,
   days: Int,
   labels: Map<EnvironmentId, String>,
+  connecting: Set<EnvironmentId>,
 ) {
   item("chart", "chart") { Chart(usage, metric, days) }
   val excluded = usage.hosts.filter { it.excludedFrom(usage.range) }
@@ -49,7 +50,7 @@ internal fun LazyListScope.history(
     Txt("$computers · Totals incomplete. Refresh to match date ranges.", Fast.type.footnote, Fast.colors.warningForeground, Modifier.announceUsage())
   }
   usage.hosts.forEach { host ->
-    val notice = host.notice(labels.computer(host.environment))
+    val notice = host.notice(labels.computer(host.environment), host.environment in connecting)
     if (notice != null) item("notice:${host.environment.value}", "notice") { Txt(notice, Fast.type.footnote, Fast.colors.warningForeground, Modifier.announceUsage()) }
   }
   if (usage.byProvider.isEmpty()) return

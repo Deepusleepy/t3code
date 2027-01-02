@@ -24,7 +24,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -240,9 +239,9 @@ class AppRootLaunchTest {
     compose.onNode(hasText("Navigation tabs")).performClick()
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Customize tabs"))
     compose.onNode(hasText("Customize tabs")).performClick()
-    val editor = hasContentDescription("Close tab editor")
-    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Show Inbox in tab bar")).fetchSemanticsNodes().isNotEmpty() }
-    compose.onNode(editor).assertExists()
+    val editor = hasContentDescription("Show Inbox in tab bar")
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(editor).fetchSemanticsNodes().isNotEmpty() }
+    compose.onNode(hasContentDescription("Back")).assertIsDisplayed()
     launches.value = LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse(WidgetRenderer.NEW_TASK)), 2)
     compose.waitUntil(WAIT_MS) { shows("New thread") }
     compose.onNode(editor).assertDoesNotExist()
@@ -277,12 +276,7 @@ class AppRootLaunchTest {
     compose.onNode(hasContentDescription("Settings")).performClick()
     fun open(row: String, title: String = row) {
       compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(row))
-      val target = compose.onNode(hasText(row)).performScrollTo()
-      val rootBottom = compose.onRoot().getUnclippedBoundsInRoot().bottom
-      if (target.getUnclippedBoundsInRoot().bottom > rootBottom - 104.dp) {
-        compose.onNode(hasScrollToNodeAction()).performTouchInput { swipeUp(startY = bottom * 0.6f, endY = bottom * 0.25f) }
-      }
-      compose.onNode(hasText(row)).performClick()
+      compose.onNode(hasText(row)).performScrollTo().performClick()
       compose.onNode(hasText("Settings")).assertDoesNotExist()
       compose.onNode(hasText(title)).assertExists()
       back()

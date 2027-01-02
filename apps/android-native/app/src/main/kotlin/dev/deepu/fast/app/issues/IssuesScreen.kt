@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.issues
 
+import dev.deepu.fast.app.ui.displayConnection
 import androidx.compose.foundation.border
 import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.pulls.StartAgent
@@ -169,7 +170,7 @@ internal fun IssueList(
     key(store) {
       val active = filter.copy(computer = filter.computer?.takeIf { it in labels })
       val sources = state.sources.filter { active.computer == null || it.environment == active.computer }
-      val hosts = computers.filter { active.computer == null || it.id == active.computer }
+      val hosts = computers.filter { active.computer == null || it.id == active.computer }.map { it.displayConnection() }
       val rows = remember(state.sources, active) { state.rows(active) }
       val loading = state.loading.any { active.computer == null || it == active.computer }
       fun choose(next: IssueFilter) {
@@ -186,7 +187,7 @@ internal fun IssueList(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = LocalDockPadding.current + 16.dp),
       ) {
         hosts.forEach { host ->
-          val problem = state.problems[host.id]?.words() ?: when (host.link) {
+          val problem = state.problems[host.id]?.takeUnless { host.link == LinkStatus.Connecting }?.words() ?: when (host.link) {
             LinkStatus.NeedsPairing -> "Pair this computer again"
             LinkStatus.Connecting -> "Connecting…"
             LinkStatus.Failed -> "Connection failed"

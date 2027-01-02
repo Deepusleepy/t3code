@@ -145,10 +145,6 @@ private fun LiveThread(core: T3Core, ref: ThreadRef, state: String, exit: () -> 
           { menu = null; details = !details }, { details = false; menu = MenuStep.Choose }, anchors = anchors)
       },
       bottom = {
-        if (images.images.isNotEmpty() && picker) {
-          val layer = LocalPickerLayer.current
-          SideEffect { layer?.foldAttachments = true }
-        }
         Composer(field, remember { mutableIntStateOf(0) }, model.composer, model.composer.offer, {},
           Modifier.navigationBarsPadding(), images = images, liveModel = control, onAttach = {})
       },

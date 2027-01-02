@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.usage
 
+import dev.deepu.fast.app.ui.LocalConnectingHosts
 import androidx.activity.compose.BackHandler
 import dev.deepu.fast.app.design.FastGeometry
 
@@ -186,10 +187,11 @@ internal fun UsageContent(
     }
   }
   val refreshing = hosts.any { if (metric == Metric.Limits) it.refreshing else it.loadingHistory }
-  val notices = remember(hosts, hostLabels) {
+  val connecting = LocalConnectingHosts.current
+  val notices = remember(hosts, hostLabels, connecting) {
     hosts.mapNotNull { host ->
       val id = host.environment
-      host.notice(hostLabels.computer(id))?.let { id to it }
+      host.notice(hostLabels.computer(id), id in connecting)?.let { id to it }
     }
   }
   val lastReset = remember(usage.accounts) {
@@ -221,12 +223,8 @@ internal fun UsageContent(
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
           val cached = hosts.any { it.snapshot != null }
-          if (busy || refreshing && (cached || !limits)) item("refresh", "refresh") {
-            Txt(if (busy) "Updating…" else if (cached) "Refreshing…" else "Checking usage…",
-              theme.type.label, theme.colors.foregroundMuted, Modifier.announceUsage())
-          }
           if (metric != Metric.Limits) {
-            history(usage, byModelEntries, metric, days, hostLabels)
+            history(usage, byModelEntries, metric, days, hostLabels, connecting)
             return@LazyColumn
           }
           result?.let { item("action", "action") { Txt(it.displayLabel() ?: "Check usage for the latest status.", theme.type.footnoteMedium, theme.colors.foreground, Modifier.announceUsage()) } }
@@ -256,7 +254,7 @@ internal fun UsageContent(
           if (usage.accounts.isEmpty() && hosts.none { !it.snapshot?.summary?.accessRequests.isNullOrEmpty() }) item(key = "empty", contentType = "empty") {
             when {
               hosts.isEmpty() -> EmptyState("No computers paired", "Pair a computer to see usage and quotas.", Modifier.fillMaxWidth())
-              refreshing && !cached -> UsageCard {
+              (refreshing || hosts.any { it.environment in connecting }) && !cached -> UsageCard {
                 Column(Modifier.padding(theme.space.cardPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                   Txt("Checking usage…", theme.type.bodyMedium, theme.colors.foregroundMuted)
                   Spacer(Modifier.fillMaxWidth().height(6.dp).background(theme.colors.border, CircleShape))
@@ -322,9 +320,11 @@ private fun QuotaCard(
         type.footnote, colors.warningForeground, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp).announceUsage(),
       )
     }
-    val windows = remember(limits.windows) {
-      limits.windows.sortedWith(compareByDescending<QuotaWindow> { it.blocked }.thenBy { it.windowDurationMins ?: Long.MAX_VALUE }
-        .thenBy { it.label.length })
+    val windows = remember(account.driver, limits.windows) {
+      limits.windows.sortedWith(compareBy<QuotaWindow> {
+        if (account.driver == "antigravity" && (it.id.startsWith("gemini-") || it.label.startsWith("Gemini") ||
+            it.label == "Session" || it.label == "Weekly")) 0 else 1
+      }.thenByDescending { it.blocked }.thenBy { it.windowDurationMins ?: Long.MAX_VALUE }.thenBy { it.label.length })
     }
     windows.forEachIndexed { index, window ->
       if (index > 0) SettingDivider(18.dp)

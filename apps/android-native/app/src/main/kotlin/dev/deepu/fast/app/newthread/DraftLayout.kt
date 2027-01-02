@@ -21,7 +21,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
+import dev.deepu.fast.app.picker.composerAnchor
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -51,14 +53,13 @@ internal fun FullDraft(
     val source = rememberGlassBackdrop()
     Column(Modifier.fillMaxSize().padding(top = FastGeometry.threadHeader)) {
       Backdrop(source, modifier = Modifier.weight(1f), background = Fast.colors.screen) {
-        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
-          val size = (maxWidth.value * .061f).coerceIn(21f, 24f)
+        Layout(modifier = Modifier.fillMaxSize().clipToBounds(), content = {
+          val size = (LocalConfiguration.current.screenWidthDp * .061f).coerceIn(21f, 24f)
           val style = FastDesign.threadTitle.copy(fontSize = size.sp, lineHeight = (size * 1.3f).sp,
             fontWeight = FontWeight.Medium, letterSpacing = (-.03f).em, textAlign = TextAlign.Center)
           val colors = Fast.colors
           val rule = colors.foregroundTertiary
-          if (maxHeight >= 130.dp) Column(Modifier.align(Alignment.Center).offset(y = -((maxHeight - 130.dp) * .165f))
-            .padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+          Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Txt("What should we build", style, colors.foreground)
             Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
               Txt("in ", style, colors.foreground)
@@ -83,10 +84,18 @@ internal fun FullDraft(
                 colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
               Icon(Glyphs.ChevronRight, colors.foregroundMuted, 16.dp)
             }
-          } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+          }
+          Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Selector(FolderIcon, project ?: "Choose project", enabled) { open(DraftPanel.Project) }
             Selector(computerIcon(computer.orEmpty()), computer ?: "Choose computer", enabled) { open(DraftPanel.Computer) }
+          }
+        }) { children, bounds ->
+          val extra = bounds.maxHeight - 130.dp.roundToPx()
+          val prompt = children[if (extra >= 0) 0 else 1].measure(bounds.copy(minWidth = 0, minHeight = 0))
+          val y = if (extra >= 0) (bounds.maxHeight - prompt.height) / 2 - (extra * .165f).toInt() else 0
+          layout(bounds.maxWidth, bounds.maxHeight) {
+            prompt.placeRelative((bounds.maxWidth - prompt.width) / 2, y.coerceAtLeast(0))
           }
         }
       }
@@ -137,10 +146,11 @@ internal fun DraftCapsule(
   val colors = Fast.colors
   val shape = RoundedCornerShape(ComposerRadius)
   var focusedOnce by remember(focus) { mutableStateOf(false) }
-  val initialFocus = if (focus != null && editable && !focusedOnce) Modifier.focusRequester(focus).onPlaced {
-    if (!focusedOnce) focusedOnce = focus.requestFocus()
-  } else Modifier
-  ComposerRow(field, hasAttachments, Modifier.fillMaxWidth().heightIn(min = FastGeometry.composerHeight)
+  val initialFocus = if (focus != null) Modifier.focusRequester(focus) else Modifier
+  LaunchedEffect(focus, editable) {
+    if (focus != null && editable && !focusedOnce) focusedOnce = focus.requestFocus()
+  }
+  ComposerRow(field, hasAttachments, Modifier.fillMaxWidth().composerAnchor().heightIn(min = FastGeometry.composerHeight)
     .glassSurface(GlassStyle.Composer, ComposerRadius, stretch = true)
     .clip(shape).padding(4.dp)) { expanded, measured ->
     Box(Modifier.size(44.dp).clip(CircleShape).fastClickable(FastPressFeedback.Circle, enabled, onPlus)

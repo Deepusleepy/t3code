@@ -42,29 +42,26 @@ object UsageAggregator {
     val models = mutableMapOf<UsageModel, UsageTotals>()
     var total = UsageTotals()
     var sessions = 0L
-    for (scans in groupScans(summaries.filter { it.range == selected })) {
-      val best = scans.minBy { it.quality }
-      var distinct = best.source.distinctSessions
-      fun include(bucket: UsageBucket) {
+    val scans = groupScans(summaries.filter { it.range == selected })
+    for (scan in scans) {
+      val fill = scan.source.accountFill
+      val gained = if (fill == null) emptySet() else scan.account?.gainedPeriods().orEmpty()
+      fun overlaps(period: String): Boolean {
+        val span = fill?.spans?.get(period) ?: return period in gained
+        return gained.any { it >= span.first && it <= span.second }
+      }
+      val lost = if (fill == null || gained.isEmpty()) 0L else fill.sessions.sumOf {
+        if (it.periods.any(::overlaps)) it.count else 0L
+      }
+      sessions += (scan.distinct - lost).coerceAtLeast(0)
+      for (bucket in scan.claimed) {
+        if (gained.isNotEmpty() && overlaps(bucket.period)) continue
         val model = bucket.model
         total += bucket.totals
         days[bucket.day] = (days[bucket.day] ?: UsageTotals()) + bucket.totals
         models[model] = (models[model] ?: UsageTotals()) + bucket.totals
         providers[model.provider] = (providers[model.provider] ?: UsageTotals()) + bucket.totals
       }
-      best.buckets.forEach(::include)
-      if (best.source.status == "ok" && !best.filtered && scans.size > 1) {
-        val seen = best.buckets.mapTo(mutableSetOf()) { it.cell() }
-        for (scan in scans) {
-          if (scan.source.status != "partial" || scan.readAt <= best.readAt || scan.filtered) continue
-          for (bucket in scan.buckets) {
-            if (!seen.add(bucket.cell())) continue
-            include(bucket)
-            distinct = maxOf(distinct, scan.source.distinctSessions)
-          }
-        }
-      }
-      sessions += distinct
     }
     return AggregatedUsage(ordered, accounts(ordered), selected, total, providers, models, sessions, days)
   }
@@ -134,10 +131,33 @@ private fun accounts(hosts: List<HostUsage>): List<AccountUsage> {
 private data class Directory(val provider: String, val host: String, val path: String, val volume: String)
 private data class Physical(val provider: String, val id: String)
 private data class Cell(val model: UsageModel, val day: String, val hour: String?)
+private val UsageBucket.period get() = hourStart ?: day
 private fun UsageBucket.cell() = Cell(model, day, hourStart)
 
 private class Scan(val source: UsageSource, val readAt: Timestamp, val filtered: Boolean) {
   val buckets = mutableListOf<UsageBucket>()
+  var account: Scan? = null
+  var distinct = source.distinctSessions
+  val supplemental = mutableMapOf<Scan, MutableList<UsageBucket>>()
+  val claimed get() = if (supplemental.isEmpty()) buckets else buckets + supplemental.values.flatten()
+
+  private fun records() = buckets.groupingBy { it.period }.fold(0L) { sum, bucket -> sum + bucket.totals.records }
+
+  fun gainedPeriods(): Set<String> = buildSet {
+    val owner = root()
+    fun compare(other: Scan, added: List<UsageBucket>?) {
+      if (other === this@Scan) return
+      val theirs = other.source.accountEvents ?: other.records()
+      val ours = if (other.source.accountEvents != null) source.accountEvents.orEmpty()
+        else if (!filtered && !other.filtered) records() else emptyMap()
+      for ((period, count) in theirs) {
+        if (count > (ours[period] ?: 0L) && (added == null || added.any { it.period == period })) add(period)
+      }
+    }
+    compare(owner, null)
+    owner.supplemental.forEach { (other, added) -> compare(other, added) }
+  }
+
   val quality = when (source.status) {
     "ok" -> 0
     "partial" -> 1
@@ -154,7 +174,7 @@ private class Scan(val source: UsageSource, val readAt: Timestamp, val filtered:
   }
 }
 
-private fun groupScans(summaries: List<UsageSummary>): Collection<List<Scan>> {
+private fun groupScans(summaries: List<UsageSummary>): List<Scan> {
   val directories = mutableMapOf<Directory, Scan>()
   val physical = mutableMapOf<Physical, Scan>()
   val scans = mutableListOf<Scan>()
@@ -169,6 +189,10 @@ private fun groupScans(summaries: List<UsageSummary>): Collection<List<Scan>> {
       if (source.status != "missing") scans.add(scan)
       scan
     }.groupBy { it.source.provider }
+    for (candidates in byProvider.values) for (scan in candidates) {
+      val fill = scan.source.accountFill ?: continue
+      scan.account = candidates.find { it.source.resolvedHomePath == fill.account }
+    }
     for (bucket in summary.buckets) {
       val candidates = byProvider[bucket.model.provider] ?: continue
       val scan = if (bucket.sourcePath == null) candidates.singleOrNull()
@@ -176,5 +200,21 @@ private fun groupScans(summaries: List<UsageSummary>): Collection<List<Scan>> {
       scan?.buckets?.add(bucket)
     }
   }
-  return scans.groupBy { it.root() }.values
+  return scans.groupBy { it.root() }.values.map { group ->
+    val best = group.minBy { it.quality }
+    best.parent = best
+    for (scan in group) scan.parent = best
+    if (best.source.status == "ok" && !best.filtered && group.size > 1) {
+      val seen = best.buckets.mapTo(mutableSetOf()) { it.cell() }
+      for (scan in group) {
+        if (scan.source.status != "partial" || scan.readAt <= best.readAt || scan.filtered) continue
+        for (bucket in scan.buckets) {
+          if (!seen.add(bucket.cell())) continue
+          best.supplemental.getOrPut(scan) { mutableListOf() }.add(bucket)
+          best.distinct = maxOf(best.distinct, scan.source.distinctSessions)
+        }
+      }
+    }
+    best
+  }
 }

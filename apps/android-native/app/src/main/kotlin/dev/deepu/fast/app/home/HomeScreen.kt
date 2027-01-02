@@ -1,6 +1,6 @@
 package dev.deepu.fast.app.home
 
-import dev.deepu.fast.app.settings.Setting
+import dev.deepu.fast.app.ui.displayConnection
 import dev.deepu.fast.app.ui.PageBackdrop
 import dev.deepu.fast.app.design.FastPressFeedback
 import androidx.compose.ui.platform.LocalContext
@@ -56,7 +56,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -196,7 +195,7 @@ internal fun HomeScreen(
   queue: LaunchQueue = rememberLaunchQueue(),
   projectArtwork: (@Composable (ThreadListRow) -> Unit)? = null,
   onPairAgain: (String) -> Unit = { onPair() },
-  settings: @Composable (MutableState<Setting?>) -> Unit = {},
+  settings: @Composable () -> Unit = {},
 ) {
   val base = Fast.theme
   val chatsTheme = FastDesign.surfaceTheme(FastSurface.Chats, base.colors.isDark)
@@ -221,6 +220,7 @@ internal fun HomeScreen(
   val enabled = remember(environments, options.disabledEnvironmentIds) {
     environments.filterNot { it.id.value in options.disabledEnvironmentIds }
   }
+  val displayed = enabled.map { it.displayConnection() }
   val reconnecting = restoringConnect && environments.isEmpty()
   val computer = search.computer?.takeIf { id -> enabled.any { it.id == id } }
   val hosts = remember(enabled, computer) { enabled.filter { computer == null || it.id == computer } }
@@ -320,7 +320,6 @@ internal fun HomeScreen(
   val showingPull = inbox && feed?.inboxDetail(enabled) != null
   val inboxItems = rememberInboxItems(core, home.visibleList, if (prefs.visibilityKnown) enabled else emptyList(), visible = shown && inbox && prefs.loaded && !showingPull)
   val tabs = rememberSaveableStateHolder()
-  val settingsPage = rememberSaveable { mutableStateOf<Setting?>(null) }
   val view = LocalView.current
   val currentSecondary by rememberUpdatedState(secondary)
   val currentShowingPull by rememberUpdatedState(showingPull)
@@ -360,7 +359,7 @@ internal fun HomeScreen(
           val secondary = page != RootTab.Chats && page != RootTab.Inbox
           val inbox = page == RootTab.Inbox
           val searching = page == RootTab.Chats && search.open
-          val dockPadding = if (keyboard || page == RootTab.Settings && settingsPage.value != null) 0.dp else bottom
+          val dockPadding = if (keyboard) 0.dp else bottom
           val source = if (page == tab) backdrop else null
           CompositionLocalProvider(LocalFastTheme provides pageTheme) {
             Box(Modifier.fillMaxSize().background(pageTheme.colors.screen)) {
@@ -369,7 +368,7 @@ internal fun HomeScreen(
                   CompositionLocalProvider(LocalDockPadding provides dockPadding) {
                     Box(Modifier.tabContent()) {
                       when (page) {
-                        RootTab.Settings -> PageBackdrop { settings(settingsPage) }
+                        RootTab.Settings -> PageBackdrop { settings() }
                         RootTab.Pulls -> ReviewHub(core, environments, Modifier, shown = shown && page == tab, openThread = openThread, onStartAgent = onStartAgent)
                         RootTab.Usage -> UsageTab(core, environments, Modifier)
                         RootTab.Issues -> {
@@ -398,7 +397,7 @@ internal fun HomeScreen(
                       EmptyState("All computers are hidden", "Enable a computer in Settings to see its chats.", Modifier.align(Alignment.Center)) {
                         FastButton("Manage computers", ButtonTone.Secondary, onManageComputers)
                       }
-                    } else if (computer == null && home.selectedScope == null) HomeEmpty(enabled, onPair, onPairAgain, onManageComputers, Modifier.align(Alignment.Center))
+                    } else if (computer == null && home.selectedScope == null) HomeEmpty(displayed, onPair, onPairAgain, onManageComputers, Modifier.align(Alignment.Center))
                     else EmptyState("No matching chats", listOfNotNull(home.selectedScope?.title, hosts.firstOrNull { it.id == computer }?.label).joinToString(" · "), Modifier.align(Alignment.Center)) {
                       FastButton("Reset filters", ButtonTone.Secondary, search::reset)
                     }
@@ -490,14 +489,14 @@ internal fun HomeScreen(
                 }
               }
               if (!secondary && !showingPull) {
-                ChatsHeader(inbox, if (reconnecting) "Reconnecting…" else linkSubtitle(enabled), search, shown && page == tab, { actionsMenu = true },
+                ChatsHeader(inbox, if (reconnecting) "Reconnecting…" else linkSubtitle(displayed), search, shown && page == tab, { actionsMenu = true },
                   Modifier.onSizeChanged { if (page == tab) headerHeight = it.height }, progress,
                 ) { if (prefs.loaded) ActiveFilters(search, enabled, home) }
               }
             }
           }
         }
-        val dockVisible = !searching && (tab != RootTab.Settings || settingsPage.value == null) && (!keyboard || tab == RootTab.Chats)
+        val dockVisible = !searching && (!keyboard || tab == RootTab.Chats)
         val dockAlpha = animateFloatAsState(if (dockVisible) 1f else 0f, tween(160), label = "Dock")
         val dockShown by remember(dockAlpha) { derivedStateOf { dockAlpha.value > 0f } }
         if (dockVisible || dockShown) Column(
@@ -643,7 +642,7 @@ private fun Modifier.speaks(row: ThreadListRow, onOpen: (ThreadRef) -> Unit, onM
 fun linkSubtitle(environments: List<EnvironmentModel>): String? =
   when {
     environments.isEmpty() -> null
-    environments.any { it.link == LinkStatus.Connecting } -> "Connecting…"
+    environments.any { it.link == LinkStatus.Connecting } -> if (environments.any { it.link == LinkStatus.Online }) null else "Connecting…"
     environments.all { it.link == LinkStatus.Offline } -> "You are offline"
     else -> {
       val unpaired = environments.firstOrNull { it.link == LinkStatus.NeedsPairing }

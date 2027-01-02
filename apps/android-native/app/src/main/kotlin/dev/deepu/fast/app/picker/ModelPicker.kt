@@ -14,7 +14,8 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastPressFeedback
 import dev.deepu.fast.app.design.fastClickable
@@ -343,16 +344,16 @@ internal fun PickerBody(
   val rowHeight = maxOf(G.pickerRowHeight, with(density) { Fast.type.body.lineHeight.toDp() + 8.dp })
   val containerPx = LocalWindowInfo.current.containerSize.height
   val baseHeight = if (containerPx > 0) with(density) { containerPx.toDp() } else LocalConfiguration.current.screenHeightDp.dp
-  val imeBottom = with(density) { WindowInsets.ime.getBottom(density).toDp() }
-  val barsVertical = with(density) { (WindowInsets.systemBars.getTop(density) + WindowInsets.systemBars.getBottom(density)).toDp() }
+  val ime = WindowInsets.ime
+  val bars = WindowInsets.systemBars
   val layer = LocalPickerLayer.current
-  val availableHeight = if (layer != null && layer.composerTop > 0) {
-    val aboveComposer = with(density) { (layer.composerTop - WindowInsets.statusBars.getTop(density)).toDp() } - 20.dp
-    minOf(baseHeight - imeBottom - barsVertical, aboveComposer)
-  } else {
-    baseHeight - imeBottom - barsVertical
+  val roomForOptions by remember(density, layer, baseHeight, rowHeight, ime, bars) {
+    derivedStateOf {
+      val end = layer?.composerTop ?: with(density) { baseHeight.roundToPx() } - maxOf(ime.getBottom(density), bars.getBottom(density))
+      end - bars.getTop(density) >= with(density) { (148.dp + rowHeight).roundToPx() }
+    }
   }
-  val pin = availableHeight >= 128.dp + rowHeight && term.isEmpty()
+  val pin = roomForOptions && term.isEmpty()
   Column(card) {
     if (settings) {
       Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -398,23 +399,28 @@ internal fun PickerBody(
         }
       }
       if (!pin) IconButton(Sliders, PickerWords.OPTIONS, showSettings, Modifier.size(44.dp))
-      ValueField(
-        query, { query = it; searching = true }, textStyle = Fast.theme.composerTextStyle,
-        cursorBrush = Fast.theme.cursorBrush,
-        modifier = (if (searching) Modifier.weight(1f).clip(OptionShape).background(colors.choice) else Modifier.width(42.dp))
-          .height(44.dp).onFocusChanged { if (it.isFocused) searching = true }
-          .semantics { contentDescription = PickerWords.SEARCH },
-        decorator = { inner ->
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { Icon(Glyphs.Search, colors.glassMuted, 21.dp) }
-            Box(Modifier.weight(1f)) {
-              if (query.isEmpty() && searching) Txt(PickerWords.SEARCH, Fast.type.body, colors.foregroundMuted, maxLines = 1)
-              inner()
+      if (searching) {
+        val searchFocus = remember { FocusRequester() }
+        LaunchedEffect(searchFocus) { searchFocus.requestFocus() }
+        ValueField(
+          query, { query = it }, textStyle = Fast.theme.composerTextStyle,
+          cursorBrush = Fast.theme.cursorBrush,
+          modifier = Modifier.weight(1f).height(44.dp).clip(OptionShape).background(colors.choice)
+            .focusRequester(searchFocus).semantics { contentDescription = PickerWords.SEARCH },
+          decorator = { inner ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { Icon(Glyphs.Search, colors.glassMuted, 21.dp) }
+              Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) Txt(PickerWords.SEARCH, Fast.type.body, colors.foregroundMuted, maxLines = 1)
+                inner()
+              }
             }
-          }
-        },
-      )
-      if (searching) IconButton(Glyphs.Close, PickerWords.CLEAR, { browse(tab) }, Modifier.size(44.dp), iconSize = 18.dp)
+          },
+        )
+        IconButton(Glyphs.Close, PickerWords.CLEAR, { browse(tab) }, Modifier.size(44.dp), iconSize = 18.dp)
+      } else {
+        IconButton(Glyphs.Search, PickerWords.SEARCH, { searching = true }, Modifier.size(44.dp), iconSize = 21.dp)
+      }
       if (onCancel != null) IconButton(Glyphs.ArrowBackUp, PickerWords.CANCEL, onCancel, Modifier.size(44.dp))
       else if (note != null && !restricted) IconButton(Refresh, PickerWords.REFRESH, onRefresh, Modifier.size(44.dp), enabled = pending == null)
     }

@@ -181,10 +181,10 @@ internal fun SettingsIndex(
       if (searching) snapshotFlow { field.text }.drop(1).collect { results.scrollToItem(0) }
     }
     LazyColumn(
-      Modifier.fillMaxSize().consumeWindowInsets(PaddingValues(bottom = LocalDockPadding.current)).imePadding().navigationBarsPadding(),
+      Modifier.fillMaxSize().padding(bottom = LocalDockPadding.current)
+        .consumeWindowInsets(PaddingValues(bottom = LocalDockPadding.current)).imePadding().navigationBarsPadding(),
       state = if (active) results else list,
-      contentPadding = PaddingValues(Fast.space.gutter, top + 8.dp, Fast.space.gutter,
-        LocalDockPadding.current + 24.dp),
+      contentPadding = PaddingValues(Fast.space.gutter, top + 8.dp, Fast.space.gutter, 24.dp),
       verticalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp),
     ) {
       if (groups.isEmpty()) item(key = "empty", contentType = "empty") { Txt("No matching settings", Fast.type.body, Fast.colors.foregroundMuted) }

@@ -54,6 +54,56 @@ class UsageMonitorTest {
     monitor.close()
   }
 
+  @Test fun manualProbeReadsNewGeminiLimitsBeforeMergingBothComputers() = runTest {
+    var checked = false
+    val monitor = UsageMonitor(this) { env, _ ->
+      val fresh = env == mac && checked
+      val time = if (fresh) "12" else "11"
+      val used = if (fresh) 42 else 2
+      val config = """{"providers":[{"instanceId":"agy","driver":"antigravity","auth":{"email":"shared@example.test"},
+        "usageLimits":{"checkedAt":"2026-12-31T$time:00:00Z","windows":[
+          {"id":"gemini-5h","kind":"session","label":"Session","usedPercent":$used},
+          {"id":"3p-weekly","kind":"weekly","label":"Claude and GPT weekly","usedPercent":2}]}}]}"""
+      ToolResult.Ok(UsageCodec.quotas(config), session)
+    }
+    monitor.probe = { env, _, fresh ->
+      if (env == mac) checked = fresh
+      true
+    }
+    monitor.setHosts(mapOf(mac to session, msi to session))
+    monitor.setVisible(true)
+    runCurrent()
+    fun remaining() = UsageAggregator.aggregate(monitor.hosts.value).accounts.single().account.limits.windows
+      .single { it.id == "gemini-5h" }.remainingPercent
+    assertEquals(98.0, remaining())
+    monitor.refresh()
+    runCurrent()
+    assertEquals(58.0, remaining())
+    monitor.close()
+  }
+
+  @Test fun aSlowProbeKeepsCachedLimitsVisibleAndFailureLeavesThemStale() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val monitor = UsageMonitor(this) { _, _ -> ToolResult.Ok(snapshot, session) }
+    monitor.restore = { snapshot }
+    monitor.probe = { _, _, _ ->
+      gate.await()
+      false
+    }
+    monitor.setVisible(true)
+    monitor.setHosts(mapOf(mac to session))
+    runCurrent()
+    val loading = monitor.hosts.value.single()
+    assertTrue(loading.refreshing)
+    assertEquals(snapshot, loading.snapshot)
+    gate.complete(Unit)
+    runCurrent()
+    val complete = monitor.hosts.value.single()
+    assertFalse(complete.refreshing)
+    assertEquals(UsageStatus.Stale, complete.status)
+    monitor.close()
+  }
+
   @Test fun repeatedHiddenStateKeepsAnExplicitForegroundRefresh() = runTest {
     val gate = CompletableDeferred<Unit>()
     val monitor = UsageMonitor(this) { _, _ ->
@@ -170,6 +220,7 @@ class UsageMonitorTest {
     runCurrent()
     val stale = monitor.hosts.value.single()
     assertEquals(UsageStatus.Stale, stale.status)
+    assertEquals(limits.checkedAt, stale.snapshot?.accounts?.single()?.limits?.checkedAt)
     assertEquals(limits.windows, stale.snapshot?.accounts?.single()?.limits?.windows)
     current = current.copy(email = "different@example.test")
     monitor.refresh()
@@ -235,7 +286,7 @@ class UsageMonitorTest {
     repeat(2) {
       monitor.refresh()
       runCurrent()
-      assertEquals(failed.copy(windows = limits.windows), monitor.hosts.value.single().snapshot?.accounts?.single()?.limits)
+      assertEquals(failed.copy(checkedAt = limits.checkedAt, windows = limits.windows), monitor.hosts.value.single().snapshot?.accounts?.single()?.limits)
     }
   }
 

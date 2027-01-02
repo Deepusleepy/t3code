@@ -4,6 +4,11 @@ import android.graphics.RenderNode
 import android.os.Build
 import android.view.View
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,7 +50,6 @@ import dev.deepu.fast.app.picker.LocalPickerLayer
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.FastSheetHost
 import dev.deepu.fast.app.ui.anySheetOpen
-import kotlin.math.abs
 import kotlin.math.ceil
 
 private class GlassLayer(private val context: GraphicsContext) : RememberObserver {
@@ -80,11 +84,19 @@ internal val LocalCaptureActive = compositionLocalOf { true }
 internal val LocalBackdropFrozen = compositionLocalOf { false }
 internal val LocalSolidGlassBackdrop = compositionLocalOf<Color?> { null }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WindowGlassHost(enabled: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
   val environment = rememberGlassEnvironment(enabled)
   val source = rememberGlassBackdrop(environment)
-  CompositionLocalProvider(LocalGlass provides environment, LocalWindowBackdrop provides source, LocalGlassBackdrop provides source) {
+  val ime = WindowInsets.ime
+  val target = WindowInsets.imeAnimationTarget
+  val density = LocalDensity.current
+  val keyboardMoving by remember(ime, target, density) {
+    derivedStateOf { ime.getBottom(density) != target.getBottom(density) }
+  }
+  CompositionLocalProvider(LocalGlass provides environment, LocalWindowBackdrop provides source,
+    LocalGlassBackdrop provides source, LocalBackdropFrozen provides (keyboardMoving || LocalBackdropFrozen.current)) {
     FastSheetHost(modifier) { content() }
   }
 }
@@ -274,12 +286,7 @@ internal fun GlassBlurBand(style: GlassStyle, content: @Composable (Modifier) ->
             backdrop != null && !backdrop.isReleased && backdrop.size != IntSize.Zero && !layer.isReleased && rawNode != null
           ) {
             val delta = source.origin - band.origin
-            val unchangedDelta = lastDelta != Offset.Unspecified && if (transitionFrozen) {
-              abs(delta.x - lastDelta.x) <= 1f && abs(delta.y - lastDelta.y) <= 1f
-            } else {
-              delta == lastDelta
-            }
-            if (version != source.backdropVersion || !unchangedDelta) {
+            if (lastDelta == Offset.Unspecified || !transitionFrozen && (version != source.backdropVersion || delta != lastDelta)) {
               glassOperation(GlassTier.Tier2Blurred) {
                 with(band.sample) { captureBaked(rawNode, layer, band.drawScope, backdrop, delta, colors.screen) }
               }

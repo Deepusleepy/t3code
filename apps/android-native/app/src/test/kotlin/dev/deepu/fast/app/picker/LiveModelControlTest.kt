@@ -145,11 +145,16 @@ class LiveModelControlTest {
 
   @Test
   @Config(sdk = [34], qualifiers = "w320dp-h460dp-xhdpi")
-  fun tightPickerFoldsTheTrayWithoutReplacingTheDraftOrMovingItsCursor() {
+  fun tightPickerFoldsTheTrayWithoutReplacingTheDraftOrMovingItsCursor() = checkFoldedTray("Draft")
+
+  @Test
+  fun multilinePickerStaysAgainstTheComposerWhenAttachmentsFold() = checkFoldedTray("First line\nSecond line")
+
+  private fun checkFoldedTray(draft: String) {
     val ref = rig.pair()
     val handle = rig.core.thread(ref)
     rig.waitForCore { handle.model.value.status == ThreadStatus.Current }
-    val field = TextFieldState("Draft", TextRange(2))
+    val field = TextFieldState(draft, TextRange(2))
     val images = HeldImages(listOf(LocalImage("id", "Photo", "image/png", 16, 2, 2, "", "")), 1)
     val claims = mutableIntStateOf(0)
     compose.setContent {
@@ -166,10 +171,16 @@ class LiveModelControlTest {
     modelControl().performClick()
     compose.onNodeWithContentDescription("2 attachments").assertIsDisplayed()
     photo.assertWidthIsEqualTo(32.dp)
+    if ('\n' in draft) {
+      val picker = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, PickerWords.MODEL))
+      val composerTop = compose.onNodeWithTag(TEXT_BOX).onParent().getUnclippedBoundsInRoot().top
+      val gap = composerTop - picker.getUnclippedBoundsInRoot().bottom
+      assertEquals(8.dp, gap)
+    }
     compose.onNodeWithContentDescription(PickerWords.CLOSE).performClick()
     photo.assertWidthIsEqualTo(96.dp)
     compose.onNodeWithContentDescription("Preparing an attachment").assertIsDisplayed()
-    compose.onNodeWithTag(TEXT_BOX).assert(hasText("Draft"))
+    compose.onNodeWithTag(TEXT_BOX).assert(hasText(draft))
     assertEquals(TextRange(2), field.selection)
     handle.close()
   }
@@ -314,7 +325,7 @@ class LiveModelControlTest {
     compose.onNodeWithContentDescription(PickerWords.FAVORITES).performClick()
     compose.onNodeWithText("Other").assertIsNotEnabled()
     compose.onNodeWithContentDescription("Antigravity").performClick()
-    compose.onNodeWithContentDescription(PickerWords.SEARCH).performTextInput("MODEL-23")
+    compose.onNodeWithContentDescription(PickerWords.SEARCH).performClick().performTextInput("MODEL-23")
     options.assertDoesNotExist()
     compose.onNodeWithText("Model 0").assertDoesNotExist()
     compose.onNodeWithContentDescription(PickerWords.OPTIONS).performClick()
