@@ -217,6 +217,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
   private val networkAvailable = AtomicBoolean(true)
   private val isMetered = AtomicBoolean(true)
+  private val isSlowLink = AtomicBoolean(false)
+  private val conserveDataState = MutableStateFlow(false)
+  override val conserveData: StateFlow<Boolean> = conserveDataState.asStateFlow()
   private val scrollActive = AtomicBoolean(false)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
@@ -356,7 +359,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     while (true) {
       val held = host.snapshots.value
       if (held?.session === session) return held
-      val next = HostSnapshots(owner, session)
+      val next = HostSnapshots(owner, session, prior = held?.takeIf { it.owner == owner })
       if (host.snapshots.compareAndSet(held, next)) return next
       if (engine.sessions.value !== session) return null
     }
@@ -370,8 +373,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (!warming.compareAndSet(false, true)) return
     val permits = kotlinx.coroutines.sync.Semaphore(2)
     scope.launch {
-      var prior = emptySet<HostSnapshots>()
-      hosts.flatMapLatest { current ->
+      val warmedAt = HashMap<Owner, Long>()
+      val hydrated = HashSet<HostSnapshots>()
+      val activeFlow = hosts.flatMapLatest { current ->
         val changes = current.byEnv.values.mapNotNull { host ->
           host.engine?.shell?.map { it.confirmedSession != null }?.distinctUntilChanged()
         }
@@ -382,11 +386,30 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             if (engine.shell.value.confirmedSession != null) snapshots(engine.owner) else null
           }.toSet()
         }.distinctUntilChanged()
-      }.collect { active ->
-        val worker = CoroutineScope(scope.coroutineContext + platform.dispatchers.background)
-        for (snapshot in active - prior) warm(snapshot, worker, permits)
-        prior = active
       }
+      combine(activeFlow, conserveDataState) { active, conserving -> active to conserving }
+        .distinctUntilChanged()
+        .collect { (active, conserving) ->
+          val liveOwners = active.mapTo(HashSet()) { it.owner }
+          warmedAt.keys.retainAll(liveOwners)
+          hydrated.retainAll(active)
+          val worker = CoroutineScope(scope.coroutineContext + platform.dispatchers.background)
+          if (conserving) {
+            for (snapshot in active) {
+              if (hydrated.add(snapshot)) hydrateCachedPulls(snapshot, worker, permits)
+            }
+          } else {
+            val now = platform.elapsedMs()
+            for (snapshot in active) {
+              val last = warmedAt[snapshot.owner]
+              if (last == null || now - last >= WARM_SNAPSHOTS_TTL_MS) {
+                warmedAt[snapshot.owner] = now
+                hydrated.add(snapshot)
+                warm(snapshot, worker, permits)
+              }
+            }
+          }
+        }
     }
   }
 
@@ -472,6 +495,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun metered(metered: Boolean) {
     isMetered.store(metered)
     ahead.metered(metered)
+    conserveDataState.value = metered || isSlowLink.load()
+    for (host in hosts.value.byEnv.values) host.engine?.networkKnown()
+  }
+
+  override fun slowLink(slow: Boolean) {
+    isSlowLink.store(slow)
+    ahead.slow(slow)
+    conserveDataState.value = isMetered.load() || slow
     for (host in hosts.value.byEnv.values) host.engine?.networkKnown()
   }
 
@@ -606,6 +637,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return guarded { images.file(environment, ref) }
   }
 
+  override suspend fun cachedImageFile(environment: EnvironmentId, ref: ImageRef): ImageFile? {
+    val images = stores.load()?.images ?: return null
+    return guarded { images.cachedFile(environment, ref) }
+  }
+
   override fun files(workspace: Workspace): WorkspaceFiles = stores.load()?.takeIf { hosts.value.byEnv[workspace.environment] != null }?.files?.open(workspace) ?: ClosedFiles(workspace)
 
   override fun followUp(followUp: FollowUp) {
@@ -726,7 +762,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (kept.isNotEmpty()) threadActions.value.restore(kept)
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
-    val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError)
+    val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError) {
+      conserveDataState.value
+    }
     followUps.value = if (stored.queuesFollowUps) FollowUp.Queue else FollowUp.Steer
     stores.store(
       Stores(storage, drafts, QueuedEdits(stored.queuedEdits, storage.user::keepQueuedEdit, storesScope, platform.bounds.draftSaveMs, platform.onError), feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
@@ -1208,6 +1246,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
     private val WHITESPACE = Regex("\\s+")
     private const val NICKNAME_MAX = 64
+    private const val WARM_SNAPSHOTS_TTL_MS = 180_000L
 
     fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)
   }

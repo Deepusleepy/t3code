@@ -444,7 +444,7 @@ class HostTools internal constructor(
   }
 
   suspend fun checkpoints(workspace: Workspace): ToolResult<ThreadCheckpoints> {
-    val query = ProjectionQuery(workspace.thread, listOf(ProjectionField.Checkpoints, ProjectionField.CheckpointScopes))
+    val query = ProjectionQuery(workspace.thread, listOf(ProjectionField.Checkpoints, ProjectionField.CheckpointScopes), omitCheckpointFiles = true)
     return read(PlainRpcs.threadProjection, query, matches = { workspace(workspace.thread) == workspace }) { it.changes(workspace.thread) }
   }
 

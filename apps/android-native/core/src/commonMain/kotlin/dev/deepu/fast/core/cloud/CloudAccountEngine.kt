@@ -62,6 +62,7 @@ class CloudAccountEngine(
     this(http, vault, keys, nowMs, newId, appVersion, "dev.deepu.fast")
 
   var cellular: () -> Boolean = { false }
+  var slowLink: () -> Boolean = { false }
   var shellHttp: ShellHttp? = null
 
   private val clerk = ClerkClient(http, vault, nowMs, appVersion, packageName)

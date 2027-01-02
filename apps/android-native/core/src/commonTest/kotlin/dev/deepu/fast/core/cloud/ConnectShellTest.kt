@@ -127,6 +127,29 @@ class ConnectShellTest {
     assertEquals(0L, testScheduler.currentTime)
   }
 
+  @Test fun highRttGraceCompletesSlowPreloadAndForwardsKnownProjectIdentities() = runTest {
+    val loading = CompletableDeferred<Unit>()
+    val shell = ConnectShell(
+      headerGraceMs = ConnectShell.HIGH_RTT_HEADER_GRACE_MS,
+      bodyGraceMs = ConnectShell.HIGH_RTT_BODY_GRACE_MS,
+    ) { started ->
+      loading.complete(Unit)
+      delay(400)
+      started()
+      delay(1_500)
+      """{"snapshotSequence":77,"eventLogId":"log-7","projectIdentities":"ident-hash","projects":[],"threads":[]}"""
+    }
+    val session = shell.open({ it(fresh) }) { open ->
+      loading.await()
+      delay(100)
+      open(socket::askAhead)
+      socket
+    }
+    session.subscribe(fresh.tag, fresh.payload, socket)
+    assertTrue(socket.chunk.contains("\"snapshotSequence\":77"))
+    assertEquals(SubscribeWire.shell(Seq(77), forms, "log-7", knownProjectIdentities = "ident-hash"), socket.payload)
+  }
+
   private class Socket : SessionPort, StreamHandle, StreamSink {
     var payload = ""
     var chunk = ""

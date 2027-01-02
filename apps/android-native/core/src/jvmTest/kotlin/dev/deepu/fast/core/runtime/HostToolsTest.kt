@@ -433,4 +433,26 @@ class HostToolsTest {
     assertEquals(ToolResult.Disconnected, rig.core.tools(env).resources())
     rig.assertQuiet()
   }
+
+  @Test
+  fun meteredLinkSuppressesBackgroundWarmupAndCheckpointsOmitFiles() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.host.onCall("pullRequests.list") { Reply.Success(Json.parseToJsonElement(listJson)) }
+    rig.core.metered(true)
+    assertTrue(rig.core.conserveData.value)
+    rig.core.warmHostSnapshots()
+    rig.pass(500)
+    assertTrue(rig.host.requestsFor("server.getHostResources").isEmpty())
+    assertTrue(rig.host.requestsFor("pullRequests.list").isEmpty())
+    assertTrue(rig.host.requestsFor("issues.list").isEmpty())
+    assertTrue(rig.host.requestsFor("scheduledTasks.list").isEmpty())
+    val tools = rig.core.tools(ref.environmentId)
+    val workspace = assertNotNull(tools.workspace(ref.threadId))
+    assertTrue(tools.checkpoints(workspace).value().checkpoints.isEmpty())
+    val projectionAsk = rig.host.requestsFor("orchestration.getThreadProjection").single()
+    assertEquals(JsonPrimitive(true), projectionAsk.payload["omitCheckpointFiles"])
+    tools.close()
+    rig.assertQuiet()
+  }
 }

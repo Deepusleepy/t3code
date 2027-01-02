@@ -29,7 +29,11 @@ private val forms = OptInSet.shipped(OptInStream.Shell)
 private val fresh = SubscribeWire.shell(Seq.None, forms)
 private val freshTrimmed = SubscribeWire.shell(Seq.None, forms, omitOlderDelegatedTasks = true)
 
-internal class ConnectShell(private val load: suspend (started: () -> Unit) -> String?) {
+internal class ConnectShell(
+  private val headerGraceMs: Long = HEADER_GRACE_MS,
+  private val bodyGraceMs: Long = BODY_GRACE_MS,
+  private val load: suspend (started: () -> Unit) -> String?,
+) {
   private val request = CompletableDeferred<StreamAsk>()
   private val socket = CompletableDeferred<(StreamAsk) -> Unit>()
   private val response = CompletableDeferred<Unit>()
@@ -58,8 +62,8 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
     val session = connect { send ->
       socket.complete(send)
       launch {
-        val completed = withTimeoutOrNull(500) {
-          if (withTimeoutOrNull(30) { response.await() } != null) preload.join() else null
+        val completed = withTimeoutOrNull(bodyGraceMs) {
+          if (withTimeoutOrNull(headerGraceMs) { response.await() } != null) preload.join() else null
         }
         if (completed == null) preload.cancel()
         if (request.isCompleted && (preload.isCancelled || preload.await() == null)) send(request.await())
@@ -87,6 +91,7 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
     var threads = false
     var compactShell = false
     var idsRaw: String? = null
+    var projectIdentities: String? = null
     reader.fields {
       when (it) {
         "snapshotSequence" -> sequence = Seq(readCount())
@@ -95,6 +100,7 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
         "threads" -> { threads = isArray(); skipValue() }
         "compactShell" -> compactShell = isBoolean() && readBoolean()
         "ids" -> idsRaw = if (isArray()) readRaw() else { skipValue(); null }
+        "projectIdentities" -> projectIdentities = readStringOrNull()
         else -> skipValue()
       }
     }
@@ -111,7 +117,14 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
           append(""","snapshot":""").append(body).append("}]")
         }
       }
-    return Snapshot(chunk, SubscribeWire.shell(sequence, forms, log, omitOlderDelegatedTasks = trimmed))
+    return Snapshot(chunk, SubscribeWire.shell(sequence, forms, log, omitOlderDelegatedTasks = trimmed, knownProjectIdentities = projectIdentities))
+  }
+
+  companion object {
+    const val HEADER_GRACE_MS = 30L
+    const val BODY_GRACE_MS = 500L
+    const val HIGH_RTT_HEADER_GRACE_MS = 600L
+    const val HIGH_RTT_BODY_GRACE_MS = 4_000L
   }
 
   private class Snapshot(val chunk: String, val resume: String)

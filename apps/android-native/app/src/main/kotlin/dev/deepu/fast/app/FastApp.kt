@@ -139,7 +139,7 @@ class FastApp : Application() {
   private val picturesHolder = lazy {
     Pictures(core, this, firstFrame, { ImagePrep(contentResolver, imageDir(this), resize = {
       ChatOption.Resize in DevicePreferences.get(this).appearance.personalization.state.value.chat
-    }) }) {
+    }, conserveData = { NetworkMonitor.conserveData }) }) {
       val memoryClass = getSystemService(ActivityManager::class.java)?.memoryClass ?: DEFAULT_MEMORY_CLASS_MB
       (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES)
     }
@@ -173,6 +173,18 @@ class FastApp : Application() {
     io.launch { homePrefs.observe(this@FastApp) }
     io.launch {
       firstFrame.await()
+      if (BuildConfig.DEFAULT_CLIENT == "real") {
+        network =
+          NetworkMonitor.install(
+            this@FastApp,
+            onEvent = { event ->
+              PerfMarks.network(this@FastApp, event)
+              core.network(event)
+            },
+            onMetered = core::metered,
+            onSlow = core::slowLink,
+          )
+      }
       core.usageMonitor(usageRange())
       core.warmHostSnapshots()
       AppShortcuts.start(this@FastApp)
@@ -185,18 +197,6 @@ class FastApp : Application() {
         firstFrame.await()
         core.startup.first { it == Startup.Ready }
         withContext(Dispatchers.Main.immediate) { startConnect() }
-      }
-      io.launch {
-        firstFrame.await()
-        network =
-          NetworkMonitor.install(
-            this@FastApp,
-            onEvent = { event ->
-              PerfMarks.network(this@FastApp, event)
-              core.network(event)
-            },
-            onMetered = core::metered,
-          )
       }
     }
   }

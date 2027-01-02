@@ -130,7 +130,7 @@ internal class AndroidCore(private val core: T3Core, private val transport: Lazy
 }
 
 internal class LazyTransport : HttpTransport, WireSocketFactory {
-  private val client = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { OkHttpTransport.noDelay() }
+  private val client = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { OkHttpTransport.noDelay { NetworkMonitor.conserveData } }
   private val delegate by client
 
   val okHttp: OkHttpTransport

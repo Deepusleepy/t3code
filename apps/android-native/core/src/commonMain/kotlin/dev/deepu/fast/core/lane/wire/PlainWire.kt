@@ -572,11 +572,13 @@ internal data class ResourceSample(
 internal data class ProjectionQuery(
   val threadId: ThreadId,
   val fields: List<ProjectionField> = emptyList(),
+  val omitCheckpointFiles: Boolean = false,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
     out.key("threadId"); JsonWriter.quote(out, threadId.value)
     if (fields.isNotEmpty()) { out.key("fields"); out.writeList(fields) { JsonWriter.quote(out, it.wire) } }
+    if (omitCheckpointFiles) { out.key("omitCheckpointFiles"); out.append("true") }
     out.append('}')
   }
 }

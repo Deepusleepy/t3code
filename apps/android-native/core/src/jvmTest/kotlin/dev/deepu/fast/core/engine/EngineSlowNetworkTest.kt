@@ -197,4 +197,28 @@ class EngineSlowNetworkTest {
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertEquals(2, rig.host.connections.size)
   }
+
+  @Test
+  fun aTwoSecondPacketStallOnHighRttKeepsSingleConnectionWithoutSpareDial() = runTest {
+    val rig = slowRig(roundTripMs = 600, bytesPerMs = 16)
+    val (_, lease) = rig.opened()
+    rig.host.faults.delay(2_200) { it.tag == "Pong" }
+    rig.pass(3_500)
+    rig.engine.touched()
+    rig.pass(3_000)
+    assertEquals(1, rig.host.connections.size)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(LinkState.Online, rig.engine.link.value)
+  }
+
+  @Test
+  fun slowLinkSuppressesSpeculativeColdReadAhead() = runTest {
+    val lane = AheadLane({ testScheduler.currentTime })
+    assertTrue(lane.threads > 0)
+    lane.slow(true)
+    assertEquals(0, lane.threads)
+    assertTrue(lane.conserveData)
+    lane.slow(false)
+    assertTrue(lane.threads > 0)
+  }
 }

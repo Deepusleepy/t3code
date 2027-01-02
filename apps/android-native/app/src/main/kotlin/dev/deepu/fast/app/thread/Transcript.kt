@@ -778,7 +778,7 @@ private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, act
       }
       WorkGroup(row, relevant, actions)
     }
-    is ReasoningRow -> Reasoning(row, row.key in expanded, actions.onToggle)
+    is ReasoningRow -> Reasoning(row, row.key in expanded, actions.onToggle, actions)
     is SubagentRow -> Subagent(row, row.childThreadId?.let { actions.open(ThreadRef(actions.environment, it)) })
     is PlanRow -> PlanCard(row, actions)
     is ErrorRow -> ErrorLine(row)

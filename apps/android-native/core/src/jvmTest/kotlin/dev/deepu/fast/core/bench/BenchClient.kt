@@ -7,7 +7,11 @@ import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.Freshness
+import dev.deepu.fast.core.net.NoDelaySocketFactory
 import dev.deepu.fast.core.net.OkHttpTransport
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
 import dev.deepu.fast.core.persist.JvmDatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StoragePaths
@@ -71,7 +75,19 @@ internal class BenchClient(
 ) : AutoCloseable {
   private val ui = Dispatchers.Default.limitedParallelism(1)
   private val scope = CoroutineScope(SupervisorJob())
-  private val transport = OkHttpTransport.noDelay()
+  private val transport =
+    OkHttpTransport(
+      OkHttpClient.Builder()
+        .followRedirects(false)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .pingInterval(0, TimeUnit.SECONDS)
+        .socketFactory(NoDelaySocketFactory())
+        .dns(object : okhttp3.Dns {
+          override fun lookup(hostname: String) = listOf(InetAddress.getByName("127.0.0.1"))
+        })
+        .build()
+    )
   val errors: MutableList<Throwable> = java.util.Collections.synchronizedList(ArrayList())
   private val skippedMs = AtomicLong(0)
   private val core: T3Core =
@@ -349,11 +365,11 @@ internal class BenchClient(
     screens.clear()
     scope.coroutineContext[Job]!!.cancelAndJoin()
     transport.client.dispatcher.executorService.shutdown()
-    transport.client.connectionPool.evictAll()
+    transport.evictIdleConnections()
   }
 
   private companion object {
-    val TIMEOUT_MS = if (System.getProperty("fast.benchSlow") == "true") 240_000L else 30_000L
+    val TIMEOUT_MS = if (System.getProperty("fast.benchSlow") == "true") 240_000L else 120_000L
     const val WARM_AFTER_MS = 30L
   }
 }

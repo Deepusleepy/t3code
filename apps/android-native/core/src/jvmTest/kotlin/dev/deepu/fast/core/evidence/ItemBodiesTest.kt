@@ -28,6 +28,7 @@ import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -445,6 +446,23 @@ class ItemBodiesTest {
     assertTrue(again.text().orEmpty().contains("local"))
     assertEquals(1, session.asked.size)
     again.close()
+  }
+
+  @Test
+  fun clippedReasoningFetchesFullTextOnDemand() = runTest {
+    val header = ItemHeader(item, null, null, null, null, 1, ItemStatus.Completed, null, Timestamp.None, Timestamp(1_000), Timestamp(1_000), false, null)
+    val clipped = TurnItem.Reasoning(header, dev.deepu.fast.core.domain.TextChunks.of("short preview"), streaming = false, detail = Detail.Clipped(dev.deepu.fast.core.domain.LoadState.Idle))
+    val activity = ActivityFactory.create("reason", item, clipped)
+    val ref = assertNotNull(activity.evidence)
+    assertEquals(EvidenceKind.Reasoning, ref.kind)
+    session.reply = { reply("reasoning", "completed", ONE, """"text":"full reasoning body from host"""") }
+    val bodies = bodies()
+    val handle = bodies.open(thread, item, ref)
+    advanceUntilIdle()
+    assertEquals(EvidenceState.Ready, handle.now)
+    assertEquals("full reasoning body from host", handle.text())
+    assertEquals(1, session.asked.size)
+    handle.close()
   }
 
   private companion object {

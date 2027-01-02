@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -66,9 +67,12 @@ val LocalPictures = compositionLocalWithComputedDefaultOf<Pictures?> {
 /** The host the shown thread lives on, so a message's images can be found. */
 val LocalImageHost = staticCompositionLocalOf<EnvironmentId?> { null }
 
+val LocalConserveData = staticCompositionLocalOf { false }
+
 private val THUMB_CELL = 96.dp
 private val TRAY_CELL = 96.dp
 private const val MAX_FULL_EDGE = 4096
+private const val LOW_DATA_AUTO_IMAGE_BYTES = 128L * 1024
 
 @Composable
 fun ImageThumb(
@@ -183,6 +187,7 @@ fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
 fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modifier = Modifier) {
   val pictures = LocalPictures.current ?: return
   val host = LocalImageHost.current ?: return
+  val conserveData = LocalConserveData.current
   if (chips.isEmpty()) return
   var viewing by rememberSaveable(messageId) { mutableStateOf<String?>(null) }
   FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit * 2), verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 2)) {
@@ -190,8 +195,14 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
       key(chip.place) {
         if (chip.isPicture) {
           val ref = chip.refIn(messageId)
-          ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = chip.place }, maxHeight = 144.dp, onUnreadable = { pictures.unreadable(host, ref) }) {
-            pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
+          val imageKey = hostImageKey(host, chip.id)
+          val defer = conserveData && chip.sizeBytes > LOW_DATA_AUTO_IMAGE_BYTES && !ImageRules.isLocal(chip.id) && pictures.cached(imageKey) == null
+          if (defer) {
+            LowDataImageThumb(imageKey, host, ref, chip, pictures, onOpen = { viewing = chip.place })
+          } else {
+            ImageThumb(imageKey, THUMB_CELL, chip.name, onTap = { viewing = chip.place }, maxHeight = 144.dp, onUnreadable = { pictures.unreadable(host, ref) }) {
+              pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
+            }
           }
         } else AttachmentChip(messageId, chip)
       }
@@ -205,6 +216,51 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
 
 private val AttachmentChip.isPicture: Boolean
   get() = isImage && (!ImageRules.isLocal(id) || mimeType in ImageRules.MIME_TYPES)
+
+@Composable
+private fun LowDataImageThumb(
+  key: String,
+  host: EnvironmentId,
+  ref: ImageRef,
+  chip: AttachmentChip,
+  pictures: Pictures,
+  onOpen: () -> Unit,
+) {
+  var approved by rememberSaveable(key) { mutableStateOf(false) }
+  val cachedPath by produceState<String?>(null, key, host, ref, approved) {
+    if (!approved) {
+      value = pictures.cachedFile(host, ref)?.let { it.thumbPath ?: it.path }
+    }
+  }
+  if (approved || cachedPath != null) {
+    ImageThumb(key, THUMB_CELL, chip.name, onTap = onOpen, maxHeight = 144.dp, onUnreadable = { pictures.unreadable(host, ref) }) {
+      cachedPath ?: pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
+    }
+    return
+  }
+  val theme = Fast.theme
+  Box(
+    Modifier
+      .size(THUMB_CELL)
+      .clip(theme.radius.bubbleShape)
+      .background(theme.colors.subtle)
+      .tap { approved = true }
+      .semantics { contentDescription = chip.name },
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.unit / 2)) {
+      Txt(compactImageBytes(chip.sizeBytes), theme.type.labelMedium, theme.colors.foreground, maxLines = 1)
+      Txt("Tap to load", theme.type.caption, theme.colors.foregroundMuted, maxLines = 1)
+    }
+  }
+}
+
+private fun compactImageBytes(bytes: Long): String =
+  when {
+    bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${(bytes + 512L) / 1024L} KB"
+    else -> "$bytes B"
+  }
 
 internal fun AttachmentChip.refIn(messageId: String) = ImageRef(messageId, id, name, mimeType, sizeBytes, sentAs)
 

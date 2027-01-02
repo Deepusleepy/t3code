@@ -53,6 +53,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** The app's one entry into T3 Code: every paired host, their merged thread list, and a handle per open thread. */
@@ -150,6 +151,11 @@ interface T3Core {
   /** Whether the network in use costs the user money or data. Until told otherwise the core assumes it does. */
   fun metered(metered: Boolean)
 
+  fun slowLink(slow: Boolean) = Unit
+
+  val conserveData: StateFlow<Boolean>
+    get() = DEFAULT_CONSERVE_DATA
+
   /**
    * Main-safe and cheap. The user touched the screen, so fewer threads are read in the background for a moment, a host on it
    * that was not heard for a moment is checked now, and a lost one whose thread is open is tried again.
@@ -190,6 +196,8 @@ interface T3Core {
    * Null when none can be had now; asking again tries again. Never throws.
    */
   suspend fun imageFile(environment: EnvironmentId, ref: ImageRef): ImageFile?
+
+  suspend fun cachedImageFile(environment: EnvironmentId, ref: ImageRef): ImageFile? = null
 
   /** The file [imageFile] gave for [ref] could not be shown, so the next ask fetches the image again. Never throws. */
   suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef)
@@ -351,6 +359,8 @@ class CorePlatform(
   val screenOn: () -> Boolean = { false },
   val cacheBudget: CacheBudget = CacheBudget(),
 )
+
+private val DEFAULT_CONSERVE_DATA = MutableStateFlow(false)
 
 fun T3Core(platform: CorePlatform): T3Core = Registry(platform)
 

@@ -318,7 +318,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
             if (row.text.length >= ReasoningRow.PREVIEW_CHARS && item.text.length >= ReasoningRow.PREVIEW_CHARS) row.preview
             else RowFactory.preview(item.text)
           val summary = if (row.streaming) liveReasoningSummary(row, item) else row.summary
-          next = next.set(position, ReasoningRow(row.key, row.foldKey, row.itemId, item.text, preview, row.streaming, summary))
+          next = next.set(position, ReasoningRow(row.key, row.foldKey, row.itemId, item.text, preview, row.streaming, summary, row.evidence))
         }
         is WorkGroupRow -> {
           val item = state.items[itemId] as? TurnItem.Reasoning

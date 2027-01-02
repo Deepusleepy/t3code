@@ -46,8 +46,12 @@ internal class ConnectTunnel(
     }
 
     fun preload(): ConnectShell? {
+      if (account.slowLink()) return null
       val http = account.shellHttp ?: return null
-      return ConnectShell { started ->
+      val highRtt = account.cellular()
+      val headerGrace = if (highRtt) ConnectShell.HIGH_RTT_HEADER_GRACE_MS else ConnectShell.HEADER_GRACE_MS
+      val bodyGrace = if (highRtt) ConnectShell.HIGH_RTT_BODY_GRACE_MS else ConnectShell.BODY_GRACE_MS
+      return ConnectShell(headerGrace, bodyGrace) { started ->
         val url = origin.value + "/api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1&omitOlderDelegatedTasks=1&compactShell=1&compactIds=1"
         val signed = headers("GET", url) + (SubscribeWire.PROTOCOL_HEADER to ORCHESTRATION_PROTOCOL.toString())
         http.load(HttpRequest("GET", url, signed), started)?.takeIf { current() && account.isCurrent(access) }

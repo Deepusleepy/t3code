@@ -37,14 +37,16 @@ data class EngineBounds(
   val idleSocketMs: Long = 80_000,
   /** An unanswered check takes back the word "current" after three times the time the host usually takes, within these two. */
   val probeMs: Long = 1_500,
-  val probeMostMs: Long = 5_000,
+  val probeMostMs: Long = 8_000,
   /** An unanswered check dials a spare session after twice that time, within these two. The least is about what a phone's radio takes to wake. */
   val spareAfterMs: Long = 150,
-  val spareAfterMostMs: Long = 2_000,
+  val spareAfterMostMs: Long = 5_000,
   /** A session not heard for this long after a check is given up even when no spare could be reached. */
   val giveUpMs: Long = 15_000,
   /** A touch checks a session the host was not heard on for this long. */
   val touchQuietMs: Long = 1_000,
+  val touchQuietSlowMs: Long = 3_000,
+  val highRttMs: Long = 300,
   /** A session in front is checked after this silence. A live host says something every 20 s, so a healthy session costs no ping. */
   val silentMs: Long = 25_000,
   /** The quiet stretch after which an idle thread is written to the cache. */

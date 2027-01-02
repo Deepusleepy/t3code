@@ -22,7 +22,7 @@ internal object SameRow {
       is AssistantMessageRow -> b is AssistantMessageRow && a.messageId == b.messageId && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming
       is PlanRow -> b is PlanRow && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming && a.itemId == b.itemId
       is ReasoningRow ->
-        b is ReasoningRow && a.text === b.text && a.preview == b.preview && a.streaming == b.streaming && a.summary == b.summary && a.itemId == b.itemId
+        b is ReasoningRow && a.text === b.text && a.preview == b.preview && a.streaming == b.streaming && a.summary == b.summary && a.itemId == b.itemId && a.evidence == b.evidence
       is UserMessageRow ->
         b is UserMessageRow && a.messageId == b.messageId && a.text == b.text && a.attachments == b.attachments && a.sentAtEpochMs == b.sentAtEpochMs && a.delivery == b.delivery && a.author == b.author
       is RunFoldRow ->
@@ -48,7 +48,7 @@ internal object SameRow {
       is AssistantMessageRow -> draft is AssistantMessageRow && prior.messageId == draft.messageId && prior.text === draft.text && prior.blocks === draft.blocks && prior.streaming == draft.streaming
       is PlanRow -> draft is PlanRow && prior.text === draft.text && prior.blocks === draft.blocks && prior.streaming == draft.streaming && prior.itemId == draft.itemId
       is ReasoningRow ->
-        draft is ReasoningRow && prior.text === draft.text && prior.preview == draft.preview && prior.streaming == draft.streaming && prior.summary == draft.summary && prior.itemId == draft.itemId
+        draft is ReasoningRow && prior.text === draft.text && prior.preview == draft.preview && prior.streaming == draft.streaming && prior.summary == draft.summary && prior.itemId == draft.itemId && prior.evidence == draft.evidence
       is UserMessageRow ->
         draft is UserMessageRow && prior.messageId == draft.messageId && prior.text == draft.text && prior.attachments == draft.attachments && prior.sentAtEpochMs == draft.sentAtEpochMs && prior.delivery == draft.delivery && prior.author == draft.author
       is RunFoldRow -> {
@@ -76,7 +76,7 @@ internal object SameRow {
     return when (row) {
       is AssistantMessageRow -> row.withFold(foldKey)
       is PlanRow -> PlanRow(row.key, foldKey, row.itemId, row.text, row.blocks, row.streaming)
-      is ReasoningRow -> ReasoningRow(row.key, foldKey, row.itemId, row.text, row.preview, row.streaming, row.summary)
+      is ReasoningRow -> ReasoningRow(row.key, foldKey, row.itemId, row.text, row.preview, row.streaming, row.summary, row.evidence)
       is UserMessageRow -> row.withFold(foldKey)
       is RunFoldRow -> RunFoldRow(row.key, foldKey, row.runId, row.kind, row.startedAtEpochMs, row.endedAtEpochMs, hidden ?: row.hiddenRowCount, row.agentCount, row.open)
       is WorkGroupRow -> WorkGroupRow(row.key, foldKey, row.summary, row.live, row.failed, row.entries)

@@ -43,6 +43,7 @@ import dev.deepu.fast.core.cloud.CloudDial
 import dev.deepu.fast.core.cloud.ConnectPlanner
 import dev.deepu.fast.core.cloud.HostRequest
 import dev.deepu.fast.core.cloud.OkHttpCloudTransport
+import dev.deepu.fast.core.cloud.OkHttpShellHttp
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -52,7 +53,8 @@ internal fun connectController(core: T3Core, scope: CoroutineScope, transport: L
   val display = ConnectDisplayHttp { request -> http.execute(request) }
   val engine = core.cloudAccount(display, BuildConfig.VERSION_NAME)
   engine.cellular = { NetworkMonitor.cellular }
-  engine.shellHttp = AndroidShellHttp
+  engine.slowLink = { NetworkMonitor.slowLink }
+  engine.shellHttp = OkHttpShellHttp { transport.okHttp }
   return ConnectController(
     scope, engine, display,
     savedRoutes = core::connectRoutes,

@@ -16,8 +16,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +54,8 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.admin.mcpSignInHost
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.peers.peerLinksStore
+import dev.deepu.fast.core.evidence.EvidenceHandle
+import dev.deepu.fast.core.evidence.EvidenceState
 import dev.deepu.fast.core.evidence.TextLines
 import dev.deepu.fast.core.markdown.InlineParser
 import dev.deepu.fast.core.markdown.MdBlock
@@ -468,7 +474,7 @@ private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, actions: Tran
 }
 
 @Composable
-fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) {
+fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit, actions: TranscriptActions? = null) {
   val theme = Fast.theme
   val type = theme.type
   Column(Modifier.fillMaxWidth().padding(bottom = theme.space.unit)) {
@@ -480,7 +486,10 @@ fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) 
       chevron = expanded,
       onClick = { onToggle(row.key) },
     )
-    if ((expanded || row.streaming) && !row.text.isEmpty) {
+    val evidence = row.evidence
+    if (expanded && evidence != null && actions != null) {
+      ExpandedReasoningBody(row, evidence, actions)
+    } else if ((expanded || row.streaming) && !row.text.isEmpty) {
       Txt(
         if (expanded) remember(row) { row.text.toString() } else row.preview,
         type.footnote,
@@ -489,6 +498,63 @@ fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) 
         maxLines = if (expanded) Int.MAX_VALUE else 4,
         overflow = TextOverflow.Ellipsis,
       )
+    }
+  }
+}
+
+private class OpenReasoning(val handle: EvidenceHandle?) : RememberObserver {
+  init {
+    handle?.watch(true)
+  }
+
+  override fun onRemembered() = Unit
+
+  override fun onForgotten() {
+    handle?.close()
+  }
+
+  override fun onAbandoned() {
+    handle?.close()
+  }
+}
+
+@Composable
+private fun ExpandedReasoningBody(row: ReasoningRow, ref: dev.deepu.fast.core.present.EvidenceRef, actions: TranscriptActions) {
+  val theme = Fast.theme
+  val opened = remember(actions, row.itemId) {
+    OpenReasoning(actions.evidence(WorkEntry(row.itemId, WorkKind.Reasoning, row.summary, null, false, false, null, ref)))
+  }
+  val handle = opened.handle
+  val fallback = remember(row) { row.text.toString() }
+  if (handle == null) {
+    if (fallback.isNotEmpty()) {
+      Txt(
+        fallback,
+        theme.type.footnote,
+        theme.colors.foregroundMuted,
+        Modifier.padding(start = theme.space.unit * 7, top = theme.space.unit / 2, bottom = theme.space.unit),
+      )
+    }
+    return
+  }
+  LaunchedEffect(handle, ref) { handle.follow(ref) }
+  val model by handle.model.collectAsState()
+  val fullText = model.body?.sections?.firstOrNull()?.lines?.text?.takeIf { it.isNotEmpty() }
+  val shown = fullText ?: fallback
+  Column(
+    Modifier.padding(start = theme.space.unit * 7, top = theme.space.unit / 2, bottom = theme.space.unit),
+    verticalArrangement = Arrangement.spacedBy(theme.space.unit),
+  ) {
+    if (shown.isNotEmpty()) {
+      Txt(shown, theme.type.footnote, theme.colors.foregroundMuted)
+    }
+    if (fullText == null) {
+      EvidenceWords.status(ref, model)?.let { status ->
+        Txt(status, theme.type.caption, if (model.state == EvidenceState.Failed) theme.colors.dangerForeground else theme.colors.foregroundMuted)
+      }
+      EvidenceWords.again(model)?.let { label ->
+        Txt(label, theme.type.labelMedium, theme.colors.primaryText, Modifier.tap(onClick = handle::retry).padding(vertical = theme.space.unit), maxLines = 1)
+      }
     }
   }
 }
