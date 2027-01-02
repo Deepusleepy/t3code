@@ -15,7 +15,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -42,8 +41,8 @@ internal open class DevicePrefs<T>(
 ) {
   private val io = Dispatchers.IO.limitedParallelism(1)
   private val current = MutableStateFlow(default)
-  private val saves = Channel<T>(Channel.CONFLATED)
-  private var writerStarted = false
+  private var dirty = false
+  private var draining = false
   private var pending: MutableList<(T) -> T>? = mutableListOf()
   private var storage: SharedPreferences? = null
   val state = current.asStateFlow()
@@ -72,11 +71,19 @@ internal open class DevicePrefs<T>(
   }
 
   private fun save(value: T) {
-    saves.trySend(value)
-    if (writerStarted) return
-    writerStarted = true
+    dirty = true
+    if (draining) return
+    draining = true
     scope.launch(io) {
-      for (latest in saves) {
+      while (true) {
+        val latest = synchronized(this@DevicePrefs) {
+          if (!dirty) {
+            draining = false
+            return@launch
+          }
+          dirty = false
+          current.value
+        }
         preferenceOrNull { storage?.edit()?.apply { write(latest) }?.commit() }
       }
     }
