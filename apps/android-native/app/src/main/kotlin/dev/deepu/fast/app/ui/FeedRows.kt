@@ -144,7 +144,7 @@ fun UserBubble(
         ) {
           Txt(author.text, type.labelMedium, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
           val ref = author.open
-          if (ref != null) Txt("Open thread", type.labelMedium, colors.primaryText, open(ref), maxLines = 1, softWrap = false)
+          if (ref != null) Txt("Open thread", type.labelMedium, colors.primaryText, open(ref), maxLines = 1)
         }
       }
       Column(

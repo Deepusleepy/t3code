@@ -281,7 +281,7 @@ internal fun SentBubble(row: UserMessageRow, expanded: Boolean, actions: Transcr
       Txt(author.text, theme.type.labelMedium, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 2)
       author.open?.let {
         Box(actions.open(it).heightIn(min = theme.size.touch), contentAlignment = Alignment.Center) {
-          Txt("Open thread", theme.type.labelMedium, colors.primaryText, maxLines = 1, softWrap = false)
+          Txt("Open thread", theme.type.labelMedium, colors.primaryText, maxLines = 1)
         }
       }
     }
