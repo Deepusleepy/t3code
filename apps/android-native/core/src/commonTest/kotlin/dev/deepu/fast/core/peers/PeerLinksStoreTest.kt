@@ -8,7 +8,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class PeerLinksStoreTest {
   private val request = PeerRequest(ThreadId("thread"), ItemId("item"), "Review")
   private fun PeerRequest.item(status: String = "pending") = TurnItem.LinkRequest(
