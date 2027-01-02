@@ -112,4 +112,27 @@ class StreamingPacerTest {
     pacer.update(text + "continues ", streaming = false, smooth = true, nowSec = 2.0)
     assertFalse(pacer.isStalled(3.0))
   }
+
+  @Test
+  fun continuousNonWhitespaceTextStreamsWithoutStalling() {
+    val pacer = StreamingPacer()
+    var text = ""
+    for (i in 1..40) {
+      text += "漢"
+      pacer.update(text, streaming = true, smooth = true, nowSec = i * 0.1)
+    }
+    assertTrue(pacer.revealedLength(4.1) > 0)
+    assertEquals(text.length, pacer.revealedLength(5.0))
+  }
+
+  @Test
+  fun truncationRecoversAndRevealsRetainedPrefix() {
+    val pacer = StreamingPacer()
+    pacer.update("hello world ", streaming = true, smooth = true, nowSec = 0.0)
+    assertEquals(0, pacer.revealedLength(0.0))
+    pacer.update("hel", streaming = false, smooth = true, nowSec = 0.01)
+    assertTrue(pacer.isWaiting(0.01) || pacer.revealedLength(0.01) == 3)
+    assertEquals(3, pacer.revealedLength(0.5))
+    assertFalse(pacer.isWaiting(0.5))
+  }
 }

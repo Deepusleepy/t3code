@@ -149,24 +149,14 @@ class ImagePrep(
     val width = bitmap.width
     val height = bitmap.height
     if (width <= 0 || height <= 0) return false
-    val stepX = (width / ALPHA_SAMPLE_GRID).coerceAtLeast(1)
-    val stepY = (height / ALPHA_SAMPLE_GRID).coerceAtLeast(1)
     val row = IntArray(width)
-    fun rowHasAlpha(y: Int): Boolean {
+    for (y in 0 until height) {
       bitmap.getPixels(row, 0, width, 0, y, width, 1)
-      var x = 0
-      while (x < width) {
-        if ((row[x] ushr 24) < 0xFF) return true
-        x += stepX
+      for (x in 0 until width) {
+        if ((row[x] ushr 24) != 0xFF) return true
       }
-      return (row[width - 1] ushr 24) < 0xFF
     }
-    var y = 0
-    while (y < height) {
-      if (rowHasAlpha(y)) return true
-      y += stepY
-    }
-    return y - stepY != height - 1 && rowHasAlpha(height - 1)
+    return false
   }
 
   private fun write(bitmap: Bitmap, format: Bitmap.CompressFormat, file: File, quality: Int = QUALITY) {
@@ -198,7 +188,6 @@ class ImagePrep(
     private const val NAME = "image"
     private const val GIF = "image/gif"
     private const val GIF_MAGIC_LENGTH = 6
-    private const val ALPHA_SAMPLE_GRID = 32
     private val GIF87A = "GIF87a".encodeToByteArray()
     private val GIF89A = "GIF89a".encodeToByteArray()
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -23,6 +24,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -75,6 +80,13 @@ class GlassBackdrop internal constructor(internal val view: View) {
   internal var layer by mutableStateOf<GraphicsLayer?>(null)
   internal var origin by mutableStateOf(Offset.Zero)
   internal var liveConsumers by mutableIntStateOf(0)
+  internal var readyGeneration by mutableIntStateOf(0)
+
+  internal fun notifyResume() {
+    owner = null
+    backdropVersion++
+    readyGeneration++
+  }
 }
 
 val LocalGlassBackdrop = compositionLocalOf<GlassBackdrop?> { null }
@@ -94,6 +106,23 @@ internal fun WindowGlassHost(enabled: Boolean, modifier: Modifier, content: @Com
   val density = LocalDensity.current
   val keyboardMoving by remember(ime, target, density) {
     derivedStateOf { ime.getBottom(density) != target.getBottom(density) }
+  }
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  DisposableEffect(source, lifecycle) {
+    if (source == null) return@DisposableEffect onDispose {}
+    var backgrounded = false
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_STOP -> backgrounded = true
+        Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> if (backgrounded) {
+          backgrounded = false
+          source.notifyResume()
+        }
+        else -> Unit
+      }
+    }
+    lifecycle.addObserver(observer)
+    onDispose { lifecycle.removeObserver(observer) }
   }
   CompositionLocalProvider(LocalGlass provides environment, LocalWindowBackdrop provides source,
     LocalGlassBackdrop provides source, LocalBackdropFrozen provides (keyboardMoving || LocalBackdropFrozen.current)) {
@@ -165,6 +194,7 @@ internal fun Backdrop(
         } else {
           val rendered = glassOperation(GlassTier.Tier2Blurred) {
             if (!reuse) {
+              val wasReady = source.owner === owner && layer.size == size.toIntSize()
               source.recording = true
               try {
                 layer.record {
@@ -176,6 +206,7 @@ internal fun Backdrop(
               }
               source.owner = owner
               source.backdropVersion++
+              if (!wasReady) Snapshot.withoutReadObservation { source.readyGeneration++ }
             }
             drawLayer(layer)
           }
@@ -279,18 +310,23 @@ internal fun GlassBlurBand(style: GlassStyle, content: @Composable (Modifier) ->
           rawNode?.setRenderEffect(style.filteredBackdrop(density * style.sampleScale, colors.isDark, tier.refractive))
         }
         var version = -1L
+        var lastReady = -1
         var lastDelta = Offset.Unspecified
         onDrawWithContent {
+          val ready = source.readyGeneration
           val backdrop = source.layer
           if (drawContext.canvas.nativeCanvas.isHardwareAccelerated && !source.recording &&
             backdrop != null && !backdrop.isReleased && backdrop.size != IntSize.Zero && !layer.isReleased && rawNode != null
           ) {
             val delta = source.origin - band.origin
-            if (lastDelta == Offset.Unspecified || !transitionFrozen && (version != source.backdropVersion || delta != lastDelta)) {
+            val stale = lastDelta == Offset.Unspecified || ready != lastReady || !rawNode.hasDisplayList() ||
+              !transitionFrozen && (version != source.backdropVersion || delta != lastDelta)
+            if (stale) {
               glassOperation(GlassTier.Tier2Blurred) {
                 with(band.sample) { captureBaked(rawNode, layer, band.drawScope, backdrop, delta, colors.screen) }
               }
               version = source.backdropVersion
+              lastReady = ready
               lastDelta = delta
             }
           }

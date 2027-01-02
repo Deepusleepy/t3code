@@ -19,13 +19,16 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class SnapshotKind { OpenPulls, Usage }
 
@@ -476,7 +479,11 @@ private constructor(
       while (!urgent && batch.size < COALESCE_MAX_BATCH) {
         val left = budget.coalesceMs - started.elapsedNow().inWholeMilliseconds
         if (left <= 0L) break
-        val received = withTimeoutOrNull(left) { inbox.receiveCatching() } ?: break
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val received = select<ChannelResult<Command>?> {
+          inbox.onReceiveCatching { it }
+          onTimeout(left) { null }
+        } ?: break
         val next = received.getOrNull() ?: break
         batch += next
         if (next.isUrgent) urgent = true

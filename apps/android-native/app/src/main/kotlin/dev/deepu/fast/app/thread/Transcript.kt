@@ -488,8 +488,11 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     return mode == FollowMode.Following
   }
 
+  internal val isProgrammaticScrolling: Boolean
+    get() = ownScrollDepth > 0 || smoothScrollJob?.isActive == true
+
   internal suspend fun followContentGrowth(targetIndex: Int, lastVisibleIndex: Int, distancePx: Int, viewportHeight: Int) {
-    if (mode != FollowMode.Following || locating || targetIndex < 0) return
+    if (mode != FollowMode.Following || locating || targetIndex < 0 || isProgrammaticScrolling) return
     ownScrollDepth++
     try {
       if (lastVisibleIndex < targetIndex || distancePx > viewportHeight) {
@@ -725,7 +728,7 @@ fun Transcript(
       if (handle.isExternalBackwardScroll(firstIdx, firstOff, dist)) {
         return@snapshotFlow FollowEvent.ExternalBackwardScroll
       }
-      if (handle.mode != FollowMode.Following || handle.locating) {
+      if (handle.mode != FollowMode.Following || handle.locating || handle.isProgrammaticScrolling) {
         return@snapshotFlow FollowEvent.Settled(firstIdx, firstOff)
       }
       if (dist <= 0) return@snapshotFlow FollowEvent.Settled(firstIdx, firstOff)

@@ -39,14 +39,26 @@ abstract class StripDataClassToStringTask : DefaultTask() {
     val outFile = output.get().asFile
     outFile.parentFile.mkdirs()
     val seen = HashSet<String>()
+    val services = LinkedHashMap<String, LinkedHashSet<String>>()
+    fun recordService(name: String, bytes: ByteArray) {
+      val lines = services.getOrPut(name) { LinkedHashSet() }
+      bytes.decodeToString().lineSequence().forEach { line ->
+        val trimmed = line.trim()
+        if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) lines.add(trimmed)
+      }
+    }
     JarOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { jarOut ->
       for (dir in allDirs.get()) {
         val root = dir.asFile
         if (!root.isDirectory) continue
         root.walkTopDown().filter { it.isFile }.forEach { file ->
           val name = file.relativeTo(root).invariantSeparatorsPath
-          if (!seen.add(name)) return@forEach
           val bytes = file.readBytes()
+          if (name.startsWith("META-INF/services/")) {
+            recordService(name, bytes)
+            return@forEach
+          }
+          if (!seen.add(name)) return@forEach
           writeEntry(jarOut, name, maybeStrip(name, bytes))
         }
       }
@@ -58,11 +70,20 @@ abstract class StripDataClassToStringTask : DefaultTask() {
           while (entries.hasMoreElements()) {
             val entry = entries.nextElement()
             val name = entry.name
-            if (entry.isDirectory || !seen.add(name)) continue
+            if (entry.isDirectory) continue
+            if (name.startsWith("META-INF/services/")) {
+              val bytes = jarFile.getInputStream(entry).use { it.readBytes() }
+              recordService(name, bytes)
+              continue
+            }
+            if (!seen.add(name)) continue
             val bytes = jarFile.getInputStream(entry).use { it.readBytes() }
             writeEntry(jarOut, name, maybeStrip(name, bytes))
           }
         }
+      }
+      for ((name, lines) in services) {
+        writeEntry(jarOut, name, (lines.joinToString("\n") + "\n").encodeToByteArray())
       }
     }
   }
@@ -78,7 +99,9 @@ abstract class StripDataClassToStringTask : DefaultTask() {
   private fun maybeStrip(entryName: String, bytes: ByteArray): ByteArray {
     if (!entryName.endsWith(".class")) return bytes
     if (!entryName.startsWith("dev/deepu/fast/")) return bytes
-    if (entryName.startsWith("dev/deepu/fast/core/engine/Rejection")) return bytes
+    if (entryName.startsWith("dev/deepu/fast/core/reduce/Rejection")) return bytes
+    if (entryName.startsWith("dev/deepu/fast/core/engine/StreamFault")) return bytes
+    if (entryName.startsWith("dev/deepu/fast/core/engine/BaseMismatch")) return bytes
     val reader = ClassReader(bytes)
     val writer = ClassWriter(reader, 0)
     val visitor = StripDataClassToStringVisitor(Opcodes.ASM9, writer)

@@ -151,7 +151,7 @@ class TerminalSession internal constructor(
     val text: String,
     val paste: Boolean,
     val done: CompletableDeferred<Unit> = CompletableDeferred(),
-    var cancelled: Boolean = false,
+    @Volatile var cancelled: Boolean = false,
   )
 
   private val grid = TerminalGrid(launch?.size?.cols ?: 80, launch?.size?.rows ?: 24)
@@ -388,43 +388,45 @@ class TerminalSession internal constructor(
     pendingLock.withLock { pendingWrites.addLast(entry) }
     try {
       writing.withLock {
-        if (entry.done.isCompleted) return@withLock
-        val batch = ArrayList<PendingWrite>(4)
-        pendingLock.withLock {
-          while (pendingWrites.isNotEmpty() && pendingWrites.first().cancelled) pendingWrites.removeFirst()
-          if (pendingWrites.isEmpty()) return@withLock
-          val first = pendingWrites.removeFirst()
-          batch.add(first)
-          if (!first.paste && first.text.length < TerminalCodec.MAX_WRITE) {
-            var total = first.text.length
-            while (pendingWrites.isNotEmpty()) {
-              val next = pendingWrites.first()
-              if (next.cancelled) {
+        while (!entry.done.isCompleted) {
+          val batch = ArrayList<PendingWrite>(4)
+          pendingLock.withLock {
+            while (pendingWrites.isNotEmpty() && pendingWrites.first().cancelled) pendingWrites.removeFirst()
+            if (pendingWrites.isEmpty()) return@withLock
+            val first = pendingWrites.removeFirst()
+            batch.add(first)
+            if (!first.paste && first.text.length < TerminalCodec.MAX_WRITE) {
+              var total = first.text.length
+              while (pendingWrites.isNotEmpty()) {
+                val next = pendingWrites.first()
+                if (next.cancelled) {
+                  pendingWrites.removeFirst()
+                  continue
+                }
+                if (next.paste || next.bound !== first.bound || total + next.text.length > TerminalCodec.MAX_WRITE) break
                 pendingWrites.removeFirst()
-                continue
+                batch.add(next)
+                total += next.text.length
               }
-              if (next.paste || next.bound !== first.bound || total + next.text.length > TerminalCodec.MAX_WRITE) break
-              pendingWrites.removeFirst()
-              batch.add(next)
-              total += next.text.length
             }
           }
-        }
-        if (batch.isEmpty()) return@withLock
-        val first = batch[0]
-        val combined = if (batch.size == 1) first.text else buildString {
-          for (i in 0 until batch.size) append(batch[i].text)
-        }
-        try {
-          sendInput(first.bound, combined, first.paste)
-          for (i in 0 until batch.size) batch[i].done.complete(Unit)
-        } catch (failure: Throwable) {
-          for (i in 0 until batch.size) batch[i].done.completeExceptionally(failure)
-          if (failure is CancellationException) throw failure
+          if (batch.isEmpty()) return@withLock
+          val first = batch[0]
+          val combined = if (batch.size == 1) first.text else buildString {
+            for (i in 0 until batch.size) append(batch[i].text)
+          }
+          try {
+            sendInput(first.bound, combined, first.paste)
+            for (i in 0 until batch.size) batch[i].done.complete(Unit)
+          } catch (failure: Throwable) {
+            for (i in 0 until batch.size) batch[i].done.completeExceptionally(failure)
+            if (failure is CancellationException) throw failure
+          }
         }
       }
-    } finally {
+    } catch (cancelled: CancellationException) {
       if (!entry.done.isCompleted) entry.cancelled = true
+      throw cancelled
     }
     entry.done.await()
   }

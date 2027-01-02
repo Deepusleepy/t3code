@@ -23,6 +23,7 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -37,6 +38,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -334,7 +337,11 @@ internal class ItemBodies(
           val received =
             if (pendingPublish) {
               val waitMs = (LIVE_PUBLISH_MS - lastPublish!!.elapsedNow().inWholeMilliseconds).coerceAtLeast(1L)
-              withTimeoutOrNull(waitMs) { events.receive() }
+              @OptIn(ExperimentalCoroutinesApi::class)
+              select<Event?> {
+                events.onReceive { it }
+                onTimeout(waitMs) { null }
+              }
             } else {
               events.receive()
             }

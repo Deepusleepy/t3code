@@ -148,8 +148,8 @@ jobs:
           ./gradlew :app:assembleRelease \
             -PfastClient=real \
             -PfastAppId=dev.deepu.fast.beta \
-            -PfastVersionCode=7 \
-            -PfastVersionName=0.1.0-beta.6 \
+            -PfastVersionCode=8 \
+            -PfastVersionName=0.1.0-beta.7 \
             -PfastUnsigned=true \
             --no-daemon
 

@@ -192,9 +192,9 @@ private class GlassShadowNode(
     squircle: Boolean,
   ) {
     val blurInt = blurPx.roundToInt().coerceAtLeast(1)
-    val pad = ceil(blurPx).toInt().coerceAtLeast(1)
     val sigma = blurPx * 0.57735f + 0.5f
     val support = ceil(3f * sigma).toInt()
+    val pad = support.coerceAtLeast(1)
     val rInt = rPx.roundToInt()
     val cornerX = ceil(rPx).toInt() + support
     val topCorner = ceil(rPx).toInt() + support

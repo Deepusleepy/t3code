@@ -367,7 +367,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       try {
         sql.queryOne("PRAGMA busy_timeout=5000") {}
         sql.script("PRAGMA cache_size=-512")
-        sql.script("PRAGMA synchronous=NORMAL")
+        sql.script("PRAGMA synchronous=FULL")
         sql.queryOne("PRAGMA wal_autocheckpoint=500") {}
         sql.queryOne("PRAGMA journal_size_limit=2097152") {}
         val version = sql.queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0

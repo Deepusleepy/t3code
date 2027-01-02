@@ -297,7 +297,9 @@ class PullRequestsStore internal constructor(
     model.value = state.value.copy(search = search)
     if (owner == null || view == null || view.ref.environment != owner.env) return
     scope.launch(observer, start = CoroutineStart.UNDISPATCHED) {
-      val host = hosts[owner.env] ?: client.hosts.mapNotNull { list -> list.find { it.owner.env == owner.env } }.first()
+      val host = hosts[owner.env] ?: withTimeoutOrNull(15_000) {
+        client.hosts.mapNotNull { list -> list.find { it.owner.env == owner.env } }.first()
+      } ?: return@launch
       if (closed || host.owner != owner || !host.canRead || state.value.selected != null) return@launch
       val selected = PullRequestView(view.ref, view.tab, canWrite = host.canWrite, draft = view.draft, body = view.body,
         draftStatus = view.draftStatus, inlineComments = view.inlineComments, draftTarget = view.draftTarget)

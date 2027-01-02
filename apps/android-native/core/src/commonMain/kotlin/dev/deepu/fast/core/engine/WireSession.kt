@@ -47,7 +47,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -102,7 +101,7 @@ private constructor(
   private var tooMuch = false
   private var configAskedAtMs = 0L
   @Volatile private var pingAskedAtMs = 0L
-  private val later = Channel<ServerInfo>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  private val later = Channel<ServerInfo>(Channel.UNLIMITED)
 
   override val ended: Deferred<SessionLoss>
     get() = loss

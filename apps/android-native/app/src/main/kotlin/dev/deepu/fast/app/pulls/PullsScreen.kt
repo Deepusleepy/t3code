@@ -117,7 +117,7 @@ internal val LocalPullsModel = staticCompositionLocalOf<PullsModel?> { null }
 @Composable
 internal fun rememberRootPulls(core: T3Core): PullsModel? {
   val owner = LocalView.current.findViewTreeViewModelStoreOwner() ?: return null
-  val directory = LocalContext.current.cacheDir.resolve("pull-drafts")
+  val directory = LocalContext.current.noBackupFilesDir.resolve("pull-drafts")
   val model = remember(owner) { ViewModelProvider(owner)[PullsModel::class.java] }
   return rememberSaveable(core, model, saver = Saver(
     save = { it.snapshot(directory) },
@@ -190,13 +190,16 @@ private fun PullRequestsStore.snapshot(directory: File): Bundle {
   return saved
 }
 
+private inline fun <reified E : Enum<E>> enumOrNull(name: String?): E? =
+  if (name == null) null else enumValues<E>().firstOrNull { it.name == name }
+
 private fun PullRequestsStore.restoreSaved(saved: Bundle) = with(saved) {
   val search = PullSearch(
-    getString("text").orEmpty(), PullStatus.valueOf(getString("status").orEmpty()),
+    getString("text").orEmpty(), enumOrNull<PullStatus>(getString("status")) ?: PullStatus.Open,
     getString("computer")?.let(::EnvironmentId), getString("repository"),
-    PullFilters(PullInvolvement.valueOf(getString("involvement").orEmpty()), getBoolean("drafts"),
-      getString("checks")?.let(ChecksState::valueOf), getString("label").orEmpty()),
-    PullsSort.valueOf(getString("sort").orEmpty()),
+    PullFilters(enumOrNull<PullInvolvement>(getString("involvement")) ?: PullInvolvement.All, getBoolean("drafts"),
+      enumOrNull<ChecksState>(getString("checks")), getString("label").orEmpty()),
+    enumOrNull<PullsSort>(getString("sort")) ?: PullsSort.Updated,
   )
   val env = getString("env")?.let(::EnvironmentId) ?: return@with restore(search, null, null)
   val ref = PullRequestRef(env, ProjectId(getString("project").orEmpty()),
@@ -213,7 +216,7 @@ private fun PullRequestsStore.restoreSaved(saved: Bundle) = with(saved) {
     val anchor = with(checkNotNull(getBundle("line$i"))) {
       InlineAnchor(checkNotNull(getBundle("target")).target(ref), getString("path").orEmpty(),
         getString("oldPath"), getInt("old").takeIf { it > 0 }, getInt("new").takeIf { it > 0 },
-        Side.valueOf(getString("side").orEmpty()))
+        enumOrNull<Side>(getString("side")) ?: Side.New)
     }
     InlineComment(anchor, body("body$i"))
   }
@@ -221,11 +224,12 @@ private fun PullRequestsStore.restoreSaved(saved: Bundle) = with(saved) {
   val draft = when {
     getString("draft") == PullWrite.Comment.method -> PullWrite.Comment
     containsKey("thread") && getString("thread") != null -> PullWrite.Reply(checkNotNull(getString("thread")))
-    else -> getString("verdict")?.let { PullWrite.Review(Verdict.valueOf(it), target?.headSha, comments) }
+    else -> enumOrNull<Verdict>(getString("verdict"))?.let { PullWrite.Review(it, target?.headSha, comments) }
   }
+  val restoredStatus = enumOrNull<DraftStatus>(getString("draftStatus")) ?: DraftStatus.Editing
   restore(search, Owner(env, getLong("gen")), PullRequestView(
-    ref, PullTab.valueOf(getString("tab").orEmpty()), draft = draft, body = text,
-    draftStatus = if (incomplete) DraftStatus.CheckDiscussion else DraftStatus.valueOf(getString("draftStatus").orEmpty()),
+    ref, enumOrNull<PullTab>(getString("tab")) ?: PullTab.Overview, draft = draft, body = text,
+    draftStatus = if (incomplete) DraftStatus.CheckDiscussion else restoredStatus,
     inlineComments = comments, draftTarget = target,
   ))
 }

@@ -6,15 +6,17 @@ import dev.deepu.fast.core.change
 import dev.deepu.fast.core.domain.QueuedEdit
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalAtomicApi::class)
 internal class QueuedEdits(
@@ -43,24 +45,27 @@ internal class QueuedEdits(
           if (first.stored != null) recoveries.add(first)
           var drain: Drain? = null
           if (flushes.tryReceive().isFailure) {
-            withTimeoutOrNull(maxWaitMs.coerceAtLeast(saveDelayMs)) {
-              while (true) {
-                val arrived = withTimeoutOrNull(saveDelayMs) {
-                  select<Pending?> {
-                    flushes.onReceive { null }
-                    changed.onReceive { it }
-                  }
+            val started = TimeSource.Monotonic.markNow()
+            val capMs = maxWaitMs.coerceAtLeast(saveDelayMs)
+            while (true) {
+              val remaining = capMs - started.elapsedNow().inWholeMilliseconds
+              if (remaining <= 0L) break
+              val waitMs = minOf(saveDelayMs, remaining)
+              @OptIn(ExperimentalCoroutinesApi::class)
+              val arrived = select<Pending?> {
+                flushes.onReceive { null }
+                changed.onReceive { it }
+                onTimeout(waitMs) { null }
+              }
+              when (arrived) {
+                null -> break
+                is Change -> {
+                  due.add(arrived.ref)
+                  if (arrived.stored != null) recoveries.add(arrived)
                 }
-                when (arrived) {
-                  null -> break
-                  is Change -> {
-                    due.add(arrived.ref)
-                    if (arrived.stored != null) recoveries.add(arrived)
-                  }
-                  is Drain -> {
-                    drain = arrived
-                    break
-                  }
+                is Drain -> {
+                  drain = arrived
+                  break
                 }
               }
             }

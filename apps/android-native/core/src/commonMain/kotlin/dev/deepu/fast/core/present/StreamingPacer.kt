@@ -64,8 +64,8 @@ class StreamingPacer {
     }
 
     if (wordsEnd > text.length) {
-      wordsEnd = text.length
       dropAfter(text.length)
+      wordsEnd = if (count > 0) wordEnds[(head + count - 1) % wordEnds.size] else revealed
     }
 
     if (text.length > prevLength) {
@@ -74,7 +74,6 @@ class StreamingPacer {
         emaGapSec = if (emaGapSec == 0.0) dt else EMA_PREV_WEIGHT * emaGapSec + EMA_NEW_WEIGHT * dt
       }
       lastArrivalSec = nowSec
-      tailHoldSinceSec = Double.NaN
     }
 
     stepQueue(nowSec)
@@ -98,8 +97,19 @@ class StreamingPacer {
     if (wordsEnd < text.length) {
       val beforeWordsEnd = wordsEnd
       enqueueWords(text, wordsEnd, text.length, nowSec, spread, holdTail = true)
-      if (wordsEnd < text.length) {
+      if (wordsEnd > beforeWordsEnd) {
+        tailHoldSinceSec = if (wordsEnd < text.length) nowSec else Double.NaN
+      } else if (wordsEnd < text.length) {
         if (tailHoldSinceSec.isNaN()) tailHoldSinceSec = nowSec
+        val overdue = nowSec - tailHoldSinceSec >= TAIL_HOLD_SEC
+        val tooLong = text.length - wordsEnd >= MAX_TAIL_HOLD_CHARS
+        if (overdue || tooLong) {
+          val releaseEnd = safeSurrogateEnd(text, text.length)
+          if (releaseEnd > wordsEnd) {
+            enqueueWords(text, wordsEnd, releaseEnd, nowSec, spread, holdTail = false)
+            tailHoldSinceSec = if (wordsEnd < text.length) nowSec else Double.NaN
+          }
+        }
       } else {
         tailHoldSinceSec = Double.NaN
       }
@@ -129,8 +139,11 @@ class StreamingPacer {
     }
 
     if (streaming && wordsEnd < source.length && !tailHoldSinceSec.isNaN() && nowSec - tailHoldSinceSec >= TAIL_HOLD_SEC) {
-      enqueueWords(source, wordsEnd, source.length, nowSec, 0.0, holdTail = false)
-      tailHoldSinceSec = Double.NaN
+      val releaseEnd = safeSurrogateEnd(source, source.length)
+      if (releaseEnd > wordsEnd) {
+        enqueueWords(source, wordsEnd, releaseEnd, nowSec, 0.0, holdTail = false)
+      }
+      tailHoldSinceSec = if (wordsEnd < source.length) nowSec else Double.NaN
     }
 
     stepQueue(nowSec)
@@ -351,10 +364,16 @@ class StreamingPacer {
     return true
   }
 
+  private fun safeSurrogateEnd(text: String, end: Int): Int {
+    val clamped = end.coerceIn(0, text.length)
+    return if (clamped > 0 && text[clamped - 1].isHighSurrogate()) clamped - 1 else clamped
+  }
+
   companion object {
     const val MAX_SPREAD_SEC = 1.0
     const val MAX_LAG_SEC = 1.0
     const val TAIL_HOLD_SEC = 0.5
+    const val MAX_TAIL_HOLD_CHARS = 24
     const val DRAIN_SEC = 0.2
     const val FIRST_SPREAD_SEC = 0.05
     const val REVEAL_INTERVAL_MS = 25L

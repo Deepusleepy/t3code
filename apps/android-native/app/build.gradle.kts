@@ -34,8 +34,8 @@ android {
     applicationId = providers.gradleProperty("fastAppId").orNull ?: if (betaBuild) "dev.deepu.fast.beta" else "dev.deepu.fast"
     minSdk = 30
     targetSdk = 36
-    versionCode = providers.gradleProperty("fastVersionCode").orNull?.toInt() ?: if (betaBuild) 3 else 1
-    versionName = providers.gradleProperty("fastVersionName").orNull ?: if (betaBuild) "0.1.0-beta.2" else "0.1.0"
+    versionCode = providers.gradleProperty("fastVersionCode").orNull?.toInt() ?: if (betaBuild) 8 else 1
+    versionName = providers.gradleProperty("fastVersionName").orNull ?: if (betaBuild) "0.1.0-beta.7" else "0.1.0"
     buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
     buildConfigField("boolean", "LAUNCH_AUTOMATION", (defaultClient == "fake" || launchAutomation).toString())
     buildConfigField("boolean", "BENCH_BUILD", benchBuild.toString())
@@ -50,7 +50,7 @@ android {
     getByName("release") {
       isMinifyEnabled = true
       isShrinkResources = true
-      proguardFiles("proguard-rules.pro")
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = if (unsignedRelease) null else signingConfigs.getByName("debug")
       vcsInfo {
         include = false

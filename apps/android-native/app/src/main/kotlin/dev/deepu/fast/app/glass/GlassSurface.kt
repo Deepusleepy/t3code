@@ -248,8 +248,11 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
     } else {
       Brush.verticalGradient(0f to Color.White, 0.49f to Color(0x207184A6), 1f to Color.White)
     }
+    val source = currentValueOf(LocalGlassBackdrop)?.takeIf { it.view === currentValueOf(LocalView) }
     var bakedReady = false
+    var lastReady = -1
     return onDrawBehind {
+      val ready = source?.readyGeneration ?: 0
       if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || output.width <= 0 || output.height <= 0) {
         drawOutline(outline, params.solid.copy(alpha = 1f))
         return@onDrawBehind
@@ -258,7 +261,8 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
       val drawn = glassOperation(tier) {
         val (full, raw) = lens ?: return@glassOperation false
         if (full.isReleased) return@glassOperation false
-        if (!bakedReady) {
+        val needsBake = !bakedReady || ready != lastReady || (raw != null && !raw.hasDisplayList())
+        if (needsBake) {
           if (raw != null) {
             raw.setPosition(0, 0, output.width, output.height)
             val rec = raw.beginRecording(output.width, output.height)
@@ -280,6 +284,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
             }
           }
           bakedReady = true
+          lastReady = ready
         }
         drawLayer(full)
         true
@@ -369,8 +374,10 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
       Brush.verticalGradient(0f to Color.White, 0.49f to Color(0x207184A6), 1f to Color.White)
     }
     var version = -1L
+    var lastReady = -1
     var lastDelta = Offset.Unspecified
     return onDrawBehind {
+      val ready = source.readyGeneration
       if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || source.recording ||
         backdrop.isReleased || backdrop.size == IntSize.Zero || output.width <= 0 || output.height <= 0
       ) {
@@ -383,7 +390,8 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
         val (blurred, rawSample) = sample
         if (full.isReleased || blurred.isReleased) return@glassOperation false
         val delta = (band?.origin ?: source.origin) - origin
-        if (lastDelta == Offset.Unspecified || !transitionFrozen && (version != source.backdropVersion || delta != lastDelta)) {
+        val evicted = (rawLens != null && !rawLens.hasDisplayList()) || (band == null && rawSample != null && !rawSample.hasDisplayList())
+        if (lastDelta == Offset.Unspecified || ready != lastReady || evicted || !transitionFrozen && (version != source.backdropVersion || delta != lastDelta)) {
           if (band == null && rawSample != null) {
             with(region) { captureBaked(rawSample, blurred, drawScope, backdrop, delta, background) }
           }
@@ -409,6 +417,7 @@ internal class GlassSurfaceNode(private var params: GlassSurfaceElement) :
             }
           }
           version = source.backdropVersion
+          lastReady = ready
           lastDelta = delta
         }
         drawLayer(full)

@@ -68,7 +68,7 @@ internal class NetworkMonitor(
           main.launch { app.retryConnectStartup() }
         }
       } else if (validatedBecameReady && app != null) {
-        main.launch { app.connect.retryStartup() }
+        main.launch { app.retryConnectStartup() }
       }
     }
 

@@ -261,6 +261,31 @@ class TerminalSessionTest {
   }
 
   @Test
+  fun overlappingPasteAndWriteAllDeliverWithoutDeadlock() = runTest {
+    val f = Fixture(this)
+    val terminal = f.host.attach(backgroundScope, key)
+    val socket = f.connect()
+    socket.chunk(snapshot("ready", 1))
+    runCurrent()
+    val first = async { terminal.write("a") }
+    runCurrent()
+    val pasted = async { terminal.paste("hello") }
+    val trailing = async { terminal.write("b") }
+    runCurrent()
+    assertEquals("a", socket.payload.field("data"))
+    socket.reply()
+    runCurrent()
+    assertTrue(socket.payload.field("data").contains("hello"))
+    socket.reply()
+    runCurrent()
+    assertEquals("b", socket.payload.field("data"))
+    socket.reply()
+    first.await()
+    pasted.await()
+    trailing.await()
+  }
+
+  @Test
   fun openResizeClearCloseAndStopUseHostContracts() = runTest {
     val f = Fixture(this)
     val socket = f.connect()

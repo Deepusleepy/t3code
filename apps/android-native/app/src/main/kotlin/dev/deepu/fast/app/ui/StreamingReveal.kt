@@ -60,6 +60,7 @@ private const val MAX_SHOWN_BLOCKS = 512
 @Stable
 internal class StreamingRevealTracker {
   private val shownBlocks = HashSet<String>()
+  private val revealedLengths = HashMap<String, Int>()
   private val initialBlockCounts = HashMap<String, Int>()
   private val initialTextLengths = HashMap<String, Int>()
   private val draining = mutableStateMapOf<String, Boolean>()
@@ -81,9 +82,20 @@ internal class StreamingRevealTracker {
   }
 
   fun initialLengthFor(rowKey: String, blockIndex: Int, currentLength: Int): Int {
-    if (blockIndex < 0) return initialTextLengths[rowKey]?.coerceAtMost(currentLength) ?: 0
-    val count = initialBlockCounts[rowKey] ?: return 0
-    return if (blockIndex < count) currentLength else 0
+    val key = blockKey(rowKey, blockIndex)
+    val saved = revealedLengths[key]
+    val seededLen = if (blockIndex < 0) {
+      initialTextLengths[rowKey] ?: 0
+    } else {
+      val count = initialBlockCounts[rowKey]
+      if (count != null && blockIndex < count) currentLength else 0
+    }
+    return maxOf(saved ?: 0, seededLen).coerceAtMost(currentLength)
+  }
+
+  fun recordRevealed(key: String, length: Int) {
+    if (revealedLengths.size >= MAX_SHOWN_BLOCKS && !revealedLengths.containsKey(key)) revealedLengths.clear()
+    revealedLengths[key] = length
   }
 
   fun isBlockShown(key: String): Boolean = key in shownBlocks
@@ -292,14 +304,19 @@ internal fun StreamingBlockView(
       is MdCode -> part.code
       else -> ""
     }
-  val initialLen = remember(blockKey) { tracker.initialLengthFor(rowKey, piece.block, fullText.length) }
+  val initialLen = remember(blockKey) {
+    tracker.markBlockShown(blockKey)
+    tracker.initialLengthFor(rowKey, piece.block, fullText.length)
+  }
   val pacer = remember(blockKey) { StreamingPacer().apply { reset(initialLen) } }
   val fade = remember(blockKey) { StreamingFadeState() }
   var revealed by remember(blockKey) { mutableIntStateOf(initialLen) }
   var stalled by remember(blockKey) { mutableStateOf(false) }
 
   DisposableEffect(blockKey) {
+    tracker.markBlockShown(blockKey)
     onDispose {
+      tracker.recordRevealed(blockKey, revealed)
       tracker.setDraining(blockKey, false)
       fade.clear()
     }
@@ -309,6 +326,7 @@ internal fun StreamingBlockView(
     if (!smooth) {
       pacer.update(fullText, streaming, smooth = false, nowSec = 0.0)
       revealed = fullText.length
+      tracker.recordRevealed(blockKey, revealed)
       fade.clear()
       tracker.setDraining(blockKey, false)
       return@LaunchedEffect
@@ -321,9 +339,9 @@ internal fun StreamingBlockView(
     if (nowRevealed != prevBeforeUpdate) {
       if (nowRevealed > prevBeforeUpdate && part !is MdCode) fade.noteRange(prevBeforeUpdate, nowRevealed, startNanos)
       revealed = nowRevealed
+      tracker.recordRevealed(blockKey, nowRevealed)
     }
-    val stillDraining = !streaming && pacer.isWaiting(startSec)
-    tracker.setDraining(blockKey, stillDraining)
+    tracker.setDraining(blockKey, pacer.isWaiting(startSec) || revealed < fullText.length || fade.active)
     var lastStepNanos = startNanos
     while (pacer.isWaiting(lastStepNanos / 1_000_000_000.0)) {
       val frameNanos = withFrameNanos { it }
@@ -335,29 +353,39 @@ internal fun StreamingBlockView(
         val next = pacer.currentRevealed
         if (next > prev && part !is MdCode) fade.noteRange(prev, next, frameNanos)
         revealed = next
+        tracker.recordRevealed(blockKey, next)
       }
     }
     val endLen = pacer.currentRevealed
-    if (endLen != revealed) revealed = endLen
-    tracker.setDraining(blockKey, false)
-    if (!streaming) tracker.markBlockShown(blockKey)
+    if (endLen != revealed) {
+      revealed = endLen
+      tracker.recordRevealed(blockKey, endLen)
+    }
+    tracker.setDraining(blockKey, !streaming && fade.active)
+    tracker.markBlockShown(blockKey)
   }
 
-  LaunchedEffect(fade, fade.active, smooth) {
-    if (!fade.active) return@LaunchedEffect
+  LaunchedEffect(fade, fade.active, smooth, streaming) {
+    if (!fade.active) {
+      if (!streaming && revealed >= fullText.length) tracker.setDraining(blockKey, false)
+      return@LaunchedEffect
+    }
     if (!smooth) {
       fade.clear()
+      if (!streaming && revealed >= fullText.length) tracker.setDraining(blockKey, false)
       return@LaunchedEffect
     }
     while (fade.active) {
       val now = withFrameNanos { it }
       if (!fade.tick(now)) break
     }
+    if (!streaming && revealed >= fullText.length) tracker.setDraining(blockKey, false)
   }
 
-  LaunchedEffect(blockKey, streaming, fullText.length, smooth) {
+  val caughtUp = revealed >= fullText.length
+  LaunchedEffect(blockKey, streaming, fullText.length, caughtUp, smooth) {
     stalled = false
-    if (!streaming) return@LaunchedEffect
+    if (!streaming || !caughtUp) return@LaunchedEffect
     delay(STALL_INDICATOR_MS)
     if (revealed >= fullText.length) stalled = true
   }
@@ -409,7 +437,9 @@ internal fun StreamingPlainText(
   var stalled by remember(blockKey) { mutableStateOf(false) }
 
   DisposableEffect(blockKey) {
+    tracker.markBlockShown(blockKey)
     onDispose {
+      tracker.recordRevealed(blockKey, revealed)
       tracker.setDraining(blockKey, false)
       fade.clear()
     }
@@ -419,6 +449,7 @@ internal fun StreamingPlainText(
     if (!smooth) {
       pacer.update(fullText, streaming, smooth = false, nowSec = 0.0)
       revealed = fullText.length
+      tracker.recordRevealed(blockKey, revealed)
       fade.clear()
       tracker.setDraining(blockKey, false)
       return@LaunchedEffect
@@ -431,8 +462,9 @@ internal fun StreamingPlainText(
     if (nowRevealed != prevBeforeUpdate) {
       if (nowRevealed > prevBeforeUpdate) fade.noteRange(prevBeforeUpdate, nowRevealed, startNanos)
       revealed = nowRevealed
+      tracker.recordRevealed(blockKey, nowRevealed)
     }
-    tracker.setDraining(blockKey, !streaming && pacer.isWaiting(startSec))
+    tracker.setDraining(blockKey, pacer.isWaiting(startSec) || revealed < fullText.length || fade.active)
     var lastStepNanos = startNanos
     while (pacer.isWaiting(lastStepNanos / 1_000_000_000.0)) {
       val frameNanos = withFrameNanos { it }
@@ -444,28 +476,39 @@ internal fun StreamingPlainText(
         val next = pacer.currentRevealed
         if (next > prev) fade.noteRange(prev, next, frameNanos)
         revealed = next
+        tracker.recordRevealed(blockKey, next)
       }
     }
     val endLen = pacer.currentRevealed
-    if (endLen != revealed) revealed = endLen
-    tracker.setDraining(blockKey, false)
+    if (endLen != revealed) {
+      revealed = endLen
+      tracker.recordRevealed(blockKey, endLen)
+    }
+    tracker.setDraining(blockKey, !streaming && fade.active)
+    tracker.markBlockShown(blockKey)
   }
 
-  LaunchedEffect(fade, fade.active, smooth) {
-    if (!fade.active) return@LaunchedEffect
+  LaunchedEffect(fade, fade.active, smooth, streaming) {
+    if (!fade.active) {
+      if (!streaming && revealed >= fullText.length) tracker.setDraining(blockKey, false)
+      return@LaunchedEffect
+    }
     if (!smooth) {
       fade.clear()
+      if (!streaming && revealed >= fullText.length) tracker.setDraining(blockKey, false)
       return@LaunchedEffect
     }
     while (fade.active) {
       val now = withFrameNanos { it }
       if (!fade.tick(now)) break
     }
+    if (!streaming && revealed >= fullText.length) tracker.setDraining(blockKey, false)
   }
 
-  LaunchedEffect(blockKey, streaming, fullText.length, smooth) {
+  val caughtUp = revealed >= fullText.length
+  LaunchedEffect(blockKey, streaming, fullText.length, caughtUp, smooth) {
     stalled = false
-    if (!streaming) return@LaunchedEffect
+    if (!streaming || !caughtUp) return@LaunchedEffect
     delay(STALL_INDICATOR_MS)
     if (revealed >= fullText.length) stalled = true
   }
