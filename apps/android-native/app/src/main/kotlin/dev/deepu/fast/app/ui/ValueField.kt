@@ -12,12 +12,12 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.maxLength
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.then
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.TextStyle
@@ -45,22 +45,25 @@ internal fun ValueField(
   val state = remember(secret) { TextFieldState(value) }
   val emitted = remember(secret) { EmittedValue(value) }
   val currentOnValueChange by rememberUpdatedState(onValueChange)
-  LaunchedEffect(state) {
-    snapshotFlow { state.text.toString() }.collect { current ->
-      if (current != emitted.text) {
-        emitted.text = current
-        currentOnValueChange(current)
+  if (value != emitted.text && value != state.text.toString()) {
+    SideEffect {
+      if (value != emitted.text && value != state.text.toString()) {
+        emitted.text = value
+        state.setTextAndPlaceCursorAtEnd(value)
       }
     }
   }
-  LaunchedEffect(state, value) {
-    if (value != emitted.text && value != state.text.toString()) {
-      emitted.text = value
-      state.setTextAndPlaceCursorAtEnd(value)
+  val transformation = remember(state, maxLength) {
+    val notify = InputTransformation {
+      if (changes.changeCount > 0) {
+        val current = asCharSequence().toString()
+        if (current != emitted.text) {
+          emitted.text = current
+          currentOnValueChange(current)
+        }
+      }
     }
-  }
-  val transformation = remember(maxLength) {
-    if (maxLength < Int.MAX_VALUE) InputTransformation.maxLength(maxLength) else null
+    if (maxLength < Int.MAX_VALUE) InputTransformation.maxLength(maxLength).then(notify) else notify
   }
   if (secret) {
     BasicSecureTextField(

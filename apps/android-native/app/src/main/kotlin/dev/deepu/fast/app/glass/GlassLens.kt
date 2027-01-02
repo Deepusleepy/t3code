@@ -129,6 +129,12 @@ private fun GlassStyle.createFilter(density: Float, dark: Boolean, refractive: B
   return RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(filteredColorMatrix(dark, refractive)), blur)
 }
 
+private class UniformScratch {
+  val f1 = FloatArray(1)
+  val f2 = FloatArray(2)
+  val f3 = FloatArray(3)
+}
+
 @RequiresApi(33)
 internal object GlassLens {
   private val shaders by lazy {
@@ -137,6 +143,25 @@ internal object GlassLens {
     }
   }
   private val effects = LruCache<LensKey, RenderEffect>(48)
+  private val scratch = ThreadLocal.withInitial(::UniformScratch)
+
+  private fun RuntimeShader.set1(name: String, a: Float, s: UniformScratch) {
+    s.f1[0] = a
+    setFloatUniform(name, s.f1)
+  }
+
+  private fun RuntimeShader.set2(name: String, a: Float, b: Float, s: UniformScratch) {
+    s.f2[0] = a
+    s.f2[1] = b
+    setFloatUniform(name, s.f2)
+  }
+
+  private fun RuntimeShader.set3(name: String, a: Float, b: Float, c: Float, s: UniformScratch) {
+    s.f3[0] = a
+    s.f3[1] = b
+    s.f3[2] = c
+    setFloatUniform(name, s.f3)
+  }
 
   fun prewarm() = shaders != null
 
@@ -180,44 +205,45 @@ internal object GlassLens {
     val ktR = if (dark) 37f * 0.15f / 255f else 0.15f
     val ktG = if (dark) 37f * 0.15f / 255f else 0.15f
     val ktB = if (dark) 39f * 0.15f / 255f else 0.15f
-    shader.setFloatUniform("resolution", size.width, size.height)
-    shader.setFloatUniform("extent", w, h)
-    shader.setFloatUniform("invDp2", invDp2)
-    shader.setFloatUniform("r", r)
-    shader.setFloatUniform("invR", 1f / r)
-    shader.setFloatUniform("invBand", 1f / band)
-    shader.setFloatUniform("interiorBias", displacement / 510f)
-    shader.setFloatUniform("bend", displacement * (if (style.panel) 126f else 127f) / 255f)
-    shader.setFloatUniform("c0", 0.478f * gain)
-    shader.setFloatUniform("c1", 0.61f * gain)
-    shader.setFloatUniform("b0", 0.016f * gain + ktR, 0.016f * gain + ktG, 0.016f * gain + ktB)
-    shader.setFloatUniform("b1", 0.55f * gain)
-    shader.setFloatUniform("cap", 0.85f + ktR, 0.85f + ktG, 0.85f + ktB)
-    shader.setFloatUniform("interiorScale", 0.6f * gain)
-    shader.setFloatUniform("interiorAdd", 0.126f * gain + ktR, 0.126f * gain + ktG, 0.126f * gain + ktB)
+    val u = scratch.get()!!
+    shader.set2("resolution", size.width, size.height, u)
+    shader.set2("extent", w, h, u)
+    shader.set1("invDp2", invDp2, u)
+    shader.set1("r", r, u)
+    shader.set1("invR", 1f / r, u)
+    shader.set1("invBand", 1f / band, u)
+    shader.set1("interiorBias", displacement / 510f, u)
+    shader.set1("bend", displacement * (if (style.panel) 126f else 127f) / 255f, u)
+    shader.set1("c0", 0.478f * gain, u)
+    shader.set1("c1", 0.61f * gain, u)
+    shader.set3("b0", 0.016f * gain + ktR, 0.016f * gain + ktG, 0.016f * gain + ktB, u)
+    shader.set1("b1", 0.55f * gain, u)
+    shader.set3("cap", 0.85f + ktR, 0.85f + ktG, 0.85f + ktB, u)
+    shader.set1("interiorScale", 0.6f * gain, u)
+    shader.set3("interiorAdd", 0.126f * gain + ktR, 0.126f * gain + ktG, 0.126f * gain + ktB, u)
     if (style.panel) {
       val innerCorner = maxOf(0f, (r - band) / r)
       val maxDist = 1.0 + 2.0 / r.toDouble()
-      shader.setFloatUniform("band", band)
-      shader.setFloatUniform("sheet", if (sheet) 1f else 0f)
-      shader.setFloatUniform("innerCorner2", innerCorner * innerCorner)
-      shader.setFloatUniform("maxS", maxDist.pow(2.639016).toFloat())
-      shader.setFloatUniform("depthScale", if (dark) 1f else 1.35f)
-      shader.setFloatUniform("rimScale", (if (dark) 1f else 0.58f) / 255f)
+      shader.set1("band", band, u)
+      shader.set1("sheet", if (sheet) 1f else 0f, u)
+      shader.set1("innerCorner2", innerCorner * innerCorner, u)
+      shader.set1("maxS", maxDist.pow(2.639016).toFloat(), u)
+      shader.set1("depthScale", if (dark) 1f else 1.35f, u)
+      shader.set1("rimScale", (if (dark) 1f else 0.58f) / 255f, u)
     } else {
       val elongation = ((w - h) / h).coerceIn(0f, 1f)
       val shoulder = elongation * maxOf(0f, 10f * r / h - 4f) * r / 48f
       val flatDepth = r - shoulder - maxOf(26f, band)
-      shader.setFloatUniform("light", if (dark) 0f else 1f)
-      shader.setFloatUniform("elongation", elongation)
-      shader.setFloatUniform("shoulder", shoulder)
-      shader.setFloatUniform("flatDepth", flatDepth)
-      shader.setFloatUniform("flatDepth2", if (flatDepth > 0f) flatDepth * flatDepth else -1f)
-      shader.setFloatUniform("halfSpan", span / 2f)
-      shader.setFloatUniform("compression", if (span > 0f) 1f - 2f / span else 0f)
-      shader.setFloatUniform("thumb", if (style == GlassStyle.Thumb) 1f else 0f)
-      shader.setFloatUniform("depthScale", if (dark) 1f else 1.3f)
-      shader.setFloatUniform("glintScale", if (dark) 0.84f else 0.68f)
+      shader.set1("light", if (dark) 0f else 1f, u)
+      shader.set1("elongation", elongation, u)
+      shader.set1("shoulder", shoulder, u)
+      shader.set1("flatDepth", flatDepth, u)
+      shader.set1("flatDepth2", if (flatDepth > 0f) flatDepth * flatDepth else -1f, u)
+      shader.set1("halfSpan", span / 2f, u)
+      shader.set1("compression", if (span > 0f) 1f - 2f / span else 0f, u)
+      shader.set1("thumb", if (style == GlassStyle.Thumb) 1f else 0f, u)
+      shader.set1("depthScale", if (dark) 1f else 1.3f, u)
+      shader.set1("glintScale", if (dark) 0.84f else 0.68f, u)
     }
   }
 }
