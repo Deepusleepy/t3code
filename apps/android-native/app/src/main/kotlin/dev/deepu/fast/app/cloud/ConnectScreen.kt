@@ -2,7 +2,6 @@ package dev.deepu.fast.app.cloud
 
 import dev.deepu.fast.app.ui.TerceBrand
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -107,6 +106,7 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
         }
       }
       when {
+        controller.cleanupFailed && account == null -> PillButton("Retry sign out", ButtonTone.Secondary, controller::signOut, Modifier.fillMaxWidth(), !controller.signingOut)
         !controller.restored -> if (!controller.busy) {
           PillButton(ConnectWords.retry, ButtonTone.Secondary, controller::restore, Modifier.fillMaxWidth(), enabled)
         }
@@ -217,7 +217,7 @@ internal fun MachineRow(machine: Machine, enabled: Boolean, nowMs: () -> Long, c
 
 @Composable
 private fun ConnectButton(action: String, label: String, enabled: Boolean, connect: () -> Unit) {
-  PillButton(action, ButtonTone.Secondary, connect, Modifier.width(if (action == "Check approval") 168.dp else 124.dp).semantics { contentDescription = "$action · $label" }, enabled)
+  PillButton(action, ButtonTone.Secondary, connect, Modifier.widthIn(min = 112.dp).semantics { contentDescription = "$action · $label" }, enabled)
 }
 
 @Composable

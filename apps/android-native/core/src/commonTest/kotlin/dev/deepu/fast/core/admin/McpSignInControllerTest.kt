@@ -65,6 +65,28 @@ class McpSignInControllerTest {
     assertFalse(controller.state.value.toString().contains("code="))
   }
 
+  @Test fun restoringAWaitingBrowserFlowKeepsTheOwnerAndDoesNotRestartIt() = runTest {
+    val first = controller(host { _, _ -> start })
+    first.start { true }
+    runCurrent()
+    val (owner, page) = assertNotNull(first.pending())
+    first.cancel()
+    var completed = false
+    val next = controller(host { method, _ ->
+      assertEquals("provider.mcpSignIn.complete", method)
+      completed = true
+      done
+    })
+    next.restore(owner, page)
+    assertTrue(next.state.value.waiting)
+    next.complete("http://localhost/cb?code=test")
+    runCurrent()
+    assertTrue(completed)
+    val changed = controller(host { _, _ -> fail() })
+    changed.restore(Owner(owner.env, owner.gen + 1), page)
+    assertFalse(changed.canWrite)
+  }
+
   @Test fun cancellationDiscardsLateRepliesAndStopsWork() = runTest {
     var cancelled = false
     val controller = controller(host { _, _ ->

@@ -4,6 +4,9 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.domain.QueuedEdit
+import dev.deepu.fast.core.domain.ModelOption
+import dev.deepu.fast.core.domain.OptionValue
+import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.AnswerValue
@@ -316,12 +319,13 @@ class RunControlTest {
       rig.world.queue(id, listOf("first", "second"), paused = false)
     }
     val message = open.queue.first()
-    val edit = QueuedEdit(message.run, "late edit")
+    val edit = QueuedEdit(message.run, "late edit", setOf("photo-a", "photo-b"))
+    val model = ModelPick("codex", "test-model", listOf(ModelOption("reasoning", OptionValue.Text("high"))))
     open.screen.handle.revise(edit)
     open.rig.host.onClientWrite = { frame ->
       if ("queued-run.edit" in frame) open.rig.world.elsewhere(open.id, "queued-run.cancel", "runId" to message.run.value)
     }
-    open.act(ThreadAction.EditQueued(message, edit))
+    open.act(ThreadAction.EditQueued(message, edit, model))
     open.rig.pass(2_000)
     assertNull(open.screen.handle.editing.value)
     assertTrue(open.model.operations.single { it.kind == ActionKind.EditQueued }.canDiscard)
@@ -330,6 +334,7 @@ class RunControlTest {
     open.rig.pass(1_000)
     open.reopen()
     val late = open.model.operations.single { it.kind == ActionKind.EditQueued }
+    assertEquals(model, (late.decision as DecisionSummary.EditQueued).model)
     assertFalse(open.screen.handle.recoverEdit(late))
     assertEquals(newer, open.screen.handle.editing.value)
     open.screen.handle.revise(null)
@@ -455,6 +460,11 @@ class RunControlTest {
       open.rig.pass()
       assertEquals("new draft", back.field)
       assertEquals(mapOf(id to "release"), back.handle.returnedAnswers.value)
+      if (!storageFailure) {
+        open.reopen()
+        assertEquals("release\n\nnew draft", open.screen.field)
+        continue
+      }
       back.handle.dismissAnswer(id)
       assertTrue(back.handle.returnedAnswers.value.isEmpty())
     }

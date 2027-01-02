@@ -131,7 +131,7 @@ internal object Operations {
       is ControlCommand.CancelQueued -> DecisionSummary.CancelQueued
       is ControlCommand.SendQueued -> DecisionSummary.SendQueued
       is ControlCommand.MoveQueued -> DecisionSummary.MoveQueued
-      is ControlCommand.EditQueued -> DecisionSummary.EditQueued(command.run, command.text)
+      is ControlCommand.EditQueued -> DecisionSummary.EditQueued(command.run, command.text, command.dropped, command.model)
       is ControlCommand.Respond -> {
         val label = (shown?.card as? ShownCard.Approval)?.let { RequestCards.hostLabel(it, command.decision) }
         DecisionSummary.Respond(RequestCards.kindOf(command.decision), label, command.feedback?.trim()?.ifEmpty { null })

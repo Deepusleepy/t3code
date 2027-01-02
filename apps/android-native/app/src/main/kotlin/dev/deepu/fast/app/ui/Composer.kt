@@ -353,7 +353,7 @@ internal fun ComposerRow(
     val right = trailing.measure(loose)
     val middle = (width - left.width - right.width).coerceAtLeast(0)
     val chips = controls.measure(loose.copy(maxWidth = if (expand) middle else (middle - 48.dp.roundToPx()).coerceAtLeast(0)))
-    if (!expand) compactWidth[0] = middle - chips.width
+    compactWidth[0] = middle - minOf(chips.width, (middle - 48.dp.roundToPx()).coerceAtLeast(0))
     val actions = maxOf(left.height, right.height, chips.height)
     val inset = if (expand) 14.dp.roundToPx() else 0
     val line = if (expand) (width - 2 * inset).coerceAtLeast(0) else middle - chips.width
@@ -440,7 +440,7 @@ private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (S
       Row(
         Modifier
           .fillMaxWidth()
-          .clickable(interactionSource = null, indication = null, role = Role.Button) { onPick(offer) }
+          .clickable(interactionSource = null, indication = FastPress, role = Role.Button) { onPick(offer) }
           .heightIn(min = theme.size.touch)
           .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 2),
         verticalAlignment = Alignment.CenterVertically,

@@ -2,6 +2,7 @@ package dev.deepu.fast.app.pulls
 
 import dev.deepu.fast.app.settings.DetailSheet
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -45,7 +46,7 @@ internal fun ReviewButton(store: PullRequestsStore, view: PullRequestView, verdi
 @Composable
 internal fun PullTextField(label: String, text: String, change: (String) -> Unit, enabled: Boolean = true) {
   ValueField(
-    text, change, Modifier.fillMaxWidth().border(1.dp, Fast.colors.iconMuted, Fast.radius.buttonShape)
+    text, change, Modifier.fillMaxWidth().background(Fast.colors.choice, Fast.radius.fieldShape).border(1.dp, Fast.colors.border, Fast.radius.fieldShape)
       .padding(12.dp).semantics { contentDescription = label },
     enabled = enabled, minLines = 3, maxLines = 7,
     textStyle = Fast.type.body.copy(color = Fast.colors.foreground), cursorBrush = SolidColor(Fast.colors.primaryText),
@@ -80,18 +81,8 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
     is PullWrite.Review -> "Submit review"
     else -> return
   }
-  var body by remember(store, view.draftTarget) { mutableStateOf(view.body) }
-  fun sync() {
-    val current = store.state.value.selected ?: return
-    if (current.draftTarget == view.draftTarget && current.body != body) store.edit(body)
-  }
-  DisposableEffect(store, view.draftTarget) {
-    onDispose { sync() }
-  }
-  val close = {
-    sync()
-    store.compose(null)
-  }
+  val body = view.body
+  val close = { store.compose(null) }
   DetailSheet("Review pull request", close) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -118,7 +109,7 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
       }
       val optional = draft is PullWrite.Review && (draft.verdict == Verdict.Approve || draft.comments.isNotEmpty())
       Txt(if (optional) "Message (optional)" else "Message", Fast.type.footnoteMedium, Fast.colors.foreground)
-      PullTextField("Message", body, { if (it.length <= 65536) body = it }, !view.writing)
+      PullTextField("Message", body, store::edit, !view.writing)
       val allowed = remember(draft, view.detail, view.activity, view.access) { draft.allowed(view) }
       val refreshing = PullRequestSection.Detail in view.loading || PullRequestSection.Activity in view.loading
       if (view.target != view.draftTarget && !refreshing) {
@@ -130,11 +121,10 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
       if (view.draftStatus == DraftStatus.AlreadyPosted) WriteBanner("Already posted. Your edits are still here.")
       view.writeError?.let { WriteBanner(it.writeMessage()) }
       if (!allowed || view.needsRefresh) {
-        SheetButton(if (refreshing) "Refreshing…" else "Refresh", { sync(); refresh() }, ButtonTone.Secondary,
+        SheetButton(if (refreshing) "Refreshing…" else "Refresh", refresh, ButtonTone.Secondary,
           enabled = !refreshing && !view.writing)
       }
       SheetButton(if (view.writing) "Sending…" else title, {
-        sync()
         store.write(view.ref, draft, body)
       },
         enabled = allowed && !view.needsRefresh && !view.writing && draft.validBody(body))

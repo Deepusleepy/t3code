@@ -39,6 +39,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.safeDrawing
+import dev.deepu.fast.app.home.checkouts
+import kotlinx.coroutines.flow.combine
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -92,11 +97,14 @@ import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.ReleaseWarmOnRouteChange
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.nav.ThreadAnchor
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.newthread.NewThreadScreen
 import dev.deepu.fast.app.newthread.SHARE_STUCK
 import dev.deepu.fast.app.newthread.ShareWindow
 import dev.deepu.fast.app.newthread.Shares
+import dev.deepu.fast.app.pulls.LocalPullsModel
+import dev.deepu.fast.app.pulls.rememberRootPulls
 import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.settings.HostScreen
@@ -235,8 +243,8 @@ private fun RootContent(
   if (restoringConnect == null) {
     var failed by remember(core) { mutableStateOf(false) }
     if (failed) {
-      Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-        EmptyState("Could not read saved connections", "Check local storage and try again.", Modifier.align(Alignment.Center)) {
+      Box(Modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        EmptyState("Could not read saved connections", "Check local storage and try again.", Modifier.align(Alignment.Center).verticalScroll(rememberScrollState())) {
           FastButton("Try again", ButtonTone.Primary, onClick = { failed = false })
         }
       }
@@ -293,16 +301,14 @@ private fun RootContent(
   var awaited by rememberSaveable(saver = AwaitedThread.Saver) { mutableStateOf(null) }
   var latestDestination by rememberSaveable { mutableLongStateOf(initialHandled) }
   var unavailable by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingChat by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingReview by rememberSaveable { mutableStateOf(false) }
   var draftAfterPair by rememberSaveable { mutableStateOf<String?>(null) }
   val intakeContext = LocalContext.current
   val holder = rememberSaveableStateHolder()
   val replaceAll: (make: (String) -> Route) -> Unit = { make ->
     stack.replaceAll(make)
     pairings.leave()
-  }
-  val openThread: (ThreadRef) -> Unit = { ref ->
-    warm.press(ref)
-    stack.push { id -> Route.Thread(id, ref) }
   }
   val pop: () -> Unit = {
     val leaving = stack.top
@@ -312,6 +318,17 @@ private fun RootContent(
       if (stack.routes.none { it is Route.Pair }) pairings.leave()
     }
   }
+  fun showThread(ref: ThreadRef, anchor: ThreadAnchor? = null) {
+    val existing = stack.routes.lastOrNull { it is Route.Thread && it.ref == ref } as? Route.Thread
+    if (existing != null) {
+      while (stack.top != existing) pop()
+      if (anchor != null) stack.change(existing.copy(anchor = anchor))
+    } else {
+      warm.press(ref)
+      stack.push { Route.Thread(it, ref, anchor) }
+    }
+  }
+  val openThread: (ThreadRef) -> Unit = { showThread(it) }
   fun openPairing(address: String, waiting: ThreadRef? = null) {
     pairings.begin(address)
     stack.push { id -> Route.Pair(id, waiting) }
@@ -323,7 +340,7 @@ private fun RootContent(
       pop()
     }
     if (chat != null) {
-      if (chat.prompt.isNotEmpty()) core.prepareDraft(draft, chat)
+      core.prepareDraft(draft, chat)
       destination.consume()
     }
     stack.push { id -> Route.NewThread(id, draft) }
@@ -339,8 +356,7 @@ private fun RootContent(
       return
     }
     if (stack.routes.first() !is Route.Home) replaceAll { id -> Route.Home(id) }
-    warm.press(thread)
-    stack.push { id -> Route.Thread(id, thread, anchor) }
+    showThread(thread, anchor)
   }
   fun paired(environment: EnvironmentId) {
     if (!pairings.isBlank) {
@@ -359,7 +375,7 @@ private fun RootContent(
     replaceAll { id -> Route.Home(id) }
     draftAfterPair?.let { draft ->
       draftAfterPair = null
-      write(draft, chat = destination.target as? DeepLink.NewChat)
+      if (destination.target is DeepLink.NewChat) pendingChat = draft else write(draft)
     }
   }
   ReleaseWarmOnRouteChange(warm, stack.top.id)
@@ -439,6 +455,8 @@ private fun RootContent(
       unavailable = null
       if (pairingUrl == null) {
         latestDestination = request.seq
+        pendingChat = null
+        pendingReview = false
         draftAfterPair = null
         destination.receive(request)
         pendingSend = null
@@ -447,22 +465,14 @@ private fun RootContent(
       if (request.share != null) return@collect
       if (request.newChat) {
         val draft = UUID.randomUUID().toString()
-        if (core.environments.value.isNotEmpty() || restoringConnect == true) write(draft, target as? DeepLink.NewChat)
-        else {
+        if (core.environments.value.isNotEmpty() || restoringConnect == true) {
+          if (target is DeepLink.NewChat) pendingChat = draft else write(draft)
+        } else {
           draftAfterPair = draft
           if (stack.top !is Route.Pair) openPairing("")
         }
       } else if (target is DeepLink.PullRequest || target is DeepLink.Issue) {
-        val environment = if (target is DeepLink.PullRequest) target.environment else (target as DeepLink.Issue).environment
-        val host = core.environments.value.find { it.id == environment }
-        if (host?.link == LinkStatus.Online) {
-          if (stack.routes.first() !is Route.Home) replaceAll { Route.Home(it) }
-          showTab(if (target is DeepLink.PullRequest) RootTab.Pulls else RootTab.Issues)
-        } else {
-          destination.consume()
-          unavailable = if (host == null || host.link == LinkStatus.NeedsPairing)
-            "Pair this computer, then open the link again." else "Reconnect to this computer, then open the link again."
-        }
+        pendingReview = true
       } else if (target is DeepLink.WorkflowRun || target == DeepLink.Workflows) {
         if (target == DeepLink.Workflows) destination.consume()
         admin(AdminPage.Workflows)
@@ -479,6 +489,43 @@ private fun RootContent(
         val thread = link.destination(core.environments.value)
         awaited = if (thread == null) link else null
         if (thread != null) openLink(thread, link.autoSend)
+      }
+    }
+  }
+  val pendingLink = destination.target
+  val chatDraft = pendingChat
+  if (chatDraft != null && pendingLink is DeepLink.NewChat) {
+    LaunchedEffect(chatDraft, pendingLink) {
+      val ready = withTimeoutOrNull(PAIRING_WAIT_MS) { core.awaitDraftDestination(pendingLink) }
+      if (destination.target != pendingLink || pendingChat != chatDraft) return@LaunchedEffect
+      pendingChat = null
+      write(chatDraft, pendingLink)
+      if (ready == null) Toast.makeText(intakeContext, "Check the computer, project and model before sending.", Toast.LENGTH_LONG).show()
+    }
+  }
+  if (pendingReview && (pendingLink is DeepLink.PullRequest || pendingLink is DeepLink.Issue)) {
+    LaunchedEffect(pendingLink, latestDestination) {
+      val environment = if (pendingLink is DeepLink.PullRequest) pendingLink.environment else (pendingLink as DeepLink.Issue).environment
+      val wait = core.environments.value.any { it.id == environment } || restoringConnect == true || try {
+        withContext(Dispatchers.IO) { core.connectSelections().isNotEmpty() }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        false
+      }
+      if (wait) withTimeoutOrNull(PAIRING_WAIT_MS) {
+        core.environments.first { hosts -> hosts.any { it.id == environment && (it.link == LinkStatus.Online || it.link == LinkStatus.NeedsPairing) } }
+      }
+      if (!pendingReview || destination.target != pendingLink) return@LaunchedEffect
+      pendingReview = false
+      val host = core.environments.value.find { it.id == environment }
+      if (host?.link == LinkStatus.Online) {
+        if (stack.routes.first() !is Route.Home) replaceAll { Route.Home(it) }
+        showTab(if (pendingLink is DeepLink.PullRequest) RootTab.Pulls else RootTab.Issues)
+      } else {
+        destination.consume()
+        unavailable = if (host == null || host.link == LinkStatus.NeedsPairing)
+          "Pair this computer, then open the link again." else "Reconnect to this computer, then open the link again."
       }
     }
   }
@@ -601,7 +648,7 @@ private fun RootContent(
       onLicenses = { stack.push { id -> Route.Licenses(id) } },
     )
   }
-  CompositionLocalProvider(LocalDestination provides destination) {
+  CompositionLocalProvider(LocalDestination provides destination.takeUnless { pendingReview }, LocalPullsModel provides rememberRootPulls(core)) {
     Box(shortcuts.fillMaxSize().onFocusChanged { hasFocus = it.hasFocus }.focusRequester(focus).focusable()) {
       unavailable?.let { message ->
         SheetScaffold("Link unavailable", { unavailable = null }) {
@@ -641,10 +688,7 @@ private fun RootContent(
                   },
                   selectedThread = stack.routes.lastOrNull { it is Route.Thread }?.within ?: home.selected,
                   onTab = ::showTab,
-                  onSearchHit = { ref, anchor ->
-                    warm.press(ref)
-                    stack.push { id -> Route.Thread(id, ref, anchor) }
-                  },
+                  onSearchHit = ::showThread,
                   onOpenUnsupported = openUnsupported,
                   onPair = { openPairing("") },
                   onPairAgain = { openPairing(it) },
@@ -673,6 +717,7 @@ private fun RootContent(
                   onBack = pop,
                   onLeave = { leaveThread(route.ref) },
                   onPush = stack::push,
+                  onCitation = ::showThread,
                   onOpenThread = openThread,
                   onSideChat = ::openLink,
                   onClear = { command(Command.NewChat) },
@@ -744,6 +789,33 @@ private fun RootContent(
   }
 }
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private suspend fun T3Core.awaitDraftDestination(chat: DeepLink.NewChat) {
+  val needsCatalog = chat.provider != null || chat.model != null
+  val repo = chat.repo?.removePrefix("https://")?.trimEnd('/')?.removeSuffix(".git")
+  environments.flatMapLatest { hosts ->
+    if (hosts.isEmpty()) return@flatMapLatest flowOf(false)
+    combine(hosts.map { host ->
+      val shell = shell(host.id) ?: return@map flowOf(false)
+      combine(shell, facts) { view, catalog ->
+        val facts = catalog[host.id]
+        val matches = when {
+          chat.project != null -> view.state?.projects?.get(chat.project.value) != null
+          repo != null -> view.state?.checkouts(host.id, facts?.scratchRoot)?.any {
+            !it.archived && (it.canonicalKey.equals(repo, true) || it.repositoryName.equals(repo, true) ||
+              it.canonicalKey?.endsWith("/$repo", true) == true)
+          } == true
+          else -> true
+        }
+        matches && (!needsCatalog || facts?.providers?.any {
+          it.usable && (chat.provider == null || chat.provider.equals(it.driver, true) || chat.provider.equals(it.instanceId, true)) &&
+            (chat.model == null || it.modelFor(chat.model) != null)
+        } == true)
+      }
+    }) { matches -> matches.any { it } }
+  }.first { it }
+}
+
 private const val NO_LAUNCH_HANDLED = 0L
 
 private const val PAIRING_WAIT_MS = 10_000L
@@ -797,8 +869,8 @@ private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: 
       StartupFailure.StorageUnopenable -> "Could not open local data" to "The data saved on this device could not be read. Nothing has been removed."
       StartupFailure.ResetIncomplete -> "Reset did not finish" to "Some local data could not be removed. Reset again to finish."
     }
-  Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    EmptyState(title, detail, Modifier.align(Alignment.Center)) {
+  Box(Modifier.fillMaxSize().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    EmptyState(title, detail, Modifier.align(Alignment.Center).verticalScroll(rememberScrollState())) {
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 3)) {
         if (reason == StartupFailure.StorageUnopenable) FastButton("Try again", ButtonTone.Primary, onClick = onRetry)
         Txt(

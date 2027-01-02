@@ -97,7 +97,7 @@ fun ActiveFilters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeO
   val id = search.computer
   val project = search.projectKey
   if (id == null && project == null) return
-  Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+  Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     hosts.firstOrNull { it.id == id }?.let { Pill(it.label) { search.computer = null } }
     if (project != null) Pill(home.selectedScope?.displayName(home.mode) ?: "Loading project") { search.projectKey = null }
   }
@@ -269,7 +269,7 @@ fun SearchResults(
           }
         }
         items(search.recent) { term ->
-          Txt(term, theme.type.body, theme.colors.foreground, Modifier.fillMaxWidth().tap { search.query = term }.padding(vertical = theme.space.rowPadV))
+          Txt(term, theme.type.body, theme.colors.foreground, Modifier.fillMaxWidth().tap { search.query = term }.heightIn(min = theme.size.touch).padding(vertical = theme.space.rowPadV))
         }
       }
     } else {

@@ -249,6 +249,19 @@ class ConnectScreenTest {
     await("Connected")
   }
 
+  @Test fun sessionLossReturnsToSignInAndKeepsDirectRoutes() {
+    show(signedIn = true)
+    await("Online")
+    compose.runOnIdle { engine.invalidateAccess() }
+    await("Sign in")
+    settle()
+    assertEquals(null, controller.signedInAs)
+    assertEquals(null, controller.machines)
+    assertEquals(listOf(direct), cleanup?.routes?.get(direct.id))
+    tap("Sign in")
+    compose.onNodeWithContentDescription("Email address").assertIsDisplayed()
+  }
+
   @Test fun resetDrainsDiscoveryAndClearsAccountAndDisplay() {
     show(signedIn = true)
     await("Online")

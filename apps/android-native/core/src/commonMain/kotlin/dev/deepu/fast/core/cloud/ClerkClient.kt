@@ -86,7 +86,7 @@ internal class ClerkClient(
 
   private suspend fun currentAttempt(): ClerkReply {
     if (pending?.live(nowMs()) == false) forget()
-    return checkNotNull(attempt)
+    return attempt ?: throw CloudFailure(400, "sign_in_expired")
   }
 
   private suspend fun clear() = withContext(NonCancellable) {

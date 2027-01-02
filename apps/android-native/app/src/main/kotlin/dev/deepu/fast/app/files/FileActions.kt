@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
@@ -115,17 +116,25 @@ internal fun rememberFileActions(name: String, source: FileContent?, mime: Strin
       }
     }
   }
-  var saving by remember { mutableStateOf<FileContent?>(null) }
+  var saving by rememberSaveable { mutableStateOf<String?>(null) }
   val save = rememberLauncherForActivityResult(remember(mime) { ActivityResultContracts.CreateDocument(mime) }) { uri ->
-    val snapshot = saving
+    val snapshot = saving?.let(::File) ?: return@rememberLauncherForActivityResult
     saving = null
-    if (uri != null) runAction {
+    runAction {
       withContext(Dispatchers.IO) {
-        require(uri.scheme == "content")
-        check(checkNotNull(snapshot).complete)
-        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { snapshot.writeTo(it) }
+        try {
+          if (uri != null) {
+            require(uri.scheme == "content")
+            snapshot.inputStream().use { input ->
+              checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
+            }
+          }
+        } finally {
+          snapshot.delete()
+          snapshot.parentFile?.delete()
+        }
       }
-      tell(context, "File saved.")
+      if (uri != null) tell(context, "File saved.")
     }
   }
   fun launch(share: Boolean) = runAction {
@@ -134,8 +143,25 @@ internal fun rememberFileActions(name: String, source: FileContent?, mime: Strin
   return FileActions({ launch(false) }, { launch(true) }, {
     runAction {
       if (source?.complete != true) return@runAction
-      saving = source
-      save.launch(safeName(name))
+      if (saving != null) return@runAction
+      val snapshot = withContext(Dispatchers.IO) {
+        val file = sharedDirectory(context, "saves").resolve(safeName(name))
+        try {
+          file.outputStream().use { source.writeTo(it) }
+          file
+        } catch (failure: Exception) {
+          file.delete()
+          throw failure
+        }
+      }
+      saving = snapshot.path
+      try {
+        save.launch(snapshot.name)
+      } catch (failure: Exception) {
+        saving = null
+        withContext(Dispatchers.IO) { snapshot.delete() }
+        throw failure
+      }
     }
   })
 }

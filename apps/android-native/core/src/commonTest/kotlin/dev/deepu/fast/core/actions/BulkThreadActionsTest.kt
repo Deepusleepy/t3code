@@ -71,6 +71,24 @@ class BulkThreadActionsTest {
     assertEquals(refs + refs.first(), undone)
   }
 
+  @Test fun stoppingTheBatchPreservesUndoForActionsAlreadyDispatched() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val undone = mutableSetOf<ThreadRef>()
+    val actions = BulkThreadActions { ref, _ ->
+      gate.await()
+      BulkUndo { undone += ref }
+    }
+    val batch = async { actions.run(refs, ThreadCommand.Archive) }
+    runCurrent()
+    actions.stopPending()
+    gate.complete(Unit)
+    val result = batch.await()
+    assertEquals(refs.take(4).toSet(), result.succeeded)
+    assertEquals(refs.drop(4).toSet(), result.failed.keys)
+    actions.undo(result)
+    assertEquals(result.succeeded, undone)
+  }
+
   @Test fun partialUndoSkipsRejectedThreads() = runTest {
     val undone = mutableListOf<ThreadRef>()
     val actions = BulkThreadActions { ref, _ ->

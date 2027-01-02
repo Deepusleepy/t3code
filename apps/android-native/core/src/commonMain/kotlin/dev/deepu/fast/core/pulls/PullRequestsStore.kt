@@ -283,6 +283,22 @@ class PullRequestsStore internal constructor(
     }
   }
 
+  fun selectionOwner() = state.value.selected?.let { hosts[it.ref.environment]?.owner }
+
+  fun restore(search: PullSearch, owner: Owner?, view: PullRequestView?) {
+    if (opened || closed || state.value.selected != null) return
+    model.value = state.value.copy(search = search)
+    if (owner == null || view == null || view.ref.environment != owner.env) return
+    scope.launch(observer, start = CoroutineStart.UNDISPATCHED) {
+      val host = hosts[owner.env] ?: client.hosts.mapNotNull { list -> list.find { it.owner.env == owner.env } }.first()
+      if (closed || host.owner != owner || !host.canRead || state.value.selected != null) return@launch
+      val selected = PullRequestView(view.ref, view.tab, canWrite = host.canWrite, draft = view.draft, body = view.body,
+        draftStatus = view.draftStatus, inlineComments = view.inlineComments, draftTarget = view.draftTarget)
+      model.value = state.value.copy(selected = selected)
+      if (opened && host.online) loadDetail(selected.ref)
+    }
+  }
+
   fun open() {
     if (opened || closed) return
     opened = true

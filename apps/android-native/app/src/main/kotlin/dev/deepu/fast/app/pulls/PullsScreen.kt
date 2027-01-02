@@ -9,7 +9,16 @@ import dev.deepu.fast.app.views.SavedViewsBar
 import dev.deepu.fast.app.review.*
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.verticalScroll
+import android.os.Bundle
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.core.os.bundleOf
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.changes.Side
+import java.io.File
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.findViewTreeViewModelStoreOwner
@@ -102,7 +111,126 @@ private class ThreadLinkCache {
   }
 }
 
+internal val LocalPullsModel = staticCompositionLocalOf<PullsModel?> { null }
+
+@Composable
+internal fun rememberRootPulls(core: T3Core): PullsModel? {
+  val owner = LocalView.current.findViewTreeViewModelStoreOwner() ?: return null
+  val directory = LocalContext.current.cacheDir.resolve("pull-drafts")
+  val model = remember(owner) { ViewModelProvider(owner)[PullsModel::class.java] }
+  return rememberSaveable(core, model, saver = Saver(
+    save = { it.snapshot(directory) },
+    restore = { saved -> model.apply { restoreOnce(saved) } },
+  )) { model }
+}
+
+private fun PullTarget.saved() = bundleOf(
+  "account" to accountId, "viewer" to viewer, "sha" to headSha, "head" to headBranch,
+  "base" to baseBranch, "repo" to headRepository,
+)
+
+private fun Bundle.target(ref: PullRequestRef) = PullTarget(
+  ref, getString("account"), getString("viewer"), getString("sha").orEmpty(),
+  getString("head").orEmpty(), getString("base").orEmpty(), getString("repo"),
+)
+
+private fun PullRequestsStore.snapshot(directory: File): Bundle {
+  val state = state.value
+  val search = state.search
+  val filters = search.filters
+  val saved = bundleOf(
+    "text" to search.text, "status" to search.status.name, "computer" to search.computer?.value,
+    "repository" to search.repository, "sort" to search.sort.name, "involvement" to filters.involvement.name,
+    "drafts" to filters.drafts, "checks" to filters.checks?.name, "label" to filters.label,
+  )
+  val view = state.selected ?: return saved
+  val owner = selectionOwner() ?: return saved
+  val ref = view.ref
+  val key = ref.key
+  val draft = view.draft
+  val status = if (view.writing || view.writeError == PullRequestProblem.Unconfirmed) DraftStatus.CheckDiscussion else view.draftStatus
+  saved.putAll(bundleOf(
+    "env" to owner.env.value, "gen" to owner.gen, "project" to ref.projectId.value,
+    "host" to key.host, "repo" to key.repository, "number" to key.number, "tab" to view.tab.name,
+    "draft" to draft?.method, "thread" to (draft as? PullWrite.Reply)?.thread,
+    "verdict" to (draft as? PullWrite.Review)?.verdict?.name, "target" to view.draftTarget?.saved(),
+    "draftStatus" to status.name, "count" to view.inlineComments.size,
+  ))
+  var remaining = 64 * 1024
+  val folder by lazy {
+    directory.mkdirs()
+    val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+    directory.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+    directory
+  }
+  fun saveBody(key: String, text: String) {
+    if (text.length <= remaining) {
+      saved.putString(key, text)
+      remaining -= text.length
+    } else {
+      try {
+        val file = File.createTempFile("review", ".txt", folder)
+        file.writeText(text)
+        saved.putString("$key.file", file.path)
+      } catch (_: java.io.IOException) {
+        saved.putBoolean("incomplete", true)
+      }
+    }
+  }
+  saveBody("body", view.body)
+  view.inlineComments.forEachIndexed { index, comment ->
+    val anchor = comment.anchor
+    saved.putBundle("line$index", bundleOf(
+      "target" to anchor.target.saved(), "path" to anchor.path, "oldPath" to anchor.oldPath,
+      "old" to anchor.oldLine, "new" to anchor.newLine, "side" to anchor.side.name,
+    ))
+    saveBody("body$index", comment.body)
+  }
+  return saved
+}
+
+private fun PullRequestsStore.restoreSaved(saved: Bundle) = with(saved) {
+  val search = PullSearch(
+    getString("text").orEmpty(), PullStatus.valueOf(getString("status").orEmpty()),
+    getString("computer")?.let(::EnvironmentId), getString("repository"),
+    PullFilters(PullInvolvement.valueOf(getString("involvement").orEmpty()), getBoolean("drafts"),
+      getString("checks")?.let(ChecksState::valueOf), getString("label").orEmpty()),
+    PullsSort.valueOf(getString("sort").orEmpty()),
+  )
+  val env = getString("env")?.let(::EnvironmentId) ?: return@with restore(search, null, null)
+  val ref = PullRequestRef(env, ProjectId(getString("project").orEmpty()),
+    PullRequestKey(getString("host").orEmpty(), getString("repo").orEmpty(), getInt("number")))
+  val target = getBundle("target")?.target(ref)
+  var incomplete = getBoolean("incomplete")
+  fun body(key: String) = getString(key) ?: try {
+    getString("$key.file")?.let { File(it).readText() }.orEmpty()
+  } catch (_: java.io.IOException) {
+    incomplete = true
+    ""
+  }
+  val comments = List(getInt("count")) { i ->
+    val anchor = with(checkNotNull(getBundle("line$i"))) {
+      InlineAnchor(checkNotNull(getBundle("target")).target(ref), getString("path").orEmpty(),
+        getString("oldPath"), getInt("old").takeIf { it > 0 }, getInt("new").takeIf { it > 0 },
+        Side.valueOf(getString("side").orEmpty()))
+    }
+    InlineComment(anchor, body("body$i"))
+  }
+  val text = body("body")
+  val draft = when {
+    getString("draft") == PullWrite.Comment.method -> PullWrite.Comment
+    containsKey("thread") && getString("thread") != null -> PullWrite.Reply(checkNotNull(getString("thread")))
+    else -> getString("verdict")?.let { PullWrite.Review(Verdict.valueOf(it), target?.headSha, comments) }
+  }
+  restore(search, Owner(env, getLong("gen")), PullRequestView(
+    ref, PullTab.valueOf(getString("tab").orEmpty()), draft = draft, body = text,
+    draftStatus = if (incomplete) DraftStatus.CheckDiscussion else DraftStatus.valueOf(getString("draftStatus").orEmpty()),
+    inlineComments = comments, draftTarget = target,
+  ))
+}
+
 internal class PullsModel : ViewModel() {
+  private var restore: Bundle? = null
   private var core: T3Core? = null
   private var transport: PullRequestDiffTransport? = null
   private var current: PullRequestsStore? = null
@@ -112,9 +240,18 @@ internal class PullsModel : ViewModel() {
       current?.close()
       core = client
       transport = diff
-      current = client.pullRequests(viewModelScope, diff)
+      current = client.pullRequests(viewModelScope, diff).also { store ->
+        restore?.let { store.restoreSaved(it) }
+        restore = null
+      }
     }
     return checkNotNull(current)
+  }
+
+  fun snapshot(directory: File) = current?.snapshot(directory) ?: restore
+
+  fun restoreOnce(saved: Bundle) {
+    if (current == null) restore = saved
   }
 
   override fun onCleared() { current?.close() }
@@ -126,6 +263,8 @@ fun rememberPullsStore(
   diffTransport: PullRequestDiffTransport? = null,
   storeKey: String? = null,
 ): PullRequestsStore {
+  val root = LocalPullsModel.current
+  if (root != null && storeKey == null && diffTransport == null) return remember(root, core) { root.store(core, null) }
   val owner = LocalView.current.findViewTreeViewModelStoreOwner()
   if (owner == null) {
     val scope = rememberCoroutineScope()
@@ -176,7 +315,7 @@ internal fun PullsScreen(
     val filter = options.status
     val search = options.text
     val lookup = remember(search) { pullLookup(search) }
-    var filtering by remember { mutableStateOf(false) }
+    var filtering by rememberSaveable { mutableStateOf(false) }
     val list = hub.current.scroll
     val snapshots = remember(state.sources) { mutableStateMapOf<PullRequestKey, Observation>() }
     val view = state.selected
@@ -289,7 +428,7 @@ internal fun PullsScreen(
         }
       }) { top ->
       LazyColumn(
-        Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = 16.dp),
+        Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = LocalDockPadding.current + 16.dp),
       ) {
         if (failures.isNotEmpty()) item("sources", "sources") {
           val recoverable = failures.filter { it.retry }.map { it.env }.distinct()
@@ -299,7 +438,7 @@ internal fun PullsScreen(
             UnavailableSources(failures.size, busy, retry.takeIf { recoverable.isNotEmpty() }) { showingSources = true }
           } else if (!loading) {
             EmptyState("Pull requests unavailable", failures.first().reason, Modifier.fillMaxWidth()) {
-              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FastButton("Source details", ButtonTone.Secondary, { showingSources = true })
                 if (recoverable.isNotEmpty()) FastButton("Retry", ButtonTone.Primary, retry, Modifier.fillMaxWidth())
               }
@@ -403,7 +542,7 @@ internal fun PillRow(content: @Composable RowScope.() -> Unit) {
 internal fun Pill(text: String, active: Boolean, compact: Boolean = false, press: () -> Unit) {
   Pressable(press, Modifier.sizeIn(minWidth = Fast.size.touch, minHeight = Fast.size.touch).semantics { selected = active }) {
     Txt(text, if (compact) Fast.type.labelMedium else Fast.type.footnoteMedium, if (active) Fast.colors.primaryForeground else Fast.colors.foreground,
-      Modifier.background(if (active) Fast.colors.primary else Fast.colors.groupedCard, CircleShape).padding(horizontal = if (compact) 6.dp else 14.dp, vertical = 8.dp))
+      Modifier.background(if (active) Fast.colors.primary else Fast.colors.choice, CircleShape).padding(horizontal = if (compact) 6.dp else 14.dp, vertical = 8.dp))
   }
 }
 

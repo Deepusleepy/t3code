@@ -89,13 +89,13 @@ private fun GitContent(
   fun confirm(action: GitAction) {
     if (status?.guarded == true || action is GitAction.Commit && action.message == null) pending = action else submit(action, branch)
   }
-  Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().navigationBarsPadding().padding(horizontal = 16.dp).semantics { paneTitle = GitWords.title }) {
+  Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().navigationBarsPadding().semantics { paneTitle = GitWords.title }) {
     val summary = status?.let { listOfNotNull(it.changedFiles?.let { count -> "$count changed" },
       if (it.behind > 0) GitWords.behind(it.behind) else null).joinToString(" · ") }
     ToolHeader(branch ?: GitWords.title, summary, dismiss) {
       ToolButton(Glyphs.Refresh, GitWords.refresh, refresh, state.busy == null && !state.refreshing)
     }
-    Column {
+    Column(Modifier.padding(horizontal = 16.dp)) {
       val action = pending
       if (action != null && branch != null) {
         val commit = action as? GitAction.Commit
@@ -139,13 +139,13 @@ private fun GitContent(
     val unlinked = state.unlinked
     val blocker = state.worktreeBlocker
     if (blocker != null && blocker != state.error && (unlinked != null || creating && state.canSwitch && branch != null)) {
-      Notice(blocker, false)
+      Box(Modifier.padding(horizontal = 16.dp)) { Notice(blocker, false) }
     }
     if (unlinked != null) {
-      GroupedCard {
+      GroupedCard(Modifier.padding(horizontal = 16.dp)) {
         Txt("Worktree created. Thread link unconfirmed.", Fast.type.bodyMedium, colors.foreground, Modifier.padding(12.dp).announce())
         Txt(unlinked.path, Fast.type.footnote, colors.foreground, Modifier.padding(horizontal = 12.dp))
-        Row {
+        Row(Modifier.padding(8.dp)) {
           if (dismissLink != null) Action("Dismiss", state.busy == null, Modifier.weight(1f)) { dismissLink(unlinked) }
           Action("Retry link", switch && blocker == null, Modifier.weight(1f)) { submit(GitAction.RetryLink, branch) }
         }
@@ -153,7 +153,7 @@ private fun GitContent(
     }
     if (status == null) return@Column
     if (!status.isRepo) {
-      Notice(GitWords.noRepo, false)
+      Box(Modifier.padding(horizontal = 16.dp)) { Notice(GitWords.noRepo, false) }
       return@Column
     }
     val list = androidx.compose.foundation.lazy.rememberLazyListState(
@@ -161,7 +161,7 @@ private fun GitContent(
         if (files.isEmpty()) 1 else 2 + files.size
       } else 0,
     )
-    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)) {
       item("status", contentType = "status") {
         GroupedCard {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -175,7 +175,7 @@ private fun GitContent(
           }
           if (state.canWrite) {
             GroupedDivider()
-            Row {
+            Row(Modifier.padding(8.dp)) {
               Action(GitWords.pull, ready && branch != null && status.hasUpstream, Modifier.weight(1f)) { submit(GitAction.Pull, branch) }
               Action(GitWords.push, ready && branch != null, Modifier.weight(1f)) { confirm(GitAction.Push) }
             }
@@ -184,8 +184,8 @@ private fun GitContent(
       }
       if (state.canWrite && status.dirty && branch != null && files.isNotEmpty()) {
         item("selection", "selection") {
-          Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt("$selectedCount of ${files.size} for commit", Fast.type.footnoteMedium, colors.foreground, Modifier.weight(1f))
+          FlowRow(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.Center) {
+            Txt("$selectedCount of ${files.size} for commit", Fast.type.footnoteMedium, colors.foreground, Modifier.align(Alignment.CenterVertically))
             if (selectedCount < files.size) Action("Select all", ready) {
               editDraft(status) { it.copy(excluded = it.excluded - files.toSet()) }
             }
@@ -223,7 +223,7 @@ private fun GitContent(
             }
           }
           GroupedDivider()
-          Row {
+          Row(Modifier.padding(8.dp)) {
             Action(GitWords.commit, canCommit, Modifier.weight(1f)) { confirm(GitAction.Commit(message, paths = paths)) }
             Action(GitWords.commitPush, canCommit, Modifier.weight(1f)) { confirm(GitAction.Commit(message, push = true, paths = paths)) }
           }
@@ -312,13 +312,13 @@ private fun Action(label: String, enabled: Boolean, modifier: Modifier = Modifie
   val colors = Fast.colors
   Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 4.dp)
     .clip(CircleShape).background(colors.foreground.copy(alpha = .055f)).fastClickable(Press.Circle, enabled, click), contentAlignment = Alignment.Center) {
-    Txt(label, Fast.type.bodyMedium.copy(textAlign = TextAlign.Center), if (enabled) Fast.colors.primaryText else Fast.colors.foregroundMuted, Modifier.padding(8.dp))
+    Txt(label, Fast.type.bodyMedium.copy(textAlign = TextAlign.Center), if (enabled) Fast.colors.primaryText else Fast.colors.foregroundMuted, Modifier.padding(8.dp), maxLines = 1)
   }
 }
 
 @Composable
 private fun Badge(label: String, modifier: Modifier) {
-  Txt(label, Fast.type.labelMediumTnum, Fast.colors.foreground, modifier.background(Fast.colors.sheet, CircleShape).padding(horizontal = 12.dp, vertical = 5.dp))
+  Txt(label, Fast.type.labelMediumTnum, Fast.colors.foreground, modifier.background(Fast.colors.choice, CircleShape).padding(horizontal = 12.dp, vertical = 5.dp))
 }
 
 private fun Modifier.announce() = semantics { liveRegion = LiveRegionMode.Polite }

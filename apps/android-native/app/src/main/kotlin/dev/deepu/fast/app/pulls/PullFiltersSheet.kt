@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
@@ -19,7 +21,10 @@ import org.json.JSONObject
 
 @Composable
 internal fun PullFiltersSheet(search: PullSearch, close: () -> Unit, scopes: @Composable () -> Unit = {}, apply: (PullFilters) -> Unit) {
-  var filters by remember { mutableStateOf(search.filters) }
+  var filters by rememberSaveable(stateSaver = listSaver<PullFilters, String>(
+    save = { listOf(it.involvement.name, it.drafts.toString(), it.checks?.name.orEmpty(), it.label) },
+    restore = { PullFilters(PullInvolvement.valueOf(it[0]), it[1].toBoolean(), it[2].takeIf(String::isNotEmpty)?.let(ChecksState::valueOf), it[3]) },
+  )) { mutableStateOf(search.filters) }
   val uri = LocalUriHandler.current
   var failed by remember { mutableStateOf(false) }
   fun github(qualifier: String) {

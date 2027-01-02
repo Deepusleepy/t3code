@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.issues
 
 import dev.deepu.fast.app.settings.DetailSheet
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -83,7 +82,7 @@ private fun ColumnScope.FilterPicker(
     if (query.isBlank() || matching.any { it.equals(query, true) }) matching else listOf(query) + matching
   }
   IssueField(input, if (labels) "Find or enter a label" else "Find or enter a login",
-    Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)) {
+    Modifier.fillMaxWidth()) {
     input = it.take(if (labels) 200 else 320)
   }
   LazyColumn(Modifier.weight(1f, fill = false)) {

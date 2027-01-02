@@ -18,6 +18,8 @@ import dev.deepu.fast.app.files.mimeOfFile
 import dev.deepu.fast.app.files.safeName
 import dev.deepu.fast.app.files.tell
 import dev.deepu.fast.app.imageDir
+import dev.deepu.fast.app.theme.ChatOption
+import dev.deepu.fast.app.theme.DevicePreferences
 import dev.deepu.fast.core.attach.AttachmentLimits
 import dev.deepu.fast.core.attach.DocumentSource
 import dev.deepu.fast.core.attach.ImageRules
@@ -36,9 +38,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-internal suspend fun copyDocument(input: InputStream, target: File, limit: Long, declared: Long?): Long? {
-  val expected = declared?.takeIf { it > 0 }
-  if (expected != null && expected > limit) return null
+internal suspend fun copyDocument(input: InputStream, target: File, limit: Long): Long? {
   var kept = false
   try {
     var total = 0L
@@ -53,13 +53,17 @@ internal suspend fun copyDocument(input: InputStream, target: File, limit: Long,
         output.write(buffer, 0, n)
       }
     }
-    if (total == 0L || expected != null && total != expected) return null
+    if (total == 0L) return null
     kept = true
     return total
   } finally {
     if (!kept) target.delete()
   }
 }
+
+internal fun Application.attachmentPrep() = ImagePrep(contentResolver, imageDir(this), resize = {
+  ChatOption.Resize in DevicePreferences.get(this).appearance.personalization.state.value.chat
+})
 
 internal fun documentSource(context: Context, uri: Uri, limits: AttachmentLimits) = DocumentSource(limits) {
   try {
@@ -77,23 +81,20 @@ private suspend fun readDocument(context: Context, uri: Uri, limits: AttachmentL
     val limit = limits.fileBytes ?: return@withContext null
     if (uri.scheme != "content" || uri.authority.isNullOrBlank() || uri.authority == "${context.packageName}.shared") return@withContext null
     val resolver = context.contentResolver
-    val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-    val (name, declared) = resolver.query(uri, columns, null, null, null)?.use { cursor ->
-      if (!cursor.moveToFirst()) return@withContext null
-      val size = cursor.getColumnIndex(OpenableColumns.SIZE)
-      val raw = cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) ?: return@withContext null
-      safeName(raw) to if (size < 0 || cursor.isNull(size)) null else cursor.getLong(size).takeIf { it > 0 }
-    } ?: return@withContext null
+    val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+      val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+      if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+    }
+    val name = safeName(displayName?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty())
     val mime = resolver.getType(uri)?.substringBefore(";")?.trim()?.lowercase()?.takeUnless { it.isEmpty() || it == "application/octet-stream" } ?: mimeOfFile(name)
     val dir = imageDir(context.applicationContext as Application)
     if (mime.startsWith("image/")) {
-      if (declared != null && declared !in 1..AttachmentLimits.MAX_FILE_BYTES) return@withContext null
-      return@withContext (ImagePrep(resolver, dir).prepare(uri) as? ImagePrep.Result.Ready)?.image
+      return@withContext ((context.applicationContext as Application).attachmentPrep().prepare(uri) as? ImagePrep.Result.Ready)?.image
     }
-    if (!limits.acceptsFile(name, mime, declared ?: 1L)) return@withContext null
+    if (!limits.acceptsFile(name, mime, 1L)) return@withContext null
     dir.mkdirs()
     val target = File(dir, UUID.randomUUID().toString())
-    val size = resolver.openInputStream(uri)?.use { copyDocument(it, target, limit, declared) } ?: return@withContext null
+    val size = resolver.openInputStream(uri)?.use { copyDocument(it, target, limit) } ?: return@withContext null
     PreparedImage(target.path, target.path, name, mime, size, 0, 0)
   }
 
@@ -103,9 +104,11 @@ fun rememberDocumentPicker(
   limits: AttachmentLimits?,
   onResult: () -> Unit = {},
   onConsumed: () -> Unit = {},
+  destination: List<String> = emptyList(),
   onPicked: (List<ImageSource>) -> Deferred<Intake>,
 ): (() -> Unit)? {
   val context = LocalContext.current.applicationContext
+  var launchedFor by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
   var pending by rememberSaveable { mutableStateOf<ArrayList<Uri>?>(null) }
   val launcher = rememberLauncherForActivityResult(remember { ActivityResultContracts.OpenMultipleDocuments() }) { result ->
     if (result.isNotEmpty()) {
@@ -113,8 +116,14 @@ fun rememberDocumentPicker(
       onResult()
     }
   }
-  LaunchedEffect(pending, limits) {
+  LaunchedEffect(pending, limits, destination) {
     val result = pending ?: return@LaunchedEffect
+    if (launchedFor != destination) {
+      pending = null
+      onConsumed()
+      tell(context, "The destination changed. Pick the files again.")
+      return@LaunchedEffect
+    }
     if (limits == null) return@LaunchedEffect
     val available = room.coerceIn(0, ImageRules.MAX_PER_MESSAGE)
     if (limits.fileBytes == null || available == 0) tell(context, "Files cannot be added to this message.")
@@ -128,6 +137,7 @@ fun rememberDocumentPicker(
   if (room <= 0 || limits?.fileBytes == null || pending != null) return null
   return {
     try {
+      launchedFor = ArrayList(destination)
       launcher.launch(arrayOf("*/*"))
     } catch (_: RuntimeException) {
       tell(context, "Could not open the file picker.")

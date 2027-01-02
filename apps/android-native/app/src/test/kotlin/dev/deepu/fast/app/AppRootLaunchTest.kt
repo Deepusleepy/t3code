@@ -154,6 +154,26 @@ class AppRootLaunchTest {
   @Test
   @Config(qualifiers = "w360dp-h800dp")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun returningThroughALinkReusesTheThreadAndKeepsEdits() {
+    fun request(seq: Long, route: String) = LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse("t3code://$route")), seq)
+    val thread = "threads/${FakeWorld.ENVIRONMENT}/thread-2"
+    val launches = showPairedShell(request(1, "$thread?prompt=First"))
+    compose.waitUntil(WAIT_MS) { shows("First") }
+    launches.value = request(2, "terminal/${FakeWorld.ENVIRONMENT}/thread-2?terminalId=console")
+    compose.waitUntil(WAIT_MS) { shows("Terminal") }
+    launches.value = request(3, thread)
+    compose.waitUntil(WAIT_MS) { shows("First") && !shows("Terminal") }
+    compose.onNode(hasSetTextAction() and hasText("First")).performTextReplacement("Second draft")
+    back()
+    compose.waitUntil(WAIT_MS) { shows("Chats") }
+    launches.value = request(4, thread)
+    compose.waitUntil(WAIT_MS) { shows("Second draft") }
+    assertTrue(dispatched().isEmpty())
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun terminalLinksNeverSendShellCreationOptionsOnWritableHosts() {
     world.scopes += " terminal:read terminal:operate"
     host.onStream("subscribeTerminalMetadata") {}

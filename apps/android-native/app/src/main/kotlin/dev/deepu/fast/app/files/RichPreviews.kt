@@ -110,6 +110,7 @@ private fun PdfRenderer.renderPage(number: Int): PdfPage = openPage(number).use 
 @Composable
 private fun PdfPreview(file: File, number: Int, change: (Int) -> Unit) = key(file) {
   val renderer = remember { lazy { openPdf(file) } }
+  val renderDispatcher = remember { Dispatchers.IO.limitedParallelism(1) }
   val scope = rememberCoroutineScope()
   DisposableEffect(Unit) {
     onDispose {
@@ -124,7 +125,7 @@ private fun PdfPreview(file: File, number: Int, change: (Int) -> Unit) = key(fil
     val render = scope.launch {
       var pending: PdfPage? = null
       try {
-        withContext(Dispatchers.IO) { pending = renderer.value.renderPage(number) }
+        withContext(renderDispatcher) { pending = renderer.value.renderPage(number) }
         shown = pending
         pending = null
       } catch (cancelled: CancellationException) {
@@ -137,7 +138,6 @@ private fun PdfPreview(file: File, number: Int, change: (Int) -> Unit) = key(fil
     }
     onDispose {
       render.cancel()
-      shown?.bitmap?.recycle()
     }
   }
   when (val preview = shown) {

@@ -23,7 +23,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.*
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.runtime.T3Core
-import kotlinx.coroutines.Job
+import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
 
 private data class Confirmation(val command: ThreadCommand, val refs: Set<ThreadRef>)
@@ -54,7 +54,7 @@ fun ThreadSelectionBar(
   val scope = rememberCoroutineScope()
   var progress by remember(actions) { mutableStateOf<BulkProgress?>(null) }
   var result by remember(actions) { mutableStateOf<BulkResult?>(null) }
-  var running by remember(actions) { mutableStateOf<Job?>(null) }
+  BackHandler(enabled = progress != null) { actions.stopPending() }
   val active = remember(selected, visible) { selected.intersect(visible) }
   if (active != selected && progress == null && result == null) SideEffect { onSelectionChange(active) }
   var snooze by remember(actions, active.isEmpty(), visible) { mutableStateOf(false) }
@@ -66,12 +66,11 @@ fun ThreadSelectionBar(
   fun launchBatch(operation: suspend ((BulkProgress) -> Unit) -> BulkResult) {
     if (progress != null) return
     progress = BulkProgress(0, active.size)
-    running = scope.launch {
+    scope.launch {
       try {
         result = operation { progress = it }
       } finally {
         progress = null
-        running = null
       }
     }
   }
@@ -100,7 +99,7 @@ fun ThreadSelectionBar(
       Txt(message, Fast.type.footnoteBold, if (status == null && outcome?.failed?.isNotEmpty() == true) Fast.colors.statusAmber else Fast.colors.foreground,
         Modifier.weight(1f).padding(start = 6.dp).semantics { liveRegion = LiveRegionMode.Polite })
       if (status != null) {
-        BarButton("Cancel") { running?.cancel() }
+        BarButton("Cancel", click = actions::stopPending)
       } else {
         if (outcome == null && visible.isNotEmpty() && active != visible) {
           BarButton("Select all visible") { onSelectionChange(visible) }

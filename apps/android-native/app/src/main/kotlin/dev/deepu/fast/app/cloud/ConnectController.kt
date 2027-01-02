@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
@@ -98,6 +99,7 @@ internal class ConnectController(
   private var clearSelections: suspend () -> Unit = {}
   var resumedChallenge by mutableStateOf(false)
     private set
+  private var sessionEnd: DisposableHandle? = null
   private var expiry: Job? = null
   private var work: Job? = null
   private var statuses = emptyMap<EnvironmentId, Job>()
@@ -131,7 +133,12 @@ internal class ConnectController(
   }
 
   private fun report(failure: Exception) {
-    if (failure is CloudFailure && failure.status == 429) {
+    if (failure is CloudFailure && failure.code == "sign_in_expired") {
+      expiry?.cancel()
+      resumedChallenge = false
+      login = Login(login?.email.orEmpty())
+      message = "Sign-in expired. Request a new code."
+    } else if (failure is CloudFailure && failure.status == 429) {
       limited = true
       limit?.cancel()
       limit = scope.launch {
@@ -293,8 +300,14 @@ internal class ConnectController(
         expiry?.cancel()
         engine.pendingSignIn?.let { pending ->
           expiry = scope.launch {
-            delay(pending.timestamp + 600_000L - nowMs())
-            if (engine.pendingSignIn == pending && !pending.live(nowMs())) dismissLogin()
+            while (engine.pendingSignIn == pending) {
+              val now = nowMs()
+              if (!pending.live(now)) {
+                dismissLogin()
+                break
+              }
+              delay(600_000L - (now - pending.timestamp))
+            }
           }
         }
         if (choices.isEmpty()) message = ConnectWords.unsupported
@@ -307,6 +320,17 @@ internal class ConnectController(
     resumedChallenge = false
     login = null
     signedInAs = display.email(account) ?: email ?: account.userId
+    sessionEnd?.dispose()
+    sessionEnd = engine.onSessionEnd(account) {
+      scope.launch {
+        if (!signingOut && engine.account == null) {
+          signedInAs = null
+          machines = null
+          requests = null
+          signOut()
+        }
+      }
+    }
     restored = true
     load()
   }
@@ -471,6 +495,7 @@ internal class ConnectController(
       unavailable(id)
       return
     }
+    if (engine.account == null) return
     if (dial is CloudDial.Revoked) reconcile()
     if (dial is CloudDial.Connected && engine.isCurrent(dial) && dial.credential.expiresAtEpochMs > nowMs()) {
       if (resume == null) onRouteConnected(dial) else if (!resume(dial)) return
@@ -496,6 +521,7 @@ internal class ConnectController(
   }
 
   suspend fun close() {
+    sessionEnd?.dispose()
     scope.coroutineContext.job.cancelAndJoin()
     engine.invalidateAccess()
     display.clear()
@@ -509,6 +535,7 @@ internal class ConnectController(
   fun signOut() {
     if (signingOut) return
     finishStartup()
+    sessionEnd?.dispose()
     signingOut = true
     scope.launch {
       try {

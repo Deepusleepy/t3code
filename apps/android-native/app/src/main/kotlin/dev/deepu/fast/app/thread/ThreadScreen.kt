@@ -51,7 +51,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -214,6 +213,7 @@ fun ThreadScreen(
   onClear: (() -> Unit)? = null,
   promptSource: PromptSuggestionSource? = null,
   visible: Boolean = true,
+  onCitation: (ThreadRef, ThreadAnchor) -> Unit = { ref, anchor -> onPush { Route.Thread(it, ref, anchor) } },
   onSideChat: (ThreadRef, String) -> Unit = { ref, question -> core.addToDraft(ref, question); onOpenThread(ref) },
 ) {
   val open = remember(route.id, route.ref) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
@@ -300,7 +300,7 @@ fun ThreadScreen(
         fork = if (live == null) null else { point, preview -> fork = point to preview },
         playback = { row, text -> ReadAloudControl(row.messageId, text, speaker) },
         citations = { text ->
-          Citations(text) { citation -> onPush { Route.Thread(it, citation.thread, ThreadAnchor.Message(citation.messageId)) } }
+          Citations(text) { citation -> onCitation(citation.thread, ThreadAnchor.Message(citation.messageId)) }
         },
       )
     }
@@ -619,10 +619,11 @@ internal fun RowScope.FooterCell(label: String, enabled: Boolean = true, onClick
     else -> Fast.colors.foreground
   }
   Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(PanelShape(19.dp))
-    .fastClickable(FastPressFeedback.Split, enabled, onClick),
+    .fastClickable(FastPressFeedback.Row, enabled, onClick),
     Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-    Icon(icon, tint, 19.dp)
-    Txt(label, Fast.type.footnoteMedium.copy(fontSize = 14.sp), tint, maxLines = 1)
+    val config = LocalConfiguration.current
+    if (config.screenWidthDp >= 360 && config.fontScale <= 1.2f) Icon(icon, tint, 19.dp)
+    Txt(label, Fast.type.footnoteMedium.copy(fontSize = 14.sp), tint, maxLines = 2)
   }
 }
 
@@ -691,8 +692,8 @@ private fun ScrollToEndButton(handle: TranscriptHandle) {
         Modifier
           .padding(end = theme.space.gutter)
           .size(theme.size.touch)
-          .clip(CircleShape)
-          .glassSurface(GlassStyle.Control, 50.dp),
+          .glassSurface(GlassStyle.Control, 50.dp)
+          .clip(CircleShape),
     ) {
       Icon(Glyphs.ChevronDown, theme.colors.icon, theme.size.icon)
     }
@@ -753,6 +754,7 @@ private fun BottomPanels(
     StopNote(stop, forceStop, boxWidth.padding(top = theme.space.composerBandTop).padding(start = theme.space.unit * 3))
     val editing by remember(handle) { handle.editing.map { it?.withoutWords() }.distinctUntilChanged() }.collectAsStateWithLifecycle(handle.editing.value?.withoutWords())
     val focus = remember { FocusRequester() }
+    var recoveredModel by rememberSaveable(stateSaver = queuedModelSaver) { mutableStateOf<ModelPick?>(null) }
     var focusNow by remember { mutableStateOf<RunId?>(null) }
     val queued = queue.messages.isNotEmpty() || queue.resume != null
     val returned by handle.returnedAnswers.collectAsStateWithLifecycle()
@@ -762,6 +764,7 @@ private fun BottomPanels(
       val text = returned[id] ?: return@LaunchedEffect
       if (field.text.isEmpty()) {
         field.setTextAndPlaceCursorAtEnd(text)
+        handle.edit(text)
         handle.dismissAnswer(id)
       }
       submitted = null
@@ -776,8 +779,8 @@ private fun BottomPanels(
       val listsMax = if (hasCard && !split) maxPanel * theme.size.panelListsMaxShare else maxPanel
       val lists: @Composable () -> Unit = {
         if (hasLists) {
-          Column(Modifier.heightIn(max = listsMax).glassSurface(GlassStyle.Panel, 24.dp).clip(RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
-            if (asking.isNotEmpty()) AskingChildren(asking, sharedMax, warm, onOpenThread)
+          Column(Modifier.heightIn(max = listsMax).glassSurface(GlassStyle.Panel, 24.dp).clip(PanelShape(24.dp)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
+            if (asking.isNotEmpty()) Box(Modifier.padding(10.dp)) { AskingChildren(asking, sharedMax, warm, onOpenThread) }
             if (queued) {
               QueueView(
                 queue,
@@ -787,6 +790,7 @@ private fun BottomPanels(
                   QueueActions(
                     onResume = { handle.act(ThreadAction.ResumeQueue(queue)) },
                     onEdit = if (editing != null) null else { message ->
+                      recoveredModel = null
                       handle.revise(message.rewrite())
                       focusNow = message.run
                     },
@@ -805,12 +809,13 @@ private fun BottomPanels(
               Column(
                 Modifier
                   .heightIn(max = if (hasCard) sharedMax else maxPanel)
-                  .verticalScroll(rememberScrollState()),
+                  .verticalScroll(rememberScrollState()).padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
               ) {
                 for ((id, text) in returned) key("answer", id) {
                   RecoveryLine("Saved answer", text, { handle.dismissAnswer(id) }) {
                     field.setTextAndPlaceCursorAtEnd(listOf(text, field.text.toString()).filter { it.isNotEmpty() }.joinToString("\n\n"))
+                    handle.edit(field.text.toString())
                     handle.dismissAnswer(id)
                   }
                 }
@@ -820,7 +825,7 @@ private fun BottomPanels(
                     if (late == null || !operation.canDiscard) OperationLine(operation, handle::retry, handle::discard)
                     else {
                       RecoveryLine(Words.phase(operation), late.text, { handle.discard(operation) }, if (editing != null) null else {
-                        { if (handle.recoverEdit(operation)) focusNow = late.run }
+                        { if (handle.recoverEdit(operation)) { recoveredModel = late.model; focusNow = late.run } }
                       })
                     }
                   }
@@ -838,7 +843,7 @@ private fun BottomPanels(
           }
         } else if (inline != null) {
           key(inline.card.key) {
-            Column(Modifier.weight(1f, false).glassSurface(GlassStyle.Panel, 24.dp).clip(RoundedCornerShape(24.dp)).padding(10.dp)) {
+            Column(Modifier.weight(1f, false).glassSurface(GlassStyle.Panel, 24.dp).clip(PanelShape(24.dp)).padding(10.dp)) {
               Txt(Words.approvalFrom(inline.child), Fast.type.labelMedium, Fast.colors.foregroundMuted)
               ApprovalBody(inline.card, inline.status, false, inline.requests::respond, inline.requests::retry, inline.requests::discard)
             }
@@ -944,7 +949,7 @@ private fun BottomPanels(
       onRetryImages = handle::retryImages,
       takesImages = attachments,
       takesMessages = family.takesMessages,
-      rewrite = rememberQueuedRewrite(editing, queue, status, control, composer, composer.messageOffer(followUp), transcript),
+      rewrite = rememberQueuedRewrite(editing, recoveredModel, queue, status, control, composer, composer.messageOffer(followUp), transcript),
       focus = focus,
     )
     LaunchedEffect(focusNow, editing?.run) {
@@ -959,18 +964,18 @@ private fun BottomPanels(
 private fun QueuedEdit.withoutWords() = copy(text = "")
 
 @Composable
-private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, status: ThreadStatus, control: LiveModelControl, composer: ComposerModel, offer: SendOffer, transcript: TranscriptHandle): QueuedRewrite? {
+private fun rememberQueuedRewrite(editing: QueuedEdit?, recovered: ModelPick?, queue: QueueModel, status: ThreadStatus, control: LiveModelControl, composer: ComposerModel, offer: SendOffer, transcript: TranscriptHandle): QueuedRewrite? {
   val run = editing?.run ?: return null
   val handle = control.handle
-  val scope = rememberCoroutineScope()
-  val context = LocalContext.current
-  var saving by remember(run) { mutableStateOf(false) }
-  var selected by rememberSaveable(run.value, stateSaver = queuedModelSaver) { mutableStateOf<ModelPick?>(null) }
+  val message = queue.messages.firstOrNull { it.run == run }
+  val saving = message?.operation?.let { !it.canRetry && !it.canDiscard } == true
+  var selected by rememberSaveable(run.value, stateSaver = queuedModelSaver) {
+    mutableStateOf((message?.operation?.decision as? DecisionSummary.EditQueued)?.model ?: recovered)
+  }
   val text = remember(handle, run) { TextFieldState(handle.editing.value?.takeIf { it.run == run }?.text.orEmpty()) }
   LaunchedEffect(handle, run) {
     snapshotFlow { text.text.toString() }.collect { words -> handle.editing.value?.takeIf { it.run == run && it.text != words }?.let { handle.revise(it.copy(text = words)) } }
   }
-  val message = queue.messages.firstOrNull { it.run == run }
   val taken = message == null && status == ThreadStatus.Current
   val current = handle.model.value.settings().model
   val original = remember(run, message?.model, current) {
@@ -995,25 +1000,10 @@ private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, statu
     onSave = {
       if (message != null && !saving && message.canEdit && !message.isLeaving && handle.editing.value?.run == run) {
         val edit = QueuedEdit(run, text.text.toString(), editing.dropped)
-        val pick = selected
-        if (pick != null) {
-          val snapshot = handle.model.value
-          val live = snapshot.confirmedSession?.let { control.core.conversation(handle.ref, it) }
-          saving = true
-          scope.launch {
-            try {
-              val valid = snapshot.status == ThreadStatus.Current && message in snapshot.queue.messages && message.operation == null
-              if (valid && live?.send(message.modelEdit(handle.ref, edit, pick)) == true) {
-                if (handle.editing.value?.run == run) handle.revise(null)
-              } else android.widget.Toast.makeText(context, "Couldn’t save the queued model. Check the queue and try again.", android.widget.Toast.LENGTH_SHORT).show()
-            } finally {
-              saving = false
-            }
-          }
-        } else if (edit == QueuedEdit(run, message.text)) handle.revise(null)
+        if (selected == null && edit == QueuedEdit(run, message.text) && message.operation == null) handle.revise(null)
         else {
           handle.revise(edit)
-          handle.act(ThreadAction.EditQueued(message, edit))
+          handle.act(ThreadAction.EditQueued(message, edit, selected))
         }
       }
     },
