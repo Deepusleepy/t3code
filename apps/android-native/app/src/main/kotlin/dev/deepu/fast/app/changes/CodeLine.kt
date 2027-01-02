@@ -31,7 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class Selection(val entry: Entry, val patch: Patch, val hunk: Hunk, val side: Side, val lines: Selected.Lines) {
   val range = lines.first..lines.last
@@ -63,15 +65,34 @@ internal fun CodeLine(painter: SourcePainter, entry: Entry, patch: Patch, hunk: 
     else -> Color.Transparent
   }
   val density = LocalDensity.current
-  val highlights = remember(patch, line.index) { changedWords(patch, hunk, line) }
+  val baseMono = Fast.type.captionMono
+  val numberStyle = remember(baseMono) { baseMono.copy(fontSize = 13.sp, letterSpacing = 0.sp) }
+  val signStyle = remember(baseMono) { baseMono.copy(letterSpacing = 0.sp) }
+  if (entry.wordDiffsPatch !== patch && entry.wordDiffsStarted !== patch) {
+    LaunchedEffect(entry, patch) {
+      if (entry.wordDiffsPatch !== patch && entry.wordDiffsStarted !== patch) {
+        entry.wordDiffsStarted = patch
+        try {
+          val computed = withContext(Dispatchers.Default) { computeWordDiffs(patch) }
+          if (entry.wordDiffsStarted === patch) {
+            entry.wordDiffs = computed
+            entry.wordDiffsPatch = patch
+          }
+        } finally {
+          if (entry.wordDiffsPatch !== patch && entry.wordDiffsStarted === patch) entry.wordDiffsStarted = null
+        }
+      }
+    }
+  }
+  val highlights = entry.wordDiffs[line.index].orEmpty()
   val highlight = (if (line.old == null) colors.statusEmerald else colors.statusRose).copy(alpha = .23f)
   val sign = if (line.old == null) "+" else if (line.new == null) "−" else " "
   Row(Modifier.fillMaxWidth().background(fill).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
     Box(Modifier.widthIn(min = 40.dp).heightIn(min = 44.dp).fastClickable(Press.Row) { choose(side, number) }
       .semantics { contentDescription = "$side line $number" }, contentAlignment = Alignment.Center) {
-      Txt(number.toString(), Fast.type.captionMono.copy(fontSize = 13.sp, letterSpacing = 0.sp), colors.foregroundMuted)
+      Txt(number.toString(), numberStyle, colors.foregroundMuted)
     }
-    Txt(sign, Fast.type.captionMono.copy(letterSpacing = 0.sp), if (line.old == null) colors.statusDone else colors.statusRose, Modifier.padding(end = Fast.space.unit))
+    Txt(sign, signStyle, if (line.old == null) colors.statusDone else colors.statusRose, Modifier.padding(end = Fast.space.unit))
     var width by remember { mutableIntStateOf(0) }
     val scroll = rememberScrollableState { delta ->
       val before = entry.offset

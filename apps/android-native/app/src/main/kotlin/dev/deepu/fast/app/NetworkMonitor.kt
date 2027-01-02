@@ -34,15 +34,18 @@ internal class NetworkMonitor(
       val nextTunnel = nextMetered || caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
       val routeChanged: Boolean
       val meteredChanged: Boolean
+      val validatedBecameReady: Boolean
       val event: NetworkEvent?
       synchronized(lock) {
         if (callback !== this || previous != null && previous != active) return
         routeChanged = initial || preferTunnel != nextTunnel
         meteredChanged = initial || metered != nextMetered
+        val handleChanged = active != network
+        validatedBecameReady = !initial && network != null && !handleChanged && !routeChanged && nextValidated && !validated
         event = when {
           initial && network != null -> null
           network == null -> NetworkEvent.Unavailable
-          active != network || routeChanged || nextValidated && !validated -> NetworkEvent.Available
+          handleChanged || routeChanged -> NetworkEvent.Available
           else -> null
         }
         validated = nextValidated
@@ -57,6 +60,8 @@ internal class NetworkMonitor(
         if (event == NetworkEvent.Available && app != null) {
           main.launch { app.connect.retryStartup() }
         }
+      } else if (validatedBecameReady && app != null) {
+        main.launch { app.connect.retryStartup() }
       }
     }
 

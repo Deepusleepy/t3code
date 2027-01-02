@@ -773,6 +773,8 @@ private constructor(
     ahead?.opened(owner.thread)
     tapped.store(null)
     if (!isCurrent(owner)) return
+    val liveSession = session
+    if (liveSession != null && config.elapsedMs() - liveSession.heardAtMs >= bounds.touchQuietMs) wire.check()
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     if (isNew && owner.thread !in forbidden.load()) owner.preloadPaint()

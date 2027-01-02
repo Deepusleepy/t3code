@@ -117,7 +117,8 @@ internal class FactsFeed(
       forgetDigest()
       return next
     }
-    val cache = info.digest?.let { CachedConfig.of(info, it, environment.value, memory.appBuild) }
+    val resolvedDigest = info.digest ?: info.pendingDigest?.await()?.also { info.digest = it }
+    val cache = resolvedDigest?.let { CachedConfig.of(info, it, environment.value, memory.appBuild) }
     memory.commit(cache?.let { HeldConfig(it, config) })
     persist(config, cache?.encodeJson())
     return next

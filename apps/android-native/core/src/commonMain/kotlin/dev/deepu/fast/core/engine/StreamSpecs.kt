@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.DeltaTarget
+import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
@@ -18,6 +19,7 @@ import dev.deepu.fast.core.wire.ShellStreamCodec
 import dev.deepu.fast.core.wire.ThreadStreamCodec
 
 internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState, ThreadStreamValue> {
+  var isBackground: () -> Boolean = { false }
   override val key = StreamKey.Thread(thread)
   override val stream = OptInStream.Thread
   override val tag = SubscribeWire.THREAD
@@ -26,7 +28,8 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
 
   override fun mayEndUnseen(state: ThreadState): Boolean = state.deps.subagents.any { it.status.isActive }
 
-  override fun payload(after: Seq, optIns: OptInSet, eventLogId: String?): String = SubscribeWire.thread(thread, after, optIns, eventLogId)
+  override fun payload(after: Seq, optIns: OptInSet, eventLogId: String?): String =
+    SubscribeWire.thread(thread, after, optIns, eventLogId, background = isBackground())
 
   override fun eventLogId(value: ThreadStreamValue): String? =
     when (value) {
@@ -78,7 +81,8 @@ internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
   override val tag = SubscribeWire.SHELL
   override val schema = ModelBlobs.FORMAT
 
-  override fun payload(after: Seq, optIns: OptInSet, eventLogId: String?): String = SubscribeWire.shell(after, optIns, eventLogId)
+  override fun payload(after: Seq, optIns: OptInSet, eventLogId: String?): String =
+    SubscribeWire.shell(after, optIns, eventLogId, omitOlderDelegatedTasks = OptIn.OmitOlderSettled in optIns)
 
   override fun eventLogId(value: ShellStreamValue): String? =
     when (value) {

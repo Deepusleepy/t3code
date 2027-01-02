@@ -1,7 +1,7 @@
 package dev.deepu.fast.app.details
 
 import androidx.compose.runtime.*
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.ThreadSummary
@@ -29,10 +29,10 @@ internal fun visibleTools(core: T3Core, ref: ThreadRef, confirmed: SessionIdenti
   }
   val identity = current?.first
   var tools by remember(core, ref, identity, confirmed) { mutableStateOf<HostTools?>(null) }
-  LifecycleResumeEffect(core, ref, identity to confirmed) {
+  LifecycleStartEffect(core, ref, identity to confirmed) {
     val opened = if (identity != null && (confirmed == null || confirmed === identity)) core.tools(ref.environmentId) else null
     tools = opened?.takeIf { it.identity === identity }
-    onPauseOrDispose {
+    onStopOrDispose {
       opened?.close()
       tools = null
     }

@@ -8,6 +8,7 @@ import dev.deepu.fast.core.lane.wire.HostConfig
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.jvm.JvmInline
+import kotlinx.coroutines.Deferred
 
 /** The wire forms one subscribe asked for. Two states are the same representation only when these are equal. */
 @JvmInline
@@ -81,6 +82,7 @@ data class ServerInfo(val build: String, val migration: Int?, val threadMarker: 
 
   /** The digest of exactly [config]'s facts. Null when the host sent none or its facts were unreadable. */
   internal var digest: String? = null
+  internal var pendingDigest: Deferred<String?>? = null
 
   /** The host confirmed the facts held for [digest] instead of resending them. */
   internal var unchanged: Boolean = false

@@ -319,8 +319,11 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     var gapCursor: String? = null
     var omitsLocalVisible = false
     var ids: Array<String?>? = null
-    r.prescan(ThreadItemKeys) { key ->
-      when (key) {
+    var projectionStart = -1
+    r.beginObject()
+    while (true) {
+      when (r.nextKey(ThreadItemKeys)) {
+        JsonReader.END -> break
         ThreadItemKeys.eventLogId -> log = r.readStringOrNull()
         ThreadItemKeys.snapshotSequence -> sequence = Seq(r.readCount())
         ThreadItemKeys.historyCursor -> historyCursor = r.readStringOrNull()
@@ -328,23 +331,24 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         ThreadItemKeys.latestLocalTurnOrdinal -> watermark = if (r.readNull()) ThreadState.NO_WATERMARK else r.readCount()
         ThreadItemKeys.historyGapCursor -> gapCursor = r.readStringOrNull()
         ThreadItemKeys.turnItemsOmitLocalVisible -> omitsLocalVisible = r.readBoolean()
-        ThreadItemKeys.ids -> if (r.isArray()) ids = RecordReader.idTable(r)
-      }
-      false
-    }
-    if (!sequence.isKnown) throw WireFault("stream value without snapshotSequence")
-    if (hasMoreHistory && historyCursor == null) throw WireFault("snapshot has more history but no cursor")
-    val records = envelope(ids, StringPool(1024, grow = true))
-    var state: ThreadState? = null
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(ThreadItemKeys)) {
-        JsonReader.END -> break
-        ThreadItemKeys.projection -> state = projection(records, sequence, historyCursor, watermark, omitsLocalVisible)
+        ThreadItemKeys.ids -> if (r.isArray()) ids = RecordReader.idTable(r) else r.skipValue()
+        ThreadItemKeys.projection -> {
+          r.peek()
+          projectionStart = r.pos
+          r.skipValue()
+        }
         else -> r.skipValue()
       }
     }
-    return ThreadStreamValue.Snapshot(state ?: throw WireFault("stream value without projection"), gapCursor, log)
+    if (!sequence.isKnown) throw WireFault("stream value without snapshotSequence")
+    if (hasMoreHistory && historyCursor == null) throw WireFault("snapshot has more history but no cursor")
+    if (projectionStart < 0) throw WireFault("stream value without projection")
+    val objectEnd = r.pos
+    val records = envelope(ids, StringPool(1024, grow = true))
+    r.pos = projectionStart
+    val state = projection(records, sequence, historyCursor, watermark, omitsLocalVisible)
+    r.pos = objectEnd
+    return ThreadStreamValue.Snapshot(state, gapCursor, log)
   }
 
   private class PendingRestore(val id: String, val read: ItemRead)
@@ -367,6 +371,8 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     val unlisted = ArrayList<TurnItem>()
     val refs = ArrayList<ItemRef>()
     val restores = ArrayList<PendingRestore>()
+    var messagesSeen = false
+    var itemsBeforeMessages = false
     r.readMembers(ProjectionKeys) { key ->
       when (key) {
         ProjectionKeys.thread -> meta = records.threadMeta()
@@ -375,10 +381,14 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         ProjectionKeys.attempts -> each { records.attempt().let { attempts.put(it.id, it) } }
         ProjectionKeys.subagents -> each { records.subagent().let { subagents.put(it.id, it) } }
         ProjectionKeys.runtimeRequests -> each { records.request().let { requests.put(it.id.value, it) } }
-        ProjectionKeys.messages -> each { records.message().let { messages.put(it.id.value, it) } }
+        ProjectionKeys.messages -> {
+          messagesSeen = true
+          each { records.message().let { messages.put(it.id.value, it) } }
+        }
         ProjectionKeys.plans -> each { records.plan().let { plans.put(it.id, it) } }
         ProjectionKeys.checkpoints -> each { records.checkpoint().let { checkpoints.put(it.id, it) } }
-        ProjectionKeys.turnItems ->
+        ProjectionKeys.turnItems -> {
+          if (!messagesSeen) itemsBeforeMessages = true
           each {
             val read = items.read() ?: return@each
             val id = read.item.header.id.value
@@ -386,11 +396,15 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
             if (!read.omission.isNone) restores.add(PendingRestore(id, read))
             if (omitsLocalVisible) unlisted.add(item) else local.put(id, item)
           }
-        ProjectionKeys.visibleTurnItems -> each { row(envelope, local, inherited, messages, refs, restores, omitsLocalVisible) }
+        }
+        ProjectionKeys.visibleTurnItems -> {
+          if (!messagesSeen) itemsBeforeMessages = true
+          each { row(envelope, local, inherited, messages, refs, restores, omitsLocalVisible) }
+        }
       }
     }
     for (item in unlisted) local.put(item.header.id.value, shareMessageText(item, messages))
-    restoreTexts(restores, local, inherited, messages, { checkpoints[it] }, { subagents[it] })
+    restoreTexts(restores, local, inherited, messages, { checkpoints[it] }, { subagents[it] }, shareExisting = itemsBeforeMessages)
     return ThreadState(
       meta = meta,
       activityAt = activityAt,
@@ -413,6 +427,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     messages: RecordMap.Builder<Message>,
     checkpoint: (String) -> Checkpoint?,
     subagent: (String) -> Subagent?,
+    shareExisting: Boolean = true,
   ) {
     for (restore in restores) {
       val item = restore.read.item
@@ -423,7 +438,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       local.replaceValue(restore.id, item, shared)
       inherited.replaceValue(restore.id, item, shared)
     }
-    if (messages.size == 0) return
+    if (!shareExisting || messages.size == 0) return
     local.forEachMutable { _, item -> shareMessageText(item, messages) }
     inherited.forEachMutable { _, item -> shareMessageText(item, messages) }
   }

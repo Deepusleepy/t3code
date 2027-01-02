@@ -90,7 +90,9 @@ private fun OnMemoryPressure(clear: () -> Unit) {
       override fun onConfigurationChanged(newConfig: Configuration) = Unit
       override fun onLowMemory() = clear()
       override fun onTrimMemory(level: Int) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) clear()
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+          level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+          level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) clear()
       }
     }
     app.registerComponentCallbacks(callbacks)
@@ -158,6 +160,9 @@ private fun Picker(title: String, count: Int, label: (Int) -> String, close: () 
 
 internal class Entry(val repo: Repository, val file: ChangeFile) {
   var colors by mutableStateOf(SourceColors.NONE)
+  var wordDiffs by mutableStateOf<Map<Int, List<IntRange>>>(emptyMap())
+  var wordDiffsPatch: Patch? = null
+  var wordDiffsStarted: Patch? = null
   var offset by mutableFloatStateOf(0f)
   var folded by mutableStateOf(false)
   var viewed by mutableStateOf(false)
@@ -181,6 +186,9 @@ private class PatchCache {
       bytes -= retained.remove(oldest)!!
       oldest.loaded = null
       oldest.colors = SourceColors.NONE
+      oldest.wordDiffs = emptyMap()
+      oldest.wordDiffsPatch = null
+      oldest.wordDiffsStarted = null
     }
   }
 }
@@ -273,6 +281,18 @@ internal fun FileHeader(entry: Entry) {
   val info = entry.file.info
   val patch = entry.patch
   if (patch != null && !entry.folded) LaunchedEffect(patch) {
+    if (entry.wordDiffsPatch !== patch && entry.wordDiffsStarted !== patch) {
+      entry.wordDiffsStarted = patch
+      try {
+        val computed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { computeWordDiffs(patch) }
+        if (entry.wordDiffsStarted === patch) {
+          entry.wordDiffs = computed
+          entry.wordDiffsPatch = patch
+        }
+      } finally {
+        if (entry.wordDiffsPatch !== patch && entry.wordDiffsStarted === patch) entry.wordDiffsStarted = null
+      }
+    }
     if (entry.colors.coveredTo < patch.source.text.length) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
       SourceColors.scan(info.path, patch.source.text) { entry.colors = it }
     }

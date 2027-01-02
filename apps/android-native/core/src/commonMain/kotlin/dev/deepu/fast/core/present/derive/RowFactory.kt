@@ -79,9 +79,9 @@ internal class RowFactory {
   fun unsupported(key: String, itemId: ItemId, type: String, title: FeedLabel) = UnsupportedRow(key, null, itemId, type, title)
 
   fun finalize(draft: FeedRow, foldKey: String? = draft.foldKey, hiddenCount: Int? = null): FeedRow {
-    val placed = SameRow.placed(draft, foldKey, hiddenCount)
-    val prior = findByKey(draft.key) ?: return placed
-    return if (SameRow.same(prior, placed)) prior else placed
+    val prior = findByKey(draft.key)
+    if (prior != null && SameRow.samePlaced(prior, draft, foldKey, hiddenCount)) return prior
+    return SameRow.placed(draft, foldKey, hiddenCount)
   }
 
   private fun findByKey(key: String): FeedRow? {

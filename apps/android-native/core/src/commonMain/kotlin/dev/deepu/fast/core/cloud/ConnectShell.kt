@@ -27,6 +27,7 @@ fun interface ShellHttp {
 
 private val forms = OptInSet.shipped(OptInStream.Shell)
 private val fresh = SubscribeWire.shell(Seq.None, forms)
+private val freshTrimmed = SubscribeWire.shell(Seq.None, forms, omitOlderDelegatedTasks = true)
 
 internal class ConnectShell(private val load: suspend (started: () -> Unit) -> String?) {
   private val request = CompletableDeferred<StreamAsk>()
@@ -43,9 +44,10 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
     }
     val preload = async {
       val ask = request.await()
-      if (ask.payload != fresh) return@async null
+      if (ask.payload != fresh && ask.payload != freshTrimmed) return@async null
+      val trimmed = ask.payload == freshTrimmed
       try {
-        withTimeoutOrNull(20_000) { load { response.complete(Unit) }?.let(::snapshot) }
+        withTimeoutOrNull(20_000) { load { response.complete(Unit) }?.let { snapshot(it, trimmed) } }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
@@ -77,24 +79,39 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
     }
   }
 
-  private fun snapshot(body: String): Snapshot {
+  private fun snapshot(body: String, trimmed: Boolean): Snapshot {
     val reader = JsonReader(body)
     var sequence = Seq.None
     var log: String? = null
     var projects = false
     var threads = false
+    var compactShell = false
+    var idsRaw: String? = null
     reader.fields {
       when (it) {
         "snapshotSequence" -> sequence = Seq(readCount())
         "eventLogId" -> log = readStringOrNull()
         "projects" -> { projects = isArray(); skipValue() }
         "threads" -> { threads = isArray(); skipValue() }
+        "compactShell" -> compactShell = isBoolean() && readBoolean()
+        "ids" -> idsRaw = if (isArray()) readRaw() else { skipValue(); null }
         else -> skipValue()
       }
     }
     reader.expectEnd()
     check(sequence.isKnown && projects && threads)
-    return Snapshot("""[{"kind":"snapshot","snapshot":$body}]""", SubscribeWire.shell(sequence, forms, log))
+    val chunk =
+      if (!compactShell && idsRaw == null) {
+        """[{"kind":"snapshot","snapshot":$body}]"""
+      } else {
+        buildString(body.length + (idsRaw?.length ?: 0) + 64) {
+          append("""[{"kind":"snapshot"""")
+          if (compactShell) append(""","compactShell":true""")
+          if (idsRaw != null) append(""","ids":""").append(idsRaw)
+          append(""","snapshot":""").append(body).append("}]")
+        }
+      }
+    return Snapshot(chunk, SubscribeWire.shell(sequence, forms, log, omitOlderDelegatedTasks = trimmed))
   }
 
   private class Snapshot(val chunk: String, val resume: String)
@@ -105,7 +122,7 @@ internal class ConnectShell(private val load: suspend (started: () -> Unit) -> S
 
     override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
       val loaded = if (tag == SubscribeWire.SHELL) pending.exchange(null) else null
-      if (loaded == null || payload != fresh || ended.isCompleted) return session.subscribe(tag, payload, sink)
+      if (loaded == null || (payload != fresh && payload != freshTrimmed) || ended.isCompleted) return session.subscribe(tag, payload, sink)
       sink.chunk(loaded.chunk, 0, loaded.chunk.length)
       val stream = session.subscribe(tag, loaded.resume, sink)
       return object : StreamHandle by stream {
