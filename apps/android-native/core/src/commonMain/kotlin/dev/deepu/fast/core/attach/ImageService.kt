@@ -51,6 +51,7 @@ internal class ImageService(
   private val nowMs: () -> Long,
   private val newId: () -> String,
   private val onError: (Throwable) -> Unit,
+  private val attachmentLimitsOf: (EnvironmentId) -> AttachmentLimits? = { null },
   private val conserveData: () -> Boolean = { false },
 ) {
   private data class TrayState(
@@ -351,7 +352,9 @@ internal class ImageService(
     if (ids.isEmpty()) return UploadOutcome.Uploaded(emptyMap())
     val lane = port(env) ?: return UploadOutcome.Later
     val session = lane.sessions.value ?: return UploadOutcome.Later
-    val limits = when (val config = lane.callOn(session, attachmentConfig, Unit)) {
+    val hasDocuments = stored.values.any { it.image.isDocument }
+    val fromFacts = attachmentLimitsOf(env)?.takeIf { !hasDocuments || !it.images || it.fileBytes != null }
+    val limits = fromFacts ?: when (val config = lane.callOn(session, attachmentConfig, Unit)) {
       is Outcome.Ok -> config.value
       Outcome.Offline, Outcome.Unconfirmed -> return UploadOutcome.Later
       else -> return UploadOutcome.Refused(NOT_PERMITTED)

@@ -104,6 +104,31 @@ internal class ConnectController(
   private var work: Job? = null
   private var statuses = emptyMap<EnvironmentId, Job>()
   private var limit: Job? = null
+  private var uiActiveCount = 0
+  private val uiActive get() = uiActiveCount > 0
+  private var deferredStatusIds: List<EnvironmentId> = emptyList()
+  private var requestsLoaded = false
+
+  fun setUiActive(active: Boolean) {
+    val was = uiActive
+    uiActiveCount = (uiActiveCount + if (active) 1 else -1).coerceAtLeast(0)
+    val now = uiActive
+    if (now && !was) {
+      if (restored && engine.account != null && !busy && !signingOut && !limited && !cleanupFailed) {
+        if (deferredStatusIds.isNotEmpty()) {
+          val pending = deferredStatusIds
+          deferredStatusIds = emptyList()
+          startStatuses(pending)
+        }
+        if (!requestsLoaded) run { loadRequests() }
+      }
+    } else if (!now && was) {
+      val incomplete = statuses.filterValues { it.isActive }.keys.toList()
+      if (incomplete.isNotEmpty()) deferredStatusIds = (deferredStatusIds + incomplete).distinct()
+      statuses.values.forEach { it.cancel() }
+      statuses = emptyMap()
+    }
+  }
 
   private fun run(block: suspend () -> Unit) {
     if (busy || signingOut || limited || cleanupFailed) return
@@ -327,6 +352,8 @@ internal class ConnectController(
           signedInAs = null
           machines = null
           requests = null
+          deferredStatusIds = emptyList()
+          requestsLoaded = false
           signOut()
         }
       }
@@ -377,9 +404,12 @@ internal class ConnectController(
           candidates.filter { engine.selected(it, saved) }
         }
       }
-      val slots = Semaphore(3)
-      statuses = links.filterNot { it in selected }.associate { link ->
-        link.id to scope.launch { slots.withPermit { checkStatus(link.id) } }
+      val unselectedIds = links.filterNot { it in selected }.map { it.id }
+      if (uiActive) {
+        deferredStatusIds = emptyList()
+        startStatuses(unselectedIds)
+      } else {
+        deferredStatusIds = unselectedIds
       }
       if (task != null) {
         val unresolved = coroutineScope {
@@ -414,10 +444,15 @@ internal class ConnectController(
           if (unresolved.isEmpty()) finishStartup() else task.pending = true
         }
       }
-      if (!limited) {
-        val listed = withContext(Dispatchers.IO) { engine.requests() }
-        val now = nowMs()
-        requests = listed.filter { it.expiresAtMs > now && (it.status == "pending" || it.status == "approved") }
+      if (uiActive && deferredStatusIds.isNotEmpty()) {
+        val pending = deferredStatusIds
+        deferredStatusIds = emptyList()
+        startStatuses(pending)
+      }
+      if (!limited && uiActive) {
+        loadRequests()
+      } else if (!uiActive) {
+        requestsLoaded = false
       }
     } catch (failure: CancellationException) {
       throw failure
@@ -426,6 +461,22 @@ internal class ConnectController(
       retryAfter(failure)
       report(failure)
     }
+  }
+
+  private fun startStatuses(ids: List<EnvironmentId>) {
+    if (ids.isEmpty()) return
+    val slots = Semaphore(3)
+    statuses = ids.associate { id ->
+      id to scope.launch { slots.withPermit { checkStatus(id) } }
+    }
+  }
+
+  private suspend fun loadRequests() {
+    if (limited) return
+    val listed = withContext(Dispatchers.IO) { engine.requests() }
+    val now = nowMs()
+    requests = listed.filter { it.expiresAtMs > now && (it.status == "pending" || it.status == "approved") }
+    requestsLoaded = true
   }
 
   private suspend fun stopStatuses() {
@@ -527,6 +578,8 @@ internal class ConnectController(
     display.clear()
     machines = null
     requests = null
+    deferredStatusIds = emptyList()
+    requestsLoaded = false
     signedInAs = null
     login = null
     restored = false
@@ -546,6 +599,8 @@ internal class ConnectController(
         message = null
         machines = null
         requests = null
+        deferredStatusIds = emptyList()
+        requestsLoaded = false
         engine.invalidateAccess()
         try {
           try {

@@ -31,10 +31,15 @@ class LifeResourceTest {
   fun idleForegroundPingsDropSixFoldAndBackgroundStreamsAndPingsDropToZero() = runTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 60)
+    val retained = rig.thread(lifecycle, through = 60, id = ThreadId("t2"))
     rig.start()
     val lease = rig.engine.lease(T1)
+    val other = rig.engine.lease(ThreadId("t2"))
     rig.pass(2_000)
+    other.release()
+    rig.pass(100)
     assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(1, retained.openStreams)
 
     val pingsBeforeIdle = rig.host.sent.count { it.tag == "Pong" }
     rig.pass(60_000)
@@ -45,18 +50,28 @@ class LifeResourceTest {
     val pongsBeforeBg = rig.host.sent.count { it.tag == "Pong" }
     rig.background()
     rig.pass(100)
-    assertEquals(0, thread.openStreams, "foreground thread must detach immediately on background")
-    val framesBeforeBgActivity = rig.host.sent.size
+    assertEquals(0, retained.openStreams, "retained thread must detach immediately on background")
+    assertEquals(1, thread.openStreams, "foreground thread stays hot during bounded grace")
+    val framesBeforeRetainedActivity = rig.host.sent.size
+    retained.happen(lifecycle.event(61).let { json(it.toString().replace("\"t1\"", "\"t2\"")) })
+    rig.pass(1_000)
+    assertEquals(framesBeforeRetainedActivity, rig.host.sent.size, "zero frames pushed for retained thread in background")
     thread.happen(lifecycle.event(61))
-    rig.pass(rig.bounds.backgroundGraceMs - 200)
-    val bgFrames = rig.host.sent.size - framesBeforeBgActivity
+    rig.pass(rig.bounds.backgroundGraceMs - 1_200)
     val bgPongs = rig.host.sent.count { it.tag == "Pong" } - pongsBeforeBg
-    println("life-metric bg_grace_${rig.bounds.backgroundGraceMs}ms: frames=$bgFrames pongs=$bgPongs (before=60s grace, 12 pings + live stream)")
-    assertEquals(0, bgFrames, "zero frames pushed while backgrounded")
     assertEquals(0, bgPongs, "zero keepalive pings sent while backgrounded")
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(61, lease.view.value.live().cursor.value)
 
     rig.pass(300)
-    assertFalse(rig.host.connections[0].open, "socket closes at ${rig.bounds.backgroundGraceMs}ms grace (was 60000ms)")
+    assertEquals(0, thread.openStreams, "foreground thread detaches at grace expiry")
+    assertFalse(rig.host.connections[0].open, "socket closes at ${rig.bounds.backgroundGraceMs}ms grace")
+    val framesAfterGrace = rig.host.sent.size
+    val pongsAfterGrace = rig.host.sent.count { it.tag == "Pong" }
+    rig.pass(600_000)
+    assertEquals(framesAfterGrace, rig.host.sent.size, "zero post-grace traffic")
+    assertEquals(pongsAfterGrace, rig.host.sent.count { it.tag == "Pong" }, "zero post-grace pings")
+    assertEquals(1, rig.host.connections.size)
     lease.release()
     rig.assertQuiet()
   }
@@ -99,7 +114,7 @@ class LifeResourceTest {
     val residents = dev.deepu.fast.core.runtime.Residents(rig.bounds) {}
     rig.residents = residents
     val snap = HeavyThread.conversation(40)
-    val ids = (1..4).map { ThreadId("t-mem-$it") }
+    val ids = (1..5).map { ThreadId("t-mem-$it") }
     for (id in ids) {
       val patched = WireJson.parseToJsonElement(snap.toString().replace(HeavyThread.THREAD, id.value)) as JsonObject
       rig.threads[id.value] = HostThread(id, patched)
@@ -116,7 +131,7 @@ class LifeResourceTest {
     rig.pass(100)
     val beforeCount = rig.engine.owners.size
     val beforeBytes = residents.bytes
-    assertEquals(4, beforeCount)
+    assertEquals(5, beforeCount)
     assertTrue(beforeBytes > 0L)
 
     rig.engine.trimMemory(MemoryPressure.Background)
@@ -125,7 +140,7 @@ class LifeResourceTest {
     val bgBytes = residents.bytes
     val bgMd = rig.engine.owners.sumOf { it.markdownBytes }
     println("life-metric trim_background: owners $beforeCount->$bgCount, bytes $beforeBytes->$bgBytes, mdBytes=$bgMd")
-    assertEquals(1, bgCount, "Background trim keeps at most 1 retained thread")
+    assertEquals(4, bgCount, "Background trim keeps up to 4 retained threads")
     assertEquals(0L, bgMd, "Background trim clears retained markdown caches")
 
     rig.engine.trimMemory(MemoryPressure.Low)

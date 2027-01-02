@@ -525,7 +525,14 @@ private fun RootContent(
   if (pendingReview && (pendingLink is DeepLink.PullRequest || pendingLink is DeepLink.Issue)) {
     LaunchedEffect(pendingLink, latestDestination) {
       val environment = if (pendingLink is DeepLink.PullRequest) pendingLink.environment else (pendingLink as DeepLink.Issue).environment
-      val wait = core.environments.value.any { it.id == environment } || restoringConnect == true || try {
+      val existing = core.environments.value.find { it.id == environment }
+      if (existing != null && existing.link != LinkStatus.NeedsPairing) {
+        pendingReview = false
+        if (stack.routes.first() !is Route.Home) replaceAll { Route.Home(it) }
+        showTab(if (pendingLink is DeepLink.PullRequest) RootTab.Pulls else RootTab.Issues)
+        return@LaunchedEffect
+      }
+      val wait = existing != null || restoringConnect == true || try {
         withContext(Dispatchers.IO) { core.connectSelections().isNotEmpty() }
       } catch (cancelled: CancellationException) {
         throw cancelled
@@ -533,18 +540,17 @@ private fun RootContent(
         false
       }
       if (wait) withTimeoutOrNull(PAIRING_WAIT_MS) {
-        core.environments.first { hosts -> hosts.any { it.id == environment && (it.link == LinkStatus.Online || it.link == LinkStatus.NeedsPairing) } }
+        core.environments.first { hosts -> hosts.any { it.id == environment && it.link != LinkStatus.NeedsPairing } }
       }
       if (!pendingReview || destination.target != pendingLink) return@LaunchedEffect
       pendingReview = false
       val host = core.environments.value.find { it.id == environment }
-      if (host?.link == LinkStatus.Online) {
+      if (host != null && host.link != LinkStatus.NeedsPairing) {
         if (stack.routes.first() !is Route.Home) replaceAll { Route.Home(it) }
         showTab(if (pendingLink is DeepLink.PullRequest) RootTab.Pulls else RootTab.Issues)
       } else {
         destination.consume()
-        unavailable = if (host == null || host.link == LinkStatus.NeedsPairing)
-          "Pair this computer, then open the link again." else "Reconnect to this computer, then open the link again."
+        unavailable = "Pair this computer, then open the link again."
       }
     }
   }

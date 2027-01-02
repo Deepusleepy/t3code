@@ -31,6 +31,7 @@ class PlainWireTest {
       val full = if (expected is HostConfig) expected.copy(settings = expected.settings.copy(
         threadGroupsEnabled = false, backgroundCompactionEnabled = false, promptSuggestionsEnabled = false,
         sidebarAutoSettleOnMerge = true, sidebarAutoSettleKeepPullRequests = false, sidebarAutoSettleAfterDays = "7",
+        guestSharingEnabled = false,
       )) else expected
       assertEquals(full, case.read(JsonReader(Golden.text("plain/${case.name}"))), "${case.name} from the full encoding")
       assertEquals(case.expected, case.read(JsonReader(pruned)), "${case.name} from the pruned encoding")

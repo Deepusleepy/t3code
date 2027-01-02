@@ -59,7 +59,7 @@ internal object AdminCodec {
     return (live.keys + instances.keys).map { id -> provider(id, live[id].orEmpty(), instances[id]) }
   }
 
-  const val providerSubscription = """{"omitKeybindings":true,"workspaceSnapshotsOnDemand":true,"providerCatalogsOnDemand":true,"checkStampDeltas":true}"""
+  const val providerSubscription = """{"omitKeybindings":true,"workspaceSnapshotsOnDemand":true,"providerCatalogsOnDemand":true,"checkStampDeltas":true,"providerStatusDeltas":true,"discoveryDeltas":true}"""
 
   fun providerEvent(row: AdminRow, json: String): AdminRow? {
     val event = json.fields("type", "config", "payload")

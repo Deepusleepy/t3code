@@ -84,6 +84,9 @@ interface SessionPort {
   val firstAnswerMs: Long
     get() = 0
 
+  val pingRttMs: Long
+    get() = 0
+
   /** Whether a stream still waits for what the host had when it was asked. */
   val isLoading: Boolean
     get() = false

@@ -760,17 +760,30 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val lastLaunch = stored.launchLast
     val kept = stored.threadActions.mapNotNull { blob -> guarded { KeptActions.decode(blob) } }
     if (kept.isNotEmpty()) threadActions.value.restore(kept)
-    val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
+    val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError, platform.bounds.draftMaxWaitMs)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
-    val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError) {
-      conserveDataState.value
-    }
+    val images = ImageService(
+      { storage.user },
+      platform.blobs,
+      ::port,
+      ::originOf,
+      storesScope,
+      platform.nowMs,
+      platform.newId,
+      platform.onError,
+      attachmentLimitsOf = { env ->
+        factsByEnv.value[env]?.takeIf { it.live }?.let { live ->
+          dev.deepu.fast.core.attach.AttachmentLimits(live.abilities.attachments, live.abilities.fileAttachmentMaxUploadBytes)
+        }
+      },
+      conserveData = { conserveDataState.value },
+    )
     followUps.value = if (stored.queuesFollowUps) FollowUp.Queue else FollowUp.Steer
     stores.store(
-      Stores(storage, drafts, QueuedEdits(stored.queuedEdits, storage.user::keepQueuedEdit, storesScope, platform.bounds.draftSaveMs, platform.onError), feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
+      Stores(storage, drafts, QueuedEdits(stored.queuedEdits, storage.user::keepQueuedEdit, storesScope, platform.bounds.draftSaveMs, platform.onError, platform.bounds.draftMaxWaitMs), feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
         Launcher(
           storesScope, launches, lastLaunch?.takeIf { last -> stores.load()?.forgotten.orEmpty().none { it.value == last.environment } }, hosts.value.byEnv.keys, launchStore(storage.user), ::port, environments, facts,
-          { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch,
+          { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch, platform.bounds.draftMaxWaitMs,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
     )

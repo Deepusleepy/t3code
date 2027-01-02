@@ -28,6 +28,7 @@ class OkHttpCloudTransport(base: OkHttpClient = OkHttpClient()) : CloudHttp {
     .authenticator(Authenticator.NONE)
     .followRedirects(false)
     .retryOnConnectionFailure(false)
+    .connectTimeout(4, TimeUnit.SECONDS)
     .callTimeout(15, TimeUnit.SECONDS)
     .build()
 

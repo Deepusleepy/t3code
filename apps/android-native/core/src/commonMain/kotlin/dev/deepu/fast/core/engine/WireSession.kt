@@ -101,6 +101,7 @@ private constructor(
   private var arriving: Stream? = null
   private var tooMuch = false
   private var configAskedAtMs = 0L
+  @Volatile private var pingAskedAtMs = 0L
   private val later = Channel<ServerInfo>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
   override val ended: Deferred<SessionLoss>
@@ -112,6 +113,10 @@ private constructor(
 
   @Volatile
   override var firstAnswerMs = 0L
+    private set
+
+  @Volatile
+  override var pingRttMs = 0L
     private set
 
   override val isLoading: Boolean
@@ -662,6 +667,7 @@ private constructor(
       probe.load()?.let { return it }
       val mine = CompletableDeferred<Boolean>()
       if (!probe.compareAndSet(null, mine)) continue
+      pingAskedAtMs = nowMs()
       if (loss.isCompleted || socketRef?.send(RpcFrames.PING) != true) mine.complete(false)
       return mine
     }
@@ -713,8 +719,12 @@ private constructor(
   }
 
   override fun onMessage(text: String) {
-    heardAtMs = nowMs()
-    probe.exchange(null)?.complete(true)
+    val now = nowMs()
+    heardAtMs = now
+    if (probe.exchange(null)?.complete(true) == true) {
+      val asked = pingAskedAtMs
+      if (asked > 0L) pingRttMs = (now - asked).coerceAtLeast(1L)
+    }
     val whole = joined(text) ?: return
     try {
       slicer.slice(whole, router)

@@ -59,8 +59,18 @@ internal val attachmentConfig = Rpc(PlainRpcs.getConfig.tag, PlainRpcs.getConfig
 
 suspend fun T3Core.attachmentLimits(environment: EnvironmentId, waitForConnection: Boolean = false): AttachmentLimits {
   val registry = runtime as? Registry ?: return AttachmentLimits.NONE
+  facts.value[environment]?.takeIf { it.live }?.let { live ->
+    if (!live.abilities.attachments || live.abilities.fileAttachmentMaxUploadBytes != null) {
+      return AttachmentLimits(live.abilities.attachments, live.abilities.fileAttachmentMaxUploadBytes)
+    }
+  }
   if (waitForConnection) environments.first { hosts -> hosts.any { it.id == environment } && registry.port(environment) != null }
   while (true) {
+    facts.value[environment]?.takeIf { it.live }?.let { live ->
+      if (!live.abilities.attachments || live.abilities.fileAttachmentMaxUploadBytes != null) {
+        return AttachmentLimits(live.abilities.attachments, live.abilities.fileAttachmentMaxUploadBytes)
+      }
+    }
     val lane = registry.port(environment) ?: return AttachmentLimits.NONE
     val session = if (waitForConnection) lane.sessions.first { it != null } else lane.sessions.value
     when (val result = lane.callOn(session ?: return AttachmentLimits.NONE, attachmentConfig, Unit)) {

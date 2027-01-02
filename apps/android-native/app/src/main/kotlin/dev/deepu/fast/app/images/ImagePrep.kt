@@ -85,7 +85,7 @@ class ImagePrep(
       }
     }
     try {
-      val alpha = bitmap.hasAlpha()
+      val alpha = hasVisibleAlpha(bitmap)
       var format =
         when {
           lowData -> Bitmap.CompressFormat.WEBP_LOSSY
@@ -138,16 +138,47 @@ class ImagePrep(
     val scale = THUMB_EDGE.toFloat() / max(bitmap.width, bitmap.height)
     val small = if (scale >= 1f) bitmap else Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt().coerceAtLeast(1), (bitmap.height * scale).roundToInt().coerceAtLeast(1), true)
     try {
-      write(small, if (small.hasAlpha()) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.JPEG, thumb, THUMB_QUALITY)
+      write(small, if (hasVisibleAlpha(small)) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.JPEG, thumb, THUMB_QUALITY)
     } finally {
       if (small !== bitmap) small.recycle()
     }
   }
 
+  private fun hasVisibleAlpha(bitmap: Bitmap): Boolean {
+    if (!bitmap.hasAlpha()) return false
+    val width = bitmap.width
+    val height = bitmap.height
+    if (width <= 0 || height <= 0) return false
+    val stepX = (width / ALPHA_SAMPLE_GRID).coerceAtLeast(1)
+    val stepY = (height / ALPHA_SAMPLE_GRID).coerceAtLeast(1)
+    val row = IntArray(width)
+    fun rowHasAlpha(y: Int): Boolean {
+      bitmap.getPixels(row, 0, width, 0, y, width, 1)
+      var x = 0
+      while (x < width) {
+        if ((row[x] ushr 24) < 0xFF) return true
+        x += stepX
+      }
+      return (row[width - 1] ushr 24) < 0xFF
+    }
+    var y = 0
+    while (y < height) {
+      if (rowHasAlpha(y)) return true
+      y += stepY
+    }
+    return y - stepY != height - 1 && rowHasAlpha(height - 1)
+  }
+
   private fun write(bitmap: Bitmap, format: Bitmap.CompressFormat, file: File, quality: Int = QUALITY) {
     val partial = File(file.path + ".part")
-    partial.outputStream().use { if (!bitmap.compress(format, quality, it)) throw IOException("could not encode") }
-    if (!partial.renameTo(file)) throw IOException("could not keep the image")
+    var moved = false
+    try {
+      partial.outputStream().use { if (!bitmap.compress(format, quality, it)) throw IOException("could not encode") }
+      if (!partial.renameTo(file)) throw IOException("could not keep the image")
+      moved = true
+    } finally {
+      if (!moved) partial.delete()
+    }
   }
 
   private fun isGif(file: File): Boolean {
@@ -167,6 +198,7 @@ class ImagePrep(
     private const val NAME = "image"
     private const val GIF = "image/gif"
     private const val GIF_MAGIC_LENGTH = 6
+    private const val ALPHA_SAMPLE_GRID = 32
     private val GIF87A = "GIF87a".encodeToByteArray()
     private val GIF89A = "GIF89a".encodeToByteArray()
 

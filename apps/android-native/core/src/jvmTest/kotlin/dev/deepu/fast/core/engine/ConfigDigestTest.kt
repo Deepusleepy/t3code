@@ -432,7 +432,7 @@ class ConfigDigestTest {
     rig.pass()
 
     rig.core.lifecycle(AppLifecycle.Background)
-    rig.pass(2_000)
+    rig.pass(rig.bounds.backgroundGraceMs + 1_000)
     val open = rig.ref(0).threadId.value
     val beforeResume = rig.host.requests.size
     rig.core.lifecycle(AppLifecycle.Foreground)

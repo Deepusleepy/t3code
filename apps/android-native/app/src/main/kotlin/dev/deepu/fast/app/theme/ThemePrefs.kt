@@ -58,16 +58,22 @@ internal open class DevicePrefs<T>(
       pending = null
       val resolved = changes.fold(saved) { value, change -> change(value) }
       current.value = resolved
-      if (changes.isNotEmpty()) save(resolved)
+      if (changes.isNotEmpty() && resolved != saved) save(resolved)
     }
   }
 
   @Synchronized
   open fun update(change: (T) -> T) {
-    val next = change(current.value)
-    current.value = next
+    val before = current.value
+    val next = change(before)
     val queue = pending
-    if (queue != null) queue.add(change) else save(next)
+    if (queue != null) {
+      current.value = next
+      queue.add(change)
+    } else if (next != before) {
+      current.value = next
+      save(next)
+    }
   }
 
   private fun save(value: T) {

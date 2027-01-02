@@ -67,12 +67,19 @@ internal fun connectedExperiments(core: T3Core, hosts: List<LabsHost>): List<Lab
         failed = false
         try {
           if (feature != null) {
-            check(writable && connection.read()[feature] == !enabled)
+            val currentValues = if (config?.live == true && cached.containsKey(feature)) cached else connection.read()
+            check(writable && currentValues[feature] == !enabled)
             val payload = JSONObject().put("patch", JSONObject().put(feature.field, enabled))
-            connection.call("server.updateSettings", payload.toString())
+            val updatedRaw = connection.call("server.updateSettings", payload.toString())
+            val fromReply = runCatching {
+              val obj = JSONObject(updatedRaw)
+              if (obj.has("settings")) readExperiments(obj) else null
+            }.getOrNull()
+            values = fromReply ?: if (config?.live == true) currentValues + (feature to enabled) else connection.read()
+            check(values?.get(feature) == enabled)
+          } else {
+            values = if (config?.live == true && cached.isNotEmpty()) cached else connection.read()
           }
-          values = connection.read()
-          if (feature != null) check(values?.get(feature) == enabled)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (_: Exception) {
@@ -81,8 +88,8 @@ internal fun connectedExperiments(core: T3Core, hosts: List<LabsHost>): List<Lab
           busy = false
         }
       }
-      LaunchedEffect(config?.live) {
-        if (config?.live == true && cached.isNotEmpty()) values = cached else refresh()
+      LaunchedEffect(config?.live, cached) {
+        if (config?.live == true && cached.isNotEmpty()) values = cached else if (values == null) refresh()
       }
       val notice = when {
         failed -> "Settings couldn’t be confirmed. Tap to reload."

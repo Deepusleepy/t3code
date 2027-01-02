@@ -76,11 +76,18 @@ class SeededT3Server(
   private val framesInHand = AtomicLong(0)
   @Volatile private var lastFrameAtNs = System.nanoTime()
   private val activeThreadStreams = CopyOnWriteArrayList<ActiveThreadStream>()
+  private val activeShellStreams = CopyOnWriteArrayList<ActiveShellStream>()
 
   private class ActiveThreadStream(
     val threadId: String,
     val requestId: String,
     val textDeltas: Boolean,
+    val send: (List<JsonElement>) -> Unit,
+  )
+
+  private class ActiveShellStream(
+    val requestId: String,
+    val compactShell: Boolean,
     val send: (List<JsonElement>) -> Unit,
   )
 
@@ -262,6 +269,7 @@ class SeededT3Server(
   fun mutateShell(count: Int, sentinelPrefix: String = "Delta"): Long {
     synchronized(this) {
       val ids = activeThreads.keys.filter { !it.startsWith("sub-") && !it.startsWith("settled-") }.take(count)
+      val updates = ArrayList<Pair<Long, JsonObject>>(ids.size)
       for ((i, id) in ids.withIndex()) {
         appSequence++
         val existing = activeThreads[id] ?: continue
@@ -278,6 +286,23 @@ class SeededT3Server(
           )
         activeThreads[id] = updated
         shellChangeLog.add(appSequence to id)
+        updates.add(appSequence to updated)
+      }
+      if (updates.isNotEmpty()) {
+        for (sub in activeShellStreams) {
+          val events =
+            updates.map { (seq, row) ->
+              JsonObject(
+                mapOf(
+                  "kind" to JsonPrimitive("thread.updated"),
+                  "sequence" to JsonPrimitive(seq),
+                  "location" to JsonPrimitive("active"),
+                  "thread" to if (sub.compactShell) compactThreadShell(row) else row,
+                ) + if (sub.compactShell) mapOf("compactShell" to JsonPrimitive(true)) else emptyMap()
+              )
+            }
+          runCatching { sub.send(events) }
+        }
       }
       return appSequence
     }
@@ -993,6 +1018,7 @@ class SeededT3Server(
     fun sendExitSuccess(requestId: String, value: JsonElement): Long = sendWsText(exitFrame(requestId, value))
 
     val connStreams = ArrayList<ActiveThreadStream>()
+    val connShellStreams = ArrayList<ActiveShellStream>()
     val din = DataInputStream(input)
     try {
       while (running.get() && !sock.isClosed) {
@@ -1041,6 +1067,9 @@ class SeededT3Server(
                       val removed = connStreams.filter { it.requestId == targetId }
                       connStreams.removeAll(removed)
                       activeThreadStreams.removeAll(removed)
+                      val removedShell = connShellStreams.filter { it.requestId == targetId }
+                      connShellStreams.removeAll(removedShell)
+                      activeShellStreams.removeAll(removedShell)
                     }
                   }
                   "Request" -> {
@@ -1083,6 +1112,9 @@ class SeededT3Server(
                         val values = chunks.flatten()
                         subscribes.add(SubscribeRecord("shell", reqPayload.toString(), flagsOf(reqPayload), snapshotForm(values), null, isMarkerOnly(values)))
                         for (chunk in chunks) sendChunk(reqId, chunk)
+                        val shellSub = ActiveShellStream(reqId, reqPayload.bool("compactShell") == true) { evs -> sendChunk(reqId, evs) }
+                        connShellStreams.add(shellSub)
+                        activeShellStreams.add(shellSub)
                       }
                       "orchestration.subscribeThread" -> {
                         subscribeThreadCalls.incrementAndGet()
@@ -1127,6 +1159,7 @@ class SeededT3Server(
     } finally {
       closedSockets.add(socketId)
       activeThreadStreams.removeAll(connStreams)
+      activeShellStreams.removeAll(connShellStreams)
       deflater?.end()
       inflater?.end()
     }

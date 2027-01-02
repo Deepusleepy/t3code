@@ -26,7 +26,7 @@ internal object SubscribeWire {
     }
 
   private const val CONFIG_STREAM_BASE =
-    "{\"omitKeybindings\":true,\"workspaceSnapshotsOnDemand\":true,\"providerCatalogsOnDemand\":true,\"providerCatalogDigests\":true,\"modelCapabilityProfiles\":true,\"checkStampDeltas\":true"
+    "{\"omitKeybindings\":true,\"workspaceSnapshotsOnDemand\":true,\"providerCatalogsOnDemand\":true,\"providerCatalogDigests\":true,\"modelCapabilityProfiles\":true,\"checkStampDeltas\":true,\"providerStatusDeltas\":true,\"discoveryDeltas\":true"
   private const val CONFIG_STREAM_BASE_END = "$CONFIG_STREAM_BASE}"
 
   fun thread(thread: ThreadId, after: Seq, optIns: OptInSet, eventLogId: String? = null, background: Boolean = false): String =

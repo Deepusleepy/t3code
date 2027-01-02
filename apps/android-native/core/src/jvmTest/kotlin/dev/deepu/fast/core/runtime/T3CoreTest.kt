@@ -1449,7 +1449,7 @@ class T3CoreTest {
     val ref = rig.ref(2)
     rig.storeDraft(ref, "Keep this")
     rig.kill()
-    rig.driver.failStatement = { sql -> if (sql == "PRAGMA synchronous=FULL") IllegalStateException("the disk is busy") else null }
+    rig.driver.failStatement = { sql -> if (sql == "PRAGMA synchronous=NORMAL") IllegalStateException("the disk is busy") else null }
     val core = rig.start()
     rig.settle()
     assertEquals(Startup.Failed(StartupFailure.StorageUnopenable), core.startup.value)
