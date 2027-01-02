@@ -506,7 +506,7 @@ private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, actions: Tran
 fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit, actions: TranscriptActions? = null) {
   val theme = Fast.theme
   val type = theme.type
-  val expandable = !row.text.isEmpty
+  val expandable = !row.text.isEmpty || (row.evidence != null && actions != null)
   Column(Modifier.fillMaxWidth().padding(bottom = theme.space.unit)) {
     WorkLine(
       glyph = Glyphs.Sparkle,

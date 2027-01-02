@@ -198,7 +198,7 @@ class TranscriptAutoScrollTest {
         ProvideTicker(1_000L) {
           Column {
             RunFold(workingFold, expanded = true) { toggled = true }
-            Reasoning(emptyThinking, expanded = false) { toggled = true }
+            Reasoning(emptyThinking, expanded = false, onToggle = { toggled = true })
           }
         }
       }
