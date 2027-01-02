@@ -61,9 +61,9 @@ internal class Sql(private val connection: SQLiteConnection) : AutoCloseable {
     run(sql, args) { while (it.step()) Unit }
   }
 
-  fun update(sql: String, vararg args: Any?): Int {
+  fun update(sql: String, vararg args: Any?): Int = transaction {
     exec(sql, *args)
-    return run("SELECT changes()", emptyArray()) { if (it.step()) it.getLong(0).toInt() else 0 }
+    run("SELECT changes()", emptyArray()) { if (it.step()) it.getLong(0).toInt() else 0 }
   }
 
   fun <T> query(sql: String, vararg args: Any?, row: (SQLiteStatement) -> T): List<T> =

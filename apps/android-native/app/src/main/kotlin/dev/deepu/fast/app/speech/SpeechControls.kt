@@ -1,6 +1,10 @@
 package dev.deepu.fast.app.speech
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +59,7 @@ private val pause = Glyph("M9 5v14 M15 5v14")
 private val play = Glyph("M6 4l13 8l-13 8z", filled = true)
 
 @Composable
+@NonRestartableComposable
 private fun Action(text: String, glyph: Glyph? = null, onClick: () -> Unit) {
   Pressable(onClick, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)) {
     Row(Modifier.padding(horizontal = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
@@ -92,9 +98,12 @@ internal fun DictationBar(
   controller: DictationController,
   modifier: Modifier = Modifier,
 ) {
+  val activity = LocalActivity.current
+  var needsSettings by rememberSaveable { mutableStateOf(false) }
   var permissionInFlight by rememberSaveable { mutableStateOf(false) }
   val permission = rememberLauncherForActivityResult(remember { ActivityResultContracts.RequestPermission() }) { granted ->
     permissionInFlight = false
+    needsSettings = !granted && activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == false
     if (granted && controller.state.value == DictationState.PermissionDenied) controller.cancel()
   }
   if (!settings.enabled) return
@@ -127,6 +136,18 @@ internal fun DictationBar(
           if (!permissionInFlight) {
             permissionInFlight = true
             permission.launch(Manifest.permission.RECORD_AUDIO)
+          }
+        }
+        if (needsSettings && activity != null) {
+          Action("Settings") {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName))
+            try {
+              activity.startActivity(intent)
+            } catch (_: android.content.ActivityNotFoundException) {
+              needsSettings = false
+            } catch (_: SecurityException) {
+              needsSettings = false
+            }
           }
         }
       } else if (state != DictationState.Recording && state != DictationState.Transcribing) {

@@ -19,6 +19,7 @@ import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.ReasoningRow
 import dev.deepu.fast.core.present.SubagentRow
 import dev.deepu.fast.core.present.SubagentStatus
+import dev.deepu.fast.core.present.WorkGroupRow
 
 internal class Slot(val ref: ItemRef, val item: TurnItem) {
   var index = -1
@@ -46,26 +47,41 @@ internal class Slot(val ref: ItemRef, val item: TurnItem) {
   }
 }
 
-private class Segment(val slots: List<Slot>, val context: SegmentContext, val rows: List<FeedRow>) {
+internal class DerivedSegment(val slots: List<Slot>, val context: SegmentContext, val rows: List<FeedRow>) {
   val key: String
     get() = slots[0].key
 }
 
+internal class DeriveDelta(
+  val segments: List<DerivedSegment>,
+  val firstModifiedSegment: Int,
+  val thinkingRow: FeedRow?,
+)
+
 internal class FeedDeriver {
   private val rows = RowFactory()
-  private var slots: List<Slot> = emptyList()
+  private var slots = ArrayList<Slot>()
   private var slotByItem = HashMap<String, Slot>()
   private var heldItems: RecordMap<TurnItem>? = null
   private var heldInherited: RecordMap<TurnItem>? = null
   private var heldPages: List<Page> = emptyList()
+  private var heldRuns: RecordMap<Run>? = null
+  private var cachedLatestRun: Run? = null
   private var everyRefHadAnItem = false
   private var sharedIds = false
   private var firstChanged = 0
+  private var secretSlotCount = 0
+  private var shapeChangedBeforePrev = true
+  private var boundsValidForSize = -1
+  private var boundsPrefixSegs = 0
   private var runFirst = HashMap<String, Int>()
   private var runLast = HashMap<String, Int>()
-  private var segments: List<Segment> = emptyList()
+  private var segments = ArrayList<DerivedSegment>()
+  private var lastHasLatestRun = false
+  private var lastLatestSegment = -1
+  private var lastLatestRun: LatestRun? = null
+  private var lastWorkingSince: Long? = null
   private var thinkingRow: FeedRow? = null
-  private var boundsSlots: List<Slot> = emptyList()
   private var bounds = IntArray(0)
   private var latestRunId: RunId? = null
   private var latestIndex = -1
@@ -103,79 +119,206 @@ internal class FeedDeriver {
     return 48L + cap * 4L + size * (32L + if (valueBoxed) 16L else 0L)
   }
 
-  fun pendingSecret() = slots.firstNotNullOfOrNull { slot ->
-    (slot.item as? TurnItem.SecretRequest)?.request?.takeIf {
-      it.answerable && slot.ref.isLocal && it.threadId == slot.ref.source && it.itemId == slot.itemId
+  fun pendingSecret() =
+    if (secretSlotCount <= 0) null
+    else {
+      slots.firstNotNullOfOrNull { slot ->
+        (slot.item as? TurnItem.SecretRequest)?.request?.takeIf {
+          it.answerable && slot.ref.isLocal && it.threadId == slot.ref.source && it.itemId == slot.itemId
+        }
+      }
     }
-  }
 
   fun derive(state: ThreadState): List<FeedRow> {
+    val delta = deriveIncremental(state)
+    var total = if (delta.thinkingRow != null) 1 else 0
+    for (i in delta.segments.indices) total += delta.segments[i].rows.size
+    val output = ArrayList<FeedRow>(total)
+    for (i in delta.segments.indices) output.addAll(delta.segments[i].rows)
+    delta.thinkingRow?.let(output::add)
+    return output
+  }
+
+  internal fun deriveIncremental(state: ThreadState): DeriveDelta {
     val current = slotsOf(state)
     val latest = latestRunOf(state)
     val latestRun = latest?.let { LatestRun(it.id, it.status, it.startedAt.msOrNull(), it.completedAt.msOrNull()) }
     val workingSince = if (latest != null && latestRun?.unsettled == true) latest.startedAt.msOrNull() ?: latest.requestedAt.msOrNull() else null
     val segmentStarts = boundsFor(current, latestRun?.runId)
 
-    val elsewhere = SegmentContext(null, latestRun != null, null, false)
-    val prior = segments
-    var byKey: HashMap<String, Segment>? = null
-    var priorRowMap: HashMap<String, FeedRow>? = null
-    val fallbackPrior: (() -> Map<String, FeedRow>)? =
-      if (prior.isEmpty()) null
-      else {
-        {
-          priorRowMap
-            ?: HashMap<String, FeedRow>(current.size * 4 / 3 + 1).also { map ->
-              for (segment in prior) for (row in segment.rows) map[row.key] = row
-              priorRowMap = map
-            }
+    val newLatestSegment = if (latestIndex < 0 || segmentStarts.isEmpty()) -1 else segmentOf(segmentStarts, latestIndex)
+    val firstChangedSeg = if (firstChanged >= current.size || segmentStarts.isEmpty()) segmentStarts.size else segmentOf(segmentStarts, firstChanged)
+    val hasLatest = latestRun != null
+    val priorSize = segments.size
+    val stableEnd =
+      if (priorSize > 0 && boundsPrefixSegs > 0 && hasLatest == lastHasLatestRun) {
+        var stable = minOf(boundsPrefixSegs, firstChangedSeg, priorSize, segmentStarts.size)
+        if (segmentStarts.size != priorSize) stable = minOf(stable, priorSize - 1)
+        if (lastLatestSegment >= 0 && lastLatestSegment != newLatestSegment) stable = minOf(stable, lastLatestSegment)
+        if (newLatestSegment >= 0 && (newLatestSegment != lastLatestSegment || latestRun != lastLatestRun || workingSince != lastWorkingSince)) {
+          stable = minOf(stable, newLatestSegment)
+        }
+        stable.coerceAtLeast(0)
+      } else {
+        0
+      }
+
+    val elsewhere = SegmentContext(null, hasLatest, null, false)
+    var firstModified = segmentStarts.size
+    if (stableEnd == 0) {
+      val prior = segments
+      var byKey: HashMap<String, DerivedSegment>? = null
+      var priorRowMap: HashMap<String, FeedRow>? = null
+      val fallbackPrior: (() -> Map<String, FeedRow>)? =
+        if (prior.isEmpty()) null
+        else {
+          {
+            priorRowMap
+              ?: HashMap<String, FeedRow>(current.size * 4 / 3 + 1).also { map ->
+                for (segment in prior) for (row in segment.rows) map[row.key] = row
+                priorRowMap = map
+              }
+          }
+        }
+      val next = ArrayList<DerivedSegment>(segmentStarts.size)
+      for (index in segmentStarts.indices) {
+        val start = segmentStarts[index]
+        val end = if (index + 1 < segmentStarts.size) segmentStarts[index + 1] else current.size
+        val contains = index == newLatestSegment
+        val firstSlotKey = current[start].key
+        val positional = prior.getOrNull(index)
+        val cached =
+          if (positional != null && positional.key == firstSlotKey) {
+            positional
+          } else if (prior.isEmpty()) {
+            null
+          } else {
+            val map = byKey ?: HashMap<String, DerivedSegment>(prior.size * 2).also { map -> for (segment in prior) map[segment.key] = segment }
+            byKey = map
+            map[firstSlotKey]
+          }
+        val isLast = index == segmentStarts.size - 1
+        val context = if (contains || isLast) SegmentContext(if (contains) latestRun else null, hasLatest && !contains, if (contains) workingSince else null, isLast) else elsewhere
+        val unchanged = cached != null && cached.context == context && (if (end <= firstChanged) cached.slots.size == end - start else sameRange(cached.slots, current, start, end))
+        val result = if (unchanged) cached!! else rederive(state.messages, current, start, end, context, cached, fallbackPrior)
+        if (firstModified == segmentStarts.size && (positional == null || positional !== result)) firstModified = index
+        next.add(result)
+      }
+      if (priorSize > segmentStarts.size && segmentStarts.size < firstModified) firstModified = segmentStarts.size
+      segments = next
+    } else {
+      val prior = segments
+      var byKey: HashMap<String, DerivedSegment>? = null
+      var priorRowMap: HashMap<String, FeedRow>? = null
+      val fallbackPrior: (() -> Map<String, FeedRow>) = {
+        priorRowMap
+          ?: HashMap<String, FeedRow>(current.size * 4 / 3 + 1).also { map ->
+            for (segment in prior) for (row in segment.rows) map[row.key] = row
+            priorRowMap = map
+          }
+      }
+      for (index in stableEnd until segmentStarts.size) {
+        val start = segmentStarts[index]
+        val end = if (index + 1 < segmentStarts.size) segmentStarts[index + 1] else current.size
+        val contains = index == newLatestSegment
+        val firstSlotKey = current[start].key
+        val positional = prior.getOrNull(index)
+        val cached =
+          if (positional != null && positional.key == firstSlotKey) {
+            positional
+          } else {
+            val map = byKey ?: HashMap<String, DerivedSegment>(prior.size * 2).also { map -> for (segment in prior) map[segment.key] = segment }
+            byKey = map
+            map[firstSlotKey]
+          }
+        val isLast = index == segmentStarts.size - 1
+        val context = if (contains || isLast) SegmentContext(if (contains) latestRun else null, hasLatest && !contains, if (contains) workingSince else null, isLast) else elsewhere
+        val unchanged = cached != null && cached.context == context && (if (end <= firstChanged) cached.slots.size == end - start else sameRange(cached.slots, current, start, end))
+        val result = if (unchanged) cached!! else rederive(state.messages, current, start, end, context, cached, fallbackPrior)
+        if (index < segments.size) {
+          if (segments[index] !== result) {
+            segments[index] = result
+            if (index < firstModified) firstModified = index
+          }
+        } else {
+          segments.add(result)
+          if (index < firstModified) firstModified = index
         }
       }
-    val next = ArrayList<Segment>(segmentStarts.size)
-    val output = ArrayList<FeedRow>(current.size + 1)
-    var compacting = false
-    for (index in segmentStarts.indices) {
-      val start = segmentStarts[index]
-      val end = if (index + 1 < segmentStarts.size) segmentStarts[index + 1] else current.size
-      val contains = latestIndex in start until end
-      val firstSlotKey = current[start].key
-      val positional = prior.getOrNull(index)
-      val cached =
-        if (positional != null && positional.key == firstSlotKey) {
-          positional
-        } else if (prior.isEmpty()) {
-          null
-        } else {
-          val map = byKey ?: HashMap<String, Segment>(prior.size * 2).also { map -> for (segment in prior) map[segment.key] = segment }
-          byKey = map
-          map[firstSlotKey]
-        }
-      val isLast = index == segmentStarts.size - 1
-      val context = if (contains || isLast) SegmentContext(if (contains) latestRun else null, latestRun != null && !contains, if (contains) workingSince else null, isLast) else elsewhere
-      val unchanged = cached != null && cached.context == context && (if (end <= firstChanged) cached.slots.size == end - start else sameRange(cached.slots, current, start, end))
-      val result = if (unchanged) cached!! else rederive(state.messages, current, start, end, context, cached, fallbackPrior)
-      next.add(result)
-      output.addAll(result.rows)
-      if (contains && !compacting) compacting = result.rows.any { it is DividerRow && it.kind == DividerKind.Compaction && it.active }
+      if (segments.size > segmentStarts.size) {
+        if (segmentStarts.size < firstModified) firstModified = segmentStarts.size
+        while (segments.size > segmentStarts.size) segments.removeAt(segments.size - 1)
+      }
     }
-    segments = next
+
+    lastHasLatestRun = hasLatest
+    lastLatestSegment = newLatestSegment
+    lastLatestRun = latestRun
+    lastWorkingSince = workingSince
     cachedHeapBytes = -1L
-    thinking(output, current, latestRun, workingSince, compacting)?.let(output::add)
-    return output
+
+    val compacting =
+      if (newLatestSegment in segments.indices) {
+        segments[newLatestSegment].rows.any { it is DividerRow && it.kind == DividerKind.Compaction && it.active }
+      } else {
+        false
+      }
+    var lastRow: FeedRow? = null
+    for (i in segments.size - 1 downTo 0) {
+      val segRows = segments[i].rows
+      if (segRows.isNotEmpty()) {
+        lastRow = segRows[segRows.size - 1]
+        break
+      }
+    }
+    val liveThinking = thinking(lastRow, current, latestRun, workingSince, compacting)
+    return DeriveDelta(segments, firstModified, liveThinking)
+  }
+
+  private fun segmentOf(starts: IntArray, slotIndex: Int): Int {
+    var lo = 0
+    var hi = starts.size - 1
+    while (lo < hi) {
+      val mid = (lo + hi + 1) ushr 1
+      if (starts[mid] <= slotIndex) lo = mid else hi = mid - 1
+    }
+    return lo
   }
 
   private fun slotsOf(state: ThreadState): List<Slot> {
-    val previous = slots
     val pages = state.timeline.pages
     var totalRefs = 0
     for (page in pages) totalRefs += page.size
-    val next = ArrayList<Slot>(maxOf(previous.size + 8, totalRefs))
     if (slotByItem.isEmpty() && totalRefs > 16) slotByItem = HashMap(totalRefs * 4 / 3 + 1)
+    val prevSize = slots.size
     val shared = sharedRefs(state, pages)
-    if (shared > 0) next.addAll(previous.subList(0, shared))
-    firstChanged = shared
-    if (shared > 0 && !refresh(state, next, shared)) next.clear()
-    if (next.isEmpty()) firstChanged = 0
+    shapeChangedBeforePrev = shared < prevSize
+    var previousForLookup: List<Slot> = slots
+    val next: ArrayList<Slot>
+    if (shared > 0) {
+      next = slots
+      if (shared < next.size) {
+        for (i in next.size - 1 downTo shared) {
+          if (next.removeAt(i).item is TurnItem.SecretRequest) secretSlotCount--
+        }
+      }
+      firstChanged = shared
+      if (!refresh(state, next, shared)) {
+        previousForLookup = ArrayList(next)
+        next.clear()
+        secretSlotCount = 0
+        firstChanged = 0
+        shapeChangedBeforePrev = true
+        boundsValidForSize = -1
+      }
+    } else {
+      previousForLookup = slots
+      next = ArrayList(maxOf(prevSize + 8, totalRefs))
+      secretSlotCount = 0
+      firstChanged = 0
+      shapeChangedBeforePrev = true
+      boundsValidForSize = -1
+    }
     var complete = true
     var position = 0
     for (page in pages) {
@@ -191,7 +334,9 @@ internal class FeedDeriver {
           complete = false
           continue
         }
-        next.add(slotFor(ref, item, next, previous))
+        val slot = slotFor(ref, item, next, previousForLookup)
+        if (slot.item is TurnItem.SecretRequest) secretSlotCount++
+        next.add(slot)
       }
       position += refs.size
     }
@@ -218,13 +363,34 @@ internal class FeedDeriver {
           return@forEachPutSince
         }
         val item = state.item(slot.ref)
-        if (item == null) intact = false
-        else if (item !== slot.item) {
+        if (item == null) {
+          intact = false
+        } else if (item !== slot.item) {
+          if (slot.item is TurnItem.SecretRequest) secretSlotCount--
+          if (item is TurnItem.SecretRequest) secretSlotCount++
+          if (slot.item.header.runId != item.header.runId || (slot.item is TurnItem.UserMessage) != (item is TurnItem.UserMessage)) {
+            shapeChangedBeforePrev = true
+          }
           next[slot.index] = Slot(slot.ref, item).also { it.index = slot.index; slotByItem[id] = it }
           if (slot.index < firstChanged) firstChanged = slot.index
         }
       }
-    return known && intact
+    if (known) return intact
+    if (!intact) return false
+    for (i in 0 until shared) {
+      val slot = next[i]
+      val item = state.item(slot.ref) ?: return false
+      if (!sameItem(slot.item, item)) {
+        if (slot.item is TurnItem.SecretRequest) secretSlotCount--
+        if (item is TurnItem.SecretRequest) secretSlotCount++
+        if (slot.item.header.runId != item.header.runId || (slot.item is TurnItem.UserMessage) != (item is TurnItem.UserMessage)) {
+          shapeChangedBeforePrev = true
+        }
+        next[i] = Slot(slot.ref, item).also { it.index = i; slotByItem[slot.itemId.value] = it }
+        if (i < firstChanged) firstChanged = i
+      }
+    }
+    return true
   }
 
   private fun sharedRefs(state: ThreadState, pages: List<Page>): Int {
@@ -277,8 +443,11 @@ internal class FeedDeriver {
     }
 
   private fun latestRunOf(state: ThreadState): Run? {
+    if (state.runs === heldRuns) return cachedLatestRun
     var best: Run? = null
     state.runs.forEach { run -> if (best == null || run.ordinal > best!!.ordinal) best = run }
+    heldRuns = state.runs
+    cachedLatestRun = best
     return best
   }
 
@@ -288,9 +457,9 @@ internal class FeedDeriver {
     start: Int,
     end: Int,
     context: SegmentContext,
-    cached: Segment?,
+    cached: DerivedSegment?,
     fallbackPrior: (() -> Map<String, FeedRow>)?,
-  ): Segment {
+  ): DerivedSegment {
     val slice = ArrayList<Slot>(end - start)
     for (i in start until end) slice.add(current[i])
     rows.begin(cached?.rows, if (cached == null) fallbackPrior else null)
@@ -300,34 +469,39 @@ internal class FeedDeriver {
       } finally {
         rows.end()
       }
-    return Segment(slice, context, derived)
+    return DerivedSegment(slice, context, derived)
   }
 
   private fun boundsFor(current: List<Slot>, runId: RunId?): IntArray {
-    if (!sameShape(boundsSlots, current)) {
-      if (!extendBounds(current)) bounds = segmentBounds(current)
-      boundsSlots = current
-      latestRunId = null
-      latestIndex = -1
+    var rebuilt = false
+    if (!shapeChangedBeforePrev && boundsValidForSize == current.size) {
+      boundsPrefixSegs = bounds.size
+    } else if (!shapeChangedBeforePrev && boundsValidForSize > 0 && current.size > boundsValidForSize && extendBoundsFrom(current, boundsValidForSize)) {
+      boundsValidForSize = current.size
+      rebuilt = true
+    } else {
+      bounds = segmentBounds(current)
+      boundsValidForSize = current.size
+      boundsPrefixSegs = 0
+      rebuilt = true
     }
-    if (runId != latestRunId) {
+    if (rebuilt || runId != latestRunId || (runId != null && latestIndex < 0)) {
       latestRunId = runId
       latestIndex = if (runId == null) -1 else runFirst[runId.value] ?: -1
     }
     return bounds
   }
 
-  private fun extendBounds(current: List<Slot>): Boolean {
-    val held = boundsSlots
+  private fun extendBoundsFrom(current: List<Slot>, prevSize: Int): Boolean {
     val heldBounds = bounds
-    if (held.isEmpty() || heldBounds.isEmpty() || current.size <= held.size || !sameShape(held, current, held.size)) return false
+    if (prevSize <= 0 || heldBounds.isEmpty() || current.size <= prevSize) return false
     val lastStart = heldBounds[heldBounds.size - 1]
-    for (index in held.size until current.size) {
+    for (index in prevSize until current.size) {
       val runId = current[index].item.header.runId?.value ?: continue
       val first = runFirst[runId] ?: continue
       if (first < lastStart) return false
     }
-    for (index in held.size until current.size) {
+    for (index in prevSize until current.size) {
       val runId = current[index].item.header.runId?.value ?: continue
       if (runId !in runFirst) runFirst[runId] = index
       runLast[runId] = index
@@ -340,19 +514,9 @@ internal class FeedDeriver {
       val runId = slot.item.header.runId?.value ?: continue
       reach = maxOf(reach, runLast.getValue(runId))
     }
+    boundsPrefixSegs = heldBounds.size - 1
     val added = cuts ?: return true
     bounds = heldBounds.copyOf(heldBounds.size + added.size).also { for (i in added.indices) it[heldBounds.size + i] = added[i] }
-    return true
-  }
-
-  private fun sameShape(left: List<Slot>, right: List<Slot>, count: Int = -1): Boolean {
-    if (count < 0 && left.size != right.size) return false
-    for (index in 0 until if (count < 0) left.size else count) {
-      val a = left[index]
-      val b = right[index]
-      if (a === b) continue
-      if (a.item.header.runId != b.item.header.runId || (a.item is TurnItem.UserMessage) != (b.item is TurnItem.UserMessage)) return false
-    }
     return true
   }
 
@@ -401,11 +565,10 @@ internal class FeedDeriver {
     return true
   }
 
-  private fun thinking(output: List<FeedRow>, slots: List<Slot>, latestRun: LatestRun?, workingSince: Long?, compacting: Boolean): FeedRow? {
+  private fun thinking(last: FeedRow?, slots: List<Slot>, latestRun: LatestRun?, workingSince: Long?, compacting: Boolean): FeedRow? {
     val activeRunId = latestRun?.takeIf { it.unsettled }?.runId ?: return null
     if (workingSince == null || latestRun.status == dev.deepu.fast.core.domain.RunStatus.Preparing || compacting) return null
-    val last = output.lastOrNull()
-    if (last is AssistantMessageRow && last.streaming) return null
+    if ((last is AssistantMessageRow && last.streaming) || (last is WorkGroupRow && last.entries.any { it.live }) || (last is ReasoningRow && last.streaming)) return null
     var waitingOn = 0
     for (index in slots.indices.reversed()) {
       val item = slots[index].item

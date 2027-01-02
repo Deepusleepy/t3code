@@ -26,25 +26,41 @@ internal object SubscribeWire {
     }
 
   private const val CONFIG_STREAM_BASE =
-    "{\"omitKeybindings\":true,\"workspaceSnapshotsOnDemand\":true,\"providerCatalogsOnDemand\":true,\"providerCatalogDigests\":true,\"modelCapabilityProfiles\":true"
+    "{\"omitKeybindings\":true,\"workspaceSnapshotsOnDemand\":true,\"providerCatalogsOnDemand\":true,\"providerCatalogDigests\":true,\"modelCapabilityProfiles\":true,\"checkStampDeltas\":true,\"providerStatusDeltas\":true,\"discoveryDeltas\":true"
   private const val CONFIG_STREAM_BASE_END = "$CONFIG_STREAM_BASE}"
 
-  fun thread(thread: ThreadId, after: Seq, optIns: OptInSet, eventLogId: String? = null): String =
+  fun thread(thread: ThreadId, after: Seq, optIns: OptInSet, eventLogId: String? = null, background: Boolean = false): String =
     buildString(192) {
       append("{\"threadId\":")
       JsonWriter.quote(this, thread.value)
       if (after.isKnown) append(",\"afterSequence\":").append(after.value)
       if (after.isKnown && eventLogId != null) logId(eventLogId)
       flags(OptInStream.Thread, optIns)
+      if (background) append(",\"background\":true")
       append('}')
     }
 
-  fun shell(after: Seq, optIns: OptInSet, eventLogId: String? = null): String =
+  fun shell(
+    after: Seq,
+    optIns: OptInSet,
+    eventLogId: String? = null,
+    omitOlderDelegatedTasks: Boolean = false,
+    knownProjectIdentities: String? = null,
+  ): String =
     buildString(128) {
       append('{')
       if (after.isKnown) append("\"afterSequence\":").append(after.value)
       if (after.isKnown && eventLogId != null) logId(eventLogId)
       flags(OptInStream.Shell, optIns)
+      if (omitOlderDelegatedTasks) {
+        if (length > 1) append(',')
+        append("\"omitOlderDelegatedTasks\":true")
+      }
+      if (after.isKnown && !knownProjectIdentities.isNullOrEmpty()) {
+        if (length > 1) append(',')
+        append("\"knownProjectIdentities\":")
+        JsonWriter.quote(this, knownProjectIdentities)
+      }
       append('}')
     }
 
@@ -53,13 +69,25 @@ internal object SubscribeWire {
     JsonWriter.quote(this, id)
   }
 
-  fun shellPath(after: Seq, eventLogId: String?): String =
+  fun shellPath(after: Seq, eventLogId: String?, optIns: OptInSet = OptInSet.None): String =
     buildString {
       append("/api/orchestration/shell")
-      if (after.isKnown) {
-        append("?resumeFrom=").append(after.value)
-        if (eventLogId != null) append("&eventLogId=").append(encodeSegment(eventLogId))
+      var sep = '?'
+      fun param(name: String, value: String) {
+        append(sep).append(name).append('=').append(value)
+        sep = '&'
       }
+      if (after.isKnown) {
+        param("resumeFrom", after.value.toString())
+        if (eventLogId != null) param("eventLogId", encodeSegment(eventLogId))
+      }
+      if (OptIn.OmitIdleSubagents in optIns) param("omitIdleSubagents", "1")
+      if (OptIn.OmitOlderSettled in optIns) {
+        param("omitOlderSettled", "1")
+        param("omitOlderDelegatedTasks", "1")
+      }
+      if (OptIn.CompactShell in optIns) param("compactShell", "1")
+      if (OptIn.ShellCompactIds in optIns) param("compactIds", "1")
     }
 
   fun historyPath(thread: ThreadId, cursor: String, optIns: OptInSet): String =

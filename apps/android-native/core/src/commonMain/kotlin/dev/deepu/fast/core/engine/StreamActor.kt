@@ -42,6 +42,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private val scope = actorScope
 
   private val reads = CoroutineScope(scope.coroutineContext + parts.dispatchers.decode)
+  private val backgroundReads = CoroutineScope(scope.coroutineContext + parts.dispatchers.background)
   protected val subscription = Subscription(spec, this, parts.owner, parts.forms, parts.ids, parts.limits)
   private val mailbox =
     object : Mailbox<Turn<V, M>>(scope, parts.onError) {
@@ -114,8 +115,11 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   protected fun postLater(afterMs: Long, message: M): Job = later(afterMs, Turn.Own(message))
 
+  protected open val preferBackgroundDecode: Boolean
+    get() = false
+
   protected fun fetch(failed: (Exception) -> M, work: suspend () -> M) {
-    reads.launch {
+    (if (preferBackgroundDecode) backgroundReads else reads).launch {
       val message =
         try {
           work()
@@ -284,7 +288,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   final override fun subscribe(attempt: Long, payload: String): StreamHandle {
     closeLane()
-    val next = DecodeLane(spec.decoder(), parts.decodeScope, Output(attempt), parts.bounds.softPendingChars, parts.bounds.hardPendingChars)
+    val decodeScope = if (preferBackgroundDecode) parts.backgroundDecodeScope else parts.decodeScope
+    val next = DecodeLane(spec.decoder(), decodeScope, Output(attempt), parts.bounds.softPendingChars, parts.bounds.hardPendingChars)
     lane = next
     laneAttempt = attempt
     val handle = checkNotNull(session) { "subscribe without a session" }.subscribe(spec.tag, payload, next)

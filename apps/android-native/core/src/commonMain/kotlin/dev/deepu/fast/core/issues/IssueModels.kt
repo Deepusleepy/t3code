@@ -139,7 +139,7 @@ data class IssueEvent(
 ) : IssueActivity
 
 data class IssuePull(val reference: IssueReference, val title: String, val state: String, val isDraft: Boolean, val closesIssue: Boolean)
-data class IssueComments(val comments: List<IssueComment>, val nextCursor: String?)
+class IssueComments(val comments: List<IssueComment>, val nextCursor: String?)
 data class Assignee(val id: String, val actor: PullRequestActor)
 data class IssueCandidates(
   val labels: List<PullRequestLabel>,
@@ -169,9 +169,9 @@ data class IssueDetail(
 }
 
 sealed interface IssueChange {
-  data class Move(val state: IssueState) : IssueChange
+  class Move(val state: IssueState) : IssueChange
   data class Edit(val title: String? = null, val body: String? = null) : IssueChange
   data class Labels(val labels: List<PullRequestLabel>) : IssueChange
-  data class Assign(val people: List<Assignee>) : IssueChange
+  class Assign(val people: List<Assignee>) : IssueChange
   data class Comment(val body: String, val publicReply: Boolean = false) : IssueChange
 }

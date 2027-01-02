@@ -217,6 +217,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
   private val networkAvailable = AtomicBoolean(true)
   private val isMetered = AtomicBoolean(true)
+  private val isSlowLink = AtomicBoolean(false)
+  private val conserveDataState = MutableStateFlow(false)
+  override val conserveData: StateFlow<Boolean> = conserveDataState.asStateFlow()
   private val scrollActive = AtomicBoolean(false)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
@@ -226,9 +229,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val ahead = AheadLane(platform.elapsedMs, platform.ahead, platform.receivedBytes)
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
+  private val startupConnectSelections = AtomicReference<Boolean?>(null)
   private var inbox = Inbox.empty()
   private val lists = MutableStateFlow(inbox.model)
   private val listNews = Channel<Unit>(Channel.CONFLATED)
+  @Volatile private var nextWakeAtMs = Long.MAX_VALUE
   private val pagingRequested = AtomicBoolean(false)
   @Volatile private var settledWanted = 0
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
@@ -277,7 +282,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     object : StateFlow<ThreadListModel> {
       override val value: ThreadListModel
         get() {
-          listNews.trySend(Unit)
+          val wakeAt = nextWakeAtMs
+          if (wakeAt != Long.MAX_VALUE && platform.nowMs() >= wakeAt) listNews.trySend(Unit)
           return lists.value
         }
 
@@ -317,13 +323,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       }
       monitor.restore = { env ->
         val engine = hosts.value.byEnv[env]?.engine
-        withContext(platform.dispatchers.engine.decode) { engine?.cachedUsage(range) }
+        withContext(platform.dispatchers.background) { engine?.cachedUsage(range) }
       }
       if (usage.compareAndSet(held, range to monitor)) {
         monitor.observer = scope.launch {
           monitor.setForeground(latch.load().inFront)
           hosts.flatMapLatest { current ->
-            val changes = current.byEnv.values.mapNotNull { it.engine?.shell }
+            val changes = current.byEnv.values.mapNotNull { host ->
+              host.engine?.shell?.map { it.confirmedSession }?.distinctUntilChanged()
+            }
             if (changes.isEmpty()) flowOf(emptyMap())
             else combine(changes) {
               current.byEnv.mapValues { (_, host) -> host.engine?.shell?.value?.confirmedSession }
@@ -338,7 +346,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun tools(environment: EnvironmentId): HostTools {
     val host = hosts.value.byEnv[environment]
-    return HostTools(environment, host, scope, platform.dispatchers.engine.decode, platform.newId, factsByEnv) {
+    return HostTools(environment, host, scope, platform.dispatchers.background, platform.newId, factsByEnv) {
       latch.load().inFront && hosts.value.byEnv[environment] === host
     }
   }
@@ -351,7 +359,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     while (true) {
       val held = host.snapshots.value
       if (held?.session === session) return held
-      val next = HostSnapshots(owner, session)
+      val next = HostSnapshots(owner, session, prior = held?.takeIf { it.owner == owner })
       if (host.snapshots.compareAndSet(held, next)) return next
       if (engine.sessions.value !== session) return null
     }
@@ -365,9 +373,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (!warming.compareAndSet(false, true)) return
     val permits = kotlinx.coroutines.sync.Semaphore(2)
     scope.launch {
-      var prior = emptySet<HostSnapshots>()
-      hosts.flatMapLatest { current ->
-        val changes = current.byEnv.values.mapNotNull { it.engine?.shell }
+      val warmedAt = HashMap<Owner, Long>()
+      val hydrated = HashSet<HostSnapshots>()
+      val activeFlow = hosts.flatMapLatest { current ->
+        val changes = current.byEnv.values.mapNotNull { host ->
+          host.engine?.shell?.map { it.confirmedSession != null }?.distinctUntilChanged()
+        }
         if (changes.isEmpty()) flowOf(emptySet())
         else combine(changes) {
           current.byEnv.values.mapNotNull { host ->
@@ -375,11 +386,30 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             if (engine.shell.value.confirmedSession != null) snapshots(engine.owner) else null
           }.toSet()
         }.distinctUntilChanged()
-      }.collect { active ->
-        val worker = CoroutineScope(scope.coroutineContext + platform.dispatchers.engine.decode)
-        for (snapshot in active - prior) warm(snapshot, worker, permits)
-        prior = active
       }
+      combine(activeFlow, conserveDataState) { active, conserving -> active to conserving }
+        .distinctUntilChanged()
+        .collect { (active, conserving) ->
+          val liveOwners = active.mapTo(HashSet()) { it.owner }
+          warmedAt.keys.retainAll(liveOwners)
+          hydrated.retainAll(active)
+          val worker = CoroutineScope(scope.coroutineContext + platform.dispatchers.background)
+          if (conserving) {
+            for (snapshot in active) {
+              if (hydrated.add(snapshot)) hydrateCachedPulls(snapshot, worker, permits)
+            }
+          } else {
+            val now = platform.elapsedMs()
+            for (snapshot in active) {
+              val last = warmedAt[snapshot.owner]
+              if (last == null || now - last >= WARM_SNAPSHOTS_TTL_MS) {
+                warmedAt[snapshot.owner] = now
+                hydrated.add(snapshot)
+                warm(snapshot, worker, permits)
+              }
+            }
+          }
+        }
     }
   }
 
@@ -412,6 +442,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val byEnv = hosts.value.byEnv
     val current = byEnv.values.mapNotNull { it.engine?.hostThreads }
     inbox = inbox.next(current, platform.nowMs())
+    nextWakeAtMs = inbox.nextWakeAtMs ?: Long.MAX_VALUE
     lists.value = inbox.model
     if (!pagingRequested.exchange(false) && lists.subscriptionCount.value == 0) return
     for (host in current) if (host.countsUnsure) byEnv[host.env]?.engine?.recountOlderSettled()
@@ -452,6 +483,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       held.drafts.flushAll()
       held.edits.flush()
       held.launcherOrNull()?.flush()
+      held.storage.cache.flushSoon()
     }
   }
 
@@ -463,6 +495,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun metered(metered: Boolean) {
     isMetered.store(metered)
     ahead.metered(metered)
+    conserveDataState.value = metered || isSlowLink.load()
+    for (host in hosts.value.byEnv.values) host.engine?.networkKnown()
+  }
+
+  override fun slowLink(slow: Boolean) {
+    isSlowLink.store(slow)
+    ahead.slow(slow)
+    conserveDataState.value = isMetered.load() || slow
     for (host in hosts.value.byEnv.values) host.engine?.networkKnown()
   }
 
@@ -484,6 +524,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in hosts.value.byEnv.values) {
       host.engine?.trimMemory(pressure)
       host.bodies?.forgetHeld()
+      if (pressure == MemoryPressure.Low) {
+        host.details.value = emptyMap()
+        host.resources.value = null
+        host.usage.value = null
+        scope.launch { host.configReads.invalidate() }
+      }
     }
   }
 
@@ -539,7 +585,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       host.port?.let { port ->
         host.bodies {
           val streams = factsByEnv.map { it[env]?.takeIf(HostFacts::live)?.abilities?.commandOutputStreaming }
-          ItemBodies(port, scope, platform.dispatchers.engine.decode, streams)
+          ItemBodies(port, scope, platform.dispatchers.background, streams)
         }
       }
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, held.images, { factsByEnv.value[env]?.abilities?.attachments == true }, bodies, held.edits, engine.receipts)
@@ -589,6 +635,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef): ImageFile? {
     val images = stores.load()?.images ?: return null
     return guarded { images.file(environment, ref) }
+  }
+
+  override suspend fun cachedImageFile(environment: EnvironmentId, ref: ImageRef): ImageFile? {
+    val images = stores.load()?.images ?: return null
+    return guarded { images.cachedFile(environment, ref) }
   }
 
   override fun files(workspace: Workspace): WorkspaceFiles = stores.load()?.takeIf { hosts.value.byEnv[workspace.environment] != null }?.files?.open(workspace) ?: ClosedFiles(workspace)
@@ -694,7 +745,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val storesScope = CoroutineScope(scope.coroutineContext + storesJob)
     val storage =
       try {
-        Storage.open(platform.driver, platform.paths, platform.files, vault, platform.dispatchers.storage, storesScope, platform.newId)
+        Storage.open(platform.driver, platform.paths, platform.files, vault, platform.dispatchers.storage, storesScope, platform.newId, platform.cacheBudget)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Throwable) {
@@ -704,26 +755,42 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         return
       }
     val stored = storage.takeStartup()
+    startupConnectSelections.store(stored.hasConnectSelections)
     val launches = stored.launchDrafts
     val lastLaunch = stored.launchLast
     val kept = stored.threadActions.mapNotNull { blob -> guarded { KeptActions.decode(blob) } }
     if (kept.isNotEmpty()) threadActions.value.restore(kept)
-    val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
+    val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError, platform.bounds.draftMaxWaitMs)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
-    val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError)
+    val images = ImageService(
+      { storage.user },
+      platform.blobs,
+      ::port,
+      ::originOf,
+      storesScope,
+      platform.nowMs,
+      platform.newId,
+      platform.onError,
+      attachmentLimitsOf = { env ->
+        factsByEnv.value[env]?.takeIf { it.live }?.let { live ->
+          dev.deepu.fast.core.attach.AttachmentLimits(live.abilities.attachments, live.abilities.fileAttachmentMaxUploadBytes)
+        }
+      },
+      conserveData = { conserveDataState.value },
+    )
     followUps.value = if (stored.queuesFollowUps) FollowUp.Queue else FollowUp.Steer
     stores.store(
-      Stores(storage, drafts, QueuedEdits(stored.queuedEdits, storage.user::keepQueuedEdit, storesScope, platform.bounds.draftSaveMs, platform.onError), feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
+      Stores(storage, drafts, QueuedEdits(stored.queuedEdits, storage.user::keepQueuedEdit, storesScope, platform.bounds.draftSaveMs, platform.onError, platform.bounds.draftMaxWaitMs), feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
         Launcher(
           storesScope, launches, lastLaunch?.takeIf { last -> stores.load()?.forgotten.orEmpty().none { it.value == last.environment } }, hosts.value.byEnv.keys, launchStore(storage.user), ::port, environments, facts,
-          { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch,
+          { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch, platform.bounds.draftMaxWaitMs,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
     )
     val installed =
       stored.registrations.map { registration ->
         val env = registration.owner.env
-        scope.async { install(registration, storage, feed, stored.operations[env], stored.configCaches[env], env in stored.facts) }
+        scope.async { install(registration, storage, feed, stored.operations[env], stored.configCaches[env], env in stored.hasFacts) }
       }.awaitAll()
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
@@ -732,7 +799,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (launches.isNotEmpty()) stores.load()?.launcher
     startups.value = Startup.Ready
     startObserving()
-    for (host in installed) begin(host, storage, stored.facts, firstFrame)
+    for (host in installed) begin(host, storage, firstFrame = firstFrame)
     for (env in kept.mapTo(LinkedHashSet()) { it.ref.environmentId }) threadActions.value.resume(env)
     storesScope.launch {
       warm.join()
@@ -847,7 +914,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (attempt.isForgotten(env)) return PairResult.Failed(PairFailure.Unknown, "You forgot this host while it was pairing, so it was not saved. If the code no longer works, make a new one on the host.")
     val hosts = guarded { attempt.held.storage.user.registrations() } ?: return PairResult.Failed(PairFailure.Unknown, "Your saved hosts could not be read, so nothing was sent. Try again.")
     val saved = hosts.firstOrNull { it.owner.env == env } ?: return null
-    if (saved.routes.any { Origin.parse(it) == attempt.origin }) return null
+    if (saved.connectOnly || saved.routes.any { Origin.parse(it) == attempt.origin }) return null
     val name = saved.nickname ?: saved.label
     val known = saved.preferred
     val advice =
@@ -864,9 +931,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     var done = false
     try {
       held.drafts.flush(env)
+      held.edits.drain(env)
+      val tunnel = hosts.value.byEnv[env]?.routes?.tunnel
       val registration =
         held.storage.register(env, descriptor.label, attempt.origin.value, EnvironmentDescriptor.encodeJson(descriptor), platform.nowMs(), staged)
-      val host = install(registration, held.storage, held.feed)
+      val host = install(registration, held.storage, held.feed, tunnel = tunnel)
       held.drafts.open(env)
       answers.hostGone(env)
       swap(hosts.value.byEnv + (env to host))
@@ -940,11 +1009,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val launcher = held.launcherOrNull()
     var leaving = emptyList<LaunchDraft.Leaving>()
     try {
+      if (disconnect) {
+        held.edits.drain(env)
+        held.drafts.flush(env, requireSaved = true)
+      }
       hosts.value.byEnv[env]?.engine?.close()
       leaving = launcher?.leaving(env).orEmpty()
       if (disconnect) {
         val owner = checkNotNull(hosts.value.byEnv[env]?.engine).owner
-        held.edits.drain(env)
         held.storage.suspendConnect(owner, leaving.map { it.stored })
       } else {
         held.storage.forgetHost(env, leaving.map { it.stored }) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
@@ -953,7 +1025,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       throw cancelled
     } catch (failure: Exception) {
       platform.onError(failure)
-      if (!disconnect) restore(env, held)
+      restore(env, held)
       if (env in hosts.value.byEnv) return ForgetResult.Failed
     }
     held.forgotten += env
@@ -969,6 +1041,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   private suspend fun wiped() {
+    startups.value = Startup.Loading
+    startupConnectSelections.store(null)
     try {
       val held = stores.exchange(null)
       if (held == null) {
@@ -1052,6 +1126,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       platform.onError(failure)
       null
     }
+
+  internal fun startupHasConnectSelections(): Boolean? = startupConnectSelections.load()
 
   internal suspend fun selections() = guarded { withUser { it.connectSelections() } }.orEmpty()
 
@@ -1160,7 +1236,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         host.engine.permissions.allows("orchestration:read")
       check(valid())
       checkNotNull(host.routes).diff(request).also { check(valid()) }
-    }, platform.dispatchers.engine.decode)
+    }, platform.dispatchers.background)
 
   override fun terminals(environment: EnvironmentId) = port(environment)?.sessions?.let { TerminalHost(it) }
 
@@ -1183,6 +1259,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
     private val WHITESPACE = Regex("\\s+")
     private const val NICKNAME_MAX = 64
+    private const val WARM_SNAPSHOTS_TTL_MS = 180_000L
 
     fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)
   }

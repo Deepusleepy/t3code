@@ -10,7 +10,7 @@ private val userStore = File("../core/src/commonMain/kotlin/dev/deepu/fast/core/
 private val overlays = setOf("SheetScaffold", "DetailSheet", "PushedPage", "EditorPage", "HostedOverlay", "FastSheet", "FastMenu", "AnchoredMenu", "Popup", "Dialog", "DatePickerDialog", "TimePickerDialog")
 private val navigation = setOf("RootTab", "AdminPage", "Setting", "SettingsPage", "DraftPanel", "MenuStep", "GitPage", "Management")
 private val localNavigation = setOf("Editor", "Panel", "Detail", "Choice", "Mode", "Picker")
-private val lex = Regex("""(?s)//[^\n]*|/\*.*?\*/|"{3}.*?"{3}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|`[^`]+`|\w+|[^\s]""")
+private val lex = Regex("""(?s)//[^\n]*|/\*.*?\*/|"{3}.*?"{3}|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|`[^`]+`|\w+|[^\s]""")
 
 internal fun tokens(source: String) = lex.findAll(source).map { it.value }
   .filterNot { it.startsWith("//") || it.startsWith("/*") }.map { it.trim('`') }.toList()

@@ -1,6 +1,8 @@
 package dev.deepu.fast.core.usage
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.T3Core
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -26,7 +28,24 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-fun T3Core.usageMonitor(range: UsageRange): UsageMonitor = (runtime as Registry).usageMonitor(range)
+private val refreshLimits = Rpc<Boolean, Unit>("server.refreshProviders", { fresh, out ->
+  out.append("""{"limitsOnly":true,"fresh":$fresh}""")
+}) { it.skipValue() }
+
+fun T3Core.usageMonitor(range: UsageRange): UsageMonitor {
+  val registry = runtime as Registry
+  return registry.usageMonitor(range).also { it.probe = registry::probeLimits }
+}
+
+private suspend fun Registry.probeLimits(env: EnvironmentId, identity: SessionIdentity, fresh: Boolean): Boolean {
+  val engine = engines.firstOrNull { it.owner.env == env } ?: return false
+  val port = port(env) ?: return false
+  val session = port.sessions.value ?: return false
+  return port.callOn(session, refreshLimits, fresh) {
+    engine.grantLease.isCurrent && engine.permissions.allows("orchestration:read") &&
+      engine.shell.value.confirmedSession === identity && port.sessions.value === session
+  } is Outcome.Ok
+}
 
 internal class UsageProgress(
   val refresh: Boolean,
@@ -39,6 +58,7 @@ class UsageMonitor(
   private val scope: CoroutineScope,
   private val fetch: suspend (EnvironmentId, UsageSummary?) -> ToolResult<UsageSnapshot>,
 ) {
+  internal var probe: (suspend (EnvironmentId, SessionIdentity, Boolean) -> Boolean)? = null
   internal var restore: (suspend (EnvironmentId) -> UsageSnapshot?)? = null
   internal var history: (suspend (EnvironmentId, UsageSummary?) -> ToolResult<UsageSummary>)? = null
   internal var observer: Job? = null
@@ -51,6 +71,7 @@ class UsageMonitor(
   private val freshness = RefreshWindow<EnvironmentId>()
   private val sessions = mutableMapOf<EnvironmentId, SessionIdentity?>()
   private val jobs = mutableMapOf<EnvironmentId, Job>()
+  private val restores = mutableMapOf<EnvironmentId, Job>()
   private val rows = mutableMapOf<EnvironmentId, HostUsage>()
   private val state = MutableStateFlow<List<HostUsage>>(emptyList())
   val hosts = state.asStateFlow()
@@ -68,7 +89,10 @@ class UsageMonitor(
       sessions[env] = session
       val status = if (session == null) UsageStatus.Disconnected else UsageStatus.Stale
       rows[env] = HostUsage(env, status, rows[env]?.snapshot)
-      if (foreground && (visible || restore != null)) start(env)
+      if (foreground) {
+        if (visible) start(env)
+        else if (restore != null && rows[env]?.snapshot == null) startRestore(env)
+      }
     }
     publish()
   }
@@ -115,9 +139,11 @@ class UsageMonitor(
   private fun updateDemand() {
     for (env in sessions.keys) {
       if (!foreground) stop(env)
-      else if (visible || restore != null) {
+      else if (visible) {
         if (!freshness.fresh(env)) start(env)
         if (needsHistory) startHistory(env)
+      } else if (restore != null && rows[env]?.snapshot == null) {
+        startRestore(env)
       }
     }
     publish()
@@ -132,6 +158,7 @@ class UsageMonitor(
 
   private fun stop(env: EnvironmentId) {
     jobs.remove(env)?.cancel()
+    restores.remove(env)?.cancel()
     histories.remove(env)?.cancel()
     historyFreshness.invalidate(env)
   }
@@ -177,11 +204,42 @@ class UsageMonitor(
     job.start()
   }
 
+  private fun startRestore(env: EnvironmentId) {
+    val load = restore ?: return
+    if (rows[env]?.snapshot != null || env in jobs || env in restores || !scope.isActive) return
+    val job = scope.launch(start = CoroutineStart.LAZY) {
+      val request = coroutineContext.job
+      val cached = try {
+        load(env)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        null
+      }
+      withContext(NonCancellable) {
+        lock.withLock {
+          if (restores[env] !== request) return@withLock
+          restores.remove(env)
+          if (request.isActive && cached != null) {
+            val current = rows[env]
+            if (current != null && current.snapshot == null) {
+              rows[env] = current.copy(snapshot = cached)
+              publish()
+            }
+          }
+        }
+      }
+    }
+    restores[env] = job
+    job.start()
+  }
+
   @OptIn(ExperimentalCoroutinesApi::class)
   private fun start(env: EnvironmentId, refresh: Boolean = false) {
     val session = sessions[env]
     if (session == null && (restore == null || rows[env]?.snapshot != null)) return
     if (env in jobs || !scope.isActive) return
+    restores.remove(env)?.cancel()
     freshness.invalidate(env)
     val previous = rows.getValue(env)
     jobs[env] = scope.launch(start = CoroutineStart.ATOMIC) {
@@ -193,21 +251,33 @@ class UsageMonitor(
           next = next.copy(snapshot = restore?.invoke(env))
           return@launch
         }
-        val progress = UsageProgress(refresh) { snapshot, cached ->
+        val probe = probe
+        val progress = UsageProgress(refresh || probe != null) { snapshot, cached ->
           lock.withLock {
             if (jobs[env] === request && request.isActive) {
-              next = next.updated(snapshot).copy(status = UsageStatus.Stale)
               if (!cached || rows[env]?.snapshot == null) {
+                next = next.updated(snapshot).copy(status = UsageStatus.Stale)
                 rows[env] = next
+                if (needsHistory) startHistory(env)
                 publish()
               }
             }
           }
         }
-        val result = parallel.withPermit { withContext(progress) { fetch(env, previous.snapshot?.summary) } }
+        if (previous.snapshot == null && probe != null) {
+          restore?.invoke(env)?.let { progress.send(it, true) }
+        }
+        val (probed, result) = parallel.withPermit {
+          val probed = probe?.invoke(env, session, refresh) != false
+          ensureActive()
+          probed to withContext(progress) { fetch(env, next.snapshot?.summary) }
+        }
         ensureActive()
         next = when (result) {
-          is ToolResult.Ok -> if (result.session === session) next.updated(result.value) else next
+          is ToolResult.Ok -> if (result.session !== session) next else {
+            val updated = next.updated(result.value)
+            if (probed || updated.status != UsageStatus.Online) updated else updated.copy(status = UsageStatus.Stale)
+          }
           ToolResult.Denied -> HostUsage(env, UsageStatus.AccessDenied)
           ToolResult.Disconnected -> next.copy(status = UsageStatus.Disconnected)
           else -> next
@@ -251,7 +321,7 @@ private fun HostUsage.updated(value: UsageSnapshot): HostUsage {
         it.workspaceId == account.workspaceId && it.email.equals(account.email, ignoreCase = true) &&
         it.limits.credentialFingerprint == limits.credentialFingerprint
     } ?: return@map account
-    account.copy(limits = limits.copy(windows = prior.limits.windows))
+    account.copy(limits = limits.copy(checkedAt = prior.limits.checkedAt, windows = prior.limits.windows))
   }
   return HostUsage(environment, value.status(), value.copy(accounts = accounts))
 }

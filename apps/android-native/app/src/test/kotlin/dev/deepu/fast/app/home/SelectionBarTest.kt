@@ -110,9 +110,12 @@ class SelectionBarTest {
     val refs = List(7) { ThreadRef(EnvironmentId("home"), ThreadId("$it")) }
     var selected by mutableStateOf(refs.take(6).toSet())
     val calls = mutableListOf<ThreadRef>()
+    val gate = CompletableDeferred<Unit>()
+    val undone = mutableSetOf<ThreadRef>()
     val runner = BulkThreadActions { ref, _ ->
       calls += ref
-      awaitCancellation()
+      gate.await()
+      BulkUndo { undone += ref }
     }
     compose.setContent { FastThemeProvider(false) { ThreadSelectionBar(runner, selected, refs.toSet(), { selected = it }) } }
     click("Settle")
@@ -121,8 +124,15 @@ class SelectionBarTest {
     click("Settle threads")
     rig.waitFor("0 of 6")
     click("Cancel")
-    rig.waitFor("1 selected")
+    gate.complete(Unit)
+    rig.waitFor("4 succeeded · 2 failed")
     assertEquals(refs.take(4), calls)
+    click("Undo")
+    rig.waitFor("4 undone · 0 failed")
+    assertEquals(refs.take(4).toSet(), undone)
+    click("Done")
+    compose.runOnIdle { selected = setOf(refs.last()) }
+    rig.waitFor("1 selected")
     click("Archive")
     compose.runOnIdle { selected = emptySet() }
     compose.onNodeWithText("Archive threads").assertDoesNotExist()

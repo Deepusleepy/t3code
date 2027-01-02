@@ -47,7 +47,7 @@ internal fun WorkspaceSheet(store: GitStore, visible: Boolean, dismiss: () -> Un
   val context = visibleTools(core, ref)
   val workspace = context.tools?.workspace(ref.threadId)
   val thread = context.row
-  val state by store.state.collectAsState()
+  val state by store.state.collectAsStateWithLifecycle()
   val identity = context.tools?.identity
   val live = remember(core, ref, identity) {
     identity?.let { core.conversation(ref, it) }
@@ -138,6 +138,7 @@ internal fun GitMenu(status: GitStatus?, linked: Int?, writable: Boolean, change
 }
 
 @Composable
+@NonRestartableComposable
 private fun MenuRow(label: String, glyph: Glyph, value: String? = null, last: Boolean = false, counts: Pair<Int, Int>? = null, click: () -> Unit) {
   Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).fastClickable(Press.Row, onClick = click).padding(horizontal = 16.dp),
     Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {

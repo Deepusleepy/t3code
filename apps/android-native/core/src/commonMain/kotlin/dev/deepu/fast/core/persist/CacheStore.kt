@@ -5,22 +5,29 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.change
+import dev.deepu.fast.core.engine.blob.deflateBlobWithHeader
+import dev.deepu.fast.core.engine.blob.inflateBlob
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 
 internal enum class SnapshotKind { OpenPulls, Usage }
@@ -94,7 +101,7 @@ sealed interface CacheEvent {
    * empty cache. Grants being retired in [retiring] already read as gone; their rows are removed
    * with the next write or at the next open.
    */
-  data class WriteFailed(val keys: Set<CacheKey>, val retiring: Set<EnvironmentId>, val failure: Throwable) : CacheEvent
+  class WriteFailed(val keys: Set<CacheKey>, val retiring: Set<EnvironmentId>, val failure: Throwable) : CacheEvent
 
   /** A stored blob from another format version or damaged. It reads as a miss; the next write replaces it. */
   data class Unreadable(val key: CacheKey, val failure: BlobFormatException) : CacheEvent
@@ -104,7 +111,7 @@ sealed interface CacheEvent {
    * could be marked. The threads read as gone for as long as this process lives; if it ends before
    * a later write commits them, the next open may show them again.
    */
-  data class DeletionUnrecorded(val keys: Set<CacheKey>, val failure: Throwable) : CacheEvent
+  class DeletionUnrecorded(val keys: Set<CacheKey>, val failure: Throwable) : CacheEvent
 
   /** The reader fell more than [CacheBudget.maxUnreadEvents] behind and the events after the ones it kept were dropped. The manifests hold the current state. */
   data object Lagged : CacheEvent
@@ -136,7 +143,12 @@ interface CacheStaleFlag {
   suspend fun lower()
 }
 
-data class CacheBudget(val maxBytes: Long = 32L * 1024 * 1024, val maxThreads: Int = 256, val maxUnreadEvents: Int = 1024)
+data class CacheBudget(
+  val maxBytes: Long = 32L * 1024 * 1024,
+  val maxThreads: Int = 256,
+  val maxUnreadEvents: Int = 1024,
+  val coalesceMs: Long = 0L,
+)
 
 class ResumeBase(val basis: Blob, val seq: Long, val resume: Blob)
 
@@ -190,10 +202,18 @@ private constructor(
     private const val REPLACE_PAINT =
       "INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint"
     private const val STALE = 0
-    internal const val WAL_KEPT_BYTES = 1L shl 20
+    internal const val WAL_KEPT_BYTES = 4L shl 20
+    private const val SNAPSHOT_COMPRESS_MAGIC = 0xB8
+    private const val SNAPSHOT_COMPRESS_FORMAT = 1
+    private const val SNAPSHOT_COMPRESS_MIN_BYTES = 1_024
+    private const val SNAPSHOT_COMPRESS_HEADER_BYTES = 6
+    private const val MAX_SNAPSHOT_DECOMPRESSED_BYTES = 64 * 1024 * 1024
     private const val SCHEMA_OBJECTS = "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('host_snapshot', 'thread_meta', 'thread_paint', 'thread_resume', 'shell_cache', 'thread_rows_follow_meta')"
     private const val MAX_FENCES = 1024
     private const val MAX_TOMBSTONES = 4096
+    private const val COALESCE_MAX_BATCH = 16
+    private const val INCREMENTAL_VACUUM_THRESHOLD = 128L
+    private const val INCREMENTAL_VACUUM_PAGES = 64
 
     internal class OpenedReader(val reader: Sql, val serialReader: CoroutineDispatcher, val oldest: List<Pair<EnvironmentId, Long>>) {
       suspend fun close() = withContext(serialReader + NonCancellable) { reader.close() }
@@ -238,7 +258,10 @@ private constructor(
               script("PRAGMA user_version=$SCHEMA")
             } else check(version == SCHEMA.toLong())
             check(sql.queryOne(SCHEMA_OBJECTS) { it.getLong(0) } == create.size.toLong())
-            sql.queryOne("PRAGMA journal_mode=WAL") {}
+            sql.script("PRAGMA cache_size=-1024")
+            if (sql.queryOne("PRAGMA journal_mode") { it.getText(0) }?.equals("wal", ignoreCase = true) != true) {
+              sql.queryOne("PRAGMA journal_mode=WAL") {}
+            }
             sql.script("PRAGMA query_only=1")
             sql.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache UNION ALL SELECT env, gen FROM host_snapshot) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
           }
@@ -251,7 +274,7 @@ private constructor(
     private fun create(driver: SQLiteDriver, path: String) {
       val sql = Sql(driver.open(path))
       try {
-        sql.script("PRAGMA auto_vacuum=FULL")
+        sql.script("PRAGMA auto_vacuum=INCREMENTAL")
         sql.transaction {
           for (statement in create) script(statement)
           script("PRAGMA user_version=$SCHEMA")
@@ -263,15 +286,27 @@ private constructor(
   }
 
   private sealed interface Command {
+    val isUrgent: Boolean get() = false
+
     class Snapshot(val owner: Owner, val kind: SnapshotKind, val data: Blob?) : Command
 
-    class Change(val change: CacheChange) : Command
+    class Change(val change: CacheChange) : Command {
+      override val isUrgent: Boolean get() = change is CacheChange.Deletion
+    }
 
     class Opened(val owner: Owner, val thread: ThreadId, val atMs: Long) : Command
 
-    class Retire(val env: EnvironmentId, val belowGen: Long, val done: CompletableDeferred<Unit>) : Command
+    class Retire(val env: EnvironmentId, val belowGen: Long, val done: CompletableDeferred<Unit>) : Command {
+      override val isUrgent: Boolean get() = true
+    }
 
-    class Flush(val done: CompletableDeferred<Unit>) : Command
+    class Flush(val done: CompletableDeferred<Unit>) : Command {
+      override val isUrgent: Boolean get() = true
+    }
+
+    data object Poke : Command {
+      override val isUrgent: Boolean get() = true
+    }
   }
 
   private class Hidden(val retiredBelow: Map<EnvironmentId, Long>, val deletedUncommitted: Set<CacheKey>, val deletingUnseen: Map<CacheKey, Int>) {
@@ -300,6 +335,11 @@ private constructor(
   private val unfinishedRetirements = LinkedHashMap<EnvironmentId, Long>()
   private var markedStale = false
   private var flagRaised = false
+  private var budgetKnown = false
+  private var upperBytes = 0L
+  private var upperThreads = 0L
+  private val snapshotHashes = HashMap<Pair<Owner, SnapshotKind>, Pair<Int, Long>>()
+  private val shellHashes = HashMap<Owner, Triple<Int, Long, Long>>()
 
   fun submit(change: CacheChange) {
     if (change is CacheChange.Deletion) hidden.change { it.submitted(change.key) }
@@ -314,7 +354,7 @@ private constructor(
     read {
       if (hidden.load().owner(owner)) null else queryWhole(
         "data", "data", "host_snapshot WHERE env = ? AND gen = ? AND kind = ?", owner.env.value, owner.gen, kind.name,
-      ) { Blob.adopt(it.getBlob(0)) }.singleOrNull()
+      ) { unpackSnapshot(Blob.adopt(it.getBlob(0))) }.singleOrNull()
     }?.takeUnless { hidden.load().owner(owner) }
   } catch (cancelled: CancellationException) {
     throw cancelled
@@ -342,6 +382,10 @@ private constructor(
     val done = CompletableDeferred<Unit>()
     enqueue(Command.Flush(done))
     done.await()
+  }
+
+  internal fun flushSoon() {
+    if (inbox.trySend(Command.Poke).isSuccess) writerJob.start()
   }
 
   /** Every cached thread of [owner] in one read of the manifest table. */
@@ -413,16 +457,45 @@ private constructor(
 
   private suspend fun runWriter() {
     try {
-      for (first in inbox) {
-        val batch = arrayListOf(first)
-        while (true) batch += inbox.tryReceive().getOrNull() ?: break
-        commit(batch)
-      }
+      while (nextBatch()) Unit
       if (unfinishedDeletions.isNotEmpty() || unfinishedRetirements.isNotEmpty()) write(emptyMap(), emptyMap())
     } finally {
       withContext(NonCancellable) { writer?.close() }
       writer = null
     }
+  }
+
+  private suspend fun nextBatch(): Boolean {
+    val first = inbox.receiveCatching().getOrNull() ?: return false
+    val batch = arrayListOf(first)
+    var urgent = first.isUrgent
+    while (batch.size < COALESCE_MAX_BATCH) {
+      val next = inbox.tryReceive().getOrNull() ?: break
+      batch += next
+      if (next.isUrgent) urgent = true
+    }
+    if (!urgent && budget.coalesceMs > 0L && batch.size < COALESCE_MAX_BATCH) {
+      val started = TimeSource.Monotonic.markNow()
+      while (!urgent && batch.size < COALESCE_MAX_BATCH) {
+        val left = budget.coalesceMs - started.elapsedNow().inWholeMilliseconds
+        if (left <= 0L) break
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val received = select<ChannelResult<Command>?> {
+          inbox.onReceiveCatching { it }
+          onTimeout(left) { null }
+        } ?: break
+        val next = received.getOrNull() ?: break
+        batch += next
+        if (next.isUrgent) urgent = true
+        while (batch.size < COALESCE_MAX_BATCH) {
+          val more = inbox.tryReceive().getOrNull() ?: break
+          batch += more
+          if (more.isUrgent) urgent = true
+        }
+      }
+    }
+    commit(batch)
+    return true
   }
 
   private fun stopTakingWrites(cause: Throwable?) {
@@ -432,7 +505,7 @@ private constructor(
       when (val left = inbox.tryReceive().getOrNull() ?: break) {
         is Command.Flush -> left.done.completeExceptionally(reason)
         is Command.Retire -> left.done.completeExceptionally(reason)
-        is Command.Change, is Command.Opened, is Command.Snapshot -> Unit
+        is Command.Change, is Command.Opened, is Command.Snapshot, Command.Poke -> Unit
       }
     }
     writerSupervisor.complete()
@@ -466,6 +539,7 @@ private constructor(
             publishDeletions()
           }
           is Command.Flush -> waiting += command.done
+          Command.Poke -> Unit
         }
       }
       val failed = if (snapshots.isNotEmpty() || pending.isNotEmpty() || opens.isNotEmpty() || unfinishedRetirements.isNotEmpty() || unfinishedDeletions.isNotEmpty()) write(pending, opens, snapshots.values) else null
@@ -523,26 +597,61 @@ private constructor(
     val retiring = LinkedHashMap(unfinishedRetirements)
     val deleting = LinkedHashMap(unfinishedDeletions)
     val written = ArrayList<CacheEvent>()
+    val nextSnapshotHashes = ArrayList<Pair<Pair<Owner, SnapshotKind>, Pair<Int, Long>?>>()
+    val nextShellHashes = ArrayList<Pair<Owner, Triple<Int, Long, Long>?>>()
+    var snapshotsEvicted = false
+    var evictedShells = false
+    var freedPages = retiring.isNotEmpty() || deleting.isNotEmpty()
+    val sql: Sql
     try {
-      val sql = writer ?: openWriter().also { writer = it }
+      sql = writer ?: openWriter().also { writer = it }
       sql.transaction {
         for ((env, belowGen) in retiring) {
           exec("DELETE FROM thread_meta WHERE env = ? AND gen < ?", env.value, belowGen)
           exec("DELETE FROM shell_cache WHERE env = ? AND gen < ?", env.value, belowGen)
           exec("DELETE FROM host_snapshot WHERE env = ? AND gen < ?", env.value, belowGen)
         }
+        var wroteSnapshot = false
         for (snapshot in snapshots) {
           val owner = snapshot.owner
           if (hidden.load().owner(owner)) continue
-          if (snapshot.data == null) exec("DELETE FROM host_snapshot WHERE env = ? AND gen = ? AND kind = ?", owner.env.value, owner.gen, snapshot.kind.name)
-          else exec("INSERT OR REPLACE INTO host_snapshot VALUES (?, ?, ?, ?)", owner.env.value, owner.gen, snapshot.kind.name, snapshot.data)
+          val key = owner to snapshot.kind
+          val data = snapshot.data
+          if (data == null) {
+            exec("DELETE FROM host_snapshot WHERE env = ? AND gen = ? AND kind = ?", owner.env.value, owner.gen, snapshot.kind.name)
+            nextSnapshotHashes += key to null
+            freedPages = true
+          } else {
+            val sig = data.size to blobHash(data)
+            if (snapshotHashes[key] == sig) continue
+            if (key !in snapshotHashes) {
+              val existing =
+                queryWhole("data", "data", "host_snapshot WHERE env = ? AND gen = ? AND kind = ?", owner.env.value, owner.gen, snapshot.kind.name) {
+                  Blob.adopt(it.getBlob(0))
+                }.singleOrNull()
+              if (existing != null) {
+                val existingRaw = runCatching { unpackSnapshot(existing) }.getOrNull()
+                if (existingRaw != null) {
+                  val existingSig = existingRaw.size to blobHash(existingRaw)
+                  nextSnapshotHashes += key to existingSig
+                  if (existingSig == sig) continue
+                }
+              }
+            }
+            val stored = packSnapshot(data)
+            exec("INSERT OR REPLACE INTO host_snapshot VALUES (?, ?, ?, ?)", owner.env.value, owner.gen, snapshot.kind.name, stored)
+            nextSnapshotHashes += key to sig
+            upperBytes += stored.size
+            wroteSnapshot = true
+          }
         }
         for ((key, deletion) in deleting) {
-          apply(deletion)
+          apply(deletion, nextShellHashes)
           if (key !in pending) written += CacheEvent.Durable(key, deletion.revision)
         }
+        var wrotePending = false
         for ((key, change) in pending) {
-          if (change !is CacheChange.Deletion) apply(change)
+          if (change !is CacheChange.Deletion && apply(change, nextShellHashes)) wrotePending = true
           written += CacheEvent.Durable(key, change.revision)
         }
         for ((at, atMs) in opens) {
@@ -551,14 +660,38 @@ private constructor(
             at.first.env.value, at.first.gen, at.second.value, atMs,
           )
         }
-        if (snapshots.isNotEmpty() || pending.values.any { it !is CacheChange.Deletion }) written += enforceBudget(pending.keys)
+        if (wroteSnapshot || wrotePending) {
+          val evicted = enforceBudget(pending.keys) { snapshotsEvicted = true }
+          if (evicted.isNotEmpty()) {
+            freedPages = true
+            evictedShells = evicted.any { it is CacheEvent.Evicted && it.key.resource == CacheResource.Shell }
+            written += evicted
+          }
+        }
         if (markedStale) script("PRAGMA user_version=$SCHEMA")
       }
     } catch (failure: Exception) {
+      budgetKnown = false
+      snapshotHashes.clear()
+      shellHashes.clear()
       for ((key, change) in pending) retryable[key] = change.revision
       if (unfinishedDeletions.isNotEmpty()) markStale(failure)
       events.emit(CacheEvent.WriteFailed(pending.keys + deleting.keys, retiring.keys.toSet(), failure))
       return failure
+    }
+    if (snapshotsEvicted) {
+      snapshotHashes.clear()
+    } else {
+      for ((env, belowGen) in retiring) snapshotHashes.keys.removeAll { it.first.env == env && it.first.gen < belowGen }
+      for ((_, change) in pending) if (change is CacheChange.ShellGone) snapshotHashes.keys.removeAll { it.first == change.owner }
+      for ((_, deletion) in deleting) if (deletion is CacheChange.ShellGone) snapshotHashes.keys.removeAll { it.first == deletion.owner }
+      for ((key, sig) in nextSnapshotHashes) if (sig == null) snapshotHashes.remove(key) else snapshotHashes[key] = sig
+    }
+    if (evictedShells) {
+      shellHashes.clear()
+    } else {
+      for ((env, belowGen) in retiring) shellHashes.keys.removeAll { it.env == env && it.gen < belowGen }
+      for ((owner, sig) in nextShellHashes) if (sig == null) shellHashes.remove(owner) else shellHashes[owner] = sig
     }
     markedStale = false
     lowerStaleFlag()
@@ -567,6 +700,17 @@ private constructor(
     for ((key, change) in pending) if (change is CacheChange.ThreadBase || change is CacheChange.ThreadUnresumable && change.shown != null) tombstones -= key
     publishDeletions()
     for (event in written) events.emit(event)
+    if (retiring.isNotEmpty()) {
+      runCatching {
+        sql.exec("PRAGMA incremental_vacuum")
+        sql.queryOne("PRAGMA wal_checkpoint(TRUNCATE)") {}
+      }
+    } else if (freedPages) {
+      runCatching {
+        val free = sql.queryOne("PRAGMA freelist_count") { it.getLong(0) } ?: 0L
+        if (free > INCREMENTAL_VACUUM_THRESHOLD) sql.exec("PRAGMA incremental_vacuum($INCREMENTAL_VACUUM_PAGES)")
+      }
+    }
     return null
   }
 
@@ -610,7 +754,7 @@ private constructor(
     }
   }
 
-  private fun Sql.apply(change: CacheChange) {
+  private fun Sql.apply(change: CacheChange, nextShellHashes: MutableList<Pair<Owner, Triple<Int, Long, Long>?>>): Boolean {
     val env = change.owner.env.value
     val gen = change.owner.gen
     when (change) {
@@ -623,6 +767,9 @@ private constructor(
           "INSERT INTO thread_meta(env, gen, thread, seq, paint_bytes, resume_bytes, event_log_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET seq = excluded.seq, event_log_id = excluded.event_log_id, paint_bytes = excluded.paint_bytes, resume_bytes = excluded.resume_bytes",
           env, gen, thread, change.seq, change.paint?.size, change.basis.size + change.resume.size, change.eventLogId,
         )
+        upperBytes += (change.paint?.size ?: 0) + change.basis.size + change.resume.size
+        upperThreads += 1
+        return true
       }
       is CacheChange.ThreadUnresumable -> {
         val thread = change.thread.value
@@ -630,22 +777,50 @@ private constructor(
         else {
           exec(REPLACE_PAINT, env, gen, thread, change.shown)
           exec("INSERT OR IGNORE INTO thread_meta(env, gen, thread) VALUES (?, ?, ?)", env, gen, thread)
+          upperBytes += change.shown.size
+          upperThreads += 1
         }
         exec("DELETE FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
         exec(
           "UPDATE thread_meta SET seq = NULL, event_log_id = NULL, paint_bytes = (SELECT length(paint) FROM thread_paint p WHERE p.env = thread_meta.env AND p.gen = thread_meta.gen AND p.thread = thread_meta.thread), resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?",
           env, gen, thread,
         )
+        return true
       }
-      is CacheChange.ThreadDeleted -> deleteThread(change.owner, change.thread)
-      is CacheChange.Shell ->
+      is CacheChange.ThreadDeleted -> {
+        deleteThread(change.owner, change.thread)
+        return false
+      }
+      is CacheChange.Shell -> {
+        val bytes = change.state.size + (change.basis?.size ?: 0)
+        val sig = shellSig(change.basis, change.state)
+        val cached = shellHashes[change.owner]
+        if (cached == sig) {
+          if (queryOne("SELECT 1 FROM shell_cache WHERE env = ? AND gen = ?", env, gen) { 1 } != null) return false
+        } else if (cached == null) {
+          val existing =
+            queryWhole("basis, state", "state", "shell_cache WHERE env = ? AND gen = ?", env, gen) {
+              it.blob(0) to Blob.adopt(it.getBlob(1))
+            }.singleOrNull()
+          if (existing != null) {
+            val existingSig = shellSig(existing.first, existing.second)
+            nextShellHashes += change.owner to existingSig
+            if (existingSig == sig) return false
+          }
+        }
         exec(
           "INSERT INTO shell_cache(env, gen, bytes, basis, state) VALUES (?, ?, ?, ?, ?) ON CONFLICT(env, gen) DO UPDATE SET bytes = excluded.bytes, basis = excluded.basis, state = excluded.state",
-          env, gen, change.state.size + (change.basis?.size ?: 0), change.basis, change.state,
+          env, gen, bytes, change.basis, change.state,
         )
+        nextShellHashes += change.owner to sig
+        upperBytes += bytes
+        return true
+      }
       is CacheChange.ShellGone -> {
         exec("DELETE FROM shell_cache WHERE env = ? AND gen = ?", env, gen)
         exec("DELETE FROM host_snapshot WHERE env = ? AND gen = ?", env, gen)
+        nextShellHashes += change.owner to null
+        return false
       }
     }
   }
@@ -654,20 +829,30 @@ private constructor(
 
   private class Victim(val key: CacheKey, val bytes: Long, val wasOpened: Boolean)
 
-  private fun Sql.enforceBudget(fresh: Set<CacheKey>): List<CacheEvent> {
+  private fun Sql.enforceBudget(fresh: Set<CacheKey>, onSnapshotsEvicted: () -> Unit): List<CacheEvent> {
+    if (budgetKnown && upperBytes <= budget.maxBytes && upperThreads <= budget.maxThreads) return emptyList()
     val (threadBytes, count) = checkNotNull(queryOne("SELECT COALESCE(SUM(COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0)), 0), COUNT(*) FROM thread_meta WHERE $CACHED") { it.getLong(0) to it.getLong(1) })
     val shellBytes = checkNotNull(queryOne("SELECT COALESCE(SUM(bytes), 0) FROM shell_cache") { it.getLong(0) })
     val snapshotBytes = queryOne("SELECT COALESCE(SUM(length(data)), 0) FROM host_snapshot") { it.getLong(0) } ?: 0L
-    var overBytes = threadBytes + shellBytes + snapshotBytes - budget.maxBytes
+    var totalBytes = threadBytes + shellBytes + snapshotBytes
+    var totalThreads = count
+    var overBytes = totalBytes - budget.maxBytes
     if (overBytes > 0 && snapshotBytes > 0) {
+      onSnapshotsEvicted()
       for ((id, bytes) in query("SELECT rowid, length(data) FROM host_snapshot ORDER BY rowid") { it.getLong(0) to it.getLong(1) }) {
         exec("DELETE FROM host_snapshot WHERE rowid = ?", id)
         overBytes -= bytes
+        totalBytes -= bytes
         if (overBytes <= 0) break
       }
     }
-    var overCount = count - budget.maxThreads
-    if (overBytes <= 0 && overCount <= 0) return emptyList()
+    var overCount = totalThreads - budget.maxThreads
+    if (overBytes <= 0 && overCount <= 0) {
+      upperBytes = totalBytes
+      upperThreads = totalThreads
+      budgetKnown = true
+      return emptyList()
+    }
     val threads =
       query("SELECT env, gen, thread, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open IS NOT NULL FROM thread_meta WHERE $CACHED ORDER BY COALESCE(last_open, 0)") {
         Victim(CacheKey(Owner(EnvironmentId(it.getText(0)), it.getLong(1)), CacheResource.Thread(ThreadId(it.getText(2)))), it.getLong(3), it.getLong(4) != 0L)
@@ -682,23 +867,65 @@ private constructor(
         is CacheResource.Thread -> {
           deleteThread(victim.key.owner, resource.id)
           overCount--
+          totalThreads--
         }
         CacheResource.Shell -> exec("DELETE FROM shell_cache WHERE env = ? AND gen = ?", victim.key.owner.env.value, victim.key.owner.gen)
       }
       overBytes -= victim.bytes
+      totalBytes -= victim.bytes
       evicted += CacheEvent.Evicted(victim.key)
     }
+    upperBytes = totalBytes.coerceAtLeast(0L)
+    upperThreads = totalThreads.coerceAtLeast(0L)
+    budgetKnown = true
     return evicted
   }
 
-  /** Sets WAL on every open: Android's driver puts the file back to a rollback journal each time it opens one, and reads then wait for saves. */
+  private fun shellSig(basis: Blob?, state: Blob): Triple<Int, Long, Long> =
+    Triple(state.size + (basis?.size ?: 0), blobHash(state), basis?.let(::blobHash) ?: 0L)
+
+  private fun packSnapshot(blob: Blob): Blob {
+    val bytes = blob.shared()
+    if (bytes.size !in SNAPSHOT_COMPRESS_MIN_BYTES..MAX_SNAPSHOT_DECOMPRESSED_BYTES) return blob
+    return deflateBlobWithHeader(bytes, SNAPSHOT_COMPRESS_MAGIC, SNAPSHOT_COMPRESS_FORMAT)?.let(Blob::adopt) ?: blob
+  }
+
+  private fun unpackSnapshot(blob: Blob): Blob {
+    val bytes = blob.shared()
+    if (bytes.size < SNAPSHOT_COMPRESS_HEADER_BYTES || (bytes[0].toInt() and 0xFF) != SNAPSHOT_COMPRESS_MAGIC || (bytes[1].toInt() and 0xFF) != SNAPSHOT_COMPRESS_FORMAT) return blob
+    val expectedSize =
+      ((bytes[2].toInt() and 0xFF) shl 24) or
+        ((bytes[3].toInt() and 0xFF) shl 16) or
+        ((bytes[4].toInt() and 0xFF) shl 8) or
+        (bytes[5].toInt() and 0xFF)
+    if (expectedSize <= 0 || expectedSize > MAX_SNAPSHOT_DECOMPRESSED_BYTES) return blob
+    val bodyLength = bytes.size - SNAPSHOT_COMPRESS_HEADER_BYTES
+    if (bodyLength <= 0) return blob
+    return Blob.adopt(inflateBlob(bytes, SNAPSHOT_COMPRESS_HEADER_BYTES, bodyLength, expectedSize))
+  }
+
+  private fun blobHash(blob: Blob): Long {
+    val bytes = blob.shared()
+    var hash = -3750763034362895579L
+    for (byte in bytes) hash = (hash xor (byte.toLong() and 0xFF)) * 1099511628211L
+    return hash
+  }
+
   private fun openWriter(): Sql {
     val sql = Sql(driver.open(path))
     try {
       sql.queryOne("PRAGMA busy_timeout=5000") {}
-      sql.queryOne("PRAGMA journal_mode=WAL") {}
+      sql.script("PRAGMA cache_size=-512")
+      if (sql.queryOne("PRAGMA journal_mode") { it.getText(0) }?.equals("wal", ignoreCase = true) != true) {
+        sql.queryOne("PRAGMA journal_mode=WAL") {}
+      }
+      if (sql.queryOne("PRAGMA auto_vacuum") { it.getLong(0) } == 1L) {
+        sql.script("PRAGMA auto_vacuum=INCREMENTAL")
+      }
       sql.script("PRAGMA synchronous=NORMAL")
+      sql.queryOne("PRAGMA wal_autocheckpoint=1000") {}
       sql.queryOne("PRAGMA journal_size_limit=$WAL_KEPT_BYTES") {}
+      budgetKnown = false
       return sql
     } catch (failure: Throwable) {
       runCatching { sql.close() }

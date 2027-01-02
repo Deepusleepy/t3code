@@ -37,9 +37,10 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,7 +110,7 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
   fun cancel() { searching = false }
   Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
     Column(Modifier.fillMaxSize().imePadding()) {
-      val found by remember(files) { files.search(snapshotFlow { query.text.toString() }) }.collectAsState(SearchModel.EMPTY)
+      val found by remember(files) { files.search(snapshotFlow { query.text.toString() }) }.collectAsStateWithLifecycle(SearchModel.EMPTY)
       Box(Modifier.weight(1f).fillMaxWidth()) {
         if (query.text.isBlank()) {
           Tree(files, tree, open.value, onToggle = open::toggle, onOpen)
@@ -131,6 +132,7 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
 }
 
 @Composable
+@NonRestartableComposable
 internal fun FilesHeader(subtitle: String, query: TextFieldState, searching: Boolean, search: () -> Unit,
   cancel: () -> Unit, refresh: () -> Unit, back: () -> Unit,
 ) {
@@ -152,12 +154,12 @@ internal fun FilesHeader(subtitle: String, query: TextFieldState, searching: Boo
 
 @Composable
 private fun Tree(files: WorkspaceFiles, list: LazyListState, open: Set<String>, onToggle: (String) -> Unit, onOpen: (String) -> Unit) {
-  val folders by files.folders.collectAsState()
+  val folders by files.folders.collectAsStateWithLifecycle()
   val rows = remember(folders, open) { treeRows(folders, open) }
   val unread = remember(folders, open) { unreadProblem(folders, open) }
   Column(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, contentPadding = listPadding()) {
-      if (unread != null) item { TopNote("${unread.words(folder = true)} These are the files as they were last seen.") }
+      if (unread != null) item(key = "unread", contentType = "note") { TopNote("${unread.words(folder = true)} These are the files as they were last seen.") }
       items(rows.size, key = { rows[it].key }, contentType = { rows[it] is TreeRow.Entry }) { index ->
         when (val row = rows[index]) {
           is TreeRow.Note -> TreeNote(row) { files.read(row.folder) }
@@ -194,6 +196,7 @@ private fun Tree(files: WorkspaceFiles, list: LazyListState, open: Set<String>, 
 }
 
 @Composable
+@NonRestartableComposable
 private fun TreeNote(row: TreeRow.Note, onRetry: () -> Unit) {
   val problem = row.problem
   val words =
@@ -263,7 +266,7 @@ internal fun EntryRow(entry: FileEntry, depth: Int?, isOpen: Boolean, onRest: ()
     }
     Icon(glyph, colors.iconMuted, 17.dp)
     Column(Modifier.weight(1f)) {
-      Txt(entry.name, theme.type.body.copy(fontSize = 15.sp), if (entry.ignored) colors.foregroundTertiary else colors.foreground, maxLines = 1)
+      Txt(entry.name, theme.type.fileRow, if (entry.ignored) colors.foregroundTertiary else colors.foreground, maxLines = 1)
       if (depth == null && '/' in entry.path) Txt(entry.path.substringBeforeLast('/'), theme.type.label, colors.foregroundMuted, maxLines = 1)
     }
   }

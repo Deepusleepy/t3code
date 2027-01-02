@@ -35,7 +35,8 @@ internal class DemandPlan(
 )
 
 internal object Demand {
-  fun streams(level: DemandLevel, appInFront: Boolean): Boolean = appInFront || level == DemandLevel.Awaited
+  fun streams(level: DemandLevel, appInFront: Boolean, hotBackground: Boolean = false): Boolean =
+    appInFront || level == DemandLevel.Awaited || (hotBackground && level == DemandLevel.Foreground)
 
   fun settle(engine: Owner, residents: Residents, nowMs: Long, bounds: EngineBounds, held: () -> List<Resident>, evict: (ThreadId) -> Boolean): DemandPlan {
     while (true) {

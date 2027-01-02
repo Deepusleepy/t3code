@@ -2,6 +2,7 @@ package dev.deepu.fast.app.pulls
 
 import dev.deepu.fast.app.settings.DetailSheet
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -9,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import dev.deepu.fast.app.ui.ValueField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -16,6 +18,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import dev.deepu.fast.app.projects.SheetButton
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.*
@@ -35,6 +40,7 @@ internal fun LazyListScope.reviewActions(store: PullRequestsStore, view: PullReq
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ReviewButton(store: PullRequestsStore, view: PullRequestView, verdict: Verdict, modifier: Modifier) {
   val comments = view.inlineComments
   FastButton(if (comments.isEmpty()) "Review" else "Review (${comments.size})", ButtonTone.Secondary, {
@@ -43,9 +49,10 @@ internal fun ReviewButton(store: PullRequestsStore, view: PullRequestView, verdi
 }
 
 @Composable
+@NonRestartableComposable
 internal fun PullTextField(label: String, text: String, change: (String) -> Unit, enabled: Boolean = true) {
   ValueField(
-    text, change, Modifier.fillMaxWidth().border(1.dp, Fast.colors.iconMuted, Fast.radius.buttonShape)
+    text, change, Modifier.fillMaxWidth().background(Fast.colors.choice, Fast.radius.fieldShape).border(1.dp, Fast.colors.border, Fast.radius.fieldShape)
       .padding(12.dp).semantics { contentDescription = label },
     enabled = enabled, minLines = 3, maxLines = 7,
     textStyle = Fast.type.body.copy(color = Fast.colors.foreground), cursorBrush = SolidColor(Fast.colors.primaryText),
@@ -53,6 +60,7 @@ internal fun PullTextField(label: String, text: String, change: (String) -> Unit
 }
 
 @Composable
+@NonRestartableComposable
 internal fun TargetSummary(target: PullTarget) {
   val key = target.ref.key
   Txt("${key.repository} #${key.number}", Fast.type.titleBold, Fast.colors.foreground)
@@ -65,6 +73,7 @@ internal fun PullRequestProblem.writeMessage() = if (this == PullRequestProblem.
   "Couldn’t save. Refresh before trying again." else words()
 
 @Composable
+@NonRestartableComposable
 internal fun WriteBanner(message: String) {
   Banner(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
 }
@@ -80,13 +89,23 @@ internal fun ReviewComposer(store: PullRequestsStore, view: PullRequestView, ref
     is PullWrite.Review -> "Submit review"
     else -> return
   }
-  var body by remember(store, view.draftTarget) { mutableStateOf(view.body) }
+  var body by rememberSaveable(view.ref.environment.value, view.ref.projectId.value, view.ref.key.canonical, view.draftTarget) {
+    mutableStateOf(view.body)
+  }
+  val pullsModel = LocalPullsModel.current ?: LocalView.current.findViewTreeViewModelStoreOwner()?.let {
+    remember(it) { ViewModelProvider(it)[PullsModel::class.java] }
+  }
   fun sync() {
     val current = store.state.value.selected ?: return
     if (current.draftTarget == view.draftTarget && current.body != body) store.edit(body)
   }
-  DisposableEffect(store, view.draftTarget) {
-    onDispose { sync() }
+  DisposableEffect(store, pullsModel, view.draftTarget) {
+    val flusher = { sync() }
+    pullsModel?.flushDraft = flusher
+    onDispose {
+      sync()
+      if (pullsModel?.flushDraft === flusher) pullsModel.flushDraft = null
+    }
   }
   val close = {
     sync()

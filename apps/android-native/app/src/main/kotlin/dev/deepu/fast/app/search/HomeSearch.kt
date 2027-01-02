@@ -85,25 +85,18 @@ fun rememberHomeSearch() = rememberSaveable(
 ) { HomeSearch() }.also { it.homeScope = currentRecomposeScope }
 
 @Composable
-fun FilterButton(search: HomeSearch) {
-  Box {
-    IconButton(Glyphs.Filters, "Filter chats", onClick = { search.filters = true })
-    if (search.computer != null || search.projectKey != null) Dot(Fast.colors.primaryText, Fast.space.unit * 2, Modifier.align(Alignment.TopEnd).padding(Fast.space.unit))
-  }
-}
-
-@Composable
 fun ActiveFilters(search: HomeSearch, hosts: List<EnvironmentModel>, home: HomeOrganization) {
   val id = search.computer
   val project = search.projectKey
   if (id == null && project == null) return
-  Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Fast.space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+  Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     hosts.firstOrNull { it.id == id }?.let { Pill(it.label) { search.computer = null } }
     if (project != null) Pill(home.selectedScope?.displayName(home.mode) ?: "Loading project") { search.projectKey = null }
   }
 }
 
 @Composable
+@NonRestartableComposable
 private fun Pill(label: String, clear: () -> Unit) {
   Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).floatingControl()
     .fastClickable(FastPressFeedback.Outline, onClick = clear).semantics { contentDescription = "Remove $label filter" },
@@ -262,20 +255,20 @@ fun SearchResults(
   ) {
     if (query.isEmpty()) {
       if (search.recent.isNotEmpty()) {
-        item {
+        item(key = "recent-header", contentType = "recent-header") {
           Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Txt("Recent searches", theme.type.bodyMedium, theme.colors.foreground, Modifier.weight(1f))
             Pressable({ search.recent = emptyList() }, Modifier.heightIn(min = theme.size.touch)) { Txt("Clear", theme.type.labelMedium, theme.colors.primaryText) }
           }
         }
-        items(search.recent) { term ->
-          Txt(term, theme.type.body, theme.colors.foreground, Modifier.fillMaxWidth().tap { search.query = term }.padding(vertical = theme.space.rowPadV))
+        items(search.recent, key = { "recent:$it" }, contentType = { "recent" }) { term ->
+          Txt(term, theme.type.body, theme.colors.foreground, Modifier.fillMaxWidth().tap { search.query = term }.heightIn(min = theme.size.touch).padding(vertical = theme.space.rowPadV))
         }
       }
     } else {
-      if (status != null) item { Txt(status, theme.type.label, theme.colors.foregroundMuted) }
-      if (hits != null && matches.isEmpty() && progress.pending == 0) item { Txt("No matches", theme.type.body, theme.colors.foregroundMuted) }
-      items(matches, key = { "${it.ref.environmentId.value.length}:${it.ref.environmentId.value}${it.ref.threadId.value}" }) { hit ->
+      if (status != null) item(key = "status", contentType = "status") { Txt(status, theme.type.label, theme.colors.foregroundMuted) }
+      if (hits != null && matches.isEmpty() && progress.pending == 0) item(key = "empty", contentType = "empty") { Txt("No matches", theme.type.body, theme.colors.foregroundMuted) }
+      items(matches, key = { "${it.ref.environmentId.value.length}:${it.ref.environmentId.value}${it.ref.threadId.value}" }, contentType = { "hit" }) { hit ->
         Column(Modifier.fillMaxWidth().tap {
           search.rememberQuery()
           onOpen(hit.ref, hit.message?.let { ThreadAnchor.Message(it) })

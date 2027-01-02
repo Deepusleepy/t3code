@@ -18,6 +18,7 @@ class Beta6CoreAcceptanceTest {
     val rig = paired()
     val range = UsageRange("2026-10-03", "2026-12-31", "UTC")
     val initial = rig.core.usageMonitor(range)
+    initial.setVisible(true)
     rig.pass()
     val accounts = assertNotNull(initial.hosts.value.single().snapshot).accounts
     assertTrue(accounts.isNotEmpty())

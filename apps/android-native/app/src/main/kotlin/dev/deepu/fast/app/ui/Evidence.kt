@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.SideEffect
@@ -131,9 +132,11 @@ private fun EvidenceSection(section: BodySection, ref: EvidenceRef, onOpen: () -
 }
 
 @Composable
+@NonRestartableComposable
 private fun Note(text: String, color: Color = Fast.colors.foregroundMuted) = Txt(text, Fast.type.caption, color)
 
 @Composable
+@NonRestartableComposable
 private fun Act(label: String, onClick: () -> Unit) {
   val space = Fast.space.unit
   Txt(label, Fast.type.labelMedium, Fast.colors.primaryText, Modifier.tap(onClick = onClick).padding(vertical = space), maxLines = 1)
@@ -154,6 +157,7 @@ internal object EvidenceWords {
       EvidenceKind.Command, EvidenceKind.Tool -> "output"
       EvidenceKind.FileChange -> "changes"
       EvidenceKind.FileSearch, EvidenceKind.WebSearch -> "results"
+      EvidenceKind.Reasoning -> "reasoning"
     }
 
   fun cut(section: BodySection): String? =

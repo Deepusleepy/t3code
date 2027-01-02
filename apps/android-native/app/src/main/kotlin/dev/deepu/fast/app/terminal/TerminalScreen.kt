@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -364,6 +365,7 @@ private fun TerminalView(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun TerminalAction(title: String, glyph: Glyph, tint: Color, modifier: Modifier = Modifier,
   detail: String? = null, click: () -> Unit,
 ) {
@@ -379,6 +381,7 @@ internal fun TerminalAction(title: String, glyph: Glyph, tint: Color, modifier: 
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SessionHeading(label: String, count: Int? = null) {
   Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp)) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.weight(1f))
@@ -387,6 +390,7 @@ internal fun SessionHeading(label: String, count: Int? = null) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SessionRow(name: String, detail: String, current: Boolean, click: () -> Unit) {
   val colors = Fast.colors
   GroupedRow(name, Modifier.padding(4.dp).heightIn(min = 64.dp).clip(Fast.radius.fieldShape)

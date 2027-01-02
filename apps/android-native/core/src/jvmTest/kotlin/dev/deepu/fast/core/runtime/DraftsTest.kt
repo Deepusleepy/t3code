@@ -427,4 +427,30 @@ class DraftsTest {
     rig.pass(rig.bounds.draftSaveMs * 2)
     assertEquals("Still editing", rig.stored(ref).first?.text)
   }
+
+  @Test
+  fun continuousTypingDebouncesTrailingAndFlushesAtMaxWaitCeiling() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val screen = rig.screen(ref)
+    rig.pass()
+    val before = rig.driver.stepped.size
+    fun draftWrites() = rig.driver.stepped.drop(before).count { (file, sql) -> file.startsWith("user") && sql.startsWith("INSERT INTO drafts(") }
+    for (step in 1..6) {
+      screen.type("draft-$step")
+      rig.pass(500)
+    }
+    assertEquals(0, draftWrites(), "continuous typing within trailing debounce should not write early")
+    rig.pass(rig.bounds.draftSaveMs + 100)
+    assertEquals(1, draftWrites(), "stopping typing writes once after trailing debounce")
+    assertEquals("draft-6", rig.stored(ref).first?.text)
+
+    val beforeCeiling = draftWrites()
+    for (step in 1..22) {
+      screen.type("long-$step")
+      rig.pass(500)
+    }
+    assertEquals(1, draftWrites() - beforeCeiling, "continuous typing past max-wait ceiling flushes once")
+    screen.leave()
+  }
 }

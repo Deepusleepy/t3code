@@ -29,6 +29,7 @@ import dev.deepu.fast.app.ui.*
 import dev.deepu.fast.core.pulls.*
 
 @Composable
+@NonRestartableComposable
 internal fun PullSummary(entry: PullRequestEntry, files: Int, manage: (() -> Unit)? = null, openFiles: () -> Unit) {
   val colors = Fast.colors
   val tint = when (entry.state) {
@@ -107,6 +108,7 @@ internal fun PullStatusCard(entry: PullRequestEntry, summary: CheckSummary, chec
 }
 
 @Composable
+@NonRestartableComposable
 private fun StatusLine(title: String, icon: Glyph, value: String? = null, click: (() -> Unit)? = null,
   trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -169,6 +171,7 @@ internal fun MergeButton(methods: Set<PullMethod>, enabled: Boolean, open: (Pull
 }
 
 @Composable
+@NonRestartableComposable
 internal fun LabelHeading(edit: (() -> Unit)?) {
   Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
     Heading("Labels")
@@ -179,6 +182,7 @@ internal fun LabelHeading(edit: (() -> Unit)?) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun AgentActions(choose: (String) -> Unit) {
   GroupedCard {
     AgentAction("Work on this in a thread", Glyphs.Robot, choose)
@@ -190,6 +194,7 @@ internal fun AgentActions(choose: (String) -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun AgentAction(label: String, icon: Glyph, choose: (String) -> Unit) {
   GroupedRow(label, leading = { Icon(icon, Fast.colors.iconMuted, 19.dp) }, onClick = { choose(label) })
 }

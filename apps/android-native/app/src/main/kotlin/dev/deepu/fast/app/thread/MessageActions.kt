@@ -11,8 +11,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -93,36 +95,76 @@ internal fun MessageActions(
   content: @Composable () -> Unit,
 ) {
   val user = row as? UserMessageRow
-  val reply = row as? AssistantMessageRow
-  var open by remember(row.key) { mutableStateOf(false) }
-  var citing by remember(row.key) { mutableStateOf(false) }
-  Column(Modifier.fillMaxWidth().pointerInput(row.key) {
-    detectTapGestures(onLongPress = { open = true }, onTap = { open = true })
+  val currentRow by rememberUpdatedState(row)
+  val lookup = remember(row.key) { { currentRow } }
+  MessageActions(
+    rowKey = row.key,
+    isUser = user != null,
+    time = user?.sentAtEpochMs ?: fold?.endedAtEpochMs,
+    fold = fold,
+    actions = actions,
+    showTime = showTime,
+    keepTimes = keepTimes,
+    toggleTimes = toggleTimes,
+    distance = distance,
+    showActions = showActions,
+    currentRow = lookup,
+    content = content,
+  )
+}
+
+@Composable
+internal fun MessageActions(
+  rowKey: String,
+  isUser: Boolean,
+  time: Long?,
+  fold: RunFoldRow?,
+  actions: TranscriptActions,
+  showTime: Boolean,
+  keepTimes: Boolean,
+  toggleTimes: () -> Unit,
+  distance: () -> Float,
+  showActions: Boolean = false,
+  currentRow: () -> FeedRow?,
+  content: @Composable () -> Unit,
+) {
+  var open by remember(rowKey) { mutableStateOf(false) }
+  var citing by remember(rowKey) { mutableStateOf(false) }
+  val haptic = LocalHapticFeedback.current
+  Column(Modifier.fillMaxWidth().pointerInput(rowKey) {
+    detectTapGestures(onLongPress = {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      open = true
+    })
   }.semantics { onLongClick("Message actions") { open = true; true } }) {
-    val time = user?.sentAtEpochMs ?: fold?.endedAtEpochMs
     val clock = LocalIs24Hour.current
     val label = if (showTime && time != null && time > 0) remember(time, clock) {
       Format.messageTime(time, System.currentTimeMillis(), clock)
     } else null
-    Box(Modifier.fillMaxWidth()) {
-      Box(Modifier.fillMaxWidth().graphicsLayer {
-        val shift = if (label == null || keepTimes) 0f else distance().coerceIn(0f, 92.dp.toPx())
-        translationX = if (user == null) shift else -minOf(shift, size.width * .16f)
-      }) { content() }
-      if (!keepTimes && label != null) {
+    if (!keepTimes && label != null) {
+      Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().graphicsLayer {
+          val shift = distance().coerceIn(0f, 92.dp.toPx())
+          translationX = if (!isUser) shift else -minOf(shift, size.width * .16f)
+        }) { content() }
         Txt(label, Fast.type.caption, Fast.colors.foregroundMuted,
-          Modifier.align(if (user == null) Alignment.CenterStart else Alignment.CenterEnd)
-            .then(if (user == null) Modifier.widthIn(max = 84.dp) else Modifier.fillMaxWidth(.15f))
+          Modifier.align(if (!isUser) Alignment.CenterStart else Alignment.CenterEnd)
+            .then(if (!isUser) Modifier.widthIn(max = 84.dp) else Modifier.fillMaxWidth(.15f))
             .graphicsLayer { alpha = (distance() / 64.dp.toPx()).coerceIn(0f, 1f) })
       }
+    } else {
+      content()
     }
     if (keepTimes && label != null) Txt(label, Fast.type.caption, Fast.colors.foregroundMuted,
-      Modifier.align(if (user == null) Alignment.Start else Alignment.End))
+      Modifier.align(if (!isUser) Alignment.Start else Alignment.End))
     if (showActions) {
       IconButton(Glyphs.Dots, "Message actions", { open = true },
-        Modifier.align(if (user == null) Alignment.Start else Alignment.End).size(40.dp))
+        Modifier.align(if (!isUser) Alignment.Start else Alignment.End).size(40.dp))
     }
     if (open || citing) {
+      val row = currentRow()
+      val user = row as? UserMessageRow
+      val reply = row as? AssistantMessageRow
       val context = LocalContext.current
       val scope = rememberCoroutineScope()
       val text = remember(row) { user?.text ?: reply?.text?.toString().orEmpty() }
@@ -222,25 +264,29 @@ private fun String.canRenderUserMarkdown(): Boolean {
   return true
 }
 
+private val sentBubbleShape = RoundedCornerShape(18.dp)
+
 @Composable
 internal fun SentBubble(row: UserMessageRow, expanded: Boolean, actions: TranscriptActions) {
   val theme = Fast.theme
   val colors = theme.colors
-  val markdown = remember(colors, theme.type) {
-    colors.copy(mdBody = colors.userBubbleForeground, mdStrong = colors.userBubbleForeground, mdCodeBg = colors.mdUserFenceBg).assistantMarkdown(theme.type)
-  }
+  val markdown = theme.userBubbleMd
   val author = row.author?.let { actions.author(it) }
   Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.End) {
-    if (author != null) Row(verticalAlignment = Alignment.CenterVertically) {
-      Txt(author.text, theme.type.labelMedium, colors.foregroundMuted)
+    if (author != null) Row(
+      Modifier.fillMaxWidth().padding(bottom = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Txt(author.text, theme.type.labelMedium, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 2)
       author.open?.let {
         Box(actions.open(it).heightIn(min = theme.size.touch), contentAlignment = Alignment.Center) {
-          Txt("Open thread", theme.type.labelMedium, colors.primaryText)
+          Txt("Open thread", theme.type.labelMedium, colors.primaryText, maxLines = 1)
         }
       }
     }
     Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth(.84f), horizontalAlignment = Alignment.End) {
-      Column(Modifier.background(colors.userBubble, RoundedCornerShape(18.dp))
+      Column(Modifier.background(colors.userBubble, sentBubbleShape)
         .padding(horizontal = 15.dp, vertical = 10.dp)) {
         val collapsible = row.text.length > COLLAPSIBLE_USER_CHARS
         if (collapsible && !expanded) {

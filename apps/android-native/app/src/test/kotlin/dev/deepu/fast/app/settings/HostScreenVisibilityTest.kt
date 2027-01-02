@@ -7,6 +7,13 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import dev.deepu.fast.app.AppRig
+import dev.deepu.fast.app.home.linkSubtitle
+import dev.deepu.fast.app.ui.LocalConnectingHosts
+import dev.deepu.fast.app.ui.connectingHosts
+import dev.deepu.fast.app.ui.displayConnection
+import dev.deepu.fast.core.runtime.LinkStatus
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.text.BasicText
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.fakehost.FakeWorld
 import org.junit.Assert.assertEquals
@@ -15,7 +22,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w412dp-h900dp-xhdpi")
@@ -25,7 +31,6 @@ class HostScreenVisibilityTest {
 
   @Test
   @Config(qualifiers = "w360dp-h800dp-xhdpi")
-  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun largeTextKeepsSaveInlineAndAddressesPrivateUntilOpened() {
     val ref = app.pair()
     compose.setContent {
@@ -46,6 +51,34 @@ class HostScreenVisibilityTest {
     compose.onNodeWithText(FakeWorld.ORIGIN).assertIsDisplayed()
     compose.onNodeWithContentDescription("Close").performClick()
     compose.onNodeWithText(FakeWorld.ORIGIN).assertDoesNotExist()
+  }
+
+  @Test
+  fun onlySustainedDisconnectsReachTheChatsSubtitle() {
+    app.pair()
+    val host = app.core.environments.value.single()
+    val link = mutableStateOf(LinkStatus.Offline)
+    compose.mainClock.autoAdvance = false
+    compose.setContent {
+      val current = host.copy(link = link.value)
+      CompositionLocalProvider(LocalConnectingHosts provides connectingHosts(listOf(current))) {
+        BasicText(linkSubtitle(listOf(current.displayConnection())).orEmpty())
+      }
+    }
+    compose.onNodeWithText("Connecting…").assertExists()
+    link.value = LinkStatus.Connecting
+    compose.mainClock.advanceTimeBy(2_000)
+    compose.onNodeWithText("Connecting…").assertExists()
+    link.value = LinkStatus.Offline
+    compose.mainClock.advanceTimeBy(500)
+    compose.onNodeWithText("Connecting…").assertExists()
+    compose.mainClock.advanceTimeBy(1_500)
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    compose.mainClock.advanceTimeByFrame()
+    compose.mainClock.autoAdvance = true
+    compose.onNodeWithText("You are offline").assertExists()
+    link.value = LinkStatus.Online
+    compose.onNodeWithText("You are offline").assertDoesNotExist()
   }
 
   @Test

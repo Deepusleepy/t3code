@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.design.FastPressFeedback as Press
 import dev.deepu.fast.app.design.fastClickable
 import dev.deepu.fast.app.issues.IssueField
@@ -104,7 +105,7 @@ internal fun LinkedPullsScreen(core: T3Core, ref: ThreadRef, thread: ThreadSumma
     val store = remember(core, ref) { core.pullRequests(scope) }
     DisposableEffect(store) { onDispose { store.close() } }
     LifecycleStartEffect(store) { store.open(); onStopOrDispose { store.exit() } }
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
     val source = state.sources.find { it.environment == ref.environmentId }
     val targets = remember(input, source, thread.projectId) {
@@ -115,7 +116,7 @@ internal fun LinkedPullsScreen(core: T3Core, ref: ThreadRef, thread: ThreadSumma
     val detail = selected?.detail
     DetailSheet("Link pull request", { if (!busy) adding = false }) {
       Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
-        IssueField(input, "URL or number", Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)) {
+        IssueField(input, "URL or number", Modifier.fillMaxWidth()) {
           input = it.take(2048)
           store.dismiss()
         }
@@ -173,7 +174,7 @@ internal fun LinkedList(title: String, rows: List<LinkedPull>, back: () -> Unit,
                 null -> null
               }
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Txt("${row.key.repository.substringAfterLast('/')} #${row.key.number}", Fast.type.footnote.copy(fontSize = 14.sp), colors.foregroundMuted, maxLines = 1)
+                Txt("${row.key.repository.substringAfterLast('/')} #${row.key.number}", Fast.type.footnote.copy(fontSize = 14.sp), colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
                 if (row.watching) Icon(Glyphs.Eye, colors.iconMuted, 14.dp)
                 if (status != null) Txt("· $status", Fast.type.footnote.copy(fontSize = 14.sp), colors.foregroundMuted)
               }
@@ -198,6 +199,7 @@ internal fun LinkedList(title: String, rows: List<LinkedPull>, back: () -> Unit,
 }
 
 @Composable
+@NonRestartableComposable
 private fun WorkspaceHeading(label: String, count: Int) {
   Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 20.dp, bottom = 8.dp)) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.weight(1f))

@@ -39,6 +39,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -87,6 +88,7 @@ internal class Launcher(
   val onError: (Throwable) -> Unit,
   private val unsent: MutableStateFlow<List<UnsentThread>>,
   val imagesOf: (draft: String) -> LaunchImages = { LaunchImages.None },
+  private val maxWaitMs: Long = DEFAULT_MAX_WAIT_MS,
   private val seedLaunch: (EnvironmentId, ThreadId, ThreadState) -> Unit = { _, _, _ -> },
 ) {
   /** Where the next new thread starts: the place and model the user last picked or launched with. */
@@ -126,7 +128,9 @@ internal class Launcher(
     if (held.isNotEmpty()) dirty()
     scope.launch {
       for (signal in changes) {
-        delay(saveDelayMs)
+        withTimeoutOrNull(maxWaitMs.coerceAtLeast(saveDelayMs)) {
+          while (withTimeoutOrNull(saveDelayMs) { changes.receive() } != null) Unit
+        }
         saveAll()
       }
     }
@@ -484,5 +488,6 @@ internal class Launcher(
 
     /** How long picks without a word written wait for the screen they were made on. */
     const val PICKS_KEPT_MS = 24 * 3_600_000L
+    const val DEFAULT_MAX_WAIT_MS = 10_000L
   }
 }

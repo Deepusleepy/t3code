@@ -13,11 +13,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w393dp-h1320dp-xhdpi")
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeSearchTest {
   @get:Rule(order = 0) val compose = createAndroidComposeRule<ComponentActivity>()
   @get:Rule(order = 1) val app = AppRig(compose)

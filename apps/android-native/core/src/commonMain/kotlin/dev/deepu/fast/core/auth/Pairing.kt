@@ -102,7 +102,7 @@ data class EnvironmentDescriptor(
   }
 }
 
-data class AccessTokenResult(
+class AccessTokenResult(
   val accessToken: String,
   val tokenType: String,
   val expiresInSeconds: Long,

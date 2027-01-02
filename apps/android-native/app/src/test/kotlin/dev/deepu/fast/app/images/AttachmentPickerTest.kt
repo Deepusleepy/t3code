@@ -125,19 +125,15 @@ class AttachmentPickerTest {
   }
 
   @Test
-  fun streamsUnknownSizesAndRejectsLyingOrEmptyProvidersWithoutKeepingPartials() = runBlocking {
+  fun streamsWithinTheActualLimitAndRejectsEmptyOrOversizedFilesWithoutKeepingPartials() = runBlocking {
     val target = File(compose.activity.cacheDir, "picked")
     val bytes = "hello".encodeToByteArray()
-    assertEquals(5L, copyDocument(bytes.inputStream(), target, 5, null))
+    assertEquals(5L, copyDocument(bytes.inputStream(), target, 5))
     assertEquals("hello", target.readText())
     target.delete()
-    assertEquals(5L, copyDocument(bytes.inputStream(), target, 5, -1))
-    target.delete()
-    assertNull(copyDocument(bytes.inputStream(), target, 4, 0))
-    assertNull(copyDocument(bytes.inputStream(), target, 4, null))
-    assertNull(copyDocument(bytes.inputStream(), target, 8, 2))
-    assertNull(copyDocument(bytes.inputStream(), target, 8, 9))
-    assertNull(copyDocument(ByteArray(0).inputStream(), target, 8, null))
+    assertNull(copyDocument(bytes.inputStream(), target, 4))
+    assertFalse(target.exists())
+    assertNull(copyDocument(ByteArray(0).inputStream(), target, 8))
     assertFalse(target.exists())
     val source = documentSource(compose.activity, Uri.fromFile(target), AttachmentLimits(true, 20))
     assertNull(source.prepare())
@@ -179,6 +175,7 @@ class AttachmentPickerTest {
       assertTrue(checkNotNull(picker).preparing)
       ready = true
     }
+    compose.waitForIdle()
     rig.waitFor { delivered.isNotEmpty() }
     restore.emulateSavedInstanceStateRestore()
     compose.runOnIdle { assertEquals(1, delivered.size) }
@@ -192,7 +189,7 @@ class AttachmentPickerTest {
       override fun getType(uri: Uri) = " Text/CSV ; charset=utf-8"
       override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?) =
         if (uri.lastPathSegment == "revoked") throw SecurityException("revoked")
-        else MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>("menu.csv", -1L)) }
+        else MatrixCursor(arrayOf(OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>(999L)) }
       override fun insert(uri: Uri, values: ContentValues?) = error("read only")
       override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = error("read only")
       override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = error("read only")
@@ -228,6 +225,7 @@ class AttachmentPickerTest {
     }
     compose.waitForIdle()
     val file = checkNotNull(runBlocking { delivered.single().prepare() })
+    assertEquals("menu", file.name)
     assertEquals("text/csv", file.mimeType)
     assertEquals(5L, file.sizeBytes)
     assertEquals("Tea,2", File(file.path).readText())

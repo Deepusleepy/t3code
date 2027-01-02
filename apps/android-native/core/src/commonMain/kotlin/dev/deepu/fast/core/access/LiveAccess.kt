@@ -25,7 +25,9 @@ fun T3Core.accessAdmin(scope: CoroutineScope): AccessAdminStore {
           registry.port(host.id)?.sessions?.value === session && !session.ended.isCompleted && route in connectRoutes()
         }
       }
-      AccessHost(host.id, host.label, origin, http, session.accessRpc(), registration)
+      AccessHost(host.id, host.label, origin, http, session.accessRpc(), registration) {
+        facts.value[host.id]?.takeIf { it.live }?.guestSharingEnabled
+      }
     }
   })
 }

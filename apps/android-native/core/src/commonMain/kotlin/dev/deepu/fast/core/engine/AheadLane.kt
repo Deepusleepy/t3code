@@ -35,6 +35,7 @@ data class AheadLimits(
   val lookMs: Long = 1_000,
   /** A read ends when less than [progressBytes] arrived for this long, and in any case after [longestReadMs]. */
   val giveUpMs: Long = 3_000,
+  val giveUpMeteredMs: Long = 8_000,
   val progressBytes: Long = 4_096,
   val longestReadMs: Long = 25_000,
   val pressureMs: Long = 60_000,
@@ -51,20 +52,39 @@ internal class AheadLane(
   private val closedUntilMs = AtomicLong(0)
   private val touchedUntilMs = AtomicLong(0)
   private val metered = AtomicBoolean(true)
+  private val slow = AtomicBoolean(false)
+
+  val isMetered: Boolean
+    get() = metered.load()
+
+  val isSlow: Boolean
+    get() = slow.load()
+
+  val conserveData: Boolean
+    get() = metered.load() || slow.load()
 
   val threads: Int
-    get() = if (metered.load()) limits.threadsMetered else limits.threads
+    get() = when {
+      slow.load() -> 0
+      metered.load() -> limits.threadsMetered
+      else -> limits.threads
+    }
+
+  val giveUpMs: Long
+    get() = if (conserveData) limits.giveUpMeteredMs else limits.giveUpMs
 
   val failedMs: Long
-    get() = if (metered.load()) limits.failedMeteredMs else limits.failedMs
+    get() = if (conserveData) limits.failedMeteredMs else limits.failedMs
 
   val stoppedMs: Long
-    get() = if (metered.load()) limits.stoppedMeteredMs else limits.stoppedMs
+    get() = if (conserveData) limits.stoppedMeteredMs else limits.stoppedMs
 
   val workingMs: Long
-    get() = if (metered.load()) limits.workingMeteredMs else limits.workingMs
+    get() = if (conserveData) limits.workingMeteredMs else limits.workingMs
 
   fun metered(now: Boolean) = metered.store(now)
+
+  fun slow(now: Boolean) = slow.store(now)
 
   fun touched() = touchedUntilMs.store(elapsedMs() + limits.quietMs)
 
@@ -74,8 +94,8 @@ internal class AheadLane(
   fun closedMs(): Long = (closedUntilMs.load() - elapsedMs()).coerceAtLeast(0)
 
   /** How long until a second thread of one host may be read again, or 0 when no touch forbids it. */
-  fun touchedMs(): Long = if (metered.load()) 0 else (touchedUntilMs.load() - elapsedMs()).coerceAtLeast(0)
+  fun touchedMs(): Long = if (conserveData) 0 else (touchedUntilMs.load() - elapsedMs()).coerceAtLeast(0)
 
   /** How many threads of one host may be read now. */
-  fun atOnce(): Int = if (metered.load() || touchedMs() > 0) 1 else limits.atOnce
+  fun atOnce(): Int = if (conserveData || touchedMs() > 0) 1 else limits.atOnce
 }

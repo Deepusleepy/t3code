@@ -18,6 +18,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,7 +29,8 @@ import org.json.JSONObject
 import androidx.core.view.WindowCompat
 import dev.deepu.fast.app.nav.DeepLink
 import dev.deepu.fast.app.nav.DeepLinkParser
-import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.images.LocalConserveData
+import dev.deepu.fast.app.images.LocalPicturesFactory
 import dev.deepu.fast.app.newthread.Share
 import dev.deepu.fast.app.newthread.ShareWindow
 import dev.deepu.fast.app.theme.DevicePreferences
@@ -126,7 +128,8 @@ private fun streamsOf(intent: Intent): List<Uri> {
 
 @Composable
 internal fun FastApp.ProvidePictures(content: @Composable () -> Unit) {
-  CompositionLocalProvider(LocalPictures provides pictures, content = content)
+  val conserveData = core.conserveData.collectAsStateWithLifecycle().value
+  CompositionLocalProvider(LocalPicturesFactory provides ::pictures, LocalConserveData provides conserveData, content = content)
 }
 
 internal fun ComponentActivity.systemBars(dark: Boolean) {
@@ -173,9 +176,11 @@ class MainActivity : ComponentActivity() {
     }
     setContent {
       if (savedInstanceState == null && BuildConfig.DEFAULT_CLIENT == "real") {
-        LaunchedEffect(app.connect.resumedChallenge) {
-          if (app.connect.resumedChallenge && launches.value == LaunchRequest(1)) {
-            launches.value = LaunchRequest(2, link = DeepLink.Connect)
+        LaunchedEffect(app) {
+          app.resumedChallenge.collect { resumed ->
+            if (resumed && launches.value == LaunchRequest(1)) {
+              launches.value = LaunchRequest(2, link = DeepLink.Connect)
+            }
           }
         }
       }
@@ -222,7 +227,7 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-    (application as FastApp).core.touched()
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) (application as FastApp).core.touched()
     return super.dispatchTouchEvent(event)
   }
 
@@ -233,19 +238,22 @@ class MainActivity : ComponentActivity() {
     val unstored = (application as FastApp).shares.unstored.filter { it.window == shareWindow.id }
     if (unstored.isNotEmpty()) {
       val id = shareWindow.id
-      outState.putString(STATE_SHARES, id)
-      val app = applicationContext
-      lifecycleScope.launch(shareIo + kotlinx.coroutines.NonCancellable + reportFailure) {
-        val records = JSONArray()
-        for (share in unstored) records.put(JSONObject().apply {
-          put("id", share.id)
-          put("text", share.text)
-          put("images", JSONArray(share.images.map(Uri::toString)))
-          put("into", share.into)
-          put("seq", share.seq)
-        })
-        File(app.cacheDir, "shares-$id").writeText(records.toString())
-      }
+      val records = JSONArray()
+      for (share in unstored) records.put(JSONObject().apply {
+        put("id", share.id)
+        put("text", share.text)
+        put("images", JSONArray(share.images.map(Uri::toString)))
+        put("into", share.into)
+        put("seq", share.seq)
+      })
+      val dir = applicationContext.cacheDir
+      val target = File(dir, "shares-$id")
+      val tmp = File(dir, "shares-$id.tmp")
+      val saved = runCatching {
+        tmp.writeText(records.toString())
+        if (!tmp.renameTo(target)) target.writeText(records.toString())
+      }.isSuccess
+      if (saved) outState.putString(STATE_SHARES, id)
     }
   }
 

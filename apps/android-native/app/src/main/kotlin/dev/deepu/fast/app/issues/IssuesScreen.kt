@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.issues
 
+import dev.deepu.fast.app.ui.displayConnection
+import androidx.compose.foundation.border
 import dev.deepu.fast.app.settings.DetailSheet
 import dev.deepu.fast.app.pulls.StartAgent
 import dev.deepu.fast.app.nav.LocalDestination
@@ -168,7 +170,7 @@ internal fun IssueList(
     key(store) {
       val active = filter.copy(computer = filter.computer?.takeIf { it in labels })
       val sources = state.sources.filter { active.computer == null || it.environment == active.computer }
-      val hosts = computers.filter { active.computer == null || it.id == active.computer }
+      val hosts = computers.filter { active.computer == null || it.id == active.computer }.map { it.displayConnection() }
       val rows = remember(state.sources, active) { state.rows(active) }
       val loading = state.loading.any { active.computer == null || it == active.computer }
       fun choose(next: IssueFilter) {
@@ -182,10 +184,10 @@ internal fun IssueList(
         }) {
       LazyColumn(
         Modifier.fillMaxSize(), state = if (rows.isEmpty() && (!state.hostsLoaded || loading)) rememberLazyListState() else list,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = LocalDockPadding.current + 16.dp),
       ) {
         hosts.forEach { host ->
-          val problem = state.problems[host.id]?.words() ?: when (host.link) {
+          val problem = state.problems[host.id]?.takeUnless { host.link == LinkStatus.Connecting }?.words() ?: when (host.link) {
             LinkStatus.NeedsPairing -> "Pair this computer again"
             LinkStatus.Connecting -> "Connecting…"
             LinkStatus.Failed -> "Connection failed"
@@ -216,7 +218,10 @@ internal fun IssueList(
             else -> EmptyState("No issues", "Refresh to check for new issues.")
           }
         }
-        itemsIndexed(rows, key = { _, row -> row.entry.ref.identity.toString() }, contentType = { _, _ -> "issue" }) { index, row ->
+        itemsIndexed(rows, key = { _, row ->
+          val scope = row.entry.ref.scope.canonical
+          "${scope.tracker}\u0000${scope.host}\u0000${scope.scope}\u0000${row.entry.ref.instance.orEmpty()}\u0000${row.entry.ref.key.trim().lowercase()}"
+        }, contentType = { _, _ -> "issue" }) { index, row ->
           Box(Modifier.groupRow(index == 0, index == rows.lastIndex)) {
             IssueRowContent(row.entry, row.stale, row.online, if (active.computer == null) labels[row.entry.ref.environment] else null) { store.select(row.entry.ref) }
           }
@@ -316,7 +321,10 @@ private fun IssueFilters(
           }
         }
         if (scopes.isNotEmpty()) item("scopes", "divider") { GroupedDivider() }
-        items(scopes, key = { "scope:${it.canonical}" }, contentType = { "choice" }) { scope ->
+        items(scopes, key = {
+          val scope = it.canonical
+          "scope:${scope.tracker}\u0000${scope.host}\u0000${scope.scope}"
+        }, contentType = { "choice" }) { scope ->
           FastMenuItem("${scope.host}/${scope.scope}", draft.project?.canonical == scope.canonical,
             leading = { ProjectChip(scope.scope.substringAfterLast('/')) }) {
             select(draft.copy(project = scope, projectId = null))
@@ -329,17 +337,22 @@ private fun IssueFilters(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Choice(text: String, active: Boolean, click: () -> Unit) {
   Pressable(click, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { selected = active }) {
     Txt(text, Fast.type.labelMedium, if (active) Fast.colors.primaryForeground else Fast.colors.foreground,
-      Modifier.background(if (active) Fast.colors.primary else Fast.colors.groupedCard, CircleShape).padding(horizontal = 10.dp, vertical = 8.dp))
+      Modifier.background(if (active) Fast.colors.primary else Fast.colors.choice, CircleShape).padding(horizontal = 10.dp, vertical = 8.dp))
   }
 }
 
 @Composable
+@NonRestartableComposable
 internal fun IssueField(value: String, label: String, modifier: Modifier = Modifier, lines: Int = 1, update: (String) -> Unit) {
   ValueField(
-    value, update, modifier.heightIn(min = 48.dp).padding(12.dp).semantics { contentDescription = label },
+    value, update, modifier.heightIn(min = 48.dp)
+      .background(Fast.colors.choice, Fast.radius.fieldShape)
+      .border(Fast.size.hairline, Fast.colors.border, Fast.radius.fieldShape)
+      .padding(12.dp).semantics { contentDescription = label },
     textStyle = Fast.type.body.copy(color = Fast.colors.foreground), maxLines = lines,
     cursorBrush = SolidColor(Fast.colors.primaryText),
     decorator = { inner ->
@@ -352,6 +365,7 @@ internal fun IssueField(value: String, label: String, modifier: Modifier = Modif
 }
 
 @Composable
+@NonRestartableComposable
 internal fun IssueHeader(entry: IssueEntry) {
   val scope = entry.ref.scope
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -372,6 +386,7 @@ internal fun IssueHeader(entry: IssueEntry) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Notice(text: String) {
   Txt(text, Fast.type.footnote, Fast.colors.foreground,
     Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.background(Fast.colors.statusAmber.copy(alpha = 0.12f), Fast.radius.fieldShape).padding(12.dp))

@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
@@ -30,7 +31,7 @@ sealed interface ThreadIntent {
    * [remainder] is the draft the send leaves behind, written with it; null keeps the store's own rule. [messageId] null: the outbox mints one.
    * [pausedSeen] are the paused runs the composer showed, which the user accepted this send starts.
    */
-  data class Send(
+  class Send(
     val text: String,
     val attachments: List<AttachmentRef>,
     val mode: SendMode,
@@ -41,37 +42,37 @@ sealed interface ThreadIntent {
   ) : ThreadIntent
 
   /** [run] is the run the stop button was drawn for. A stop is never moved to another run. [seen] is the stop's operation as the button showed it. */
-  data class Stop(val run: RunId, val seen: OperationModel? = null, val leftBehind: Boolean = false) : ThreadIntent
+  class Stop(val run: RunId, val seen: OperationModel? = null, val leftBehind: Boolean = false) : ThreadIntent
 
   /** [shown] is the request as the card showed it, from [RequestShown.of]. [seen] is the card's operation as it showed it. */
-  data class Respond(val request: RuntimeRequestId, val shown: RequestShown, val decision: ApprovalDecision, val feedback: String?, val seen: OperationModel? = null) : ThreadIntent
+  class Respond(val request: RuntimeRequestId, val shown: RequestShown, val decision: ApprovalDecision, val feedback: String?, val seen: OperationModel? = null) : ThreadIntent
 
-  data class Answer(val request: RuntimeRequestId, val shown: RequestShown, val answers: Map<String, AnswerValue>, val seen: OperationModel? = null) : ThreadIntent
+  class Answer(val request: RuntimeRequestId, val shown: RequestShown, val answers: Map<String, AnswerValue>, val seen: OperationModel? = null) : ThreadIntent
 
-  data class Dismiss(val request: RuntimeRequestId, val shown: RequestShown, val seen: OperationModel? = null) : ThreadIntent
+  class Dismiss(val request: RuntimeRequestId, val shown: RequestShown, val seen: OperationModel? = null) : ThreadIntent
 
   /** [seen] is the queue's resume operation as the queue showed it. */
-  data class ResumeQueue(val seen: OperationModel? = null) : ThreadIntent
+  class ResumeQueue(val seen: OperationModel? = null) : ThreadIntent
 
   /** [run] is the queued run the user took out. [seen] is its cancel operation as the queue showed it. */
-  data class CancelQueued(val run: RunId, val seen: OperationModel? = null) : ThreadIntent
+  class CancelQueued(val run: RunId, val seen: OperationModel? = null) : ThreadIntent
 
   data class SendQueued(val run: RunId, val into: RunId?, val seen: OperationModel? = null, val restartForSkillAttemptId: String? = null) : ThreadIntent
 
-  data class MoveQueued(val run: RunId, val before: RunId?, val seen: OperationModel? = null) : ThreadIntent
+  class MoveQueued(val run: RunId, val before: RunId?, val seen: OperationModel? = null) : ThreadIntent
 
-  data class EditQueued(val run: RunId, val text: String, val attachments: List<AttachmentRef>?, val seen: OperationModel? = null) : ThreadIntent
+  class EditQueued(val run: RunId, val text: String, val attachments: List<AttachmentRef>?, val seen: OperationModel? = null, val dropped: Set<String> = emptySet(), val model: ModelPick? = null) : ThreadIntent
 
   /**
    * One more tap on an operation of this thread that did not go through. It is checked again like the first. [startsPaused] are
    * the paused runs the tapped row warned a message would start: the tap lets it start those and no others.
    */
-  data class Retry(val operation: OperationId, val startsPaused: Set<RunId> = emptySet()) : ThreadIntent {
+  class Retry(val operation: OperationId, val startsPaused: Set<RunId> = emptySet()) : ThreadIntent {
     constructor(shown: OperationModel) : this(shown.id, shown.startsPaused)
   }
 
   /** Drops a refusal, or an operation the outbox can prove did not apply, as [operation] showed it. The outbox has the last word. */
-  data class Discard(val operation: OperationModel) : ThreadIntent
+  class Discard(val operation: OperationModel) : ThreadIntent
 }
 
 sealed interface IntentResult {
@@ -136,7 +137,7 @@ internal object ThreadIntents {
       is ThreadIntent.CancelQueued -> ControlCommand.CancelQueued(thread, intent.run)
       is ThreadIntent.SendQueued -> ControlCommand.SendQueued(thread, intent.run, intent.into, intent.restartForSkillAttemptId, intent.restartForSkillAttemptId ?: intent.into?.let { state?.runs?.get(it.value)?.activeAttemptId })
       is ThreadIntent.MoveQueued -> ControlCommand.MoveQueued(thread, intent.run, intent.before)
-      is ThreadIntent.EditQueued -> ControlCommand.EditQueued(thread, intent.run, intent.text, intent.attachments)
+      is ThreadIntent.EditQueued -> ControlCommand.EditQueued(thread, intent.run, intent.text, intent.attachments, intent.dropped, intent.model)
       is ThreadIntent.Send, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
@@ -155,7 +156,7 @@ internal object ThreadIntents {
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
-  fun words(intent: ThreadIntent): DecisionSummary? = (intent as? ThreadIntent.EditQueued)?.let { DecisionSummary.EditQueued(it.run, it.text) }
+  fun words(intent: ThreadIntent): DecisionSummary? = (intent as? ThreadIntent.EditQueued)?.let { DecisionSummary.EditQueued(it.run, it.text, it.dropped, it.model) }
 
   fun shown(intent: ThreadIntent): RequestShown? =
     when (intent) {

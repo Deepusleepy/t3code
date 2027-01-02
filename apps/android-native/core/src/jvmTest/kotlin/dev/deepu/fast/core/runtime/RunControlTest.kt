@@ -4,6 +4,9 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.domain.QueuedEdit
+import dev.deepu.fast.core.domain.ModelOption
+import dev.deepu.fast.core.domain.OptionValue
+import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.AnswerValue
@@ -172,7 +175,7 @@ class RunControlTest {
     open.screen.handle.revise(edit)
     open.rig.offline()
     open.act(ThreadAction.EditQueued(message, edit))
-    open.rig.pass(1_000)
+    open.rig.pass(open.rig.bounds.draftSaveMs + 500)
     open.rig.restart()
     val back = open.rig.screen(open.ref)
     open.rig.pass(1_000)
@@ -180,7 +183,7 @@ class RunControlTest {
     assertTrue(open.sent().isEmpty())
     assertEquals("a message of its own", back.field)
     back.handle.revise(null)
-    open.rig.pass(1_000)
+    open.rig.pass(open.rig.bounds.draftSaveMs + 500)
     open.rig.restart()
     assertNull(open.rig.core.thread(open.ref).editing.value)
   }
@@ -271,7 +274,7 @@ class RunControlTest {
     open.rig.world.refuseOnce(open.model.composer.redirects.last().request.value)
     open.screen.type("Only lint")
     assertFalse(open.redirect("Only lint"))
-    open.rig.pass(1_000)
+    open.rig.pass(open.rig.bounds.draftSaveMs + 500)
     assertEquals(listOf("runtime-request.respond"), open.kinds())
     assertEquals("Only lint", open.rig.stored(open.ref).first?.text)
   }
@@ -288,7 +291,7 @@ class RunControlTest {
       assertFalse(redirected.isCompleted)
       if (another) open.rig.world.ask(open.id, listOf("second" to "Publish?"), sameRun = true)
       else open.screen.type("New draft")
-      open.rig.pass(1_000)
+      open.rig.pass(open.rig.bounds.draftSaveMs + 500)
       assertFalse(redirected.await())
       assertEquals(listOf("runtime-request.respond"), open.kinds())
       assertEquals(open.screen.field, open.rig.stored(open.ref).first?.text)
@@ -316,20 +319,22 @@ class RunControlTest {
       rig.world.queue(id, listOf("first", "second"), paused = false)
     }
     val message = open.queue.first()
-    val edit = QueuedEdit(message.run, "late edit")
+    val edit = QueuedEdit(message.run, "late edit", setOf("photo-a", "photo-b"))
+    val model = ModelPick("codex", "test-model", listOf(ModelOption("reasoning", OptionValue.Text("high"))))
     open.screen.handle.revise(edit)
     open.rig.host.onClientWrite = { frame ->
       if ("queued-run.edit" in frame) open.rig.world.elsewhere(open.id, "queued-run.cancel", "runId" to message.run.value)
     }
-    open.act(ThreadAction.EditQueued(message, edit))
+    open.act(ThreadAction.EditQueued(message, edit, model))
     open.rig.pass(2_000)
     assertNull(open.screen.handle.editing.value)
     assertTrue(open.model.operations.single { it.kind == ActionKind.EditQueued }.canDiscard)
     val newer = QueuedEdit(open.queue.single().run, "unsaved rewrite")
     open.screen.handle.revise(newer)
-    open.rig.pass(1_000)
+    open.rig.pass(open.rig.bounds.draftSaveMs + 500)
     open.reopen()
     val late = open.model.operations.single { it.kind == ActionKind.EditQueued }
+    assertEquals(model, (late.decision as DecisionSummary.EditQueued).model)
     assertFalse(open.screen.handle.recoverEdit(late))
     assertEquals(newer, open.screen.handle.editing.value)
     open.screen.handle.revise(null)
@@ -455,6 +460,11 @@ class RunControlTest {
       open.rig.pass()
       assertEquals("new draft", back.field)
       assertEquals(mapOf(id to "release"), back.handle.returnedAnswers.value)
+      if (!storageFailure) {
+        open.reopen()
+        assertEquals("release\n\nnew draft", open.screen.field)
+        continue
+      }
       back.handle.dismissAnswer(id)
       assertTrue(back.handle.returnedAnswers.value.isEmpty())
     }

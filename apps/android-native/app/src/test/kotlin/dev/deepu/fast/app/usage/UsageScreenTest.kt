@@ -30,11 +30,9 @@ import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class UsageScreenTest {
   private val compose = createAndroidComposeRule<ComponentActivity>()
   private val rig = AppRig(compose)
@@ -101,8 +99,7 @@ class UsageScreenTest {
       first.complete(Unit)
     }
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
+    compose.onNodeWithContentDescription("Refresh").assertIsEnabled().performClick()
     compose.runOnIdle {
       assertEquals(2, requests)
       owner.lifecycle.currentState = Lifecycle.State.CREATED
@@ -147,9 +144,9 @@ class UsageScreenTest {
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
     compose.onNodeWithText("Checking usage…").assertDoesNotExist()
     compose.runOnIdle { assertEquals(1, requests) }
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").performClick()
-    compose.onNodeWithText("Refreshing…").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Refresh").performClick()
+    compose.onNodeWithContentDescription("Refresh").assertIsNotEnabled()
+    compose.onNodeWithText("Refreshing…").assertDoesNotExist()
     compose.onNodeWithText("Checking usage…").assertDoesNotExist()
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
   }
@@ -265,13 +262,11 @@ class UsageScreenTest {
       }
     }
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithContentDescription("Refresh").performClick()
     compose.onNodeWithText("Laptop · Usage may be out of date · Last updated", substring = true).assertIsDisplayed()
       .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithContentDescription("Refresh").performClick()
     compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
     compose.onNodeWithText("18.75% left").assertDoesNotExist()
     assertEquals(3, calls)
@@ -290,12 +285,10 @@ class UsageScreenTest {
       }
     }
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithContentDescription("Refresh").performClick()
     compose.onNodeWithText("Quota may be out of date · Last checked", substring = true).assertIsDisplayed()
     compose.onNodeWithText("Last updated", substring = true).assertDoesNotExist()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithContentDescription("Refresh").performClick()
     compose.onNodeWithText("Laptop · Usage access restricted", substring = true).assertIsDisplayed()
     compose.onNodeWithText("Quota may be out of date · Last checked", substring = true).assertIsDisplayed()
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
@@ -319,21 +312,18 @@ class UsageScreenTest {
       FastThemeProvider { UsageScreen(state, hostLabels = mapOf(laptop to "Laptop")) }
     }
     compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Refresh").assertIsNotEnabled()
     compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
     compose.runOnIdle {
       assertEquals(0, requests)
       connected.value = true
     }
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
+    compose.onNodeWithContentDescription("Refresh").assertIsEnabled().performClick()
     compose.runOnIdle {
       assertEquals(2, requests)
       connected.value = false
     }
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Refresh").assertIsNotEnabled()
   }
 
   @Test
@@ -348,12 +338,10 @@ class UsageScreenTest {
     }
     compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
     compose.onNodeWithText("out of date", substring = true).assertDoesNotExist()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithContentDescription("Refresh").performClick()
     compose.onNodeWithText("Laptop · Offline").assertIsDisplayed()
     compose.onNodeWithText("Usage unavailable").assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").assertIsEnabled().performClick()
+    compose.onNodeWithContentDescription("Refresh").assertIsEnabled().performClick()
     compose.onNodeWithText("18.75% left").assertIsDisplayed()
   }
 
@@ -389,16 +377,14 @@ class UsageScreenTest {
       FastThemeProvider { UsageScreen(UsageState(monitor, null)) }
     }
     compose.onNodeWithText("Pair a computer to see usage and quotas.").assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").assertIsNotEnabled()
+    compose.onNodeWithContentDescription("Refresh").assertIsNotEnabled()
   }
 
   @Test
   fun pairedComputerWithNoReportsDoesNotShowPairingPrompt() {
     show { snapshot() }
     compose.onNodeWithText("No usage yet").assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").assertIsEnabled()
+    compose.onNodeWithContentDescription("Refresh").assertIsEnabled()
   }
 
   @Test
@@ -444,8 +430,7 @@ class UsageScreenTest {
     compose.onNodeWithText("30d").performClick()
     compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
     refreshed = true
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithContentDescription("Refresh").performClick()
     compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
     compose.onNodeWithText("250 input").assertIsDisplayed()
     compose.onNodeWithText("$1.25 estimated cost").assertIsDisplayed()
@@ -477,8 +462,7 @@ class UsageScreenTest {
     compose.runOnIdle { desktopReady.complete(Unit) }
     compose.onNodeWithText("100 input").assertIsDisplayed()
     compose.onNodeWithText("Laptop · Totals incomplete", substring = true).assertIsDisplayed()
-    compose.onNodeWithContentDescription("More").performClick()
-    compose.onNodeWithText("Refresh").performClick()
+    compose.onNodeWithContentDescription("Refresh").performClick()
     compose.onNodeWithText("350 input").assertIsDisplayed()
     compose.onNodeWithText("Totals incomplete", substring = true).assertDoesNotExist()
   }
@@ -495,7 +479,7 @@ class UsageScreenTest {
     compose.onNodeWithText("Limits").assertIsSelected()
     compose.onNodeWithText("Cost").performClick()
     compose.onNodeWithText("7d").performClick()
-    fun bounds() = listOf("Usage chart", "Last 7 days", "More").map {
+    fun bounds() = listOf("Usage chart", "Last 7 days", "Refresh").map {
       compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot()
     }
     val cost = bounds()

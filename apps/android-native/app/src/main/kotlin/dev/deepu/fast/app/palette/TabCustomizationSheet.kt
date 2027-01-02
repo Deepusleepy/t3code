@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,43 +19,49 @@ import dev.deepu.fast.app.ui.*
 @Composable
 internal fun TabCustomizationSheet(visible: Boolean, prefs: TabLayoutPrefs, onDismissRequest: () -> Unit) {
   SheetScaffold("Customize tabs", onDismissRequest, visible = visible, closeLabel = "Close tab editor") {
-    if (!prefs.loaded) return@SheetScaffold
-    val inboxEnabled = LocalFastLabs.current.inboxEnabled
-    val layout = prefs.layout.available(inboxEnabled)
-    Column(
-      Modifier.verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-      SettingsCard(header = "Tab bar · ${layout.visible.size} of ${TabLayout.Capacity}") {
-        layout.visible.forEachIndexed { index, tab ->
-          key(tab) {
-            if (index > 0) GroupedDivider()
-            TabRow(tab, prefs, layout) {
-              IconButton(Glyphs.ChevronUp, "Move ${tab.name} up", { prefs.move(tab, true, inboxEnabled) }, enabled = index > 0)
-              IconButton(Glyphs.ChevronDown, "Move ${tab.name} down", { prefs.move(tab, false, inboxEnabled) }, enabled = index < layout.visible.lastIndex)
-            }
-          }
-        }
-      }
-      val full = layout.visible.size == TabLayout.Capacity
-      SettingsCard(
-        header = "More destinations",
-        footer = if (full) "Hide a tab to make room. Hidden tabs stay available in Settings."
-          else "Hidden tabs stay available in Settings.",
-      ) {
-        layout.moreDestinations.forEachIndexed { index, tab ->
-          key(tab) {
-            if (index > 0) GroupedDivider()
-            TabRow(tab, prefs, layout)
-          }
-        }
-      }
-      FastButton("Reset to default", ButtonTone.Secondary, prefs::reset, Modifier.fillMaxWidth().heightIn(min = 48.dp))
-    }
+    TabCustomization(prefs, Modifier.verticalScroll(rememberScrollState()))
   }
 }
 
 @Composable
+internal fun TabCustomization(prefs: TabLayoutPrefs, modifier: Modifier = Modifier) {
+  if (!prefs.loaded) return
+  val inboxEnabled = LocalFastLabs.current.inboxEnabled
+  val layout = prefs.layout.available(inboxEnabled)
+  Column(
+    modifier.padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
+    verticalArrangement = Arrangement.spacedBy(16.dp),
+  ) {
+    SettingsCard(header = "Tab bar · ${layout.visible.size} of ${TabLayout.Capacity}") {
+      layout.visible.forEachIndexed { index, tab ->
+        key(tab) {
+          if (index > 0) GroupedDivider()
+          TabRow(tab, prefs, layout) {
+            IconButton(Glyphs.ChevronUp, "Move ${tab.name} up", { prefs.move(tab, true, inboxEnabled) }, enabled = index > 0)
+            IconButton(Glyphs.ChevronDown, "Move ${tab.name} down", { prefs.move(tab, false, inboxEnabled) }, enabled = index < layout.visible.lastIndex)
+          }
+        }
+      }
+    }
+    val full = layout.visible.size == TabLayout.Capacity
+    SettingsCard(
+      header = "More destinations",
+      footer = if (full) "Hide a tab to make room. Hidden tabs stay available in Settings."
+        else "Hidden tabs stay available in Settings.",
+    ) {
+      layout.moreDestinations.forEachIndexed { index, tab ->
+        key(tab) {
+          if (index > 0) GroupedDivider()
+          TabRow(tab, prefs, layout)
+        }
+      }
+    }
+    FastButton("Reset to default", ButtonTone.Secondary, prefs::reset, Modifier.fillMaxWidth().heightIn(min = 48.dp))
+  }
+}
+
+@Composable
+@NonRestartableComposable
 private fun TabRow(tab: TabDestination, prefs: TabLayoutPrefs, layout: TabLayout, actions: @Composable RowScope.() -> Unit = {}) {
   val inboxEnabled = LocalFastLabs.current.inboxEnabled
   Row(
@@ -72,6 +79,7 @@ private fun TabRow(tab: TabDestination, prefs: TabLayoutPrefs, layout: TabLayout
 }
 
 @Composable
+@NonRestartableComposable
 internal fun MoreDestinations(layout: TabLayout, onOpen: (TabDestination) -> Unit) {
   if (layout.moreDestinations.isEmpty()) return
   SettingsCard(header = "More destinations") {

@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.settings
 
+import dev.deepu.fast.app.ui.displayConnection
+import dev.deepu.fast.app.schedules.ScheduledTasksScreen
+import dev.deepu.fast.core.schedules.schedules
 import dev.deepu.fast.app.ui.TerceBrand
 import dev.deepu.fast.app.theme.TextSize
 import dev.deepu.fast.app.palette.TabLayoutPrefs
@@ -21,7 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +76,8 @@ internal fun SettingsScreen(
   loadingPreferences: Boolean = false,
   onConnect: (() -> Unit)? = null,
   initialPage: Route.SettingsPage = Route.SettingsPage.Index,
-  tabPage: MutableState<Setting?>? = null,
+  isTab: Boolean = false,
+  onPage: ((Route.SettingsPage) -> Unit)? = null,
   onCustomize: (() -> Unit)? = null,
   onAdmin: ((AdminPage) -> Unit)? = null,
   onTab: ((RootTab) -> Unit)? = null,
@@ -83,19 +87,21 @@ internal fun SettingsScreen(
   val preferences = DevicePreferences.get(LocalContext.current).appearance
   val notifications = notificationPrefs ?: DevicePreferences.get(LocalContext.current).notifications.collectAsStateWithLifecycle().value
   val appearance = preferences.state.collectAsStateWithLifecycle().value
-  var page by (tabPage ?: rememberSaveable {
+  var page by rememberSaveable(initialPage) {
     mutableStateOf<Setting?>(when (initialPage) {
       Route.SettingsPage.Index -> null
-      Route.SettingsPage.Appearance -> Setting.Appearance
-      Route.SettingsPage.Computers -> Setting.Computers
+      else -> Setting.valueOf(initialPage.name)
     })
-  })
+  }
   val environments by core.environments.collectAsStateWithLifecycle()
   val index = rememberSaveableStateHolder()
   val back = {
-    if (tabPage == null && initialPage != Route.SettingsPage.Index) onBack() else page = null
+    if (initialPage != Route.SettingsPage.Index) onBack() else page = null
   }
-  BackHandler(page != null) { back() }
+  BackHandler(page != null && onPage == null) { back() }
+  fun open(row: Setting) {
+    if (onPage == null) page = row else onPage(Route.SettingsPage.valueOf(row.name))
+  }
   fun admin(destination: AdminPage) = onAdmin?.let { open -> { open(destination) } }
   fun tab(destination: RootTab) = onTab?.let { open -> { open(destination) } }
   val current = page
@@ -103,7 +109,7 @@ internal fun SettingsScreen(
     index.SaveableStateProvider("index") {
       SettingsIndex(tabs.layout, appearance.mode.label, environments.size, true, onBack,
         (LocalContext.current.applicationContext as? FastApp)?.connect?.signedInAs != null,
-        pushed = tabPage == null) { row ->
+        pushed = !isTab) { row ->
         when (row) {
           Setting.Labs -> onLabs
           Setting.Account -> onConnect
@@ -111,14 +117,13 @@ internal fun SettingsScreen(
           Setting.Providers -> admin(AdminPage.Providers)
           Setting.Projects -> admin(AdminPage.Projects)
           Setting.Tools -> admin(AdminPage.Mcp)
-          Setting.Source -> if (onTab == null && onAdmin == null) null else { { page = row } }
-          Setting.Scheduled -> tab(RootTab.Schedules)
+          Setting.Source -> if (onTab == null && onAdmin == null) null else { { open(row) } }
           Setting.Pulls -> tab(RootTab.Pulls)
           Setting.Issues -> tab(RootTab.Issues)
           Setting.Chats -> tab(RootTab.Chats)
           Setting.Inbox -> tab(RootTab.Inbox)
           Setting.Usage -> tab(RootTab.Usage)
-          else -> { { page = row } }
+          else -> { { open(row) } }
         }
       }
     }
@@ -128,6 +133,7 @@ internal fun SettingsScreen(
   when (current) {
     Setting.Appearance -> AppearanceScreen(appearance, preferences::update, back)
     Setting.Archive -> ArchivedScreen(core, back)
+    Setting.Scheduled -> ScheduledTasksScreen(remember(core) { core.schedules(scope) }, back)
     Setting.Navigation -> NavigationSettings(tabs, preferences.personalization, back, onCustomize)
     Setting.Rows -> {
       val home = rememberHomePrefs()
@@ -190,10 +196,11 @@ private fun Computers(core: T3Core, computers: List<EnvironmentModel>, open: (En
     }
     for (computer in computers) key(computer.id) {
       val host = core.host(computer.id)?.model?.collectAsStateWithLifecycle()?.value
+      val displayed = computer.displayConnection()
       SettingRow(
         computer.label,
-        subtitle = HostWords.summary(computer, host),
-        leading = { ToneDot(HostWords.status(computer, host).tone) },
+        subtitle = HostWords.summary(displayed, host),
+        leading = { ToneDot(HostWords.status(displayed, host).tone) },
         onClick = { open(computer.id) },
       )
       SettingDivider()
@@ -203,6 +210,7 @@ private fun Computers(core: T3Core, computers: List<EnvironmentModel>, open: (En
 }
 
 @Composable
+@NonRestartableComposable
 private fun AndroidPreferences(title: String, action: String, footer: String) {
   val context = LocalContext.current
   SettingsGroupCard(Modifier.padding(Fast.space.gutter), footer = footer) {

@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.projects
 
+import dev.deepu.fast.app.design.FastGeometry
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
 import dev.deepu.fast.app.settings.EditorPage
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -43,14 +46,16 @@ fun WorkspaceDefaultsSheet(
   if (selected != null) {
     ActionSheet(selected.title, { choice = null }) {
       when (selected) {
-        Choice.Workspace -> SectionCard {
+        Choice.Workspace -> ChoiceCard {
           if (project == null) SectionRow("Automatic", onClick = { draft = draft.copy(workspace = null); choice = null })
-          for (mode in WorkspaceMode.entries) {
+          for ((index, mode) in WorkspaceMode.entries.withIndex()) {
+            if (project == null || index > 0) SectionDivider()
             SectionRow(mode.name, onClick = { draft = draft.copy(workspace = mode); choice = null })
           }
         }
-        Choice.Permission -> SectionCard {
-          for (mode in PermissionMode.entries) {
+        Choice.Permission -> ChoiceCard {
+          for ((index, mode) in PermissionMode.entries.withIndex()) {
+            if (index > 0) SectionDivider()
             SectionRow(mode.label, onClick = { draft = draft.copy(permission = mode); choice = null })
           }
         }
@@ -110,8 +115,15 @@ fun WorkspaceDefaultsSheet(
 }
 
 @Composable
+@NonRestartableComposable
 private fun Toggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
   SectionRow(label, trailing = { FastSwitch(checked, change, Modifier.semantics { contentDescription = label }) })
+}
+
+@Composable
+@NonRestartableComposable
+private fun ChoiceCard(content: @Composable ColumnScope.() -> Unit) {
+  SectionCard(Modifier.border(Fast.size.hairline, Fast.colors.border, RoundedCornerShape(FastGeometry.groupRadius)), content = content)
 }
 
 @Composable
@@ -122,7 +134,7 @@ private fun ModelChoices(models: List<ModelSelection>, current: ModelSelection?,
   TextEntry("Model ID", name) { name = it }
   SheetButton("Use model", { select(ModelSelection(provider.trim(), name.trim())) },
     enabled = validModel(provider.trim(), name))
-  SectionCard {
+  ChoiceCard {
     SectionRow("None", onClick = { select(null) })
     models.asSequence().filter {
       (name == current?.model || it.model.contains(name, true)) &&

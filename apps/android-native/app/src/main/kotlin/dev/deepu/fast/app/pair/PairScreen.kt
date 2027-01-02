@@ -31,7 +31,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -164,7 +167,8 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
         state = pairings.code,
         enabled = !busy,
         textObfuscationMode = TextObfuscationMode.Hidden,
-        modifier = Modifier.fillMaxWidth().semantics {
+        modifier = Modifier.fillMaxWidth().background(colors.choice, Fast.radius.fieldShape)
+          .border(1.dp, colors.border, Fast.radius.fieldShape).semantics {
           contentDescription = "Code"
           val mask = AnnotatedString("•".repeat(pairings.code.text.length))
           inputText = mask
@@ -255,6 +259,7 @@ private fun Command(command: String) {
 internal val LocalAllowPreviewCapture = staticCompositionLocalOf { false }
 
 @Composable
+@NonRestartableComposable
 private fun Labelled(label: String, field: @Composable () -> Unit) {
   SectionCard(header = label) {
     Box(Modifier.padding(8.dp)) { field() }

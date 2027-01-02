@@ -29,11 +29,13 @@ import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.FastSheet
 
 @Composable
+@NonRestartableComposable
 internal fun WorkspaceToolSheet(visible: Boolean, dismiss: () -> Unit, terminal: Boolean, content: @Composable ColumnScope.() -> Unit) {
   FastSheet(visible, dismiss) { content() }
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ToolButton(glyph: Glyph, label: String, onClick: () -> Unit, enabled: Boolean = true) {
   val colors = Fast.colors
   Box(Modifier.size(G.toolbarCircle).glassSurface(GlassStyle.Control, G.toolbarCircle / 2, colors.control)
@@ -44,6 +46,7 @@ internal fun ToolButton(glyph: Glyph, label: String, onClick: () -> Unit, enable
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ToolBand(modifier: Modifier, content: @Composable (Modifier) -> Unit) {
   Box(modifier) {
     GlassBlurBand(GlassStyle.Control, content)
@@ -51,6 +54,7 @@ internal fun ToolBand(modifier: Modifier, content: @Composable (Modifier) -> Uni
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ToolHeader(
   title: String, subtitle: String?, onBack: (() -> Unit)?, actionCount: Int = 1,
   inset: Boolean = true, overlay: Boolean = false, groupedActions: Boolean = false, secondary: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
@@ -91,6 +95,7 @@ internal fun DetailMore(refreshLabel: String, enabled: Boolean, refresh: () -> U
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ToolSegments(labels: List<String>, index: Int, modifier: Modifier = Modifier, height: Dp = 38.dp, select: (Int) -> Unit) {
   val colors = Fast.colors
   val track = height.coerceIn(38.dp, 40.dp)
@@ -99,6 +104,7 @@ internal fun ToolSegments(labels: List<String>, index: Int, modifier: Modifier =
 }
 
 @Composable
+@NonRestartableComposable
 internal fun GlassSegments(
   labels: List<String>, index: Int, modifier: Modifier, height: Dp, surface: Modifier,
   descriptions: List<String>? = null, select: (Int) -> Unit,
@@ -125,8 +131,8 @@ internal fun GlassSegments(
   }
 }
 
-private val rowShapes = arrayOf(
-  RoundedCornerShape(0.dp),
+private val rowShapes = arrayOf<RoundedCornerShape?>(
+  null,
   RoundedCornerShape(topStart = G.groupRadius, topEnd = G.groupRadius),
   RoundedCornerShape(bottomStart = G.groupRadius, bottomEnd = G.groupRadius),
   RoundedCornerShape(G.groupRadius),
@@ -136,12 +142,13 @@ private val rowShapes = arrayOf(
 internal fun Modifier.groupRow(first: Boolean, last: Boolean, divider: Dp = 46.dp): Modifier {
   val shape = rowShapes[(if (first) 1 else 0) + (if (last) 2 else 0)]
   val separator = Fast.colors.separator
-  return clip(shape).background(Fast.colors.groupedCard).drawBehind {
+  return then(if (shape != null) Modifier.clip(shape) else Modifier).background(Fast.colors.groupedCard).drawBehind {
     if (!first) drawLine(separator, Offset(divider.toPx(), .5f), Offset(size.width, .5f))
   }
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ChangeCounts(added: Int, removed: Int) {
   val style = Fast.type.labelMediumTnum.copy(fontSize = 13.sp)
   Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

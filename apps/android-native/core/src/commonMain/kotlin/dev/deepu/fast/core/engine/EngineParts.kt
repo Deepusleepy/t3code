@@ -14,7 +14,12 @@ import kotlin.random.Random
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 
-class EngineDispatchers(val engine: CoroutineDispatcher, val owners: CoroutineDispatcher, val decode: CoroutineDispatcher) {
+class EngineDispatchers(
+  val engine: CoroutineDispatcher,
+  val owners: CoroutineDispatcher,
+  val decode: CoroutineDispatcher,
+  val background: CoroutineDispatcher = decode,
+) {
   internal var encode: CoroutineDispatcher = decode
 }
 
@@ -27,19 +32,25 @@ data class EngineBounds(
   /** How long a thread stays resident and subscribed after its last lease ended. */
   val retainedMs: Long = 180_000,
   /** How long the socket outlives the app going to the background. */
-  val backgroundGraceMs: Long = 10_000,
+  val backgroundGraceMs: Long = 20_000,
+  val activeBackgroundGraceMs: Long = backgroundGraceMs * 3,
+  val lockedRunningGraceMs: Long = (backgroundGraceMs * 3) / 2,
   /** How long after that an idle socket stays when keeping it is cheap: on an unmetered network, with the screen on. */
   val idleSocketMs: Long = 80_000,
+  val resumeSpareAfterMs: Long = 200,
+  val heartbeatDeadMs: Long = 25_000,
   /** An unanswered check takes back the word "current" after three times the time the host usually takes, within these two. */
   val probeMs: Long = 1_500,
-  val probeMostMs: Long = 5_000,
+  val probeMostMs: Long = 8_000,
   /** An unanswered check dials a spare session after twice that time, within these two. The least is about what a phone's radio takes to wake. */
   val spareAfterMs: Long = 150,
-  val spareAfterMostMs: Long = 2_000,
+  val spareAfterMostMs: Long = 5_000,
   /** A session not heard for this long after a check is given up even when no spare could be reached. */
   val giveUpMs: Long = 15_000,
   /** A touch checks a session the host was not heard on for this long. */
   val touchQuietMs: Long = 1_000,
+  val touchQuietSlowMs: Long = 3_000,
+  val highRttMs: Long = 300,
   /** A session in front is checked after this silence. A live host says something every 20 s, so a healthy session costs no ping. */
   val silentMs: Long = 25_000,
   /** The quiet stretch after which an idle thread is written to the cache. */
@@ -62,7 +73,8 @@ data class EngineBounds(
   /** An open markdown block longer than this is patched on the owner's pool, not the socket reader. */
   val inlineOpenBlockChars: Int = 4_096,
   /** The quiet stretch after the last keystroke before a draft is written. */
-  val draftSaveMs: Long = 400,
+  val draftSaveMs: Long = 1_500,
+  val draftMaxWaitMs: Long = 10_000,
 ) {
   internal var jitter: (Long) -> Long = { interval ->
     val spread = interval / 5
@@ -174,5 +186,6 @@ internal class EngineParts(
 ) {
   val encodeScope = CoroutineScope(scope.coroutineContext + dispatchers.encode)
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)
+  val backgroundDecodeScope = CoroutineScope(scope.coroutineContext + dispatchers.background)
   val visitMarks = VisitMarks()
 }

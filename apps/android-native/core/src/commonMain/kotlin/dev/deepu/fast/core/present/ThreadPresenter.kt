@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.present
 
+import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.BackgroundKind
@@ -70,6 +71,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var itemSlots = HashMap<String, ItemSlot>()
   private var foldedMessages = HashSet<String>()
   private var foldedItems = HashSet<String>()
+  private var segVisibleCounts = IntArray(0)
+  private var segVisibleCount = 0
+  private var totalSegmentVisible = 0
+  private var segVisibleValid = false
+  private var segFoldedMessages: HashMap<Int, ArrayList<String>>? = null
+  private var segFoldedItems: HashMap<Int, ArrayList<String>>? = null
   private var toggled: Set<String> = emptySet()
   private var lastMessageTarget: String? = null
   private var lastMessageRow = UNSLOTTED_ROW
@@ -312,7 +319,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
             if (row.text.length >= ReasoningRow.PREVIEW_CHARS && item.text.length >= ReasoningRow.PREVIEW_CHARS) row.preview
             else RowFactory.preview(item.text)
           val summary = if (row.streaming) liveReasoningSummary(row, item) else row.summary
-          next = next.set(position, ReasoningRow(row.key, row.foldKey, row.itemId, item.text, preview, row.streaming, summary))
+          next = next.set(position, ReasoningRow(row.key, row.foldKey, row.itemId, item.text, preview, row.streaming, summary, row.evidence))
         }
         is WorkGroupRow -> {
           val item = state.items[itemId] as? TurnItem.Reasoning
@@ -323,7 +330,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           val detail = if (item.text.isEmpty) null else RowFactory.preview(item.text)
           val summary =
             if (row.live && entryIndex == row.entries.lastIndex) {
-              if (label is FeedLabel.Said) Activity.thought(item.streaming)
+              if (label is FeedLabel.Said) label
               else FeedLabels.compact(head.trim()).let { if (it.isEmpty()) Activity.thought(item.streaming) else FeedLabel.Said(it) }
             } else {
               row.summary
@@ -378,6 +385,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   fun folds(next: Set<String>): Boolean {
     if (next == toggled) return false
     toggled = next
+    segVisibleValid = false
     needsDerive = true
     return true
   }
@@ -418,12 +426,16 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val beforeBytes = window.bytes
     val next = window.retain(rows, index)
     windowTrimmed = windowTrimmed || next !== rows || hadLane || window.bytes != beforeBytes
-    deriver = FeedDeriver()
+    if (rows.size > RETAIN_DERIVER_MAX_ROWS) deriver = FeedDeriver()
     index = HashMap()
     itemSlots = HashMap()
     foldedMessages = foldedMessagesAlsoShown()
     foldedItems = HashSet()
-    runSummary = null
+    segVisibleValid = false
+    segVisibleCount = 0
+    totalSegmentVisible = 0
+    segFoldedMessages = null
+    segFoldedItems = null
     derivedTimeline = null
     forgetTargets()
     return republish(next)
@@ -439,6 +451,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     index = HashMap()
     itemSlots = HashMap()
     foldedItems = HashSet()
+    segVisibleValid = false
+    segVisibleCount = 0
+    totalSegmentVisible = 0
+    segFoldedMessages = null
+    segFoldedItems = null
     derivedTimeline = null
     forgetTargets()
     return republish(next)
@@ -556,8 +573,61 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val blocked = status == ThreadStatus.Forbidden || status == ThreadStatus.Deleted
     val paused = if (shows) runs(state!!).paused else emptySet()
     val pending = pending(if (blocked) null else state, receipts, blocked, paused)
-    val timeline = if (shows) visible(deriver.derive(state!!)) else emptyList()
-    place(if (pending.rows.isEmpty()) timeline else timeline + pending.rows, if (shows) state else null)
+    if (!shows) {
+      segVisibleValid = false
+      segVisibleCount = 0
+      totalSegmentVisible = 0
+      segFoldedMessages = null
+      segFoldedItems = null
+      place(pending.rows, null)
+    } else {
+      val delta = deriver.deriveIncremental(state!!)
+      val segments = delta.segments
+      val canTail =
+        segVisibleValid && !keysFellBack && rows.isNotEmpty() && index.isNotEmpty() &&
+          delta.firstModifiedSegment > 0 && delta.firstModifiedSegment <= segVisibleCount
+      if (canTail) {
+        val fromSeg = delta.firstModifiedSegment
+        var tailStart = totalSegmentVisible
+        for (i in fromSeg until segVisibleCount) {
+          tailStart -= segVisibleCounts[i]
+          segFoldedMessages?.remove(i)?.forEach { foldedMessages.remove(it) }
+          segFoldedItems?.remove(i)?.forEach { foldedItems.remove(it) }
+        }
+        ensureSegVisibleCapacity(segments.size)
+        val tailRows = ArrayList<FeedRow>(16)
+        var addedVisible = 0
+        for (i in fromSeg until segments.size) {
+          val count = visibleForSegment(i, segments[i].rows, tailRows)
+          segVisibleCounts[i] = count
+          addedVisible += count
+        }
+        segVisibleCount = segments.size
+        totalSegmentVisible = tailStart + addedVisible
+        delta.thinkingRow?.let(tailRows::add)
+        if (pending.rows.isNotEmpty()) tailRows.addAll(pending.rows)
+        pendingThinking(delta.thinkingRow, pending.rows, state)?.let(tailRows::add)
+        placeTail(tailStart, tailRows, state)
+        if (keysFellBack) segVisibleValid = false
+      } else {
+        foldedMessages.clear()
+        foldedItems.clear()
+        segFoldedMessages?.clear()
+        segFoldedItems?.clear()
+        ensureSegVisibleCapacity(segments.size)
+        val timeline = ArrayList<FeedRow>(maxOf(rows.size, segments.size) + 8)
+        for (i in segments.indices) {
+          segVisibleCounts[i] = visibleForSegment(i, segments[i].rows, timeline)
+        }
+        segVisibleCount = segments.size
+        totalSegmentVisible = timeline.size
+        delta.thinkingRow?.let(timeline::add)
+        if (pending.rows.isNotEmpty()) timeline.addAll(pending.rows)
+        pendingThinking(delta.thinkingRow, pending.rows, state)?.let(timeline::add)
+        place(timeline, state)
+        segVisibleValid = !keysFellBack && rows.isNotEmpty()
+      }
+    }
     window.rebuilt()
     rows = window.apply(rows, index, lane)
     val outcomes = view.controls
@@ -651,6 +721,22 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return Pending(rows, others ?: emptyList())
   }
 
+  private fun pendingThinking(liveThinking: FeedRow?, pendingRows: List<FeedRow>, state: ThreadState): FeedRow? {
+    if (liveThinking != null || pendingRows.isEmpty()) return null
+    val hasActiveSend =
+      pendingRows.any { row ->
+        val pending = (row as? UserMessageRow)?.delivery as? Delivery.Pending ?: return@any false
+        pending.operation.phase == OperationPhase.Sending && pending.mode != SendMode.Queue
+      }
+    if (!hasActiveSend) return null
+    var activeRun = false
+    state.runs.forEach { run ->
+      if (run.status == RunStatus.Preparing || run.status == RunStatus.Running || run.status == RunStatus.Waiting) activeRun = true
+    }
+    if (activeRun) return null
+    return PENDING_THINKING_ROW
+  }
+
   private fun represented(state: ThreadState, messageId: String): Boolean {
     val message = state.messages[messageId] ?: return false
     val run = message.runId ?: return true
@@ -677,40 +763,136 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private fun sameProof(a: VisitProof?, b: VisitProof?): Boolean =
     a === b || (a != null && b != null && a.session == b.session && a.activityAt == b.activityAt && a.completedRun == b.completedRun && a.completedAt == b.completedAt)
 
-  private fun visible(derived: List<FeedRow>): List<FeedRow> {
-    foldedMessages.clear()
-    foldedItems.clear()
-    var hidden: HashSet<String>? = null
+  private fun ensureSegVisibleCapacity(size: Int) {
+    if (segVisibleCounts.size < size) {
+      var cap = maxOf(segVisibleCounts.size, 16)
+      while (cap < size) cap = cap shl 1
+      segVisibleCounts = segVisibleCounts.copyOf(cap)
+    }
+  }
+
+  private fun visibleForSegment(segIndex: Int, segRows: List<FeedRow>, out: MutableList<FeedRow>): Int {
+    var hiddenSingle: String? = null
+    var hiddenSet: HashSet<String>? = null
     var flipped = false
-    for (row in derived) {
+    for (i in segRows.indices) {
+      val row = segRows[i]
       if (row !is RunFoldRow) continue
       val flip = row.key in toggled
       flipped = flipped || flip
-      if (row.open == flip) (hidden ?: HashSet<String>().also { hidden = it }).add(row.key)
+      if (row.open == flip) {
+        if (hiddenSingle == null) hiddenSingle = row.key
+        else {
+          val set = hiddenSet ?: HashSet<String>(4).also { it.add(hiddenSingle!!); hiddenSet = it }
+          set.add(row.key)
+        }
+      }
     }
-    if (hidden == null && !flipped) return derived
-    val closed = hidden.orEmpty()
-    val out = ArrayList<FeedRow>(derived.size)
-    for (row in derived) {
+    if (hiddenSingle == null && !flipped) {
+      out.addAll(segRows)
+      return segRows.size
+    }
+    var added = 0
+    for (i in segRows.indices) {
+      val row = segRows[i]
       if (row is RunFoldRow && row.key in toggled) {
         out.add(row.flipped())
+        added++
         continue
       }
       val fold = row.foldKey
-      if (fold != null && fold in closed) {
+      val isHidden = fold != null && (if (hiddenSet != null) fold in hiddenSet else fold == hiddenSingle)
+      if (isHidden) {
         when (row) {
-          is AssistantMessageRow -> foldedMessages.add(row.messageId.value)
-          is ReasoningRow -> if (row.itemId.value.isNotEmpty()) foldedItems.add(row.itemId.value)
+          is AssistantMessageRow -> {
+            val id = row.messageId.value
+            if (foldedMessages.add(id)) {
+              val map = segFoldedMessages ?: HashMap<Int, ArrayList<String>>().also { segFoldedMessages = it }
+              map.getOrPut(segIndex) { ArrayList(2) }.add(id)
+            }
+          }
+          is ReasoningRow -> {
+            val id = row.itemId.value
+            if (id.isNotEmpty() && foldedItems.add(id)) {
+              val map = segFoldedItems ?: HashMap<Int, ArrayList<String>>().also { segFoldedItems = it }
+              map.getOrPut(segIndex) { ArrayList(2) }.add(id)
+            }
+          }
           is WorkGroupRow -> {
-            for (entry in row.entries) if (entry.kind == WorkKind.Reasoning) foldedItems.add(entry.itemId.value)
+            for (entry in row.entries) {
+              if (entry.kind == WorkKind.Reasoning) {
+                val id = entry.itemId.value
+                if (foldedItems.add(id)) {
+                  val map = segFoldedItems ?: HashMap<Int, ArrayList<String>>().also { segFoldedItems = it }
+                  map.getOrPut(segIndex) { ArrayList(2) }.add(id)
+                }
+              }
+            }
           }
           else -> Unit
         }
       } else {
         out.add(row)
+        added++
       }
     }
-    return out
+    return added
+  }
+
+  private fun placeTail(tailStart: Int, tailRows: List<FeedRow>, state: ThreadState?) {
+    val current = rows
+    val totalNext = tailStart + tailRows.size
+    val shared = minOf(current.size, totalNext)
+    var first = tailStart
+    while (first < shared && sameRow(current[first], tailRows[first - tailStart])) first++
+    if (first == current.size && first == totalNext) return
+    val offset = first - tailStart
+    var tail: ArrayList<FeedRow>? = null
+    for (at in first until totalNext) {
+      val row = tailRows[at - tailStart]
+      val held = index[row.key]?.let { if (it < current.size) current[it] else null }
+      if (held != null && held !== row && sameButBlocks(held, row)) {
+        val out = tail ?: ArrayList<FeedRow>(totalNext - first).also { list -> for (copied in offset until at - tailStart) list.add(tailRows[copied]) }
+        tail = out
+        out.add(held)
+      } else {
+        tail?.add(row)
+      }
+    }
+    for (at in first until current.size) {
+      val row = current[at]
+      val key = row.key
+      if ((index[key] ?: -1) >= first) index.remove(key)
+      when (row) {
+        is ReasoningRow -> {
+          val id = row.itemId.value
+          if (id.isNotEmpty() && (itemSlots[id] as? ItemSlot.Row)?.let { it.index >= first } == true) itemSlots.remove(id)
+        }
+        is WorkGroupRow -> {
+          for (entry in row.entries) {
+            if (entry.kind == WorkKind.Reasoning) {
+              val id = entry.itemId.value
+              if ((itemSlots[id] as? ItemSlot.Entry)?.let { it.row >= first } == true) itemSlots.remove(id)
+            }
+          }
+        }
+        else -> Unit
+      }
+    }
+    var placed: List<FeedRow> = tail ?: if (offset == 0) tailRows else tailRows.subList(offset, tailRows.size)
+    val items = state?.items
+    for (at in placed.indices) {
+      val position = first + at
+      val row = takeKey(placed[at], position)
+      if (row !== placed[at]) {
+        val out = tail ?: ArrayList(placed)
+        out[at] = row
+        tail = out
+        placed = out
+      }
+      slot(row, position, items)
+    }
+    rows = current.withTail(first, placed)
   }
 
   private fun sameRow(held: FeedRow, row: FeedRow): Boolean = sameButBlocks(held, row) || (keysFellBack && sameIgnoringKey(held, row))
@@ -976,10 +1158,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   companion object {
     const val LONG_FENCE_CHARS = 1_024
+    private const val RETAIN_DERIVER_MAX_ROWS = 256
     private const val UNSLOTTED_ROW = -1
     private const val NO_ENTRY = -1
     private const val LABEL_CHARS = 60
     private val NO_PENDING = Pending(emptyList(), emptyList())
+    private val PENDING_THINKING_ROW = ReasoningRow(FeedDeriver.LIVE_ACTIVITY_ROW_KEY, null, ItemId(""), TextChunks.Empty, "", true, Activity.THINKING)
     private const val FOLDED_ROW = -2
 
     private fun sameIgnoringKey(held: FeedRow, row: FeedRow): Boolean = sameButBlocks(held, row, key = held.key)

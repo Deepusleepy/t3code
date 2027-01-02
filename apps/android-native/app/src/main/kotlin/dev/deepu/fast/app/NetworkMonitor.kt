@@ -17,6 +17,7 @@ internal class NetworkMonitor(
   private val onMetered: (Boolean) -> Unit,
   private val app: FastApp? = null,
   private val onRouteChange: (Boolean) -> Unit = {},
+  private val onSlow: (Boolean) -> Unit = {},
 ) {
   private val lock = Any()
   private var callback: Listener? = null
@@ -26,37 +27,48 @@ internal class NetworkMonitor(
     private var active: Network? = null
     private var preferTunnel = false
     private var metered = false
+    private var slow = false
     private var validated = false
 
     fun sync(network: Network?, caps: NetworkCapabilities?, initial: Boolean = false, previous: Network? = null) {
       val nextValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
       val nextMetered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+      val nextSlow = isSlowBandwidth(caps)
       val nextTunnel = nextMetered || caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
       val routeChanged: Boolean
       val meteredChanged: Boolean
+      val slowChanged: Boolean
+      val validatedBecameReady: Boolean
       val event: NetworkEvent?
       synchronized(lock) {
         if (callback !== this || previous != null && previous != active) return
         routeChanged = initial || preferTunnel != nextTunnel
         meteredChanged = initial || metered != nextMetered
+        slowChanged = initial || slow != nextSlow
+        val handleChanged = active != network
+        validatedBecameReady = !initial && network != null && !handleChanged && !routeChanged && nextValidated && !validated
         event = when {
           initial && network != null -> null
           network == null -> NetworkEvent.Unavailable
-          active != network || routeChanged || nextValidated && !validated -> NetworkEvent.Available
+          handleChanged || routeChanged -> NetworkEvent.Available
           else -> null
         }
         validated = nextValidated
         active = network
         preferTunnel = nextTunnel
         metered = nextMetered
+        slow = nextSlow
       }
       if (routeChanged) onRouteChange(nextTunnel)
       if (meteredChanged) onMetered(nextMetered)
+      if (slowChanged) onSlow(nextSlow)
       if (event != null) {
         onEvent(event)
         if (event == NetworkEvent.Available && app != null) {
-          main.launch { app.connect.retryStartup() }
+          main.launch { app.retryConnectStartup() }
         }
+      } else if (validatedBecameReady && app != null) {
+        main.launch { app.retryConnectStartup() }
       }
     }
 
@@ -112,13 +124,47 @@ internal class NetworkMonitor(
   }
 
   companion object {
+    private const val SLOW_DOWN_KBPS = 1_000
+    private const val SLOW_UP_KBPS = 500
+
     @Volatile var cellular = false
       private set
+    @Volatile var metered = false
+      private set
+    @Volatile var slowLink = false
+      private set
+    val conserveData: Boolean
+      get() = metered || slowLink
 
-    fun install(context: Context, onEvent: (NetworkEvent) -> Unit, onMetered: (Boolean) -> Unit): NetworkMonitor? {
+    private fun isSlowBandwidth(caps: NetworkCapabilities?): Boolean {
+      if (caps == null) return false
+      val down = caps.linkDownstreamBandwidthKbps
+      val up = caps.linkUpstreamBandwidthKbps
+      return down in 1..SLOW_DOWN_KBPS || up in 1..SLOW_UP_KBPS
+    }
+
+    fun install(
+      context: Context,
+      onEvent: (NetworkEvent) -> Unit,
+      onMetered: (Boolean) -> Unit,
+      onSlow: (Boolean) -> Unit = {},
+    ): NetworkMonitor? {
       val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
       val app = context.applicationContext as? FastApp
-      return NetworkMonitor(manager, onEvent, onMetered, app) { cellular = it }.also(NetworkMonitor::start)
+      return NetworkMonitor(
+        manager,
+        onEvent,
+        onMetered = { value ->
+          metered = value
+          onMetered(value)
+        },
+        app = app,
+        onRouteChange = { cellular = it },
+        onSlow = { value ->
+          slowLink = value
+          onSlow(value)
+        },
+      ).also(NetworkMonitor::start)
     }
   }
 }

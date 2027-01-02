@@ -2,7 +2,6 @@ package dev.deepu.fast.app.cloud
 
 import dev.deepu.fast.app.ui.TerceBrand
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +12,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
 import androidx.compose.runtime.derivedStateOf
@@ -44,6 +45,7 @@ import dev.deepu.fast.core.cloud.CloudDial
 import dev.deepu.fast.core.cloud.ConnectPlanner
 import dev.deepu.fast.core.cloud.HostRequest
 import dev.deepu.fast.core.cloud.OkHttpCloudTransport
+import dev.deepu.fast.core.cloud.OkHttpShellHttp
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -53,7 +55,8 @@ internal fun connectController(core: T3Core, scope: CoroutineScope, transport: L
   val display = ConnectDisplayHttp { request -> http.execute(request) }
   val engine = core.cloudAccount(display, BuildConfig.VERSION_NAME)
   engine.cellular = { NetworkMonitor.cellular }
-  engine.shellHttp = AndroidShellHttp
+  engine.slowLink = { NetworkMonitor.slowLink }
+  engine.shellHttp = OkHttpShellHttp { transport.okHttp }
   return ConnectController(
     scope, engine, display,
     savedRoutes = core::connectRoutes,
@@ -80,6 +83,10 @@ internal fun ConnectDestination(core: T3Core, pop: () -> Unit) {
 internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
   val firstComputer = remember(controller) { !controller.hasRoutes }
   val connected = controller.machines?.any { it.dial is CloudDial.Connected } == true
+  DisposableEffect(controller) {
+    controller.setUiActive(true)
+    onDispose { controller.setUiActive(false) }
+  }
   LaunchedEffect(controller) { controller.restore() }
   LaunchedEffect(controller, controller.requests) {
     val expiry = controller.requests?.filter { it.status == "approved" }?.minOfOrNull { it.expiresAtMs }
@@ -107,6 +114,7 @@ internal fun ConnectScreen(controller: ConnectController, onClose: () -> Unit) {
         }
       }
       when {
+        controller.cleanupFailed && account == null -> PillButton("Retry sign out", ButtonTone.Secondary, controller::signOut, Modifier.fillMaxWidth(), !controller.signingOut)
         !controller.restored -> if (!controller.busy) {
           PillButton(ConnectWords.retry, ButtonTone.Secondary, controller::restore, Modifier.fillMaxWidth(), enabled)
         }
@@ -147,6 +155,7 @@ internal fun maskedAccount(account: String): String {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ConnectSignIn(enabled: Boolean, signIn: () -> Unit) {
   TerceBrand()
   Txt("Sign in to find your computers and approve new hosts. Direct pairings work independently.",
@@ -155,6 +164,7 @@ internal fun ConnectSignIn(enabled: Boolean, signIn: () -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ConnectAccount(account: String, enabled: Boolean, signOut: () -> Unit) {
   SectionCard(header = "Account") {
     AccountEmail(account)
@@ -163,6 +173,7 @@ internal fun ConnectAccount(account: String, enabled: Boolean, signOut: () -> Un
 }
 
 @Composable
+@NonRestartableComposable
 internal fun AccountEmail(account: String, prefix: String = "") {
   SectionRow(prefix + maskedAccount(account), leading = {
     Icon(Glyphs.Person, Fast.colors.foregroundMuted, 19.dp)
@@ -170,6 +181,7 @@ internal fun AccountEmail(account: String, prefix: String = "") {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun MachineRow(machine: Machine, enabled: Boolean, nowMs: () -> Long, connect: () -> Unit) {
   val dial = machine.dial
   val status = when {
@@ -216,11 +228,13 @@ internal fun MachineRow(machine: Machine, enabled: Boolean, nowMs: () -> Long, c
 }
 
 @Composable
+@NonRestartableComposable
 private fun ConnectButton(action: String, label: String, enabled: Boolean, connect: () -> Unit) {
-  PillButton(action, ButtonTone.Secondary, connect, Modifier.width(if (action == "Check approval") 168.dp else 124.dp).semantics { contentDescription = "$action · $label" }, enabled)
+  PillButton(action, ButtonTone.Secondary, connect, Modifier.widthIn(min = 112.dp).semantics { contentDescription = "$action · $label" }, enabled)
 }
 
 @Composable
+@NonRestartableComposable
 private fun RequestRow(request: HostRequest, enabled: Boolean, controller: ConnectController) {
   Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Txt("Reported host name: ${request.hostName}", Fast.type.bodyMedium, Fast.colors.foreground)
@@ -272,6 +286,7 @@ private fun Verification(
 }
 
 @Composable
+@NonRestartableComposable
 private fun Countdown(remaining: LongState) {
   Txt(ConnectWords.remaining((remaining.longValue + 999) / 1000), Fast.type.label, Fast.colors.foregroundMuted)
 }

@@ -41,12 +41,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.Txt
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -54,7 +57,19 @@ import kotlinx.coroutines.withContext
 
 private const val START_WITHIN_MS = 5_000L
 
-fun canScan(context: Context): Boolean = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+private class CachedValue<K : Any, V>(val key: WeakReference<K>, val value: V)
+
+@Volatile private var cachedCanScan: CachedValue<PackageManager, Boolean>? = null
+@Volatile private var cachedQrCamera: CachedValue<Context, QrCamera>? = null
+
+fun canScan(context: Context): Boolean {
+  val pm = context.packageManager
+  val hit = cachedCanScan
+  if (hit != null && hit.key.get() === pm) return hit.value
+  return pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY).also {
+    cachedCanScan = CachedValue(WeakReference(pm), it)
+  }
+}
 
 /** Looks for a pairing QR code. [onText] gives why a code it read is no pairing code, or null once one is taken. */
 @Composable
@@ -62,10 +77,28 @@ fun ScanPane(onText: (String) -> String?, onType: () -> Unit, onClose: () -> Uni
   val theme = Fast.theme
   val context = LocalContext.current
   val activity = LocalActivity.current
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
   var allowed by remember { mutableStateOf(cameraAllowed(context)) }
-  var resumed by remember { mutableStateOf(false) }
+  var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
   var asked by rememberSaveable { mutableStateOf(false) }
   var onlySettingsCanAllow by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(context) {
+    val app = context.applicationContext
+    val pm = context.packageManager
+    val scanHit = cachedCanScan?.takeIf { it.key.get() === pm }
+    val camHit = cachedQrCamera?.takeIf { it.key.get() === app }
+    if (scanHit == null || camHit == null) {
+      withContext(Dispatchers.IO) {
+        val supported = scanHit?.value ?: pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY).also {
+          cachedCanScan = CachedValue(WeakReference(pm), it)
+        }
+        if (supported && cachedQrCamera?.key?.get() !== app) {
+          val found = try { QrCamera.find(app) } catch (_: Exception) { null }
+          if (found != null) cachedQrCamera = CachedValue(WeakReference(app), found)
+        }
+      }
+    }
+  }
   val permission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       allowed = granted
@@ -122,21 +155,23 @@ private fun Scanner(onText: (String) -> String?, onType: () -> Unit) {
   val theme = Fast.theme
   val context = LocalContext.current
   val currentOnText by rememberUpdatedState(onText)
-  var camera by remember { mutableStateOf<QrCamera?>(null) }
+  val app = context.applicationContext
+  var camera by remember { mutableStateOf(cachedQrCamera?.takeIf { it.key.get() === app }?.value) }
   var failed by remember { mutableStateOf(false) }
   var tries by remember { mutableIntStateOf(0) }
   var refusal by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(tries) {
     failed = false
+    if (tries == 0 && camera != null) return@LaunchedEffect
     camera = null
     camera =
       try {
-        withContext(Dispatchers.IO) { QrCamera.find(context) }
+        withContext(Dispatchers.IO) { QrCamera.find(app) }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
         null
-      }
+      }.also { if (it != null) cachedQrCamera = CachedValue(WeakReference(app), it) }
     failed = camera == null
   }
   if (failed) {

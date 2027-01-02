@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.runtime
 
+import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageSource
@@ -128,7 +129,7 @@ sealed interface ThreadAction {
 
   class MoveQueued(val message: QueuedMessage, val before: QueuedMessage?) : ThreadAction
 
-  class EditQueued(val message: QueuedMessage, val edit: QueuedEdit) : ThreadAction
+  class EditQueued(val message: QueuedMessage, val edit: QueuedEdit, val model: ModelPick? = null) : ThreadAction
 }
 
 private fun Map<String, AnswerValue>.snapshot(): Map<String, AnswerValue> =

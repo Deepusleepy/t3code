@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.ui
 
+import android.os.SystemClock
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -9,11 +10,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -21,45 +24,28 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.deepu.fast.app.design.FastMotion
+import dev.deepu.fast.app.glass.LocalBackdropFrozen
 import dev.deepu.fast.app.glass.LocalCaptureActive
 import dev.deepu.fast.app.nav.RootTab
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.theme.Fast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import android.os.SystemClock
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 
 private val pagePush = chromeTween<Float>(220)
-
-@Composable
-fun ScreenTransition(
-  screenKey: Any,
-  popping: Boolean,
-  modifier: Modifier = Modifier,
-  animate: Boolean = true,
-  content: @Composable () -> Unit,
-) {
-  val layoutDirection = LocalLayoutDirection.current
-  val offset = remember(screenKey) { Animatable(if (!animate) 0f else if (popping) -FastMotion.PARALLAX else 1f) }
-  LaunchedEffect(offset) {
-    if (offset.value != 0f) {
-      if (!popping) withFrameNanos { }
-      offset.animateTo(0f, pagePush)
-    }
-  }
-  Box(modifier.graphicsLayer {
-    translationX = size.width * offset.value * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
-  }) { content() }
-}
 
 private class PageOwner : LifecycleOwner {
   override val lifecycle = LifecycleRegistry(this)
 }
 
 @Composable
-private fun PageLayer(active: Boolean, placed: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+private fun PageLayer(
+  active: Boolean,
+  placed: Boolean,
+  modifier: Modifier,
+  frozen: Boolean = false,
+  content: @Composable () -> Unit,
+) {
   val parent = LocalLifecycleOwner.current.lifecycle
   val owner = remember(parent) { PageOwner() }
   val enabled by rememberUpdatedState(active)
@@ -75,7 +61,11 @@ private fun PageLayer(active: Boolean, placed: Boolean, modifier: Modifier, cont
     }
   }
   SideEffect { sync() }
-  CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalCaptureActive provides (active && LocalCaptureActive.current)) {
+  CompositionLocalProvider(
+    LocalLifecycleOwner provides owner,
+    LocalCaptureActive provides (active && LocalCaptureActive.current),
+    LocalBackdropFrozen provides (frozen || LocalBackdropFrozen.current),
+  ) {
     val hidden = if (active) Modifier else Modifier.clearAndSetSemantics {}.focusProperties { canFocus = false }
     Layout({ Box(Modifier.fillMaxSize().then(modifier)) { content() } }, hidden) { children, constraints ->
       if (!placed) layout(constraints.maxWidth, constraints.maxHeight) {}
@@ -95,7 +85,7 @@ private class Slide(val front: Route, val back: Route?, position: Float) {
   var velocity = 0f
 
   suspend fun settle(to: Float) {
-    if (offset.value != to) offset.animateTo(to, FastMotion.spec(FastMotion.NAV), initialVelocity = velocity)
+    if (offset.value != to) offset.animateTo(to, FastMotion.spec(FastMotion.NAV, exiting = true), initialVelocity = velocity)
     moving = false
   }
 }
@@ -129,16 +119,17 @@ internal fun ScreenStack(
     }
     routes.forEach { retained.add(it.id) }
   }
+  val transitionMoving = motion?.moving == true
   for (route in pages) key(route.id) {
     val active = route.id == top.id
     val front = route.id == motion?.front?.id
-    val placed = active || motion?.moving == true && (front || route.id == motion.back?.id)
+    val placed = active || transitionMoving && (front || route.id == motion?.back?.id)
     val plane = if (motion == null) Modifier else Modifier.graphicsLayer {
       val p = motion.offset.value
       val x = if (front) p else if (active && !motion.moving) 0f else -FastMotion.PARALLAX * (1f - p)
       translationX = size.width * x * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     }
-    PageLayer(active, placed, plane.background(Fast.colors.screen)) {
+    PageLayer(active, placed, plane.background(Fast.colors.screen), frozen = transitionMoving) {
       content(route, active)
     }
   }
@@ -174,11 +165,8 @@ private fun stackMotion(routes: List<Route>, top: Route, below: Route?, pop: () 
   LaunchedEffect(slide) {
     if (!slide.moving) return@LaunchedEffect
     if (returning) slide.settle(1f) else {
-      withFrameNanos { }
-      if (slide.moving) {
-        slide.offset.animateTo(0f, pagePush)
-        slide.moving = false
-      }
+      slide.offset.animateTo(0f, pagePush)
+      slide.moving = false
     }
   }
   if (below == null) return slide
@@ -200,7 +188,7 @@ private fun stackMotion(routes: List<Route>, top: Route, below: Route?, pop: () 
         }
       }
       if (gesture.dragging) {
-        gesture.velocity = tracker.calculateVelocity().x
+        gesture.velocity = maxOf(0f, tracker.calculateVelocity().x)
         flight = gesture
         gesture.dragging = false
       }
@@ -210,7 +198,7 @@ private fun stackMotion(routes: List<Route>, top: Route, below: Route?, pop: () 
         gesture.dragging = false
         scope.launch {
           if (!returning) slide.offset.snapTo(0f)
-          gesture.velocity = tracker.calculateVelocity().x
+          gesture.velocity = minOf(0f, tracker.calculateVelocity().x)
           gesture.settle(0f)
         }
       }
@@ -225,10 +213,7 @@ internal fun TabTransition(tab: RootTab, order: List<String>, content: @Composab
   val reduced = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
   var recent by remember { mutableStateOf(emptyList<RootTab>()) }
   val retained = remember(tab, recent) {
-    when (tab) {
-      RootTab.Chats, RootTab.Pulls, RootTab.Usage, RootTab.Settings -> (recent - tab).takeLast(2) + tab
-      else -> recent
-    }
+    (recent - tab).takeLast(2) + tab
   }
   var previous by remember { mutableStateOf(tab) }
   var outgoing by remember { mutableStateOf<RootTab?>(null) }
@@ -248,7 +233,7 @@ internal fun TabTransition(tab: RootTab, order: List<String>, content: @Composab
     val modifier = if (!placed || old == null) Modifier else tabMotion(active, tab, old, order) {
       if (outgoing == old) outgoing = null
     }
-    PageLayer(active, placed, modifier) { content(page) }
+    PageLayer(active, placed, modifier, frozen = old != null) { content(page) }
   }
 }
 
@@ -257,16 +242,15 @@ private fun tabMotion(active: Boolean, tab: RootTab, from: RootTab, order: List<
   val layoutDirection = LocalLayoutDirection.current
   fun position(page: RootTab) = order.indexOf(page.key).takeIf { it >= 0 } ?: page.ordinal
   val direction = if (position(tab) >= position(from)) 1 else -1
-  val opacity = remember { Animatable(if (active) 0.3f else 1f) }
-  val shift = remember { Animatable(if (active) direction.toFloat() else 0f) }
+  val progress = remember { Animatable(0f) }
   LaunchedEffect(active, tab) {
-    val spec = FastMotion.spec<Float>(FastMotion.NAV)
-    launch { shift.animateTo(if (active) 0f else -direction.toFloat(), spec) }
-    opacity.animateTo(if (active) 1f else 0f, spec)
+    progress.animateTo(1f, FastMotion.spec(FastMotion.NAV, exiting = true))
     if (active) finished()
   }
   return Modifier.graphicsLayer {
-    alpha = opacity.value.coerceIn(0f, 1f)
-    translationX = shift.value * 10.dp.toPx() * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
+    val p = progress.value.coerceIn(0f, 1f)
+    alpha = if (active) 0.3f + 0.7f * p else 1f - p
+    val shift = if (active) direction * (1f - p) else -direction * p
+    translationX = shift * 10.dp.toPx() * if (layoutDirection == LayoutDirection.Rtl) -1 else 1
   }
 }

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.AuthorLine
@@ -96,8 +97,10 @@ class QuietCatchUpTest {
   }
 
   @Test
-  fun rowsThatArriveOnceTheReaderCouldBeReadingLeaveThePageWhereItIs() {
+  fun rowsThatArriveOnceTheReaderScrolledUpLeaveThePageWhereItIs() {
     opened()
+    compose.onRoot().performTouchInput { swipeDown(startY = 80f, endY = 340f) }
+    compose.waitForIdle()
     val read = handle.list.firstVisibleItemIndex
     caughtUp(afterMs = CATCHES_UP_SILENTLY_MS + 100, count = 120)
     assertEquals(read, handle.list.firstVisibleItemIndex)
@@ -115,13 +118,11 @@ class QuietCatchUpTest {
   }
 
   @Test
-  fun rowsThatArriveAfterATouchLeaveThePageWhereItIs() {
+  fun slowCatchUpAndPlainTapAtBottomKeepFollowingUntilUserScrollsUp() {
     opened()
-    val read = handle.list.firstVisibleItemIndex
     compose.onRoot().performTouchInput { click() }
-    caughtUp(afterMs = 900, count = 120)
-    assertEquals(read, handle.list.firstVisibleItemIndex)
-    assertFalse(handle.atEnd)
+    caughtUp(afterMs = CATCHES_UP_SILENTLY_MS + 500, count = 120)
+    assertTrue(handle.atEnd)
   }
 
   @Test

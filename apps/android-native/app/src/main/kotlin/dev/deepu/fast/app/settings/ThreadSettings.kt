@@ -68,6 +68,7 @@ internal fun ComputerDefaults(core: T3Core, page: Setting, onPair: () -> Unit, b
       val initial = computer.defaults ?: facts[machine.owner.env]?.workspaceDefaults
       Block {
         when {
+          machine.owner.env in LocalConnectingHosts.current -> Txt("Connecting…", Fast.type.body, Fast.colors.foregroundMuted)
           !machine.online -> Txt("Reconnect this computer to change its settings.", Fast.type.body, Fast.colors.foregroundMuted)
           computer.error != null -> {
             Txt("Couldn’t update settings. Check the connection and your access, then try again.", Fast.type.body, Fast.colors.dangerForeground)

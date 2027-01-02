@@ -22,7 +22,7 @@ internal object SameRow {
       is AssistantMessageRow -> b is AssistantMessageRow && a.messageId == b.messageId && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming
       is PlanRow -> b is PlanRow && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming && a.itemId == b.itemId
       is ReasoningRow ->
-        b is ReasoningRow && a.text === b.text && a.preview == b.preview && a.streaming == b.streaming && a.summary == b.summary && a.itemId == b.itemId
+        b is ReasoningRow && a.text === b.text && a.preview == b.preview && a.streaming == b.streaming && a.summary == b.summary && a.itemId == b.itemId && a.evidence == b.evidence
       is UserMessageRow ->
         b is UserMessageRow && a.messageId == b.messageId && a.text == b.text && a.attachments == b.attachments && a.sentAtEpochMs == b.sentAtEpochMs && a.delivery == b.delivery && a.author == b.author
       is RunFoldRow ->
@@ -41,13 +41,42 @@ internal object SameRow {
     }
   }
 
+  fun samePlaced(prior: FeedRow, draft: FeedRow, foldKey: String?, hiddenCount: Int?): Boolean {
+    if (prior === draft) return prior.foldKey == foldKey && (prior !is RunFoldRow || hiddenCount == null || prior.kind == FoldKind.Working || prior.hiddenRowCount == hiddenCount)
+    if (prior.key != draft.key || prior.foldKey != foldKey) return false
+    return when (prior) {
+      is AssistantMessageRow -> draft is AssistantMessageRow && prior.messageId == draft.messageId && prior.text === draft.text && prior.blocks === draft.blocks && prior.streaming == draft.streaming
+      is PlanRow -> draft is PlanRow && prior.text === draft.text && prior.blocks === draft.blocks && prior.streaming == draft.streaming && prior.itemId == draft.itemId
+      is ReasoningRow ->
+        draft is ReasoningRow && prior.text === draft.text && prior.preview == draft.preview && prior.streaming == draft.streaming && prior.summary == draft.summary && prior.itemId == draft.itemId && prior.evidence == draft.evidence
+      is UserMessageRow ->
+        draft is UserMessageRow && prior.messageId == draft.messageId && prior.text == draft.text && prior.attachments == draft.attachments && prior.sentAtEpochMs == draft.sentAtEpochMs && prior.delivery == draft.delivery && prior.author == draft.author
+      is RunFoldRow -> {
+        if (draft !is RunFoldRow) return false
+        val expectedHidden = if (draft.kind != FoldKind.Working) hiddenCount ?: draft.hiddenRowCount else draft.hiddenRowCount
+        prior.runId == draft.runId && prior.kind == draft.kind && prior.startedAtEpochMs == draft.startedAtEpochMs &&
+          prior.endedAtEpochMs == draft.endedAtEpochMs && prior.hiddenRowCount == expectedHidden && prior.agentCount == draft.agentCount && prior.open == draft.open
+      }
+      is WorkGroupRow -> draft is WorkGroupRow && prior.summary == draft.summary && prior.live == draft.live && prior.failed == draft.failed && prior.entries == draft.entries
+      is SubagentRow ->
+        draft is SubagentRow && prior.itemId == draft.itemId && prior.title == draft.title && prior.providerInstanceId == draft.providerInstanceId && prior.status == draft.status &&
+          prior.startedAtEpochMs == draft.startedAtEpochMs && prior.endedAtEpochMs == draft.endedAtEpochMs && prior.childThreadId == draft.childThreadId
+      is ErrorRow ->
+        draft is ErrorRow && prior.itemId == draft.itemId && prior.failureClass == draft.failureClass && prior.message == draft.message && prior.atEpochMs == draft.atEpochMs
+      is NoticeRow -> draft is NoticeRow && prior.itemId == draft.itemId && prior.level == draft.level && prior.text == draft.text &&
+        prior.mcpSignIn == draft.mcpSignIn && prior.peerRequest == draft.peerRequest
+      is DividerRow -> draft is DividerRow && prior.kind == draft.kind && prior.label == draft.label && prior.active == draft.active && prior.failed == draft.failed
+      is UnsupportedRow -> draft is UnsupportedRow && prior.itemId == draft.itemId && prior.itemType == draft.itemType && prior.title == draft.title
+    }
+  }
+
   fun placed(row: FeedRow, foldKey: String?, hiddenCount: Int?): FeedRow {
     val hidden = if (row is RunFoldRow && row.kind != FoldKind.Working) hiddenCount ?: row.hiddenRowCount else null
     if (row.foldKey == foldKey && (row !is RunFoldRow || hidden == null || hidden == row.hiddenRowCount)) return row
     return when (row) {
       is AssistantMessageRow -> row.withFold(foldKey)
       is PlanRow -> PlanRow(row.key, foldKey, row.itemId, row.text, row.blocks, row.streaming)
-      is ReasoningRow -> ReasoningRow(row.key, foldKey, row.itemId, row.text, row.preview, row.streaming, row.summary)
+      is ReasoningRow -> ReasoningRow(row.key, foldKey, row.itemId, row.text, row.preview, row.streaming, row.summary, row.evidence)
       is UserMessageRow -> row.withFold(foldKey)
       is RunFoldRow -> RunFoldRow(row.key, foldKey, row.runId, row.kind, row.startedAtEpochMs, row.endedAtEpochMs, hidden ?: row.hiddenRowCount, row.agentCount, row.open)
       is WorkGroupRow -> WorkGroupRow(row.key, foldKey, row.summary, row.live, row.failed, row.entries)

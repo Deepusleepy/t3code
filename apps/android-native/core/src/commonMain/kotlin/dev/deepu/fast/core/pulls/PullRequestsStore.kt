@@ -209,8 +209,14 @@ class PullRequestsStore internal constructor(
   private val decode: CoroutineDispatcher,
 ) {
   private val registry = (client as? LivePulls)?.registry
-  private val model = MutableStateFlow(PullRequestsState(sources = registry?.snapshots().orEmpty().mapNotNull { it.pulls.value }))
-  private val freshness = RefreshWindow<EnvironmentId>()
+  private val initialSnapshots = registry?.snapshots().orEmpty()
+  private val model = MutableStateFlow(PullRequestsState(sources = initialSnapshots.mapNotNull { it.pulls.value }))
+  private val freshness = RefreshWindow<EnvironmentId>().apply {
+    for (snap in initialSnapshots) {
+      val at = snap.pullsAt
+      if (at != null && snap.pulls.value?.stale == false) loadedAt(snap.owner.env, at)
+    }
+  }
   private val details = RefreshWindow<PullRequestRef>()
   val state = model.asStateFlow()
   private var hosts = emptyMap<EnvironmentId, PullsHost>()
@@ -256,7 +262,8 @@ class PullRequestsStore internal constructor(
           model.value = state.value.copy(selected = selected.copy(canWrite = host.canWrite))
         }
         if (opened && host.online && (previous[env]?.online != true || previous[env]?.owner != host.owner)) {
-          load(host)
+          if (!freshness.fresh(env)) load(host)
+          else if (env !in statistics) state.value.sources.find { it.environment == env }?.let { loadStatistics(host.owner, it.page.entries) }
           if (selected != null) loadDetail(selected.ref)
         }
       }
@@ -283,10 +290,31 @@ class PullRequestsStore internal constructor(
     }
   }
 
+  fun selectionOwner() = state.value.selected?.let { hosts[it.ref.environment]?.owner }
+
+  fun restore(search: PullSearch, owner: Owner?, view: PullRequestView?) {
+    if (opened || closed || state.value.selected != null) return
+    model.value = state.value.copy(search = search)
+    if (owner == null || view == null || view.ref.environment != owner.env) return
+    scope.launch(observer, start = CoroutineStart.UNDISPATCHED) {
+      val host = hosts[owner.env] ?: withTimeoutOrNull(15_000) {
+        client.hosts.mapNotNull { list -> list.find { it.owner.env == owner.env } }.first()
+      } ?: return@launch
+      if (closed || host.owner != owner || !host.canRead || state.value.selected != null) return@launch
+      val selected = PullRequestView(view.ref, view.tab, canWrite = host.canWrite, draft = view.draft, body = view.body,
+        draftStatus = view.draftStatus, inlineComments = view.inlineComments, draftTarget = view.draftTarget)
+      model.value = state.value.copy(selected = selected)
+      if (opened && host.online) loadDetail(selected.ref)
+    }
+  }
+
   fun open() {
     if (opened || closed) return
     opened = true
-    for (host in hosts.values) if (host.online && host.owner.env !in lists && !freshness.fresh(host.owner.env)) load(host)
+    for (host in hosts.values) if (host.online && host.owner.env !in lists) {
+      if (!freshness.fresh(host.owner.env)) load(host)
+      else if (host.owner.env !in statistics) state.value.sources.find { it.environment == host.owner.env }?.let { loadStatistics(host.owner, it.page.entries) }
+    }
     state.value.selected?.takeUnless { it.writing }?.let {
       if (!details.fresh(it.ref) || it.needsRefresh || it.problems.isNotEmpty()) loadDetail(it.ref)
     }
@@ -450,7 +478,10 @@ class PullRequestsStore internal constructor(
           problems = state.value.problems - env,
         )
         if (search.status.wire == "open" && filters.isEmpty()) {
-          registry?.snapshots(host.owner)?.pulls?.value = state.value.sources.find { it.environment == env }
+          registry?.snapshots(host.owner)?.let { snap ->
+            snap.pulls.value = state.value.sources.find { it.environment == env }
+            if (page.errors.isEmpty()) snap.pullsAt = kotlin.time.TimeSource.Monotonic.markNow()
+          }
         }
         loadStatistics(host.owner, entries)
       } catch (failure: Exception) {

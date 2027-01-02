@@ -1,7 +1,8 @@
 package dev.deepu.fast.app.newthread
 
-import dev.deepu.fast.app.picker.DraftPickerHost
 import dev.deepu.fast.app.picker.composerAnchor
+import dev.deepu.fast.app.picker.DraftPickerHost
+import dev.deepu.fast.app.picker.LocalPickerLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.runtime.derivedStateOf
 import android.content.Context
@@ -18,6 +19,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
@@ -287,9 +289,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
   val shape = theme.radius.fieldShape
   val holds by remember(field, images) { derivedStateOf { field.text.isNotBlank() || images.isNotEmpty() } }
   var givingUp by remember(model.phase) { mutableStateOf(false) }
-  Column(
-    Modifier.fillMaxWidth().composerAnchor(),
-  ) {
+  Column(Modifier.fillMaxWidth().composerAnchor()) {
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
       (if (givingUp) GIVING_UP else fileProblem?.let { Note(it, failed = limits != null) } ?: noteOf(model, hiddenHosts))?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
@@ -307,7 +307,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
         }
       }
       if (model.imagesUnread && !model.locked) UnreadImages(handle::retryImages)
-      ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
+      if (LocalPickerLayer.current?.foldAttachments != true) ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
       if (!model.locked && (holds || model.plan)) StartLine(model, enabled, onPicker)
     }
     val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
@@ -367,6 +367,7 @@ private fun NewThreadComposer(core: T3Core, model: NewThreadModel, hiddenHosts: 
 }
 
 @Composable
+@NonRestartableComposable
 private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -384,6 +385,7 @@ private fun StartLine(model: NewThreadModel, enabled: Boolean, onPicker: () -> U
 }
 
 @Composable
+@NonRestartableComposable
 private fun TextButton(label: String, onClick: () -> Unit) {
   val theme = Fast.theme
   Txt(label, theme.type.footnoteBold, theme.colors.primaryText, Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(vertical = theme.space.unit * 2), maxLines = 1)

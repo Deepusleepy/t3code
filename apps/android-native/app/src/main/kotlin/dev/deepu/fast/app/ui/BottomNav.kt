@@ -5,7 +5,6 @@ import dev.deepu.fast.app.glass.GlassStyle
 import dev.deepu.fast.app.glass.glassSurface
 import dev.deepu.fast.app.design.selectionTrack
 import dev.deepu.fast.app.design.fastClickable
-import dev.deepu.fast.app.glass.LocalBlurBand
 import dev.deepu.fast.app.design.FastGeometry as G
 import dev.deepu.fast.app.design.FastPressFeedback
 import androidx.compose.foundation.background
@@ -18,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
@@ -33,8 +33,11 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+private val badgeOuterShape = RoundedCornerShape(11.dp)
+private val badgeInnerShape = RoundedCornerShape(9.dp)
+
 @Immutable
-class NavTab(val label: String, val glyph: Glyph, val badge: Int = 0, val selectedGlyph: Glyph = glyph, val onClick: () -> Unit)
+data class NavTab(val label: String, val glyph: Glyph, val badge: Int = 0, val selectedGlyph: Glyph = glyph, val onClick: () -> Unit)
 
 @Composable
 internal fun ReportScroll(core: T3Core, list: LazyListState) {
@@ -53,6 +56,7 @@ internal fun Modifier.floatingControl(stretch: Boolean = false) =
   .clip(CircleShape)
 
 @Composable
+@NonRestartableComposable
 private fun DockTab(
   tab: NavTab,
   active: Boolean,
@@ -80,8 +84,8 @@ private fun DockTab(
 
 @Composable
 internal fun Modifier.badgeSurface() =
-  background(Fast.colors.control, RoundedCornerShape(11.dp)).padding(2.dp)
-    .background(if (Fast.colors.isDark) Color(0xFFFF605A) else Color(0xFFCF302A), RoundedCornerShape(9.dp))
+  background(Fast.colors.control, badgeOuterShape).padding(2.dp)
+    .background(if (Fast.colors.isDark) Color(0xFFFF605A) else Color(0xFFCF302A), badgeInnerShape)
 
 internal fun rememberBarShrink() = G.capsulePadding
 
@@ -89,6 +93,7 @@ internal fun rememberBarShrink() = G.capsulePadding
 internal fun Modifier.dockSelection(fill: Color): Modifier = background(fill, CircleShape)
 
 @Composable
+@NonRestartableComposable
 internal fun NewThreadIcon(size: Dp) {
   Box {
     Icon(Glyphs.ComposeFrame, Fast.colors.foreground, size, strokeWidth = 1.65f)
@@ -102,7 +107,7 @@ internal fun BottomNav(tabs: List<NavTab>, selected: Int, padding: Dp, modifier:
     if (selected in tabs.indices) Spacer(Modifier.selectionTrack(selected, tabs.size, padding).dockSelection(Fast.colors.choice))
     Row(Modifier.fillMaxSize()) {
       tabs.forEachIndexed { index, tab ->
-        DockTab(tab, index == selected, Modifier.weight(1f).fillMaxHeight())
+        key(tab.label) { DockTab(tab, index == selected, Modifier.weight(1f).fillMaxHeight()) }
       }
     }
   }
@@ -135,13 +140,13 @@ internal fun FloatingDock(
       }
     }
   }
-  BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val compact = maxWidth < 360.dp
-    val height = if (compact) G.narrowDockHeight else G.dockHeight
-    val circle = if (compact) height else G.dockCircle
-    val gap = if (compact) G.narrowDockGap else G.dockGap
-    val sides = if (compact) G.narrowDockInset else G.dockInset
-    val inset = if (compact) G.narrowCapsulePadding else G.capsulePadding
+  val compact = LocalConfiguration.current.screenWidthDp < 360
+  val height = if (compact) G.narrowDockHeight else G.dockHeight
+  val circle = if (compact) height else G.dockCircle
+  val gap = if (compact) G.narrowDockGap else G.dockGap
+  val sides = if (compact) G.narrowDockInset else G.dockInset
+  val inset = if (compact) G.narrowCapsulePadding else G.capsulePadding
+  Box(Modifier.fillMaxWidth()) {
     GlassBlurBand(GlassStyle.Control) { band ->
       Row(Modifier.fillMaxWidth().padding(horizontal = sides).then(band), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
         if (inboxEnabled) {
@@ -150,7 +155,7 @@ internal fun FloatingDock(
         }
         val selected = if (tab == RootTab.Settings) tabs.lastIndex else destinations.indexOfFirst { it.id == tab.key }
         BottomNav(tabs, selected, inset, Modifier.weight(1f), height)
-        CompositionLocalProvider(LocalBlurBand provides null) { NewThreadButton(newThread, circle) }
+        NewThreadButton(newThread, circle)
       }
     }
     FastMenu(more, { more = false }) {
@@ -166,6 +171,7 @@ internal fun FloatingDock(
 }
 
 @Composable
+@NonRestartableComposable
 private fun NewThreadButton(open: () -> Unit, size: Dp) {
   Box(
     Modifier.size(size).floatingControl().fastClickable(FastPressFeedback.Circle, onClick = open)

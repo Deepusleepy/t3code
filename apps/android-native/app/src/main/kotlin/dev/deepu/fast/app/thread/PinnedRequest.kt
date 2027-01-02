@@ -239,6 +239,7 @@ internal fun QuestionOverflow(prompts: List<String>, step: Int, select: (Int) ->
 }
 
 @Composable
+@NonRestartableComposable
 internal fun AnswerOption(label: String, description: String?, multiple: Boolean, checked: Boolean, enabled: Boolean, select: () -> Unit) {
   val colors = Fast.colors
   val indicator = if (multiple) RoundedCornerShape(5.dp) else CircleShape
@@ -266,6 +267,7 @@ private fun AnswerField(field: TextFieldState, label: String) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun RequestHeader(title: String, at: Int, count: Int, collapsed: Boolean, collapse: () -> Unit, select: (Int) -> Unit, strong: Boolean) {
   val colors = Fast.colors
   Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -282,11 +284,13 @@ internal fun RequestHeader(title: String, at: Int, count: Int, collapsed: Boolea
 }
 
 @Composable
+@NonRestartableComposable
 internal fun RequestDivider() {
   Spacer(Modifier.fillMaxWidth().height(Fast.size.hairline).background(Fast.colors.separator))
 }
 
 @Composable
+@NonRestartableComposable
 internal fun RequestActions(content: @Composable RowScope.() -> Unit) {
   val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 420
   Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 10.dp, top = if (compact) 2.dp else 12.dp, bottom = if (compact) 2.dp else 14.dp),
@@ -294,6 +298,7 @@ internal fun RequestActions(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
+@NonRestartableComposable
 internal fun RequestButton(label: String, primary: Boolean, enabled: Boolean = true, click: () -> Unit) {
   val colors = Fast.colors
   val fill = if (enabled) colors.foreground else colors.foreground.copy(alpha = if (colors.isDark) .10f else .065f)
@@ -307,6 +312,7 @@ internal fun RequestButton(label: String, primary: Boolean, enabled: Boolean = t
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ApprovalConfirm(once: Boolean, scopes: Boolean, approve: () -> Unit, expand: () -> Unit, menu: @Composable () -> Unit = {}) {
   val colors = Fast.colors
   Row(Modifier.clip(CircleShape).background(colors.foreground), verticalAlignment = Alignment.CenterVertically) {

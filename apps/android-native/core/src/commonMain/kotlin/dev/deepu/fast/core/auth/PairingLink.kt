@@ -22,7 +22,7 @@ data class PairingTarget(val origin: Origin, val code: String) {
 sealed interface PairingParse {
   data class Ok(val target: PairingTarget) : PairingParse
 
-  data class Invalid(val reason: String) : PairingParse
+  class Invalid(val reason: String) : PairingParse
 }
 
 internal expect fun asciiHost(host: String): String?
@@ -89,7 +89,7 @@ object PairingLinks {
   private val Origin.isHostedApp: Boolean
     get() = host.removeSuffix(".") == HOSTED_APP
 
-  data class ParsedUrl(val scheme: String, val origin: Origin, val query: String?, val fragment: String?) {
+  class ParsedUrl(val scheme: String, val origin: Origin, val query: String?, val fragment: String?) {
     val isWeb: Boolean
       get() = scheme == "http" || scheme == "https"
   }

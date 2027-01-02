@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.projects
 
+import dev.deepu.fast.app.admin.AdminCollection
+import androidx.compose.foundation.border
 import dev.deepu.fast.app.settings.displayPath
 import dev.deepu.fast.app.settings.DetailSheet
 
@@ -16,6 +18,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -31,7 +34,7 @@ internal fun ProjectAdminStore.visit(page: AdminPage): ProjectAdminState {
     val token = open(page)
     onDispose { exit(token) }
   }
-  return state.collectAsState().value
+  return state.collectAsStateWithLifecycle().value
 }
 
 @Composable
@@ -42,18 +45,10 @@ internal fun AdminList(
   onBack: () -> Unit,
   content: LazyListScope.() -> Unit,
 ) {
-  SettingsPage(title, onBack, actions = {
-      ToolbarButton(Glyphs.Refresh, "Refresh", { state.hosts.forEach { store.refresh(it.machine.owner) } },
-        enabled = !state.changing && state.hosts.none { it.busy })
-  }) {
-    LazyColumn(
-      Modifier.fillMaxSize().navigationBarsPadding(),
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-      if (state.hosts.isEmpty()) item("empty", contentType = "empty") { EmptyState("No machines", "Pair a machine to manage it here.") }
-      content()
-    }
+  AdminCollection(title, onBack, { state.hosts.forEach { store.refresh(it.machine.owner) } },
+    enabled = !state.changing && state.hosts.none { it.busy }) {
+    if (state.hosts.isEmpty()) item("empty", contentType = "empty") { EmptyState("No machines", "Pair a machine to manage it here.") }
+    content()
   }
 }
 
@@ -70,11 +65,13 @@ internal fun ActionSheet(title: String, close: () -> Unit, body: @Composable Col
 }
 
 @Composable
+@NonRestartableComposable
 internal fun SheetButton(label: String, onClick: () -> Unit, tone: ButtonTone = ButtonTone.Primary, enabled: Boolean = true) {
   PillButton(label, tone, onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled)
 }
 
 @Composable
+@NonRestartableComposable
 internal fun TextEntry(label: String, value: String, change: (String) -> Unit) {
   Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Txt(label, Fast.type.footnoteMedium, Fast.colors.foreground)
@@ -83,8 +80,8 @@ internal fun TextEntry(label: String, value: String, change: (String) -> Unit) {
       textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
       cursorBrush = SolidColor(Fast.colors.primaryText),
     ) { field ->
-      Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(Fast.colors.card, Fast.radius.cardShape)
-        .padding(12.dp), contentAlignment = Alignment.CenterStart) { field() }
+      Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(Fast.colors.choice, Fast.radius.fieldShape)
+        .border(Fast.size.hairline, Fast.colors.border, Fast.radius.fieldShape).padding(12.dp), contentAlignment = Alignment.CenterStart) { field() }
     }
   }
 }
@@ -103,7 +100,12 @@ fun ProjectsAdminScreen(store: ProjectAdminStore, onBack: () -> Unit) {
       key = { "issue:" + it.machine.owner.env.value },
       contentType = { "issue" },
     ) {
-      SectionCard { SectionRow(it.machine.label, subtitle = if (it.machine.online) it.error ?: it.notice else "Offline") }
+      val message = when {
+        it.machine.online -> it.error ?: it.notice
+        it.machine.owner.env in LocalConnectingHosts.current -> "Connecting…"
+        else -> "Offline"
+      }
+      SectionCard { SectionRow(it.machine.label, subtitle = message) }
     }
     if (state.failures.isNotEmpty()) item("retry", contentType = "retry") {
       SectionCard {

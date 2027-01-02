@@ -21,7 +21,7 @@ internal suspend fun EnvironmentEngine.cachedUsage(range: UsageRange): UsageSnap
 }
 
 internal object UsageCache : BlobCodec<UsageSnapshot> {
-  private const val FORMAT = 1
+  private const val FORMAT = 2
 
   override fun encode(value: UsageSnapshot) = with(BlobWriter(FORMAT)) {
     list(value.accounts) { account ->
@@ -115,6 +115,24 @@ internal object UsageCache : BlobCodec<UsageSnapshot> {
         long(it.distinctSessions)
         bool(it.refreshing)
         text(it.message)
+        nullable(it.accountEvents) { events ->
+          list(events.entries.toList()) { (period, count) ->
+            string(period)
+            long(count)
+          }
+        }
+        nullable(it.accountFill) { fill ->
+          string(fill.account)
+          list(fill.spans.entries.toList()) { (period, span) ->
+            string(period)
+            string(span.first)
+            string(span.second)
+          }
+          list(fill.sessions) { session ->
+            long(session.count)
+            list(session.periods, BlobWriter::string)
+          }
+        }
       }
       list(summary.accessRequests) {
         string(it.instanceId)
@@ -132,7 +150,7 @@ internal object UsageCache : BlobCodec<UsageSnapshot> {
   private fun BlobReader.time() = Timestamp(long())
   private fun BlobReader.number() = Double.fromBits(long())
 
-  override fun decode(blob: Blob) = with(BlobReader(blob, FORMAT)) {
+  override fun decode(blob: Blob) = with(BlobReader(blob, FORMAT, previous = 1)) {
     val accounts = list {
       val id = string()
       val driver = string()
@@ -149,7 +167,7 @@ internal object UsageCache : BlobCodec<UsageSnapshot> {
     val sources = list { UsageLimitSource(string(), text(), text(), list(BlobReader::string)) }
     val failed = bool()
     val summary = nullable {
-      val version = int()
+      val contract = int()
       val readAt = time()
       val range = UsageRange(string(), string(), string())
       val buckets = list {
@@ -161,9 +179,16 @@ internal object UsageCache : BlobCodec<UsageSnapshot> {
         val totals = UsageTotals(tokens, number(), number(), number(), nullable(BlobReader::long), long(), long())
         UsageBucket(day, hour, model, path, totals, string(), long(), nullable(BlobReader::long))
       }
-      val scans = list { UsageSource(string(), string(), string(), string(), text(), string(), long(), bool(), text()) }
+      val scans = list {
+        UsageSource(string(), string(), string(), string(), text(), string(), long(), bool(), text(),
+          if (version < 2) null else nullable { list { string() to long() }.toMap() },
+          if (version < 2) null else nullable {
+            AccountFill(string(), list { string() to (string() to string()) }.toMap(),
+              list { FillSessions(long(), list(BlobReader::string)) })
+          })
+      }
       val requests = list { UsageAccessRequest(string(), string(), string()) }
-      UsageSummary(version, readAt, range, buckets, scans, requests, text(), bool())
+      UsageSummary(contract, readAt, range, buckets, scans, requests, text(), bool())
     }
     end()
     UsageSnapshot(accounts, summary, sources, failed)

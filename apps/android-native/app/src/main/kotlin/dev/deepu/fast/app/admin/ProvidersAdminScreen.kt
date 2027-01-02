@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.ProviderMark
 import dev.deepu.fast.app.ui.*
@@ -42,13 +43,16 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
     if (visible.isNotEmpty() && accounts.isEmpty() && visible.all { it.problem == null && !it.busy }) {
       item("providers-empty", contentType = "empty") { EmptyState("No providers", "No provider instances found on these computers.") }
     }
-    items(accounts.entries.toList(), key = { it.key.toString() }, contentType = { "account" }) { (_, hosts) ->
+    items(accounts.entries.toList(), key = { "${it.key.driver}\u0000${it.key.identity}\u0000${it.key.workspace.orEmpty()}" }, contentType = { "account" }) { (_, hosts) ->
       val first = hosts.first().provider
       SettingsGroupCard {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-          ProviderMark(first.driver)
-          Column {
+          Box(Modifier.size(40.dp).background(Fast.colors.foreground.copy(alpha = .06f), CircleShape),
+            contentAlignment = Alignment.Center) {
+            ProviderMark(first.driver, size = 24.dp)
+          }
+          Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Txt(if (first.name == first.driver) providerName(first.driver) else first.name.maskEmails(), Fast.type.bodyBold, Fast.colors.foreground)
             val identity = listOfNotNull(first.email ?: first.accountLabel, first.workspace).joinToString(" · ")
             if (identity.isNotEmpty()) AccountIdentity(identity)
@@ -88,33 +92,60 @@ fun ProvidersAdminScreen(store: AdminStore, modifier: Modifier = Modifier, onBac
 }
 
 @Composable
+@NonRestartableComposable
 private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: AdminStore, accounts: () -> Unit, confirm: (Boolean) -> Unit) {
   val active = row.setup?.takeIf { it.instanceId == provider.id }
   val available = row.writable && row.setup == null
+  val status = when {
+    active != null -> active.phase
+    provider.updating -> "updating"
+    !provider.enabled -> "disabled"
+    !provider.installed -> "not installed"
+    provider.status == "ready" && provider.auth == "unauthenticated" -> "signed out"
+    else -> provider.status
+  }
   val colors = Fast.colors
   Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Txt(row.host.label.maskEmails(), Fast.type.bodyMedium, colors.foreground, Modifier.weight(1f))
-      val status = when {
-        active != null -> active.phase
-        provider.updating -> "updating"
-        !provider.enabled -> "disabled"
-        !provider.installed -> "not installed"
-        else -> provider.status
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Txt(row.host.label.maskEmails(), Fast.type.bodyMedium, colors.foreground, Modifier.weight(1f), maxLines = 2)
+      val tone = when (status) {
+        "error", "failed" -> colors.dangerForeground
+        "disabled", "not installed" -> colors.foregroundMuted
+        "ready" -> colors.statusEmerald
+        "signed out" -> colors.warningForeground
+        else -> colors.primaryText
       }
-      Txt(status.replaceFirstChar { it.uppercase() }, Fast.type.captionMedium,
-        if (status == "error") colors.dangerForeground else colors.primaryText,
-        Modifier.background(colors.card, CircleShape).padding(horizontal = 10.dp, vertical = 5.dp))
+      Txt(status.replaceFirstChar { it.uppercase() }, Fast.type.captionMedium, tone,
+        Modifier.widthIn(max = 132.dp).background(tone.copy(alpha = .12f), CircleShape)
+          .padding(horizontal = 10.dp, vertical = 5.dp), maxLines = 2)
+      if (row.host.canManage && (provider.enabled || provider.configured)) {
+        var menu by remember(row.host.owner, provider.id) { mutableStateOf(false) }
+        Box {
+          IconButton(Glyphs.Dots, "Manage " + provider.name.maskEmails() + " on " + row.host.label.maskEmails(),
+            { menu = true }, enabled = available)
+          FastMenu(menu, { menu = false }) {
+            if (provider.enabled) FastMenuItem("Disable", enabled = available) {
+              menu = false
+              confirm(false)
+            }
+            if (provider.configured) FastMenuItem(if (provider.isDefault) "Reset" else "Remove", enabled = available) {
+              menu = false
+              confirm(true)
+            }
+          }
+        }
+      }
     }
     val auth = when (provider.auth) {
       "authenticated" -> "Signed in"
       "unauthenticated" -> "Signed out"
       else -> "Sign-in unknown"
     }
-    Txt(listOfNotNull(provider.id, provider.version, auth).joinToString(" · ").maskEmails(), Fast.type.footnote, colors.foregroundMuted)
-    if (provider.installed && provider.canUpdate && provider.latest != null) {
-      Txt("Update available · " + provider.latest, Fast.type.footnote, colors.primaryText)
-    }
+    val instance = provider.id.takeUnless { provider.isDefault || it == provider.name }
+    val version = if (provider.installed && provider.canUpdate && provider.latest != null)
+      listOfNotNull(provider.version, provider.latest).joinToString(" → ") else provider.version
+    val details = listOfNotNull(instance, version, auth.takeIf { provider.installed && provider.enabled && status != "signed out" })
+    if (details.isNotEmpty()) Txt(details.joinToString(" · ").maskEmails(), Fast.type.footnote, colors.foregroundMuted)
     when (row.updateResult?.takeIf { it.instanceId == provider.id }?.status) {
       "failed" -> Txt("Update failed", Fast.type.footnote, colors.dangerForeground)
       "unchanged" -> Txt("Version unchanged", Fast.type.footnote, colors.foregroundMuted)
@@ -139,12 +170,9 @@ private fun ProviderInstance(row: AdminRow, provider: AdminProvider, store: Admi
           if (provider.canSignIn && (provider.installed || !provider.canInstall)) {
             FastButton("Sign in", ButtonTone.Secondary, { store.signIn(row, provider) }, enabled = available)
           }
-          FastButton("Disable", ButtonTone.Secondary, { confirm(false) }, enabled = available)
         } else {
           FastButton("Enable", ButtonTone.Primary, { store.setEnabled(row, provider, true) }, enabled = available)
         }
-        if (provider.configured) FastButton(if (provider.isDefault) "Reset" else "Remove", ButtonTone.Danger,
-          { confirm(true) }, enabled = available)
       }
     }
   }

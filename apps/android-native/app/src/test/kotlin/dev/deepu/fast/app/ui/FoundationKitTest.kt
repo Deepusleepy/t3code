@@ -212,8 +212,10 @@ class FoundationKitTest {
   fun blankSheetSpaceAndBackdropStayStillAndOnlyTheBackdropDismisses() {
     compose.setContent {
       FastThemeProvider {
-        Sheet({ dismissals++ }) {
-          Box(Modifier.fillMaxWidth().height(100.dp).background(Color.Red).testTag("body"))
+        FastSheetHost {
+          Sheet({ dismissals++ }) {
+            Box(Modifier.fillMaxWidth().height(100.dp).background(Color.Red).testTag("body"))
+          }
         }
       }
     }
@@ -233,6 +235,7 @@ class FoundationKitTest {
     compose.mainClock.advanceTimeBy(160)
     assertTrue(initial.sameAs(pixels()))
     root.performTouchInput { up() }
+    compose.onNodeWithTag("body").assertDoesNotExist()
     assertEquals(1, dismissals)
   }
 

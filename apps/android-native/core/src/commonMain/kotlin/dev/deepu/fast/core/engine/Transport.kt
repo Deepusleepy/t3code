@@ -53,7 +53,7 @@ interface StreamHandle {
   fun cancel()
 }
 
-data class SessionLoss(val reason: String)
+class SessionLoss(val reason: String)
 
 internal class DispatchDenied : Exception()
 
@@ -82,6 +82,9 @@ interface SessionPort {
 
   /** How long the host took to say what it is, the first measure of how fast this network answers. */
   val firstAnswerMs: Long
+    get() = 0
+
+  val pingRttMs: Long
     get() = 0
 
   /** Whether a stream still waits for what the host had when it was asked. */

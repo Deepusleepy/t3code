@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -134,6 +135,7 @@ fun RowMenu(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun ThreadChoicesMenu(
   choices: ThreadChoices?,
   pick: (ThreadCommand) -> Unit,
@@ -179,6 +181,7 @@ internal fun ThreadChoicesMenu(
 }
 
 @Composable
+@NonRestartableComposable
 private fun Confirm(sentences: List<String>, label: String, tone: ButtonTone, onClose: () -> Unit, onConfirm: () -> Unit) {
   val theme = Fast.theme
   Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit)) { for (sentence in sentences) Txt(sentence, theme.type.footnote, theme.colors.foregroundMuted) }
@@ -203,6 +206,7 @@ fun leadGlyph(lead: ThreadCommand): Glyph =
   }
 
 @Composable
+@NonRestartableComposable
 private fun MenuButton(glyph: Glyph, label: String, detail: String? = null, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors

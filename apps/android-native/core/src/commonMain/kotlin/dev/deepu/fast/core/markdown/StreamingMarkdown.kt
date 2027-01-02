@@ -16,9 +16,16 @@ class StreamingMarkdown internal constructor(
   internal val openFence: Boolean,
   internal val afterText: Boolean,
   internal val cost: Long,
+  internal val lastLineLen: Int = 0,
+  internal val openHasBreak: Boolean = false,
+  internal val lastLineSettled: Boolean = false,
+  internal val fenceTail: String = "",
+  internal val fenceChar: Char = '\u0000',
+  internal val fenceRun: Int = 0,
+  internal val headingPrefixLen: Int = -1,
 ) {
   internal val openLength: Int
-    get() = if (openFence) openHead.length + fenceCode().length else openHead.length
+    get() = source.length - openStart
 
   internal fun fenceCode(): String = (blocks[blocks.size - 1] as MdCode).code
 }
@@ -46,43 +53,92 @@ internal object StreamingParser {
     if (text.length > MarkdownLimits.MAX_TEXT_CHARS) return null
     val count = previous.blocks.size
     if (previous.openFence) {
-      val code = previous.blocks[count - 1] as MdCode
-      val lineStart = code.code.lastIndexOf('\n') + 1
-      if (longestLine(added, 0, code.code.length - lineStart) > MarkdownLimits.MAX_LINE_CHARS) return null
-      if (added.indexOf('\t') < 0 && added.indexOf('\r') < 0 && !closesFence(previous.openHead, code.code, lineStart, added)) {
+      if (longestLine(added, 0, previous.fenceTail.length) > MarkdownLimits.MAX_LINE_CHARS) return null
+      if (added.indexOf('\r') < 0 && added.indexOf('\t') < 0 && !closesFenceLine(previous.fenceChar, previous.fenceRun, previous.fenceTail, added)) {
+        val code = previous.blocks[count - 1] as MdCode
         val grown = MdCode(code.language, code.code + added, emptyList())
         val cost = previous.cost + 4L * added.length
-        return StreamingMarkdown(text, previous.blocks.set(count - 1, grown), previous.openStart, previous.joinStart, previous.openHead, true, previous.afterText, cost)
+        val nextTail = trailingLine(previous.fenceTail, added)
+        return StreamingMarkdown(
+          source = text,
+          blocks = previous.blocks.set(count - 1, grown),
+          openStart = previous.openStart,
+          joinStart = previous.joinStart,
+          openHead = previous.openHead,
+          openFence = true,
+          afterText = previous.afterText,
+          cost = cost,
+          lastLineLen = nextTail.length,
+          openHasBreak = true,
+          fenceTail = nextTail,
+          fenceChar = previous.fenceChar,
+          fenceRun = previous.fenceRun,
+        )
       }
-      val open = previous.openHead + code.code + added
+      val open = text.slice(previous.openStart, text.length)
       return settle(text, previous.blocks, count - 1, previous.openStart, open, previous.joinStart, previous.afterText, previous)
     }
-    val lastLine = previous.openHead.lastIndexOf('\n') + 1
-    if (longestLine(added, 0, previous.openHead.length - lastLine) > MarkdownLimits.MAX_LINE_CHARS) return null
-    val open = previous.openHead + added
-    if (count > 0 && growsOpenParagraph(previous, lastLine, added)) {
-      val paragraph = MdParagraph(InlineParser.parse(paragraphContent(open)))
-      val cost = previous.cost + 2L * added.length - MarkdownCost.block(previous.blocks[count - 1]) + MarkdownCost.block(paragraph)
-      return StreamingMarkdown(text, previous.blocks.set(count - 1, paragraph), previous.openStart, previous.joinStart, open, false, previous.afterText, cost)
+    if (longestLine(added, 0, previous.lastLineLen) > MarkdownLimits.MAX_LINE_CHARS) return null
+    val singleLineAdded = added.indexOf('\n') < 0 && added.indexOf('\r') < 0 && added.indexOf('\t') < 0
+    if (count > 0 && singleLineAdded) {
+      val lastBlock = previous.blocks[count - 1]
+      if (lastBlock is MdParagraph && previous.lastLineSettled) {
+        val paragraph = MdParagraph(InlineParser.parse(paragraphContent(text, previous.openStart, previous.openHasBreak)))
+        val cost = previous.cost + 2L * added.length - MarkdownCost.block(lastBlock) + MarkdownCost.block(paragraph)
+        return StreamingMarkdown(
+          source = text,
+          blocks = previous.blocks.set(count - 1, paragraph),
+          openStart = previous.openStart,
+          joinStart = previous.joinStart,
+          openHead = "",
+          openFence = false,
+          afterText = previous.afterText,
+          cost = cost,
+          lastLineLen = previous.lastLineLen + added.length,
+          openHasBreak = previous.openHasBreak,
+          lastLineSettled = true,
+        )
+      }
+      if (lastBlock is MdHeading && previous.headingPrefixLen > 0 && added.indexOf('#') < 0) {
+        val body = text.slice(previous.openStart + previous.headingPrefixLen, text.length).trim()
+        val heading = MdHeading(lastBlock.level, InlineParser.parse(body))
+        val cost = previous.cost + 2L * added.length - MarkdownCost.block(lastBlock) + MarkdownCost.block(heading)
+        return StreamingMarkdown(
+          source = text,
+          blocks = previous.blocks.set(count - 1, heading),
+          openStart = previous.openStart,
+          joinStart = previous.joinStart,
+          openHead = "",
+          openFence = false,
+          afterText = previous.afterText,
+          cost = cost,
+          lastLineLen = previous.lastLineLen + added.length,
+          openHasBreak = false,
+          headingPrefixLen = previous.headingPrefixLen,
+        )
+      }
     }
     return if (count >= 2 && mayJoinPrevious(previous)) {
-      val slice = text.slice(previous.joinStart, previous.openStart) + open
+      val slice = text.slice(previous.joinStart, text.length)
       settle(text, previous.blocks, count - 2, previous.joinStart, slice, -1, false, previous)
     } else {
+      val open = text.slice(previous.openStart, text.length)
       settle(text, previous.blocks, maxOf(count - 1, 0), previous.openStart, open, previous.joinStart, previous.afterText, previous)
     }
   }
 
   fun mayCloseFence(previous: StreamingMarkdown, added: String): Boolean {
     if (previous.openFence) {
-      val code = previous.fenceCode()
-      return closesFence(previous.openHead, code, code.lastIndexOf('\n') + 1, added)
+      return closesFenceLine(previous.fenceChar, previous.fenceRun, previous.fenceTail, added)
     }
-    val open = previous.openHead
+    val tailLen = minOf(2, previous.source.length - previous.openStart)
+    val tailStart = previous.source.length - tailLen
+    val tail = if (tailLen > 0) previous.source.slice(tailStart, previous.source.length) else ""
     var run = 0
     var marker = ' '
-    for (at in maxOf(0, open.length - 2) until open.length + added.length) {
-      val char = if (at < open.length) open[at] else added[at - open.length]
+    val total = tail.length + added.length
+    for (at in 0 until total) {
+      val char = if (at < tail.length) tail[at] else added[at - tail.length]
       if (char == '`' || char == '~') {
         run = if (char == marker) run + 1 else 1
         marker = char
@@ -105,8 +161,9 @@ internal object StreamingParser {
     afterTextBefore: Boolean,
     previous: StreamingMarkdown? = null,
   ): StreamingMarkdown {
-    val lines = ArrayList<String>(((slice.length ushr 5) + 4))
-    val lineStarts = IntBuf(lines.size + 4)
+    val estimatedLines = (slice.length ushr 5) + 4
+    val lines = ArrayList<String>(estimatedLines)
+    val lineStarts = IntBuf(estimatedLines)
     var start = 0
     val length = slice.length
     while (start <= length) {
@@ -137,31 +194,114 @@ internal object StreamingParser {
     }
     val blocks = kept.withTail(reuse, tail)
     if (parsed.isEmpty()) {
-      return StreamingMarkdown(source, blocks, from, if (reuse > 0) joinBefore else -1, slice, false, afterTextBefore, cost)
+      val lastBreak = slice.lastIndexOf('\n')
+      val lastLen = slice.length - (lastBreak + 1)
+      return StreamingMarkdown(
+        source = source,
+        blocks = blocks,
+        openStart = from,
+        joinStart = if (reuse > 0) joinBefore else -1,
+        openHead = "",
+        openFence = false,
+        afterText = afterTextBefore,
+        cost = cost,
+        lastLineLen = lastLen,
+        openHasBreak = lastBreak >= 0,
+      )
     }
     val openAt = lineStarts.data[blockLines.data[parsed.size - 1]]
     val openStart = from + openAt
     val joinStart = if (parsed.size >= 2) from + lineStarts.data[blockLines.data[parsed.size - 2]] else joinBefore
-    val open = if (openAt == 0) slice else slice.substring(openAt)
     val afterText = if (openAt == 0) afterTextBefore else lineBeforeHasText(slice, openAt)
-    val fence = isPlainOpenFence(parsed.last(), open)
-    val head = if (fence) open.substring(0, open.indexOf('\n') + 1) else open
-    return StreamingMarkdown(source, blocks, openStart, joinStart, head, fence, afterText, cost)
+    val lastParsed = parsed.last()
+    val fence = isPlainOpenFence(lastParsed, slice, openAt)
+    if (fence) {
+      val firstBreak = slice.indexOf('\n', openAt)
+      val head = slice.substring(openAt, firstBreak + 1)
+      val fChar = head[0]
+      var fRun = 0
+      while (fRun < head.length && head[fRun] == fChar) fRun++
+      val code = (lastParsed as MdCode).code
+      val tailBreak = code.lastIndexOf('\n')
+      val fTail = if (tailBreak < 0) code else code.substring(tailBreak + 1)
+      return StreamingMarkdown(
+        source = source,
+        blocks = blocks,
+        openStart = openStart,
+        joinStart = joinStart,
+        openHead = head,
+        openFence = true,
+        afterText = afterText,
+        cost = cost,
+        lastLineLen = fTail.length,
+        openHasBreak = true,
+        fenceTail = fTail,
+        fenceChar = fChar,
+        fenceRun = fRun,
+      )
+    }
+    val lastBreak = slice.lastIndexOf('\n')
+    val lastLineOffset = if (lastBreak < openAt) openAt else lastBreak + 1
+    val openHasBreak = lastBreak >= openAt
+    val lastLen = slice.length - lastLineOffset
+    val settled = lastParsed is MdParagraph && isSettledText(slice, lastLineOffset, openAt)
+    val headingPrefix = if (lastParsed is MdHeading && !openHasBreak) atxHeadingPrefix(slice, openAt) else -1
+    return StreamingMarkdown(
+      source = source,
+      blocks = blocks,
+      openStart = openStart,
+      joinStart = joinStart,
+      openHead = "",
+      openFence = false,
+      afterText = afterText,
+      cost = cost,
+      lastLineLen = lastLen,
+      openHasBreak = openHasBreak,
+      lastLineSettled = settled,
+      headingPrefixLen = headingPrefix,
+    )
   }
 
-  private fun growsOpenParagraph(previous: StreamingMarkdown, lastLine: Int, added: String): Boolean {
-    if (previous.blocks[previous.blocks.size - 1] !is MdParagraph) return false
-    if (added.indexOf('\n') >= 0 || added.indexOf('\r') >= 0 || added.indexOf('\t') >= 0) return false
-    return isSettledText(previous.openHead, lastLine)
+  private fun atxHeadingPrefix(slice: String, start: Int): Int {
+    val len = slice.length
+    var at = start
+    while (at < len && at - start < 3 && slice[at] == ' ') at++
+    val hashesStart = at
+    while (at < len && slice[at] == '#') at++
+    val level = at - hashesStart
+    if (level !in 1..6) return -1
+    if (at >= len || slice[at] != ' ') return -1
+    if (slice.indexOf('\r', start) >= 0 || slice.indexOf('\t', start) >= 0) return -1
+    for (i in at until len) if (slice[i] == '#') return -1
+    return at + 1 - start
   }
 
-  private fun isSettledText(open: String, start: Int): Boolean {
+  private fun trailingLine(previousTail: String, added: String): String {
+    val nl = added.lastIndexOf('\n')
+    return if (nl >= 0) added.substring(nl + 1) else previousTail + added
+  }
+
+  private fun closesFenceLine(char: Char, run: Int, tail: String, added: String): Boolean {
+    val firstBreak = added.indexOf('\n')
+    if (isClosingLine(tail, 0, tail.length, added, if (firstBreak < 0) added.length else firstBreak, char, run)) return true
+    if (firstBreak < 0) return false
+    var start = firstBreak + 1
+    while (true) {
+      val newline = added.indexOf('\n', start)
+      val end = if (newline < 0) added.length else newline
+      if (isClosingLine(added, start, end - start, "", 0, char, run)) return true
+      if (newline < 0) return false
+      start = newline + 1
+    }
+  }
+
+  private fun isSettledText(open: String, start: Int, blockStart: Int): Boolean {
     if (start >= open.length) return false
     val first = open[start]
     if (first.isLetter()) return true
     return when (first) {
       '>' -> false
-      '!' -> start > 0 || (start + 1 < open.length && open[start + 1] != '[')
+      '!' -> start > blockStart || (start + 1 < open.length && open[start + 1] != '[')
       '`', '~' -> {
         var end = start
         while (end < open.length && open[end] == first) end++
@@ -191,8 +331,9 @@ internal object StreamingParser {
     return false
   }
 
-  private fun paragraphContent(open: String): String {
-    if (open.indexOf('\n') < 0) return open.trim()
+  private fun paragraphContent(source: TextChunks, from: Int, hasBreak: Boolean): String {
+    val open = source.slice(from, source.length)
+    if (!hasBreak) return open.trim()
     val content = StringBuilder(open.length)
     var start = 0
     while (true) {
@@ -220,7 +361,7 @@ internal object StreamingParser {
     val before = previous.blocks[previous.blocks.size - 2]
     if (before is MdCode || before is MdHeading || before == MdRule) return false
     if (previous.joinStart < 0 || previous.openStart < 2) return false
-    return previous.afterText && previous.openHead.indexOf('\n') < 0
+    return previous.afterText && !previous.openHasBreak
   }
 
   private fun lineBeforeHasText(slice: String, lineStart: Int): Boolean {
@@ -230,38 +371,26 @@ internal object StreamingParser {
     return false
   }
 
-  private fun isPlainOpenFence(last: MdBlock, open: String): Boolean {
+  private fun isPlainOpenFence(last: MdBlock, slice: String, from: Int): Boolean {
     if (last !is MdCode || last.highlights.isNotEmpty()) return false
-    val firstBreak = open.indexOf('\n')
+    val firstBreak = slice.indexOf('\n', from)
     if (firstBreak < 0) return false
-    val char = open[0]
+    val char = slice[from]
     if (char != '`' && char != '~') return false
     var run = 0
-    while (run < firstBreak && open[run] == char) run++
+    while (from + run < firstBreak && slice[from + run] == char) run++
     if (run < 3) return false
-    if (open.indexOf('\t') >= 0 || open.indexOf('\r') >= 0) return false
-    return !closesFence(open, open, firstBreak + 1, "")
+    if (slice.indexOf('\t', from) >= 0 || slice.indexOf('\r', from) >= 0) return false
+    return !closesFence(slice, from, run, char, firstBreak + 1)
   }
 
-  private fun closesFence(fenceLine: String, code: String, from: Int, added: String): Boolean {
-    val char = fenceLine[0]
-    var run = 0
-    while (run < fenceLine.length && fenceLine[run] == char) run++
-    var start = from
+  private fun closesFence(slice: String, fenceStart: Int, run: Int, char: Char, bodyStart: Int): Boolean {
+    var start = bodyStart
+    val len = slice.length
     while (true) {
-      val newline = code.indexOf('\n', start)
-      if (newline < 0) break
-      if (isClosingLine(code, start, newline - start, "", 0, char, run)) return true
-      start = newline + 1
-    }
-    val firstBreak = added.indexOf('\n')
-    if (isClosingLine(code, start, code.length - start, added, if (firstBreak < 0) added.length else firstBreak, char, run)) return true
-    if (firstBreak < 0) return false
-    start = firstBreak + 1
-    while (true) {
-      val newline = added.indexOf('\n', start)
-      val end = if (newline < 0) added.length else newline
-      if (isClosingLine(added, start, end - start, "", 0, char, run)) return true
+      val newline = slice.indexOf('\n', start)
+      val end = if (newline < 0) len else newline
+      if (isClosingLine(slice, start, end - start, "", 0, char, run)) return true
       if (newline < 0) return false
       start = newline + 1
     }

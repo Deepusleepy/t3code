@@ -30,10 +30,19 @@ import dev.deepu.fast.core.usage.*
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private fun UsageTotals.amount(metric: Metric) = if (metric == Metric.Cost) price() ?: "Unpriced" else tokens(tokens.totalTokens)
 
-internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days: Int, labels: Map<EnvironmentId, String>) {
+internal fun LazyListScope.history(
+  usage: AggregatedUsage,
+  byModelEntries: List<Map.Entry<UsageModel, UsageTotals>>,
+  metric: Metric,
+  days: Int,
+  labels: Map<EnvironmentId, String>,
+  connecting: Set<EnvironmentId>,
+) {
   item("chart", "chart") { Chart(usage, metric, days) }
   val excluded = usage.hosts.filter { it.excludedFrom(usage.range) }
   if (excluded.isNotEmpty()) item("excluded", "notice") {
@@ -41,7 +50,7 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
     Txt("$computers · Totals incomplete. Refresh to match date ranges.", Fast.type.footnote, Fast.colors.warningForeground, Modifier.announceUsage())
   }
   usage.hosts.forEach { host ->
-    val notice = host.notice(labels.computer(host.environment))
+    val notice = host.notice(labels.computer(host.environment), host.environment in connecting)
     if (notice != null) item("notice:${host.environment.value}", "notice") { Txt(notice, Fast.type.footnote, Fast.colors.warningForeground, Modifier.announceUsage()) }
   }
   if (usage.byProvider.isEmpty()) return
@@ -56,7 +65,7 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
     }
   }
   item("models", "heading") { Txt("By model", Fast.type.footnoteMedium, Fast.colors.foregroundMuted, Modifier.padding(start = 16.dp)) }
-  items(usage.byModel.entries.toList(), key = { "model:${it.key.provider.length}:${it.key.provider}:${it.key.model}" }, contentType = { "model" }) { (model, totals) ->
+  items(byModelEntries, key = { "model:${it.key.provider.length}:${it.key.provider}:${it.key.model}" }, contentType = { "model" }) { (model, totals) ->
     UsageCard {
       Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -84,6 +93,7 @@ internal fun LazyListScope.history(usage: AggregatedUsage, metric: Metric, days:
 }
 
 @Composable
+@NonRestartableComposable
 private fun Breakdown(label: String, value: String) {
   Row(verticalAlignment = Alignment.CenterVertically) {
     Txt(label, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
@@ -137,7 +147,15 @@ private fun Chart(usage: AggregatedUsage, metric: Metric, days: Int) {
     val end = usage.range?.untilDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
     if (end == null) emptyList() else List(days) { end.minusDays(days - 1L - it) }
   }
-  val series = remember(usage, dates) { usage.series(dates) }
+  val inlineSeries = remember(usage, dates) {
+    val buckets = usage.hosts.sumOf { it.snapshot?.summary?.buckets?.size ?: 0 }
+    if (usage.byProvider.size <= 1 || buckets <= 32) usage.series(dates) else null
+  }
+  val asyncSeries by produceState(inlineSeries.orEmpty(), usage, dates) {
+    if (inlineSeries != null) value = inlineSeries
+    else value = withContext(Dispatchers.Default) { usage.series(dates) }
+  }
+  val series = inlineSeries ?: asyncSeries
   val incomplete = usage.range == null || usage.hosts.any { it.status != UsageStatus.Online || it.excludedFrom(usage.range) }
   val empty = series.isEmpty()
   val cost = metric == Metric.Cost
@@ -154,7 +172,7 @@ private fun Chart(usage: AggregatedUsage, metric: Metric, days: Int) {
   }
   UsageCard {
     Column(Modifier.fillMaxWidth().padding(18.dp)) {
-      Txt(amount, Fast.type.title.copy(fontSize = if (empty) 22.sp else 40.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold),
+      Txt(amount, if (empty) Fast.type.usageHeroEmpty else Fast.type.usageHero,
         colors.foreground, Modifier.clearAndSetSemantics {
           text = AnnotatedString(when {
             empty -> amount

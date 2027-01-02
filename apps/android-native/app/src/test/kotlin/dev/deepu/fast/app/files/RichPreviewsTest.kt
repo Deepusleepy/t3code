@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -38,10 +39,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34])
 class RichPreviewsTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -143,13 +142,16 @@ class RichPreviewsTest {
     fun revision(text: String) = FileContent.Text(SourceText(text), text.length.toLong(), partial = false, outside = false)
     var content by mutableStateOf(revision("displayed"))
     lateinit var actions: FileActions
-    compose.setContent { actions = rememberFileActions("note.txt", content) }
+    val restoration = StateRestorationTester(compose)
+    restoration.setContent { actions = rememberFileActions("note.txt", content) }
     compose.runOnIdle { actions.save() }
+    compose.waitUntil(10000) { shadowOf(compose.activity).peekNextStartedActivityForResult() != null }
     val request = shadowOf(compose.activity).nextStartedActivityForResult
     val uri = Uri.parse("content://documents/note")
     val output = ByteArrayOutputStream()
     shadowOf(compose.activity.contentResolver).registerOutputStream(uri, output)
     compose.runOnIdle { content = revision("replacement") }
+    restoration.emulateSavedInstanceStateRestore()
     compose.runOnIdle {
       assertTrue(compose.activity.activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, Intent().setData(uri)))
     }

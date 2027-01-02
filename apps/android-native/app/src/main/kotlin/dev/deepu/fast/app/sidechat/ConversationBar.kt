@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.sidechat
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.*
@@ -61,6 +63,7 @@ internal fun Flow<RecordMap<ThreadSummary>?>.conversationState(parent: ThreadRef
   }.flowOn(Dispatchers.Default)
 
 @Composable
+@NonRestartableComposable
 internal fun ConversationBar(
   core: T3Core,
   ref: ThreadRef,
@@ -109,7 +112,7 @@ private fun ConversationBarContent(
   }
   if (live == null) return
   if (secret != null) {
-    FastButton(secret.label, ButtonTone.Secondary, { choose(ThreadTool.Secret) })
+    FastButton(secret.label, ButtonTone.Secondary, { choose(ThreadTool.Secret) }, Modifier.padding(horizontal = Fast.space.gutter))
     if (tool == ThreadTool.Secret) {
       val transport = remember(live, secret) {
         SecretTransport { method, payload ->
@@ -129,7 +132,7 @@ private fun ConversationBarContent(
     }
     RateLimitBanner(limit, now, { change ->
       scope.launch { if (!live.send(change.toggle(UUID.randomUUID().toString()))) failed() }
-    })
+    }, Modifier.padding(horizontal = Fast.space.gutter))
   }
 }
 

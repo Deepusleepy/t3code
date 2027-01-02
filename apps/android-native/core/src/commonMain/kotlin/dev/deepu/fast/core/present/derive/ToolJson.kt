@@ -2,9 +2,9 @@ package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.WireFault
 
-/** Reads [raw] in one pass. Text that is not exactly one JSON value reads as null, as if it were absent. */
 private inline fun <T : Any> readLenient(raw: RawJson?, read: JsonReader.() -> T?): T? {
   val text = raw?.text ?: return null
   return try {
@@ -17,55 +17,95 @@ private inline fun <T : Any> readLenient(raw: RawJson?, read: JsonReader.() -> T
   }
 }
 
-/** A dynamic tool's input: its top-level strings, and every path it names within [PATH_DEPTH] levels. */
+private object ToolKeys : KeyTable("ToolInput") {
+  val path = key("path")
+  val filePathSnake = key("file_path")
+  val filePath = key("filePath")
+  val filename = key("filename")
+  val file = key("file")
+  val paths = key("paths")
+  val files = key("files")
+  val notebookPath = key("notebook_path")
+  val targetFile = key("target_file")
+  val kind = key("kind")
+  val pattern = key("pattern")
+  val query = key("query")
+  val searchTerm = key("searchTerm")
+  val regex = key("regex")
+  val grep = key("grep")
+  val needle = key("needle")
+  val glob = key("glob")
+  val globPattern = key("globPattern")
+  val include = key("include")
+  val filePattern = key("filePattern")
+  val directory = key("directory")
+  val dir = key("dir")
+  val cwd = key("cwd")
+  val root = key("root")
+
+  fun isPath(id: Int): Boolean = id in path..targetFile
+
+  fun isTopString(id: Int): Boolean = id == path || id in kind..root
+}
+
 internal class ToolInput(private val strings: Map<String, String>, val paths: List<String>) {
   operator fun get(key: String): String? = strings[key]
 
   companion object {
-    private val PATH_KEYS = setOf("path", "file_path", "filePath", "filename", "file", "paths", "files", "notebook_path", "target_file")
     private const val PATH_DEPTH = 3
 
     fun read(raw: RawJson?): ToolInput? =
       readLenient(raw) {
-        val strings = HashMap<String, String>()
-        val paths = ArrayList<String>()
-        walk(0, paths, strings)
-        ToolInput(strings, paths)
-      }
-
-    private fun JsonReader.walk(depth: Int, paths: MutableList<String>, top: MutableMap<String, String>?) {
-      when {
-        depth > PATH_DEPTH -> skipValue()
-        isObject() -> {
-          beginObject()
-          while (true) {
-            val name = nextKeyString() ?: break
-            when {
-              isString() -> {
-                val value = readString()
-                top?.put(name, value)
-                if (name in PATH_KEYS) paths.addPath(value)
+        var strings: HashMap<String, String>? = null
+        var paths: ArrayList<String>? = null
+        fun putTop(key: String, value: String) {
+          val map = strings ?: HashMap<String, String>(4).also { strings = it }
+          map[key] = value
+        }
+        fun addPath(value: String) {
+          if (value.isBlank()) return
+          val list = paths ?: ArrayList<String>(4).also { paths = it }
+          if (value !in list) list.add(value)
+        }
+        fun JsonReader.walk(depth: Int, topLevel: Boolean) {
+          when {
+            depth > PATH_DEPTH -> skipValue()
+            isObject() -> {
+              beginObject()
+              while (true) {
+                val id = nextKey(ToolKeys)
+                if (id == JsonReader.END) break
+                val isPathKey = id >= 0 && ToolKeys.isPath(id)
+                when {
+                  isString() -> {
+                    val wantTop = topLevel && id >= 0 && ToolKeys.isTopString(id)
+                    if (wantTop || isPathKey) {
+                      val value = readString()
+                      if (wantTop) putTop(ToolKeys.nameOf(id), value)
+                      if (isPathKey) addPath(value)
+                    } else {
+                      skipValue()
+                    }
+                  }
+                  isPathKey && isArray() -> {
+                    beginArray()
+                    while (nextElement()) if (isString()) addPath(readString()) else skipValue()
+                  }
+                  !isPathKey && (isObject() || isArray()) -> walk(depth + 1, false)
+                  else -> skipValue()
+                }
               }
-              name in PATH_KEYS && isArray() -> {
-                beginArray()
-                while (nextElement()) if (isString()) paths.addPath(readString()) else skipValue()
-              }
-              name !in PATH_KEYS && (isObject() || isArray()) -> walk(depth + 1, paths, null)
-              else -> skipValue()
             }
+            isArray() -> {
+              beginArray()
+              while (nextElement()) walk(depth + 1, false)
+            }
+            else -> skipValue()
           }
         }
-        isArray() -> {
-          beginArray()
-          while (nextElement()) walk(depth + 1, paths, null)
-        }
-        else -> skipValue()
+        walk(0, true)
+        ToolInput(strings ?: emptyMap(), paths ?: emptyList())
       }
-    }
-
-    private fun MutableList<String>.addPath(path: String) {
-      if (path.isNotBlank() && path !in this) add(path)
-    }
   }
 }
 

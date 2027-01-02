@@ -15,11 +15,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -148,7 +148,7 @@ fun HideDiscarded(unsent: UnsentThreads) {
 /** The one line over the list: the newest thing done to a thread or a draft, or else that a share is not stored yet. */
 @Composable
 fun HomeBar(core: T3Core, unsent: UnsentThreads, onTryShareAgain: (() -> Unit)?, modifier: Modifier = Modifier, onArchived: (() -> Unit)? = null) {
-  val actions by core.actions.collectAsState()
+  val actions by core.actions.collectAsStateWithLifecycle()
   val told = remember(actions) { actions.told() }
   when {
     unsent.discarded != null -> {

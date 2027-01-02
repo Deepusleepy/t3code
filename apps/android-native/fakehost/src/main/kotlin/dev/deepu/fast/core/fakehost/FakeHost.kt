@@ -296,6 +296,8 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
 
     fun kill() = end(IOException("killed"))
 
+    fun heartbeat() = send(null, "Pong", """{"_tag":"Pong"}""")
+
     private fun end(failure: Throwable?) {
       val toInterrupt =
         synchronized(this) {

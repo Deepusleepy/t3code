@@ -25,12 +25,14 @@ private val Sliders = Glyph("M2 5h10 M18 5h4 M2 12h4 M12 12h10 M2 19h10 M18 19h4
 private val Rocket = Glyph("M9 10C12 4 17 2 22 2c0 5-2 10-8 13z M9 10H3l3 -4 6 -1 M14 15v6l4 -3 1 -6 M7 14q-4 0 -5 7 7 -1 7 -5z M16 8a1 1 0 1 0 2 0a1 1 0 1 0 -2 0")
 
 @Composable
+@NonRestartableComposable
 internal fun ComputerIcon(label: String, small: Boolean = false) {
   val portable = label.contains("book", true) || label.contains("laptop", true)
   Icon(if (portable) Laptop else Monitor, Fast.colors.foregroundMuted, if (small) 14.dp else 18.dp, strokeWidth = 1.6f)
 }
 
 @Composable
+@NonRestartableComposable
 internal fun GroupIcon(name: String, icon: String?) {
   if (icon == "rocket") Icon(Rocket, Fast.colors.primaryText, 20.dp, strokeWidth = 1.6f)
   else ProjectChip(name.take(1))

@@ -16,11 +16,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,15 +48,17 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.theme.assistantMarkdown
 import dev.deepu.fast.app.thread.Reading
 import dev.deepu.fast.app.thread.TranscriptActions
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.admin.mcpSignInHost
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.peers.peerLinksStore
+import dev.deepu.fast.core.evidence.EvidenceHandle
+import dev.deepu.fast.core.evidence.EvidenceState
 import dev.deepu.fast.core.evidence.TextLines
 import dev.deepu.fast.core.markdown.InlineParser
+import dev.deepu.fast.core.markdown.MdBlock
 import dev.deepu.fast.core.markdown.MdCode
 import dev.deepu.fast.core.markdown.MdTable
 import dev.deepu.fast.core.markdown.MarkdownParser
@@ -60,6 +67,7 @@ import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.OperationModel
@@ -163,8 +171,7 @@ fun UserBubble(
             if (blocks == null) {
               BasicText(row.text, style = type.body, color = { colors.userBubbleForeground })
             } else {
-              val palette = remember(colors, type) { colors.copy(mdCodeBg = colors.mdUserFenceBg).assistantMarkdown(type) }
-              MarkdownBlocks(blocks, palette)
+              MarkdownBlocks(blocks, theme.userBubbleMd)
             }
           }
         }
@@ -197,6 +204,7 @@ fun UserBubble(
 }
 
 @Composable
+@NonRestartableComposable
 private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -217,7 +225,7 @@ private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetr
   if (operation.canDiscard) Txt(Words.forget(operation), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
 }
 
-private fun TextChunks.hasUnfinishedTableRow(): Boolean {
+internal fun TextChunks.hasUnfinishedTableRow(): Boolean {
   for (part in chunks.size downTo 0) {
     val text = if (part == chunks.size) tail else chunks[part]
     for (index in text.indices.reversed()) {
@@ -230,6 +238,11 @@ private fun TextChunks.hasUnfinishedTableRow(): Boolean {
 
 @Composable
 fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: TranscriptActions) {
+  AssistantMessage(row, final, actions, revealTracker = null)
+}
+
+@Composable
+internal fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: TranscriptActions, revealTracker: StreamingRevealTracker?) {
   val theme = Fast.theme
   val finished = final && !row.streaming
   Column(
@@ -238,9 +251,45 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
       .padding(bottom = if (finished) theme.space.assistantGapFinal else 8.dp)
   ) {
     val blocks = row.blocks
+    val plainKey = if (revealTracker != null) StreamingRevealTracker.blockKey(row.key, -1) else ""
     if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, unfinishedLine = row.streaming && row.text.hasUnfinishedTableRow())
-    else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground)
+    else if (revealTracker != null && (row.streaming || revealTracker.isDraining(plainKey))) {
+      StreamingPlainText(row.key, remember(row) { row.text.toString() }, row.streaming, revealTracker)
+    } else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground)
     if (finished) ReplyActions(row, actions)
+  }
+}
+
+@Composable
+@NonRestartableComposable
+internal fun AssistantBlockPiece(
+  block: MdBlock,
+  piece: ReplyPiece,
+  part: MdBlock,
+  first: Boolean,
+  last: Boolean,
+  cut: CutBlock?,
+  unfinishedLine: Boolean,
+  rowKey: String = "",
+  streaming: Boolean = false,
+  revealTracker: StreamingRevealTracker? = null,
+) {
+  val theme = Fast.theme
+  val split = piece.takeUnless { it.kind == PieceKind.Block }
+  Column(
+    Modifier
+      .fillMaxWidth()
+      .padding(
+        top = if (first) 0.dp else if (piece.part == 0) theme.space.blockGap else if (piece.kind == PieceKind.List) theme.space.unit else 0.dp,
+        bottom = if (!last) 0.dp else 8.dp,
+      )
+  ) {
+    val blockKey = if (revealTracker != null) StreamingRevealTracker.blockKey(rowKey, piece.block) else ""
+    if (revealTracker != null && (streaming || revealTracker.isDraining(blockKey))) {
+      StreamingBlockView(rowKey, block, piece, part, cut, unfinishedLine, last, streaming, revealTracker)
+    } else {
+      MarkdownPiece(block, theme.assistantMd, cut, unfinishedLine, split, part)
+    }
   }
 }
 
@@ -284,6 +333,7 @@ private fun ReplyActions(row: AssistantMessageRow, actions: TranscriptActions) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun SmallIcon(glyph: Glyph, label: String, onClick: () -> Unit) {
   val theme = Fast.theme
   IconButton(glyph, label, onClick, Modifier.height(theme.size.codeHeaderHeight), theme.colors.iconMuted, iconSize = if (glyph == Glyphs.Copy) 20.dp else theme.size.iconSmall)
@@ -295,6 +345,15 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
   val colors = theme.colors
   val type = theme.type
   val style = type.footnoteMedium
+  val isWorking = row.kind == FoldKind.Working
+  val collapsible = !isWorking || row.agentCount > 0
+  val label =
+    if (isWorking) {
+      val start = row.startedAtEpochMs
+      if (start != null) "Working for ${Format.elapsed(start, LocalTicker.current.now.value)}" else "Working"
+    } else {
+      Words.runFold(row)
+    }
   Row(
     Modifier
       .fillMaxWidth()
@@ -304,13 +363,13 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
         val line = theme.size.hairline.toPx()
         drawRect(colors.borderSubtle, Offset(0f, size.height - line), Size(size.width, line))
       }
-      .tap { onToggle(row.key) }
+      .then(if (collapsible) Modifier.tap { onToggle(row.key) } else Modifier)
       .padding(horizontal = theme.space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit),
   ) {
-    Txt(Words.runFold(row), style, colors.foregroundMuted, maxLines = 1)
-    Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
+    Txt(label, style, colors.foregroundMuted, maxLines = 1)
+    if (collapsible) Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
     Box(Modifier.weight(1f))
     if (row.agentCount > 0) {
       Txt(
@@ -341,6 +400,7 @@ fun WorkKind.glyph(): Glyph =
   }
 
 @Composable
+@NonRestartableComposable
 private fun WorkLine(
   glyph: Glyph,
   label: String,
@@ -443,19 +503,23 @@ private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, actions: Tran
 }
 
 @Composable
-fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) {
+fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit, actions: TranscriptActions? = null) {
   val theme = Fast.theme
   val type = theme.type
+  val expandable = !row.text.isEmpty || (row.evidence != null && actions != null)
   Column(Modifier.fillMaxWidth().padding(bottom = theme.space.unit)) {
     WorkLine(
       glyph = Glyphs.Sparkle,
       label = remember(row.summary) { Words.say(row.summary) },
       live = row.streaming,
       failed = false,
-      chevron = expanded,
-      onClick = { onToggle(row.key) },
+      chevron = if (expandable) expanded else null,
+      onClick = if (expandable) ({ onToggle(row.key) }) else null,
     )
-    if ((expanded || row.streaming) && !row.text.isEmpty) {
+    val evidence = row.evidence
+    if (expanded && evidence != null && actions != null) {
+      ExpandedReasoningBody(row, evidence, actions)
+    } else if ((expanded || row.streaming) && !row.text.isEmpty) {
       Txt(
         if (expanded) remember(row) { row.text.toString() } else row.preview,
         type.footnote,
@@ -464,6 +528,63 @@ fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) 
         maxLines = if (expanded) Int.MAX_VALUE else 4,
         overflow = TextOverflow.Ellipsis,
       )
+    }
+  }
+}
+
+private class OpenReasoning(val handle: EvidenceHandle?) : RememberObserver {
+  init {
+    handle?.watch(true)
+  }
+
+  override fun onRemembered() = Unit
+
+  override fun onForgotten() {
+    handle?.close()
+  }
+
+  override fun onAbandoned() {
+    handle?.close()
+  }
+}
+
+@Composable
+private fun ExpandedReasoningBody(row: ReasoningRow, ref: dev.deepu.fast.core.present.EvidenceRef, actions: TranscriptActions) {
+  val theme = Fast.theme
+  val opened = remember(actions, row.itemId) {
+    OpenReasoning(actions.evidence(WorkEntry(row.itemId, WorkKind.Reasoning, row.summary, null, false, false, null, ref)))
+  }
+  val handle = opened.handle
+  val fallback = remember(row) { row.text.toString() }
+  if (handle == null) {
+    if (fallback.isNotEmpty()) {
+      Txt(
+        fallback,
+        theme.type.footnote,
+        theme.colors.foregroundMuted,
+        Modifier.padding(start = theme.space.unit * 7, top = theme.space.unit / 2, bottom = theme.space.unit),
+      )
+    }
+    return
+  }
+  LaunchedEffect(handle, ref) { handle.follow(ref) }
+  val model by handle.model.collectAsState()
+  val fullText = model.body?.sections?.firstOrNull()?.lines?.text?.takeIf { it.isNotEmpty() }
+  val shown = fullText ?: fallback
+  Column(
+    Modifier.padding(start = theme.space.unit * 7, top = theme.space.unit / 2, bottom = theme.space.unit),
+    verticalArrangement = Arrangement.spacedBy(theme.space.unit),
+  ) {
+    if (shown.isNotEmpty()) {
+      Txt(shown, theme.type.footnote, theme.colors.foregroundMuted)
+    }
+    if (fullText == null) {
+      EvidenceWords.status(ref, model)?.let { status ->
+        Txt(status, theme.type.caption, if (model.state == EvidenceState.Failed) theme.colors.dangerForeground else theme.colors.foregroundMuted)
+      }
+      EvidenceWords.again(model)?.let { label ->
+        Txt(label, theme.type.labelMedium, theme.colors.primaryText, Modifier.tap(onClick = handle::retry).padding(vertical = theme.space.unit), maxLines = 1)
+      }
     }
   }
 }
@@ -491,14 +612,18 @@ fun Subagent(row: SubagentRow, open: Modifier?) {
     Icon(Glyphs.Robot, colors.iconMuted, theme.size.iconSmall)
     Txt(remember(row.title) { Words.say(row.title) }, type.footnoteMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
     val start = row.startedAtEpochMs
-    if (start != null) {
-      val end = row.endedAtEpochMs ?: LocalTicker.current.now.value
-      Txt(Format.elapsed(start, end), type.label, colors.foregroundMuted, maxLines = 1)
-    }
+    if (start != null) SubagentElapsed(start, row.endedAtEpochMs)
     Txt(label, type.label, colors.foregroundMuted, maxLines = 1)
     Dot(dot, theme.space.unit * 2)
     if (open != null) Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
   }
+}
+
+@Composable
+@NonRestartableComposable
+private fun SubagentElapsed(start: Long, endedAt: Long?) {
+  val end = endedAt ?: LocalTicker.current.now.value
+  Txt(Format.elapsed(start, end), Fast.type.label, Fast.colors.foregroundMuted, maxLines = 1)
 }
 
 private fun PlanRow.fileText(): String = text.toString().trimEnd() + "\n"
@@ -534,6 +659,7 @@ fun PlanCard(row: PlanRow, actions: TranscriptActions) {
 }
 
 @Composable
+@NonRestartableComposable
 fun ErrorLine(row: ErrorRow) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -578,7 +704,7 @@ fun Notice(row: NoticeRow) {
   val environment = LocalImageHost.current ?: return
   val app = LocalContext.current.applicationContext as? FastApp ?: return
   val ref = ThreadRef(environment, thread)
-  val active = app.activeThread.collectAsState().value
+  val active = app.activeThread.collectAsStateWithLifecycle().value
   if (active != null && active != ref) return
   key(ref, row.itemId) {
     if (signIn != null && !signIn.providerThreadId.isNullOrBlank()) {
@@ -618,6 +744,7 @@ fun ContextDivider(row: DividerRow) {
 }
 
 @Composable
+@NonRestartableComposable
 private fun Rule(color: Color, modifier: Modifier) {
   Box(modifier.height(Fast.size.hairline).background(color))
 }

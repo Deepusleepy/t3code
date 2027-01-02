@@ -26,6 +26,7 @@ import dev.deepu.fast.core.prompt.PromptSuggestionStore
 import kotlin.math.abs
 
 @Composable
+@NonRestartableComposable
 fun PromptSuggestionInline(
   store: PromptSuggestionStore,
   offer: PromptSuggestion,

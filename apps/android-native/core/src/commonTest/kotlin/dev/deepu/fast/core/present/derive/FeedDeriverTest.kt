@@ -89,7 +89,7 @@ class FeedDeriverTest {
   }
 
   @Test
-  fun liveTurnShowsWorkingFoldLiveWorkAndThinkingRow() {
+  fun liveTurnShowsWorkingFoldLiveWorkAndSuppressesDuplicateThinkingUntilWorkSettles() {
     val rows = derive("live-turn.json")
     val fold = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
     assertEquals(FoldKind.Working, fold.kind)
@@ -99,11 +99,56 @@ class FeedDeriverTest {
     assertTrue(group.live)
     assertEquals(FeedLabel.Command("vp", CallState.Running), group.summary)
     assertTrue(group.entries.last().live)
-    val thinking = assertIs<ReasoningRow>(rows.last())
-    assertEquals(FeedDeriver.LIVE_ACTIVITY_ROW_KEY, thinking.key)
-    assertEquals(FeedLabel.Thought(live = true, count = 1), thinking.summary)
+    assertTrue(rows.none { it.key == FeedDeriver.LIVE_ACTIVITY_ROW_KEY }, "active work group suppresses duplicate Thinking row")
     assertTrue(rows.indexOf(fold) < rows.indexOf(group))
     assertTrue(rows.none { it.foldKey != null }, "nothing of a live run hides yet\n${rows.describe()}")
+
+    val root = fixture("live-turn.json")
+    val completedItems = JsonArray(root.getValue("items").jsonArray.map { elem ->
+      val obj = elem.jsonObject
+      if ((obj["id"] as? JsonPrimitive)?.content in setOf("i2", "i3")) JsonObject(obj + ("status" to JsonPrimitive("completed"))) else obj
+    })
+    val thinkingRows = FeedDeriver().derive(TypedFeed.state(JsonObject(root + ("items" to completedItems))))
+    val thinking = assertIs<ReasoningRow>(thinkingRows.last())
+    assertEquals(FeedDeriver.LIVE_ACTIVITY_ROW_KEY, thinking.key)
+    assertEquals(FeedLabel.Thought(live = true, count = 1), thinking.summary)
+  }
+
+  @Test
+  fun liveReasoningHeadingInsideWorkGroupIsPreservedAndStandaloneStreamingReasoningSuppressesDuplicateThinking() {
+    val mixed =
+      FeedDeriver()
+        .derive(
+          TypedFeed.inline(
+            """
+            {"runs": [{"id": "r1", "ordinal": 1, "status": "running", "startedAt": 0}],
+             "items": [
+              {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Fix streaming"},
+              {"id": "i2", "runId": "r1", "type": "command_execution", "input": "git status", "status": "completed", "exitCode": 0, "at": 1},
+              {"id": "i3", "runId": "r1", "type": "reasoning", "status": "running", "text": "**Auditing scroll pipeline**\n\nInspecting layoutInfo.", "at": 2}
+             ]}
+            """,
+          ),
+        )
+    val group = mixed.filterIsInstance<WorkGroupRow>().single()
+    assertTrue(group.live)
+    assertEquals(FeedLabel.Said("Auditing scroll pipeline"), group.summary)
+    assertTrue(mixed.none { it.key == FeedDeriver.LIVE_ACTIVITY_ROW_KEY })
+
+    val reasoningOnly =
+      FeedDeriver()
+        .derive(
+          TypedFeed.inline(
+            """
+            {"runs": [{"id": "r1", "ordinal": 1, "status": "running", "startedAt": 0}],
+             "items": [
+              {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Go"},
+              {"id": "i2", "runId": "r1", "type": "reasoning", "status": "running", "text": "**Thinking through changes**\n\nDetails."}
+             ]}
+            """,
+          ),
+        )
+    assertTrue(reasoningOnly.none { it.key == FeedDeriver.LIVE_ACTIVITY_ROW_KEY })
   }
 
   @Test

@@ -63,10 +63,11 @@ internal fun ThreadHeaderBar(
         }
       }
       circle("Back", Glyphs.ChevronLeft, Alignment.CenterStart, onBack)
-      Column(Modifier.padding(horizontal = G.titleReserve / 2).heightIn(min = 48.dp).clip(CircleShape)
+      Column(Modifier.padding(horizontal = G.titleReserve / 2).heightIn(min = 48.dp)
+        .anchor { anchors?.title = it }
+        .glassSurface(GlassStyle.Control, 50.dp).clip(CircleShape)
         .semantics { contentDescription = if (expanded) "Close details" else "Open thread details for $title" }
         .then(pull).fastClickable(FastPressFeedback.Row, onClick = onDetails)
-        .padding(vertical = 1.dp).heightIn(min = G.threadTitleHeight).anchor { anchors?.title = it }.glassSurface(GlassStyle.Control, 50.dp)
         .padding(horizontal = G.threadTitlePadding, vertical = 3.dp),
         Arrangement.spacedBy(1.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -81,6 +82,7 @@ internal fun ThreadHeaderBar(
 }
 
 @Composable
+@NonRestartableComposable
 private fun HeaderStatus(subtitle: String, startedAt: Long?, color: androidx.compose.ui.graphics.Color) {
   val text = if (startedAt == null) subtitle else "$subtitle · " + Format.elapsed(startedAt, LocalTicker.current.now.value)
   Txt(text, FastDesign.threadStatus, color, maxLines = 1)

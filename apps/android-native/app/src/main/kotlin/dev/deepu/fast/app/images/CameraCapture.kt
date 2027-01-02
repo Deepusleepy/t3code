@@ -1,6 +1,9 @@
 package dev.deepu.fast.app.images
 
 import android.Manifest
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
@@ -19,7 +22,6 @@ import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.files.sharedDirectory
 import dev.deepu.fast.app.files.sharedUri
 import dev.deepu.fast.app.files.tell
-import dev.deepu.fast.app.imageDir
 import dev.deepu.fast.core.attach.AttachmentLimits
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
@@ -56,10 +58,14 @@ fun rememberCameraCapture(
   limits: AttachmentLimits?,
   onResult: () -> Unit = {},
   onConsumed: () -> Unit = {},
+  destination: List<String> = emptyList(),
   onPicked: (List<ImageSource>) -> Deferred<Intake>,
 ): (() -> Unit)? {
   val app = LocalContext.current.applicationContext as Application
   val scope = rememberCoroutineScope()
+  val activity = LocalActivity.current
+  var needsSettings by rememberSaveable { mutableStateOf(false) }
+  var launchedFor by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
   var pending by rememberSaveable { mutableStateOf<String?>(null) }
   var captured by rememberSaveable { mutableStateOf(false) }
   val capture = rememberLauncherForActivityResult(remember { ActivityResultContracts.TakePicture() }) { taken ->
@@ -72,18 +78,19 @@ fun rememberCameraCapture(
       scope.launch { discardCapture(file) }
     }
   }
-  LaunchedEffect(captured, limits) {
-    if (!captured || limits == null) return@LaunchedEffect
+  LaunchedEffect(captured, limits, destination) {
+    if (!captured || limits == null && launchedFor == destination) return@LaunchedEffect
     val file = pending?.let(::File) ?: return@LaunchedEffect
     captured = false
     pending = null
     onConsumed()
     try {
-      if (room > 0 && limits.images) {
+      if (launchedFor != destination) tell(app, "The destination changed. Take the photo again.")
+      else if (room > 0 && limits?.images == true) {
         val intake = onPicked(listOf(ImageSource {
           withContext(Dispatchers.IO) {
             if (file.length() !in 1..AttachmentLimits.MAX_FILE_BYTES) return@withContext null
-            val result = ImagePrep(app.contentResolver, imageDir(app)).prepare(sharedUri(app, file))
+            val result = app.attachmentPrep().prepare(sharedUri(app, file))
             (result as? ImagePrep.Result.Ready)?.image
           }
         }))
@@ -115,12 +122,22 @@ fun rememberCameraCapture(
     }
   }
   val permission = rememberLauncherForActivityResult(remember { ActivityResultContracts.RequestPermission() }) { allowed ->
-    if (allowed && cameraAllowed(app)) start() else tell(app, "Camera permission is required to take a photo.")
+    needsSettings = !allowed && activity?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == false
+    when {
+      allowed && cameraAllowed(app) && launchedFor == destination -> start()
+      needsSettings -> tell(app, "Tap Camera again to allow camera access in Android settings.")
+      else -> tell(app, "Camera permission is required to take a photo.")
+    }
   }
   if (room <= 0 || limits?.images != true || pending != null) return null
   return {
     try {
-      if (cameraAllowed(app)) start() else permission.launch(Manifest.permission.CAMERA)
+      launchedFor = ArrayList(destination)
+      when {
+        cameraAllowed(app) -> start()
+        needsSettings && activity != null -> activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + app.packageName)))
+        else -> permission.launch(Manifest.permission.CAMERA)
+      }
     } catch (_: RuntimeException) {
       tell(app, "Could not request camera permission.")
     }

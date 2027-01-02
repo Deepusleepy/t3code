@@ -13,6 +13,10 @@ internal class RefreshWindow<K>(private val clock: TimeSource = TimeSource.Monot
     deadlines[key] = clock.markNow() + 30.seconds
   }
 
+  fun loadedAt(key: K, at: TimeMark) {
+    deadlines[key] = at + 30.seconds
+  }
+
   fun invalidate(key: K) {
     deadlines.remove(key)
   }

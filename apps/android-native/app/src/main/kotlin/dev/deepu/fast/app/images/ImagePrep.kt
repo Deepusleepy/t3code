@@ -32,6 +32,7 @@ class ImagePrep(
   private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
   private val longEdge: Int = LONG_EDGE,
   private val resize: () -> Boolean = { true },
+  private val conserveData: () -> Boolean = { false },
 ) {
   sealed interface Result {
     class Ready(val image: PreparedImage) : Result
@@ -74,19 +75,28 @@ class ImagePrep(
     }
 
   private fun still(uri: Uri, out: File, thumb: File): PreparedImage? {
-    val edge = if (resize()) longEdge else Int.MAX_VALUE
+    val lowData = conserveData()
+    val shouldResize = resize()
+    val edge = if (lowData) minOf(longEdge, LOW_DATA_LONG_EDGE) else if (shouldResize) longEdge else Int.MAX_VALUE
+    val quality = if (lowData) LOW_DATA_QUALITY else QUALITY
     val bitmap = decode(ImageDecoder.createSource(resolver, uri), edge) { size ->
       if (edge == Int.MAX_VALUE && size.width.toLong() * size.height > Runtime.getRuntime().maxMemory() / 8) {
         throw IOException("Image exceeds available memory")
       }
     }
     try {
-      val alpha = bitmap.hasAlpha()
-      var format = if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-      write(bitmap, format, out)
-      if (out.length() > ImageRules.MAX_BYTES && alpha) {
+      val alpha = hasVisibleAlpha(bitmap)
+      var format =
+        when {
+          lowData -> Bitmap.CompressFormat.WEBP_LOSSY
+          alpha -> Bitmap.CompressFormat.PNG
+          shouldResize -> Bitmap.CompressFormat.WEBP_LOSSY
+          else -> Bitmap.CompressFormat.JPEG
+        }
+      write(bitmap, format, out, quality)
+      if (out.length() > ImageRules.MAX_BYTES && format != Bitmap.CompressFormat.WEBP_LOSSY) {
         format = Bitmap.CompressFormat.WEBP_LOSSY
-        write(bitmap, format, out)
+        write(bitmap, format, out, quality)
       }
       if (out.length() !in 1..ImageRules.MAX_BYTES) return null
       writeThumb(bitmap, thumb)
@@ -128,16 +138,37 @@ class ImagePrep(
     val scale = THUMB_EDGE.toFloat() / max(bitmap.width, bitmap.height)
     val small = if (scale >= 1f) bitmap else Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt().coerceAtLeast(1), (bitmap.height * scale).roundToInt().coerceAtLeast(1), true)
     try {
-      write(small, if (small.hasAlpha()) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.JPEG, thumb, THUMB_QUALITY)
+      write(small, if (hasVisibleAlpha(small)) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.JPEG, thumb, THUMB_QUALITY)
     } finally {
       if (small !== bitmap) small.recycle()
     }
   }
 
+  private fun hasVisibleAlpha(bitmap: Bitmap): Boolean {
+    if (!bitmap.hasAlpha()) return false
+    val width = bitmap.width
+    val height = bitmap.height
+    if (width <= 0 || height <= 0) return false
+    val row = IntArray(width)
+    for (y in 0 until height) {
+      bitmap.getPixels(row, 0, width, 0, y, width, 1)
+      for (x in 0 until width) {
+        if ((row[x] ushr 24) != 0xFF) return true
+      }
+    }
+    return false
+  }
+
   private fun write(bitmap: Bitmap, format: Bitmap.CompressFormat, file: File, quality: Int = QUALITY) {
     val partial = File(file.path + ".part")
-    partial.outputStream().use { if (!bitmap.compress(format, quality, it)) throw IOException("could not encode") }
-    if (!partial.renameTo(file)) throw IOException("could not keep the image")
+    var moved = false
+    try {
+      partial.outputStream().use { if (!bitmap.compress(format, quality, it)) throw IOException("could not encode") }
+      if (!partial.renameTo(file)) throw IOException("could not keep the image")
+      moved = true
+    } finally {
+      if (!moved) partial.delete()
+    }
   }
 
   private fun isGif(file: File): Boolean {
@@ -148,8 +179,10 @@ class ImagePrep(
 
   companion object {
     const val LONG_EDGE = 2000
+    const val LOW_DATA_LONG_EDGE = 1280
     const val THUMB_EDGE = 320
     private const val QUALITY = 88
+    private const val LOW_DATA_QUALITY = 78
     private const val THUMB_QUALITY = 80
     private const val BUFFER = 64 * 1024
     private const val NAME = "image"

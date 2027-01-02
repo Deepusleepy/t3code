@@ -193,6 +193,21 @@ class SyncBenchmarkTest {
       Profile("WAN relay (70ms RTT, 20/8 Mbps), calibrated host latency", NetworkProfile.WanRelay, hostLatency = true, streams = false),
     )
 
+  private val slowProfile =
+    Profile("Slow cellular (600ms RTT, 128/128 Kbps), calibrated host latency", NetworkProfile.Slow, hostLatency = true, streams = false)
+
+  @Test
+  fun measureSlowCellular() {
+    val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
+    val out = File("build/bench").apply { mkdirs() }
+    for (round in 1..rounds) {
+      val report = table(slowProfile, runSuite(slowProfile))
+      verifyEveryFormDelivered()
+      File(out, "sync-slow-$round.txt").writeText(report)
+      println(report)
+    }
+  }
+
   @Test
   fun measureSyncEndToEnd() {
     val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
@@ -252,7 +267,7 @@ class SyncBenchmarkTest {
   }
 
   private fun clientFactory(proxy: TcpShapingProxy, sqlite: CountingSQLiteDriver): (File, Long) -> BenchClient {
-    val pairUrl = "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE"
+    val pairUrl = "http://bench.test:${proxy.port}/pair#token=BENCHCODE"
     val vault = MemoryVault()
     return { dir, offsetMs -> BenchClient(sqlite, dir, vault, pairUrl, offsetMs) }
   }
@@ -330,9 +345,11 @@ class SyncBenchmarkTest {
           note = note,
         )
       println("sync-bench ${profile.title} ${scenario.name} live=%.1fms".format(liveMs))
-      verify(scenario, host, metrics)
+      verify(profile, scenario, host, metrics)
       return metrics
     }
+
+    val settleMs = maxOf(100L, profile.network.oneWayDelayMs * 2 + 100L)
 
     suspend fun coldStart(scenario: Scenario, offsetMs: Long = 0, sentinel: String? = null, files: File = dir): BenchClient {
       proxy.awaitNoSockets()
@@ -344,7 +361,7 @@ class SyncBenchmarkTest {
       span.painted()
       if (sentinel != null) client.awaitList(sentinel) else client.awaitLive()
       span.live()
-      delay(100)
+      delay(settleMs)
       results += capture(scenario, span, note = WARM_CLASS_NOTE)
       return client
     }
@@ -388,7 +405,7 @@ class SyncBenchmarkTest {
           client.awaitThreadLive(ref)
           if (sentinel != null) client.awaitRow(ref, sentinel)
           span.live()
-          delay(100)
+          delay(settleMs)
           val note = if (touchMs != null) CORE_TAP_NOTE else ""
           results += capture(scenario, span, note)
           client.release(ref)
@@ -402,14 +419,14 @@ class SyncBenchmarkTest {
           factory(coldDir, 0).use { cold ->
             cold.start()
             cold.awaitLive()
-            delay(100)
+            delay(settleMs)
             reset()
             val span = span()
             cold.open(ref("t-heavy-turn"))
             span.painted()
             cold.awaitThreadLive(ref("t-heavy-turn"))
             span.live()
-            delay(100)
+            delay(settleMs)
             results += capture(Scenario("S4b_open_heavy_instant", visits = 0, opens = "t-heavy-turn"), span)
             cold.release(ref("t-heavy-turn"))
           }
@@ -429,12 +446,12 @@ class SyncBenchmarkTest {
           val long = ref("t-long-3000")
           client.open(long)
           client.awaitThreadLive(long)
-          delay(100)
+          delay(settleMs)
           reset()
           val span = span()
           client.loadOlder(long)
           span.live()
-          delay(100)
+          delay(settleMs)
           results += capture(Scenario("S8_load_older_history", visits = 0, opens = "t-long-3000"), span)
           client.release(long)
         }
@@ -453,7 +470,7 @@ class SyncBenchmarkTest {
           client.awaitThreadLive(short)
           client.awaitRow(short, "Completed analysis for BG_RESUME_OK")
           span.live()
-          delay(100)
+          delay(settleMs)
           results += capture(Scenario("S9_bg_6s_fg_resume", visits = 1), span, note = "BG_RESUME_OK")
           client.release(short)
         }
@@ -508,7 +525,7 @@ class SyncBenchmarkTest {
         fresh.awaitThreadLive(approval)
         fresh.awaitRow(approval, "for TOP_UNREAD_OK")
         span.live()
-        delay(100)
+        delay(settleMs)
         results += capture(Scenario("S10_tap_top_after_600ms", visits = 1, opens = "t-approval"), span, note = "TOP_UNREAD_OK")
         fresh.release(approval)
       }
@@ -600,14 +617,15 @@ class SyncBenchmarkTest {
     return server.stats()
   }
 
-  private fun verify(scenario: Scenario, host: ServerStats, metrics: Metrics) {
+  private fun verify(profile: Profile, scenario: Scenario, host: ServerStats, metrics: Metrics) {
     if (scenario.opens != null) {
       val others = host.subscribes.filter { it.stream == "thread" && it.thread != scenario.opens }.map { it.thread }
       assertTrue(others.isEmpty(), "${scenario.name}: thread streams other than ${scenario.opens} were counted: $others")
     }
     for (record in host.subscribes) {
       val expected = askedFlags(record.stream)
-      assertEquals(expected, record.flags, "${scenario.name}: asked ${record.flags} on ${record.stream}")
+      val actual = if (record.stream == "thread") record.flags - "background" else record.flags
+      assertEquals(expected, actual, "${scenario.name}: asked ${record.flags} on ${record.stream}")
       val partial = OptIn.entries.filter { it.support == OptInSupport.Partial && it.stream.name.lowercase() == record.stream }.map { it.wireKey }
       assertTrue(record.flags.none { it in partial }, "${scenario.name}: a partial form was asked: ${record.flags}")
       if (scenario.name in NO_OP_SCENARIOS) assertTrue(record.markerOnly, "${scenario.name}: a no-op ${record.stream} resume got more than its completion marker: ${record.payload}")
@@ -629,7 +647,9 @@ class SyncBenchmarkTest {
     assertEquals(host.wsUpgrades, host.configRpcs, "${scenario.name}: one config per socket")
     assertEquals(host.expectedAcks, host.ackFrames, "${scenario.name}: acks for ${host.chunkFrames} chunks at windows ${host.ackWindows}: ${host.ackGaps}")
     if (scenario.visits != null) assertEquals(scenario.visits.toLong(), metrics.visits, "${scenario.name}: visits")
-    SQL_WRITES[scenario.name]?.let { assertTrue(metrics.sqlWrites in it, "${scenario.name}: ${metrics.sqlWrites} SQL writes, budget $it") }
+    if (profile.network != NetworkProfile.Slow) {
+      SQL_WRITES[scenario.name]?.let { assertTrue(metrics.sqlWrites in it, "${scenario.name}: ${metrics.sqlWrites} SQL writes, budget $it") }
+    }
   }
 
   private val deliveredForms = HashSet<String>()
@@ -641,8 +661,11 @@ class SyncBenchmarkTest {
     assertTrue(never.isEmpty(), "the client asked $never on every snapshot of the suite and never got them")
   }
 
-  private fun askedFlags(stream: String): Set<String> =
-    OptIn.entries.filter { it.stream.name.lowercase() == stream && it.support != OptInSupport.Partial }.mapTo(LinkedHashSet()) { it.wireKey }
+  private fun askedFlags(stream: String): Set<String> {
+    val flags = OptIn.entries.filter { it.stream.name.lowercase() == stream && it.support != OptInSupport.Partial }.mapTo(LinkedHashSet()) { it.wireKey }
+    if (stream == "shell" && OptIn.OmitOlderSettled.wireKey in flags) flags += "omitOlderDelegatedTasks"
+    return flags
+  }
 
   private fun flagBytes(record: SubscribeRecord): Long {
     val baseline = if (record.stream == "shell") BASELINE_SHELL_FLAGS else BASELINE_THREAD_FLAGS

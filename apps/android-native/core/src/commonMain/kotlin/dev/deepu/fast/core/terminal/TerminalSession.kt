@@ -9,11 +9,16 @@ import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -133,7 +138,7 @@ data class TerminalFrame(
 )
 
 class TerminalSession internal constructor(
-  scope: CoroutineScope,
+  private val scope: CoroutineScope,
   private val host: TerminalHost,
   private val dispatcher: CoroutineDispatcher,
   val key: TerminalKey,
@@ -141,10 +146,20 @@ class TerminalSession internal constructor(
 ) {
   private class Target(val port: SessionPort, val expectedPid: Int?)
 
+  private class PendingWrite(
+    val bound: Target,
+    val text: String,
+    val paste: Boolean,
+    val done: CompletableDeferred<Unit> = CompletableDeferred(),
+    @Volatile var cancelled: Boolean = false,
+  )
+
   private val grid = TerminalGrid(launch?.size?.cols ?: 80, launch?.size?.rows ?: 24)
   private val parser = AnsiParser(grid)
   private val drawing = Mutex()
   private val writing = Mutex()
+  private val pendingLock = Mutex()
+  private val pendingWrites = ArrayDeque<PendingWrite>()
   private val frames = MutableStateFlow(TerminalFrame(grid.snapshot()))
   val state = frames.asStateFlow()
   val readOnly = launch == null
@@ -157,6 +172,10 @@ class TerminalSession internal constructor(
   private var conditional = false
   private var sharedSize = false
   private var offset = 0
+  private var lastPublish: TimeMark? = null
+  private var windowOutputChars = 0
+  private var pendingConnected = false
+  private var pendingFlush: Job? = null
   @Volatile private var requestedSize = launch?.size
   @Volatile private var target: Target? = null
 
@@ -211,16 +230,55 @@ class TerminalSession internal constructor(
         events.add(event)
       }
       drawing.withLock {
-        for (event in events) apply(event)
+        var immediate = false
+        var outputChars = 0
+        val pasteBefore = parser.bracketedPaste
+        for (event in events) {
+          if (event is TerminalEvent.Output) outputChars += event.data.length else immediate = true
+          apply(event)
+        }
         events.clear()
         val connected = ready && !closed
-        val screen = grid.snapshot(offset)
-        offset = screen.offset
         if (connected && !readOnly && target == null) target = Target(port, summary?.pid?.takeIf { conditional })
-        frames.value = TerminalFrame(screen, summary, connected, parser.bracketedPaste, error)
+        val now = TimeSource.Monotonic.markNow()
+        val elapsedMs = lastPublish?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
+        val modeChanged = parser.bracketedPaste != pasteBefore
+        if (immediate || modeChanged || !connected || elapsedMs >= FRAME_PACE_MS) {
+          pendingFlush?.cancel()
+          pendingFlush = null
+          windowOutputChars = if (immediate) 0 else outputChars
+          publishLocked(connected, now)
+        } else {
+          windowOutputChars += outputChars
+          if (windowOutputChars < BURST_OUTPUT_CHARS) {
+            pendingFlush?.cancel()
+            pendingFlush = null
+            publishLocked(connected, now)
+          } else {
+            pendingConnected = connected
+            if (pendingFlush == null) {
+              val waitMs = (FRAME_PACE_MS - elapsedMs).coerceAtLeast(1L)
+              pendingFlush = scope.launch(dispatcher) {
+                delay(waitMs)
+                drawing.withLock {
+                  pendingFlush = null
+                  windowOutputChars = 0
+                  publishLocked(pendingConnected, TimeSource.Monotonic.markNow())
+                }
+              }
+            }
+          }
+        }
       }
       !closed
     }
+  }
+
+  private fun publishLocked(connected: Boolean, now: TimeMark) {
+    val screen = grid.snapshot(offset)
+    offset = screen.offset
+    lastPublish = now
+    frames.value = TerminalFrame(screen, summary, connected, parser.bracketedPaste, error)
   }
 
   private fun apply(event: TerminalEvent) {
@@ -285,8 +343,11 @@ class TerminalSession internal constructor(
 
   suspend fun scrollTo(linesBack: Int) = withContext(dispatcher) {
     drawing.withLock {
+      pendingFlush?.cancel()
+      pendingFlush = null
       val screen = grid.snapshot(linesBack)
       offset = screen.offset
+      lastPublish = TimeSource.Monotonic.markNow()
       frames.update { it.copy(screen = screen) }
     }
   }
@@ -323,38 +384,84 @@ class TerminalSession internal constructor(
   private suspend fun input(text: String, paste: Boolean) {
     if (text.isEmpty()) return
     val bound = current()
-    writing.withLock {
-      check(valid(bound) && state.value.summary?.status == TerminalStatus.Running) { "terminal not running" }
-      val bracketed = paste && state.value.bracketedPaste
-      val data = if (!paste) text else buildString {
-        if (bracketed) append(TerminalCodec.PASTE_START)
-        for ((i, c) in text.withIndex()) when {
-          c == '\n' -> if (i == 0 || text[i - 1] != '\r') append('\r')
-          c == '\r' || c == '\t' || (c >= ' ' && c.code !in 127..159) -> append(c)
-          else -> append(' ')
-        }
-        if (bracketed) append(TerminalCodec.PASTE_END)
-      }
-      var start = 0
-      var split = false
-      try {
-        while (start < data.length) {
-          var end = minOf(data.length - start, TerminalCodec.MAX_WRITE) + start
-          if (end < data.length && data[end - 1].isHighSurrogate()) end--
-          val phase = when {
-            start == 0 && end == data.length -> null
-            start == 0 -> WritePhase.Start
-            end == data.length -> WritePhase.End
-            else -> WritePhase.Continue
+    val entry = PendingWrite(bound, text, paste)
+    pendingLock.withLock { pendingWrites.addLast(entry) }
+    try {
+      writing.withLock {
+        while (!entry.done.isCompleted) {
+          val batch = ArrayList<PendingWrite>(4)
+          pendingLock.withLock {
+            while (pendingWrites.isNotEmpty() && pendingWrites.first().cancelled) pendingWrites.removeFirst()
+            if (pendingWrites.isEmpty()) return@withLock
+            val first = pendingWrites.removeFirst()
+            batch.add(first)
+            if (!first.paste && first.text.length < TerminalCodec.MAX_WRITE) {
+              var total = first.text.length
+              while (pendingWrites.isNotEmpty()) {
+                val next = pendingWrites.first()
+                if (next.cancelled) {
+                  pendingWrites.removeFirst()
+                  continue
+                }
+                if (next.paste || next.bound !== first.bound || total + next.text.length > TerminalCodec.MAX_WRITE) break
+                pendingWrites.removeFirst()
+                batch.add(next)
+                total += next.text.length
+              }
+            }
           }
-          split = phase != null
-          bound.send("terminal.write", TerminalCodec.write(key, data.substring(start, end), phase, bracketed, bound.expectedPid))
-          start = end
+          if (batch.isEmpty()) return@withLock
+          val first = batch[0]
+          val combined = if (batch.size == 1) first.text else buildString {
+            for (i in 0 until batch.size) append(batch[i].text)
+          }
+          try {
+            sendInput(first.bound, combined, first.paste)
+            for (i in 0 until batch.size) batch[i].done.complete(Unit)
+          } catch (failure: Throwable) {
+            for (i in 0 until batch.size) batch[i].done.completeExceptionally(failure)
+            if (failure is CancellationException) throw failure
+          }
         }
-        split = false
-      } finally {
-        if (split) bound.abort(bracketed)
       }
+    } catch (cancelled: CancellationException) {
+      if (!entry.done.isCompleted) entry.cancelled = true
+      throw cancelled
+    }
+    entry.done.await()
+  }
+
+  private suspend fun sendInput(bound: Target, text: String, paste: Boolean) {
+    check(valid(bound) && state.value.summary?.status == TerminalStatus.Running) { "terminal not running" }
+    val bracketed = paste && state.value.bracketedPaste
+    val data = if (!paste) text else buildString {
+      if (bracketed) append(TerminalCodec.PASTE_START)
+      for ((i, c) in text.withIndex()) when {
+        c == '\n' -> if (i == 0 || text[i - 1] != '\r') append('\r')
+        c == '\r' || c == '\t' || (c >= ' ' && c.code !in 127..159) -> append(c)
+        else -> append(' ')
+      }
+      if (bracketed) append(TerminalCodec.PASTE_END)
+    }
+    var start = 0
+    var split = false
+    try {
+      while (start < data.length) {
+        var end = minOf(data.length - start, TerminalCodec.MAX_WRITE) + start
+        if (end < data.length && data[end - 1].isHighSurrogate()) end--
+        val phase = when {
+          start == 0 && end == data.length -> null
+          start == 0 -> WritePhase.Start
+          end == data.length -> WritePhase.End
+          else -> WritePhase.Continue
+        }
+        split = phase != null
+        bound.send("terminal.write", TerminalCodec.write(key, data.substring(start, end), phase, bracketed, bound.expectedPid))
+        start = end
+      }
+      split = false
+    } finally {
+      if (split) bound.abort(bracketed)
     }
   }
 
@@ -382,5 +489,14 @@ class TerminalSession internal constructor(
     frames.update { it.copy(summary = it.summary?.copy(status = TerminalStatus.Closed, pid = null), connected = false) }
   }
 
-  fun detach() = job.cancel()
+  fun detach() {
+    pendingFlush?.cancel()
+    pendingFlush = null
+    job.cancel()
+  }
+
+  private companion object {
+    const val FRAME_PACE_MS = 16L
+    const val BURST_OUTPUT_CHARS = 256
+  }
 }

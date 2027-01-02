@@ -135,7 +135,8 @@ internal fun SettingsIndex(
   val field = rememberTextFieldState()
   var searching by rememberSaveable { mutableStateOf(initiallySearching) }
   val progress = searchProgress(searching) { field.clearText() }
-  val active = searching || progress.value > 0f
+  val searchVisible by remember(progress) { derivedStateOf { progress.value > 0f } }
+  val active = searching || searchVisible
   val inboxEnabled = LocalFastLabs.current.inboxEnabled
   val baseGroups = remember(layout, inboxEnabled) { SettingsGroups(layout, inboxEnabled) }
   val groups by remember(baseGroups) {
@@ -180,10 +181,10 @@ internal fun SettingsIndex(
       if (searching) snapshotFlow { field.text }.drop(1).collect { results.scrollToItem(0) }
     }
     LazyColumn(
-      Modifier.fillMaxSize().padding(bottom = LocalDockPadding.current).consumeWindowInsets(PaddingValues(bottom = LocalDockPadding.current)).imePadding().navigationBarsPadding(),
+      Modifier.fillMaxSize().padding(bottom = LocalDockPadding.current)
+        .consumeWindowInsets(PaddingValues(bottom = LocalDockPadding.current)).imePadding().navigationBarsPadding(),
       state = if (active) results else list,
-      contentPadding = PaddingValues(Fast.space.gutter, top + 8.dp, Fast.space.gutter,
-        24.dp),
+      contentPadding = PaddingValues(Fast.space.gutter, top + 8.dp, Fast.space.gutter, 24.dp),
       verticalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp),
     ) {
       if (groups.isEmpty()) item(key = "empty", contentType = "empty") { Txt("No matching settings", Fast.type.body, Fast.colors.foregroundMuted) }
@@ -210,7 +211,7 @@ internal fun SettingsIndex(
           }
         }
       }
-      if (!active) item(key = "version") {
+      if (!active) item(key = "version", contentType = "version") {
         TerceBrand(appVersion(), Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
       }
     }

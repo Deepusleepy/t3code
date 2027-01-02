@@ -41,19 +41,19 @@ fun McpServersScreen(store: AdminStore, modifier: Modifier = Modifier, onBack: (
         }
         for (server in row.servers) {
           SettingDivider()
-          Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+          Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Txt(server.name, Fast.type.bodyMedium, Fast.colors.foreground, Modifier.weight(1f))
               FastSwitch(server.enabled, { store.save(row, server.copy(enabled = it), server) },
                 Modifier.semantics { contentDescription = server.name + " enabled" }, enabled = row.writable)
             }
-            Txt(server.summary.displayPath(), Fast.type.footnoteMono, Fast.colors.foreground)
+            Txt(server.summary.displayPath(), Fast.type.footnoteMono, Fast.colors.foregroundMuted, maxLines = 3)
             if (server.variables.isNotEmpty()) {
               val keys = server.variables.joinToString { it.name }
               Txt(if (server.type == Transport.Command) "Environment · $keys" else "Headers · $keys",
                 Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.padding(top = 6.dp))
             }
-            if (row.host.canManage) Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (row.host.canManage) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
               FastButton("Edit", ButtonTone.Secondary, { editor = Editor(row, server) }, enabled = row.writable)
               FastButton("Remove", ButtonTone.Danger, { editor = Editor(row, server, true) }, enabled = row.writable)
             }
@@ -147,6 +147,7 @@ private fun ServerEditor(row: AdminRow, original: McpServer?, dismiss: () -> Uni
 }
 
 @Composable
+@NonRestartableComposable
 internal fun AdminInput(label: String, value: String, secret: Boolean = false, change: (String) -> Unit) {
   val colors = Fast.colors
   val shape = Fast.radius.fieldShape

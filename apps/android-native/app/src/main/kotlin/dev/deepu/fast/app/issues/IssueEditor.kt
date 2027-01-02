@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.issues
 
 import dev.deepu.fast.app.settings.DetailSheet
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,7 +47,7 @@ internal fun IssueEditor(editor: Editor, view: IssueView, detail: IssueDetail, s
           val title = titleEdited ?: titleSpacing ?: detail.entry.title
           val body = if (publicReply) publicBody else descriptionEdited ?: if (edit) detail.body else ""
           Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val field = Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)
+            val field = Modifier.fillMaxWidth()
             if (edit) {
               IssueField(title, "Title", field) { value ->
                 if (!saving && value.length <= ISSUE_TITLE_LIMIT) {
@@ -124,7 +123,7 @@ private fun ColumnScope.Picker(people: Boolean, detail: IssueDetail, view: Issue
     }
   }
   IssueField(query, if (people) "Find people" else "Find labels",
-    Modifier.fillMaxWidth().background(Fast.colors.groupedCard, Fast.radius.fieldShape)) { query = it.take(320) }
+    Modifier.fillMaxWidth()) { query = it.take(320) }
   if (loading) SteppedShimmer("Loading choices…", Fast.type.footnote)
   view.problems[IssueSection.Candidates]?.let {
     Notice(it.words())

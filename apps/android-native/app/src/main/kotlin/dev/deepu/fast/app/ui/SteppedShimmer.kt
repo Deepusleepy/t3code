@@ -5,47 +5,65 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.ui.graphics.LinearGradientShader
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.text.style.TextOverflow
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
+import androidx.compose.ui.graphics.LinearGradientShader
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.deepu.fast.app.theme.Fast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
 
-private const val STEPS = 12
-private const val STEP_MS = 112L
-private const val PAUSE_MS = 1450L
+private const val STEPS = 24
+private const val STEP_MS = 45L
+private const val PAUSE_MS = 450L
 
 private object AnimatorScale {
-  private var shared: kotlinx.coroutines.flow.StateFlow<Boolean>? = null
+  private var owner: java.lang.ref.WeakReference<android.content.ContentResolver>? = null
+  private var shared: StateFlow<Boolean>? = null
 
-  fun observe(view: View) = shared ?: motionEnabled(view.context.applicationContext.contentResolver)
-    .stateIn(CoroutineScope(Dispatchers.Main.immediate), SharingStarted.WhileSubscribed(), false)
-    .also { shared = it }
+  fun current(view: View): Boolean =
+    Settings.Global.getFloat(view.context.applicationContext.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+
+  fun observe(view: View): StateFlow<Boolean> {
+    val resolver = view.context.applicationContext.contentResolver
+    val existing = shared
+    if (existing != null && owner?.get() === resolver) return existing
+    return motionEnabled(resolver)
+      .stateIn(CoroutineScope(Dispatchers.Main.immediate), SharingStarted.WhileSubscribed(), current(view))
+      .also {
+        owner = java.lang.ref.WeakReference(resolver)
+        shared = it
+      }
+  }
 }
+
+internal fun observeMotionEnabled(view: View): StateFlow<Boolean> = AnimatorScale.observe(view)
+
+internal fun isMotionEnabledNow(view: View): Boolean = AnimatorScale.current(view)
 
 private fun motionEnabled(resolver: android.content.ContentResolver) = callbackFlow {
   val setting = Settings.Global.ANIMATOR_DURATION_SCALE
@@ -94,18 +112,22 @@ fun SteppedShimmer(text: String, style: TextStyle, modifier: Modifier = Modifier
     }
   }
   val index = step.intValue
-  val ink = remember(index, colors, style) {
+  val stops = remember(colors.foregroundMuted, colors.foreground) {
+    listOf(colors.foregroundMuted, colors.foreground, colors.foreground, colors.foregroundMuted)
+  }
+  val ink = remember(index, stops, style) {
     if (index == 0) style.copy(color = colors.foregroundMuted)
-    else style.copy(brush = object : ShaderBrush() {
-      override fun createShader(size: Size): androidx.compose.ui.graphics.Shader {
-        val width = size.width * 0.65f
-        val x = (size.width + width) * index / (STEPS + 1) - width
-        return LinearGradientShader(
-          Offset(x, 0f), Offset(x + width, 0f),
-          listOf(colors.foregroundMuted, colors.foreground, colors.foreground, colors.foregroundMuted),
-        )
-      }
-    })
+    else {
+      val t = index.toFloat() / (STEPS + 1)
+      val eased = t * t * (3f - 2f * t)
+      style.copy(brush = object : ShaderBrush() {
+        override fun createShader(size: Size): Shader {
+          val width = (size.width * 0.65f).coerceAtLeast(1f)
+          val x = (size.width + width) * eased - width
+          return LinearGradientShader(Offset(x, 0f), Offset(x + width, 0f), stops)
+        }
+      })
+    }
   }
   BasicText(text, modifier, style = ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }

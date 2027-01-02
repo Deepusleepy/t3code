@@ -642,4 +642,40 @@ class CacheStoreTest {
     assertEquals(5_000L, s.cache.resumeBase(s.owner, ThreadId("k1"))?.seq)
     s.storage.close()
   }
+
+  @Test
+  fun largeSnapshotsCompressOnDiskAndUnchangedRowsSkipWritesAcrossColdReopen() = runTest {
+    val s = opened()
+    val payload = Blob.adopt(("{\"pulls\":[" + (1..200).joinToString(",") { "{\"id\":$it,\"title\":\"PR $it\"}" } + "]}").encodeToByteArray())
+    val shellBasis = bytes(1, 2, 3, 4)
+    val shellState = sized(4_096, 42)
+    s.cache.save(s.owner, SnapshotKind.OpenPulls, payload)
+    s.cache.save(s.owner, SnapshotKind.Usage, payload)
+    s.cache.submit(CacheChange.Shell(s.owner, 1, shellBasis, shellState))
+    s.cache.flush()
+    assertEquals(payload, s.cache.snapshot(s.owner, SnapshotKind.OpenPulls))
+    assertEquals(payload, s.cache.snapshot(s.owner, SnapshotKind.Usage))
+    var storedBytes = 0L
+    withConnection(s.temp.paths.cache) { conn ->
+      conn.prepare("SELECT length(data) FROM host_snapshot WHERE kind = 'OpenPulls'").use { stmt ->
+        assertTrue(stmt.step())
+        storedBytes = stmt.getLong(0)
+      }
+    }
+    assertTrue(storedBytes < payload.size / 2L, "expected compressed snapshot < ${payload.size / 2}, was $storedBytes")
+    s.storage.close()
+
+    val driver2 = CountingDriver()
+    val reopened = s.temp.open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver2)
+    val beforeWrites = driver2.stepped.count { it.first == "cache.db" && (it.second.startsWith("INSERT OR REPLACE INTO host_snapshot") || it.second.startsWith("INSERT INTO shell_cache")) }
+    reopened.cache.save(s.owner, SnapshotKind.OpenPulls, payload)
+    reopened.cache.save(s.owner, SnapshotKind.Usage, payload)
+    reopened.cache.submit(CacheChange.Shell(s.owner, 1, shellBasis, shellState))
+    reopened.cache.flush()
+    val afterWrites = driver2.stepped.count { it.first == "cache.db" && (it.second.startsWith("INSERT OR REPLACE INTO host_snapshot") || it.second.startsWith("INSERT INTO shell_cache")) }
+    assertEquals(beforeWrites, afterWrites)
+    assertEquals(payload, reopened.cache.snapshot(s.owner, SnapshotKind.OpenPulls))
+    assertEquals(shellState, reopened.cache.shell(s.owner)?.state)
+    reopened.close()
+  }
 }

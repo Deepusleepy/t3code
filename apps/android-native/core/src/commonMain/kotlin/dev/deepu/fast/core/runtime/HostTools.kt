@@ -37,7 +37,7 @@ import kotlinx.coroutines.sync.withLock
 
 internal class SavedResources(val identity: SessionIdentity, val value: HostResources) {
   private val saved = TimeSource.Monotonic.markNow()
-  val fresh get() = saved.elapsedNow() < 30.seconds
+  val fresh get() = saved.elapsedNow() < 15.seconds
 }
 
 internal class SavedDetails(val identity: SessionIdentity, val revision: Seq, val value: ThreadDetails)
@@ -444,7 +444,7 @@ class HostTools internal constructor(
   }
 
   suspend fun checkpoints(workspace: Workspace): ToolResult<ThreadCheckpoints> {
-    val query = ProjectionQuery(workspace.thread, listOf(ProjectionField.Checkpoints, ProjectionField.CheckpointScopes))
+    val query = ProjectionQuery(workspace.thread, listOf(ProjectionField.Checkpoints, ProjectionField.CheckpointScopes), omitCheckpointFiles = true)
     return read(PlainRpcs.threadProjection, query, matches = { workspace(workspace.thread) == workspace }) { it.changes(workspace.thread) }
   }
 

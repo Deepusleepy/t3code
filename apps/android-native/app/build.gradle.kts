@@ -34,8 +34,8 @@ android {
     applicationId = providers.gradleProperty("fastAppId").orNull ?: if (betaBuild) "dev.deepu.fast.beta" else "dev.deepu.fast"
     minSdk = 30
     targetSdk = 36
-    versionCode = providers.gradleProperty("fastVersionCode").orNull?.toInt() ?: if (betaBuild) 3 else 1
-    versionName = providers.gradleProperty("fastVersionName").orNull ?: if (betaBuild) "0.1.0-beta.2" else "0.1.0"
+    versionCode = providers.gradleProperty("fastVersionCode").orNull?.toInt() ?: if (betaBuild) 8 else 1
+    versionName = providers.gradleProperty("fastVersionName").orNull ?: if (betaBuild) "0.1.0-beta.7" else "0.1.0"
     buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
     buildConfigField("boolean", "LAUNCH_AUTOMATION", (defaultClient == "fake" || launchAutomation).toString())
     buildConfigField("boolean", "BENCH_BUILD", benchBuild.toString())
@@ -52,6 +52,9 @@ android {
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = if (unsignedRelease) null else signingConfigs.getByName("debug")
+      vcsInfo {
+        include = false
+      }
     }
   }
   compileOptions {
@@ -62,12 +65,25 @@ android {
     unitTests.isIncludeAndroidResources = true
     unitTests.all {
       it.maxHeapSize = "2g"
+      it.maxParallelForks =
+        providers.gradleProperty("appTestForks").orNull?.toIntOrNull()
+          ?: (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
       it.forkEvery = 100
-      val shots = layout.buildDirectory.dir("outputs/test-screenshots").get().asFile
-      for (key in listOf("SHOTS", "KIT_SHOTS", "PICKER_SHOTS", "PALETTE_SHOTS")) {
-        it.environment(key, providers.environmentVariable(key).getOrElse(shots.absolutePath))
+      it.inputs.dir(layout.projectDirectory.dir("src/main/kotlin")).withPathSensitivity(PathSensitivity.RELATIVE)
+      it.inputs.dir(layout.projectDirectory.dir("src/debug/kotlin")).withPathSensitivity(PathSensitivity.RELATIVE)
+      it.inputs.dir(layout.projectDirectory.dir("../core/src/commonMain/kotlin")).withPathSensitivity(PathSensitivity.RELATIVE)
+      val captureShots = providers.gradleProperty("fastCaptureShots").orNull == "true"
+      val shotKeys = listOf("SHOTS", "KIT_SHOTS", "PICKER_SHOTS", "PALETTE_SHOTS")
+      val explicitShots = shotKeys.mapNotNull { key -> providers.environmentVariable(key).orNull?.let { value -> key to value } }
+      if (captureShots || explicitShots.isNotEmpty()) {
+        val shots = layout.buildDirectory.dir("outputs/test-screenshots").get().asFile
+        for (key in shotKeys) {
+          val value = providers.environmentVariable(key).orNull ?: if (captureShots) shots.absolutePath else null
+          if (value != null) it.environment(key, value)
+        }
+        if (captureShots) it.doFirst { shots.mkdirs() }
+        it.outputs.cacheIf { false }
       }
-      it.doFirst { shots.mkdirs() }
     }
   }
   kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
@@ -177,12 +193,26 @@ val pruneReleaseBaselineProfile =
     bootClasspath.set(androidComponents.sdkComponents.bootClasspath)
     reportFile.set(layout.buildDirectory.file("intermediates/baseline_profile_verify/release-pruned.txt"))
     outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
   }
 
 androidComponents {
+  beforeVariants(selector().withBuildType("release")) { variantBuilder ->
+    variantBuilder.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = false
+  }
   onVariants(selector().withBuildType("release")) { variant ->
     variant.packaging.dex.useLegacyPackaging.set(true)
     variant.androidResources.noCompress.add("classes.dex")
+    val stripDataClassToString = tasks.register<StripDataClassToStringTask>("strip${variant.name.replaceFirstChar(Char::uppercase)}DataClassToString")
+    variant.artifacts
+      .forScope(ScopedArtifacts.Scope.ALL)
+      .use(stripDataClassToString)
+      .toTransform(
+        ScopedArtifact.CLASSES,
+        StripDataClassToStringTask::allJars,
+        StripDataClassToStringTask::allDirs,
+        StripDataClassToStringTask::output,
+      )
 
     verifyReleaseHasNoPerfMarks.configure {
       mapping.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE))
@@ -191,8 +221,11 @@ androidComponents {
     verifyReleaseStartDex.configure { apks.set(releaseApks) }
     verifyReleaseHasNoVerificationHarness.configure {
       val mapping = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE)
-      inputs.file(mapping)
-      inputs.dir(releaseApks)
+      val report = layout.buildDirectory.file("intermediates/verification_harness_verify/release.txt")
+      inputs.file(mapping).withPathSensitivity(PathSensitivity.NONE)
+      inputs.dir(releaseApks).withPathSensitivity(PathSensitivity.RELATIVE)
+      outputs.file(report)
+      outputs.cacheIf { true }
       doLast {
         val namespace = "dev.deepu.fast.app.verification"
         val leaked = mapping.get().asFile.useLines { lines -> lines.firstOrNull { namespace in it } }
@@ -210,10 +243,14 @@ androidComponents {
             }
           }
         }
+        report.get().asFile.apply { parentFile.mkdirs() }.writeText("verified=true\n")
       }
     }
     verifyReleaseApkSize.configure {
-      inputs.dir(releaseApks)
+      val report = layout.buildDirectory.file("intermediates/apk_size_verify/release.txt")
+      inputs.dir(releaseApks).withPathSensitivity(PathSensitivity.RELATIVE)
+      outputs.file(report)
+      outputs.cacheIf { true }
       doLast {
         val directory = releaseApks.get().asFile
         val apks = directory.walk().filter { it.isFile && it.extension == "apk" }.toList()
@@ -223,6 +260,7 @@ androidComponents {
         val size = apks.single().length()
         val limit = 5_000_000L
         logger.lifecycle("Release APK: $size bytes")
+        report.get().asFile.apply { parentFile.mkdirs() }.writeText("apkBytes=$size\nlimit=$limit\n")
         if (size > limit) throw GradleException("The release APK is $size bytes, over the limit of $limit.")
       }
     }
@@ -263,6 +301,7 @@ androidComponents {
     val coordinates = shipped.resolvedArtifacts.map(::pomCoordinates)
     licensePoms.dependencies.addAllLater(coordinates.map { all -> all.map(project.dependencies::create) })
     writeLicenses.configure {
+      moduleCoordinates.set(shipped.resolvedArtifacts.map(::moduleCoordinates))
       libraries.set(shipped.resolvedArtifacts.map(::locatedModules))
       libraryFiles.from(shipped.artifactFiles)
     }
@@ -276,14 +315,12 @@ val generatedStartupProfile = layout.projectDirectory.file("src/main/generated/b
 object StartupProfileHygiene {
   val excludedPrefixes =
     listOf(
-      "dev/deepu/fast/app/glass/",
-      "dev/deepu/fast/app/labs/",
       "dev/deepu/fast/app/prompt/",
       "dev/deepu/fast/app/review/",
-      "dev/deepu/fast/app/dock/",
-      "dev/deepu/fast/app/diagnostics/",
       "dev/deepu/fast/core/prompt/",
-      "dev/deepu/fast/app/palette/",
+      "dev/deepu/fast/app/palette/CommandPaletteSheet",
+      "dev/deepu/fast/app/palette/CommandPaletteEngine",
+      "dev/deepu/fast/app/palette/TabCustomizationSheet",
       "dev/deepu/fast/app/widget/",
       "dev/deepu/fast/app/handoff/",
       "dev/deepu/fast/app/groups/",
@@ -497,6 +534,7 @@ val verifyReleaseStartupProfileHygiene =
     inputs.property("excludedPrefixes", StartupProfileHygiene.excludedPrefixes)
     inputs.property("excludedExactTypes", StartupProfileHygiene.excludedExactTypes)
     outputs.file(report)
+    outputs.cacheIf { true }
     doLast {
       if (!startupProfile.isFile) {
         throw GradleException("Missing startup profile at ${startupProfile.path}.")
@@ -553,6 +591,10 @@ baselineProfile {
 
 composeCompiler {
   stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+  if (!benchBuild) {
+    includeSourceInformation.set(false)
+    includeTraceMarkers.set(false)
+  }
   if (composeMetrics) {
     val outDir = layout.buildDirectory.dir("compose_compiler")
     metricsDestination.set(outDir)
@@ -565,6 +607,12 @@ if (composeMetrics) {
     incremental = false
     outputs.upToDateWhen { false }
     outputs.cacheIf { false }
+  }
+}
+
+configurations.configureEach {
+  if (name.startsWith("release")) {
+    exclude(group = "androidx.lifecycle", module = "lifecycle-process")
   }
 }
 

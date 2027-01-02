@@ -509,13 +509,70 @@ private object ItemTypeKey : KeyTable("item") {
   }
 }
 
+private object PreHeaderKeys : ItemFields("pre_item") {
+  val providerThreadId = key("providerThreadId")
+  val nativeItemRef = key("nativeItemRef")
+  val toolIcon = key("toolIcon")
+  val toolSource = key("toolSource")
+  val toolSurface = key("toolSurface")
+}
+
 internal class ItemRead(val item: TurnItem, val omission: Omission)
 
 internal class TurnItemReader(private val records: RecordReader) {
   private val reader = records.reader
-  private var header = Header()
+  private val header = Header()
+  private var objectAlreadyOpen = false
+  private var objectStart = 0
 
   fun read(): ItemRead? {
+    val r = reader
+    r.peek()
+    val open = r.pos
+    objectStart = open
+    header.reset()
+    var sawProviderThreadId = false
+    var sawNativeItemRef = false
+    var type = JsonReader.UNKNOWN
+    var fastMatched = false
+    try {
+      r.beginObject()
+      while (true) {
+        val key = r.nextKey(PreHeaderKeys)
+        if (key == JsonReader.END || key < 0) break
+        if (key < ItemFields.HEADER_KEYS) {
+          if (key == ItemFields.TYPE) {
+            if (r.isString()) type = r.readToken(ItemTypes)
+            if (type >= 0) fastMatched = true
+            break
+          }
+          header.read(key)
+        } else {
+          when (key) {
+            PreHeaderKeys.providerThreadId -> sawProviderThreadId = true
+            PreHeaderKeys.nativeItemRef -> sawNativeItemRef = true
+          }
+          r.skipValue()
+        }
+      }
+    } catch (_: WireFault) {
+      fastMatched = false
+    }
+    if (fastMatched) {
+      val variant = ItemTypes.variants[type]
+      if ((variant === SubagentFields && sawNativeItemRef) || (variant === SystemNoticeFields && sawProviderThreadId)) {
+        r.pos = open
+        header.reset()
+        return dispatch(variant)
+      }
+      objectAlreadyOpen = true
+      return dispatch(variant)
+    }
+    r.pos = open
+    return readSlow()
+  }
+
+  private fun readSlow(): ItemRead? {
     val r = reader
     var tagged = false
     var type = JsonReader.UNKNOWN
@@ -539,8 +596,14 @@ internal class TurnItemReader(private val records: RecordReader) {
       r.skipValue()
       return null
     }
-    header = Header()
-    return when (ItemTypes.variants[type]) {
+    header.reset()
+    objectAlreadyOpen = false
+    objectStart = r.pos
+    return dispatch(ItemTypes.variants[type])
+  }
+
+  private fun dispatch(variant: ItemFields): ItemRead =
+    when (variant) {
       NotificationFields -> plain(notification())
       UserMessageFields -> userMessage()
       AssistantMessageFields -> assistantMessage()
@@ -569,7 +632,6 @@ internal class TurnItemReader(private val records: RecordReader) {
       SubagentFields -> subagent()
       else -> plain(dynamicTool())
     }
-  }
 
   private fun plain(item: TurnItem) = ItemRead(item, Omission.None)
 
@@ -577,7 +639,11 @@ internal class TurnItemReader(private val records: RecordReader) {
     val h = header
     val r = reader
     var seen = 1L shl ItemFields.TYPE
-    r.beginObject()
+    if (objectAlreadyOpen) {
+      objectAlreadyOpen = false
+    } else {
+      r.beginObject()
+    }
     while (true) {
       val key = r.nextKey(fields)
       if (key == JsonReader.END) break
@@ -608,6 +674,23 @@ internal class TurnItemReader(private val records: RecordReader) {
     var completedAt = Timestamp.None
     var nonExecution: Int? = null
     var deferred: DeferredWork? = null
+
+    fun reset() {
+      seen = 0L
+      id = ""
+      runId = null
+      nodeId = null
+      providerTurnId = null
+      parentItemId = null
+      ordinal = 0L
+      status = ItemStatus.Unknown
+      title = null
+      startedAt = Timestamp.None
+      updatedAt = Timestamp.None
+      completedAt = Timestamp.None
+      nonExecution = null
+      deferred = null
+    }
 
     fun read(key: Int) {
       val r = reader
@@ -1023,7 +1106,7 @@ internal class TurnItemReader(private val records: RecordReader) {
   private fun secretRequest(): TurnItem {
     var label = ""
     var reason = ""
-    val start = reader.pos
+    val start = objectStart
     readVariant(SecretRequestFields) { key ->
       when (key) {
         SecretRequestFields.label -> label = reader.readString()

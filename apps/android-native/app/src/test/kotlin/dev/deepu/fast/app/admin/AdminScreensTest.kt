@@ -143,7 +143,8 @@ class AdminScreensTest {
     assertEquals("CODE-1234", clipboard.primaryClip!!.getItemAt(0).text)
     compose.onNodeWithText("private", substring = true).assertDoesNotExist()
     compose.onNodeWithText("Cancel sign-in").performClick()
-    compose.onAllNodesWithText("Disable")[0].performClick()
+    compose.onNodeWithContentDescription("Manage Codex on Studio").performClick()
+    compose.onNodeWithText("Disable").performClick()
     compose.onNodeWithText("Disable Codex?").assertIsDisplayed()
     compose.onNodeWithContentDescription("Close").performClick()
     compose.runOnIdle {

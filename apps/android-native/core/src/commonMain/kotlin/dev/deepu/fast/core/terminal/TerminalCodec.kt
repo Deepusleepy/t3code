@@ -38,7 +38,7 @@ data class TerminalSummary(
   val hasRunningSubprocess: Boolean?,
 )
 
-data class TerminalReplay(
+class TerminalReplay(
   val summary: TerminalSummary,
   val history: String,
   val historySequenceState: Int?,

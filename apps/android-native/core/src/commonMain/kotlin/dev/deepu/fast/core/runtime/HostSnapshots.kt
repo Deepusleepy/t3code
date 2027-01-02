@@ -20,6 +20,9 @@ import dev.deepu.fast.core.schedules.HostPage
 import dev.deepu.fast.core.schedules.LiveSchedules
 import dev.deepu.fast.core.schedules.TaskList
 import dev.deepu.fast.core.schedules.taskList
+import kotlin.concurrent.Volatile
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,15 +32,37 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal class HostSnapshots(val owner: Owner, val session: SessionPort) {
-  val admin = MutableStateFlow(emptyMap<AdminPage, AdminRow>())
-  val projects = MutableStateFlow<AdminHost?>(null)
-  val issues = MutableStateFlow<IssueSource?>(null)
-  val pulls = MutableStateFlow<PullRequestSource?>(null)
-  val schedules = MutableStateFlow<HostPage<TaskList>?>(null)
+internal class HostSnapshots(val owner: Owner, val session: SessionPort, prior: HostSnapshots? = null) {
+  val admin: MutableStateFlow<Map<AdminPage, AdminRow>> = MutableStateFlow(prior?.admin?.value ?: emptyMap())
+  val projects: MutableStateFlow<AdminHost?> = MutableStateFlow(prior?.projects?.value)
+  val issues: MutableStateFlow<IssueSource?> = MutableStateFlow(prior?.issues?.value)
+  val pulls: MutableStateFlow<PullRequestSource?> = MutableStateFlow(prior?.pulls?.value)
+  val schedules: MutableStateFlow<HostPage<TaskList>?> = MutableStateFlow(prior?.schedules?.value)
+  @Volatile var issuesAt: TimeMark? = prior?.issuesAt
+  @Volatile var pullsAt: TimeMark? = prior?.pullsAt
 }
 
 fun T3Core.warmHostSnapshots() = (runtime as Registry).warmSnapshots()
+
+internal fun Registry.hydrateCachedPulls(snapshot: HostSnapshots, scope: CoroutineScope, permits: Semaphore) {
+  val owner = snapshot.owner
+  val env = owner.env
+  scope.launch {
+    permits.withPermit {
+      if (snapshots(owner) !== snapshot || snapshot.pulls.value != null) return@withPermit
+      try {
+        val client = LivePulls(this@hydrateCachedPulls)
+        val cache = client.cache(owner)
+        val saved = cache?.snapshot(owner, SnapshotKind.OpenPulls) ?: return@withPermit
+        val page = runCatching { PullRequestCodec.list(env, saved.shared().decodeToString()) }.getOrNull() ?: return@withPermit
+        snapshot.pulls.compareAndSet(null, PullRequestSource(env, page, true, client.projects(owner), stale = true))
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+      }
+    }
+  }
+}
 
 internal fun Registry.warm(snapshot: HostSnapshots, scope: CoroutineScope, permits: Semaphore) {
   val owner = snapshot.owner
@@ -78,9 +103,11 @@ internal fun Registry.warm(snapshot: HostSnapshots, scope: CoroutineScope, permi
     val page = PullRequestCodec.list(env, raw)
     if (snapshots(owner) !== snapshot) return@read
     if (page.errors.isEmpty() && snapshot.pulls.compareAndSet(held, PullRequestSource(env, page, true, client.projects(owner)))) {
+      snapshot.pullsAt = TimeSource.Monotonic.markNow()
       cache?.save(owner, SnapshotKind.OpenPulls, Blob.adopt(raw.encodeToByteArray()))
     } else if (page.errors.any { !it.mayRetain }) {
       snapshot.pulls.compareAndSet(held, null)
+      snapshot.pullsAt = null
       cache?.save(owner, SnapshotKind.OpenPulls, null)
     }
   }
@@ -88,7 +115,9 @@ internal fun Registry.warm(snapshot: HostSnapshots, scope: CoroutineScope, permi
     val client = issuesTransport()
     val raw = client.request(owner, "issues.list", listPayload(IssueFilter(), null, false))
     val page = IssueCodec.list(env, raw)
-    if (page.errors.isEmpty()) snapshot.issues.compareAndSet(null, IssueSource(env, page))
+    if (page.errors.isEmpty() && snapshot.issues.compareAndSet(null, IssueSource(env, page))) {
+      snapshot.issuesAt = TimeSource.Monotonic.markNow()
+    }
   }
   read {
     val source = LiveSchedules(this, true)

@@ -2,7 +2,12 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.auth.WrongHost
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.lane.wire.DirectEndpoint
 import dev.deepu.fast.core.lane.wire.HostConfig
+import dev.deepu.fast.core.lane.wire.HostEnvironment
+import dev.deepu.fast.core.lane.wire.HostPolicy
+import dev.deepu.fast.core.lane.wire.HostProvider
+import dev.deepu.fast.core.lane.wire.HostSettings
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
@@ -90,10 +95,12 @@ private constructor(
 
   @Volatile private var refusedWith: Int? = null
   @Volatile private var unclaimed: Job? = null
-  private var parts: StringBuilder? = null
+  private var partList: ArrayList<String>? = null
+  private var partsLength = 0
   private var arriving: Stream? = null
   private var tooMuch = false
   private var configAskedAtMs = 0L
+  @Volatile private var pingAskedAtMs = 0L
   private val later = Channel<ServerInfo>(Channel.UNLIMITED)
 
   override val ended: Deferred<SessionLoss>
@@ -105,6 +112,10 @@ private constructor(
 
   @Volatile
   override var firstAnswerMs = 0L
+    private set
+
+  @Volatile
+  override var pingRttMs = 0L
     private set
 
   override val isLoading: Boolean
@@ -220,9 +231,137 @@ private constructor(
     internal fun readConfig(r: JsonReader): ServerInfo {
       r.peek()
       val start = r.pos
-      val config = runCatching { HostConfig.read(r.poolStrings()) }
-      r.pos = start
-      return readServerInfo(r).also { it.config = config }
+      val pooled = r.poolStrings()
+      if (!pooled.isObject()) throw WireFault("server config is not an object")
+      var hasEnvironment = false
+      var envId: String? = null
+      var build: String? = null
+      var migration: Int? = null
+      var threadMarker = false
+      var shellMarker = false
+      var ackWindow: Int? = null
+      var environment: HostEnvironment? = null
+      var providers: List<HostProvider>? = null
+      var settings: HostSettings? = null
+      var homeDirectory: String? = null
+      var scratchWorkspaceRoot: String? = null
+      var managedPolicy: HostPolicy? = null
+      var newProjectsRoot: String? = null
+      var directEndpoints: List<DirectEndpoint> = emptyList()
+      var configFailure: Throwable? = null
+      try {
+        pooled.readMembers(ServerConfigFullKeys) { key ->
+          when (key) {
+            ServerConfigFullKeys.environment -> {
+              if (!pooled.isObject()) throw WireFault("server config without environment")
+              hasEnvironment = true
+              pooled.peek()
+              val envStart = pooled.pos
+              pooled.readMembers(ServerEnvKeys) { inner ->
+                when (inner) {
+                  ServerEnvKeys.environmentId -> envId = pooled.stringOrSkipped()
+                  ServerEnvKeys.serverVersion -> build = pooled.stringOrSkipped()
+                  ServerEnvKeys.databaseMigration -> migration = pooled.intOrSkipped()
+                  ServerEnvKeys.capabilities -> if (pooled.isObject()) pooled.readMembers(ServerCapKeys) { ackWindow = pooled.intOrSkipped() } else pooled.skipValue()
+                }
+              }
+              val envEnd = pooled.pos
+              if (configFailure == null) {
+                pooled.pos = envStart
+                try {
+                  environment = HostEnvironment.read(pooled)
+                } catch (e: Throwable) {
+                  configFailure = e
+                }
+                pooled.pos = envEnd
+              }
+            }
+            ServerConfigFullKeys.threadResumeCompletionMarker -> threadMarker = pooled.trueOrSkipped()
+            ServerConfigFullKeys.shellResumeCompletionMarker -> shellMarker = pooled.trueOrSkipped()
+            ServerConfigFullKeys.providers -> {
+              if (configFailure == null) {
+                val list = ArrayList<HostProvider>()
+                try {
+                  pooled.beginArray()
+                  while (pooled.nextElement()) if (pooled.isObject()) list.add(HostProvider.read(pooled)) else pooled.skipValue()
+                  providers = list
+                } catch (e: Throwable) {
+                  configFailure = e
+                  throw e
+                }
+              } else {
+                pooled.skipValue()
+              }
+            }
+            ServerConfigFullKeys.settings -> {
+              if (configFailure == null) {
+                try {
+                  settings = HostSettings.read(pooled)
+                } catch (e: Throwable) {
+                  configFailure = e
+                  throw e
+                }
+              } else {
+                pooled.skipValue()
+              }
+            }
+            ServerConfigFullKeys.homeDirectory -> homeDirectory = if (pooled.readNull()) null else pooled.readString()
+            ServerConfigFullKeys.scratchWorkspaceRoot -> scratchWorkspaceRoot = if (pooled.readNull()) null else pooled.readString()
+            ServerConfigFullKeys.managedPolicy -> {
+              if (configFailure == null) {
+                try {
+                  managedPolicy = if (pooled.readNull()) null else HostPolicy.read(pooled)
+                } catch (e: Throwable) {
+                  configFailure = e
+                  throw e
+                }
+              } else {
+                pooled.skipValue()
+              }
+            }
+            ServerConfigFullKeys.newProjectsRoot -> newProjectsRoot = if (pooled.readNull()) null else pooled.readString()
+            ServerConfigFullKeys.directEndpoints -> {
+              if (configFailure == null) {
+                if (pooled.readNull()) {
+                  directEndpoints = emptyList()
+                } else {
+                  val list = ArrayList<DirectEndpoint>()
+                  try {
+                    pooled.beginArray()
+                    while (pooled.nextElement()) if (pooled.isObject()) list.add(DirectEndpoint.read(pooled)) else pooled.skipValue()
+                    directEndpoints = list
+                  } catch (e: Throwable) {
+                    configFailure = e
+                    throw e
+                  }
+                }
+              } else {
+                pooled.skipValue()
+              }
+            }
+          }
+        }
+      } catch (e: Throwable) {
+        r.pos = start
+        return readServerInfo(r).also { it.config = Result.failure(configFailure ?: e) }
+      }
+      if (!hasEnvironment) throw WireFault("server config without environment")
+      val configResult: Result<HostConfig> =
+        if (configFailure != null) {
+          Result.failure(configFailure!!)
+        } else {
+          val env = environment
+          val prov = providers
+          val sett = settings
+          if (env == null) Result.failure(WireFault("missing HostConfig.environment"))
+          else if (prov == null) Result.failure(WireFault("missing HostConfig.providers"))
+          else if (sett == null) Result.failure(WireFault("missing HostConfig.settings"))
+          else Result.success(HostConfig(env, prov, sett, homeDirectory, scratchWorkspaceRoot, managedPolicy, newProjectsRoot, directEndpoints))
+        }
+      return ServerInfo(build ?: throw WireFault("server config without a version"), migration, threadMarker, shellMarker, ackWindow).also {
+        it.environmentId = envId
+        it.config = configResult
+      }
     }
 
     internal fun readServerInfo(r: JsonReader): ServerInfo {
@@ -474,7 +613,11 @@ private constructor(
         r.pos = configStart
         readConfig(r).also { info ->
           r.pos = next
-          if (configMemory != null && info.config?.isSuccess == true) info.digest = ConfigDigest.ofConfigJson(text, configStart, configEnd, compact = type == "compactSnapshot")
+          if (configMemory != null && info.config?.isSuccess == true) {
+            val raw = text.substring(configStart, configEnd)
+            val isCompact = type == "compactSnapshot"
+            info.pendingDigest = scope.async { ConfigDigest.ofConfigJson(raw, compact = isCompact) }
+          }
         }
       }
       "providerStatuses", "providerStatusDeltas", "settingsUpdated", "settingsPatched", "discoveryUpdated", "checkStampsUpdated" -> {
@@ -523,6 +666,7 @@ private constructor(
       probe.load()?.let { return it }
       val mine = CompletableDeferred<Boolean>()
       if (!probe.compareAndSet(null, mine)) continue
+      pingAskedAtMs = nowMs()
       if (loss.isCompleted || socketRef?.send(RpcFrames.PING) != true) mine.complete(false)
       return mine
     }
@@ -574,8 +718,12 @@ private constructor(
   }
 
   override fun onMessage(text: String) {
-    heardAtMs = nowMs()
-    probe.exchange(null)?.complete(true)
+    val now = nowMs()
+    heardAtMs = now
+    if (probe.exchange(null)?.complete(true) == true) {
+      val asked = pingAskedAtMs
+      if (asked > 0L) pingRttMs = (now - asked).coerceAtLeast(1L)
+    }
     val whole = joined(text) ?: return
     try {
       slicer.slice(whole, router)
@@ -585,37 +733,57 @@ private constructor(
     }
   }
 
-  /** The whole message [text] completes, or null while parts of it are still to come. */
   private fun joined(text: String): String? {
-    val held = parts
+    val held = partList
     if (!text.startsWith(PART_MARK)) {
-      parts = null
+      partList = null
+      val total = partsLength
+      partsLength = 0
       arriving = null
       if (tooMuch) {
         tooMuch = false
         return null
       }
-      return held?.append(text)?.toString() ?: text
+      if (held == null) return text
+      val out = StringBuilder(total + text.length)
+      for (i in held.indices) {
+        val part = held[i]
+        out.append(part, 1, part.length)
+      }
+      return out.append(text).toString()
     }
     val growing =
-      held ?: StringBuilder().also {
-        parts = it
-        arriving = streams.load()[text.take(FRAME_HEAD_CHARS).substringAfter(REQUEST_ID, "").substringBefore('"')]
+      held ?: ArrayList<String>(8).also {
+        partList = it
+        arriving = requestIdInHead(text)?.let { id -> streams.load()[id] }
       }
     arriving?.heardAtMs = heardAtMs
-    growing.append(text, 1, text.length)
-    if (!config.isCompleted && growing.length > MAX_AHEAD_CHARS) {
+    growing.add(text)
+    partsLength += text.length - 1
+    if (!config.isCompleted && partsLength > MAX_AHEAD_CHARS) {
       dropAhead()
       growing.clear()
+      partsLength = 0
       tooMuch = true
     }
-    if (growing.length > MAX_PARTS_CHARS) {
-      parts = null
+    if (partsLength > MAX_PARTS_CHARS) {
+      partList = null
+      partsLength = 0
       arriving = null
       socketRef?.cancel()
       end(SessionLoss("a message too large to hold"))
     }
     return null
+  }
+
+  private fun requestIdInHead(text: String): String? {
+    val limit = minOf(text.length, FRAME_HEAD_CHARS)
+    val start = text.indexOf(REQUEST_ID)
+    if (start < 0 || start >= limit) return null
+    val valueStart = start + REQUEST_ID.length
+    val valueEnd = text.indexOf('"', valueStart)
+    if (valueEnd < 0 || valueEnd > limit) return null
+    return text.substring(valueStart, valueEnd)
   }
 
   override fun onClosed(failure: Throwable?, httpCode: Int?) {
@@ -715,6 +883,19 @@ private constructor(
       if (map.compareAndSet(current, current - id)) return value
     }
   }
+}
+
+private object ServerConfigFullKeys : KeyTable("serverConfigFull") {
+  val environment = key("environment")
+  val threadResumeCompletionMarker = key("threadResumeCompletionMarker")
+  val shellResumeCompletionMarker = key("shellResumeCompletionMarker")
+  val providers = key("providers")
+  val settings = key("settings")
+  val homeDirectory = key("homeDirectory")
+  val scratchWorkspaceRoot = key("scratchWorkspaceRoot")
+  val managedPolicy = key("managedPolicy")
+  val newProjectsRoot = key("newProjectsRoot")
+  val directEndpoints = key("directEndpoints")
 }
 
 private object ServerConfigKeys : KeyTable("serverConfig") {

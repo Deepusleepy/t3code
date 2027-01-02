@@ -40,11 +40,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w412dp-h915dp-420dpi")
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TranscriptCostTest {
   @get:Rule val compose = createComposeRule()
 

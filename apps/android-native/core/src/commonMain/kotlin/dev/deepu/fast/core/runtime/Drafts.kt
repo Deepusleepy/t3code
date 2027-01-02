@@ -20,6 +20,7 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -47,6 +48,7 @@ internal class Drafts(
   private val saveDelayMs: Long,
   private val grantOf: (EnvironmentId) -> GrantLease?,
   private val onError: (Throwable) -> Unit,
+  private val maxWaitMs: Long = DEFAULT_MAX_WAIT_MS,
 ) {
   private val directories = AtomicReference<Map<EnvironmentId, Map<ThreadId, DraftSlot>>>(emptyMap())
 
@@ -84,10 +86,11 @@ internal class Drafts(
   }
 
   /** Writes every unsaved draft of [env] as soon as its slot is free, and returns once each slot is idle. */
-  suspend fun flush(env: EnvironmentId) {
+  suspend fun flush(env: EnvironmentId, requireSaved: Boolean = false) {
     val slots = directories.load()[env]?.values.orEmpty()
     for (slot in slots) slot.flush()
     for (slot in slots) slot.awaitIdle()
+    if (requireSaved) check(slots.none { it.hasUnsavedDraft }) { "Could not save drafts" }
   }
 
   fun flushAll() {
@@ -119,12 +122,19 @@ internal class Drafts(
 
   internal suspend fun save(grant: GrantLease, ref: ThreadRef, revision: Long, text: String) = user.saveDraft(grant, ref.threadId, revision, text)
 
-  internal fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
+  internal fun launch(start: CoroutineStart = CoroutineStart.DEFAULT, block: suspend CoroutineScope.() -> Unit): Job = scope.launch(start = start, block = block)
 
   internal val delayMs: Long
     get() = saveDelayMs
 
+  internal val maxDelayMs: Long
+    get() = maxWaitMs
+
   internal fun report(failure: Throwable) = onError(failure)
+
+  private companion object {
+    const val DEFAULT_MAX_WAIT_MS = 10_000L
+  }
 }
 
 @OptIn(ExperimentalAtomicApi::class)
@@ -152,6 +162,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val local: Long = 0,
     val text: String = "",
     val pieces: List<Piece> = emptyList(),
+    val answerDrafts: Map<OperationId, String> = emptyMap(),
     val edited: Long = 0,
     val saved: Long = 0,
     val busy: Boolean = false,
@@ -171,7 +182,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     fun withoutGrant(attempted: Long): State = refusedAt(attempted).copy(due = Due.None)
 
     val durable: String
-      get() = join(pieces.map { it.text } + text)
+      get() = join(answerDrafts.values + pieces.map { it.text } + text)
 
     val claimable: List<Piece>
       get() = pieces.subList(pieces.indexOfLast { it.send != null } + 1, pieces.size)
@@ -191,6 +202,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   private val idle = MutableStateFlow(true)
   private val lane = AtomicReference<Job?>(null)
   private val timer = AtomicReference<Job?>(null)
+  private val maxTimer = AtomicReference<Job?>(null)
 
   val unclaimed: StateFlow<Int> = wakes.asStateFlow()
 
@@ -201,23 +213,34 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   val returnedAnswers = answers.asStateFlow()
   private val pendingAnswers = AtomicInt(0)
 
+  val hasUnsavedDraft get() = state.load().dirty
+
   val hasReservedTurn get() = state.load().pieces.any { it.send != null }
 
   fun owns(bind: Long) = state.load().owner == bind && !ended
 
-  fun trackAnswer(id: OperationId, text: String, refused: suspend () -> Boolean) {
+  fun trackAnswer(bind: Long, id: OperationId, text: String, refused: suspend () -> Boolean): Boolean {
+    change {
+      if (it.owner != bind) return@change null
+      it.copy(local = it.local + 1, text = "", answerDrafts = it.answerDrafts + (id to text), due = Due.Now).stamped(it, it.local + 1)
+    } ?: return false
     pendingAnswers.addAndFetch(1)
     drafts.launch {
       try {
-        if (refused()) answers.update { it + (id to text) }
+        if (refused()) answers.update { it + (id to text) } else dismissAnswer(id)
       } finally {
         pendingAnswers.addAndFetch(-1)
         drafts.removeIdle(this@DraftSlot)
       }
     }
+    return true
   }
 
   fun dismissAnswer(id: OperationId) {
+    change {
+      if (id !in it.answerDrafts) return@change null
+      it.copy(local = it.local + 1, answerDrafts = it.answerDrafts - id, due = Due.Now).stamped(it, it.local + 1)
+    }
     answers.update { it - id }
     drafts.removeIdle(this)
   }
@@ -280,6 +303,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   suspend fun end() {
     swap { it.copy(ended = true) }
     timer.exchange(null)?.cancelAndJoin()
+    maxTimer.exchange(null)?.cancelAndJoin()
     lane.load()?.cancelAndJoin()
   }
 
@@ -305,18 +329,36 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   private fun changed(current: State, next: State): State {
     val exposed = next.claimable
     if (exposed.isNotEmpty() && exposed != current.claimable) wakes.update { it + 1 }
-    if (next.dirty && !next.refused && next.due == Due.None && timer.load() == null) arm()
+    if (!next.dirty || next.refused || next.due != Due.None) {
+      timer.exchange(null)?.cancel()
+      maxTimer.exchange(null)?.cancel()
+    } else if (next.edited != current.edited || timer.load() == null) {
+      arm()
+    }
     if (work(next) != null) kick()
     return next
   }
 
   private fun arm() {
-    val job = drafts.launch {
+    val job = drafts.launch(CoroutineStart.LAZY) {
       delay(drafts.delayMs)
-      timer.store(null)
-      change { if (it.dirty && !it.refused && it.due == Due.None) it.copy(due = Due.Timed) else null }
+      if (timer.compareAndSet(coroutineContext[Job], null)) {
+        maxTimer.exchange(null)?.cancel()
+        change { if (it.dirty && !it.refused && it.due == Due.None) it.copy(due = Due.Timed) else null }
+      }
     }
-    if (!timer.compareAndSet(null, job)) job.cancel()
+    timer.exchange(job)?.cancel()
+    job.start()
+    if (maxTimer.load() == null && drafts.maxDelayMs > drafts.delayMs) {
+      val cap = drafts.launch(CoroutineStart.LAZY) {
+        delay(drafts.maxDelayMs)
+        if (maxTimer.compareAndSet(coroutineContext[Job], null)) {
+          timer.exchange(null)?.cancel()
+          change { if (it.dirty && !it.refused && it.due == Due.None) it.copy(due = Due.Timed) else null }
+        }
+      }
+      if (maxTimer.compareAndSet(null, cap)) cap.start() else cap.cancel()
+    }
   }
 
   private fun work(current: State): Work? {
@@ -389,7 +431,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val base = (current.load as Load.Read).base
     val local = current.local + 1
     val released = Piece(piece.text, Send(send.operation, send.revision, null))
-    val remainder = join(current.pieces.filter { it !== piece }.map(Piece::text) + current.text)
+    val remainder = join(current.answerDrafts.values + current.pieces.filter { it !== piece }.map(Piece::text) + current.text)
     val next = current.copy(local = local, pieces = current.pieces.map { if (it === piece) released else it }, busy = true)
     if (!state.compareAndSet(current, next)) return
     val intent = ThreadIntent.Send(piece.text, parked.attachments, parked.mode, base + send.revision, DraftRemainder(base + local, remainder), parked.messageId, parked.pausedSeen)

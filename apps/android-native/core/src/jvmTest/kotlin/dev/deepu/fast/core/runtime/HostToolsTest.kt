@@ -67,6 +67,8 @@ class HostToolsTest {
     val rig = paired()
     val env = rig.ref(1).environmentId
     val range = UsageRange("2026-10-03", "2026-12-31", "UTC")
+    val probe = "server.refreshProviders"
+    rig.host.onCall(probe) { Reply.Success(Json.parseToJsonElement("""{"providers":[]}""")) }
     val monitor = rig.core.usageMonitor(range)
     assertSame(monitor, rig.core.usageMonitor(range))
     val history = "server.getUsageSummary"
@@ -78,6 +80,10 @@ class HostToolsTest {
     rig.pass()
     val loading = monitor.hosts.value.single()
     assertFalse(loading.refreshing)
+    assertEquals(Json.parseToJsonElement("""{"limitsOnly":true,"fresh":false}"""), rig.host.requestsFor(probe).single().payload)
+    monitor.refresh()
+    rig.pass()
+    assertEquals(Json.parseToJsonElement("""{"limitsOnly":true,"fresh":true}"""), rig.host.requestsFor(probe).last().payload)
     assertTrue(loading.snapshot!!.accounts.isNotEmpty())
     assertTrue(rig.host.requestsFor(history).isEmpty())
     monitor.setHistoryVisible(true)
@@ -431,6 +437,28 @@ class HostToolsTest {
     rig.pass(30_000)
     verify { rig.core.forget(env) }
     assertEquals(ToolResult.Disconnected, rig.core.tools(env).resources())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun meteredLinkSuppressesBackgroundWarmupAndCheckpointsOmitFiles() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.host.onCall("pullRequests.list") { Reply.Success(Json.parseToJsonElement(listJson)) }
+    rig.core.metered(true)
+    assertTrue(rig.core.conserveData.value)
+    rig.core.warmHostSnapshots()
+    rig.pass(500)
+    assertTrue(rig.host.requestsFor("server.getHostResources").isEmpty())
+    assertTrue(rig.host.requestsFor("pullRequests.list").isEmpty())
+    assertTrue(rig.host.requestsFor("issues.list").isEmpty())
+    assertTrue(rig.host.requestsFor("scheduledTasks.list").isEmpty())
+    val tools = rig.core.tools(ref.environmentId)
+    val workspace = assertNotNull(tools.workspace(ref.threadId))
+    assertTrue(tools.checkpoints(workspace).value().checkpoints.isEmpty())
+    val projectionAsk = rig.host.requestsFor("orchestration.getThreadProjection").single()
+    assertEquals(JsonPrimitive(true), projectionAsk.payload["omitCheckpointFiles"])
+    tools.close()
     rig.assertQuiet()
   }
 }

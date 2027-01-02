@@ -2,6 +2,7 @@ package dev.deepu.fast.app.usage
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -23,16 +24,22 @@ internal fun usageRange(): UsageRange {
   return UsageRange(today.minusDays(89).toString(), today.toString(), zone.id)
 }
 
-class UsageState(val monitor: UsageMonitor, val onRefresh: (() -> Unit)?) {
-  internal var actions: Map<EnvironmentId, suspend (UsageAction) -> String> = emptyMap()
+@Stable
+class UsageState internal constructor(
+  val monitor: UsageMonitor,
+  val onRefresh: (() -> Unit)?,
+  internal val actions: Map<EnvironmentId, suspend (UsageAction) -> String>,
+) {
+  constructor(monitor: UsageMonitor, onRefresh: (() -> Unit)?) : this(monitor, onRefresh, emptyMap())
 }
 
 @Composable
 fun rememberUsageState(
   core: T3Core,
   environments: List<EnvironmentModel>,
-  monitor: UsageMonitor = core.usageMonitor(usageRange()),
+  monitor: UsageMonitor? = null,
 ): UsageState {
+  val activeMonitor = monitor ?: remember(core) { core.usageMonitor(usageRange()) }
   val scope = rememberCoroutineScope()
   val sessions = environments.associate { host ->
     host.id to key(host.id) {
@@ -42,23 +49,23 @@ fun rememberUsageState(
       }
     }
   }
-  if (!monitor.managesHosts) LaunchedEffect(monitor, sessions) { monitor.setHosts(sessions) }
+  if (!activeMonitor.managesHosts) LaunchedEffect(activeMonitor, sessions) { activeMonitor.setHosts(sessions) }
   val hasSession = sessions.values.any { it != null }
-  return remember(monitor, sessions) {
-    val state =
-      if (hasSession) UsageState(monitor) { scope.launch { monitor.refresh() } }
-      else UsageState(monitor, null)
-    state.actions = sessions.mapNotNull { (env, session) ->
+  return remember(activeMonitor, sessions) {
+    val actions = sessions.mapNotNull { (env, session) ->
       session?.let { core.usageActions(env, it) }?.let { env to it }
     }.toMap()
-    state
+    if (hasSession) UsageState(activeMonitor, { scope.launch { activeMonitor.refresh() } }, actions)
+    else UsageState(activeMonitor, null, actions)
   }
 }
 
-internal fun AccountUsage.cardKey() = listOf(
-  account.driver, account.sourceId, account.id, account.fromReport, account.workspaceId,
-  environments.map { it.value },
-)
+internal fun AccountUsage.cardKey(): String = buildString {
+  append(account.driver).append('|').append(account.sourceId.orEmpty()).append('|')
+    .append(account.id).append('|').append(account.fromReport).append('|')
+    .append(account.workspaceId.orEmpty())
+  for (env in environments) append('|').append(env.value)
+}
 
 internal fun HostUsage.excludedFrom(range: UsageRange?): Boolean {
   val reported = snapshot?.summary?.range ?: return false

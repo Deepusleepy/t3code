@@ -234,6 +234,39 @@ class MarkdownWindowTest {
     assertTrue(olderParsed < 8, "older rows must be evicted when aggregate cap is crossed, still had $olderParsed")
   }
 
+  @Test
+  fun rebuiltPreservesStreamingLineageAndDoesNotFlashRawMarkdownPastInlineLimit() {
+    var text = TextChunks.of(prose("stream", 9_000))
+    val window = MarkdownWindow()
+    val lane = Lane()
+    var rows = ChunkedList.of(listOf(row("s", text, streaming = true)))
+    val index = indexOf(rows)
+    rows = window.apply(rows, index, lane.take)
+    val ask = lane.asked.single()
+    val doc = StreamingParser.parse(ask.source)!!
+    rows = window.parsed("s", ask.source, doc, rows, index)
+    val firstBlock = assertNotNull(blocksOf(rows, "s")).first()
+
+    window.rebuilt()
+    rows = window.apply(rows, index, lane.take)
+    assertSame(firstBlock, assertNotNull(blocksOf(rows, "s")).first(), "rebuilt with identical text must keep streaming blocks and lineage")
+    assertEquals(1, lane.asked.size, "rebuilt must not re-ask lane for unchanged streaming row")
+
+    text = text.append(" more words")
+    window.grew("s", 11)
+    val patched = assertNotNull(window.patched("s", text, window.isWanted("s")))
+    assertSame(firstBlock, patched.first(), "next patch after rebuilt must append incrementally without re-parsing")
+
+    val extended = text.append("\n\nNext paragraph.")
+    rows = ChunkedList.of(listOf(row("s", extended, streaming = true)))
+    window.rebuilt()
+    rows = window.apply(rows, index, lane.take)
+    val afterExtend = assertNotNull(blocksOf(rows, "s"), "extended streaming row past INLINE_ROW_CHARS must not flash blocks=null")
+    assertSame(firstBlock, afterExtend.first(), "extended streaming row in apply must append incrementally")
+    assertShowsItsText(rows, "after extended rebuild")
+    assertEquals(1, lane.asked.size)
+  }
+
   private companion object {
     const val INLINE_OPEN = 4_096
     const val LONG_FENCE = 1_024

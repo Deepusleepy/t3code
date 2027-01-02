@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -161,7 +162,7 @@ fun Composer(
       .padding(top = theme.space.composerBandTop, bottom = theme.space.composerBandBottom),
     contentAlignment = Alignment.Center,
   ) {
-    Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth().composerAnchor()) {
+    Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
       val field = composerField(text, rewrite?.text)
       val attachmentCount = rewrite?.images?.size ?: (images.images.size + images.preparing)
       val folded = attachmentCount > 0 && LocalPickerLayer.current?.foldAttachments == true
@@ -233,8 +234,12 @@ fun Composer(
         separateActions = hasText && (offer == SendOffer.Redirect || offer == SendOffer.Answer),
         modifier = Modifier
           .fillMaxWidth()
+          .composerAnchor()
           .horizontalSwipe(resting || holdingStop, beforeChildren = true) { if (resting && liveModel.swipe == 0) liveModel.swipe = it }
           .heightIn(min = FastGeometry.composerHeight).glassSurface(GlassStyle.Composer, ComposerRadius).clip(ComposerShape)
+          .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+            if (takesMessages && rewrite?.saving != true) focus.requestFocus()
+          }
           .padding(vertical = 2.dp),
         content = { expanded, measured ->
           if (folded) {
@@ -353,7 +358,7 @@ internal fun ComposerRow(
     val right = trailing.measure(loose)
     val middle = (width - left.width - right.width).coerceAtLeast(0)
     val chips = controls.measure(loose.copy(maxWidth = if (expand) middle else (middle - 48.dp.roundToPx()).coerceAtLeast(0)))
-    if (!expand) compactWidth[0] = middle - chips.width
+    compactWidth[0] = middle - minOf(chips.width, (middle - 48.dp.roundToPx()).coerceAtLeast(0))
     val actions = maxOf(left.height, right.height, chips.height)
     val inset = if (expand) 14.dp.roundToPx() else 0
     val line = if (expand) (width - 2 * inset).coerceAtLeast(0) else middle - chips.width
@@ -374,6 +379,7 @@ internal fun ComposerRow(
 const val TEXT_BOX = "text-box"
 
 @Composable
+@NonRestartableComposable
 private fun BoxCaption(offer: SendOffer, modelName: String?) {
   val theme = Fast.theme
   val declines = offer == SendOffer.Redirect
@@ -432,6 +438,7 @@ private fun SendButton(offer: SendOffer?, enabled: Boolean, others: List<SendOff
 private fun SendOffer.glyph(): Glyph = if (this == SendOffer.Queue) Glyphs.Queue else Glyphs.ArrowUp
 
 @Composable
+@NonRestartableComposable
 private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (SendOffer) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -440,7 +447,7 @@ private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (S
       Row(
         Modifier
           .fillMaxWidth()
-          .clickable(interactionSource = null, indication = null, role = Role.Button) { onPick(offer) }
+          .clickable(interactionSource = null, indication = FastPress, role = Role.Button) { onPick(offer) }
           .heightIn(min = theme.size.touch)
           .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 2),
         verticalAlignment = Alignment.CenterVertically,

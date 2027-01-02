@@ -2,12 +2,9 @@ package dev.deepu.fast.app.access
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.FastApp
+import dev.deepu.fast.app.admin.AdminCollection
 import dev.deepu.fast.app.projects.*
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
@@ -49,105 +47,97 @@ fun AccessAdminScreen(
     store.open()
     onDispose { store.exit() }
   }
-  SettingsPage("Sharing & access", onBack, actions = {
-      ToolbarButton(Glyphs.Refresh, "Refresh", { store.refresh() })
-  }) {
-    LazyColumn(
-      Modifier.fillMaxSize().navigationBarsPadding(),
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-      if (machines.isEmpty()) item("empty", contentType = "empty") { Note("Connect to a machine to inspect its access.") }
-      machines.values.forEach { machine ->
-        val id = machine.id
-        val grant = machine.grant
-        fun select(detail: Detail, target: String = "") { selection = Selection(id, detail, target) }
-        item("permissions:${id.value}", contentType = "permissions") {
-          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Txt(machine.name, Fast.type.headlineBold, Fast.colors.foreground)
-            machine.error?.let { Note(it, error = true) }
-            if (grant == null) {
-              if (machine.error == null) Note("Checking permissions…")
-            } else {
-              SectionCard(
-                header = "Your effective permissions",
-                footer = if (grant.canManage) null else "This client can’t manage access on this machine.",
-              ) {
-                SectionRow(
-                  if (grant.canManage) "Manage access" else "Limited access",
-                  subtitle = "${grant.effective.size} permissions granted",
-                  leading = { Icon(Glyphs.Shield, Fast.colors.primaryText, 22.dp) },
-                  onClick = { select(Detail.Permissions) },
-                )
-              }
+  AdminCollection("Sharing & access", onBack, { store.refresh() }) {
+    if (machines.isEmpty()) item("empty", contentType = "empty") { Note("Connect to a machine to inspect its access.") }
+    machines.values.forEach { machine ->
+      val id = machine.id
+      val grant = machine.grant
+      fun select(detail: Detail, target: String = "") { selection = Selection(id, detail, target) }
+      item("permissions:${id.value}", contentType = "permissions") {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Txt(machine.name, Fast.type.headlineBold, Fast.colors.foreground)
+          machine.error?.let { Note(it, error = true) }
+          if (grant == null) {
+            if (machine.error == null) Note("Checking permissions…")
+          } else {
+            SectionCard(
+              header = "Your effective permissions",
+              footer = if (grant.canManage) null else "This client can’t manage access on this machine.",
+            ) {
+              SectionRow(
+                if (grant.canManage) "Manage access" else "Limited access",
+                subtitle = "${grant.effective.size} permissions granted",
+                leading = { Icon(Glyphs.Shield, Fast.colors.primaryText, 22.dp) },
+                onClick = { select(Detail.Permissions) },
+              )
             }
           }
         }
-        if (grant == null) return@forEach
-        if (grant.canInspect) item("clients:${id.value}", contentType = "clients") {
-          SectionCard(header = "Paired clients") {
-            if (machine.clients.isEmpty()) SectionRow(if (machine.inspecting) "Checking clients…" else "No paired clients")
-            machine.clients.forEachIndexed { index, client ->
-              key(client.id) {
-                if (index != 0) SectionDivider()
-                val status = when {
-                  machine.isCurrent(client) -> "This device"
-                  client.connected -> "Connected"
-                  else -> "Offline"
-                }
-                SectionRow(
-                  client.name, subtitle = listOfNotNull(status, client.os, client.browser).distinct().joinToString(" · "),
-                  leading = { Icon(Glyphs.Person, Fast.colors.foregroundMuted, 22.dp) },
-                  onClick = { select(Detail.Client, client.id) },
-                )
+      }
+      if (grant == null) return@forEach
+      if (grant.canInspect) item("clients:${id.value}", contentType = "clients") {
+        SectionCard(header = "Paired clients") {
+          if (machine.clients.isEmpty()) SectionRow(if (machine.inspecting) "Checking clients…" else "No paired clients")
+          machine.clients.forEachIndexed { index, client ->
+            key(client.id) {
+              if (index != 0) SectionDivider()
+              val status = when {
+                machine.isCurrent(client) -> "This device"
+                client.connected -> "Connected"
+                else -> "Offline"
               }
+              SectionRow(
+                client.name, subtitle = listOfNotNull(status, client.os, client.browser).distinct().joinToString(" · "),
+                leading = { Icon(Glyphs.Person, Fast.colors.foregroundMuted, 22.dp) },
+                onClick = { select(Detail.Client, client.id) },
+              )
             }
           }
         }
-        if (grant.canInspect || grant.canManage) item("links:${id.value}", contentType = "links") {
-          SectionCard(header = "Pending pairing links") {
-            if (grant.canManage) SectionRow(
-              "Create pairing link", subtitle = "Single use",
-              leading = { Icon(Glyphs.Plus, Fast.colors.primaryText, 22.dp) },
-              onClick = { select(Detail.Mint) },
-            )
-            if (!grant.canManage && machine.links.isEmpty()) SectionRow(if (machine.inspecting) "Checking links…" else "No pending links")
-            machine.links.forEachIndexed { index, link ->
-              key(link.id) {
-                if (grant.canManage || index != 0) SectionDivider()
-                SectionRow(
-                  link.label ?: "Link · ${link.id.takeLast(6)}", subtitle = expiry(link.expiresAt),
-                  leading = { Icon(Glyphs.Link, Fast.colors.foregroundMuted, 22.dp) },
-                  onClick = { select(Detail.Link, link.id) },
-                )
-              }
+      }
+      if (grant.canInspect || grant.canManage) item("links:${id.value}", contentType = "links") {
+        SectionCard(header = "Pending pairing links") {
+          if (grant.canManage) SectionRow(
+            "Create pairing link", subtitle = "Single use",
+            leading = { Icon(Glyphs.Plus, Fast.colors.primaryText, 22.dp) },
+            onClick = { select(Detail.Mint) },
+          )
+          if (!grant.canManage && machine.links.isEmpty()) SectionRow(if (machine.inspecting) "Checking links…" else "No pending links")
+          machine.links.forEachIndexed { index, link ->
+            key(link.id) {
+              if (grant.canManage || index != 0) SectionDivider()
+              SectionRow(
+                link.label ?: "Link · ${link.id.takeLast(6)}", subtitle = expiry(link.expiresAt),
+                leading = { Icon(Glyphs.Link, Fast.colors.foregroundMuted, 22.dp) },
+                onClick = { select(Detail.Link, link.id) },
+              )
             }
           }
         }
-        if (Permission.Read in grant.effective) item("shares:${id.value}", contentType = "shares") {
-          SectionCard(header = "Shared conversations") {
-            if (machine.shares.isNullOrEmpty()) SectionRow(when {
-              machine.shares != null -> "No shared conversations"
-              machine.error != null -> "Shared conversations unavailable"
-              else -> "Checking conversations…"
-            })
-            machine.shares.orEmpty().forEachIndexed { index, share ->
-              key(share.shareId) {
-                if (index != 0) SectionDivider()
-                SectionRow(
-                  share.title.ifBlank { "Untitled conversation" },
-                  subtitle = listOfNotNull(share.guestName ?: "Waiting for guest", share.expiresAt?.let { expiry(it) }).joinToString(" · "),
-                  leading = { Icon(Glyphs.Message, Fast.colors.foregroundMuted, 22.dp) },
-                  onClick = { select(Detail.Guest, share.threadId.value) },
-                )
-              }
+      }
+      if (Permission.Read in grant.effective) item("shares:${id.value}", contentType = "shares") {
+        SectionCard(header = "Shared conversations") {
+          if (machine.shares.isNullOrEmpty()) SectionRow(when {
+            machine.shares != null -> "No shared conversations"
+            machine.error != null -> "Shared conversations unavailable"
+            else -> "Checking conversations…"
+          })
+          machine.shares.orEmpty().forEachIndexed { index, share ->
+            key(share.shareId) {
+              if (index != 0) SectionDivider()
+              SectionRow(
+                share.title.ifBlank { "Untitled conversation" },
+                subtitle = listOfNotNull(share.guestName ?: "Waiting for guest", share.expiresAt?.let { expiry(it) }).joinToString(" · "),
+                leading = { Icon(Glyphs.Message, Fast.colors.foregroundMuted, 22.dp) },
+                onClick = { select(Detail.Guest, share.threadId.value) },
+              )
             }
           }
         }
-        if (machine.registered && grant.canManage) item("account:${id.value}", contentType = "account") {
-          SectionCard(header = "T3 Connect") {
-            SectionRow("Server registration", onClick = { selection = Selection(id, Detail.Registration, registration = machine.registration) })
-          }
+      }
+      if (machine.registered && grant.canManage) item("account:${id.value}", contentType = "account") {
+        SectionCard(header = "T3 Connect") {
+          SectionRow("Server registration", onClick = { selection = Selection(id, Detail.Registration, registration = machine.registration) })
         }
       }
     }
@@ -225,6 +215,7 @@ private fun Details(machine: MachineAccess, target: Selection, store: AccessAdmi
 }
 
 @Composable
+@NonRestartableComposable
 private fun Permissions(scopes: Set<Permission>) {
   if (scopes.isEmpty()) Note("No permissions granted.")
   else SectionCard(header = "Granted permissions", modifier = Modifier.fillMaxWidth()) {

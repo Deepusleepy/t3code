@@ -53,25 +53,32 @@ private fun defaultClient(): OkHttpClient.Builder =
  * A host that is asleep swallows the connect, so an address gets only [QUICK_CONNECT_MS] and the next try knocks again. The
  * network may also just be that slow, so the try after a first failure waits longer, and so does one in every [PATIENT_CYCLE_MS].
  */
-class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : HttpTransport, WireSocketFactory {
+class OkHttpTransport(
+  val client: OkHttpClient = defaultClient().build(),
+  private val conserveData: () -> Boolean = { false },
+) : HttpTransport, WireSocketFactory {
   private val patientlyOpening =
-    client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool(2, 5, TimeUnit.SECONDS)).connectTimeout(PATIENT_CONNECT_MS, TimeUnit.MILLISECONDS).build()
+    client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS)).connectTimeout(PATIENT_CONNECT_MS, TimeUnit.MILLISECONDS).build()
   private val opening = patientlyOpening.newBuilder().connectTimeout(QUICK_CONNECT_MS, TimeUnit.MILLISECONDS).build()
+  private val slowOpening = patientlyOpening.newBuilder().connectTimeout(SLOW_QUICK_CONNECT_MS, TimeUnit.MILLISECONDS).build()
   private val unreachedSinceNs = ConcurrentHashMap<String, Long>()
 
   companion object {
     /** The transport of the sync engine: the default client with [NoDelaySocketFactory], so its socket and its fills share one pool. */
-    fun noDelay(): OkHttpTransport = OkHttpTransport(defaultClient().socketFactory(NoDelaySocketFactory()).build())
+    fun noDelay(conserveData: () -> Boolean = { false }): OkHttpTransport =
+      OkHttpTransport(defaultClient().socketFactory(NoDelaySocketFactory()).build(), conserveData)
 
     const val QUICK_CONNECT_MS = 2_000L
+    const val SLOW_QUICK_CONNECT_MS = 4_000L
     const val PATIENT_CONNECT_MS = 10_000L
     const val PATIENT_CYCLE_MS = 16_000L
   }
 
   private fun openingTo(address: HttpUrl): OkHttpClient {
-    val since = unreachedSinceNs[address.hostAndPort] ?: return opening
+    val fast = if (conserveData()) slowOpening else opening
+    val since = unreachedSinceNs[address.hostAndPort] ?: return fast
     val inCycleMs = (System.nanoTime() - since) / 1_000_000 % PATIENT_CYCLE_MS
-    return if (inCycleMs < PATIENT_CYCLE_MS - PATIENT_CONNECT_MS) patientlyOpening else opening
+    return if (inCycleMs < PATIENT_CYCLE_MS - PATIENT_CONNECT_MS) patientlyOpening else fast
   }
 
   private fun reached(address: HttpUrl) {
@@ -85,9 +92,13 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
   private val HttpUrl.hostAndPort: String
     get() = "$host:$port"
 
+  override fun evictIdle() = evictIdleConnections()
+
   fun evictIdleConnections() {
+    unreachedSinceNs.clear()
     client.connectionPool.evictAll()
     opening.connectionPool.evictAll()
+    slowOpening.connectionPool.evictAll()
   }
 
   override suspend fun execute(request: HttpRequest): HttpResponse {

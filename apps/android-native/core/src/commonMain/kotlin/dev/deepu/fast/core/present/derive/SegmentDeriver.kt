@@ -406,19 +406,34 @@ internal class SegmentDeriver(
       }
     }
     val folds = deriveFolds(if (sourceChanged) groupByRun(source) else groupsBefore, retained)
-    var foldByAnchor: HashMap<String, Fold>? = null
+    var foldIndexByAnchor: HashMap<String, Int>? = null
     var foldKeyByEntry: HashMap<String, String>? = null
+    var foldAgentCounts: IntArray? = null
     if (folds.isNotEmpty()) {
-      val anchors = HashMap<String, Fold>(folds.size * 2)
-      val byEntry = HashMap<String, String>()
+      val foldIndexByEntry = HashMap<String, Int>(source.size * 2)
+      val byEntry = HashMap<String, String>(source.size * 2)
       for (index in folds.indices) {
         val fold = folds[index]
-        val anchor = source.first { it.id in fold.hidden }
-        anchors[anchor.id] = fold
-        for (id in fold.hidden) byEntry[id] = fold.key
+        for (id in fold.hidden) {
+          foldIndexByEntry[id] = index
+          byEntry[id] = fold.key
+        }
       }
-      foldByAnchor = anchors
+      val anchors = HashMap<String, Int>(folds.size * 2)
+      val anchorSeen = BooleanArray(folds.size)
+      val agents = IntArray(folds.size)
+      for (index in source.indices) {
+        val entry = source[index]
+        val foldIndex = foldIndexByEntry[entry.id] ?: continue
+        if (!anchorSeen[foldIndex]) {
+          anchorSeen[foldIndex] = true
+          anchors[entry.id] = foldIndex
+        }
+        if (entry is GroupEntry && entry.isAgentGroup) agents[foldIndex] += entry.activities.size
+      }
+      foldIndexByAnchor = anchors
       foldKeyByEntry = byEntry
+      foldAgentCounts = agents
     }
 
     val activeTail = source.lastOrNull()
@@ -440,7 +455,7 @@ internal class SegmentDeriver(
           liveFold = null
         }
       }
-      foldByAnchor?.get(entry.id)?.let { fold -> emitFold(fold, source) }
+      foldIndexByAnchor?.get(entry.id)?.let { foldIndex -> emitFold(folds[foldIndex], foldAgentCounts!![foldIndex]) }
       val foldKey = foldKeyByEntry?.get(entry.id)
       val entryRunId = entry.runId
       if (entry is MessageEntry && entryRunId != null && compactionItemRuns?.contains(entryRunId) == true && entry.isCompactionCommand) continue
@@ -573,11 +588,7 @@ internal class SegmentDeriver(
       is GroupEntry -> entry.endMs
     }
 
-  private fun emitFold(fold: Fold, source: List<Entry>) {
-    var agents = 0
-    for (entry in source) {
-      if (entry is GroupEntry && entry.id in fold.hidden && entry.isAgentGroup) agents += entry.activities.size
-    }
+  private fun emitFold(fold: Fold, agents: Int) {
     val runId = RunId(fold.runKey.substringBefore(":steer:"))
     val row = rows.runFold(fold.key, runId, fold.kind, fold.startMs, fold.endMs, 0, agents)
     emit(row, null)
@@ -802,7 +813,7 @@ internal class SegmentDeriver(
     val latest = latestActive ?: activities.last()
     val single = activities.singleOrNull()
     val failed = activities.lastOrNull { it.toolLike }?.displayFailure == true
-    if (activities.all { it.isReasoning }) {
+    if (activities.all { it.isReasoning } && (single != null || activities.none { it.evidence != null })) {
       val thought =
         if (live) activities.lastOrNull { !it.thoughtHead.isNullOrBlank() }?.thoughtHead?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty() else ""
       val summary =
@@ -815,7 +826,7 @@ internal class SegmentDeriver(
       val text =
         if (single != null) (single.item as TurnItem.Reasoning).text
         else TextChunks.of(activities.mapNotNull { it.detail?.takeIf(String::isNotBlank) }.joinToString("\n\n"))
-      emit(rows.reasoning(key, latest.itemId, text, live && latest.lifecycle == Lifecycle.InProgress, summary), foldKey)
+      emit(rows.reasoning(key, latest.itemId, text, live && latest.lifecycle == Lifecycle.InProgress, summary, single?.evidence), foldKey)
       return
     }
     val summary =
@@ -823,7 +834,7 @@ internal class SegmentDeriver(
         live ->
           if (latest.isReasoning) {
             val thought = latest.thoughtHead?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty()
-            if (thought.isNotEmpty()) Activity.thought(latest.lifecycle == Lifecycle.InProgress) else latest.liveSummary(true)
+            if (thought.isNotEmpty()) FeedLabel.Said(thought) else Activity.thought(latest.lifecycle == Lifecycle.InProgress)
           } else {
             latest.liveSummary(true)
           }

@@ -13,15 +13,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.semantics
@@ -34,7 +33,8 @@ import dev.deepu.fast.app.theme.Fast
 
 internal class PickerLayer {
   var composerTop by mutableIntStateOf(0)
-  var foldAttachments by mutableStateOf(false)
+  var overlayOrigin by mutableIntStateOf(0)
+  val foldAttachments get() = overlay != null
   var overlay by mutableStateOf<(@Composable () -> Unit)?>(null)
 }
 
@@ -43,20 +43,16 @@ internal val LocalPickerLayer = staticCompositionLocalOf<PickerLayer?> { null }
 @Composable
 internal fun Modifier.composerAnchor(): Modifier {
   val layer = LocalPickerLayer.current ?: return this
-  val safe = WindowInsets.statusBars.union(WindowInsets.displayCutout)
-  val density = LocalDensity.current
-  val picking = layer.overlay != null
-  return onGloballyPositioned {
-    layer.composerTop = it.positionInRoot().y.roundToInt()
-    if (picking && layer.composerTop - safe.getTop(density) < with(density) { (320.dp + 12.dp + 8.dp).roundToPx() }) {
-      layer.foldAttachments = true
-    }
-  }
+  return onGloballyPositioned { layer.composerTop = it.positionInRoot().y.roundToInt() }
 }
 
 @Composable
-internal fun PickerOverlay(layer: PickerLayer) {
-  layer.overlay?.let { overlay -> FastSheetHost { overlay() } }
+@NonRestartableComposable
+internal fun PickerOverlay(layer: PickerLayer, content: @Composable () -> Unit) {
+  Box(Modifier.fillMaxSize().onGloballyPositioned { layer.overlayOrigin = it.positionInRoot().y.roundToInt() }) {
+    content()
+    layer.overlay?.let { overlay -> FastSheetHost { overlay() } }
+  }
 }
 
 @Composable
@@ -67,10 +63,11 @@ internal fun DraftPickerHost(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
       val picking = layer.overlay != null
       val underlay = if (picking) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
-      Backdrop(source, modifier = underlay) {
-        FastSheetHost { content() }
+      PickerOverlay(layer) {
+        Backdrop(source, modifier = underlay) {
+          FastSheetHost { content() }
+        }
       }
-      PickerOverlay(layer)
     }
   }
 }
@@ -104,8 +101,7 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
   val draw by rememberUpdatedState<@Composable () -> Unit> {
     BackHandler(enabled = !closing, onBack = close)
     val safe = WindowInsets.statusBars.union(WindowInsets.displayCutout)
-    var origin by remember { mutableIntStateOf(0) }
-    Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot().y.roundToInt() }.semantics { dialog() }, contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize().semantics { dialog() }, contentAlignment = Alignment.BottomCenter) {
       Spacer(Modifier.fillMaxSize().clickable(null, null, enabled = !closing, onClick = close)
         .graphicsLayer { alpha = progress.value }
         .pickerShade(0.dp))
@@ -114,8 +110,8 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
         .clickable(null, null, enabled = !closing, onClick = close))
       val anchor = if (layer == null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 12.dp)
       else Modifier.fillMaxHeight().layout { measurable, constraints ->
-        val end = (layer.composerTop - origin - 8.dp.roundToPx()).coerceIn(0, constraints.maxHeight)
-        val start = (safe.getTop(this) - origin).coerceAtLeast(0)
+        val end = (layer.composerTop - layer.overlayOrigin - 8.dp.roundToPx()).coerceIn(0, constraints.maxHeight)
+        val start = (safe.getTop(this) - layer.overlayOrigin).coerceAtLeast(0)
         val card = measurable.measure(constraints.copy(minHeight = 0, maxHeight = (end - start).coerceAtLeast(0)))
         layout(card.width, constraints.maxHeight) { card.placeRelative(0, end - card.height) }
       }
@@ -128,7 +124,6 @@ internal fun PickerWindow(closing: Boolean, close: () -> Unit, finish: () -> Uni
       layer.overlay = { draw() }
       onDispose {
         layer.overlay = null
-        layer.foldAttachments = false
       }
     }
   } else {

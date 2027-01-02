@@ -2,8 +2,9 @@ package dev.deepu.fast.app.schedules
 
 import dev.deepu.fast.app.settings.EditorPage
 
-import dev.deepu.fast.app.review.ToolHeader
-import dev.deepu.fast.app.review.ToolButton
+import dev.deepu.fast.app.settings.SettingsHeader
+import dev.deepu.fast.app.settings.settingsCanvas
+import dev.deepu.fast.app.settings.GlassAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,6 +16,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -69,7 +71,7 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
     store.open()
     onStopOrDispose { store.exit() }
   }
-  val pages by store.state.collectAsState()
+  val pages by store.state.collectAsStateWithLifecycle()
   var editor by remember(store) { mutableStateOf<Editor?>(null) }
   var deleting by remember(store) { mutableStateOf<Editor?>(null) }
   var checking by remember(store) { mutableStateOf<RunReview?>(null) }
@@ -78,12 +80,13 @@ fun ScheduledTasksScreen(store: SchedulesStore, onBack: (() -> Unit)? = null, mo
       .sortedWith(compareByDescending<TaskRow> { it.task.draft.enabled }.thenBy { it.task.nextRunAt ?: "~" })
   }
   val writable = pages.values.filter { it.writable }
-  Column(modifier.fillMaxSize().background(Fast.colors.screen)) {
-    ToolHeader("Scheduled tasks", null, onBack, actionCount = 2, overlay = true) {
-      ToolButton(Glyphs.Refresh, "Refresh", store::refresh)
-      ToolButton(Glyphs.Plus, "New task", { writable.firstOrNull()?.let { editor = Editor(it.host.owner) } }, enabled = writable.isNotEmpty())
+  Column(modifier.fillMaxSize().background(settingsCanvas)) {
+    val top = SettingsHeader("Scheduled tasks", null, onBack, overlay = true, actionWidth = 96.dp) {
+      Row {
+        GlassAction(Glyphs.Refresh, "Refresh", store::refresh)
+        GlassAction(Glyphs.Plus, "New task", { writable.firstOrNull()?.let { editor = Editor(it.host.owner) } }, enabled = writable.isNotEmpty())
+      }
     }
-    val top = dev.deepu.fast.app.ui.appBarTop() + dev.deepu.fast.app.design.FastGeometry.threadHeader
     val bottom = dev.deepu.fast.app.ui.LocalDockPadding.current
     LazyColumn(contentPadding = PaddingValues(16.dp, top + 16.dp, 16.dp, bottom + 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       hostStatus(pages.values, rows.isEmpty(), "No scheduled tasks yet.")

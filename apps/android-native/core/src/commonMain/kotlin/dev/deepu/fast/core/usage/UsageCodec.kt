@@ -393,7 +393,38 @@ private fun JsonReader.bucket(pool: StringPool): UsageBucket {
   return UsageBucket(day, hour, UsageModel(provider, model), path, totals, source, sessions, unpricedTokens)
 }
 
+private fun JsonReader.accountFill(): AccountFill {
+  var account = ""
+  val spans = mutableMapOf<String, Pair<String, String>>()
+  var sessions = emptyList<FillSessions>()
+  fields {
+    when (it) {
+      "account" -> account = name()
+      "spans" -> fields { period ->
+        val span = names()
+        if (span.size == 2) spans[period] = span[0] to span[1]
+      }
+      "sessions" -> sessions = rows {
+        var count = 0L
+        var periods = emptyList<String>()
+        fields { field ->
+          when (field) {
+            "count" -> count = readCount()
+            "periods" -> periods = names()
+            else -> skipValue()
+          }
+        }
+        FillSessions(count, periods)
+      }
+      else -> skipValue()
+    }
+  }
+  return AccountFill(account, spans, sessions)
+}
+
 private fun JsonReader.source(): UsageSource {
+  var events: Map<String, Long>? = null
+  var fill: AccountFill? = null
   var host = ""
   var provider = ""
   var path = ""
@@ -417,6 +448,8 @@ private fun JsonReader.source(): UsageSource {
       }
       "status" -> status = name()
       "distinctSessions" -> sessions = readCount()
+      "accountEvents" -> if (!readNull()) events = buildMap { fields { period -> put(period, readCount()) } }
+      "accountFill" -> if (!readNull()) fill = accountFill()
       "message" -> message = readStringOrNull()
       "refreshing" -> if (!readNull()) refreshing = readBoolean()
       else -> skipValue()
@@ -427,7 +460,7 @@ private fun JsonReader.source(): UsageSource {
     "ok", "missing", "partial", "failed" -> Unit
     else -> fail("unknown usage source")
   }
-  return UsageSource(provider, host, path, volume ?: fail("missing volume"), physical, status, sessions, refreshing, message)
+  return UsageSource(provider, host, path, volume ?: fail("missing volume"), physical, status, sessions, refreshing, message, events, fill)
 }
 
 private fun JsonReader.accessRequest(): UsageAccessRequest {

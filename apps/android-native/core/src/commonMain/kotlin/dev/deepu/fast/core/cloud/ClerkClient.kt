@@ -13,9 +13,9 @@ import kotlinx.coroutines.withContext
 
 sealed interface SignIn
 data class CloudAccount(val userId: String, val sessionId: String) : SignIn
-data class Challenge(val status: String, val strategies: Set<String>) : SignIn
+class Challenge(val status: String, val strategies: Set<String>) : SignIn
 
-data class PendingSignIn(val email: String, val challenge: Challenge, val prepared: Boolean, val timestamp: Long) {
+class PendingSignIn(val email: String, val challenge: Challenge, val prepared: Boolean, val timestamp: Long) {
   fun live(now: Long) = timestamp >= 0 && now - timestamp in 0 until 10 * 60_000L
 }
 
@@ -86,7 +86,7 @@ internal class ClerkClient(
 
   private suspend fun currentAttempt(): ClerkReply {
     if (pending?.live(nowMs()) == false) forget()
-    return checkNotNull(attempt)
+    return attempt ?: throw CloudFailure(400, "sign_in_expired")
   }
 
   private suspend fun clear() = withContext(NonCancellable) {

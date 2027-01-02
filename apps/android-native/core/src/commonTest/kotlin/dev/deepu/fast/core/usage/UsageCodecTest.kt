@@ -88,6 +88,13 @@ class UsageCodecTest {
     assertEquals(1.25, totals.t3CostUsd)
     assertEquals(17L, totals.pricedCachedInputTokens)
     assertEquals("d", read.sources.single().physicalSourceId)
+    val account = UsageCodec.summary(summary().replace(""""distinctSessions":1""", """
+      "distinctSessions":1,"accountEvents":{"2026-12-30":2},"accountFill":{"account":"primary",
+        "spans":{"2026-12-30":["2026-12-30","2026-12-31"]},"sessions":[{"count":1,"periods":["2026-12-30"]}]}"""))
+      .sources.single()
+    assertEquals(mapOf("2026-12-30" to 2L), account.accountEvents)
+    assertEquals("2026-12-30" to "2026-12-31", account.accountFill?.spans?.get("2026-12-30"))
+    assertEquals(listOf(FillSessions(1, listOf("2026-12-30"))), account.accountFill?.sessions)
     assertEquals("other", read.accessRequests.single().instanceId)
     assertFalse(read.toString().contains("private-dir"))
     val older = UsageCodec.summary(summary().replace("Version\":6", "Version\":4")

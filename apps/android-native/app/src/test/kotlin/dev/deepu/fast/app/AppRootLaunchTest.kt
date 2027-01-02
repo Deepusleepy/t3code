@@ -154,6 +154,26 @@ class AppRootLaunchTest {
   @Test
   @Config(qualifiers = "w360dp-h800dp")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun returningThroughALinkReusesTheThreadAndKeepsEdits() {
+    fun request(seq: Long, route: String) = LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse("t3code://$route")), seq)
+    val thread = "threads/${FakeWorld.ENVIRONMENT}/thread-2"
+    val launches = showPairedShell(request(1, "$thread?prompt=First"))
+    compose.waitUntil(WAIT_MS) { shows("First") }
+    launches.value = request(2, "terminal/${FakeWorld.ENVIRONMENT}/thread-2?terminalId=console")
+    compose.waitUntil(WAIT_MS) { shows("Terminal") }
+    launches.value = request(3, thread)
+    compose.waitUntil(WAIT_MS) { shows("First") && !shows("Terminal") }
+    compose.onNode(hasSetTextAction() and hasText("First")).performTextReplacement("Second draft")
+    back()
+    compose.waitUntil(WAIT_MS) { shows("Chats") }
+    launches.value = request(4, thread)
+    compose.waitUntil(WAIT_MS) { shows("Second draft") }
+    assertTrue(dispatched().isEmpty())
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun terminalLinksNeverSendShellCreationOptionsOnWritableHosts() {
     world.scopes += " terminal:read terminal:operate"
     host.onStream("subscribeTerminalMetadata") {}
@@ -219,9 +239,9 @@ class AppRootLaunchTest {
     compose.onNode(hasText("Navigation tabs")).performClick()
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Customize tabs"))
     compose.onNode(hasText("Customize tabs")).performClick()
-    val editor = hasContentDescription("Close tab editor")
-    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Show Inbox in tab bar")).fetchSemanticsNodes().isNotEmpty() }
-    compose.onNode(editor).assertExists()
+    val editor = hasContentDescription("Show Inbox in tab bar")
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(editor).fetchSemanticsNodes().isNotEmpty() }
+    compose.onNode(hasContentDescription("Back")).assertIsDisplayed()
     launches.value = LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse(WidgetRenderer.NEW_TASK)), 2)
     compose.waitUntil(WAIT_MS) { shows("New thread") }
     compose.onNode(editor).assertDoesNotExist()
@@ -256,7 +276,7 @@ class AppRootLaunchTest {
     compose.onNode(hasContentDescription("Settings")).performClick()
     fun open(row: String, title: String = row) {
       compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(row))
-      compose.onNode(hasText(row)).performClick()
+      compose.onNode(hasText(row)).performScrollTo().performClick()
       compose.onNode(hasText("Settings")).assertDoesNotExist()
       compose.onNode(hasText(title)).assertExists()
       back()

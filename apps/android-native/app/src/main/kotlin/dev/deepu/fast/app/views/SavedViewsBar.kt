@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.views
 
+import androidx.compose.foundation.border
 import dev.deepu.fast.app.settings.DetailSheet
 
 import androidx.compose.foundation.background
@@ -32,11 +33,13 @@ import dev.deepu.fast.core.views.*
 import java.util.UUID
 
 @Composable
+@NonRestartableComposable
 fun SavedViewsBar(currentScope: PullSearch, onApply: (PullSearch) -> Unit, modifier: Modifier = Modifier) {
   ViewsBar(ViewScope.PullRequest(currentScope), modifier) { onApply((it as ViewScope.PullRequest).filter) }
 }
 
 @Composable
+@NonRestartableComposable
 fun SavedViewsBar(currentScope: IssueFilter, onApply: (IssueFilter) -> Unit, modifier: Modifier = Modifier) {
   ViewsBar(ViewScope.Issue(currentScope), modifier) { onApply((it as ViewScope.Issue).filter) }
 }
@@ -108,7 +111,7 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
           Txt(if (existing == null) "Save current view" else "Rename view", Fast.type.bodyBold, Fast.colors.foreground)
           ValueField(
             name, { name = it; rejected = false }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
-              .background(Fast.colors.groupedCard, Fast.radius.fieldShape).padding(12.dp)
+              .background(Fast.colors.choice, Fast.radius.fieldShape).border(Fast.size.hairline, Fast.colors.border, Fast.radius.fieldShape).padding(12.dp)
               .semantics { contentDescription = "View name" },
             textStyle = Fast.type.body.copy(color = Fast.colors.foreground),
             cursorBrush = SolidColor(Fast.colors.primaryText),
@@ -156,10 +159,11 @@ private fun ViewsBar(current: ViewScope, modifier: Modifier, apply: (ViewScope) 
 }
 
 @Composable
+@NonRestartableComposable
 private fun ViewChip(text: String, active: Boolean, click: () -> Unit, manage: (() -> Unit)? = null) {
   Box(
     Modifier.widthIn(max = 220.dp).heightIn(min = 48.dp).padding(vertical = 5.dp).clip(CircleShape)
-      .background(if (active) Fast.colors.choice else Fast.colors.groupedCard)
+      .background(if (active) Fast.colors.primary.copy(alpha = .16f) else Fast.colors.choice)
       .semantics { selected = active }
       .pressTarget(FastPressFeedback.Outline, true, click, manage, if (manage == null) null else "Manage saved view")
       .padding(horizontal = 10.dp, vertical = 7.dp),

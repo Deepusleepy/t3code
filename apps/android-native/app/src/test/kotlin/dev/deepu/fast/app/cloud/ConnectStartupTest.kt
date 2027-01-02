@@ -371,7 +371,7 @@ class ConnectStartupTest {
     start()
     val manager = compose.activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     var cellular = false
-    val monitor = NetworkMonitor(manager, core::network, core::metered) { cellular = it }
+    val monitor = NetworkMonitor(manager, core::network, core::metered, onRouteChange = { cellular = it })
     engine.cellular = { cellular }
     monitor.start()
     try {

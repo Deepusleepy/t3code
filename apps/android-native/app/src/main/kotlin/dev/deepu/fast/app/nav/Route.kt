@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.nav
 
+import androidx.compose.runtime.Immutable
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
@@ -8,6 +9,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.changes.ChangeScope
 import dev.deepu.fast.core.files.Workspace
 
+@Immutable
 sealed interface ThreadAnchor {
   data class Message(val id: MessageId) : ThreadAnchor
   data class Item(val id: ItemId) : ThreadAnchor
@@ -57,13 +59,18 @@ sealed interface Route {
 
   data class Connect(override val id: String) : Route
 
-  enum class SettingsPage(val key: String) { Index("settings"), Appearance("appearance"), Computers("computers") }
+  enum class SettingsPage(val key: String) {
+    Index("settings"), Appearance("appearance"), Computers("computers"), Notifications("notifications"),
+    General("general"), Rows("rows"), Navigation("navigation"), CustomizeTabs("customize-tabs"), Chat("chat"), Keyboard("keyboard"),
+    Voice("voice"), Threads("threads"), Scheduled("scheduled"), Widgets("widgets"), Source("source"),
+    Worktrees("worktrees"), Diffs("diffs"), Maintenance("maintenance"), About("about"), Archive("archive"),
+  }
 
   data class Settings(override val id: String, val page: SettingsPage = SettingsPage.Index) : Route
 
   data class Admin(override val id: String, val page: AdminPage) : Route
 
-  data class Host(override val id: String, val environment: EnvironmentId) : Route
+  data class Host(override val id: String, val environment: EnvironmentId, val peers: Boolean = false) : Route
 
   data class Labs(override val id: String) : Route
 
@@ -94,9 +101,9 @@ sealed interface Route {
         is Unsupported -> listOf("unsupported", route.id, route.title)
         is HostNotPaired -> listOf("host-not-paired", route.id, route.thread.environmentId.value, route.thread.threadId.value)
         is Archived -> listOf("archived", route.id)
-        is Settings -> listOf(route.page.key, route.id)
+        is Settings -> listOf("settings", route.id, route.page.key)
         is Admin -> listOf("admin", route.id, route.page.name)
-        is Host -> listOf("host", route.id, route.environment.value)
+        is Host -> listOf(if (route.peers) "linked-computers" else "host", route.id, route.environment.value)
         is Labs -> listOf("labs", route.id)
         is Licenses -> listOf("licenses", route.id)
         is Changes -> listOf("changes", route.id) + fieldsOf(route.workspace) + when (val scope = route.scope) {
@@ -137,11 +144,12 @@ sealed interface Route {
         "host-not-paired" -> threadOf(given)?.let { HostNotPaired(id, it) }
         "archived" -> Archived(id)
         "settings-tab" -> Home(id, RootTab.Settings, threadOf(given))
-        "settings" -> Settings(id)
+        "settings" -> if (given.isEmpty()) Settings(id) else
+          SettingsPage.entries.find { it.key == given.singleOrNull() }?.let { Settings(id, it) }
         "appearance" -> Settings(id, SettingsPage.Appearance)
         "computers" -> Settings(id, SettingsPage.Computers)
         "admin" -> AdminPage.entries.find { it.name == given.singleOrNull() }?.let { Admin(id, it) }
-        "host" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it)) }
+        "host", "linked-computers" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it), fields[0] == "linked-computers") }
         "labs" -> Labs(id)
         "licenses" -> Licenses(id)
         "changes" -> {

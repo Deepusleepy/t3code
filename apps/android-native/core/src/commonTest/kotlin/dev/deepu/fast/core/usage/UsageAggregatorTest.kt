@@ -36,6 +36,24 @@ class UsageAggregatorTest {
     assertEquals(2L, result.distinctSessions)
   }
 
+  @Test fun sharedAccountHistoryReplacesLocalFillOnlyDuringPeriodsWithMoreEvents() {
+    val earlier = "2026-12-29"
+    val history = summary.copy(range = UsageRange(earlier, range.untilDay, "UTC"))
+    val fill = source.copy(resolvedHomePath = "fill", physicalSourceId = null, distinctSessions = 2,
+      accountFill = AccountFill("home", mapOf(range.sinceDay to (range.sinceDay to range.untilDay)),
+        listOf(FillSessions(1, listOf(range.sinceDay)), FillSessions(1, listOf(earlier)))))
+    val local = history.copy(sources = listOf(source.copy(accountEvents = emptyMap()), fill),
+      buckets = listOf(bucket.copy(sourcePath = "fill"), bucket.copy(sourcePath = "fill", day = earlier)))
+    val remote = history.copy(readAt = Timestamp(200), sources = listOf(source.copy(accountEvents = mapOf(range.untilDay to 1L))),
+      buckets = listOf(bucket.copy(day = range.untilDay)))
+    val cached = UsageCache.decode(UsageCache.encode(UsageSnapshot(emptyList(), local)))
+    assertEquals(local, cached.summary)
+    val merged = UsageAggregator.aggregate(listOf(host(mac, usage = cached.summary), host(msi, usage = remote)))
+    assertEquals(8.0, merged.totals.costUsd)
+    assertEquals(36L, merged.totals.tokens.totalTokens)
+    assertEquals(2L, merged.distinctSessions)
+  }
+
   @Test fun enabledLoginWithoutLimitsPreventsAnAmbiguousWorkspaceMerge() {
     fun provider(id: String, hour: Int, used: Int) = """{"instanceId":"$id","driver":"codex",
       "auth":{"email":"shared@example.test"},"usageLimits":{"checkedAt":"2026-12-31T$hour:00:00Z",

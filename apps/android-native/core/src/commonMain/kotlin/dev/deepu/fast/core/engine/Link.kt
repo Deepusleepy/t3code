@@ -65,8 +65,8 @@ internal class Link(
   }
 
   /** Asks whether [session] is alive. What it was carrying when asked goes before the answer, and [patienceMs] allows for it. */
-  private class Check(val session: SessionPort) {
-    val patienceMs = session.extraPatienceMs
+  private class Check(val session: SessionPort, val routine: Boolean = false, val resuming: Boolean = false) {
+    val patienceMs = if (resuming) 0L else session.extraPatienceMs
     val heardBeforeMs = session.heardAtMs
     val answer = session.probe()
   }
@@ -86,6 +86,7 @@ internal class Link(
   private val published = MutableStateFlow<LinkState>(LinkState.Connecting)
   private val hurried = Channel<Unit>(Channel.CONFLATED)
   private val checks = Channel<Check>(Channel.CONFLATED)
+  private val isMetered = metered
   private val pace = RetryPace(bounds, nowMs, metered)
   private var job: Job? = null
 
@@ -113,8 +114,14 @@ internal class Link(
   @Volatile private var held: SessionPort? = null
   private val touchPending = AtomicBoolean(false)
   private var heldSinceMs = 0L
-  private var answersInMs = 0L
+  @Volatile private var answersInMs = 0L
+  @Volatile private var pingMeasured = false
   @Volatile private var unowned: SessionPort? = null
+
+  val observedRttMs: Long
+    get() = answersInMs
+
+  private fun isHighLatency(): Boolean = answersInMs >= bounds.highRttMs
 
   val isRunning: Boolean
     get() = job?.isActive == true
@@ -164,8 +171,8 @@ internal class Link(
   }
 
   /** The session may have died while nobody listened, or something is about to be sent and its sender will wait. */
-  fun check() {
-    held?.let { checks.trySend(Check(it)) }
+  fun check(resuming: Boolean = false) {
+    held?.let { checks.trySend(Check(it, resuming = resuming)) }
   }
 
   /**
@@ -177,8 +184,11 @@ internal class Link(
     val now = nowMs()
     if (session == null) {
       if (isWatched && !pace.isHostsWait && now - pace.dialledAtMs >= bounds.retryMs) hurried.trySend(Unit)
-    } else if (now - session.heardAtMs >= bounds.touchQuietMs && !session.isLoading && touchPending.compareAndSet(expectedValue = false, newValue = true)) {
-      check()
+    } else {
+      val quietMs = if (isHighLatency()) maxOf(bounds.touchQuietMs, bounds.touchQuietSlowMs) else bounds.touchQuietMs
+      if (now - session.heardAtMs >= quietMs && !session.isLoading && touchPending.compareAndSet(expectedValue = false, newValue = true)) {
+        check()
+      }
     }
   }
 
@@ -214,7 +224,7 @@ internal class Link(
             return
           }
           is Watched.Asked -> watched.check
-          Watched.Silent -> Check(session)
+          Watched.Silent -> Check(session, routine = true)
         }
     }
   }
@@ -240,6 +250,7 @@ internal class Link(
     pace.startOver()
     heldSinceMs = nowMs()
     answersInMs = session.firstAnswerMs
+    pingMeasured = false
     held = session
     unowned = null
     touchPending.store(false)
@@ -275,13 +286,34 @@ internal class Link(
     if (old != null) pace.held(askedAtMs - heldSinceMs)
     val patienceMs = check?.patienceMs ?: 0
     val timesAnswer = check != null && !check.answer.isCompleted && patienceMs == 0L && askedAtMs - check.heardBeforeMs >= bounds.touchQuietMs
-    val doubtAtMs = askedAtMs + (3 * answersInMs).coerceIn(bounds.probeMs, bounds.probeMostMs)
+    val doubtMultiplier = if (answersInMs >= bounds.highRttMs) 4L else 3L
+    val doubtAtMs = askedAtMs + (doubtMultiplier * answersInMs).coerceIn(bounds.probeMs, bounds.probeMostMs)
     val giveUpAtMs = askedAtMs + bounds.giveUpMs + patienceMs
     var isDoubted = false
     var reason = lostFor
     var spare: Deferred<Dialled>? = null
     var isClaimed = AtomicBoolean(false)
-    var dialAtMs = askedAtMs + if (old == null) nextTryMs() else (2 * answersInMs).coerceIn(bounds.spareAfterMs, bounds.spareAfterMostMs) + patienceMs
+    val spareMultiplier =
+      when {
+        check?.routine == true && isHighLatency() -> 6L
+        answersInMs >= bounds.highRttMs -> 5L
+        else -> 2L
+      }
+    var dialAtMs =
+      if (old == null) {
+        askedAtMs + nextTryMs()
+      } else if (check?.resuming == true) {
+        val silentForMs = askedAtMs - check.heardBeforeMs
+        if (silentForMs >= bounds.heartbeatDeadMs) {
+          askedAtMs
+        } else if (pingMeasured) {
+          askedAtMs + (2L * answersInMs).coerceIn(bounds.spareAfterMs, maxOf(bounds.resumeSpareAfterMs, 1_500L))
+        } else {
+          askedAtMs + (2L * minOf(answersInMs, bounds.resumeSpareAfterMs)).coerceIn(bounds.spareAfterMs, bounds.resumeSpareAfterMs)
+        }
+      } else {
+        askedAtMs + (spareMultiplier * answersInMs).coerceIn(bounds.spareAfterMs, bounds.spareAfterMostMs) + patienceMs
+      }
     if (dialAtMs > askedAtMs && old == null) published.value = LinkState.Offline(reason, dialAtMs - askedAtMs)
     while (true) {
       if (old == null && spare == null && !networkAvailable) {
@@ -303,7 +335,10 @@ internal class Link(
         News.Answered -> {
           val session = checkNotNull(old)
           if (isClaimed.compareAndSet(expectedValue = false, newValue = true)) {
-            if (timesAnswer) answersInMs = nowMs() - askedAtMs
+            if (timesAnswer) {
+              answersInMs = session.pingRttMs.takeIf { it > 0L } ?: (nowMs() - askedAtMs)
+              pingMeasured = true
+            }
             pace.startOver()
             if (isDoubted) {
               published.value = LinkState.Online

@@ -5,6 +5,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.theme.Fast
@@ -15,8 +19,8 @@ import kotlinx.coroutines.flow.Flow
 
 @Composable
 internal fun McpSignInAction(target: McpSignIn, hosts: () -> Flow<AdminHost?>) {
-  var visible by remember(target) { mutableStateOf(false) }
-  var signedIn by remember(target) { mutableStateOf(false) }
+  var visible by rememberSaveable(target) { mutableStateOf(false) }
+  var signedIn by rememberSaveable(target) { mutableStateOf(false) }
   if (signedIn) {
     Txt("Signed in to " + target.server, Fast.type.footnoteMedium, Fast.colors.primaryText)
     return
@@ -26,7 +30,24 @@ internal fun McpSignInAction(target: McpSignIn, hosts: () -> Flow<AdminHost?>) {
   if (!visible) return
   val host by remember(target) { hosts() }.collectAsState(null)
   val scope = rememberCoroutineScope()
-  val controller = remember(target) { McpSignInController(scope, target) { host } }
+  fun create() = McpSignInController(scope, target) { host }
+  val saver = listSaver<McpSignInController, String>(
+    save = { controller ->
+      controller.pending()?.let { (owner, url) ->
+        val state = controller.state.value
+        listOf(owner.env.value, owner.gen.toString(), url, (state.busy || state.problem == AdminProblem.Unconfirmed).toString(),
+          target.threadId.value, target.providerThreadId.orEmpty(), target.server)
+      }.orEmpty()
+    },
+    restore = { values ->
+      create().apply {
+        if (values.drop(4) == listOf(target.threadId.value, target.providerThreadId.orEmpty(), target.server)) {
+          restore(Owner(EnvironmentId(values[0]), values[1].toLong()), values[2], values[3].toBoolean())
+        }
+      }
+    },
+  )
+  val controller = rememberSaveable(target, saver = saver) { create() }
   McpSignInSheet(controller, host == null) {
     signedIn = controller.state.value.signedInAt != null
     visible = false
@@ -37,7 +58,7 @@ internal fun McpSignInAction(target: McpSignIn, hosts: () -> Flow<AdminHost?>) {
 fun McpSignInSheet(controller: McpSignInController, reconnecting: Boolean, onDismiss: () -> Unit) {
   val context = LocalContext.current
   val state by controller.state.collectAsState()
-  var callback by remember(controller) { mutableStateOf("") }
+  var callback by rememberSaveable(controller) { mutableStateOf("") }
   val close = {
     callback = ""
     controller.cancel()

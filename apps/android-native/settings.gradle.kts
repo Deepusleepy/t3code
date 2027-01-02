@@ -1,5 +1,15 @@
 pluginManagement {
-  repositories { google(); mavenCentral(); gradlePluginPortal() }
+  repositories {
+    google {
+      mavenContent {
+        includeGroupByRegex("androidx.*")
+        includeGroupByRegex("com\\.android.*")
+        includeGroupByRegex("com\\.google.*")
+      }
+    }
+    mavenCentral()
+    gradlePluginPortal()
+  }
   plugins {
     id("com.android.application") version "8.13.2"
     id("com.android.test") version "8.13.2"
@@ -8,12 +18,20 @@ pluginManagement {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.0"
     id("org.jetbrains.kotlin.multiplatform") version "2.2.0"
     id("org.jetbrains.kotlin.jvm") version "2.2.0"
-    id("org.jetbrains.kotlin.plugin.serialization") version "2.2.0"
   }
 }
 dependencyResolutionManagement {
   repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-  repositories { google(); mavenCentral() }
+  repositories {
+    google {
+      mavenContent {
+        includeGroupByRegex("androidx.*")
+        includeGroupByRegex("com\\.android.*")
+        includeGroupByRegex("com\\.google.*")
+      }
+    }
+    mavenCentral()
+  }
 }
 rootProject.name = "FastAndroid"
 include(":core")

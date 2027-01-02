@@ -48,6 +48,7 @@ internal fun NavigationSettings(native: TabLayoutPrefs, prefs: PersonalizationPr
 }
 
 @Composable
+@NonRestartableComposable
 internal fun NavigationTabs(order: NavigationOrder, back: () -> Unit, customize: (() -> Unit)? = null, change: (NavigationOrder) -> Unit) {
   SettingsPage("Navigation tabs", null, back) {
     item("tabs", "order") {
@@ -91,6 +92,7 @@ internal fun NavigationTabs(order: NavigationOrder, back: () -> Unit, customize:
 }
 
 @Composable
+@NonRestartableComposable
 private fun TabControl(glyph: Glyph, label: String, enabled: Boolean = true, angle: Float = 0f, click: () -> Unit) {
   Box(Modifier.size(44.dp).alpha(if (enabled) 1f else .35f).clip(RoundedCornerShape(12.dp)).background(Fast.colors.cardAlt)
     .fastClickable(FastPressFeedback.Row, enabled, click).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
@@ -99,6 +101,7 @@ private fun TabControl(glyph: Glyph, label: String, enabled: Boolean = true, ang
 }
 
 @Composable
+@NonRestartableComposable
 private fun TextAction(label: String, click: () -> Unit) {
   Box(Modifier.fillMaxWidth().heightIn(min = 50.dp).fastClickable(FastPressFeedback.Row, onClick = click)
     .padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
@@ -206,6 +209,7 @@ internal fun ThreadRows(
 }
 
 @Composable
+@NonRestartableComposable
 private fun PairChoice(first: String, second: String, selected: Boolean, change: (Boolean) -> Unit) {
   Row(Modifier.selectableGroup().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     listOf(first, second).forEachIndexed { index, label ->
@@ -221,6 +225,7 @@ private fun PairChoice(first: String, second: String, selected: Boolean, change:
 }
 
 @Composable
+@NonRestartableComposable
 private fun RowExample(state: Personalization, sample: Int) {
   val alternate = sample == 1
   val title = when (sample) {

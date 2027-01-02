@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -60,6 +61,7 @@ fun SetupCard(core: T3Core, ref: ThreadRef, handle: ThreadHandle, setup: SetupMo
 }
 
 @Composable
+@NonRestartableComposable
 private fun Steps(progress: SetupProgress) {
   val theme = Fast.theme
   val colors = theme.colors

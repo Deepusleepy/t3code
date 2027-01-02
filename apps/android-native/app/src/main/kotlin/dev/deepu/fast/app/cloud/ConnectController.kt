@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
@@ -98,10 +99,36 @@ internal class ConnectController(
   private var clearSelections: suspend () -> Unit = {}
   var resumedChallenge by mutableStateOf(false)
     private set
+  private var sessionEnd: DisposableHandle? = null
   private var expiry: Job? = null
   private var work: Job? = null
   private var statuses = emptyMap<EnvironmentId, Job>()
   private var limit: Job? = null
+  private var uiActiveCount = 0
+  private val uiActive get() = uiActiveCount > 0
+  private var deferredStatusIds: List<EnvironmentId> = emptyList()
+  private var requestsLoaded = false
+
+  fun setUiActive(active: Boolean) {
+    val was = uiActive
+    uiActiveCount = (uiActiveCount + if (active) 1 else -1).coerceAtLeast(0)
+    val now = uiActive
+    if (now && !was) {
+      if (restored && engine.account != null && !busy && !signingOut && !limited && !cleanupFailed) {
+        if (deferredStatusIds.isNotEmpty()) {
+          val pending = deferredStatusIds
+          deferredStatusIds = emptyList()
+          startStatuses(pending)
+        }
+        if (!requestsLoaded) run { loadRequests() }
+      }
+    } else if (!now && was) {
+      val incomplete = statuses.filterValues { it.isActive }.keys.toList()
+      if (incomplete.isNotEmpty()) deferredStatusIds = (deferredStatusIds + incomplete).distinct()
+      statuses.values.forEach { it.cancel() }
+      statuses = emptyMap()
+    }
+  }
 
   private fun run(block: suspend () -> Unit) {
     if (busy || signingOut || limited || cleanupFailed) return
@@ -131,7 +158,12 @@ internal class ConnectController(
   }
 
   private fun report(failure: Exception) {
-    if (failure is CloudFailure && failure.status == 429) {
+    if (failure is CloudFailure && failure.code == "sign_in_expired") {
+      expiry?.cancel()
+      resumedChallenge = false
+      login = Login(login?.email.orEmpty())
+      message = "Sign-in expired. Request a new code."
+    } else if (failure is CloudFailure && failure.status == 429) {
       limited = true
       limit?.cancel()
       limit = scope.launch {
@@ -293,8 +325,14 @@ internal class ConnectController(
         expiry?.cancel()
         engine.pendingSignIn?.let { pending ->
           expiry = scope.launch {
-            delay(pending.timestamp + 600_000L - nowMs())
-            if (engine.pendingSignIn == pending && !pending.live(nowMs())) dismissLogin()
+            while (engine.pendingSignIn == pending) {
+              val now = nowMs()
+              if (!pending.live(now)) {
+                dismissLogin()
+                break
+              }
+              delay(600_000L - (now - pending.timestamp))
+            }
           }
         }
         if (choices.isEmpty()) message = ConnectWords.unsupported
@@ -307,6 +345,19 @@ internal class ConnectController(
     resumedChallenge = false
     login = null
     signedInAs = display.email(account) ?: email ?: account.userId
+    sessionEnd?.dispose()
+    sessionEnd = engine.onSessionEnd(account) {
+      scope.launch {
+        if (!signingOut && engine.account == null) {
+          signedInAs = null
+          machines = null
+          requests = null
+          deferredStatusIds = emptyList()
+          requestsLoaded = false
+          signOut()
+        }
+      }
+    }
     restored = true
     load()
   }
@@ -353,9 +404,12 @@ internal class ConnectController(
           candidates.filter { engine.selected(it, saved) }
         }
       }
-      val slots = Semaphore(3)
-      statuses = links.filterNot { it in selected }.associate { link ->
-        link.id to scope.launch { slots.withPermit { checkStatus(link.id) } }
+      val unselectedIds = links.filterNot { it in selected }.map { it.id }
+      if (uiActive) {
+        deferredStatusIds = emptyList()
+        startStatuses(unselectedIds)
+      } else {
+        deferredStatusIds = unselectedIds
       }
       if (task != null) {
         val unresolved = coroutineScope {
@@ -390,10 +444,15 @@ internal class ConnectController(
           if (unresolved.isEmpty()) finishStartup() else task.pending = true
         }
       }
-      if (!limited) {
-        val listed = withContext(Dispatchers.IO) { engine.requests() }
-        val now = nowMs()
-        requests = listed.filter { it.expiresAtMs > now && (it.status == "pending" || it.status == "approved") }
+      if (uiActive && deferredStatusIds.isNotEmpty()) {
+        val pending = deferredStatusIds
+        deferredStatusIds = emptyList()
+        startStatuses(pending)
+      }
+      if (!limited && uiActive) {
+        loadRequests()
+      } else if (!uiActive) {
+        requestsLoaded = false
       }
     } catch (failure: CancellationException) {
       throw failure
@@ -402,6 +461,22 @@ internal class ConnectController(
       retryAfter(failure)
       report(failure)
     }
+  }
+
+  private fun startStatuses(ids: List<EnvironmentId>) {
+    if (ids.isEmpty()) return
+    val slots = Semaphore(3)
+    statuses = ids.associate { id ->
+      id to scope.launch { slots.withPermit { checkStatus(id) } }
+    }
+  }
+
+  private suspend fun loadRequests() {
+    if (limited) return
+    val listed = withContext(Dispatchers.IO) { engine.requests() }
+    val now = nowMs()
+    requests = listed.filter { it.expiresAtMs > now && (it.status == "pending" || it.status == "approved") }
+    requestsLoaded = true
   }
 
   private suspend fun stopStatuses() {
@@ -471,6 +546,7 @@ internal class ConnectController(
       unavailable(id)
       return
     }
+    if (engine.account == null) return
     if (dial is CloudDial.Revoked) reconcile()
     if (dial is CloudDial.Connected && engine.isCurrent(dial) && dial.credential.expiresAtEpochMs > nowMs()) {
       if (resume == null) onRouteConnected(dial) else if (!resume(dial)) return
@@ -496,11 +572,14 @@ internal class ConnectController(
   }
 
   suspend fun close() {
+    sessionEnd?.dispose()
     scope.coroutineContext.job.cancelAndJoin()
     engine.invalidateAccess()
     display.clear()
     machines = null
     requests = null
+    deferredStatusIds = emptyList()
+    requestsLoaded = false
     signedInAs = null
     login = null
     restored = false
@@ -509,6 +588,7 @@ internal class ConnectController(
   fun signOut() {
     if (signingOut) return
     finishStartup()
+    sessionEnd?.dispose()
     signingOut = true
     scope.launch {
       try {
@@ -519,6 +599,8 @@ internal class ConnectController(
         message = null
         machines = null
         requests = null
+        deferredStatusIds = emptyList()
+        requestsLoaded = false
         engine.invalidateAccess()
         try {
           try {

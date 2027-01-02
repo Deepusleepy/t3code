@@ -11,7 +11,7 @@ class WireFault(message: String, val form: OptIn? = null) : RuntimeException(mes
  * The names one decoder matches without allocating. [read] and [skipped] together are the decoder's
  * whole view of a record, which the drift test compares against the upstream contract.
  */
-abstract class KeyTable(private val label: String = "") {
+open class KeyTable(private val label: String = "") {
   private val names = ArrayList<String>()
   private val ignored = ArrayList<String>()
   private val lenient = ArrayList<String>()
@@ -96,10 +96,13 @@ abstract class KeyTable(private val label: String = "") {
     }
   }
 
-  private companion object {
-    const val EMPTY = -1
+  internal companion object {
+    private const val EMPTY = -1
 
-    fun hashOf(name: String): Int {
+    fun of(vararg names: String): KeyTable =
+      KeyTable().apply { for (name in names) key(name) }
+
+    private fun hashOf(name: String): Int {
       var hash = 0
       for (char in name) hash = hash * 31 + char.code
       return hash
@@ -212,6 +215,8 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   fun fail(message: String): Nothing = throw WireFault("$message at $pos")
+
+  internal fun missing(keys: KeyTable, index: Int): Nothing = fail("missing ${keys.nameOf(index)}")
 
   private fun skipWhitespace(): Int {
     val text = text

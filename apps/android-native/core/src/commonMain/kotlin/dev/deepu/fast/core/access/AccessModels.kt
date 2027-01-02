@@ -121,6 +121,7 @@ class AccessHost(
   val rpc: AccessRpc,
   val registration: ServerRegistration? = null,
   val pairingEndpoint: PairingEndpoint = PairingEndpoint.direct(origin),
+  val cachedSharingEnabled: (() -> Boolean?)? = null,
 )
 
 class ServerRegistration(

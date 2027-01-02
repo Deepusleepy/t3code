@@ -31,6 +31,8 @@ internal object ItemBodyReader {
       "file_search" -> fileSearch(tree)
       "web_search" -> webSearch(tree)
       "dynamic_tool" -> tool(tree)
+      "reasoning" -> reasoning(tree)
+      "subagent" -> subagent(tree)
       else -> ItemBody.Empty
     }
 
@@ -166,6 +168,26 @@ internal object ItemBodyReader {
       if (text.isNotBlank()) sections += BodySection(SectionKind.Output, TextLines.of(text), cut)
     }
     return ItemBody(sections, viewed)
+  }
+
+  private fun reasoning(item: JsonTree.Obj): ItemBody {
+    val raw = item.string("text") ?: return ItemBody.Empty
+    val (text, cut) = cutOf(raw)
+    return output(text, cut)
+  }
+
+  private fun subagent(item: JsonTree.Obj): ItemBody {
+    val sections = ArrayList<BodySection>(2)
+    item.string("prompt")?.takeIf { it.isNotBlank() }?.let { raw ->
+      val (text, cut) = cutOf(raw)
+      if (text.isNotBlank()) sections += BodySection(SectionKind.Input, TextLines.of(text), cut)
+    }
+    val out = item.string("result") ?: item.string("progress")
+    if (!out.isNullOrBlank()) {
+      val (text, cut) = cutOf(out)
+      if (text.isNotBlank()) sections += BodySection(SectionKind.Output, TextLines.of(text), cut)
+    }
+    return ItemBody(sections)
   }
 
   private fun appResult(output: JsonTree): JsonTree? {

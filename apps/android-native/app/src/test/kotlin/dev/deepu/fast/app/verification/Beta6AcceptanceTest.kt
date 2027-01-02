@@ -421,15 +421,18 @@ class Beta6AcceptanceTest {
       if (name == "b6_picker_with_images") compose.onNodeWithText("Opus 5.5").assertIsDisplayed()
       if (name == "b6_pulls_partial") compose.onNodeWithText("+158").assertIsDisplayed()
       if (name == "b6_labs_instant") compose.onNodeWithText("Quick compose", ignoreCase = true).assertDoesNotExist()
-      compose.runOnIdle {
-        val view = compose.activity.findViewById<android.view.View>(android.R.id.content)
-        val image = createBitmap(view.width, view.height)
-        view.draw(Canvas(image))
-        val mode = if (night) "dark" else "light"
-        File(System.getenv("SHOTS"), "$name-$mode.png").outputStream().use {
-          assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+      val shotsDir = System.getenv("SHOTS")
+      if (shotsDir != null) {
+        compose.runOnIdle {
+          val view = compose.activity.findViewById<android.view.View>(android.R.id.content)
+          val image = createBitmap(view.width, view.height)
+          view.draw(Canvas(image))
+          val mode = if (night) "dark" else "light"
+          File(shotsDir, "$name-$mode.png").outputStream().use {
+            assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+          }
+          image.recycle()
         }
-        image.recycle()
       }
     }
   }

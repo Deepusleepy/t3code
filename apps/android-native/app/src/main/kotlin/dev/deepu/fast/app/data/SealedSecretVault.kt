@@ -38,7 +38,12 @@ class SealedSecretVault(
 
   override suspend fun read(ref: CredentialRef): String? = lock.withLock { all()[ref.key] }
 
-  override suspend fun write(ref: CredentialRef, secret: String) = lock.withLock { persist(all() + (ref.key to secret)) }
+  override suspend fun write(ref: CredentialRef, secret: String) =
+    lock.withLock {
+      val current = all()
+      if (current[ref.key] == secret) return@withLock
+      persist(current + (ref.key to secret))
+    }
 
   override suspend fun delete(ref: CredentialRef) =
     lock.withLock {

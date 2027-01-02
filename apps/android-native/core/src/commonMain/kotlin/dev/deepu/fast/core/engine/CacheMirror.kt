@@ -15,6 +15,7 @@ internal class CacheMirror(private val owner: Owner) {
   private class Pending(val revision: Long, val cursor: ResumeCursor)
 
   private val durable = HashMap<ThreadId, ResumeCursor>()
+  private val openedAt = HashMap<ThreadId, Long>()
   private val pending = HashMap<ThreadId, ArrayDeque<Pending>>()
   private var movedDuringRead: HashSet<ThreadId>? = null
 
@@ -25,6 +26,12 @@ internal class CacheMirror(private val owner: Owner) {
 
   fun cursor(thread: ThreadId): ResumeCursor = durable[thread] ?: EMPTY
 
+  fun lastOpenedAtMs(thread: ThreadId): Long? = openedAt[thread]
+
+  fun recordOpened(thread: ThreadId, atMs: Long) {
+    openedAt[thread] = atMs
+  }
+
   fun reading() {
     movedDuringRead = HashSet()
   }
@@ -33,7 +40,11 @@ internal class CacheMirror(private val owner: Owner) {
     val newer = movedDuringRead ?: emptySet()
     movedDuringRead = null
     durable.keys.retainAll(newer)
-    for ((thread, manifest) in manifests) if (thread !in newer) manifest.seq?.let { durable[thread] = ResumeCursor(Seq(it), manifest.eventLogId) }
+    openedAt.clear()
+    for ((thread, manifest) in manifests) {
+      manifest.lastOpenMs?.let { openedAt[thread] = it }
+      if (thread !in newer) manifest.seq?.let { durable[thread] = ResumeCursor(Seq(it), manifest.eventLogId) }
+    }
     isLoaded = true
   }
 
@@ -72,6 +83,7 @@ internal class CacheMirror(private val owner: Owner) {
 
   fun forget(thread: ThreadId) {
     pending.remove(thread)
+    openedAt.remove(thread)
     moved(thread, EMPTY)
   }
 

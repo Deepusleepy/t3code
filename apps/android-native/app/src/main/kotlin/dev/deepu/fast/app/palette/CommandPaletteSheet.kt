@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.palette
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -103,7 +104,8 @@ internal fun CommandPaletteSheet(
         onKeyboardAction = { submit() },
         decorator = { inner ->
           Row(
-            Modifier.fillMaxWidth().background(colors.groupedCard, Fast.radius.fieldShape)
+            Modifier.fillMaxWidth().background(colors.choice, Fast.radius.fieldShape)
+              .border(Fast.size.hairline, colors.border, Fast.radius.fieldShape)
               .heightIn(min = 48.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -126,7 +128,7 @@ internal fun CommandPaletteSheet(
       }
     }
     LazyColumn(
-      Modifier.fillMaxWidth().height(520.dp).padding(horizontal = 12.dp),
+      Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 520.dp).padding(horizontal = 12.dp),
       state = scroll,
       contentPadding = PaddingValues(bottom = 16.dp),
     ) {
@@ -153,6 +155,7 @@ private fun String.cappedQuery(): String {
 }
 
 @Composable
+@NonRestartableComposable
 private fun PaletteRow(entry: PaletteEntry, first: Boolean, onSelect: (PaletteEntry) -> Unit) {
   val colors = Fast.colors
   Row(
@@ -175,7 +178,7 @@ private fun PaletteRow(entry: PaletteEntry, first: Boolean, onSelect: (PaletteEn
       Txt(entry.title, Fast.type.bodyMedium, colors.foreground, maxLines = 1)
       if (entry.detail.isNotEmpty()) {
         Txt(entry.detail, Fast.type.label, colors.foregroundMuted,
-          Modifier.padding(top = 2.dp).background(colors.groupedCard, Fast.radius.fieldShape)
+          Modifier.padding(top = 2.dp).background(colors.choice, Fast.radius.fieldShape)
             .padding(horizontal = 8.dp, vertical = 2.dp), maxLines = 1)
       }
     }

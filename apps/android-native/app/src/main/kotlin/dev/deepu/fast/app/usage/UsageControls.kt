@@ -9,7 +9,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.design.*
@@ -24,9 +23,12 @@ import dev.deepu.fast.core.EnvironmentId
 
 internal enum class Metric { Cost, Tokens, Limits }
 
+private val usageCardShape = RoundedCornerShape(24.dp)
+
 @Composable
+@NonRestartableComposable
 internal fun UsageCard(content: @Composable ColumnScope.() -> Unit) {
-  Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Fast.colors.card), content = content)
+  Column(Modifier.fillMaxWidth().clip(usageCardShape).background(Fast.colors.card), content = content)
 }
 
 private val periods = listOf(1, 7, 30, 90)
@@ -41,7 +43,7 @@ internal fun UsageHeader(
   busy: Boolean, refreshing: Boolean, refresh: (() -> Unit)?, onBack: (() -> Unit)? = null,
 ) {
   val colors = Fast.colors
-  var more by remember { mutableStateOf(false) }
+  val canRefresh = refresh != null && !refreshing && !busy
   var filter by remember { mutableStateOf(false) }
   Box(Modifier.fillMaxWidth().height(FastGeometry.rootHeader).semantics { isTraversalGroup = true }.padding(horizontal = if (onBack == null) 20.dp else 14.dp),
     contentAlignment = Alignment.Center) {
@@ -64,24 +66,31 @@ internal fun UsageHeader(
           }
         }
       }
-      Box(Modifier.weight(1f).fillMaxHeight().fastClickable(FastPressFeedback.Split) { more = true }
-        .semantics { contentDescription = "More" }, contentAlignment = Alignment.Center) {
-        Icon(Glyphs.Dots, colors.foreground, 19.dp, Modifier.rotate(90f))
-        FastMenu(more, { more = false }) {
-          FastMenuItem("Refresh", enabled = !refreshing && !busy && refresh != null) { more = false; refresh?.invoke() }
-        }
+      Box(Modifier.weight(1f).fillMaxHeight().fastClickable(FastPressFeedback.Split, canRefresh) { refresh?.invoke() }
+        .semantics {
+          role = Role.Button
+          contentDescription = "Refresh"
+          if (busy || refreshing) {
+            liveRegion = LiveRegionMode.Polite
+            stateDescription = if (busy) "Updating…" else "Refreshing…"
+          }
+        }, contentAlignment = Alignment.Center) {
+        if (busy || refreshing) WorkingSpinner()
+        else Icon(Glyphs.Refresh, if (canRefresh) colors.foreground else colors.foregroundMuted, 20.dp)
       }
     }
   }
 }
 
 @Composable
+@NonRestartableComposable
 internal fun UsageMetrics(metric: Metric, choose: (Metric) -> Unit) {
   GlassSegments(metrics, metric.ordinal, Modifier.fillMaxWidth().padding(horizontal = 20.dp), 38.dp,
     Modifier.glassSurface(GlassStyle.Control, 19.dp, Fast.colors.control, stretch = true)) { choose(Metric.entries[it]) }
 }
 
 @Composable
+@NonRestartableComposable
 internal fun Periods(days: Int, choose: (Int) -> Unit) {
   GlassSegments(periodLabels, periods.indexOf(days), Modifier.fillMaxWidth().padding(horizontal = 24.dp), 34.dp,
     Modifier.glassSurface(GlassStyle.Control, 17.dp, Fast.colors.control, stretch = true), periodDescriptions) { choose(periods[it]) }

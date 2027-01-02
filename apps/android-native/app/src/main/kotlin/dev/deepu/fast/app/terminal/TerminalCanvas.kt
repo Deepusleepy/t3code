@@ -75,6 +75,16 @@ internal class TerminalPainter(fontSize: Float, colors: FastColors) {
     intArrayOf(0x18181b, 0xb32032, 0x087038, 0x875500, 0x154fc4, 0x8628ae, 0x056575, 0xb4b4ba,
       0x686870, 0xd02538, 0x078342, 0x996400, 0x2661db, 0xa435ba, 0x00798a, 0xfafafa)
   }
+  private val colorTable = IntArray(256) { index ->
+    when {
+      index < 16 -> Color.BLACK or palette[index]
+      index < 232 -> {
+        val n = index - 16
+        Color.rgb(level(n / 36), level(n / 6 % 6), level(n % 6))
+      }
+      else -> Color.BLACK or ((8 + (index - 232) * 10) * 0x010101)
+    }
+  }
 
   fun viewport(size: IntSize) = if (size.width > 0 && size.height > 0) {
     TerminalSize.clamped((size.width / cellWidth).toInt(), (size.height / cellHeight).toInt())
@@ -85,47 +95,66 @@ internal class TerminalPainter(fontSize: Float, colors: FastColors) {
   internal fun color(value: Int, fallback: Int): Int {
     if (value == TerminalStyle.DEFAULT) return fallback
     val index = value - TerminalStyle.INDEXED
-    return when {
-      index < 0 -> Color.BLACK or value
-      index < 16 -> Color.BLACK or palette[index]
-      index < 232 -> {
-        val n = index - 16
-        Color.rgb(level(n / 36), level(n / 6 % 6), level(n % 6))
-      }
-      else -> Color.BLACK or ((8 + (index - 232) * 10) * 0x010101)
-    }
+    return if (index in 0..255) colorTable[index] else Color.BLACK or value
   }
 
-  fun draw(canvas: NativeCanvas, screen: TerminalSnapshot, shape: TerminalCursor, firstRow: Int, shift: Float) {
+  fun draw(
+    canvas: NativeCanvas,
+    screen: TerminalSnapshot,
+    shape: TerminalCursor,
+    firstRow: Int,
+    shift: Float,
+    viewportHeight: Float = canvas.height.toFloat(),
+    firstCol: Int = 0,
+    lastCol: Int = Int.MAX_VALUE,
+  ) {
+    var lastBold = false
+    var lastItalic = false
     for (y in firstRow until screen.size.rows) {
       val top = (y - firstRow) * cellHeight + shift
-      if (top >= canvas.height) break
+      if (top + cellHeight <= 0f) continue
+      if (top >= viewportHeight) break
       val row = screen[y]
-      var x = 0
-      while (x < row.cols) {
+      val colEnd = minOf(row.cols, lastCol)
+      var x = firstCol.coerceAtLeast(0)
+      while (x < colEnd) {
         val start = x
         val fg = row.foreground(x)
         val bg = row.background(x)
         val flags = row.flags(x)
-        do { x++ } while (x < row.cols && row.foreground(x) == fg && row.background(x) == bg && row.flags(x) == flags)
+        do { x++ } while (x < colEnd && row.foreground(x) == fg && row.background(x) == bg && row.flags(x) == flags)
         val ink = color(fg, foreground)
         val paper = color(bg, background)
         val inverse = flags and TerminalStyle.INVERSE != 0
-        paint.color = if (inverse) ink else paper
-        if (paint.color != background) canvas.drawRect(start * cellWidth, top, x * cellWidth, top + cellHeight, paint)
+        val bgColor = if (inverse) ink else paper
+        if (bgColor != background) {
+          paint.color = bgColor
+          canvas.drawRect(start * cellWidth, top, x * cellWidth, top + cellHeight, paint)
+        }
         paint.color = if (inverse) paper else ink
         if (flags and TerminalStyle.DIM != 0) paint.alpha = 150
-        paint.isFakeBoldText = flags and TerminalStyle.BOLD != 0
-        paint.textSkewX = if (flags and TerminalStyle.ITALIC != 0) -0.22f else 0f
+        val bold = flags and TerminalStyle.BOLD != 0
+        if (bold != lastBold) {
+          paint.isFakeBoldText = bold
+          lastBold = bold
+        }
+        val italic = flags and TerminalStyle.ITALIC != 0
+        if (italic != lastItalic) {
+          paint.textSkewX = if (italic) -0.22f else 0f
+          lastItalic = italic
+        }
         if (flags and TerminalStyle.UNDERLINE != 0) {
           canvas.drawRect(start * cellWidth, top + baseline + 1f, x * cellWidth, top + baseline + 1f + cellHeight / 18f, paint)
         }
         drawRun(canvas, row, start, x, top + baseline)
       }
     }
+    if (lastBold) paint.isFakeBoldText = false
+    if (lastItalic) paint.textSkewX = 0f
     if (!screen.cursorVisible || screen.cursorRow < firstRow) return
     val left = screen.cursorCol * cellWidth
     val top = (screen.cursorRow - firstRow) * cellHeight + shift
+    if (top + cellHeight <= 0f || top >= viewportHeight) return
     paint.color = cursor
     when (shape) {
       TerminalCursor.Block -> {
@@ -138,26 +167,30 @@ internal class TerminalPainter(fontSize: Float, colors: FastColors) {
   }
 
   private fun drawRun(canvas: NativeCanvas, row: TerminalRow, start: Int, end: Int, y: Float) {
+    val hasMarks = row.hasMarks
     var col = start
     while (col < end) {
       val code = row.codePoint(col)
-      val marks = row.combining(col)
+      val marks = if (hasMarks) row.combining(col) else ""
       if (code !in 32..126 || marks.isNotEmpty()) {
         if (code != 0) {
           val count = Character.toChars(code, chars, 0)
-          marks.toCharArray(chars, count)
+          if (marks.isNotEmpty()) marks.toCharArray(chars, count)
           canvas.drawText(chars, 0, count + marks.length, col * cellWidth, y, paint)
         }
         col++
       } else {
         val first = col
         var length = 0
-        do {
-          val c = row.codePoint(col)
+        var c = code
+        while (true) {
           chars[col - first] = c.toChar()
           if (c != 32) length = col - first + 1
           col++
-        } while (col < end && row.codePoint(col) in 32..126 && row.combining(col).isEmpty())
+          if (col >= end) break
+          c = row.codePoint(col)
+          if (c !in 32..126 || (hasMarks && row.combining(col).isNotEmpty())) break
+        }
         if (length > 0) canvas.drawText(chars, 0, length, first * cellWidth, y, paint)
       }
     }
@@ -236,8 +269,9 @@ internal fun TerminalCanvas(
     }
   }
   val browsing by remember { derivedStateOf { !anchor.isNaN() } }
+  val hScroll = rememberScrollState()
   Box(modifier.clipToBounds().scrollable(scroll, Orientation.Vertical)) {
-    Box(bounds.horizontalScroll(rememberScrollState())) {
+    Box(bounds.horizontalScroll(hScroll)) {
       val width = with(density) { (grid.cols * painter.cellWidth).toDp() }
       Canvas(Modifier.fillMaxHeight().width(width)) {
         val screen = frame.value.screen
@@ -245,7 +279,9 @@ internal fun TerminalCanvas(
         val first = (line.toInt() - screen.scrollback).coerceIn(0, extra)
         val topLine = screen.scrollback - screen.offset + first
         val shift = if (anchor.isNaN()) 0f else (topLine - line) * painter.cellHeight
-        painter.draw(drawContext.canvas.nativeCanvas, screen, cursor, first, shift)
+        val firstCol = (hScroll.value / painter.cellWidth).toInt().coerceAtLeast(0)
+        val lastCol = if (pixels.width > 0) ((hScroll.value + pixels.width) / painter.cellWidth).toInt() + 1 else screen.size.cols
+        painter.draw(drawContext.canvas.nativeCanvas, screen, cursor, first, shift, size.height, firstCol, lastCol)
       }
     }
     if (browsing) {

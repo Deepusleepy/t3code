@@ -31,7 +31,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -49,6 +51,8 @@ internal class ImageService(
   private val nowMs: () -> Long,
   private val newId: () -> String,
   private val onError: (Throwable) -> Unit,
+  private val attachmentLimitsOf: (EnvironmentId) -> AttachmentLimits? = { null },
+  private val conserveData: () -> Boolean = { false },
 ) {
   private data class TrayState(
     val loaded: List<LocalImage>?,
@@ -82,6 +86,8 @@ internal class ImageService(
   private val trays = AtomicReference<Map<ImageSlot, Tray>>(emptyMap())
   private val writes = Mutex()
   private val publishing = Mutex()
+  private val downloadLimit = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+  private val slowDownloadLimit = Semaphore(1)
   private val fetches = AtomicReference<Map<FetchKey, CompletableDeferred<ImageFile?>>>(emptyMap())
   private val forgotten = AtomicReference<Map<EnvironmentId, Int>>(emptyMap())
 
@@ -346,7 +352,9 @@ internal class ImageService(
     if (ids.isEmpty()) return UploadOutcome.Uploaded(emptyMap())
     val lane = port(env) ?: return UploadOutcome.Later
     val session = lane.sessions.value ?: return UploadOutcome.Later
-    val limits = when (val config = lane.callOn(session, attachmentConfig, Unit)) {
+    val hasDocuments = stored.values.any { it.image.isDocument }
+    val fromFacts = attachmentLimitsOf(env)?.takeIf { !hasDocuments || !it.images || it.fileBytes != null }
+    val limits = fromFacts ?: when (val config = lane.callOn(session, attachmentConfig, Unit)) {
       is Outcome.Ok -> config.value
       Outcome.Offline, Outcome.Unconfirmed -> return UploadOutcome.Later
       else -> return UploadOutcome.Refused(NOT_PERMITTED)
@@ -424,6 +432,16 @@ internal class ImageService(
     return found(env, ref, pairing)?.takeIf { pairingOf(env) == pairing }
   }
 
+  suspend fun cachedFile(env: EnvironmentId, ref: ImageRef): ImageFile? {
+    val pairing = pairingOf(env)
+    val user = store() ?: return null
+    val own = if (ImageRules.isLocal(ref.attachmentId)) user.image(ref.attachmentId) else user.sentImage(env, ref)
+    if (own != null && blobs.exists(own.path)) return ImageFile(own.path, own.thumbPath.takeIf { blobs.exists(it) }).takeIf { pairingOf(env) == pairing }
+    if (ImageRules.isLocal(ref.attachmentId)) return null
+    val name = nameOf(user, env, ref) ?: return null
+    return publishing.withLock { blobs.cached(name) }?.let { ImageFile(it, null) }?.takeIf { pairingOf(env) == pairing }
+  }
+
   private suspend fun found(env: EnvironmentId, ref: ImageRef, pairing: Int): ImageFile? {
     val user = store() ?: return null
     val own = if (ImageRules.isLocal(ref.attachmentId)) user.image(ref.attachmentId) else user.sentImage(env, ref)
@@ -481,15 +499,18 @@ internal class ImageService(
   private suspend fun download(env: EnvironmentId, ref: ImageRef): String? {
     val limit = if (ref.mimeType in ImageRules.MIME_TYPES) ImageRules.MAX_BYTES * 2 else AttachmentLimits.MAX_FILE_BYTES
     if (ref.sizeBytes > limit) return null
-    val lane = port(env) ?: return null
-    val asset = lane.call(PlainRpcs.attachmentUrl, AttachmentUrlQuery(AttachmentResource(ATTACHMENT, ref.attachmentId))) as? Outcome.Ok ?: return null
-    val base = origin(env) ?: return null
-    return try {
-      blobs.download(base + asset.value.relativeUrl, limit)
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: Exception) {
-      null
+    val gate = if (conserveData()) slowDownloadLimit else downloadLimit
+    return gate.withPermit {
+      val lane = port(env) ?: return@withPermit null
+      val asset = lane.call(PlainRpcs.attachmentUrl, AttachmentUrlQuery(AttachmentResource(ATTACHMENT, ref.attachmentId))) as? Outcome.Ok ?: return@withPermit null
+      val base = origin(env) ?: return@withPermit null
+      try {
+        blobs.download(base + asset.value.relativeUrl, limit)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        null
+      }
     }
   }
 
@@ -569,6 +590,7 @@ internal class ImageService(
     const val UNREADABLE = "Unreadable"
     const val UPLOAD_STATUS = "UploadStatus"
     private const val ATTACHMENT = "attachment"
+    private const val MAX_CONCURRENT_DOWNLOADS = 3
 
     /** The host deletes an upload no message claimed a day after it arrived. Reusing one only within a quarter of that keeps a send from naming a deleted upload. */
     const val REUSE_MS = 6L * 60 * 60 * 1000

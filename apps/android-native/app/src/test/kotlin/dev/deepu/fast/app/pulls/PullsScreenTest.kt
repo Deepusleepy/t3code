@@ -127,6 +127,32 @@ class PullsScreenTest {
   }
 
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun newStoreRestoresTheDraftAndSearchWithoutResubmitting() {
+    sendUnconfirmedComment()
+    compose.onNodeWithContentDescription("Message").performTextReplacement("Still editing")
+    compose.runOnIdle {
+      val before = checkNotNull(store.state.value.selected)
+      val search = PullSearch("Garden", computer = before.ref.environment, filters = PullFilters(label = "mobile"))
+      store.search(search)
+      val model = androidx.lifecycle.ViewModelProvider(compose.activity)[PullsModel::class.java]
+      val saved = checkNotNull(model.snapshot(compose.activity.cacheDir.resolve("pull-drafts")))
+      val next = PullsModel().apply { restoreOnce(saved) }.store(rig.core, null)
+      try {
+        assertEquals(search, next.state.value.search)
+        val restored = checkNotNull(next.state.value.selected)
+        assertEquals(before.ref, restored.ref)
+        assertEquals(before.draftTarget, restored.draftTarget)
+        assertEquals("Still editing", restored.body)
+        assertEquals(DraftStatus.CheckDiscussion, restored.draftStatus)
+        assertFalse(restored.canAnnotate)
+        assertEquals(1, rig.host.requestsFor("pullRequests.comment").size)
+      } finally {
+        next.close()
+      }
+    }
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   @Test fun refreshClosesAnAlreadyPostedCommentWithoutOfferingToResend() {
     sendUnconfirmedComment()
     rig.host.onCall("pullRequests.activity") {

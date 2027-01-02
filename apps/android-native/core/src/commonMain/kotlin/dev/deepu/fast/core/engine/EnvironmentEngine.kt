@@ -233,6 +233,8 @@ private constructor(
     private const val UNSTORED_AT_ONCE = 2
     private const val EACH_RANK_AGO_MS = 24 * 3_600_000L
     private const val READ_AHEAD_COUNTS_AS_OPENED_AGO_MS = 7 * EACH_RANK_AGO_MS
+    private const val OPENED_THROTTLE_MS = 3_600_000L
+    private const val OFFLINE_BACKGROUND_GRACE_MS = 10_000L
   }
 
   private class Entry(val owner: ThreadOwner) {
@@ -354,15 +356,24 @@ private constructor(
   private val mirror = CacheMirror(config.owner)
   private val forbidden = AtomicReference<Set<ThreadId>>(emptySet())
   private val positions = ListPositions()
-  private val stale = StaleWatch(positions, config.elapsedMs)
+  private val stale =
+    StaleWatch(
+      positions = positions,
+      elapsedMs = config.elapsedMs,
+      observedRttMs = { wire.observedRttMs },
+      isSessionLoading = { session?.isLoading == true },
+      sessionHeardAtMs = { session?.heardAtMs ?: 0L },
+    )
   private val ahead = config.ahead?.let { ReadAhead(it, positions, AheadPort()) }
   private val tapped = AtomicReference<ThreadId?>(null)
   private var awaited: Set<ThreadId> = emptySet()
   private var session: SessionPort? = null
   private val live = MutableStateFlow<SessionPort?>(null)
   private var epoch = NO_EPOCH
+  private var shellAttachedEpoch = NO_EPOCH
   private var info: ServerInfo? = null
   private var inFront = true
+  private var hotBackground = false
   private var frontEpoch = Long.MIN_VALUE
   private var leftFrontCount = 0L
   private var closing = false
@@ -748,6 +759,14 @@ private constructor(
       is Call.SessionDoubted -> if (session === call.session) doubted(call.isDoubted)
       is Call.Opening -> askAhead(call.ask)
       is Call.GraceOver -> if (!inFront && call.leftFrontAt == leftFrontCount) {
+        if (hotBackground) {
+          hotBackground = false
+          shellAttachedEpoch = NO_EPOCH
+          shellOwner.detach()
+          shellOwner.flush()
+          for (entry in residents.values) entry.owner.post(ThreadMessage.Flush)
+          reconcile(trim = false)
+        }
         if (!config.metered() && config.screenOn() && wire.idle()) pauseIn(bounds.idleSocketMs, Call.IdleOver(leftFrontCount)) else wire.pause()
       }
       is Call.IdleOver -> if (!inFront && call.leftFrontAt == leftFrontCount) wire.pause()
@@ -773,6 +792,8 @@ private constructor(
     ahead?.opened(owner.thread)
     tapped.store(null)
     if (!isCurrent(owner)) return
+    val liveSession = session
+    if (liveSession != null && config.elapsedMs() - liveSession.heardAtMs >= bounds.touchQuietMs) wire.check()
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     if (isNew && owner.thread !in forbidden.load()) owner.preloadPaint()
@@ -789,7 +810,11 @@ private constructor(
   private fun recordOpened(entry: Entry) {
     if (entry.openedAtRecorded) return
     entry.openedAtRecorded = true
-    config.storage.cache.opened(config.owner, entry.owner.thread, config.nowMs())
+    val now = config.nowMs()
+    val last = mirror.lastOpenedAtMs(entry.owner.thread)
+    if (last != null && now - last in 0 until OPENED_THROTTLE_MS) return
+    mirror.recordOpened(entry.owner.thread, now)
+    config.storage.cache.opened(config.owner, entry.owner.thread, now)
   }
 
   private fun admitIfNew(owner: ThreadOwner): Boolean {
@@ -839,7 +864,10 @@ private constructor(
     val session = session ?: return
     val info = info ?: return
     for (entry in residents.values) if (goesFirst(entry)) stream(entry, session, info)
-    if (attachShell && inFront) shellOwner.attach(session, epoch, info)
+    if (attachShell && (inFront || hotBackground) && shellAttachedEpoch != epoch) {
+      shellAttachedEpoch = epoch
+      shellOwner.attach(session, epoch, info)
+    }
     streamRest()
   }
 
@@ -865,7 +893,7 @@ private constructor(
       else -> null
     }
 
-  private fun isWanted(entry: Entry): Boolean = level(entry)?.let { Demand.streams(it, inFront) } ?: false
+  private fun isWanted(entry: Entry): Boolean = level(entry)?.let { Demand.streams(it, inFront, hotBackground) } ?: false
 
   private fun isLeaving(entry: Entry): Boolean {
     val unstored = entry.leavesOnceStored ?: return false
@@ -1159,7 +1187,7 @@ private constructor(
   private fun askAhead(ask: (StreamAsk) -> Unit) {
     if (closing) return
     if (mirror.isLoaded) for (entry in residents.values) if (goesFirst(entry) && isWanted(entry)) entry.owner.askAhead(ask, mirror.cursor(entry.owner.thread))
-    if (inFront) shellOwner.askAhead(ask)
+    if (inFront || hotBackground) shellOwner.askAhead(ask)
   }
 
   private fun doubted(isDoubted: Boolean) {
@@ -1171,6 +1199,7 @@ private constructor(
     if (session !== closed) return
     ahead?.stop()
     session = null
+    shellAttachedEpoch = NO_EPOCH
     live.value = null
     info = null
     outbox.disconnect()
@@ -1181,17 +1210,33 @@ private constructor(
     }
   }
 
+  private fun hasExecutingForegroundRun(): Boolean =
+    residents.values.any { it.owner.isLeased && it.owner.view.value.state?.runs?.any { run -> run.status.isExecuting } == true }
+
+  private fun backgroundGraceWindowMs(): Long =
+    if (hasExecutingForegroundRun()) {
+      if (config.screenOn()) bounds.activeBackgroundGraceMs else bounds.lockedRunningGraceMs
+    } else {
+      bounds.backgroundGraceMs
+    }
+
   private fun leftFront() {
     if (!inFront) return
     ahead?.stop()
     inFront = false
     wire.inFront = false
     cancelPrefetch()
-    shellOwner.detach()
+    val graceMs = if (session == null) minOf(bounds.backgroundGraceMs, OFFLINE_BACKGROUND_GRACE_MS) else backgroundGraceWindowMs()
+    val keepHot = graceMs > 0L && session != null
+    hotBackground = keepHot
+    if (!keepHot) {
+      shellAttachedEpoch = NO_EPOCH
+      shellOwner.detach()
+    }
     shellOwner.flush()
     for (entry in residents.values) entry.owner.post(ThreadMessage.Flush)
     reconcile(trim = false)
-    pauseIn(bounds.backgroundGraceMs, Call.GraceOver(++leftFrontCount))
+    pauseIn(graceMs, Call.GraceOver(++leftFrontCount))
   }
 
   private fun pauseIn(ms: Long, over: Call) {
@@ -1206,11 +1251,12 @@ private constructor(
   private fun cameToFront(interval: Long) {
     val wasInFront = inFront
     if (!wasInFront && !closing) {
+      hotBackground = false
       inFront = true
       wire.inFront = true
       grace?.cancel()
       grace = null
-      reachHost()
+      reachHost(resuming = true)
       reconcile(trim = false, attachShell = true)
     }
     if (interval != frontEpoch) {
@@ -1225,11 +1271,11 @@ private constructor(
     if (available && inFront) reachHost()
   }
 
-  private fun reachHost() {
+  private fun reachHost(resuming: Boolean = false) {
     when {
       !wire.isRunning -> wire.start()
       session == null -> wire.hurry()
-      else -> wire.check()
+      else -> wire.check(resuming)
     }
   }
 
@@ -1239,7 +1285,7 @@ private constructor(
     ahead?.stop()
     cancelPrefetch()
     val retained = residents.values.filter { level(it) == DemandLevel.Retained }.sortedBy { it.idleSinceMs }
-    val keep = if (pressure == MemoryPressure.Background) 1 else 0
+    val keep = if (pressure == MemoryPressure.Background) minOf(bounds.maxResident, 4) else 0
     val dropCount = (retained.size - keep).coerceAtLeast(0)
     for (index in 0 until dropCount) evict(retained[index].owner.thread)
     for (index in dropCount until retained.size) retained[index].owner.post(ThreadMessage.TrimPresentation)

@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +121,7 @@ internal fun LabsContent(
 }
 
 @Composable
+@NonRestartableComposable
 internal fun FastLabsSection(update: ((FastLabsState) -> FastLabsState) -> Unit) {
   val state = LocalFastLabs.current
   SettingsGroupCard(header = stringResource(R.string.product_name)) {
@@ -130,11 +132,13 @@ internal fun FastLabsSection(update: ((FastLabsState) -> FastLabsState) -> Unit)
 }
 
 @Composable
+@NonRestartableComposable
 private fun LabsDescription(text: String, modifier: Modifier = Modifier) {
   Txt(text, Fast.type.label.copy(lineHeight = 18.sp), Fast.colors.foregroundMuted, modifier)
 }
 
 @Composable
+@NonRestartableComposable
 private fun LabsSwitch(title: String, checked: Boolean, detail: String?, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
   Row(
     Modifier.fillMaxWidth().heightIn(min = 50.dp)
@@ -177,6 +181,7 @@ private fun HostSwitch(machine: AdminMachine, experiment: HostExperiment, settin
 }
 
 @Composable
+@NonRestartableComposable
 private fun Action(label: String, destructive: Boolean = false, onClick: () -> Unit) {
   Box(
     Modifier.fillMaxWidth().heightIn(min = 50.dp)
